@@ -236,7 +236,15 @@ class PartsTest(unittest.TestCase):
             "pull_request": {"head": {"sha": "abc"}}})
         self.assertEqual((ticket.tier, ticket.open_blockers, ticket.head, ticket.card), ("hard", (3,), "abc", "Todo"))
         self.assertEqual((info.kind, info.branch), ("ui", "task/x"))
-        self.assertEqual(read_ticket({"number": 2, "state": "open"})[1].branch, "task/2")
+        self.assertEqual(ticket.type, "Task")
+        untyped, info = read_ticket({"number": 2, "state": "open", "type": None})
+        self.assertEqual((untyped.type, info.branch), (None, "task/2"))
+
+    def test_the_branch_line_gives_the_branch_and_drops_the_rest(self):
+        for line, branch in (("Branch: `task/x`. PR into main.", "task/x"), ("Branch: task/x", "task/x"),
+                             ("Branch: `task/loop/a-b`", "task/loop/a-b"), ("branch:  task/x PR into main", "task/x")):
+            with self.subTest(line=line):
+                self.assertEqual(read_ticket(row(body=f"Tier: normal\n{line}\nKind: backend"))[1].branch, branch)
 
     def test_held_tickets_do_not_start(self):
         later = row(1) | {"labels": [{"name": "later"}]}

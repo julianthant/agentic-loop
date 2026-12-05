@@ -9,7 +9,7 @@ SESSION = LeaseSession("dispatch-one", "pane-one", "host-one", "seat-one", "rout
 
 
 def ticket(issue=1, **fields):
-    return Ticket(**{"issue": issue, "open": True, "card": "Todo", "milestone": "M1", **fields})
+    return Ticket(**{"issue": issue, "open": True, "card": "Todo", "milestone": "M1", "type": "Task", **fields})
 
 
 def lease(issue=1, role="coder", age=0, prompted=False, restarts=0, commit=None, tier="normal"):
@@ -36,6 +36,9 @@ class DecideTest(unittest.TestCase):
                 [ticket(tier="hard")], [], [Action("start", 1, "coder", 0, "hard")],
             ),
             "closed": ([ticket(open=False)], [], []),
+            "a Bug is a ticket": ([ticket(type="Bug")], [], start),
+            "a Feature parent": ([ticket(type="Feature")], [], []),
+            "an untyped issue": ([ticket(type=None)], [], []),
             "not in Todo": ([ticket(card="In progress")], [], []),
             "no card": ([ticket(card=None)], [], []),
             "no milestone": ([ticket(milestone=None)], [], []),

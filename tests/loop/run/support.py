@@ -45,7 +45,7 @@ class FakeTracking:
 
 def row(number=1, status="Todo", body="Tier: normal\nKind: backend\nBranch: `task/a`"):
     return {"number": number, "title": f"ticket {number}", "state": "open", "body": body,
-            "milestone": {"title": "M1"}, "blocked_by": [], "card": {"status": {"name": status}},
+            "type": {"name": "Task"}, "milestone": {"title": "M1"}, "blocked_by": [], "card": {"status": {"name": status}},
             "pull_request": None}
 
 

@@ -9,6 +9,7 @@ DEAD_AGE = 15 * 60
 RESTARTS_PER_TIER = 3
 HOLD_LABEL = "later"
 HOLD_STATE = "Needs you"
+TICKET_TYPES = ("Task", "Bug")  # issue types that are work; a Feature parent or untyped issue never starts
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,7 @@ class Ticket:
     ceiling_files: frozenset = frozenset()
     labels: frozenset = frozenset()
     agent_state: str | None = None
+    type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,7 @@ def decide(tickets, leases, now, tiers=tuple(DEFAULT_TIERS)):
 def _ready(ticket, taken, busy_files):
     return (
         ticket.card == "Todo"
+        and ticket.type in TICKET_TYPES
         and ticket.milestone is not None
         and not ticket.open_blockers
         # The operator holds a ticket with the label or the card state; a hand start skips this check.

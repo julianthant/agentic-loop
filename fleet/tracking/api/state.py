@@ -6,7 +6,7 @@ from threading import Lock
 from time import time
 
 from fleet.github.cards import CARD_FIELDS, CardFieldError
-from fleet.store import StoreError, open_project
+from fleet.store import DecisionsStore, StoreError, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 from .cards import Cards
@@ -43,6 +43,7 @@ class Tracking:
         self._check_locks = {kind: Lock() for kind in ("loop", "accounts")}
         self.card_writer = card_writer
         self.accounts = AccountsStore(accounts_database) if accounts_database is not None else None
+        self.decisions = DecisionsStore(accounts_database) if accounts_database is not None else None
 
     def project(self, repo):
         if repo not in self.projects:
@@ -112,6 +113,8 @@ class Tracking:
             return self.check_state(route)
         if route == "status":
             return self.status()
+        if route == "decisions":
+            return self.decision_list()
         if route == "leases":
             if number is None:
                 return self.leases(repo)
@@ -147,6 +150,9 @@ class Tracking:
                       "usage": [asdict(row) for row in self.accounts.list_accounts()]}
         return state
 
+    def decision_list(self):
+        return [] if self.decisions is None else [asdict(row) for row in self.decisions.list_decisions()]
+
     def write_check(self, kind, result=None):
         if self.accounts is None:
             raise APIError(503, "Check store unavailable")
@@ -178,6 +184,7 @@ class Tracking:
         try:
             for kind in ("loop", "accounts"):
                 yield (kind, None), self.check_state(kind)
+            yield ("decisions", None), self.decision_list()
         except AccountsStoreError:
             yield ("checks_health", None), {"error": "Check store unavailable"}
         else:

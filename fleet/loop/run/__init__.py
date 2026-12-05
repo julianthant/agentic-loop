@@ -7,11 +7,12 @@ from time import time
 from fleet.accounts.pick import pick_seat
 from fleet.accounts.usage import check_if_due
 from fleet.loop.decide import decide
+from fleet.loop.mail import check_mail
 from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.jobs import Jobs
-from fleet.store import Lease, LeaseSession, StoreError, open_project
+from fleet.store import DecisionsStore, Lease, LeaseSession, StoreError, open_project
 
 INTERVAL = 60
 POLL = 1
@@ -58,6 +59,9 @@ class Loop:
         for host, orca in self.orcas.items():
             self.jobs.submit(("ping", host), partial(self._ping, host, orca))
         self._check_accounts()
+        if self.local_host in self.orcas:  # the loop's own tab owns the Run, so its mail is on the local host
+            self.jobs.submit(("mail",), partial(check_mail, self.orcas[self.local_host],
+                                                DecisionsStore(self.accounts.path), self.log))
         project_leases = {}
         for project in self.projects:
             try:

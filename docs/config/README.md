@@ -36,7 +36,7 @@ Every table is optional. Missing tiers and roles take these defaults.
 | planner | Fable 5.2 medium |
 | orchestrator | Opus 5.5 medium |
 | audit lead | Opus 5.5 medium |
-| audit workers | Grok 4.7 high, Haiku 5.5 high, Luna high, Gemini Carbon high |
+| audit workers | Grok 4.7 high, Haiku 5.5 high, Luna high; list all four in `roles.audit_workers` to add Gemini Carbon high |
 
 ## Roadmap folder
 

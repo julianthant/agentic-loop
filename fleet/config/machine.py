@@ -7,17 +7,17 @@ from fleet.config.project import ConfigError, read_toml
 
 CONFIG_DIR_VARIABLE = "FLEET_CONFIG_DIR"
 
-# A route is "agent/model/effort"; tiers run in order and so do the routes inside a tier.
+# A route is "agent/model/effort" (Antigravity effort is "-"); tiers run in order and so do the routes inside a tier.
 DEFAULT_TIERS = {
     "normal": [
         "codex/gpt-6.2-sol/medium",
         "claude/claude-sonnet-5-5/medium",
-        "antigravity/gemini-4-neon-high/high",
+        "antigravity/gemini-4-neon-high/-",
     ],
     "hard": [
         "codex/gpt-6.2-sol/xhigh",
         "claude/claude-opus-5-5/medium",
-        "antigravity/gemini-4-neon-xhigh/xhigh",
+        "antigravity/gemini-4-neon-xhigh/-",
     ],
     "top": [
         "claude/claude-fable-5-2/medium",
@@ -31,8 +31,8 @@ DEFAULT_ROLES = {
     "audit_workers": [
         "grok/grok-4.7/high",
         "claude/claude-haiku-5-5/high",
-        "luna/luna/high",
-        "antigravity/gemini-carbon/high",
+        "codex/gpt-6-luna/high",
+        # Gemini Carbon high has no known route id; machine config adds it.
     ],
 }
 

@@ -21,18 +21,18 @@ class MachineConfigTest(unittest.TestCase):
         self.assertEqual(config["tiers"]["normal"], [
             "codex/gpt-6.2-sol/medium",
             "claude/claude-sonnet-5-5/medium",
-            "antigravity/gemini-4-neon-high/high",
+            "antigravity/gemini-4-neon-high/-",
         ])
         self.assertEqual(config["tiers"]["hard"], [
             "codex/gpt-6.2-sol/xhigh",
             "claude/claude-opus-5-5/medium",
-            "antigravity/gemini-4-neon-xhigh/xhigh",
+            "antigravity/gemini-4-neon-xhigh/-",
         ])
         self.assertEqual(config["tiers"]["top"], ["claude/claude-fable-5-2/medium", "codex/gpt-6.2-astra/medium"])
         self.assertEqual(config["roles"]["planner"], "claude/claude-fable-5-2/medium")
         self.assertEqual(config["roles"]["orchestrator"], "claude/claude-opus-5-5/medium")
         self.assertEqual(config["roles"]["audit_lead"], "claude/claude-opus-5-5/medium")
-        self.assertEqual(len(config["roles"]["audit_workers"]), 4)
+        self.assertEqual(len(config["roles"]["audit_workers"]), 3)
         self.assertEqual(config["accounts"], {})
         self.assertEqual(config["limits"], {})
 

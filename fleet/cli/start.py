@@ -17,12 +17,13 @@ from fleet.loop.decide import TICKET_TYPES, Action
 from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.binding import coordinator, require_run
-from fleet.loop.run.inputs import TrackingClient, read_ticket
+from fleet.loop.run.inputs import TrackingClient, read_ticket, unknown_tier
 from fleet.orca import Orca
 from fleet.store import open_project
 from fleet.store.accounts import AccountsStore
 
 WAITING = 75  # EX_TEMPFAIL: no free seat on the route; run the command again later
+RELAY_TIMEOUT = 600  # a start makes a worktree and launches an agent, each inside the adapter's own timeout
 
 
 class Refused(RuntimeError):
@@ -70,7 +71,23 @@ def route_arg(value):
     return value
 
 
+def relay(args):
+    """Rerun this command in a plain terminal: Orca lets no agent's terminal act as the loop's, which a start must."""
+    # The plain terminal has neither this directory nor this environment, so the checkout and tracking travel as arguments.
+    command = [sys.executable, str(Path(sys.argv[0]).resolve()), *sys.argv[1:],
+               "--project", str(args.project.resolve()), "--tracking", args.tracking]
+    code, output = Orca(environment="local").terminal_output(["sh", "-c", 'exec "$@" 2>&1', "fleet", *command], RELAY_TIMEOUT)
+    print(output, end="", file=sys.stdout if code == 0 else sys.stderr)
+    return code
+
+
 def guarded(args, action):
+    if os.environ.get("ORCA_AGENT_LAUNCH_TOKEN"):  # Orca gives this to an agent's terminal only
+        try:
+            return relay(args)
+        except (RuntimeError, OSError) as error:
+            print(f"fleet {args.verb}: {error}", file=sys.stderr)
+            return 1
     try:
         result = action(args, controls(args))
     except Waiting as waiting:
@@ -98,7 +115,7 @@ def controls(args):
 def find_ticket(c, number):
     for row in c.tracking.issues(c.project.repository):
         if row["number"] == number:
-            ticket, info = read_ticket(row)
+            ticket, info = read_ticket(row, c.machine["tiers"])
             if ticket.open:
                 return ticket, info
     raise Refused(f"#{number} is not an open issue in {c.project.repository}")
@@ -132,6 +149,8 @@ def start(c, number, route=None, host=None):
                       "only a Task or Bug issue starts")
     if coder_lease(c, number):
         raise Refused(f"#{number} already has a coder; use fleet restart")
+    if reason := unknown_tier(ticket.tier, c.machine["tiers"]):
+        raise Waiting(reason)
     # A start needs its own claim token, as the loop's do: the card's claim and Orca's request key carry it.
     # A rerun after a crash reuses the claim on the card, so Orca replays the first worker.
     seat = actions.claimed_seat(info.agent, c.accounts.list_accounts(), ticket.tier)

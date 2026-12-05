@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from fleet.config.machine import DEFAULT_TIERS
 from fleet.loop.decide import Ticket
 
 TIMEOUT = 5
@@ -67,16 +68,27 @@ def _branch(body):
     return (match.group(1) or match.group()).strip() if match else None
 
 
+# Tier lines written before Fleet named its tiers give an area, then a difficulty: `backend, not multi-step`.
+LEGACY_TIERS = {"hard": "hard", "not multi-step": "normal", "easy": "normal", "simple": "normal",
+                "backend": "normal", "ui": "normal", "docs": "normal"}
+
+
 def _tier_and_kind(body, tiers):
-    """Take the first configured tier name on the Tier line, so `Tier: backend, hard` reads as hard."""
-    line = _line(body, "Tier")
-    words = re.findall(r"[\w-]+", (line or "").casefold())
-    tier = next((word for word in words if word in tiers), words[0] if words else "normal")
-    kind = (_line(body, "Kind") or ("ui" if "ui" in words else "backend")).casefold()
+    """Read the Tier line as a configured tier, the last part first; a line that names none stays as written."""
+    line = (_line(body, "Tier") or "normal").casefold()
+    parts = [part.strip() for part in line.split(",")]
+    names = [name for part in reversed(parts) for name in (part, LEGACY_TIERS.get(part))]
+    tier = next((name for name in names if name in tiers), line)
+    kind = (_line(body, "Kind") or ("ui" if "ui" in parts else "backend")).casefold()
     return tier, kind
 
 
-def read_ticket(row, tiers=()):
+def unknown_tier(tier, tiers):
+    """Why a ticket on tier cannot start, or None when the tier is configured."""
+    return None if tier in tiers else f"unknown tier {tier!r}; the tiers are {', '.join(tiers)}"
+
+
+def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
     """Return decide's Ticket and its TicketInfo for one tracking issue row; tiers are the configured names."""
     number = row["number"]
     card = row.get("card") or {}

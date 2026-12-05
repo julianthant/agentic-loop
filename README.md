@@ -117,11 +117,23 @@ host or, for `fleet start`, any project host, reads tickets from the tracking AP
 `http://127.0.0.1:8790`) and prints a JSON receipt. With no free seat it prints `waiting:` with one
 reason per route and exits 75; run it again later.
 
+`fleet start`, `fleet restart` and `fleet reroute` act as the loop's terminal, and Orca lets no
+agent's terminal act as another. Run from an agent's terminal, such as the orchestrator's, each
+one reruns itself in a plain terminal that Fleet opens through Orca and closes again, and prints
+that run's output and exit code. The rerun gets the checkout and tracking URL as arguments and
+everything else, such as `FLEET_API_TOKEN` and `FLEET_CONFIG_DIR`, from a plain terminal's
+environment, so set those in the shell profile.
+
 - `fleet start <n> [--route <agent/model/effort>] [--host <key>]` does the loop's start by hand,
   on the first free route of the ticket's tier or only on the named route, across the project's
   hosts or only on the named one. A remote seat starts through the same paired-host custody as
   the loop's. It needs the loop's bound Run and works while the loop is paused. It refuses a
   ticket that has a coder, and an issue whose type is not Task or Bug.
+- A `Tier:` line names a configured tier (`normal`, `hard`, `top` unless the machine configuration
+  changes them). Lines written before those names read by their last part: `backend, hard` is
+  `hard`; `backend, not multi-step`, `backend, easy`, `UI, simple`, `backend`, `UI` and `docs` are
+  `normal`; a missing line is `normal`. Any other line, such as `research`, starts nowhere: the
+  loop and `fleet start` report `waiting: unknown tier '<line>'; the tiers are ...`.
 - `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, stops the
   old one and raises `restarts`, leaving one live coder. It refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the tier or route on the lease (a route
@@ -173,7 +185,8 @@ Run `fleet start <n>` to launch a canary by hand. Restart the loop without pause
 automatic actions.
 
 - Start: write the claim to the card's Agent text (a claim token, host, route and a hash of the
-  account) and set Agent state to Coding, find or create the ticket's worktree on
+  account) and set Agent state to Coding, find or create the ticket's worktree (a create whose
+  outcome Orca does not know is joined by the request id Orca names, never made twice) on
   its `Branch:` line on the seat's host (the branch is the backticked name or the first word, so
   ``Branch: `task/x`. PR into main.`` reads as `task/x`), and start the coder on the first free route of its
   `Tier:` across the project's configured hosts, with a brief that

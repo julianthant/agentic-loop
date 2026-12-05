@@ -13,6 +13,7 @@ class FakeOrca:
         self.failures = set()
         self.worktrees = {}
         self.down = False
+        self.terminal_replies = []  # (exit code, output) for each terminal_output, in order
         self.inbox = []  # messages read_mail returns once, in Orca's full shape
         self.sent = {}  # request key to the message id of its first send or reply
         self.reads = {}  # request key to the batch its first read took
@@ -103,6 +104,10 @@ class FakeOrca:
         self.record("ping", timeout=timeout)
         return {}
 
-    def ensure_worktree(self, *, repo, branch, base, request):
-        self.record("ensure_worktree", repo=repo, branch=branch, base=base, request=request)
+    def terminal_output(self, argv, timeout):
+        self.record("terminal_output", argv=argv, timeout=timeout)
+        return self.terminal_replies.pop(0)
+
+    def ensure_worktree(self, *, repo, branch, base):
+        self.record("ensure_worktree", repo=repo, branch=branch, base=base)
         return self.worktrees.setdefault(branch, f"{repo}-worktrees/{branch}")

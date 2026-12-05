@@ -116,6 +116,12 @@ class StartTest(LoopCase):
         self.assertTrue(result["actions"][0]["state"].startswith("waiting: "))
         self.assertEqual(self.orcas["mac"].workers, [])
 
+    def test_an_unknown_tier_waits_and_names_the_tiers(self):
+        self.tracking.rows = [row(body="Tier: operator live run")]
+        [action] = self.check()["actions"]
+        self.assertEqual(action["state"], "waiting: unknown tier 'operator live run'; the tiers are normal, hard")
+        self.assertEqual((self.orcas["mac"].workers, self.tracking.cards), ([], []))
+
     def test_one_free_seat_goes_to_one_ticket(self):
         self.loop.machine = MACHINE | {"limits": {"acct-mac": {"sessions": 1}}}
         self.tracking.rows = [row(1), row(2, body="Branch: task/b")]

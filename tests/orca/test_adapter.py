@@ -261,9 +261,9 @@ class CommandLineTest(unittest.TestCase):
                           request="4-coder-1", run="run_1", account="active")
         orca.send_mail(to="t", kind="question", subject="s", body="b", request="4-mail")
         orca.reply("m1", "b", request="4-reply")
-        orca.ensure_worktree(repo="/repo", branch="task/a", base="main", request="4-worktree")
+        orca.ensure_worktree(repo="/repo", branch="task/a", base="main")
         keys = [argv[argv.index("--retry-request") + 1] for argv in runner.calls if "--retry-request" in argv]
-        self.assertEqual(len(keys), 4)
+        self.assertEqual(len(keys), 3)
         for key in keys:
             self.assertRegex(key, uuid)
 
@@ -288,16 +288,18 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual((runner.calls[0], timeouts), (["orca", "status", "--json"], [5]))
 
 
-def fail(code):
-    return 1, json.dumps({"ok": False, "error": {"code": code}})
+def fail(code, **data):
+    return 1, json.dumps({"ok": False, "error": {"code": code, "data": data}})
 
 
+CREATE = ["orca", "worktree", "create", "--repo", "path:/repo", "--name", "task/a", "--branch", "task/a",
+          "--base-branch", "main", "--no-parent", "--setup", "skip"]
 SHOW = ["orca", "worktree", "show", "--worktree", "branch:task/a", "--json"]
 
 
 class WorktreeTest(unittest.TestCase):
     def ensure(self, runner):
-        return Orca(runner).ensure_worktree(repo="/repo", branch="task/a", base="main", request="r1")
+        return Orca(runner).ensure_worktree(repo="/repo", branch="task/a", base="main")
 
     def test_an_existing_worktree_is_returned_and_never_recreated(self):
         runner = Runner(ok({"worktree": {"path": "/wt/a", "isMainWorktree": False}}))
@@ -307,15 +309,32 @@ class WorktreeTest(unittest.TestCase):
     def test_a_missing_worktree_is_created_once_from_base(self):
         runner = Runner(fail("selector_not_found"), ok({}), ok({"worktree": {"path": "/wt/a"}}))
         self.assertEqual(self.ensure(runner), "/wt/a")
-        self.assertEqual(runner.calls[1], [
-            "orca", "worktree", "create", "--repo", "path:/repo", "--name", "task/a", "--branch", "task/a",
-            "--base-branch", "main", "--no-parent", "--setup", "skip", "--retry-request", retry_id("r1"), "--json"])
+        # Orca refuses a retry request it never issued, so a first create carries none.
+        self.assertEqual(runner.calls[1], [*CREATE, "--json"])
+
+    def test_a_create_with_an_unknown_outcome_is_joined_by_the_request_orca_named(self):
+        runner = Runner(fail("selector_not_found"), fail("runtime_timeout", requestId="orca-request", retrySafe=True), ok({}),
+                        ok({"worktree": {"path": "/wt/a"}}))
+        self.assertEqual(self.ensure(runner), "/wt/a")
+        self.assertEqual(runner.calls[2], [*CREATE, "--retry-request", "orca-request", "--json"])
+
+    def test_a_request_orca_no_longer_replays_creates_nothing_more(self):
+        runner = Runner(fail("selector_not_found"), fail("runtime_timeout", requestId="orca-request", retrySafe=True),
+                        fail("retry_not_replayable"), ok({"worktree": {"path": "/wt/a"}}))
+        self.assertEqual(self.ensure(runner), "/wt/a")
+        self.assertEqual(len(runner.calls), 4)
+
+    def test_a_refused_create_is_not_retried(self):
+        runner = Runner(fail("selector_not_found"), fail("invalid_argument", requestId="orca-request"))
+        with self.assertRaises(OrcaError):
+            self.ensure(runner)
+        self.assertEqual(len(runner.calls), 2)
 
     def test_relative_checkout_is_resolved_on_the_paired_host_before_creation(self):
         runner = PairedRunner(fail("selector_not_found"), (0, "/checkouts/projects/app\n"), ok({}),
                               ok({"worktree": {"path": "/wt/a"}}))
         orca = Orca(runner, environment="paired-host")
-        self.assertEqual(orca.ensure_worktree(repo="projects/app", branch="task/a", base="main", request="r1"), "/wt/a")
+        self.assertEqual(orca.ensure_worktree(repo="projects/app", branch="task/a", base="main"), "/wt/a")
         [create] = [argv for argv in runner.calls if argv[1:3] == ["worktree", "create"]]
         self.assertEqual(create[create.index("--repo") + 1], "path:/checkouts/projects/app")
         self.assertEqual(create[-3:], ["--environment", "paired-host", "--json"])

@@ -11,7 +11,7 @@ from fleet.loop.decide import decide
 from fleet.loop.mail import check_mail
 from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
-from fleet.loop.run.inputs import TrackingError, read_ticket
+from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
 from fleet.loop.run.jobs import Jobs
 from fleet.store import DecisionsStore, Lease, LeaseSession, StoreError, open_project
 
@@ -128,6 +128,8 @@ class Loop:
         key = (project.repository, action.kind, action.issue, action.role, action.attempt)
         if action.needs_decision:
             return "needs a decision"
+        if action.kind == "start" and (reason := unknown_tier(action.tier, self.machine["tiers"])):
+            return f"waiting: {reason}"
         down = self._down()
         claim = actions.read_claim(info.agent) if action.kind == "start" else None
         host = lease.session.host if lease else None

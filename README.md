@@ -135,7 +135,9 @@ planner start for the same issue, or audit or ticket check on the same UTC day, 
 
 `fleet.loop.decide.decide(tickets, leases, now)` returns the actions for one loop check and runs
 none of them. It starts a ready ticket: open, card in Todo, a milestone, no open blocker, no live
-lease and no over-ceiling file shared with a live ticket. It prompts a coder whose lease is 10
+lease and no over-ceiling file shared with a live ticket. A ticket labelled `later`, or whose card
+Agent state is `Needs you`, is held: the loop never starts it and the roadmap page shows it as Held
+instead of Todo. `fleet start <n>` still starts a held ticket by hand. It prompts a coder whose lease is 10
 minutes old, once, and restarts a coder whose lease is 15 minutes old. The third restart with no
 new commit moves the ticket up a tier; at the top tier the restart is marked for a decision.
 Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and

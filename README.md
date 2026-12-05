@@ -256,6 +256,8 @@ from the API.
   accounts** (a fresh usage read), the countdown to the next GitHub read and whether the stream
   is live; below it, counts of tickets in flight, needing you,
   blocked, available and held, tickets closed, open issues and strays.
+- **Who** column: the newest lease on two lines, role and short model on top, then account, host,
+  lease age and restarts; the full route is the tooltip and an age past 10 minutes turns amber.
 - **Strays**: open issues with no card or no milestone, which the loop cannot see.
 - Red staging or production CI until a green run follows.
 - **Now**: tickets with work on them by milestone, with the Code → Task CI → Review → Merge track

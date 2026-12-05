@@ -15,10 +15,28 @@ export const isFeature = (row: Row) => row.type?.name === 'Feature' || row.sub_i
 export const newestLease = (row: Row): Lease | undefined => [...row.leases].sort((a, b) => b.updated_at - a.updated_at)[0]
 const byNumber = (a: Row, b: Row) => a.number - b.number
 
-// One line for a lease: role, route, account, host, age and restarts.
-export const whoLine = (l: Lease, now: number) =>
-  [l.role, l.session?.route, l.session?.account, l.session?.host, `lease ${ago(l.updated_at, now)}`, l.restarts > 0 && `${l.restarts} restarts`]
-    .filter(Boolean).join(' · ')
+// "claude-sonnet-5-5" -> "Sonnet 5.5": drop the agent word, join digit runs with a dot, capitalise the rest.
+const shortModel = (model: string, agent: string) =>
+  model.replace(new RegExp(`^${agent}-`, 'i'), '').split('-').reduce<string[]>((out, w) => {
+    if (/^\d+$/.test(w) && /^[\d.]+$/.test(out[out.length - 1] ?? 'x')) out[out.length - 1] += `.${w}`
+    else out.push(/^\d/.test(w) ? w : w[0].toUpperCase() + w.slice(1))
+    return out
+  }, []).join(' ')
+
+export const STALE_LEASE = 600 // seconds; the prompt age after which a lease reads as stale
+
+// Two lines for a lease: `top` role and model; `items` account, host, age and restarts, each kept whole; `route` for the tooltip.
+export function whoParts(l: Lease, now: number) {
+  const [agent = '', model, effort] = (l.session?.route ?? '').split('/')
+  const role = l.role[0].toUpperCase() + l.role.slice(1)
+  const top = [role, [model && shortModel(model, agent), effort].filter(Boolean).join(' ')].filter(Boolean).join(' · ')
+  const age = ago(l.updated_at, now)
+  const items = [
+    l.session?.account?.replace(new RegExp(`^${agent}-`), ''), l.session?.host, age,
+    l.restarts > 0 && `${l.restarts} restart${l.restarts === 1 ? '' : 's'}`,
+  ].filter((x): x is string => !!x)
+  return { top, items, ageIndex: items.indexOf(age), stale: now - l.updated_at > STALE_LEASE, route: l.session?.route }
+}
 
 // Needs you first, then a lease or In Progress card, then Held (the rule the loop uses), then open blockers.
 export function kindOf(row: Row): Kind {

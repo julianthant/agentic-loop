@@ -1,0 +1,148 @@
+import json
+import unittest
+
+from fleet.orca import Orca, OrcaError
+
+START_RECEIPT = {
+    "dispatchId": "ctx_1",
+    "effects": [
+        {"kind": "terminal", "role": "setup", "id": "term_setup"},
+        {"kind": "terminal", "role": "agent", "id": "term_agent"},
+    ],
+}
+
+
+class Runner:
+    """Records each command line and answers with queued replies."""
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    def __call__(self, argv, timeout):
+        self.calls.append(argv)
+        reply = self.replies.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+
+def ok(result):
+    return 0, json.dumps({"ok": True, "result": result})
+
+
+class CommandLineTest(unittest.TestCase):
+    def test_start_worker_starts_then_titles_the_tab(self):
+        runner = Runner(ok(START_RECEIPT), ok({}))
+        started = Orca(runner).start_worker(
+            worktree="/work/t1", agent="codex", model="sol", effort="medium",
+            brief="Do it", title="#4 coder · sol", request="4-coder-1", run="run_1",
+        )
+        self.assertEqual(started, {"dispatch": "ctx_1", "terminal": "term_agent"})
+        self.assertEqual(runner.calls, [
+            ["orca", "orchestration", "worker-start", "--spec", "Do it", "--worktree", "path:/work/t1",
+             "--agent", "codex", "--model", "sol", "--effort", "medium", "--retry-request", "4-coder-1",
+             "--run", "run_1", "--full", "--json"],
+            ["orca", "terminal", "rename", "--terminal", "term_agent", "--title", "#4 coder · sol", "--json"],
+        ])
+
+    def test_start_without_effort_or_run_leaves_the_flags_out(self):
+        runner = Runner(ok(START_RECEIPT), ok({}))
+        Orca(runner).start_worker(worktree="/w", agent="antigravity", model="neon", effort=None,
+                                  brief="b", title="t", request="k")
+        self.assertEqual(runner.calls[0], [
+            "orca", "orchestration", "worker-start", "--spec", "b", "--worktree", "path:/w",
+            "--agent", "antigravity", "--model", "neon", "--retry-request", "k", "--full", "--json",
+        ])
+
+    def test_start_needs_a_request_key(self):
+        with self.assertRaises(ValueError):
+            Orca(Runner()).start_worker(worktree="/w", agent="a", model="m", effort=None,
+                                        brief="b", title="t", request="")
+
+    def test_start_receipt_without_one_agent_terminal_fails(self):
+        runner = Runner(ok({"dispatchId": "ctx_1", "effects": []}))
+        with self.assertRaises(OrcaError):
+            Orca(runner).start_worker(worktree="/w", agent="a", model="m", effort=None,
+                                      brief="b", title="t", request="k")
+
+    def test_send_text_submits_it(self):
+        runner = Runner(ok({}))
+        Orca(runner).send_text("term_1", "Update your lease.")
+        self.assertEqual(runner.calls, [
+            ["orca", "terminal", "send", "--terminal", "term_1", "--text", "Update your lease.", "--enter", "--json"],
+        ])
+
+    def test_list_workers_follows_every_page(self):
+        runner = Runner(ok({"workers": [{"dispatchId": "ctx_1"}], "nextCursor": "c2"}),
+                        ok({"workers": [{"dispatchId": "ctx_2"}]}))
+        workers = Orca(runner).list_workers("run_1")
+        self.assertEqual([w["dispatchId"] for w in workers], ["ctx_1", "ctx_2"])
+        self.assertEqual(runner.calls, [
+            ["orca", "orchestration", "worker-list", "--run", "run_1", "--limit", "100", "--json"],
+            ["orca", "orchestration", "worker-list", "--run", "run_1", "--limit", "100", "--cursor", "c2", "--json"],
+        ])
+
+    def test_stop_worker(self):
+        runner = Runner(ok({"processAction": "closed_agent_terminal"}))
+        self.assertEqual(Orca(runner).stop_worker("ctx_1"), {"processAction": "closed_agent_terminal"})
+        self.assertEqual(runner.calls, [["orca", "orchestration", "worker-stop", "--dispatch", "ctx_1", "--json"]])
+
+    def test_rename_tab(self):
+        runner = Runner(ok({}))
+        Orca(runner).rename_tab("term_1", "fleet loop")
+        self.assertEqual(runner.calls, [["orca", "terminal", "rename", "--terminal", "term_1", "--title", "fleet loop", "--json"]])
+
+    def test_read_tail_reads_the_rendered_screen(self):
+        runner = Runner(ok({"terminal": {"tail": ["a", "b"]}}))
+        self.assertEqual(Orca(runner).read_tail("term_1", lines=40), ["a", "b"])
+        self.assertEqual(runner.calls, [
+            ["orca", "terminal", "read", "--terminal", "term_1", "--screen", "--limit", "40", "--json"],
+        ])
+
+    def test_open_terminal_returns_its_handle(self):
+        runner = Runner(ok({"terminal": {"handle": "term_9"}}))
+        handle = Orca(runner).open_terminal(worktree="/repo", title="fleet loop", command="fleet loop")
+        self.assertEqual(handle, "term_9")
+        self.assertEqual(runner.calls, [
+            ["orca", "terminal", "create", "--worktree", "path:/repo", "--title", "fleet loop",
+             "--command", "fleet loop", "--json"],
+        ])
+
+    def test_environment_and_command_reach_every_call(self):
+        runner = Runner(ok({}))
+        Orca(runner, command="/opt/orca", environment="host2").rename_tab("term_1", "x")
+        self.assertEqual(runner.calls[0][0], "/opt/orca")
+        self.assertEqual(runner.calls[0][-3:], ["--environment", "host2", "--json"])
+
+
+class ResultTest(unittest.TestCase):
+    def assert_fails(self, reply):
+        with self.assertRaises(OrcaError):
+            Orca(Runner(reply)).stop_worker("ctx_1")
+
+    def test_nonzero_exit_fails_even_with_ok_json(self):
+        self.assert_fails((1, json.dumps({"ok": True, "result": {}})))
+
+    def test_ok_must_be_literally_true(self):
+        for value in (False, "true", 1, None):
+            with self.subTest(ok=value):
+                self.assert_fails((0, json.dumps({"ok": value, "result": {}})))
+
+    def test_bad_json_fails(self):
+        self.assert_fails((0, "not json"))
+        self.assert_fails((0, "[]"))
+
+    def test_timeout_fails(self):
+        self.assert_fails(TimeoutError("timed out after 1 s"))
+
+    def test_missing_command_fails(self):
+        self.assert_fails(FileNotFoundError("orca"))
+
+    def test_error_text_reaches_the_caller(self):
+        with self.assertRaisesRegex(OrcaError, "no such dispatch"):
+            Orca(Runner((1, json.dumps({"ok": False, "error": {"message": "no such dispatch"}})))).stop_worker("x")
+
+
+if __name__ == "__main__":
+    unittest.main()

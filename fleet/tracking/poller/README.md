@@ -1,0 +1,28 @@
+# GitHub poller
+
+Pass loaded project configs and a `GitHubTransport(token)` to `Poller`. Tracking owns the token
+and supplies the poller's stop event. `run(stop)` polls each project independently until the event
+is set. `poll()` performs one pass over due projects, and `poll(repository)` selects a single project.
+Provide a clock returning Unix seconds and a transport returning `Response(status, headers, data)`
+to drive polling without a network connection.
+
+`snapshot(repository)` returns one sample per source. Issues, pull requests, workflow runs and
+milestones use numeric keys. Branch heads map branch names to commit SHAs. The issue and pull
+request samples include all open records and up to 100 recently updated records. Workflow runs
+include the newest 100 repository runs and up to 100 runs of the configured release workflow
+on each configured release branch. Issue details are keyed by issue number and contain card
+fields from the configured board, the parent, sub-issues and blockers. When GraphQL fails, the
+detail sample keeps results that match the latest REST rows and reports the incomplete read.
+A sample stays stale until its first good read and becomes stale again at 30 seconds.
+
+`status()` reports each project's next poll attempt, rolling hourly counted calls, REST 304s,
+GraphQL points, GitHub's observed remaining quota and reset, and any shared cooldown. The
+standard interval is three seconds. It widens to twelve seconds when either budget falls below
+the floor and returns to three seconds after recovery. The poller stops sending requests for a
+depleted budget or during a shared cooldown. Each authenticated REST 304 refreshes its cached
+page without using primary quota. GraphQL work starts only for rows newly seen or changed in
+REST, including unfinished reads of those rows.
+
+Conditional requests still add request traffic. Several active projects on one token can
+trigger GitHub's secondary rate limit even when most REST responses are 304s. The poller honors
+retry instructions and reports a shared cooldown in `status()`.

@@ -1,0 +1,140 @@
+"""Per-project scheduling and snapshots for GitHub reads."""
+
+from copy import deepcopy
+from dataclasses import dataclass, replace
+from http.client import HTTPException
+from threading import Lock, Thread
+from time import time
+
+from .details import IssueDetails
+from .quota import PollUnavailable, Quota
+from .rest import RepositoryReads
+from .transport import GitHubTransport, Response
+
+__all__ = ["GitHubTransport", "Poller", "Response"]
+
+INTERVAL = 3
+SLOW_INTERVAL = 12
+STALE_AFTER = 30
+SOURCES = ("issues", "pulls", "heads", "runs", "milestones")
+
+
+@dataclass(frozen=True)
+class Sample:
+    data: object = None
+    last_good_at: float | None = None
+    error: str | None = None
+
+    def snapshot(self, now):
+        age = None if self.last_good_at is None else max(0, now - self.last_good_at)
+        return {
+            "data": deepcopy(self.data),
+            "last_good_at": self.last_good_at,
+            "age_seconds": age,
+            "stale": age is None or age >= STALE_AFTER,
+            "error": self.error,
+        }
+
+
+class ProjectPoll:
+    def __init__(self, project, transport, quota, now):
+        self.reads = RepositoryReads(project, transport, quota)
+        self.details = IssueDetails(project, transport, quota)
+        self.samples = {source: Sample() for source in (*SOURCES, "issue_details")}
+        self.next_at = now
+        self.poll_lock = Lock()
+        self.state_lock = Lock()
+
+    def snapshot(self, now):
+        with self.state_lock:
+            samples = self.samples.copy()
+        return {name: sample.snapshot(now) for name, sample in samples.items()}
+
+    def publish(self, **samples):
+        with self.state_lock:
+            self.samples.update(samples)
+
+    def scheduled_at(self):
+        with self.state_lock:
+            return self.next_at
+
+    def schedule(self, at):
+        with self.state_lock:
+            self.next_at = at
+
+
+class Poller:
+    """Construct with loaded project configs and an authenticated transport."""
+
+    def __init__(self, projects, transport, *, clock=time, hourly_limits=None, floor=250):
+        self._clock = clock
+        self._quota = Quota(clock, hourly_limits, floor)
+        self._projects = {
+            project["repository"]: ProjectPoll(project, transport, self._quota, clock())
+            for project in projects
+        }
+
+    def snapshot(self, repository):
+        return self._projects[repository].snapshot(self._clock())
+
+    def status(self):
+        budgets = self._quota.status()
+        return budgets | {
+            "next_poll_at": {name: project.scheduled_at() for name, project in self._projects.items()},
+        }
+
+    def poll(self, repository=None):
+        """Poll the due projects once, or select a single configured repository."""
+        projects = self._projects.values() if repository is None else (self._projects[repository],)
+        for project in projects:
+            self._poll_project(project)
+
+    def run(self, stop):
+        """Poll independently until the caller sets its threading.Event."""
+        threads = [Thread(target=self._run_project, args=(name, project, stop))
+                   for name, project in self._projects.items()]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+    def _run_project(self, name, project, stop):
+        while not stop.wait(max(0, project.scheduled_at() - self._clock())):
+            self.poll(name)
+
+    def _poll_project(self, project):
+        if not project.poll_lock.acquire(blocking=False):
+            return
+        try:
+            start = self._clock()
+            if start < project.scheduled_at():
+                return
+            project.schedule(start + INTERVAL)
+            issues = self._read(project, "issues")
+            for source in SOURCES[1:]:
+                project.publish(**{source: self._read(project, source)})
+            detail_sample = project.samples["issue_details"]
+            if issues.last_good_at is not None:
+                data, error = project.details.refresh(issues.data)
+                at = detail_sample.last_good_at if error else issues.last_good_at
+                detail_sample = Sample(data, at, error or issues.error)
+            project.publish(issues=issues, issue_details=detail_sample)
+            budgets = self._quota.status()
+            slow = any(budget["available"] < budget["floor"] or budget["retry_at"] is not None
+                       for budget in budgets.values())
+            project.schedule(start + (SLOW_INTERVAL if slow else INTERVAL))
+        except Exception as error:
+            project.publish(**{name: replace(sample, error=type(error).__name__)
+                               for name, sample in project.samples.items()})
+            project.schedule(max(project.scheduled_at(), self._clock() + INTERVAL))
+        finally:
+            project.poll_lock.release()
+
+    def _read(self, project, source):
+        try:
+            data = getattr(project.reads, source)()
+        except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError) as error:
+            before = project.samples[source]
+            message = str(error) if isinstance(error, PollUnavailable) else type(error).__name__
+            return Sample(before.data, before.last_good_at, message)
+        return Sample(data, self._clock())

@@ -2,7 +2,7 @@
 import type { Row } from './model.ts'
 
 export type LoopAction = { repository: string; issue: number; role: string; kind: string; state: string; tier?: string }
-export type LoopResult = { checked_at: number; next_check_at: number; actions: LoopAction[]; hosts_down: string[] }
+export type LoopResult = { checked_at: number; next_check_at: number; actions: LoopAction[]; hosts_down: string[]; paused?: boolean }
 export type Check = { request_id: number; pending: boolean; result: { checked_at: number } | null }
 export type LoopState = Omit<Check, 'result'> & { result: LoopResult | null }
 export type Window = { name: string; used_percent: number; resets_at: number | null }

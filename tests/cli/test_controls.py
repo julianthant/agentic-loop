@@ -30,6 +30,13 @@ audit_workers = ["grok/grok-fast/high", "claude/haiku/high"]
 
 [accounts]
 local_host = "mac"
+[accounts.acct-codex]
+orca_id = "provider-id"
+agent = "codex"
+hosts = ["mac"]
+
+[loop]
+paused = true
 
 [limits]
 acct-codex = {{ sessions = 1 }}
@@ -49,7 +56,9 @@ class ControlsTest(unittest.TestCase):
         config = directory / "config"
         config.mkdir()
         (config / "config.toml").write_text(MACHINE, encoding="utf-8")
-        AccountsStore(config / "accounts.sqlite3").record_pass(
+        self.accounts = AccountsStore(config / "accounts.sqlite3")
+        self.accounts.record_check("loop_run", {"checked_at": time(), "run": "run_fleet"})
+        self.accounts.record_pass(
             {AccountKey("mac", agent, f"acct-{agent}"): UsageReading(time(), ()) for agent in ("codex", "claude")},
             now=time())
         self.database = self.root / "roadmap" / "project.sqlite3"
@@ -75,7 +84,7 @@ class ControlsTest(unittest.TestCase):
     def starts(self):
         return [fields for name, fields in self.orca.calls if name == "start_worker"]
 
-    def test_start_seats_the_first_free_route_of_the_ticket_tier(self):
+    def test_manual_start_works_while_paused_and_seats_the_first_free_route(self):
         code, out, err = self.fleet("start", "7")
         self.assertEqual((code, err), (0, ""))
         [lease] = self.leases()
@@ -89,6 +98,15 @@ class ControlsTest(unittest.TestCase):
         self.assertEqual((len(token), host, route), (12, lease.session.host, SOL))
         self.assertIn(f"claim-{token}", self.starts()[0]["request"])
         self.assertEqual(self.starts()[0]["title"], "#7 coder · gpt-sol")
+        self.assertEqual((self.starts()[0]["run"], self.starts()[0]["account"]), ("run_fleet", "provider-id"))
+        self.assertEqual(lease.session.account, "acct-codex")
+
+    def test_manual_start_refuses_without_a_bound_run_before_claiming(self):
+        self.accounts.record_check("loop_run", {"checked_at": time() + 1, "run": None})
+        code, _, error = self.fleet("start", "7")
+        self.assertEqual(code, 1)
+        self.assertIn("no bound Fleet Run", error)
+        self.assertEqual((self.tracking.cards, self.orca.workers, self.leases()), ([], [], []))
 
     def test_a_rerun_after_a_crashed_start_reuses_the_claim_on_the_card(self):
         self.orca.fail_next("ensure_worktree")

@@ -44,11 +44,24 @@ class StartTest(LoopCase):
         self.assertEqual(orca.titles[orca.workers[0]["terminal"]], "#1 coder · gpt-sol")
         start = next(fields for name, fields in orca.calls if name == "start_worker")
         self.assertTrue(start["brief"].startswith("/goal "))
+        self.assertEqual((start["run"], start["account"]), ("run_fleet", "acct-mac"))
         [lease] = self.leases()
         self.assertEqual((lease.issue, lease.role, lease.session.dispatch), (1, "coder", "ctx_1"))
         self.assertTrue(self.tracking.cards[0][2].startswith("claim "))
         self.assertEqual(self.tracking.cards[1], (1, "stage", "Coding"))
         self.assertEqual(self.tracking.cards[-1], (1, "status", "In Progress"))
+
+    def test_paused_check_records_without_starting_restarting_or_prompting(self):
+        self.open_lease(issue=2, age=11 * 60)
+        self.open_lease(issue=3, age=16 * 60)
+        self.tracking.rows = [row(1), row(2, status="In Progress"), row(3, status="In Progress")]
+        self.loop.paused = True
+        result = self.check()
+        self.assertEqual(result["actions"], [])
+        self.assertTrue(result["paused"])
+        self.assertEqual(self.accounts.check_state("loop")["result"], result)
+        self.assertEqual(self.orcas["mac"].workers, [])
+        self.assertFalse(any(name == "send_text" for name, _ in self.orcas["mac"].calls))
 
     def test_a_crash_between_claim_and_start_leaves_one_worker_after_a_rerun(self):
         self.orcas["mac"].fail_next("ensure_worktree")
@@ -136,6 +149,7 @@ class LeaseTest(LoopCase):
         brief = next(fields["brief"] for name, fields in orca.calls if name == "start_worker")
         self.assertIn("continue from its next step", brief)
         self.assertEqual(lease.session.account, "acct-mac-2")
+        self.assertEqual((orca.workers[0]["run"], orca.workers[0]["account"]), ("run_fleet", "acct-mac-2"))
         self.check()
         self.assertEqual(len(orca.workers), 1)
 
@@ -171,7 +185,7 @@ class HostTest(LoopCase):
 
 class ForceCheckTest(LoopCase):
     def test_a_force_check_runs_before_the_interval(self):
-        loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, log=self.logs.append)
+        loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet", log=self.logs.append)
         stop = threading.Event()
         runner = threading.Thread(target=loop.run, args=(stop,), kwargs={"poll": 0.01})
         runner.start()

@@ -1,4 +1,5 @@
 import unittest
+from http.client import IncompleteRead
 from threading import Event, Thread
 
 from fleet.tracking.poller import Poller, Response
@@ -287,3 +288,61 @@ class PollerTest(unittest.TestCase):
         self.assertEqual(details["data"][7]["cards"], [card])
         self.assertEqual(details["data"][7]["blocked_by"], [left, right])
         self.assertEqual(self.github.graph_calls[1][1], {"id": "issue", "cursor": "more"})
+
+    def test_run_retries_after_a_transport_exception(self):
+        milestones_path = "/repos/sample/first/milestones?per_page=100&page=1&state=all"
+        for failure in (IncompleteRead(b"partial"), RuntimeError("unexpected")):
+            with self.subTest(failure=type(failure).__name__):
+                clock, github = Clock(), FakeGitHub()
+                poller = Poller([PROJECT], github, clock=clock)
+                repository = PROJECT["repository"]
+
+                def interrupted_read(_):
+                    github.serve(milestones_path, [{"number": 5}], '"recovered"')
+                    raise failure
+
+                github.replies[milestones_path] = interrupted_read
+                observations = []
+
+                class TwoPasses:
+                    def wait(self, seconds):
+                        if len(observations) == 2:
+                            return True
+                        observations.append((seconds, poller.snapshot(repository)))
+                        clock.now += seconds
+                        return False
+
+                poller.run(TwoPasses())
+
+                self.assertEqual([wait for wait, _ in observations], [0, 3])
+                failed = observations[1][1]
+                self.assertEqual(failed["milestones"]["error"], type(failure).__name__)
+                self.assertTrue(failed["milestones"]["stale"])
+                self.assertEqual(failed["pulls"]["error"], None if isinstance(failure, IncompleteRead) else "RuntimeError")
+                recovered = poller.snapshot(repository)["milestones"]
+                self.assertEqual(recovered["data"], {5: {"number": 5}})
+                self.assertIsNone(recovered["error"])
+                self.assertFalse(recovered["stale"])
+
+    def test_truncated_graphql_body_retries_without_discarding_the_rest_snapshot(self):
+        issue_path = "/repos/sample/first/issues?per_page=100&page=1&state=all&sort=updated&direction=desc"
+        issue = {"number": 7, "node_id": "issue"}
+        self.github.serve(issue_path, [issue], '"one"')
+        normal_graphql = self.github.graphql
+
+        def interrupted_read(query, variables):
+            self.github.graphql = normal_graphql
+            raise IncompleteRead(b"partial")
+
+        self.github.graphql = interrupted_read
+        repository = PROJECT["repository"]
+        self.poller.poll()
+        failed = self.poller.snapshot(repository)
+        self.assertEqual(failed["issues"]["data"], {7: issue})
+        self.assertTrue(failed["issue_details"]["stale"])
+
+        self.clock.now += 3
+        self.poller.poll()
+        finished = self.poller.snapshot(repository)["issue_details"]
+        self.assertEqual(set(finished["data"]), {7})
+        self.assertFalse(finished["stale"])

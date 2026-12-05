@@ -22,3 +22,7 @@ the floor and returns to three seconds after recovery. The poller stops sending 
 depleted budget or during a shared cooldown. Each authenticated REST 304 refreshes its cached
 page without using primary quota. GraphQL work starts only for rows newly seen or changed in
 REST, including unfinished reads of those rows.
+
+Conditional requests still add request traffic. Several active projects on one token can
+trigger GitHub's secondary rate limit even when most REST responses are 304s. The poller honors
+retry instructions and reports a shared cooldown in `status()`.

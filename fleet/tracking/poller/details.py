@@ -1,5 +1,7 @@
 """Read card fields and issue links only for new or changed REST issues."""
 
+from http.client import HTTPException
+
 from .quota import PollUnavailable
 
 BATCH_SIZE = 20
@@ -45,13 +47,13 @@ class IssueDetails:
             batch = pending[start:start + BATCH_SIZE]
             try:
                 nodes = self._batch([row["node_id"] for _, row in batch])
-            except (PollUnavailable, OSError, ValueError, KeyError, TypeError):
+            except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError):
                 error = "GitHub issue details batch unavailable"
                 break
             for (number, row), node in zip(batch, nodes, strict=True):
                 try:
                     self._ready[number] = row, self._details(row["node_id"], node)
-                except (PollUnavailable, OSError, ValueError, KeyError, TypeError):
+                except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError):
                     error = "GitHub issue details incomplete"
         return {number: detail for number, (_, detail) in self._ready.items()}, error
 

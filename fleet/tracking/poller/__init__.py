@@ -1,7 +1,8 @@
 """Per-project scheduling and snapshots for GitHub reads."""
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from http.client import HTTPException
 from threading import Lock, Thread
 from time import time
 
@@ -122,13 +123,17 @@ class Poller:
             slow = any(budget["available"] < budget["floor"] or budget["retry_at"] is not None
                        for budget in budgets.values())
             project.schedule(start + (SLOW_INTERVAL if slow else INTERVAL))
+        except Exception as error:
+            project.publish(**{name: replace(sample, error=type(error).__name__)
+                               for name, sample in project.samples.items()})
+            project.schedule(max(project.scheduled_at(), self._clock() + INTERVAL))
         finally:
             project.poll_lock.release()
 
     def _read(self, project, source):
         try:
             data = getattr(project.reads, source)()
-        except (PollUnavailable, OSError, ValueError, KeyError, TypeError) as error:
+        except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError) as error:
             before = project.samples[source]
             message = str(error) if isinstance(error, PollUnavailable) else type(error).__name__
             return Sample(before.data, before.last_good_at, message)

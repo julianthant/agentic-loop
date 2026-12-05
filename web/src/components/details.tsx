@@ -31,7 +31,7 @@ export function StageTrack({ row, compact }: { row: Row; compact?: boolean }) {
             <div className={cn('grid justify-items-center gap-1', compact ? 'w-12' : 'w-14')}>
               <span role="img" aria-label={name} className={cn('grid size-3.5 place-items-center rounded-full border-[1.5px] border-faint text-background',
                 state === 'done' && 'border-done bg-done', state === 'active' && 'border-run bg-run ring-3 ring-run-bg',
-                state === 'failed' && 'border-you bg-you ring-3 ring-you-bg')}>
+                state === 'failed' && 'border-blk bg-blk ring-3 ring-blk-bg')}>
                 {state === 'done' && <Check aria-hidden className="size-2.5" strokeWidth={3} />}
                 {state === 'failed' && <X aria-hidden className="size-2.5" strokeWidth={3} />}
               </span>

@@ -11,7 +11,7 @@ export const cn = (...names: (string | false | null | undefined)[]) => names.fil
 export function Mark({ kind, className }: { kind: Kind | 'done'; className?: string }) {
   return (
     <span aria-hidden className={cn('inline-grid size-4 shrink-0 place-items-center rounded-[4px] border-[1.5px] text-xs leading-none font-extrabold',
-      kind === 'run' && 'border-run bg-run', kind === 'you' && 'border-you bg-you text-[#1a1205]', kind === 'blk' && 'border-blk text-blk',
+      kind === 'run' && 'border-run bg-run', kind === 'you' && 'border-you bg-you text-[#1a1205]', kind === 'blk' && 'border-blk bg-blk-bg text-blk',
       kind === 'held' && 'border-dashed border-faint text-muted-foreground', kind === 'ready' && 'border-faint',
       kind === 'done' && 'border-done bg-done-bg text-done', className)}>
       {kind === 'you' && '!'}
@@ -49,7 +49,7 @@ export function StatusBadge({ kind }: { kind: Kind | 'done' }) {
 // Stacked bar of closed and open work by state, with a marked count for each part below it.
 export function StatusBar({ t, closed }: { t: Tally; closed: number }) {
   const seg: [Kind | 'done', number, string][] = [['done', closed, 'bg-done'], ['run', t.run, 'bg-run'], ['you', t.you, 'bg-you'],
-    ['blk', t.blk, 'bg-blk/70'], ['ready', t.ready, 'bg-faint/70'], ['held', t.held, 'bg-faint/35']]
+    ['blk', t.blk, 'bg-blk'], ['ready', t.ready, 'bg-faint/70'], ['held', t.held, 'bg-faint/35']]
   const parts = seg.filter(([, n]) => n > 0)
   return (
     <div className="grid gap-2">

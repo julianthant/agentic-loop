@@ -1,0 +1,110 @@
+"""Shared hourly budgets for all configured projects."""
+
+from collections import Counter, deque
+from threading import Lock
+
+DEFAULT_LIMITS = {"rest": 4000, "graphql": 4000}
+RESERVES = {"rest": 1, "graphql": 10}
+
+
+class PollUnavailable(RuntimeError):
+    pass
+
+
+def _header_int(headers, name):
+    try:
+        return int(headers[name])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+class Quota:
+    def __init__(self, clock, hourly_limits, floor):
+        self._clock = clock
+        self._limits = DEFAULT_LIMITS | (hourly_limits or {})
+        self._floor = floor
+        self._calls = {name: deque() for name in RESERVES}
+        self._counts = {name: Counter() for name in RESERVES}
+        self._in_flight = dict.fromkeys(RESERVES, 0)
+        self._remote = {name: (None, None) for name in RESERVES}
+        self._retry_at = 0
+        self._lock = Lock()
+
+    def _budget(self, name, now):
+        calls, counts = self._calls[name], self._counts[name]
+        while calls and calls[0][0] <= now - 3600:
+            _, cost = calls.popleft()
+            counts[cost] -= 1
+            if not counts[cost]:
+                del counts[cost]
+        not_modified = counts[0]
+        points = sum(cost * count for cost, count in counts.items())
+        remaining, reset_at = self._remote[name]
+        if reset_at is not None and reset_at <= now:
+            remaining = reset_at = None
+        available = self._limits[name] - points
+        if remaining is not None:
+            available = min(remaining, available)
+        return {
+            "counted_last_hour": len(calls) - not_modified,
+            "not_modified_last_hour": not_modified,
+            "points_last_hour": points,
+            "hourly_limit": self._limits[name],
+            "floor": self._floor,
+            "remaining": remaining,
+            "reset_at": reset_at,
+            "retry_at": self._retry_at if self._retry_at > now else None,
+            "available": max(0, available - self._in_flight[name]),
+        }
+
+    def status(self):
+        with self._lock:
+            now = self._clock()
+            return {name: self._budget(name, now) for name in RESERVES}
+
+    def request(self, name, read):
+        reserve = RESERVES[name]
+        with self._lock:
+            now = self._clock()
+            budget = self._budget(name, now)
+            if budget["retry_at"] is not None or budget["available"] < reserve:
+                raise PollUnavailable(f"GitHub {name} polling budget reached")
+            self._in_flight[name] += reserve
+        result = None
+        try:
+            result = read()
+            return result
+        finally:
+            with self._lock:
+                self._in_flight[name] -= reserve
+                now = self._clock()
+                cost = self._record(name, result, now) if result is not None else reserve
+                self._calls[name].append((now, cost))
+                self._counts[name][cost] += 1
+
+    def _record(self, name, result, now):
+        headers = result.headers
+        remaining = _header_int(headers, "x-ratelimit-remaining")
+        reset_at = _header_int(headers, "x-ratelimit-reset")
+        if remaining is not None and reset_at is not None:
+            old_remaining, old_reset_at = self._remote[name]
+            if old_reset_at == reset_at:
+                remaining = min(old_remaining, remaining)
+            if old_reset_at is None or reset_at >= old_reset_at:
+                self._remote[name] = remaining, reset_at
+
+        body = result.data if isinstance(result.data, dict) else {}
+        retry = _header_int(headers, "retry-after")
+        error_text = str(body.get("errors", "")) + str(body.get("message", ""))
+        secondary = "secondary rate limit" in error_text.lower()
+        if retry is not None or secondary or (result.status == 429 and remaining != 0):
+            self._retry_at = max(self._retry_at, now + (retry if retry is not None and retry > 0 else 60))
+        if name == "rest" and result.status == 304:
+            return 0
+        if name == "graphql" and result.status == 200:
+            data = body.get("data")
+            rate = data.get("rateLimit") if isinstance(data, dict) else None
+            cost = rate.get("cost") if isinstance(rate, dict) else None
+            if type(cost) is int and cost > 0:
+                return cost
+        return RESERVES[name]

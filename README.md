@@ -85,8 +85,10 @@ With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dis
   shows the merge it refuses and changes nothing. Then it deletes the session's coder lease,
   sets the card's Status to Done and clears Agent state (the claim), Agent and Step, and sends
   one `worker_done` report through Orca. Last, it opens a terminal in the main checkout that
-  waits until Orca has released the session's terminal and removes the worktree and its local
-  branch. A rerun completes a partial finish and does not repeat the report. Progress and
+  waits until Orca has closed the session's terminal and removes the worktree and its local
+  branch. Finish cannot remove them itself: Orca refuses to remove a worktree from a terminal
+  inside it. The terminal counts as closed when Orca no longer knows it or shows it as not
+  connected, and the wait gives up after an hour; `fleet cleanup --act` then removes what is left. A rerun completes a partial finish and does not repeat the report. Progress and
   handoff files under `roadmap/tickets/<n>/` stay in place.
 - `fleet cleanup [--branch <name>] [--act]` lists the worktrees whose branch has a merged pull
   request, as left by a session that died after its merge; `--act` removes them with their
@@ -111,13 +113,15 @@ already shows.
 ## Orchestrator controls
 
 Each command runs in a project checkout (`--project`, default the current directory) on the local
-host, reads tickets from the tracking API (`--tracking`, default `FLEET_API_URL` or
+host or, for `fleet start`, any project host, reads tickets from the tracking API (`--tracking`, default `FLEET_API_URL` or
 `http://127.0.0.1:8790`) and prints a JSON receipt. With no free seat it prints `waiting:` with one
 reason per route and exits 75; run it again later.
 
-- `fleet start <n> [--route <agent/model/effort>]` does the loop's start by hand, on the first free
-  route of the ticket's tier or only on the named route. It needs the loop's bound Run and works
-  while the loop is paused. It refuses a ticket that has a coder.
+- `fleet start <n> [--route <agent/model/effort>] [--host <key>]` does the loop's start by hand,
+  on the first free route of the ticket's tier or only on the named route, across the project's
+  hosts or only on the named one. A remote seat starts through the same paired-host custody as
+  the loop's. It needs the loop's bound Run and works while the loop is paused. It refuses a
+  ticket that has a coder, and an issue whose type is not Task or Bug.
 - `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, stops the
   old one and raises `restarts`, leaving one live coder. It refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the tier or route on the lease (a route
@@ -128,14 +132,20 @@ reason per route and exits 75; run it again later.
 - `fleet ticket-check start` starts one session on `roles.orchestrator` that reports overlapping
   tickets and tickets out of date with the code.
 
+Orca accepts a worker start in the loop's Run only from the Run's coordinator terminal. The loop
+records its tab's terminal on every start, and each control names that terminal in its worker
+start, so the controls work from any terminal on the host, such as the orchestrator's. Restart
+the loop once after upgrading so the terminal is recorded.
+
 Planner, audit and ticket-check sessions hold no lease and start in the project checkout. A repeated
 planner start for the same issue, or audit or ticket check on the same UTC day, finds the first one.
 
 ## Loop decisions
 
 `fleet.loop.decide.decide(tickets, leases, now)` returns the actions for one loop check and runs
-none of them. It starts a ready ticket: open, card in Todo, a milestone, no open blocker, no live
-lease and no over-ceiling file shared with a live ticket. A ticket labelled `later`, or whose card
+none of them. It starts a ready ticket: open, issue type Task or Bug, card in Todo, a milestone,
+no open blocker, no live lease and no over-ceiling file shared with a live ticket. A Feature
+parent or an untyped issue is never a ticket: the loop does not start it and `fleet start` refuses it. A ticket labelled `later`, or whose card
 Agent state is `Needs you`, is held: the loop never starts it and the roadmap page shows it as Held
 instead of Todo. `fleet start <n>` still starts a held ticket by hand. It prompts a coder whose lease is 10
 minutes old, once, and restarts a coder whose lease is 15 minutes old. The third restart with no
@@ -164,7 +174,8 @@ automatic actions.
 
 - Start: write the claim to the card's Agent text (a claim token, host, route and a hash of the
   account) and set Agent state to Coding, find or create the ticket's worktree on
-  its `Branch:` line on the seat's host, and start the coder on the first free route of its
+  its `Branch:` line on the seat's host (the branch is the backticked name or the first word, so
+  ``Branch: `task/x`. PR into main.`` reads as `task/x`), and start the coder on the first free route of its
   `Tier:` across the project's configured hosts, with a brief that
   begins with its `/goal` line in a tab titled `#<n> coder · <model>`, open the lease, then set
   Status to In Progress. A rerun after a crash reuses the claimed seat and the claim's Orca request

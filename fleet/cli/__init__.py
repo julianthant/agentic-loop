@@ -16,7 +16,12 @@ def main(argv=None):
     verbs.add_parser("status", help="print the framework version")
     lease.add_parser(verbs)
 
+    from fleet.cli import accounts
+
+    accounts.add_parser(verbs)
     args = parser.parse_args(argv)
+    if args.verb == "accounts":
+        return args.run_accounts(args)
     if args.verb == "lease":
         return lease.update(args)
     print(version)

@@ -38,6 +38,24 @@ Every table is optional. Missing tiers and roles take these defaults.
 | audit lead | Opus 5.5 medium |
 | audit workers | Grok 4.7 high, Haiku 5.5 high, Luna high; list all four in `roles.audit_workers` to add Gemini Carbon high |
 
+### Account usage
+
+`fleet accounts check` refreshes the configured accounts once and records them in
+`accounts.sqlite3` in the machine configuration directory. Account reports stay in that database.
+
+Set `accounts.local_host` to the name used for the current host in account lists. It defaults
+to `local`. Other names in each account's `hosts` list are SSH aliases. Remote reads require
+noninteractive SSH and `orca` on the remote command path. Every host is read once per pass.
+
+Each account table uses the Orca provider as its `agent` and defaults its Orca login ID to
+the table key. Set `orca_id` to use a different login ID. Use `system` for usage tied to the
+host's unmanaged provider login. The checker reads active and inactive managed accounts
+through Orca and never changes the selected account.
+
+A failed reading leaves the last usage windows and reset times visible, marks them stale,
+and withholds that account from new work. A quota hold remains active across successful
+readings until its reset time.
+
 ## Roadmap folder
 
 Fleet keeps a project's tracking in `roadmap/` at the project root, with `roadmap/tickets/` inside.

@@ -47,12 +47,12 @@ def deliver(repo, number, verdict, findings, owner):
         return fail(f"the reviewer lease for #{number} names no commit")
     heading = f"REVIEW VERDICT: {verdict} {mine['commit']}"
     # The tier line is the review result fleet review counts FIX verdicts by.
-    posted = next((c.get("html_url") for c in trusted(issue.get("comments") or [])
+    posted = next((c for c in trusted(issue.get("comments") or [])
                    if c["body"].splitlines()[0].strip() == heading), None)
-    url = posted or GitHub().comment(repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}")
+    url = posted.get("html_url") if posted else GitHub().comment(repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}")
     if coder := leases.get("coder"):
         Orca(timeout=10).send_text(coder["session"]["terminal"], f"{heading} for #{number}: {url}")
-    # Deleting last keeps the row for a rerun when the report failed; a rerun afterwards finds nothing to send.
+    # Deleting last keeps the row so a failed report is retried; a crash between the two repeats the report.
     api("leases", {"action": "delete", "role": "reviewer", **owner}, repo=repo, number=number)
     print(url)
     return 0

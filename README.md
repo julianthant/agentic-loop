@@ -54,7 +54,7 @@ A coder or reviewer session gets `FLEET_REPO`, `FLEET_ISSUE` and `FLEET_ROLE` fr
   exits quietly.
 - `fleet ask <question>` sends the question to the orchestrator through Orca, prefixed with the
   issue number, where it is listed for a decision. Orca wakes the session with the answer.
-- `fleet review <sha>` (coder) starts the ticket's reviewer once task CI is green on that commit:
+- `fleet review <sha> --db <project database>` (coder; `FLEET_DB` sets the default) starts the ticket's reviewer once task CI is green on that commit:
   the next model of the coder's tier, on the coder's host and worktree, in a tab titled
   `#<n> reviewer · <model>`, with a reviewer lease for the commit. A live reviewer lease refuses a
   second start; a dead one is replaced in the same row. A commit with a verdict, or a UI ticket,

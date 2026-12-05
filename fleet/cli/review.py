@@ -22,7 +22,8 @@ SHA = re.compile(r"[0-9a-f]{40}")
 def add_parser(verbs):
     parser = verbs.add_parser("review", help="start this ticket's reviewer for a green head")
     parser.add_argument("commit", help="the full SHA of the pushed head to review")
-    parser.add_argument("--db", default=os.environ.get("FLEET_DB"),
+    db = os.environ.get("FLEET_DB") or None
+    parser.add_argument("--db", default=db, required=db is None,
                         help="project database the reviewer's lease update names (default: FLEET_DB)")
     session_arguments(parser, ("repo", "issue"))
     parser.set_defaults(run_review=run)
@@ -175,7 +176,7 @@ def worktree():
 
 
 def brief(repo, number, commit, db):
-    update = f"fleet lease update{f' --db {db}' if db else ''} --issue {number} --role reviewer"
+    update = f"fleet lease update --db {db} --issue {number} --role reviewer"
     return "\n".join([
         f"/goal Review {repo}#{number} at {commit} and deliver the verdict.",
         "Role: load the reviewer skill.",

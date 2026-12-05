@@ -8,6 +8,7 @@ from time import time
 from unittest.mock import patch
 
 from fleet.cli import main
+from fleet.loop.run.actions import read_claim
 from fleet.orca.fake import FakeOrca
 from fleet.store import open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
@@ -81,7 +82,12 @@ class ControlsTest(unittest.TestCase):
         self.assertEqual((lease.issue, lease.role, lease.session.route, lease.session.tier),
                          (7, "coder", SOL, "normal"))
         self.assertEqual(json.loads(out)["route"], SOL)
-        self.assertEqual(self.tracking.cards, [(7, "stage", "Coding"), (7, "agent", SOL), (7, "status", "In Progress")])
+        claim, *writes = self.tracking.cards
+        self.assertEqual(writes, [(7, "stage", "Coding"), (7, "agent", SOL), (7, "status", "In Progress")])
+        self.assertEqual(claim[:2], (7, "agent"))
+        token, host, route, _ = read_claim(claim[2])
+        self.assertEqual((len(token), host, route), (12, lease.session.host, SOL))
+        self.assertIn(f"claim-{token}", self.starts()[0]["request"])
         self.assertEqual(self.starts()[0]["title"], "#7 coder · gpt-sol")
 
     def test_start_with_a_route_seats_that_route(self):

@@ -5,7 +5,8 @@ import { Heading, Mark, Panel, Tabs, cn } from './components/ui.tsx'
 import { remaining, strays, type Row } from './lib/model.ts'
 import { build, type Model } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
-import { AccountsPanel, CiPanel, DecisionsPanel, LoopPanel, nextRead } from './panels.tsx'
+import { AccountsDialog } from './components/accounts.tsx'
+import { CiPanel, LoopButton, nextRead } from './panels.tsx'
 
 const link = (row: Row) => (row.html_url ? <a className="hover:underline" href={row.html_url}>#{row.number}</a> : <>#{row.number}</>)
 
@@ -58,9 +59,6 @@ export default function App() {
   const m = useMemo(() => (repo && rows ? build(rows, milestones ?? [], repo) : null), [repo, rows, milestones])
   const lost = rows ? strays(rows) : []
 
-  const decisions = <DecisionsPanel rows={rows ?? []} mail={store.decisions} error={errors.decisions} now={now} link={link} />
-  const loop = <LoopPanel loop={store.loop} error={errors.loop} now={now} onCheck={() => void check('loop')} />
-  const accounts = <AccountsPanel accounts={store.accounts} error={errors.accounts} now={now} onCheck={() => void check('accounts')} />
   const nowPanel = m && <Panel id="h-now" title="Now" meta={`${m.now.length} in flight`}><NowTable m={m} /></Panel>
   const road = m && (
     <Panel id="h-road" title="Roadmap" meta="Select a square or a Feature for details">
@@ -87,6 +85,8 @@ export default function App() {
             <span role="status" className={cn('inline-flex items-center gap-1.5', !live && 'text-you')}>
               <span aria-hidden className={cn('size-2 rounded-full', live ? 'bg-done' : 'border border-you')} />{live ? 'Live' : 'Reconnecting…'}
             </span>
+            <LoopButton loop={store.loop} error={errors.loop} now={now} onCheck={() => void check('loop')} />
+            <AccountsDialog accounts={store.accounts} error={errors.accounts} now={now} onCheck={() => void check('accounts')} />
           </div>
         </div>
         {m && <Counts m={m} open={remaining(rows ?? [])} lost={lost.length} />}
@@ -105,15 +105,13 @@ export default function App() {
           )}
           {wide ? (
             <>
-              <div className="grid grid-cols-2 items-start gap-4">{decisions}<div className="grid gap-4">{loop}{accounts}</div></div>
               {nowPanel}{road}{ms}
             </>
           ) : (
             <Tabs tabs={[
-              { value: 'now', label: 'Now', content: <>{decisions}{nowPanel}</> },
+              { value: 'now', label: 'Now', content: nowPanel },
               { value: 'roadmap', label: 'Roadmap', content: road },
               { value: 'milestones', label: 'Milestones', content: ms },
-              { value: 'fleet', label: 'Fleet', content: <>{loop}{accounts}</> },
             ]} />
           )}
         </>

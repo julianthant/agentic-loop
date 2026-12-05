@@ -252,19 +252,19 @@ returns one reason per route. Seat choice reads the stores and makes no provider
 API and follows its stream; the project switcher picks the project. Milestone names and order come
 from the API.
 
-- Header: counts of tickets in flight, needing you, blocked, ready and held, tickets closed, open
-  issues and strays; the countdown to the next GitHub read; and whether the stream is live.
+- Header: **Check loop** (it names the loop only when the loop is down or paused), **Accounts**
+  (a dialog with availability, usage, reset times and **Check now**), the countdown to the next
+  GitHub read and whether the stream is live; below it, counts of tickets in flight, needing you,
+  blocked, available and held, tickets closed, open issues and strays.
 - **Strays**: open issues with no card or no milestone, which the loop cannot see.
-- **Needs a decision**: tickets whose Agent state is Needs you and forwarded worker mail.
-- **Loop** (running, paused or down, next check, last actions, hosts down, **Check now**) and
-  **Accounts** (availability, usage, reset times, **Check now**).
 - Red staging or production CI until a green run follows.
 - **Now**: tickets with work on them by milestone, with the Code → Task CI → Review → Merge track
   built from the card stage, the lease and the linked PR, the step, and the lease's role, route,
   host, age and restarts.
 - **Roadmap**: Features × waves. A wave is one more than the longest `blocked_by` chain of tickets
   in front of a ticket; open tickets without a Feature share the last row, and Features whose open
-  tickets are all held fold behind a button. Each square and Feature opens its details.
+  tickets are all held fold behind a button. Each square and Feature opens its details. A dropdown
+  limits the graph to one milestone.
 - **Milestones**: closed of total and open work by state, then two views: **Tickets** lists the
   open tickets by state (available, with how many each unblocks; blocked, with what each waits on)
   and **Features** groups them under their Feature. Below: blockers that sit in other milestones.
@@ -272,7 +272,7 @@ from the API.
 States: Needs you, In progress (a lease or an In Progress card), Held (a Todo ticket labelled
 `later`), Blocked (an open `blocked_by`) and Available. Each has its own mark shape; the page is
 grayscale, and its one accent colour marks only what needs the operator.
-Below 1024px the page splits into Now, Roadmap, Milestones and Fleet tabs.
+Below 1024px the page splits into Now, Roadmap and Milestones tabs.
 
 In `web/`, `npm run dev` serves the page against the service at `FLEET_API` (default
 `http://127.0.0.1:8790`) and sends `FLEET_API_TOKEN` when set. `npm run check` runs the view-function

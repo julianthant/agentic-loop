@@ -3,7 +3,8 @@ import { isOpen, type Row } from '../lib/model.ts'
 import { useState } from 'react'
 import { KIND_LABEL, kindOf, shortTitle, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Details, IssueLink, Square, StageTrack, TicketButton, Who } from './details.tsx'
-import { Check } from 'lucide-react'
+import { Check, ChevronDown } from 'lucide-react'
+import { DropdownMenu as M } from 'radix-ui'
 import { Closed, Empty, Legend, Mark, Pop, StatusBar, Views, cn, rowButton } from './ui.tsx'
 
 function Status({ row }: { row: Row }) {
@@ -71,15 +72,46 @@ export function NowTable({ m }: { m: Model }) {
 // Waves share the width equally and alternate a faint band so a column reads top to bottom.
 export function RoadmapGrid({ m }: { m: Model }) {
   const [showHeld, setShowHeld] = useState(false)
+  const [picked, setPicked] = useState<number[]>([])
   if (!m.grid.length) return <Empty>No open tickets to place on the graph.</Empty>
-  const held = m.grid.filter((r) => r.held).length
-  const rows = showHeld ? m.grid : m.grid.filter((r) => !r.held)
-  const waves = Array.from({ length: m.maxWave }, (_, k) => k + 1)
+  const known = picked.filter((n) => m.milestones.some((v) => v.milestone.number === n))
+  const titles = m.milestones.filter((v) => known.includes(v.milestone.number)).map((v) => v.milestone.title)
+  const view = m.graph(known)
+  const held = view.rows.filter((r) => r.held).length
+  const rows = showHeld ? view.rows : view.rows.filter((r) => !r.held)
+  const waves = Array.from({ length: view.maxWave }, (_, k) => k + 1)
+  const toggle = (n: number) => setPicked(known.includes(n) ? known.filter((x) => x !== n) : [...known, n])
+  const item = 'flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] outline-none data-[highlighted]:bg-accent'
+  const box = (on: boolean) => <span aria-hidden className={cn('grid size-4 place-items-center rounded-[4px] border-[1.5px]', on ? 'border-foreground bg-foreground text-background' : 'border-faint')}>{on && <Check className="size-3" strokeWidth={3} />}</span>
+  // Several milestones can be picked; none picked shows them all. The menu stays open while picking.
+  const filter = (
+    <M.Root>
+      <M.Trigger aria-label="Milestones" className="inline-flex min-w-52 items-center justify-between gap-2 rounded-lg border bg-card px-3 py-1.5 text-[13px] font-medium hover:bg-accent">
+        <span className="truncate">{!titles.length ? 'All milestones' : titles.length === 1 ? titles[0] : `${titles.length} milestones`}</span>
+        <ChevronDown aria-hidden className="size-4 text-muted-foreground" />
+      </M.Trigger>
+      <M.Portal>
+        <M.Content align="start" sideOffset={6} className="pop z-50 min-w-(--radix-dropdown-menu-trigger-width) rounded-lg border bg-popover p-1 shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]">
+          <M.CheckboxItem checked={!known.length} onCheckedChange={() => setPicked([])} onSelect={(e) => e.preventDefault()} className={item}>
+            {box(!known.length)}All milestones
+          </M.CheckboxItem>
+          <M.Separator className="my-1 h-px bg-border" />
+          {m.milestones.map((v) => (
+            <M.CheckboxItem key={v.milestone.number} checked={known.includes(v.milestone.number)} onCheckedChange={() => toggle(v.milestone.number)}
+              onSelect={(e) => e.preventDefault()} className={item}>
+              {box(known.includes(v.milestone.number))}<span className="flex-1">{v.milestone.title}</span><span className="text-xs text-muted-foreground">{v.open.remaining}</span>
+            </M.CheckboxItem>
+          ))}
+        </M.Content>
+      </M.Portal>
+    </M.Root>
+  )
   const band = (w: number) => (w % 2 ? 'bg-muted/50' : '')
   return (
     <div className="grid min-w-0 content-start gap-4">
-      <Legend />
-      <div className="overflow-x-auto rounded-lg border max-md:[mask-image:linear-gradient(to_right,black_85%,transparent)]">
+      <div className="flex flex-wrap items-center justify-between gap-3">{filter}<Legend /></div>
+      {!rows.length && <Empty>{titles.length ? `No open tickets in ${titles.join(', ')}.` : 'No open tickets to place on the graph.'}</Empty>}
+      <div className={cn('overflow-x-auto rounded-lg border max-md:[mask-image:linear-gradient(to_right,black_85%,transparent)]', !rows.length && 'hidden')}>
         <table className="w-full table-fixed border-collapse text-[13px]" style={{ minWidth: 200 + waves.length * 120 }}>
           <caption className="sr-only">Open tickets by Feature and wave. A wave is one more than the longest chain of tickets blocking it.</caption>
           <colgroup><col className="w-[260px] max-md:w-[160px]" />{waves.map((w) => <col key={w} />)}</colgroup>

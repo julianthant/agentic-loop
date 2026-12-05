@@ -120,11 +120,17 @@ export function build(rows: Row[], milestones: Milestone[], repo: string) {
     }
   })
 
-  const grid: GridRow[] = features.filter((f) => isOpen(f) && kids.has(f.number)).map((f) => gridRow(f, kids.get(f.number)!.filter((t) => !isFeature(t)), waveOf))
-  const loose = tickets.filter((t) => isOpen(t) && !find(t.parent))
-  if (loose.length) grid.push(gridRow(null, loose, waveOf))
-  grid.sort((a, b) => +!a.feature - +!b.feature || +a.held - +b.held || +b.you - +a.you || +b.run - +a.run || a.left - b.left || a.number - b.number)
-  const maxWave = Math.max(1, ...grid.flatMap((r) => [...r.cells.keys()]))
+  // The graph for some milestones (none picked = all): only their tickets, with waves still counted across the project.
+  const graph = (picked: number[]) => {
+    const keep = (t: Row) => !isFeature(t) && (!picked.length || picked.includes(msOf(t) ?? -1))
+    const grid: GridRow[] = features.filter((f) => isOpen(f) && kids.has(f.number)).map((f) => gridRow(f, kids.get(f.number)!.filter(keep), waveOf))
+    const loose = tickets.filter((t) => isOpen(t) && !find(t.parent) && keep(t))
+    if (loose.length) grid.push(gridRow(null, loose, waveOf))
+    const rows = grid.filter((r) => r.cells.size > 0 && (r.left > 0 || picked.length > 0))
+      .sort((a, b) => +!a.feature - +!b.feature || +a.held - +b.held || +b.you - +a.you || +b.run - +a.run || a.left - b.left || a.number - b.number)
+    return { rows, maxWave: Math.max(1, ...rows.flatMap((r) => [...r.cells.keys()])) }
+  }
+  const { rows: grid, maxWave } = graph([])
 
   const open = tickets.filter(isOpen)
   const of = (k: Kind) => open.filter((t) => kindOf(t) === k)
@@ -136,7 +142,7 @@ export function build(rows: Row[], milestones: Milestone[], repo: string) {
 
   return {
     by, kids, find, msOf, holds, unblocks, blockers, featureState, waveOf,
-    overall: tally(tickets), milestones: views, grid, maxWave, now, sections,
+    overall: tally(tickets), milestones: views, grid, maxWave, graph, now, sections,
     ready: of('ready').sort((a, b) => holds(b.number) - holds(a.number) || byNumber(a, b)),
     blocked: of('blk').sort((a, b) => blockers(a).length - blockers(b).length || holds(b.number) - holds(a.number) || byNumber(a, b)),
     held: of('held').sort(byNumber),

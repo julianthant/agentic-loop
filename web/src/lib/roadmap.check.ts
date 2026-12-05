@@ -76,6 +76,12 @@ const split = [
 ]
 const sm = build(split, [M(2, 'B', 1, 0), M(1, 'A', 2, 130)], REPO)
 assert.deepEqual(sm.milestones.map((v) => v.milestone.title), ['B', 'A'])
+// The graph filtered to milestones keeps only that milestone's tickets; waves still count across the project.
+const onlyB = sm.graph([2])
+assert.deepEqual(onlyB.rows.map((r) => [r.number, [...r.cells.entries()].map(([w, c]) => [w, c.open.map((t) => t.number)])]), [[1, [[2, [4]]]]])
+assert.equal(onlyB.maxWave, 2)
+assert.deepEqual(sm.graph([7]).rows, [], 'a milestone with no tickets has an empty graph')
+assert.deepEqual(sm.graph([1, 2]).rows[0].left, 2, 'two milestones together keep both their tickets')
 const [b, a] = sm.milestones
 assert.deepEqual(a.features.map((x) => [x.f.number, x.s.tickets.map((t) => t.number), x.s.done]), [[1, [2, 3], 1]])
 assert.deepEqual(b.features.map((x) => [x.f.number, x.s.tickets.map((t) => t.number)]), [[1, [4]]])

@@ -1,0 +1,100 @@
+"""Choose seats from account and lease snapshots without probing a provider."""
+
+from collections import Counter
+from dataclasses import dataclass
+from time import time
+
+from fleet.store.accounts import AccountKey
+
+LEASE_DEAD_AGE = 15 * 60
+
+
+@dataclass(frozen=True)
+class SeatPick:
+    route: str | None = None
+    account: AccountKey | None = None
+    wait_reasons: tuple[str, ...] = ()
+
+
+def pick_seat(
+    tier, kind, role, tiers, accounts, leases, *, now, limits=None,
+    host=None, coder_route=None, override=None,
+):
+    """Return a seat, a wait with reasons, or an empty result for UI review."""
+    if role not in {"coder", "reviewer"}:
+        raise ValueError("Seat role must be coder or reviewer")
+    ui = kind.casefold() == "ui"
+    if ui and role == "reviewer":
+        return SeatPick()
+    coder_model = None
+    if role == "reviewer":
+        if coder_route is None:
+            raise ValueError("Reviewer seat choice requires the coder route")
+        coder_model = coder_route.split("/")[1]
+
+    routes = (override,) if override is not None else tiers.get(tier, ())
+    if ui and override is None:
+        routes = tuple(route for route in routes if route.startswith("claude/"))
+    if not routes:
+        reason = "tier has no Claude route" if ui and tier in tiers else "tier has no configured routes"
+        return SeatPick(wait_reasons=(reason,))
+
+    sessions = Counter(
+        (lease.session.route.split("/")[0], lease.session.account)
+        for lease in leases if now - lease.updated_at < LEASE_DEAD_AGE
+    )
+    candidates = [account for account in accounts if host is None or account.key.host == host]
+    limits = limits or {}
+    reasons = []
+    for route in routes:
+        agent, model, _ = route.split("/")
+        if ui and agent != "claude":
+            reasons.append(f"{route}: UI requires a Claude route")
+            continue
+        if model == coder_model:
+            reasons.append(f"{route}: same model as the coder")
+            continue
+        seat, blockers = _pick_account(agent, candidates, sessions, limits, now)
+        if seat is not None:
+            return SeatPick(route, seat)
+        reasons.append(f"{route}: {blockers}")
+    return SeatPick(wait_reasons=tuple(reasons))
+
+
+def _pick_account(agent, accounts, sessions, limits, now):
+    free = []
+    blockers = []
+    for account in accounts:
+        key = account.key
+        if key.agent != agent:
+            continue
+        if not account.available:
+            blockers.append(account.reason or "account unavailable")
+            continue
+        count = sessions[agent, key.account]
+        cap = limits.get(key.account, {}).get("sessions")
+        if cap is not None and count >= cap:
+            blockers.append("no free sessions")
+            continue
+        used = max(
+            (window.used_percent for window in account.windows
+             if window.resets_at is None or now < window.resets_at),
+            default=0,
+        )
+        free.append((count, used, key))
+    if free:
+        return min(free, key=lambda candidate: candidate[:2])[2], ""
+    return None, ", ".join(dict.fromkeys(blockers)) or "no configured account"
+
+
+def pick_from_stores(
+    tier, kind, role, machine, accounts_store, project_stores, *,
+    now=None, host=None, coder_route=None, override=None,
+):
+    """Read account availability and leases from the supplied stores, then pick a seat."""
+    now = time() if now is None else now
+    return pick_seat(
+        tier, kind, role, machine["tiers"], accounts_store.list_accounts(now=now),
+        (lease for store in project_stores for lease in store.list_leases()), now=now,
+        limits=machine["limits"], host=host, coder_route=coder_route, override=override,
+    )

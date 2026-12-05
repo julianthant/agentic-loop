@@ -18,7 +18,7 @@ PROJECT_PATTERN = "|".join(r"[-_ ]?".join(words) for words in PROJECT_NAMES)
 REPOSITORY_PATTERNS = {
     "project name": re.compile(rf"(?<![a-z0-9])(?:{PROJECT_PATTERN})(?![a-z0-9])", re.IGNORECASE),
     "email": re.compile(r"(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}", re.IGNORECASE),
-    "home directory path": re.compile(r"~[/\\]|[/\\](?:home|Users)[/\\][\w.-]+|/root/"),
+    "home directory path": re.compile(r"~[/\\]|[/\\](?:home|Users)[/\\][\w.-]+|/" r"root/"),
     "terminal handle": re.compile(r"\bterm_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.IGNORECASE),
 }
 

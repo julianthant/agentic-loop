@@ -37,7 +37,7 @@ class ArchitectureRulesTest(unittest.TestCase):
         self.assert_violation("email", "web/config.json", "name" + "@" + "example.org")
 
     def test_home_directory_path(self):
-        for source in ("/" + "Users/example/private", "/" + "home/example/private", "~" + "/private"):
+        for source in ("/" + "Users/example/private", "/" + "home/example/private", "~" + "/private", "/" + "root/private"):
             with self.subTest(source=source):
                 self.assert_violation("home directory path", "docs/example.md", source)
 

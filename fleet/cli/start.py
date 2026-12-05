@@ -2,9 +2,10 @@
 
 import json
 import os
+import secrets
 import sys
 from argparse import ArgumentTypeError
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import time
 
@@ -122,8 +123,8 @@ def start(c, number, route=None):
     ticket, info = find_ticket(c, number)
     if coder_lease(c, number):
         raise Refused(f"#{number} already has a coder; use fleet restart")
-    seat = pick(c, ticket.tier, info.kind, override=route)
-    # Attempt 0 is the loop's start key, so a start the loop already made is found, not repeated.
+    # A start needs its own claim token, as the loop's do: the card's claim and Orca's request key carry it.
+    seat = replace(pick(c, ticket.tier, info.kind, override=route), claim=secrets.token_hex(6))
     actions.start(c.tracking, c.orca(), c.project, info, seat, Action("start", number, "coder", 0, ticket.tier))
     lease = coder_lease(c, number)
     return {"issue": number, "route": seat.route, "account": seat.account, "dispatch": lease.session.dispatch,

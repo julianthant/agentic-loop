@@ -1,0 +1,72 @@
+"""Serve the configured project checkouts from a single tracking process."""
+
+import os
+import sys
+from pathlib import Path
+from threading import Event, Thread
+
+from fleet.config.machine import config_dir
+from fleet.config.project import ConfigError, load_project
+from fleet.config.roadmap import create_roadmap
+from fleet.github.cards import CardWriter
+from fleet.tracking.api import Project, Tracking, make_server
+from fleet.tracking.poller import GitHubTransport, Poller
+
+
+def add_parser(verbs):
+    parser = verbs.add_parser("serve", help="serve GitHub and lease state for project roots")
+    parser.add_argument("roots", nargs="+", type=Path, metavar="PROJECT_ROOT")
+    parser.add_argument("--bind", default="127.0.0.1", help="IPv4 address to bind")
+    parser.add_argument("--port", type=int, default=8790, help="HTTP port")
+    parser.add_argument("--host-name", action="append", default=[], help="additional permitted HTTP hostname")
+    parser.set_defaults(run_serve=serve)
+
+
+def projects_at(roots):
+    projects = {}
+    configs = []
+    seen = set()
+    for root in roots:
+        root = root.resolve()
+        config = load_project(root)
+        repo = config["repository"]
+        if len(repo.split("/")) != 2 or not all(repo.split("/")):
+            raise ConfigError("Project repository must be owner/name")
+        if repo.casefold() in seen:
+            raise ConfigError("Duplicate project repository")
+        seen.add(repo.casefold())
+        configs.append(config)
+        projects[repo] = Project(
+            create_roadmap(root) / "project.sqlite3", config["board"], config["base_branch"],
+            config["task_ci_workflow"], config["release_workflow"], config["staging_branch"],
+            config["production_branch"],
+        )
+    return projects, configs
+
+
+def serve(args):
+    try:
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        transport = GitHubTransport(token)
+        projects, configs = projects_at(args.roots)
+        directory = config_dir()
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        poller = Poller(configs, transport)
+        tracking = Tracking(projects, poller, card_writer=CardWriter(poller.card_field, transport.graphql),
+                            accounts_database=directory / "accounts.sqlite3")
+        with make_server((args.bind, args.port), tracking, token=os.environ.get("FLEET_API_TOKEN"),
+                         host_names=args.host_name) as server:
+            stop = Event()
+            worker = Thread(target=poller.run, args=(stop,), daemon=True)
+            worker.start()
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                stop.set()
+                worker.join(timeout=10)
+    except (ConfigError, OSError, ValueError, OverflowError) as error:
+        print(f"fleet serve: {error}", file=sys.stderr)
+        return 1
+    return 0

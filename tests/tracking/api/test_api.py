@@ -1,0 +1,207 @@
+import json
+from tempfile import TemporaryDirectory
+from threading import Thread
+from pathlib import Path
+from unittest import TestCase
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from fleet.tracking.api import Project, Tracking, make_server
+
+
+class FakePoller:
+    stage = "Todo"
+    requested_revision = 0
+    seen_revision = 0
+
+    def invalidate_card(self, repository, number):
+        self.requested_revision += 1
+        return self.requested_revision
+
+    def snapshot(self, repository):
+        issue = {"number": 7, "body": repository}
+        detail = {"cards": [{"id": "card", "stage": {"name": self.stage}}],
+                  "card_revision": self.seen_revision}
+        return {
+            name: {"data": data, "last_good_at": 100, "age_seconds": 0, "stale": False,
+                   "error": None}
+            for name, data in {
+                "issues": {7: issue}, "issue_details": {7: detail},
+                "pulls": {}, "runs": {}, "milestones": {}, "heads": {},
+            }.items()
+        }
+
+    def status(self):
+        return {"next_poll_at": {"team/project": 103}, "rest": {"available": 10}}
+
+    def issue(self, repository, number):
+        return None
+
+    def comments(self, repository, number):
+        return [{"body": "A comment", "id": 1}]
+
+
+class TrackingHTTPTest(TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.poller = FakePoller()
+        self.card_writes = []
+        self.tracking = Tracking({
+            name: Project(Path(directory.name) / f"{index}.sqlite3")
+            for index, name in enumerate(("team/project", "team/other"))
+        }, self.poller, card_writer=lambda *args: self.card_writes.append(args),
+            accounts_database=Path(directory.name) / "accounts.sqlite3")
+        server = make_server(("127.0.0.1", 0), self.tracking)
+        self.addCleanup(server.server_close)
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}"
+
+    def request(self, path, body=None, method=None):
+        data = None if body is None else json.dumps(body).encode()
+        request = Request(self.url + path, data=data, method=method,
+                          headers={"Content-Type": "application/json"})
+        try:
+            response = urlopen(request, timeout=2)
+        except HTTPError as error:
+            response = error
+        with response:
+            return response.status, json.load(response)
+
+    def test_reads_same_issue_number_in_two_projects_with_comments(self):
+        for project in ("project", "other"):
+            with self.subTest(project=project):
+                repository = f"team/{project}"
+                status, issue = self.request(f"/api/issues?repo={repository}&number=7")
+                self.assertEqual(status, 200)
+                self.assertEqual(issue["data"]["body"], repository)
+                self.assertEqual(issue["data"]["comments"], [{"body": "A comment", "id": 1}])
+                self.assertEqual(issue["data"]["card"]["stage"], {"name": "Todo"})
+                self.assertEqual(issue["data"]["leases"], [])
+                self.assertIsNone(issue["data"]["pull_request"])
+
+    def test_unknown_project_and_issue_and_invalid_numbers(self):
+        for path, expected, detail in (
+            ("/api/issues?repo=team/missing&number=7", 404, "project"),
+            ("/api/issues?repo=team/project&number=8", 404, "issue"),
+            ("/api/issues?repo=team/project&number=oops", 400, "number"),
+            ("/api/issues?repo=team/project&number=7&number=8", 400, "number"),
+        ):
+            with self.subTest(path=path):
+                status, body = self.request(path)
+                self.assertEqual(status, expected)
+                self.assertIn(detail, body["error"].lower())
+
+    def test_card_write_is_visible_on_stream_and_read_before_poll_then_yields_to_github(self):
+        repo = "team/project"
+        issue_url = f"/api/issues?repo={repo}&number=7"
+        with urlopen(self.url + "/api/events", timeout=2) as stream:
+            self.assertEqual(stream.headers["Content-Type"], "text/event-stream")
+            self.assertEqual(stream.readline(), b"event: reset\n")
+            self.assertEqual(stream.readline(), b"data: {}\n")
+            self.assertEqual(stream.readline(), b"\n")
+            status, card = self.request(f"/api/cards?repo={repo}&number=7",
+                                        {"field": "stage", "value": "Coding"})
+            self.assertEqual(status, 200)
+            self.assertEqual(card["stage"], {"name": "Coding"})
+            while True:
+                event = stream.readline()
+                data = json.loads(stream.readline().removeprefix(b"data: "))
+                self.assertEqual(stream.readline(), b"\n")
+                if event == b"event: card\n":
+                    break
+            self.assertEqual(data, {"repository": repo, "number": 7, "data": card})
+            self.assertEqual(self.poller.stage, "Todo")
+            self.assertEqual(self.request(issue_url)[1]["data"]["card"], card)
+            rows = self.request(f"/api/issues?repo={repo}")[1]["data"]
+            self.assertEqual(rows[0]["card"], card)
+        self.poller.stage = "Coding"
+        self.poller.seen_revision = self.poller.requested_revision
+        self.assertEqual(self.request(issue_url)[1]["data"]["card"], card)
+        self.poller.stage = "Done"
+        self.assertEqual(self.request(issue_url)[1]["data"]["card"]["stage"], {"name": "Done"})
+        self.assertEqual(self.card_writes, [("card", "stage", "Coding")])
+
+    def test_lease_updates_require_the_current_session_and_survive_a_new_reader(self):
+        url = "/api/leases?repo=team/project&number=7"
+        session = {key: f"sample-{key}" for key in ("dispatch", "terminal", "host", "account", "route", "tier")}
+        owner = {key: session[key] for key in ("dispatch", "terminal")}
+        role = {"role": "coder"}
+        status, lease = self.request(url, role | {"action": "open", "stage": "Coding", "session": session,
+                                                  "commit": "fixture-revision"})
+        self.assertEqual(status, 200)
+        self.assertEqual(lease["session"], session)
+        status, staged = self.request(url, role | {"action": "stage", "stage": "Reviewing"} | owner)
+        self.assertEqual(status, 200)
+        self.assertEqual(staged["commit"], "fixture-revision")
+        self.assertEqual(self.request(url, role | {"action": "prompted"} | owner)[0], 200)
+        self.assertEqual(self.request(url, role | {"action": "update"} | owner | {"dispatch": "wrong"})[0], 409)
+        status, lease = self.request(url, role | {"action": "update"} | owner)
+        self.assertEqual(status, 200)
+        self.assertIsNone(lease["prompted_at"])
+        issue = self.request("/api/issues?repo=team/project&number=7")[1]["data"]
+        self.assertEqual(issue["leases"][0]["session"], session)
+        self.assertEqual(self.request(url, role | {"action": "delete"} | owner), (200, None))
+        self.assertEqual(self.request(url, role | {"action": "delete"} | owner), (200, None))
+        self.assertEqual(self.request(url), (200, []))
+
+    def test_force_checks_are_coalesced_and_results_only_acknowledge_their_request(self):
+        for kind in ("loop", "accounts"):
+            with self.subTest(kind=kind):
+                force = f"/api/{kind}/check"
+                result = f"/api/{kind}/result"
+                status, first = self.request(force, {})
+                self.assertEqual(status, 202)
+                self.assertEqual(self.request(force, {}), (202, first))
+                payload = {"checked_at": 100, "request_id": first["request_id"]}
+                if kind == "loop":
+                    payload |= {"actions": [{"action": "prompt", "issue": 7}], "hosts_down": [], "next_check_at": 160}
+                self.assertEqual(self.request(result, payload)[0], 200)
+                status, second = self.request(force, {})
+                self.assertEqual(status, 202)
+                self.assertGreater(second["request_id"], first["request_id"])
+                self.assertEqual(self.request(result, payload)[1], second)
+                self.assertEqual(self.request(f"/api/{kind}")[1]["pending"], True)
+                self.assertEqual(self.request(f"/api/{kind}")[1]["result"], payload)
+
+    def test_a_newer_remote_card_value_can_win_at_the_first_post_write_poll(self):
+        base = "?repo=team/project&number=7"
+        self.request("/api/cards" + base, {"field": "stage", "value": "Coding"})
+        self.poller.stage = "Done"
+        self.poller.seen_revision = self.poller.requested_revision
+        self.assertEqual(self.request("/api/issues" + base)[1]["data"]["card"]["stage"], {"name": "Done"})
+
+    def test_project_sources_and_status_are_available_over_http(self):
+        self.assertEqual(
+            {project["repository"] for project in self.request("/api/projects")[1]},
+            {"team/project", "team/other"},
+        )
+        for source in ("milestones", "pulls", "runs", "heads"):
+            status, sample = self.request(f"/api/{source}?repo=team/project")
+            self.assertEqual((status, sample["data"], sample["stale"]), (200, {}, False))
+        status, state = self.request("/api/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(state["next_poll_at"]["team/project"], 103)
+        self.assertEqual(state["rest"]["available"], 10)
+        self.assertEqual(state["sources"]["team/project"]["issues"]["age_seconds"], 0)
+
+    def test_bad_write_and_foreign_origin_are_refused(self):
+        self.assertEqual(self.request("/api/cards?repo=team/project&number=7",
+                                      {"field": [], "value": None})[0], 400)
+        self.assertEqual(self.request("/api/loop/result", {"checked_at": 1})[0], 400)
+        malformed = Request(self.url + "/api/loop/check", data=b'{"x":0,"x":1}',
+                            headers={"Content-Type": "application/json"})
+        with self.assertRaises(HTTPError) as result:
+            urlopen(malformed, timeout=2)
+        self.assertEqual(result.exception.status, 400)
+        result.exception.close()
+        foreign = Request(self.url + "/api/loop/check", data=b"{}",
+                          headers={"Content-Type": "application/json", "Origin": "https://example.test"})
+        with self.assertRaises(HTTPError) as result:
+            urlopen(foreign, timeout=2)
+        self.assertEqual(result.exception.status, 403)
+        result.exception.close()
+        self.assertFalse(self.request("/api/loop")[1]["pending"])

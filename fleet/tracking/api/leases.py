@@ -1,0 +1,95 @@
+"""Validate and apply lease operations from a session."""
+
+from dataclasses import asdict, fields
+
+from fleet.store import LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project
+
+from .state import APIError, stable_lease
+
+SESSION_FIELDS = {field.name for field in fields(LeaseSession)}
+OWNER_FIELDS = {"dispatch", "terminal"}
+OPERATIONS = {
+    "open": {"stage", "session"},
+    "update": OWNER_FIELDS,
+    "prompted": OWNER_FIELDS,
+    "stage": OWNER_FIELDS | {"stage"},
+    "replace": OWNER_FIELDS | {"session"},
+    "restart": OWNER_FIELDS | {"previously"},
+    "delete": OWNER_FIELDS,
+}
+
+
+def lease_arguments(body):
+    action, role = body.get("action"), body.get("role")
+    if not isinstance(action, str) or action not in OPERATIONS or role not in ("coder", "reviewer"):
+        raise APIError(400, "Expected a lease action and a coder or reviewer role")
+    required = {"action", "role"} | OPERATIONS[action]
+    optional = {"commit"} if action in {"open", "stage"} else set()
+    if not required <= body.keys() <= required | optional:
+        raise APIError(400, "Unexpected or missing lease fields")
+    for key in required & (OWNER_FIELDS | {"stage"}):
+        require_text(body[key], key)
+    if body.get("commit") is not None:
+        require_text(body["commit"], "commit")
+    if "session" in body:
+        data = body["session"]
+        if not isinstance(data, dict) or data.keys() != SESSION_FIELDS:
+            raise APIError(400, "Expected all lease session fields")
+        for key, value in data.items():
+            require_text(value, key)
+        body["session"] = LeaseSession(**data)
+    if action == "restart" and (type(body["previously"]) is not int or not 0 <= body["previously"] < 2**63 - 1):
+        raise APIError(400, "Expected a nonnegative restart count")
+    return action, role
+
+
+def require_text(value, field):
+    if not isinstance(value, str) or not value.strip() or len(value) > 1024 or "\x00" in value:
+        raise APIError(400, f"Expected nonempty text for {field}")
+
+
+def write_lease(tracking, repo, number, body):
+    project = tracking.project(repo)
+    action, role = lease_arguments(body)
+    if action == "open":
+        tracking.issue(repo, number, comments=False)
+    with tracking.lease_locks[repo]:
+        with open_project(project.database) as store:
+            try:
+                apply_lease(store, repo, number, role, action, body)
+            except LeaseNotFound as error:
+                if action != "delete":
+                    raise APIError(404, "Unknown lease") from error
+            except (SessionMismatch, LeaseExists) as error:
+                raise APIError(409, str(error)) from error
+            rows = [asdict(lease) for lease in store.list_leases()]
+        tracking.events.publish(
+            "leases", {"repository": repo, "data": [stable_lease(row) for row in rows]}, immediate=True
+        )
+    return next((row for row in rows if row["issue"] == number and row["role"] == role), None)
+
+
+def apply_lease(store, repo, number, role, action, body):
+    if action == "open":
+        try:
+            store.open_lease(number, role, repository=repo, stage=body["stage"],
+                             session=body["session"], commit=body.get("commit"))
+        except LeaseExists:
+            if not any(lease.issue == number and lease.role == role and lease.session == body["session"]
+                       for lease in store.list_leases()):
+                raise
+        return
+    owner = {key: body[key] for key in OWNER_FIELDS}
+    if action == "update":
+        return store.update_lease(number, role, **owner)
+    with store.owned_lease(number, role, **owner) as commit:
+        if action == "prompted":
+            store.mark_prompted(number, role)
+        elif action == "stage":
+            store.set_stage(number, role, body["stage"], body.get("commit", commit))
+        elif action == "replace":
+            store.replace_session(number, role, body["session"])
+        elif action == "restart":
+            store.raise_restarts(number, role, previously=body["previously"])
+        else:
+            store.delete_lease(number, role)

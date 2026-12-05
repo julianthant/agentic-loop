@@ -1,0 +1,77 @@
+# Tracking HTTP API
+
+Run `fleet serve PROJECT_ROOT [PROJECT_ROOT ...]`. Each root needs a `fleet.toml` and an
+ignored `roadmap/` directory. The service uses `roadmap/project.sqlite3` for that project's
+leases and the machine's `accounts.sqlite3` for account readings, force-check requests and
+results. Set `GH_TOKEN` or `GITHUB_TOKEN` with read access to the configured repositories
+and Projects boards and write access to their card fields.
+
+The default address is `127.0.0.1:8790`. Use `--bind` and `--port` to change it.
+A non-loopback bind requires `FLEET_API_TOKEN`. When that variable is set, send
+`Authorization: Bearer <token>` on every route, including the stream. Use an encrypted
+private network for remote hosts. This is a service-wide credential for trusted fleet
+clients. If clients use an alternate hostname, pass `--host-name` to allow it.
+
+## Read routes
+
+Use the configured `owner/repository` string as the `repo` query parameter.
+
+| GET route | Response |
+| --- | --- |
+| `/api/projects` | Configured repositories, board numbers, workflow names and branch names |
+| `/api/issues?repo=…` | Issue sample with bodies, card, GitHub issue links, leases and linked pull request |
+| `/api/issues?repo=…&number=…` | One issue sample with up to 1,000 comments fetched on demand |
+| `/api/milestones?repo=…` | Milestone sample keyed by number |
+| `/api/pulls?repo=…` | Pull request sample keyed by number |
+| `/api/runs?repo=…` | Workflow run sample keyed by ID |
+| `/api/heads?repo=…` | Branch head sample keyed by branch name |
+| `/api/leases?repo=…` | Lease rows with session, stage, age and restart count. Optionally filter by `number` |
+| `/api/status` | GitHub budgets, next poll time by project and source ages, staleness and errors |
+| `/api/loop` | Loop check request and latest result |
+| `/api/accounts` | Account check request and latest result, account usage and last checker pass |
+| `/api/events` | Server-sent change events |
+
+Poll samples contain `data`, `last_good_at`, `age_seconds`, `stale` and `error`.
+The issue list covers all open records and up to 100 recently updated records. A numbered
+read can retrieve an issue outside the list. A linked open pull request takes precedence
+when several are linked. Timestamps use Unix seconds.
+
+## Write routes
+
+Send a JSON object with content type `application/json`. Errors have an `error` message.
+Malformed inputs return 400, unknown projects or issues return 404, and lease ownership
+or force-check conflicts return 409.
+
+| POST route | Body and response |
+| --- | --- |
+| `/api/cards?repo=…&number=…` | `{"field":"stage","value":"Coding"}` sets a field and returns the updated card. Fields are `status`, `stage`, `step`, `agent` and `area`. Use `null` to clear a field. |
+| `/api/leases?repo=…&number=…` | A lease action, documented below. Returns the affected lease or `null` after deletion. |
+| `/api/loop/check`, `/api/accounts/check` | `{}` requests a check. Returns 202 with a durable `request_id`, `pending` and latest `result`. A repeat while pending returns the same request. |
+| `/api/loop/result` | `checked_at`, `next_check_at`, `actions` (objects) and `hosts_down` (strings), plus `request_id` for a forced check. Returns the updated request and result. |
+| `/api/accounts/result` | `checked_at` and `request_id` for a forced check. Returns the updated request and result. |
+
+The loop and account checker can consume pending requests from the read routes, the stream
+or the shared account store. A result acknowledges only the request it carries.
+
+Lease requests take `action` and `role` (`coder` or `reviewer`). The `open` action
+takes `stage`, optional `commit`, and a `session` object with `dispatch`, `terminal`,
+`host`, `account`, `route` and `tier`. Other actions take the current `dispatch` and
+`terminal`. Use `update` for heartbeat, `prompted` to mark a prompt, `stage` to update
+stage and optional commit, `replace` with a new `session`, `restart` with the
+`previously` observed restart count, and `delete` to remove the row. Only the heartbeat
+advances the update timestamp on an existing lease.
+
+## Change stream
+
+Connect before taking initial reads. The stream starts with a `reset` event. Fetch
+current state through the read routes on `reset`, including after a reconnect or a gap.
+Each subsequent event has a resource name and JSON with `repository` and `data`.
+The `card` event also includes `number`. Its payload is the updated card, available
+immediately after GitHub confirms the write. The next successful post-write card read
+supersedes the local projection. Lease and forced-check changes made through the API
+also publish immediately, via `leases`, `loop_check` and `accounts_check`.
+
+The service emits changed issue lists, leases, milestones, pull requests, runs, heads,
+loop and account state, and status as it observes them. Use the numbered issue route
+when opening an issue or refreshing its comments. Use lease and source timestamps to
+update age displays between events.

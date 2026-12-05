@@ -4,6 +4,23 @@ from http.client import HTTPException
 
 from .quota import PollUnavailable
 
+CARD_FIELD = """
+query CardField($item: ID!, $field: String!) {
+  node(id: $item) { ... on ProjectV2Item {
+    id isArchived
+    current: fieldValueByName(name: $field) {
+      ... on ProjectV2ItemFieldTextValue { text }
+      ... on ProjectV2ItemFieldSingleSelectValue { name }
+    }
+    project { id field(name: $field) {
+      ... on ProjectV2Field { id dataType }
+      ... on ProjectV2SingleSelectField { id dataType options { id name } }
+    } }
+  } }
+  rateLimit { cost }
+}
+"""
+
 BATCH_SIZE = 20
 LINK = "number state repository { nameWithOwner }"
 CARD = """
@@ -21,7 +38,11 @@ def _connection(name, after=""):
     return f"{name}(first: 100{after}) {{ nodes {{ {CONNECTIONS[name]} }} pageInfo {{ hasNextPage endCursor }} }}"
 
 
-FIELDS = " ".join(_connection(name) for name in CONNECTIONS)
+FIELDS = " ".join(_connection(name) for name in CONNECTIONS) + f"""
+pullRequests: closedByPullRequestsReferences(first: 20, includeClosedPrs: true, orderByState: true) {{
+  nodes {{ {LINK} url }}
+}}
+"""
 BATCH = f"""
 query IssueDetails($ids: [ID!]!) {{
   nodes(ids: $ids) {{ ... on Issue {{ id parent {{ {LINK} }} {FIELDS} }} }}
@@ -37,11 +58,15 @@ class IssueDetails:
         self._transport = transport
         self._quota = quota
         self._ready = {}
+        self._card_revisions = {}
 
-    def refresh(self, rows):
+    def refresh(self, rows, requested=None):
+        requested = requested or {}
+        self._card_revisions = {number: revision for number, revision in self._card_revisions.items()
+                                if number in rows}
         self._ready = {number: (row, details) for number, (row, details) in self._ready.items()
                        if rows.get(number) == row}
-        pending = [(number, row) for number, row in rows.items() if number not in self._ready]
+        pending = [(number, row) for number, row in rows.items() if number not in self._ready or number in requested]
         error = None
         for start in range(0, len(pending), BATCH_SIZE):
             batch = pending[start:start + BATCH_SIZE]
@@ -52,10 +77,19 @@ class IssueDetails:
                 break
             for (number, row), node in zip(batch, nodes, strict=True):
                 try:
-                    self._ready[number] = row, self._details(row["node_id"], node)
+                    details = self._details(row["node_id"], node)
+                    if number in requested:
+                        self._card_revisions[number] = requested[number]
+                    if number in self._card_revisions:
+                        details["card_revision"] = self._card_revisions[number]
+                    self._ready[number] = row, details
                 except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError):
                     error = "GitHub issue details incomplete"
         return {number: detail for number, (_, detail) in self._ready.items()}, error
+
+    def read(self, row):
+        id_ = row["node_id"]
+        return self._details(id_, self._batch([id_])[0])
 
     def _request(self, query, variables):
         reply = self._quota.request("graphql", lambda: self._transport.graphql(query, variables))
@@ -85,11 +119,21 @@ class IssueDetails:
         cards = [card for card in self._collect(id_, "projectItems", node["projectItems"])
                  if card["project"]["number"] == self._board
                  and card["project"]["owner"]["login"].casefold() == self._owner]
+        refs = (node.get("pullRequests") or {}).get("nodes") or []
+        if not isinstance(refs, list) or any(
+            not isinstance(ref, dict) or type(ref.get("number")) is not int
+            or not isinstance(ref.get("state"), str)
+            or not isinstance(ref.get("repository"), dict)
+            or not isinstance(ref["repository"].get("nameWithOwner"), str)
+            for ref in refs
+        ):
+            raise PollUnavailable("GitHub GraphQL returned invalid linked pull requests")
         return {
             "parent": node["parent"],
             "sub_issues": self._collect(id_, "subIssues", node["subIssues"]),
             "blocked_by": self._collect(id_, "blockedBy", node["blockedBy"]),
             "cards": cards,
+            "pull_requests": refs,
         }
 
     def _collect(self, id_, name, page):

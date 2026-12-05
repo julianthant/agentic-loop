@@ -13,6 +13,8 @@ class FakeOrca:
         self.failures = set()
         self.worktrees = {}
         self.down = False
+        self.inbox = []  # messages read_mail returns once, in Orca's full shape
+        self.sent = {}  # request key to the message id of its first send or reply
 
     def fail_next(self, method):
         self.failures.add(method)
@@ -69,6 +71,24 @@ class FakeOrca:
         handle = f"term_plain_{len(self.titles) + 1}"
         self.titles[handle] = title
         return handle
+
+    def read_mail(self):
+        self.record("read_mail")
+        batch, self.inbox = self.inbox, []
+        return batch
+
+    def send_mail(self, *, to, kind, subject, body, request):
+        self.record("send_mail", to=to, kind=kind, subject=subject, body=body, request=request)
+        return self.sent.setdefault(request, f"msg_sent_{len(self.sent) + 1}")
+
+    def reply(self, message_id, body, *, request):
+        self.record("reply", message_id=message_id, body=body, request=request)
+        return {"messageId": self.sent.setdefault(request, f"msg_sent_{len(self.sent) + 1}")}
+
+    def find_tab(self, title):
+        self.record("find_tab", title=title)
+        handles = [handle for handle, name in self.titles.items() if name == title]
+        return handles[0] if len(handles) == 1 else None
 
     def ping(self, timeout=10):
         self.record("ping", timeout=timeout)

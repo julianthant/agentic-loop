@@ -83,6 +83,20 @@ class TierTest(unittest.TestCase):
         ticket, info = read_ticket(row(body="Tier: UI, normal"), MACHINE["tiers"])
         self.assertEqual((ticket.tier, info.kind), ("normal", "ui"))
 
+    def test_every_tier_line_in_open_tickets_reads_as_a_fleet_tier_or_stays_unknown(self):
+        tiers = {"normal": [], "hard": [], "top": []}
+        forms = {"backend, hard": ("hard", "backend"), "backend, not multi-step": ("normal", "backend"),
+                 "backend, easy": ("normal", "backend"), "backend": ("normal", "backend"),
+                 "UI, simple": ("normal", "ui"), "docs": ("normal", "docs"), "UI": ("normal", "ui"),
+                 "hard": ("hard", "backend"), "top": ("top", "backend"),
+                 "operator live run": ("operator live run", "backend"), "research": ("research", "backend")}
+        for line, expected in forms.items():
+            with self.subTest(line):
+                ticket, info = read_ticket(row(body=f"Tier: {line}"), tiers)
+                self.assertEqual((ticket.tier, info.kind), expected)
+        self.assertEqual(read_ticket(row(body="Branch: task/a"), tiers)[0].tier, "normal")
+        self.assertEqual(read_ticket(row(body="Tier: UI, simple\nKind: backend"), tiers)[1].kind, "backend")
+
 
 class AccountCheckTest(LoopCase):
     def test_a_requested_account_check_runs_before_the_next_loop_check(self):

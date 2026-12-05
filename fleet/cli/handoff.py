@@ -60,8 +60,7 @@ def ticket(c, number, role, dispatch, handoff):
     run = require_run(c.accounts)
     old = lease.session
     worktree = c.orca().ensure_worktree(repo=c.project.hosts[seat.host], branch=info.branch,
-                                        base=c.project.base_branch,
-                                        request=f"fleet:{c.project.repository}#{number}:{role}:worktree")
+                                        base=c.project.base_branch)
     # Keyed by the old session, so a rerun of this handoff finds the first successor.
     session = launch_worker(
         c.orca(), c.accounts, c.machine, seat, run=run, worktree=worktree,

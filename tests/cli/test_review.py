@@ -235,6 +235,12 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual((code, self.orca.starts), (0, []))
         self.assertIn("no reviewer", output)
 
+    def test_a_legacy_ui_tier_line_has_no_reviewer(self):
+        self.tracking.body = "Tier: UI, simple"
+        code, output = self.invoke("review", SHA)
+        self.assertEqual((code, self.orca.starts), (0, []))
+        self.assertIn("no reviewer", output)
+
     def test_the_tier_moves_at_the_third_fix_and_not_before(self):
         self.tracking.comments += [verdict("FIX"), verdict("FIX"), verdict("FIX", tier="hard"),
                                    verdict("FIX", association="NONE")]

@@ -150,7 +150,7 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None):
     """Ensure the worktree and start one coder under the request key; return its session."""
     path = orca.ensure_worktree(repo=project.hosts[seat.host], branch=info.branch,
-                                base=project.base_branch, request=key + ":worktree")
+                                base=project.base_branch)
     remote = seat.host != machine["accounts"].get("local_host", "local")
     return launch_worker(
         orca, accounts, machine, seat, run=run, worktree=path,

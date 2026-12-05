@@ -64,7 +64,7 @@ class ControlsTest(unittest.TestCase):
         self.database = self.root / "roadmap" / "project.sqlite3"
         self.orca = FakeOrca()
         self.tracking = FakeTracking([row(7), row(8, body="Tier: hard\nKind: backend\nBranch: task/b")])
-        self.enterContext(patch.dict("os.environ", {"FLEET_CONFIG_DIR": str(config)}))
+        self.enterContext(patch.dict("os.environ", {"FLEET_CONFIG_DIR": str(config), "ORCA_AGENT_LAUNCH_TOKEN": ""}))
         self.orcas, self.targets = {"local": self.orca}, []
         self.enterContext(patch("fleet.cli.start.Orca", self.orca_at))
         self.enterContext(patch("fleet.cli.start.TrackingClient", lambda url, token: self.tracking))
@@ -116,6 +116,28 @@ class ControlsTest(unittest.TestCase):
         self.assertEqual((self.starts()[0]["run"], self.starts()[0]["account"]), ("run_fleet", "provider-id"))
         self.assertEqual(lease.session.account, "acct-codex")
 
+    def test_a_start_from_an_agent_terminal_reruns_in_a_plain_terminal(self):
+        self.orca.terminal_replies = [(0, '{"issue": 7}\n'), (75, "fleet start: waiting: no seat\n")]
+        with patch.dict("os.environ", {"ORCA_AGENT_LAUNCH_TOKEN": "token"}), \
+                patch("sys.argv", ["bin/fleet", "start", "7", "--route", SOL]):
+            self.assertEqual(self.fleet("start", "7", "--route", SOL), (0, '{"issue": 7}\n', ""))
+            self.assertEqual(self.fleet("start", "7", "--route", SOL), (75, "", "fleet start: waiting: no seat\n"))
+        [(name, fields), _] = self.orca.calls
+        self.assertEqual(name, "terminal_output")
+        # The plain terminal has neither this directory nor this environment, so both travel as arguments.
+        self.assertEqual(fields["argv"][-8:], ["start", "7", "--route", SOL, "--project", str(self.root.resolve()),
+                                              "--tracking", "http://127.0.0.1:8790"])
+        self.assertEqual((self.database.exists(), self.tracking.cards), (False, []))
+
+    def test_legacy_tier_lines_start_on_fleet_tiers_and_an_unknown_tier_waits(self):
+        self.tracking.rows += [row(9, body="Tier: backend, hard\nBranch: task/c"),
+                               row(10, body="Tier: operator live run\nBranch: task/d")]
+        self.assertEqual(self.fleet("start", "9")[0], 0)
+        self.assertEqual(self.leases()[0].session.tier, "hard")
+        code, _, error = self.fleet("start", "10", "--route", SOL)
+        self.assertEqual(code, 75)
+        self.assertIn("waiting: unknown tier 'operator live run'; the tiers are normal, hard, top", error)
+
     def test_manual_start_refuses_without_a_bound_run_before_claiming(self):
         self.accounts.record_check("loop_run", {"checked_at": time() + 1, "run": None})
         code, _, error = self.fleet("start", "7")
@@ -129,8 +151,7 @@ class ControlsTest(unittest.TestCase):
         self.assertEqual(self.fleet("start", "7")[0], 0)
         claims = [value for number, field, value in self.tracking.cards if field == "agent" and read_claim(value)]
         self.assertEqual(len(set(claims)), 1)
-        worktrees = [fields["request"] for name, fields in self.orca.calls if name == "ensure_worktree"]
-        self.assertEqual((len(worktrees), len(set(worktrees))), (2, 1))
+        self.assertEqual(len([name for name, _ in self.orca.calls if name == "ensure_worktree"]), 2)
         self.assertEqual(len(self.live_workers()), 1)
 
     def test_start_with_a_route_seats_that_route(self):

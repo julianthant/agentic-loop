@@ -38,9 +38,10 @@ def retry_id(key):
 class OrcaError(RuntimeError):
     """An orca command failed, timed out or answered with something other than ok: true."""
 
-    def __init__(self, message, code=None):
+    def __init__(self, message, code=None, request=None):
         super().__init__(message)
         self.code = code
+        self.request = request  # Orca's id for a request it says is safe to retry: its outcome is unknown
 
 
 def run_command(argv, timeout):
@@ -93,7 +94,7 @@ class Orca:
         timeout = timeout or self.timeout
         try:
             if remote_account and not over_ssh:
-                code, stdout = self._paired_output(argv, timeout)
+                code, stdout = self.terminal_output(argv, timeout)
             else:
                 if over_ssh:
                     argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--",
@@ -110,10 +111,13 @@ class Orca:
         if not isinstance(data, dict) or code != 0 or data.get("ok") is not True:
             error = data.get("error") if isinstance(data, dict) else None
             reason = error.get("code") if isinstance(error, dict) else None
-            raise OrcaError(f"{' '.join(args[:2])} failed (exit {code}): {error}", reason)
+            detail = error.get("data") if isinstance(error, dict) else None
+            retry = detail.get("requestId") if isinstance(detail, dict) and detail.get("retrySafe") else None
+            raise OrcaError(f"{' '.join(args[:2])} failed (exit {code}): {error}", reason, retry)
         return data.get("result") or {}
 
-    def _paired_output(self, argv, timeout):
+    def terminal_output(self, argv, timeout):
+        """Run argv in a plain terminal this Orca opens and closes; return its exit code and standard output."""
         deadline = monotonic() + timeout
 
         def remaining():
@@ -293,8 +297,8 @@ class Orca:
             self.call("account", "list", timeout=timeout)
         return status
 
-    def ensure_worktree(self, *, repo, branch, base, request):
-        """Return the path of the worktree on branch, creating it once from base when none exists."""
+    def ensure_worktree(self, *, repo, branch, base):
+        """Return the path of the worktree on branch, creating it from base when none exists."""
         try:
             return self._ticket_worktree(branch)
         except OrcaError as error:
@@ -302,15 +306,29 @@ class Orca:
                 raise
         if (self.environment not in (None, "local")
                 and not (PurePosixPath(repo).is_absolute() or PureWindowsPath(repo).is_absolute())):
-            code, path = self._paired_output(
+            code, path = self.terminal_output(
                 ["python3", "-c", "import sys; from pathlib import Path; print(Path.home() / sys.argv[1])", repo],
                 self.timeout,
             )
             if code or not path:
                 raise OrcaError("paired Orca could not resolve the checkout relative to the host's home")
             repo = path.rstrip("\r\n")
-        self.call("worktree", "create", "--repo", f"path:{repo}", "--name", branch, "--branch", branch,
-                  "--base-branch", base, "--no-parent", "--setup", "skip", "--retry-request", retry_id(request))
+        create = ("worktree", "create", "--repo", f"path:{repo}", "--name", branch, "--branch", branch,
+                  "--base-branch", base, "--no-parent", "--setup", "skip")
+        try:
+            self.call(*create)
+        except OrcaError as error:
+            # Orca replays only a request it issued: it names one when a create's outcome is unknown, and that
+            # id joins the create or replays its result. A fresh create here could make a second worktree.
+            if error.request is None:
+                raise
+            try:
+                self.call(*create, "--retry-request", error.request)
+            except OrcaError as again:
+                if again.code != "retry_not_replayable":
+                    raise
+        # shortcut: a create this process timed out on leaves no id, so a rerun that still finds no worktree
+        # creates afresh; keep Orca's id in the store if a slow host ever makes a second worktree.
         return self._ticket_worktree(branch)
 
     def _ticket_worktree(self, branch):

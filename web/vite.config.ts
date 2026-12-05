@@ -9,6 +9,8 @@ export default defineConfig({
   base: './',
   plugins: [react(), tailwindcss()],
   server: {
-    proxy: { '/api': { target: process.env.FLEET_API ?? 'http://127.0.0.1:8790', changeOrigin: true, headers: token ? { Authorization: `Bearer ${token}` } : {} } },
+    proxy: { '/api': { target: process.env.FLEET_API ?? 'http://127.0.0.1:8790', changeOrigin: true, headers: token ? { Authorization: `Bearer ${token}` } : {},
+      // The service refuses a foreign Origin; the dev server is the page's origin, so it drops the header it forwards.
+      configure: (proxy) => proxy.on('proxyReq', (request) => request.removeHeader('origin')) } },
   },
 })

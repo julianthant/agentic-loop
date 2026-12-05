@@ -252,9 +252,9 @@ returns one reason per route. Seat choice reads the stores and makes no provider
 API and follows its stream; the project switcher picks the project. Milestone names and order come
 from the API.
 
-- Header: **Check loop** (it names the loop only when the loop is down or paused), **Accounts**
-  (a dialog with availability, usage, reset times and **Check now**), the countdown to the next
-  GitHub read and whether the stream is live; below it, counts of tickets in flight, needing you,
+- Header: **Check loop** (it names the loop only when the loop is down or paused), **Refresh
+  accounts** (a fresh usage read), the countdown to the next GitHub read and whether the stream
+  is live; below it, counts of tickets in flight, needing you,
   blocked, available and held, tickets closed, open issues and strays.
 - **Strays**: open issues with no card or no milestone, which the loop cannot see.
 - Red staging or production CI until a green run follows.

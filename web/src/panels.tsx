@@ -1,7 +1,7 @@
 import { OctagonX, RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Heading, cn } from './components/ui.tsx'
-import { loopHealth, redRuns, until, type LoopState, type ProjectInfo, type Run } from './lib/panels.ts'
+import { loopHealth, redRuns, until, type AccountsState, type LoopState, type ProjectInfo, type Run } from './lib/panels.ts'
 
 const card = 'min-w-0 rounded-xl border bg-card p-5'
 const muted = 'text-xs text-muted-foreground'
@@ -32,6 +32,18 @@ export function LoopButton({ loop, error, now, onCheck }: { loop: LoopState | nu
       {trouble && <span role="status" className="text-xs font-medium text-you">{trouble}</span>}
       <button type="button" disabled={!loop || loop.pending} onClick={onCheck} aria-label={`Check the loop now (${state})`} className={headerButton}>
         <RefreshCw aria-hidden className={cn('size-3.5', loop?.pending && 'animate-spin')} />{loop?.pending ? 'Checking…' : 'Check loop'}
+      </button>
+    </span>
+  )
+}
+
+// Accounts as one header button that asks for a fresh usage read; it speaks up only when that fails.
+export function AccountsButton({ accounts, error, onCheck }: { accounts: AccountsState | null; error?: string; onCheck: () => void }) {
+  return (
+    <span className="inline-flex items-center gap-2">
+      {error && <span role="status" className="text-xs font-medium text-you">Accounts check failed: {error}</span>}
+      <button type="button" disabled={!accounts || accounts.pending} onClick={onCheck} className={headerButton}>
+        <RefreshCw aria-hidden className={cn('size-3.5', accounts?.pending && 'animate-spin')} />{accounts?.pending ? 'Refreshing…' : 'Refresh accounts'}
       </button>
     </span>
   )

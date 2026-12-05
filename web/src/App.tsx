@@ -5,8 +5,7 @@ import { Heading, Mark, Panel, Tabs, cn } from './components/ui.tsx'
 import { remaining, strays, type Row } from './lib/model.ts'
 import { build, type Model } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
-import { AccountsDialog } from './components/accounts.tsx'
-import { CiPanel, LoopButton, nextRead } from './panels.tsx'
+import { AccountsButton, CiPanel, LoopButton, nextRead } from './panels.tsx'
 
 const link = (row: Row) => (row.html_url ? <a className="hover:underline" href={row.html_url}>#{row.number}</a> : <>#{row.number}</>)
 
@@ -86,7 +85,7 @@ export default function App() {
               <span aria-hidden className={cn('size-2 rounded-full', live ? 'bg-done' : 'border border-you')} />{live ? 'Live' : 'Reconnecting…'}
             </span>
             <LoopButton loop={store.loop} error={errors.loop} now={now} onCheck={() => void check('loop')} />
-            <AccountsDialog accounts={store.accounts} error={errors.accounts} now={now} onCheck={() => void check('accounts')} />
+            <AccountsButton accounts={store.accounts} error={errors.accounts} onCheck={() => void check('accounts')} />
           </div>
         </div>
         {m && <Counts m={m} open={remaining(rows ?? [])} lost={lost.length} />}

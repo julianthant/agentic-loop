@@ -2,8 +2,11 @@
 
 import json
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote
 
+from fleet.config.project import load_project
 from fleet.github.cards import CardWriter
 
 CARD_FIELD = """
@@ -59,6 +62,24 @@ class GitHub:
 
     def comment(self, repo, number, body):
         return self.rest("POST", f"repos/{repo}/issues/{number}/comments", {"body": body})["html_url"]
+
+    def delete_branch(self, repo, branch, project_root):
+        """Delete a task branch on GitHub; return False when it was already gone.
+
+        The project's fleet.toml names the branches it never deletes, whatever the caller passes.
+        """
+        config = load_project(Path(project_root))
+        if config["repository"].casefold() != repo.casefold():
+            raise GitHubError(f"{project_root} is not the project of {repo}")
+        if branch in {config["base_branch"], config["staging_branch"], config["production_branch"]}:
+            raise GitHubError(f"refusing to delete {repo}'s {branch} branch")
+        result = self._run(["api", "--method", "DELETE", f"repos/{repo}/git/refs/heads/{quote(branch)}"], b"")
+        if result.returncode == 0:
+            return True
+        body = _json(result.stdout)
+        if isinstance(body, dict) and body.get("message") == "Reference does not exist":
+            return False
+        raise GitHubError(f"GitHub DELETE branch {branch} failed: {_message(body, result)}")
 
     def set_card_field(self, item_id, field, value):
         """Set one card field by its fleet name (see CARD_FIELDS); None clears it."""

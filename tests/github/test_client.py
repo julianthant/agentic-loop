@@ -1,3 +1,7 @@
+import json
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -30,3 +34,41 @@ class GitHubClientTest(TestCase):
         with patch("fleet.github.client.subprocess.run", side_effect=OSError("no gh")):
             with self.assertRaisesRegex(GitHubError, "gh did not finish"):
                 GitHub().comment("team/project", 7, "Hello")
+
+
+def project(root):
+    Path(root, "fleet.toml").write_text(
+        'repository = "team/project"\nboard = 1\nbase_branch = "main"\ntask_ci_workflow = "ci.yml"\n'
+        'release_workflow = "release.yml"\nstaging_branch = "staging"\nproduction_branch = "prod"\n'
+        '[hosts.mac]\ncheckout = "project"\n', encoding="utf-8")
+    return Path(root)
+
+
+class DeleteBranchTest(TestCase):
+    def setUp(self):
+        self.root = project(self.enterContext(tempfile.TemporaryDirectory()))
+        self.calls = []
+
+    def gh(self, code=0, body=None):
+        def run(args, payload):
+            self.calls.append(args)
+            return SimpleNamespace(returncode=code, stdout=b"" if body is None else json.dumps(body).encode(),
+                                   stderr=b"")
+        return run
+
+    def test_deletes_the_branch_ref(self):
+        self.assertTrue(GitHub(self.gh()).delete_branch("team/project", "task/a b", self.root))
+        self.assertEqual(self.calls, [["api", "--method", "DELETE", "repos/team/project/git/refs/heads/task/a%20b"]])
+
+    def test_a_branch_already_gone_counts_as_deleted(self):
+        github = GitHub(self.gh(1, {"message": "Reference does not exist"}))
+        self.assertFalse(github.delete_branch("team/project", "task/a", self.root))
+        with self.assertRaisesRegex(GitHubError, "Forbidden"):
+            GitHub(self.gh(1, {"message": "Forbidden"})).delete_branch("team/project", "task/a", self.root)
+
+    def test_refuses_the_projects_base_staging_and_production_branches_and_other_repositories(self):
+        for repo, branch in (("team/project", "main"), ("team/project", "staging"), ("team/project", "prod"),
+                             ("team/other", "task/a")):
+            with self.subTest(branch=branch), self.assertRaises(GitHubError):
+                GitHub(self.gh()).delete_branch(repo, branch, self.root)
+        self.assertEqual(self.calls, [])

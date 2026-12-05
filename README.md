@@ -22,3 +22,11 @@ Both print the version in `VERSION`. Add the repository's `bin` directory to you
 | `fleet/cli` | Fleet commands |
 
 The [architecture rules and check commands](AGENTS.md) apply to each part. Ruff is a CI lint dependency.
+
+## Lease heartbeat
+
+Run `fleet lease update` from a Fleet session to refresh its lease in the project database.
+The loop supplies `FLEET_DB` (the database path), `FLEET_ISSUE`, `FLEET_ROLE`, and
+`FLEET_DISPATCH_ID`. Orca supplies `ORCA_TERMINAL_HANDLE`. Use `--db`, `--issue`,
+or `--role` to select the database or row explicitly. The row must exist and its
+dispatch and terminal must match the running session.

@@ -40,6 +40,11 @@ class DecideTest(unittest.TestCase):
             "no card": ([ticket(card=None)], [], []),
             "no milestone": ([ticket(milestone=None)], [], []),
             "open blocker": ([ticket(open_blockers=(7,))], [], []),
+            "labelled later": ([ticket(labels=frozenset({"bug", "later"}))], [], []),
+            "card says Needs you": ([ticket(agent_state="Needs you")], [], []),
+            "other labels and states do not hold": (
+                [ticket(labels=frozenset({"bug"}), agent_state="Coding")], [], start,
+            ),
             "live coder lease": ([ticket()], [lease(age=5 * MINUTE)], []),
             "live reviewer lease": ([ticket()], [lease(role="reviewer")], []),
             "dead reviewer lease is not live": ([ticket()], [lease(role="reviewer", age=15 * MINUTE)], start),

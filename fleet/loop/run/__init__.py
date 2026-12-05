@@ -1,5 +1,6 @@
 """Runs the fleet loop: a check every minute or on request, each action as a background job."""
 
+import secrets
 from functools import partial
 from threading import Lock
 from time import time
@@ -35,6 +36,7 @@ class Loop:
         self._hosts_lock = Lock()
         self.next_check_at = 0
         self._tried_request = 0
+        self._in_flight = {}  # job key to the seat its start or restart takes
 
     def run(self, stop, poll=POLL):
         """Check every INTERVAL seconds, or at once when a force check is pending, until stop is set."""
@@ -46,6 +48,9 @@ class Loop:
                 if pending and pending != self._tried_request or self.clock() >= self.next_check_at:
                     self._tried_request = pending or self._tried_request
                     self.check(pending)
+                accounts = self.accounts.check_state("accounts")
+                if accounts["pending"]:
+                    self.jobs.submit(("accounts",), partial(self._accounts_job, accounts))
             except Exception as error:  # the loop outlives any one check
                 self.log(f"fleet loop: check failed: {type(error).__name__}: {error}")
                 self.next_check_at = self.clock() + INTERVAL
@@ -66,6 +71,9 @@ class Loop:
             except StoreError as error:
                 self.log(f"fleet loop: {project.repository}: {error}")
         seats = [lease for leases in project_leases.values() for lease in leases]
+        # A start or restart still running holds its seat although its lease may not exist yet.
+        self._in_flight = {key: seat for key, seat in self._in_flight.items() if self.jobs.state(key) != "idle"}
+        seats += self._in_flight.values()
         accounts = self.accounts.list_accounts(now=now)
         records = []
         for project in self.projects:
@@ -88,10 +96,18 @@ class Loop:
     def _check_project(self, project, rows, leases, seats, accounts, now):
         tickets, infos = {}, {}
         for row in rows:
-            ticket, info = read_ticket(row)
+            ticket, info = read_ticket(row, self.machine["tiers"])
             tickets[ticket.issue], infos[ticket.issue] = ticket, info
         leases_by_key = {(lease.issue, lease.role): lease for lease in leases}
         records = []
+        for lease in leases:
+            info = infos.get(lease.issue)
+            if lease.role == "coder" and info and tickets[lease.issue].open and info.status == "Todo":
+                key = (project.repository, "card", lease.issue, "coder", lease.restarts)
+                work = partial(actions.write_lease_card, self.tracking, project, lease.issue, lease.session.route)
+                records.append({"repository": project.repository, "issue": lease.issue, "role": "coder",
+                                "kind": "card", "attempt": lease.restarts, "tier": lease.session.tier,
+                                "state": self._submit(key, work)})
         for action in decide(tickets.values(), leases, now, tuple(self.machine["tiers"])):
             lease = leases_by_key.get((action.issue, action.role))
             state = self._dispatch(project, action, infos[action.issue], lease, seats, accounts, now)
@@ -112,19 +128,29 @@ class Loop:
                 return "skipped: host down"
             return self._submit(key, partial(actions.prompt, self.orcas[host], project, action, lease))
         # shortcut: seats only on the local host, because the brief's database and progress paths are local;
-        # seat remote hosts once lease update reaches the tracking API from them.
-        free = [account for account in accounts if account.key.host == self.local_host
-                and account.key.host in project.hosts and account.key.host in self.orcas
-                and account.key.host not in down]
-        pick = pick_seat(action.tier, info.kind, "coder", self.machine["tiers"], free, seats, now=now,
-                         limits=self.machine["limits"])
-        if pick.route is None:
-            return "waiting: " + "; ".join(pick.wait_reasons)
-        seat = Seat(pick.account.host, pick.account.account, pick.route, action.tier)
-        # Count the seat at once so a second ticket in this check does not take it too.
-        seats.append(Lease(action.issue, "coder", project.repository, "Coding", None,
-                           LeaseSession("pending", "pending", seat.host, seat.account, seat.route, seat.tier),
-                           0, now, now, None, 0))
+        # seat remote hosts once lease update reaches the tracking API from them, and restart remote coders then.
+        if action.kind == "restart" and lease.session.host != self.local_host:
+            return f"needs a decision: the dead coder ran on {lease.session.host}; restart it there by hand"
+        seat = self._claimed_seat(info, accounts, action.tier) if action.kind == "start" else None
+        if seat is None:
+            free = [account for account in accounts if account.key.host == self.local_host
+                    and account.key.host in project.hosts and account.key.host in self.orcas
+                    and account.key.host not in down]
+            pick = pick_seat(action.tier, info.kind, "coder", self.machine["tiers"], free, seats, now=now,
+                             limits=self.machine["limits"])
+            if pick.route is None:
+                return "waiting: " + "; ".join(pick.wait_reasons)
+            claim = secrets.token_hex(6) if action.kind == "start" else ""
+            seat = Seat(pick.account.host, pick.account.account, pick.route, action.tier, claim)
+        if seat.host in down or seat.host not in self.orcas:
+            return "skipped: host down"
+        # Count the seat at once so a second ticket in this check, or the next check while the job runs,
+        # does not take it too.
+        held = Lease(action.issue, "coder", project.repository, "Coding", None,
+                     LeaseSession("pending", "pending", seat.host, seat.account, seat.route, seat.tier),
+                     0, now, now, None, 0)
+        seats.append(held)
+        self._in_flight[key] = held
         orca = self.orcas[seat.host]
         if action.kind == "start":
             return self._submit(key, partial(actions.start, self.tracking, orca, project, info, seat, action))
@@ -132,6 +158,18 @@ class Loop:
         old_orca = None if old in down else self.orcas.get(old)
         return self._submit(key, partial(actions.restart, orca, old_orca, self.accounts, project, info, seat,
                                          action, lease))
+
+    def _claimed_seat(self, info, accounts, tier):
+        """The seat an earlier, unfinished start of this ticket claimed, so a rerun records the worker's seat."""
+        claim = actions.read_claim(info.agent)
+        if claim is None:
+            return None
+        token, host, route, tag = claim
+        for account in accounts:
+            if (account.key.host, account.key.agent) == (host, route.split("/")[0]) and \
+                    actions.account_tag(account.key.account) == tag:
+                return Seat(host, account.key.account, route, tier, token)
+        return None  # the claimed account is gone from the configuration: claim again
 
     def _submit(self, key, work):
         return "started" if self.jobs.submit(key, work) else self.jobs.state(key)

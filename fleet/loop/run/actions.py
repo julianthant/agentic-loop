@@ -1,5 +1,6 @@
 """The work behind start, restart and prompt; each step is safe to repeat after a crash."""
 
+import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,11 +29,35 @@ class Seat:
     account: str
     route: str
     tier: str
+    claim: str = ""  # the start's claim token; empty for a restart
 
 
-def request_key(project, action):
-    """Orca replays a worker start for a repeated key, so a rerun after a crash finds the first worker."""
-    return f"fleet:{project.repository}#{action.issue}:{action.role}:{action.attempt}"
+def account_tag(account):
+    """A public stand-in for an account name, so the card can name the claimed seat.
+
+    Six hex digits tell a host's few accounts apart but match too many names to confirm a guessed one.
+    """
+    return hashlib.sha256(account.encode()).hexdigest()[:6]
+
+
+def claim_text(seat):
+    return f"claim {seat.claim} {seat.host} {seat.route} {account_tag(seat.account)}"
+
+
+def read_claim(agent):
+    """Return (token, host, route, account tag) from a card's Agent text written by claim_text, or None."""
+    words = (agent or "").split()
+    return tuple(words[1:]) if len(words) == 5 and words[0] == "claim" else None
+
+
+def request_key(project, action, *, seat=None, lease=None):
+    """Orca replays a worker start for a repeated key, so a rerun after a crash finds the first worker.
+
+    A start is keyed by its claim and a restart by its lease's start time and attempt, so a ticket that
+    returns to Todo, or a new lease life, never replays an earlier, finished worker.
+    """
+    life = f"claim-{seat.claim}" if action.kind == "start" else f"{lease.started_at!r}:{action.attempt}"
+    return f"fleet:{project.repository}#{action.issue}:{action.role}:{life}"
 
 
 def worker_brief(project, info, *, restarted):
@@ -51,32 +76,38 @@ def worker_brief(project, info, *, restarted):
     return "\n".join(lines)
 
 
-def start_worker(orca, project, info, seat, action):
-    """Ensure the worktree and start one coder; return its session."""
+def start_worker(orca, project, info, seat, action, key):
+    """Ensure the worktree and start one coder under the request key; return its session."""
     path = orca.ensure_worktree(repo=project.hosts[seat.host], branch=info.branch,
-                                base=project.base_branch, request=request_key(project, action) + ":worktree")
+                                base=project.base_branch, request=key + ":worktree")
     agent, model, effort = seat.route.split("/")
     started = orca.start_worker(
         worktree=path, agent=agent, model=model, effort=None if effort == "-" else effort,
         brief=worker_brief(project, info, restarted=action.kind == "restart"),
-        title=f"#{info.issue} coder · {model}", request=request_key(project, action),
+        title=f"#{info.issue} coder · {model}", request=key,
     )
     return LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route, seat.tier)
 
 
 def start(tracking, orca, project, info, seat, action):
-    # The claim is the Agent state; Status leaves Todo only after the lease opens, so a crash in
-    # between reruns this start under the same Orca request key and finds the first worker.
+    # The claim is the card's Agent text naming the claim token and seat; Status leaves Todo only after the
+    # lease opens, so a crash in between reruns this start on the same seat and Orca request key.
+    tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
     tracking.write_card(project.repository, action.issue, "stage", "Coding")
-    session = start_worker(orca, project, info, seat, action)
+    session = start_worker(orca, project, info, seat, action, request_key(project, action, seat=seat))
     with open_project(project.database) as store:
         try:
             store.open_lease(action.issue, "coder", repository=project.repository, stage="Coding",
                              session=session)
         except LeaseExists:
             pass
-    tracking.write_card(project.repository, action.issue, "agent", seat.route)
-    tracking.write_card(project.repository, action.issue, "status", "In Progress")
+    write_lease_card(tracking, project, action.issue, seat.route)
+
+
+def write_lease_card(tracking, project, issue, route):
+    """Show the lease's route and In Progress; the loop repeats it while a leased ticket's card is in Todo."""
+    tracking.write_card(project.repository, issue, "agent", route)
+    tracking.write_card(project.repository, issue, "status", "In Progress")
 
 
 def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, now=time):
@@ -100,7 +131,7 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, now
                 if (seat.host, seat.account, seat.route.split("/")[0]) == (
                         account.key.host, account.key.account, account.key.agent):
                     raise RuntimeError("the chosen account just reached its limit; the retry picks another")
-    session = start_worker(orca, project, info, seat, action)
+    session = start_worker(orca, project, info, seat, action, request_key(project, action, lease=lease))
     # A rerun after a crash may already have recorded the new session.
     if old_orca is not None and old.dispatch != session.dispatch:
         try:

@@ -2,7 +2,7 @@
 import { ArrowUpRight, Check, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { isOpen, type Row } from '../lib/model.ts'
-import { KIND_LABEL, STAGES, isFeature, kindOf, newestLease, trackOf, whoLine, type FeatureState, type Model } from '../lib/roadmap.ts'
+import { KIND_LABEL, STAGES, isFeature, kindOf, newestLease, trackOf, whoParts, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Mark, Pop, Section, StatusBadge, cn, rowButton } from './ui.tsx'
 
 const ext = { target: '_blank', rel: 'noopener noreferrer' }
@@ -45,11 +45,21 @@ export function StageTrack({ row, compact }: { row: Row; compact?: boolean }) {
   )
 }
 
-// The newest lease: role, route, account, host, age and restarts.
+// The newest lease on two lines: role and model, then account, host, age and restarts (stale age in amber).
 export function Who({ row }: { row: Row }) {
   const lease = newestLease(row)
   if (!lease) return <span className="text-xs text-muted-foreground">No lease</span>
-  return <span className="text-xs leading-snug text-muted-foreground">{whoLine(lease, nowSeconds())}</span>
+  const w = whoParts(lease, nowSeconds())
+  return (
+    <span className="block min-w-44 text-xs leading-snug" title={w.route}>
+      <span className="block whitespace-nowrap text-foreground">{w.top}</span>
+      <span className="flex flex-wrap gap-x-1.5 text-muted-foreground">
+        {w.items.map((item, i) => (
+          <span key={i} className={`whitespace-nowrap ${w.stale && i === w.ageIndex ? 'text-you' : ''}`}>{item}</span>
+        ))}
+      </span>
+    </span>
+  )
 }
 
 function MiniRow({ row }: { row: Row }) {

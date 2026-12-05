@@ -1,0 +1,57 @@
+// Data-to-view functions for the loop, accounts, decisions and red-CI panels.
+import type { Row } from './model.ts'
+
+export type LoopAction = { repository: string; issue: number; role: string; kind: string; state: string; tier?: string }
+export type LoopResult = { checked_at: number; next_check_at: number; actions: LoopAction[]; hosts_down: string[] }
+export type Check = { request_id: number; pending: boolean; result: { checked_at: number } | null }
+export type LoopState = Omit<Check, 'result'> & { result: LoopResult | null }
+export type Window = { name: string; used_percent: number; resets_at: number | null }
+export type Usage = {
+  key: { host: string; agent: string; account: string }; available: boolean; reason: string | null
+  windows: Window[]; quota_until: number | null
+}
+export type AccountsState = Check & { last_checked_at: number | null; usage: Usage[] }
+export type Run = { id: number; name: string; head_branch: string; status: string; conclusion: string | null; event: string; html_url?: string; created_at: string }
+export type ProjectInfo = { repository: string; staging_branch?: string | null; production_branch?: string | null }
+export type Status = { next_poll_at?: Record<string, number | null> }
+
+export const LOOP_DOWN_AFTER = 120 // seconds without a check, the same limit tracking uses to reopen the loop tab
+const RED = new Set(['failure', 'timed_out', 'startup_failure'])
+
+export function span(seconds: number) {
+  const s = Math.max(0, Math.round(seconds))
+  return s < 90 ? `${s}s` : s < 5400 ? `${Math.round(s / 60)}m` : s < 172800 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`
+}
+export const ago = (at: number | null | undefined, now: number) => (at == null ? 'never' : `${span(now - at)} ago`)
+// A countdown past its target reads "due" until the next check lands.
+export const until = (at: number | null | undefined, now: number) => (at == null ? '—' : at <= now ? 'due' : `in ${span(at - now)}`)
+
+export function loopHealth(loop: LoopState | null, now: number): { up: boolean; why: string } {
+  const at = loop?.result?.checked_at
+  if (at == null) return { up: false, why: 'No check has run yet' }
+  return now - at > LOOP_DOWN_AFTER ? { up: false, why: `Last check ${ago(at, now)}` } : { up: true, why: `Last check ${ago(at, now)}` }
+}
+
+// The nearest reset among the windows that block the account, or null.
+export function resetOf(usage: Usage, now: number) {
+  const times = [usage.quota_until, ...usage.windows.filter((w) => w.used_percent >= 100).map((w) => w.resets_at)]
+  const open = times.filter((t): t is number => t != null && t > now)
+  return open.length ? Math.max(...open) : null
+}
+
+export const accountName = (u: Usage) => `${u.key.agent} · ${u.key.account} · ${u.key.host}`
+
+// Staging and production are red while the newest finished run on the branch failed; a later green run clears it.
+export function redRuns(runs: Run[], info: ProjectInfo | undefined) {
+  const branches = [info?.staging_branch, info?.production_branch].filter((b): b is string => !!b)
+  return branches.flatMap((branch) => {
+    const done = runs
+      .filter((r) => r.head_branch === branch && r.event !== 'pull_request' && r.status === 'completed' && r.conclusion !== 'cancelled' && r.conclusion !== 'skipped')
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0]
+    return done && done.conclusion && RED.has(done.conclusion) ? [{ branch, run: done }] : []
+  })
+}
+
+// A ticket waits on a decision when its card says Needs you.
+export const decisions = (rows: Row[]) =>
+  rows.filter((r) => r.state === 'open' && (r.card?.stage?.name === 'Needs you')).map((row) => ({ row, step: row.card?.step?.text ?? null }))

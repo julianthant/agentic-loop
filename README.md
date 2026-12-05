@@ -115,3 +115,13 @@ then the most usage left in its tightest active window. Leases expire for seat c
 minutes. Per-account `limits.<account>.sessions` caps apply when configured. If every eligible route
 is blocked, the picker returns one reason per route. Seat choice reads the stores and makes no
 provider calls.
+
+## Page
+
+`web/` is the roadmap page. It reads the tracking API and follows its stream. Panels: the loop
+(running or down, countdown to the next check, last actions, hosts down, **Check now**), accounts
+(availability, usage, reset times, checked at, **Check now**), tickets by milestone with stage,
+lease age and restarts, **Needs a decision** (tickets whose Agent state is Needs you), and red
+staging or production CI until a green run follows. The header counts down to the next GitHub
+read. Each panel shows loading, empty and error states. Run `npm run check` in `web/` for the
+view-function checks.

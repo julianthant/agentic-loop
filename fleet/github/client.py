@@ -1,0 +1,86 @@
+"""Run GitHub writes, and the id lookups they need, through the gh CLI."""
+
+import json
+import subprocess
+from types import SimpleNamespace
+
+from fleet.github.cards import CardWriter
+
+CARD_FIELD = """
+query CardField($item: ID!, $field: String!) {
+  node(id: $item) { ... on ProjectV2Item {
+    id isArchived
+    current: fieldValueByName(name: $field) {
+      ... on ProjectV2ItemFieldTextValue { text }
+      ... on ProjectV2ItemFieldSingleSelectValue { name }
+    }
+    project { id field(name: $field) {
+      ... on ProjectV2Field { id dataType }
+      ... on ProjectV2SingleSelectField { id dataType options { id name } }
+    } }
+  } }
+}
+"""
+
+
+class GitHubError(RuntimeError):
+    pass
+
+
+def gh(args, payload):
+    return subprocess.run(["gh", *args], input=payload, capture_output=True, timeout=60, check=False)
+
+
+class GitHub:
+    def __init__(self, run=gh):
+        self._run = run
+
+    def rest(self, method, path, fields=None):
+        result = self._run(["api", "--method", method, path, "--input", "-"], json.dumps(fields or {}).encode())
+        data = _json(result.stdout)
+        if result.returncode != 0 or not isinstance(data, dict):
+            raise GitHubError(f"GitHub {method} {path} failed: {_message(data, result)}")
+        return data
+
+    def graphql(self, query, variables, *, partial=False):
+        """Return the data object; with partial, also the paths GitHub could not resolve."""
+        payload = json.dumps({"query": query, "variables": variables}).encode()
+        result = self._run(["api", "graphql", "--input", "-"], payload)
+        body = _json(result.stdout)
+        data = body.get("data") if isinstance(body, dict) else None
+        errors = body.get("errors") or [] if isinstance(body, dict) else []
+        missing = {tuple(error.get("path") or ()) for error in errors if isinstance(error, dict)}
+        if not isinstance(data, dict) or errors and not (partial and all(missing)):
+            raise GitHubError(f"GitHub GraphQL failed: {_message(body, result)}")
+        return (data, missing) if partial else data
+
+    def comment(self, repo, number, body):
+        return self.rest("POST", f"repos/{repo}/issues/{number}/comments", {"body": body})["html_url"]
+
+    def set_card_field(self, item_id, field, value):
+        """Set one card field by its fleet name (see CARD_FIELDS); None clears it."""
+        CardWriter(self._card_read, self._card_mutate)(item_id, field, value)
+
+    def _card_read(self, item_id, field_name):
+        return SimpleNamespace(status=200, data={"data": self.graphql(CARD_FIELD, {"item": item_id, "field": field_name})})
+
+    def _card_mutate(self, query, variables):
+        return SimpleNamespace(status=200, data={"data": self.graphql(query, variables)})
+
+
+def _json(raw):
+    try:
+        return json.loads(raw or b"null")
+    except (ValueError, UnicodeError):
+        return None
+
+
+def _message(body, result):
+    if isinstance(body, dict):
+        if body.get("message"):
+            return body["message"]
+        messages = [error.get("message") for error in body.get("errors") or [] if isinstance(error, dict)]
+        if any(messages):
+            return "; ".join(filter(None, messages))
+    stderr = result.stderr.decode(errors="replace").strip() if isinstance(result.stderr, bytes) else result.stderr
+    return stderr or f"exit {result.returncode}"

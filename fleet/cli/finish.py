@@ -1,0 +1,82 @@
+"""fleet finish: after the PR merges, end the ticket and remove what its coder used.
+
+It refuses, changing nothing, until tracking shows the ticket's pull request merged. Then it deletes
+this session's lease row, sets the card Done and clears its Agent state (the claim), Agent and Step,
+sends the one final report, and opens a terminal in the main checkout that removes the worktree and
+branch once Orca has released this session's terminal. Every step is safe to repeat.
+"""
+
+import os
+import shlex
+import sys
+
+from fleet.cli.cleanup import leftovers
+from fleet.cli.track import TrackingError, api, session_arguments
+from fleet.cli.watch import FLEET
+from fleet.orca import Orca, OrcaError
+
+CARD = (("status", "Done"), ("stage", None), ("agent", None), ("step", None))
+
+
+def add_parser(verbs):
+    parser = verbs.add_parser("finish", help="end a merged ticket: card Done, lease deleted, report, worktree removed")
+    session_arguments(parser, ("repo", "issue"))
+    parser.add_argument("--task-id", help="Orca task id for the final report")
+    parser.set_defaults(run_finish=run)
+
+
+def run(args):
+    owner = {"dispatch": os.environ.get("FLEET_DISPATCH_ID"), "terminal": os.environ.get("ORCA_TERMINAL_HANDLE")}
+    if not all(owner.values()):
+        return fail("FLEET_DISPATCH_ID and ORCA_TERMINAL_HANDLE must name this session")
+    where = {"repo": args.repo, "number": args.issue}
+    orca = Orca(timeout=60)
+    try:
+        pull = api("issues", **where)["data"].get("pull_request") or {}
+        if not (pull.get("merged_at") or pull.get("state") == "MERGED"):
+            return fail(f"#{args.issue} has no merged pull request; nothing changed")
+        branch = (pull.get("head") or {}).get("ref")
+        if not branch:
+            return fail(f"tracking has no details of pull request #{pull.get('number')} yet; nothing changed")
+        worktrees = leftovers(orca, args.repo, branch)
+        # The lease delete proves this session owns the ticket before its card changes.
+        api("leases", {"action": "delete", "role": "coder", **owner}, **where)
+        for field, value in CARD:
+            api("cards", {"field": field, "value": value}, **where)
+    except (TrackingError, OrcaError) as error:
+        return fail(str(error))
+    kept = [f"kept {row['path']}: head {row['head'][:7]} is not on GitHub" for row in worktrees if not row["proven"]]
+    body = (f"Pull request #{pull['number']} merged as {pull.get('merge_commit_sha') or 'a merge commit'}; "
+            f"card Done, claim released, lease deleted. "
+            + (" ".join(kept) if kept else f"Worktree and branch {branch} are removed once this session ends."))
+    try:
+        orca.call("orchestration", "send", "--type", "worker_done", "--outcome", "succeeded",
+                  "--from", owner["terminal"], "--dispatch-id", owner["dispatch"],
+                  *(("--task-id", args.task_id) if args.task_id else ()),
+                  "--subject", f"#{args.issue} merged", "--body", body,
+                  "--retry-request", f"fleet-finish:{args.repo}#{args.issue}:{owner['dispatch']}")
+        if worktrees and not kept:
+            remover(orca, args.repo, branch, owner["terminal"])
+    except OrcaError as error:
+        return fail(str(error))
+    print(body)
+    return 1 if kept else 0
+
+
+def remover(orca, repo, branch, terminal):
+    """Open a terminal in the main checkout that waits for terminal to close, then removes branch's worktree."""
+    listing = orca.call("worktree", "list", "--limit", "1000")
+    main = next((row["path"] for row in listing.get("worktrees") or [] if row.get("isMainWorktree")
+                 and (row.get("projectId") or "").casefold() == f"github:{repo}".casefold()), None)
+    if not main:
+        raise OrcaError(f"no main checkout of {repo}; run `fleet cleanup --repo {repo} --act` there")
+    api_url = os.environ.get("FLEET_API_URL")
+    command = [*(("env", f"FLEET_API_URL={api_url}") if api_url else ()), str(FLEET), "cleanup",
+               "--repo", repo, "--branch", branch, "--act", "--after", terminal]
+    orca.call("terminal", "create", "--worktree", f"path:{main}", "--title", f"cleanup {branch}"[:60],
+              "--command", f"{shlex.join(command)}; exit", "--keep-open")
+
+
+def fail(message):
+    print(f"fleet finish: {message}", file=sys.stderr)
+    return 1

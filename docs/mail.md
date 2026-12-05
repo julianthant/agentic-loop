@@ -1,0 +1,78 @@
+# Mail
+
+The loop's tab owns the Run, so every worker's mail arrives there. Each check the loop reads one
+batch and sorts each message by type:
+
+| Mail | Pile | What the loop does |
+| --- | --- | --- |
+| `question` | forward | Lists it under "Needs a decision" and re-sends it to the tab titled `orchestrator`. |
+| `worker_done` with outcome `failed` | forward | The same. |
+| A message in the thread of one of the loop's forwards | answer | Replies to the original message with the answer, then removes the item from the list. |
+| Anything else | drop | Writes one log line and drops it. |
+
+The list lives in the `decisions` table of the accounts database and is served at
+`GET /api/decisions` and as the `decisions` event on the tracking stream. An item leaves when its
+answer has been relayed, or when the sender's Dispatch has ended and Orca refuses the reply.
+
+## Live check (2026-12-05)
+
+Question: when the loop's tab owns the Run and re-sends a worker's question to the orchestrator's
+tab, does the orchestrator's reply reach the worker?
+
+Result: **no**. The reply returns to the loop's Run mailbox as a `status` message whose
+`thread_id` is the forwarded message's id. A reply from the loop to the original question id does
+reach the worker. So the loop relays every answer.
+
+Setup: three tabs on one Orca: a loop tab, a worker started from it, and an orchestrator tab.
+
+```sh
+# In the loop tab: own a Run and start a worker that asks one question.
+orca orchestration run-create --objective "mail relay live check" --json
+orca orchestration worker-start --agent claude --model claude-haiku-5-5 --effort low \
+  --worktree current --spec-file spec.txt --json
+# The spec says: run `orca orchestration ask --question "mail-check: reply with the word KIWI"`,
+# write the answer you receive to a file, then send worker_done.
+
+# In the loop tab: the question arrives in the Run's mailbox.
+orca orchestration check --peek --json --full
+# -> {"type": "question", "from_handle": "dispatch:<worker>", "to_handle": "run:<run>", ...}
+
+# In the loop tab: re-send it to the orchestrator's tab.
+orca orchestration send --to <orchestrator terminal> --type question \
+  --subject "Question from <worker>" --body "<question>" --json
+
+# In the orchestrator tab: read it and reply.
+orca orchestration check --json
+orca orchestration reply --id <forwarded message id> --body KIWI --json
+
+# In the loop tab: the reply is here, not with the worker.
+orca orchestration check --peek --json --full
+# -> {"type": "status", "from_handle": "<orchestrator terminal>", "to_handle": "run:<run>",
+#     "thread_id": "<forwarded message id>", "body": "KIWI"}
+
+# In the loop tab: relay it; the worker wrote KIWI to its file and reported.
+orca orchestration reply --id <original question id> --body KIWI --json
+```
+
+The same path then ran through `fleet.loop.mail.check_mail` against the real Orca, polling every
+five seconds in the loop tab: the question was listed and forwarded, the orchestrator's reply was
+relayed, the worker received the answer, and the list was empty again.
+
+## Other Orca facts found on the way
+
+- Orca auto-answers a worker's question with "Your coordinator stopped without answering your
+  question … If an answer comes later, it still reaches you" when the coordinator's tab runs no
+  agent, as the loop's tab does. A worker that keeps waiting gets the relayed answer later; a
+  worker that acts on the auto-answer may finish first. Then the relay fails with
+  `dispatch_inactive`, and the loop logs it and removes the item.
+- `--retry-request` takes only a UUID. A UUID chosen by the client is accepted on first use and
+  replays the first request on repeats, so the loop derives one from a stable key
+  (`uuid5` of `fleet:mail:forward:<message id>:<orchestrator terminal>` or
+  `fleet:mail:relay:<message id>`). A key used once with different input is refused with
+  `request_mismatch`.
+- Orca accepts `--type escalation` only from a Dispatch, so a failed report is forwarded as a
+  `question`.
+- `orca terminal list` reports each terminal's own title, which its program may overwrite. Tab
+  titles are read from `--include-visual-layouts`.
+- Orca also mails the Run "Worker stopped without reporting" escalations. They are not questions
+  and are dropped.

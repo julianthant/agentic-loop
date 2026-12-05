@@ -36,6 +36,14 @@ def main(argv=None):
 
     for verb in (start, restart, reroute, plan, audit, ticket_check):
         verb.add_parser(verbs)
+    from fleet.cli import review, verdict
+
+    review.add_parser(verbs)
+    verdict.add_parser(verbs)
+    from fleet.cli import cleanup, finish
+
+    for verb in (finish, cleanup):
+        verb.add_parser(verbs)
     from fleet.cli import install
 
     install.add_parser(verbs)
@@ -44,7 +52,9 @@ def main(argv=None):
         return args.run_install(args)
     if hasattr(args, "run_control"):
         return args.run_control(args)
-    if args.verb in ("track", "watch", "ask"):
+    if args.verb in ("review", "verdict"):
+        return getattr(args, f"run_{args.verb}")(args)
+    if args.verb in ("track", "watch", "ask", "finish", "cleanup"):
         return getattr(args, f"run_{args.verb}")(args)
     if args.verb == "accounts":
         return args.run_accounts(args)

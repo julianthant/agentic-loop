@@ -1,5 +1,7 @@
 """Owns SQLite access for project and account data."""
 
+from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
+
 from .leases import (
     Lease as Lease,
     LeaseExists as LeaseExists,

@@ -60,6 +60,28 @@ A coder or reviewer session gets `FLEET_REPO`, `FLEET_ISSUE` and `FLEET_ROLE` fr
   exits quietly.
 - `fleet ask <question>` sends the question to the orchestrator through Orca, prefixed with the
   issue number, where it is listed for a decision. Orca wakes the session with the answer.
+- `fleet review <sha> --db <project database>` (coder; `FLEET_DB` sets the default) starts the ticket's reviewer once task CI is green on that commit:
+  the next model of the coder's tier, on the coder's host and worktree, in a tab titled
+  `#<n> reviewer · <model>`, with a reviewer lease for the commit. A live reviewer lease refuses a
+  second start; a dead one is replaced in the same row. A commit with a verdict, or a UI ticket,
+  starts nothing. After three FIX verdicts on the coder's tier since the last `Ruling:` it starts
+  nothing and exits 3: it names the next tier to hand off to, or at the top tier asks the
+  orchestrator for a decision.
+- `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`
+  with a `Tier:` line and the findings on the issue, texts the coder the comment link and deletes
+  the reviewer lease. A rerun posts and reports nothing twice.
+- `fleet finish [--task-id <id>]` ends a ticket after its pull request merges. Until tracking
+  shows the merge it refuses and changes nothing. Then it deletes the session's coder lease,
+  sets the card's Status to Done and clears Agent state (the claim), Agent and Step, and sends
+  one `worker_done` report through Orca. Last, it opens a terminal in the main checkout that
+  waits until Orca has released the session's terminal and removes the worktree and its local
+  branch. A rerun completes a partial finish and does not repeat the report. Progress and
+  handoff files under `roadmap/tickets/<n>/` stay in place.
+- `fleet cleanup [--branch <name>] [--act]` lists the worktrees whose branch has a merged pull
+  request, as left by a session that died after its merge; `--act` removes them with their
+  local branches. Either command removes a worktree only when its head is the merged pull
+  request's head or the branch head on GitHub; any other worktree is kept and reported, and
+  Orca keeps one with local changes.
 
 ## Tickets
 

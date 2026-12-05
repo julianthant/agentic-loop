@@ -167,6 +167,16 @@ class TrackingHTTPTest(TestCase):
                 self.assertEqual(self.request(f"/api/{kind}")[1]["pending"], True)
                 self.assertEqual(self.request(f"/api/{kind}")[1]["result"], payload)
 
+    def test_decisions_are_served_until_answered(self):
+        from fleet.store import Decision, DecisionsStore
+        store = DecisionsStore(self.tracking.accounts.path)
+        self.assertEqual(self.request("/api/decisions"), (200, []))
+        store.add(Decision("m1", "question", "ctx_1", "Subject", "Body", 100))
+        self.assertEqual([row["message_id"] for row in self.request("/api/decisions")[1]], ["m1"])
+        self.assertIn(("decisions", None), {key for key, _ in self.tracking.event_sources()})
+        store.resolve("m1")
+        self.assertEqual(self.request("/api/decisions"), (200, []))
+
     def test_a_newer_remote_card_value_can_win_at_the_first_post_write_poll(self):
         base = "?repo=team/project&number=7"
         self.request("/api/cards" + base, {"field": "stage", "value": "Coding"})

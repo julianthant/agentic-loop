@@ -1,0 +1,193 @@
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from email.message import Message
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+from fleet.cli import main
+from fleet.orca import Orca
+
+REPO = "team/project"
+SESSION = {"FLEET_REPO": REPO, "FLEET_ISSUE": "15", "FLEET_DISPATCH_ID": "ctx_one",
+           "ORCA_TERMINAL_HANDLE": "pane-one", "FLEET_API_URL": "http://tracking.test"}
+HEAD = "a" * 40
+
+
+def pull(merged=True, sha=HEAD):
+    return {"number": 40, "state": "closed", "merged_at": "2026-12-05T10:00:00Z" if merged else None,
+            "merge_commit_sha": "m" * 40 if merged else None,
+            "head": {"ref": "task/cli/finish", "sha": sha, "repo": {"full_name": REPO}}}
+
+
+class FakeTracking:
+    """Answers tracking API requests in place of urlopen, keeping one lease and one card."""
+
+    def __init__(self, pull=None, heads=None, fail=None):
+        self.pull = pull or {}
+        self.heads = heads or {}
+        self.fail = fail
+        self.lease = True
+        self.card = {"status": "In Progress", "stage": "Merging", "agent": "codex/sol/medium", "step": "Merging"}
+        self.writes = []
+
+    def __call__(self, request, timeout):
+        route = request.full_url.split("/api/")[1].split("?")[0]
+        body = json.loads(request.data) if request.data else None
+        if body is not None:
+            if route == self.fail:
+                self.fail = None
+                raise OSError("connection reset")
+            self.writes.append((route, body))
+            if route == "leases":
+                self.lease = False
+            else:
+                self.card[body["field"]] = body["value"]
+            return reply(None)
+        data = {"issues": {"number": 15, "pull_request": self.pull},
+                "pulls": {"40": self.pull} if self.pull.get("head") else {}, "heads": self.heads}[route]
+        return reply({"data": data, "stale": False})
+
+
+def reply(body):
+    return io.BytesIO(json.dumps(body).encode())
+
+
+class FakeOrcaCli:
+    """Answers orca commands by verb and records each command line."""
+
+    def __init__(self, worktrees=(), refuse_rm=None, terminal_open=0):
+        self.worktrees = list(worktrees)
+        self.refuse_rm = refuse_rm
+        self.terminal_open = terminal_open
+        self.calls = []
+
+    def __call__(self, argv, timeout):
+        self.calls.append(argv)
+        verb = " ".join(argv[1:3])
+        if verb == "worktree list":
+            return ok({"worktrees": self.worktrees, "truncated": False})
+        if verb == "worktree rm":
+            if self.refuse_rm:
+                return 1, json.dumps({"ok": False, "error": {"code": "git_failed", "message": self.refuse_rm}})
+            path = argv[argv.index("--worktree") + 1].removeprefix("path:")
+            self.worktrees = [row for row in self.worktrees if row["path"] != path]
+        if verb == "terminal show":
+            if self.terminal_open:
+                self.terminal_open -= 1
+                return ok({"terminal": {}})
+            return 1, json.dumps({"ok": False, "error": {"code": "terminal_handle_stale"}})
+        return ok({})
+
+    def verbs(self):
+        return [" ".join(argv[1:3]) for argv in self.calls]
+
+
+def ok(result):
+    return 0, json.dumps({"ok": True, "result": result})
+
+
+def worktree(path, branch="task/cli/finish", head=HEAD, main=False):
+    return {"path": path, "branch": f"refs/heads/{branch}", "head": head, "isMainWorktree": main,
+            "projectId": f"github:{REPO}"}
+
+
+def checkout():
+    return [worktree("/checkouts/project", "main", "b" * 40, main=True), worktree("/checkouts/project-wt/finish")]
+
+
+def invoke(module, tracking, orca, *args, **env):
+    out, err = io.StringIO(), io.StringIO()
+    with (patch.dict(os.environ, SESSION | env, clear=True), patch("fleet.cli.track.urlopen", tracking),
+          patch(f"fleet.cli.{module}.Orca", lambda timeout: Orca(orca, timeout=timeout)),
+          redirect_stdout(out), redirect_stderr(err)):
+        code = main([module, *args])
+    return code, out.getvalue(), err.getvalue()
+
+
+class FinishCommandTest(unittest.TestCase):
+    def finish(self, tracking, orca, *args):
+        return invoke("finish", tracking, orca, *args)
+
+    def test_an_unmerged_pull_request_is_refused_and_nothing_changes(self):
+        tracking, orca = FakeTracking(pull(merged=False)), FakeOrcaCli(checkout())
+        code, _, err = self.finish(tracking, orca)
+        self.assertEqual(code, 1)
+        self.assertIn("no merged pull request; nothing changed", err)
+        self.assertEqual((tracking.writes, orca.calls), ([], []))
+
+    def test_a_merged_ticket_is_closed_reported_once_and_its_worktree_removed_after_the_session(self):
+        tracking, orca = FakeTracking(pull()), FakeOrcaCli(checkout())
+        code, out, err = self.finish(tracking, orca, "--task-id", "task_one")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(tracking.writes[0], ("leases", {"action": "delete", "role": "coder",
+                                                         "dispatch": "ctx_one", "terminal": "pane-one"}))
+        self.assertEqual(tracking.card, {"status": "Done", "stage": None, "agent": None, "step": None})
+        self.assertEqual(orca.verbs(), ["worktree list", "orchestration send", "worktree list", "terminal create"])
+        send = orca.calls[1]
+        for flag, value in (("--type", "worker_done"), ("--outcome", "succeeded"), ("--dispatch-id", "ctx_one"),
+                            ("--task-id", "task_one"), ("--retry-request", f"fleet-finish:{REPO}#15:ctx_one")):
+            self.assertEqual(send[send.index(flag) + 1], value)
+        create = orca.calls[3]
+        self.assertEqual(create[create.index("--worktree") + 1], "path:/checkouts/project")
+        self.assertIn("--keep-open", create)
+        command = create[create.index("--command") + 1]
+        self.assertIn("cleanup --repo team/project --branch task/cli/finish --act --after pane-one", command)
+        self.assertIn("removed once this session ends", out)
+
+    def test_a_rerun_after_a_partial_finish_completes_it(self):
+        tracking, orca = FakeTracking(pull(), fail="cards"), FakeOrcaCli(checkout())
+        self.assertEqual(self.finish(tracking, orca)[0], 1)
+        self.assertNotIn("orchestration send", orca.verbs())
+        self.assertEqual(self.finish(tracking, orca)[0], 0)
+        self.assertEqual(tracking.card, {"status": "Done", "stage": None, "agent": None, "step": None})
+        self.assertFalse(tracking.lease)
+        self.assertEqual(orca.verbs().count("orchestration send"), 1)
+        self.assertEqual(orca.verbs()[-1], "terminal create")
+
+    def test_an_unpublished_branch_head_is_kept_and_reported(self):
+        tracking = FakeTracking(pull(sha="c" * 40), heads={"task/cli/finish": "c" * 40})
+        orca = FakeOrcaCli(checkout())
+        code, out, _ = self.finish(tracking, orca)
+        self.assertEqual(code, 1)
+        self.assertIn("kept /checkouts/project-wt/finish: head aaaaaaa is not on GitHub", out)
+        send = orca.calls[1]
+        self.assertIn("is not on GitHub", send[send.index("--body") + 1])
+        self.assertNotIn("terminal create", orca.verbs())
+        self.assertEqual(tracking.card["status"], "Done")
+
+    def test_progress_and_handoff_files_stay_in_place(self):
+        with tempfile.TemporaryDirectory() as root:
+            ticket = Path(root, "roadmap", "tickets", "15")
+            ticket.mkdir(parents=True)
+            for name in ("progress.md", "handoff.md"):
+                (ticket / name).write_text("notes\n", encoding="utf-8")
+            orca = FakeOrcaCli([worktree(root, "main", "b" * 40, main=True), worktree(f"{root}-wt/finish")])
+            self.assertEqual(self.finish(FakeTracking(pull()), orca)[0], 0)
+            self.assertEqual(invoke("cleanup", FakeTracking(pull()), orca, "--act")[0], 0)
+            self.assertEqual(sorted(path.name for path in ticket.iterdir()), ["handoff.md", "progress.md"])
+            removed = [argv[argv.index("--worktree") + 1] for argv in orca.calls if argv[1:3] == ["worktree", "rm"]]
+            self.assertEqual(removed, [f"path:{root}-wt/finish"])
+
+    def test_a_session_that_does_not_own_the_lease_leaves_the_card_alone(self):
+        tracking, orca = FakeTracking(pull()), FakeOrcaCli(checkout())
+
+        def refuse(request, timeout):
+            if "/api/leases" in request.full_url:
+                raise HTTPError(request.full_url, 409, "Conflict", Message(), io.BytesIO(b'{"error": "not yours"}'))
+            return tracking(request, timeout)
+        code, _, err = self.finish(refuse, orca)
+        self.assertEqual(code, 1)
+        self.assertIn("not yours", err)
+        self.assertEqual(tracking.card["status"], "In Progress")
+        self.assertNotIn("orchestration send", orca.verbs())
+
+    def test_needs_the_session_identity(self):
+        tracking, orca = FakeTracking(pull()), FakeOrcaCli(checkout())
+        code, _, err = invoke("finish", tracking, orca, FLEET_DISPATCH_ID="")
+        self.assertEqual((code, tracking.writes, orca.calls), (1, [], []))
+        self.assertIn("FLEET_DISPATCH_ID", err)

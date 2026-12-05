@@ -2,6 +2,7 @@ import json
 import unittest
 
 from fleet.orca import Orca, OrcaError
+from fleet.orca.adapter import retry_id
 
 START_RECEIPT = {
     "dispatchId": "ctx_1",
@@ -114,6 +115,38 @@ class CommandLineTest(unittest.TestCase):
         Orca(runner, command="/opt/orca", environment="host2").rename_tab("term_1", "x")
         self.assertEqual(runner.calls[0][0], "/opt/orca")
         self.assertEqual(runner.calls[0][-3:], ["--environment", "host2", "--json"])
+
+    def test_mail_commands_carry_their_request_keys(self):
+        runner = Runner(ok({"messages": [{"id": "m1"}]}), ok({"messageId": "m2"}), ok({"messageId": "m3"}))
+        orca = Orca(runner)
+        self.assertEqual(orca.read_mail(), [{"id": "m1"}])
+        self.assertEqual(orca.send_mail(to="term_o", kind="question", subject="S", body="B", request="k1"), "m2")
+        orca.reply("m1", "Yes", request="k2")
+        self.assertEqual(runner.calls, [
+            ["orca", "orchestration", "check", "--full", "--json"],
+            ["orca", "orchestration", "send", "--to", "term_o", "--type", "question", "--subject", "S",
+             "--body", "B", "--retry-request", retry_id("k1"), "--json"],
+            ["orca", "orchestration", "reply", "--id", "m1", "--body", "Yes", "--retry-request", retry_id("k2"), "--json"],
+        ])
+
+    def test_retry_ids_are_stable_uuids(self):
+        self.assertEqual(retry_id("k1"), retry_id("k1"))
+        self.assertNotEqual(retry_id("k1"), retry_id("k2"))
+        self.assertRegex(retry_id("k1"), r"^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+    def test_find_tab_reads_tab_titles_and_needs_exactly_one(self):
+        def layouts(*titles):
+            tabs = [{"title": title, "panes": {"type": "split", "children": [
+                {"type": "terminal", "handle": f"term_{index}", "title": "shell title"}]}}
+                for index, title in enumerate(titles)]
+            return ok({"terminals": [], "visualLayouts": [{"root": {"type": "group", "tabs": tabs}}]})
+        runner = Runner(layouts("other", "orchestrator"))
+        self.assertEqual(Orca(runner).find_tab("orchestrator"), "term_1")
+        self.assertEqual(runner.calls[0][2:], ["list", "--limit", "1000", "--include-visual-layouts", "--json"])
+        self.assertIsNone(Orca(Runner(layouts("orchestrator", "orchestrator"))).find_tab("orchestrator"))
+        self.assertIsNone(Orca(Runner(layouts("other"))).find_tab("orchestrator"))
+        with self.assertRaises(OrcaError):
+            Orca(Runner(ok({"truncated": True}))).find_tab("orchestrator")
 
     def test_ping_uses_a_short_timeout(self):
         timeouts = []

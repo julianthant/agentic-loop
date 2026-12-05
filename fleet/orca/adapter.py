@@ -2,8 +2,14 @@
 
 import json
 import subprocess
+from uuid import NAMESPACE_URL, uuid5
 
 PAGE_LIMIT = 100
+
+
+def retry_id(key):
+    """Orca takes only a UUID as a retry request; a UUID made from the key replays the first request."""
+    return str(uuid5(NAMESPACE_URL, key))
 
 
 class OrcaError(RuntimeError):
@@ -94,6 +100,50 @@ class Orca:
         if not handle:
             raise OrcaError("terminal create receipt lacks a handle")
         return handle
+
+    def read_mail(self):
+        """Take this tab's oldest unread batch from its bound Run; Orca marks the batch handled."""
+        return self.call("orchestration", "check", "--full").get("messages") or []
+
+    def send_mail(self, *, to, kind, subject, body, request):
+        """Send once per request key; a repeat replays the first send. Return the message id."""
+        receipt = self.call("orchestration", "send", "--to", to, "--type", kind, "--subject", subject,
+                            "--body", body, "--retry-request", retry_id(request))
+        if not receipt.get("messageId"):
+            raise OrcaError("send receipt lacks a message id")
+        return receipt["messageId"]
+
+    def reply(self, message_id, body, *, request):
+        """Answer a message once per request key; a repeat replays the first reply."""
+        return self.call("orchestration", "reply", "--id", message_id, "--body", body,
+                         "--retry-request", retry_id(request))
+
+    def find_tab(self, title):
+        """Return the terminal of the one tab with this title, or None.
+
+        Tab titles live in the visual layouts; a terminal's own title is whatever its program last set.
+        """
+        listing = self.call("terminal", "list", "--limit", "1000", "--include-visual-layouts")
+        if listing.get("truncated"):
+            raise OrcaError("terminal list is truncated")
+        handles = []
+
+        def visit(node, in_tab):
+            if isinstance(node, list):
+                for item in node:
+                    visit(item, in_tab)
+            elif isinstance(node, dict):
+                if in_tab and node.get("type") == "terminal" and node.get("handle"):
+                    handles.append(node["handle"])
+                for key, value in node.items():
+                    if key == "tabs":
+                        for tab in value if isinstance(value, list) else []:
+                            visit(tab.get("panes"), tab.get("title") == title)
+                    elif isinstance(value, (dict, list)):
+                        visit(value, in_tab)
+
+        visit(listing.get("visualLayouts") or [], False)
+        return handles[0] if len(handles) == 1 else None
 
     def ping(self, timeout=10):
         """Raise OrcaError when this host's Orca does not answer within timeout seconds."""

@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 
 from fleet.cli import main
 from fleet.orca import Orca
+from fleet.orca.adapter import retry_id
 
 REPO = "team/project"
 SESSION = {"FLEET_REPO": REPO, "FLEET_ISSUE": "15", "FLEET_DISPATCH_ID": "ctx_one",
@@ -130,7 +131,7 @@ class FinishCommandTest(unittest.TestCase):
         self.assertEqual(orca.verbs(), ["worktree list", "orchestration send", "worktree list", "terminal create"])
         send = orca.calls[1]
         for flag, value in (("--type", "worker_done"), ("--outcome", "succeeded"), ("--dispatch-id", "ctx_one"),
-                            ("--task-id", "task_one"), ("--retry-request", f"fleet-finish:{REPO}#15:ctx_one")):
+                            ("--task-id", "task_one"), ("--retry-request", retry_id(f"fleet-finish:{REPO}#15:ctx_one"))):
             self.assertEqual(send[send.index(flag) + 1], value)
         create = orca.calls[3]
         self.assertEqual(create[create.index("--worktree") + 1], "path:/checkouts/project")

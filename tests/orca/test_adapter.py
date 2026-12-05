@@ -1,5 +1,8 @@
+import base64
+import hashlib
 import json
 import unittest
+import zlib
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
 from shlex import split
@@ -39,6 +42,37 @@ def ok(result):
 
 def active(agent="codex", account="active"):
     return ok({agent: {"activeAccountId": account}})
+
+
+class PairedRunner:
+    def __init__(self, *replies, corrupt=False):
+        self.runner = Runner(*replies)
+        self.calls = []
+        self.commands = []
+        self.corrupt = corrupt
+
+    def __call__(self, argv, timeout):
+        self.calls.append(argv)
+        if argv[1:3] == ["repo", "list"]:
+            return ok({"repos": [{"path": "/checkouts/project"}]})
+        if argv[1:3] == ["terminal", "create"]:
+            command = split(argv[argv.index("--command") + 1])
+            self.request = json.loads(base64.b64decode(command[-2]))
+            self.nonce = command[-1]
+            self.commands.append(self.request)
+            return ok({"terminal": {"handle": "scratch"}})
+        if argv[1:3] == ["terminal", "read"]:
+            code, stdout = self.runner(self.request, timeout)
+            raw = stdout.encode()
+            digest = hashlib.sha256(raw if not self.corrupt else b"torn").hexdigest()
+            encoded = base64.b64encode(zlib.compress(raw)).decode()
+            return ok({"terminal": {"tail": [
+                f"echo {self.nonce} END 0 {digest}", f"{self.nonce} {encoded}",
+                f"{self.nonce} END {code} {digest}",
+            ]}})
+        if argv[1:3] == ["terminal", "close"]:
+            return ok({})
+        return self.runner(argv, timeout)
 
 
 class CommandLineTest(unittest.TestCase):
@@ -126,8 +160,8 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(runner.calls, [])
 
     def test_remote_start_borrows_the_remote_account_and_keeps_the_coordinator_run(self):
-        runner = Runner(active(account="previous"), ok({}), active(account="target"),
-                        ok(START_RECEIPT), ok({}), active(account="previous"), ok({}))
+        runner = PairedRunner(active(account="previous"), ok({}), active(account="target"),
+                              ok(START_RECEIPT), ok({}), active(account="previous"), ok({}))
         state = Path.home() / ".local/state/agentic-loop"
 
         def checked(argv, timeout):
@@ -142,17 +176,16 @@ class CommandLineTest(unittest.TestCase):
             worktree="/work/t1", agent="codex", model="sol", effort=None,
             brief="Do it", title="Coder", request="remote-1", run="run_1", account="target",
         )
-        first, select, verify, start, restore, confirm, rename = runner.calls
-        for command in (first, select, verify, restore, confirm):
-            self.assertEqual(command[:-1], [
-                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", "paired-host",
-            ])
         listing = ["orca", "account", "list", "--json"]
-        self.assertEqual([split(command[-1]) for command in (first, verify, confirm)], [listing] * 3)
-        self.assertEqual([split(command[-1]) for command in (select, restore)], [
-            ["orca", "account", "select", "--agent", "codex", "--account", identity, "--json"]
-            for identity in ("target", "previous")
+        self.assertEqual(runner.commands, [
+            listing, ["orca", "account", "select", "--agent", "codex", "--account", "target", "--json"],
+            listing, ["orca", "account", "select", "--agent", "codex", "--account", "previous", "--json"],
+            listing,
         ])
+        for command in runner.calls:
+            if command[1:3] != ["orchestration", "worker-start"]:
+                self.assertEqual(command[-3:], ["--environment", "paired-host", "--json"])
+        [start, rename] = [argv for argv in runner.calls if argv[2] in ("worker-start", "rename")]
         self.assertEqual(start, [
             "orca", "orchestration", "worker-start", "--spec", "Do it", "--worktree", "path:/work/t1",
             "--agent", "codex", "--model", "sol", "--retry-request", retry_id("remote-1"),
@@ -160,14 +193,29 @@ class CommandLineTest(unittest.TestCase):
         ])
         self.assertEqual(rename[-3:], ["--environment", "paired-host", "--json"])
 
-    def test_remote_ssh_failure_prevents_worker_start(self):
-        runner = Runner((255, ""))
-        with self.assertRaisesRegex(OrcaError, "SSH could not reach"):
+    def test_remote_corrupt_receipt_prevents_worker_start_and_closes_terminal(self):
+        runner = PairedRunner(active(), corrupt=True)
+        with self.assertRaisesRegex(OrcaError, "incomplete command output"):
             Orca(runner, environment="paired-host").start_worker(
                 worktree="/work/t1", agent="codex", model="sol", effort=None,
                 brief="Do it", title="Coder", request="remote-1", run="run_1", account="target",
             )
-        self.assertEqual([command[0] for command in runner.calls], ["ssh"])
+        self.assertEqual([argv[1:3] for argv in runner.calls], [
+            ["repo", "list"], ["terminal", "create"], ["terminal", "read"], ["terminal", "close"],
+        ])
+
+    def test_remote_ping_checks_the_paired_account_path(self):
+        runner = PairedRunner(ok({"runtime": {"reachable": True}}), active())
+        self.assertEqual(Orca(runner, environment="paired-host").ping(), {"runtime": {"reachable": True}})
+        self.assertEqual(runner.commands, [["orca", "account", "list", "--json"]])
+
+    def test_explicit_ssh_alias_is_used_only_for_the_account_command(self):
+        runner = Runner(active())
+        Orca(runner, environment="paired-host", ssh_alias="ssh-target").call("account", "list")
+        self.assertEqual(runner.calls, [[
+            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", "ssh-target",
+            "orca account list --json",
+        ]])
 
     def test_send_text_submits_it(self):
         runner = Runner(ok({}))

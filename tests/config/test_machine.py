@@ -60,6 +60,13 @@ opus_as = "claude-fable-example/high"
         with self.assertRaisesRegex(ConfigError, "'tiers.top'"):
             self.load('[tiers]\ntop = ["claude-opus"]\n')
 
+    def test_host_routes_map_a_key_to_one_paired_environment_and_optional_ssh(self):
+        config = self.load('[hosts.build]\nenvironment = "Paired Build"\nssh_alias = "build-ssh"\n')
+        self.assertEqual(config["hosts"], {"build": {"environment": "Paired Build", "ssh_alias": "build-ssh"}})
+        for invalid in ('ssh_alias = "build-ssh"', 'environment = "local"', 'environment = 5'):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "hosts.build.environment"):
+                self.load("[hosts.build]\n" + invalid)
+
     def test_folder_defaults_to_home_config(self):
         from fleet.config.machine import config_dir
 

@@ -1,13 +1,12 @@
-import json
 from unittest import TestCase
 
 from fleet.accounts.usage.sources import OrcaUsage
 from fleet.store.accounts import UsageReading, UsageWindow
+from tests.orca.test_adapter import PairedRunner, ok
 
 
 class OrcaUsageTest(TestCase):
     def test_reads_active_inactive_and_host_level_usage_without_switching(self):
-        calls = []
         data = {
             "codex": {"activeAccountId": "active"},
             "antigravity": {"activeAccountId": None},
@@ -33,11 +32,10 @@ class OrcaUsageTest(TestCase):
             },
         }
 
-        def run(argv, timeout):
-            calls.append(argv)
-            return 0, json.dumps({"ok": True, "result": data})
-
-        read_host = OrcaUsage(local_host="this-machine", runner=run)
+        runner = PairedRunner(ok(data), ok(data))
+        machine = {"accounts": {"local_host": "this-machine"},
+                   "hosts": {"build-host": {"environment": "Paired Build"}}}
+        read_host = OrcaUsage(machine, runner=runner)
         expected = {
             ("codex", "active"): UsageReading(13, (UsageWindow("session", 5, 49),)),
             ("codex", "inactive"): UsageReading(15, (UsageWindow("weekly", 100, 99),)),
@@ -45,8 +43,7 @@ class OrcaUsageTest(TestCase):
         }
         self.assertEqual(expected, read_host("this-machine"))
         self.assertEqual(expected, read_host("build-host"))
-        self.assertEqual([
-            ["orca", "account", "list", "--json"],
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-             "--", "build-host", "orca account list --json"],
-        ], calls)
+        self.assertEqual(runner.commands, [["orca", "account", "list", "--json"]])
+        self.assertEqual(runner.calls[0], ["orca", "account", "list", "--json"])
+        for argv in runner.calls[1:]:
+            self.assertEqual(argv[-3:], ["--environment", "Paired Build", "--json"])

@@ -15,7 +15,7 @@ Run the same commands that CI runs.
 
 ```sh
 python3 -m ruff check .
-python3 -m unittest tests.test_cli
+python3 -m unittest discover
 status=$(bin/fleet status) && test "$status" = "fleet $(cat VERSION)"
 version=$(bin/fleet --version) && test "$version" = "$status"
 git ls-files -z | python3 -m tests.test_architecture

@@ -53,7 +53,7 @@ class ControlsTest(unittest.TestCase):
             f'repository = "{REPO}"\nboard = 1\nbase_branch = "main"\ntask_ci_workflow = "ci.yml"\n'
             'release_workflow = "release.yml"\nstaging_branch = "staging"\nproduction_branch = "main"\n'
             '[hosts.mac]\ncheckout = "app"\n', encoding="utf-8")
-        config = directory / "config"
+        self.config = config = directory / "config"
         config.mkdir()
         (config / "config.toml").write_text(MACHINE, encoding="utf-8")
         self.accounts = AccountsStore(config / "accounts.sqlite3")
@@ -65,8 +65,23 @@ class ControlsTest(unittest.TestCase):
         self.orca = FakeOrca()
         self.tracking = FakeTracking([row(7), row(8, body="Tier: hard\nKind: backend\nBranch: task/b")])
         self.enterContext(patch.dict("os.environ", {"FLEET_CONFIG_DIR": str(config)}))
-        self.enterContext(patch("fleet.cli.start.Orca", lambda environment=None: self.orca))
+        self.orcas, self.targets = {"local": self.orca}, []
+        self.enterContext(patch("fleet.cli.start.Orca", self.orca_at))
         self.enterContext(patch("fleet.cli.start.TrackingClient", lambda url, token: self.tracking))
+
+    def orca_at(self, **target):
+        self.targets.append(target)
+        return self.orcas.setdefault(target["environment"], FakeOrca())
+
+    def add_remote_host(self):
+        with (self.config / "config.toml").open("a", encoding="utf-8") as config:
+            config.write('\n[hosts.pc]\nenvironment = "Paired PC"\n'
+                         '[accounts.acct-pc]\nagent = "codex"\nhosts = ["pc"]\n')
+        with (self.root / "fleet.toml").open("a", encoding="utf-8") as project:
+            project.write('[hosts.pc]\ncheckout = "app"\n')
+        keys = [AccountKey("mac", "codex", "acct-codex"), AccountKey("mac", "claude", "acct-claude"),
+                AccountKey("pc", "codex", "acct-pc")]
+        self.accounts.record_pass({key: UsageReading(time(), ()) for key in keys}, now=time())
 
     def fleet(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -145,6 +160,41 @@ class ControlsTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.fleet("start", "7", "--route", "codex/only-two")
         self.assertEqual((self.orca.workers, self.leases()), ([], []))
+
+    def test_start_refuses_a_feature_and_an_untyped_issue(self):
+        self.tracking.rows[0]["type"] = {"name": "Feature"}
+        self.tracking.rows[1]["type"] = None
+        for number, named in (("7", "Feature"), ("8", "no issue type")):
+            code, _, err = self.fleet("start", number)
+            self.assertEqual(code, 1)
+            self.assertIn(named, err)
+            self.assertIn("Task or Bug", err)
+        self.assertEqual((self.tracking.cards, self.orca.workers, self.leases()), ([], [], []))
+
+    def test_hand_starts_act_as_the_loops_coordinator_terminal(self):
+        self.accounts.record_check("loop_run", {"checked_at": time() + 1, "run": "run_fleet", "terminal": "term_loop"})
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        self.assertEqual(self.targets[-1], {"environment": "local", "coordinator": "term_loop"})
+
+    def test_start_takes_a_free_seat_on_a_remote_host(self):
+        self.add_remote_host()
+        self.assertEqual(self.fleet("start", "7")[0], 0)  # acct-codex now holds its one session
+        code, out, err = self.fleet("start", "8", "--route", SOL)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual({lease.issue: lease.session.host for lease in self.leases()}, {7: "mac", 8: "pc"})
+        self.assertEqual(self.targets[-1]["environment"], "Paired PC")
+        [start] = [fields for name, fields in self.orcas["Paired PC"].calls if name == "start_worker"]
+        self.assertNotIn("FLEET_DB=", start["brief"])
+        self.assertEqual(json.loads(out)["account"], "acct-pc")
+
+    def test_start_with_a_host_seats_only_that_host(self):
+        self.add_remote_host()
+        self.assertEqual(self.fleet("start", "7", "--host", "pc")[0], 0)
+        self.assertEqual([lease.session.host for lease in self.leases()], ["pc"])
+        self.assertEqual(self.orca.workers, [])
+        code, _, err = self.fleet("start", "8", "--host", "elsewhere")
+        self.assertEqual(code, 1)
+        self.assertIn("elsewhere", err)
 
     def test_restart_leaves_exactly_one_live_coder(self):
         self.fleet("start", "7")

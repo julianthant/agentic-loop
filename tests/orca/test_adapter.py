@@ -42,6 +42,14 @@ class CommandLineTest(unittest.TestCase):
             ["orca", "terminal", "rename", "--terminal", "term_agent", "--title", "#4 coder · sol", "--json"],
         ])
 
+    def test_a_hand_start_names_the_runs_coordinator_terminal(self):
+        runner = Runner(active(), ok(START_RECEIPT), ok({}))
+        Orca(runner, coordinator="term_loop").start_worker(
+            worktree="/w", agent="codex", model="sol", effort=None, brief="b", title="t", request="r",
+            run="run_1", account="active")
+        start = runner.calls[1]
+        self.assertEqual(start[start.index("--from") + 1], "term_loop")
+
     def test_start_without_effort_leaves_the_flag_out(self):
         runner = Runner(active("antigravity"), ok(START_RECEIPT), ok({}))
         Orca(runner).start_worker(worktree="/w", agent="antigravity", model="neon", effort=None,

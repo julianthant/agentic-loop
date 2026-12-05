@@ -15,6 +15,11 @@ def require_run(accounts):
     return record["run"]
 
 
+def coordinator(accounts):
+    """The loop tab's terminal, which Orca accepts as the Run's coordinator; None before the loop recorded it."""
+    return (accounts.check_state(CHECK_KIND)["result"] or {}).get("terminal")
+
+
 def bind(orca, terminal, accounts):
     with host_lock("loop-run"):
         record = accounts.check_state(CHECK_KIND)["result"] or {}
@@ -23,4 +28,7 @@ def bind(orca, terminal, accounts):
             run = orca.create_run(terminal, request=f"fleet:loop-run:{accounts.path}")
             accounts.record_check(CHECK_KIND, {"checked_at": time(), "run": run})
         orca.use_run(run, terminal)
+        # Hand starts from other terminals name this one, the terminal Orca now takes as the Run's coordinator.
+        if record.get("terminal") != terminal:
+            accounts.record_check(CHECK_KIND, {"checked_at": time(), "run": run, "terminal": terminal})
         return run

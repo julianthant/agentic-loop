@@ -28,7 +28,10 @@ class GitHubError(RuntimeError):
 
 
 def gh(args, payload):
-    return subprocess.run(["gh", *args], input=payload, capture_output=True, timeout=60, check=False)
+    try:
+        return subprocess.run(["gh", *args], input=payload, capture_output=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise GitHubError(f"gh did not finish: {error}") from error
 
 
 class GitHub:

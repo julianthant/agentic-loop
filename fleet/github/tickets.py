@@ -67,7 +67,7 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
             if ids[ref] not in present:
                 github.graphql(ADD_BLOCKED_BY, {"issue": issue["id"], "blocker": ids[ref]})
                 done.append(f"blocked by {ref[0]}#{ref[1]}")
-    except (GitHubError, KeyError, TypeError, ValueError) as error:
+    except (RuntimeError, KeyError, TypeError, ValueError) as error:
         raise TicketFailed(str(error) or type(error).__name__, issue, done) from error
     return {"number": issue["number"], "url": issue["url"]}
 

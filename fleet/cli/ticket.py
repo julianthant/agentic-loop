@@ -46,7 +46,7 @@ def run(args):
                                  f"--issue {failure.issue['number']}"}
         print(json.dumps(report), file=sys.stderr)
         return 1
-    except (TicketRefused, GitHubError, OSError) as error:
+    except (TicketRefused, GitHubError, OSError, ValueError) as error:
         print(f"fleet ticket: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result))

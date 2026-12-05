@@ -75,6 +75,11 @@ class TicketCommandTest(unittest.TestCase):
         self.assertEqual((code, gh.calls), (1, []))
         self.assertIn("'Tier:' occurs 2 times", err)
 
+    def test_card_write_failure_reports_the_created_issue(self):
+        code, _, err = self.invoke(BODY, FakeGh(fail={"SetCardField"}))
+        report = json.loads(err)
+        self.assertEqual((code, report["number"], report["done"]), (1, 41, ["issue", "parent", "card"]))
+
     def test_unknown_blocker_is_refused_before_the_issue_is_created(self):
         gh = FakeGh(missing={4})
         code, _, err = self.invoke(BODY, gh)

@@ -25,7 +25,7 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/pulls?repo=…` | Pull request sample keyed by number |
 | `/api/runs?repo=…` | Workflow run sample keyed by ID |
 | `/api/heads?repo=…` | Branch head sample keyed by branch name |
-| `/api/leases?repo=…` | Lease rows with session, stage, age and restart count. Optionally filter by `number` |
+| `/api/leases?repo=…` | Lease rows with session (dispatch, terminal, host, account, route, tier), stage, age and restart count. Optionally filter by `number` |
 | `/api/status` | GitHub budgets, next poll time by project and source ages, staleness and errors |
 | `/api/loop` | Loop check request and latest result |
 | `/api/accounts` | Account check request and latest result, account usage and last checker pass |

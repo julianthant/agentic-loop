@@ -1,4 +1,5 @@
 // Builds the roadmap view (states, waves, feature roll-ups, milestone gates, Now) from one project's rows.
+import { ago } from './panels.ts'
 import { isOpen, stageOf, type Lease, type Milestone, type Ref, type Row } from './model.ts'
 
 // Each state has its own shape as well as its colour; see Mark in ui.tsx.
@@ -13,6 +14,11 @@ const refOpen = (ref: Ref) => ref.state.toLowerCase() === 'open'
 export const isFeature = (row: Row) => row.type?.name === 'Feature' || row.sub_issues.length > 0
 export const newestLease = (row: Row): Lease | undefined => [...row.leases].sort((a, b) => b.updated_at - a.updated_at)[0]
 const byNumber = (a: Row, b: Row) => a.number - b.number
+
+// One line for a lease: role, route, account, host, age and restarts.
+export const whoLine = (l: Lease, now: number) =>
+  [l.role, l.session?.route, l.session?.account, l.session?.host, `lease ${ago(l.updated_at, now)}`, l.restarts > 0 && `${l.restarts} restarts`]
+    .filter(Boolean).join(' · ')
 
 // Needs you first, then a lease or In Progress card, then Held (the rule the loop uses), then open blockers.
 export function kindOf(row: Row): Kind {

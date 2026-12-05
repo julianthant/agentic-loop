@@ -147,6 +147,10 @@ class TrackingHTTPTest(TestCase):
         self.assertIsNone(lease["prompted_at"])
         issue = self.request("/api/issues?repo=team/project&number=7")[1]["data"]
         self.assertEqual(issue["leases"][0]["session"], session)
+        self.assertEqual({key: issue["leases"][0]["session"][key] for key in ("account", "host", "route")},
+                         {"account": "sample-account", "host": "sample-host", "route": "sample-route"})
+        self.assertEqual(self.request("/api/leases?repo=team/project")[1][0]["session"]["account"],
+                         "sample-account")
         self.assertEqual(self.request(url, role | {"action": "delete"} | owner), (200, None))
         self.assertEqual(self.request(url, role | {"action": "delete"} | owner), (200, None))
         self.assertEqual(self.request(url), (200, []))

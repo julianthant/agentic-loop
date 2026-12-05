@@ -62,10 +62,11 @@ def reply(body):
 class FakeOrcaCli:
     """Answers orca commands by verb and records each command line."""
 
-    def __init__(self, worktrees=(), refuse_rm=None, terminal_open=0):
+    def __init__(self, worktrees=(), refuse_rm=None, terminal_open=0, closed_record=False):
         self.worktrees = list(worktrees)
         self.refuse_rm = refuse_rm
         self.terminal_open = terminal_open
+        self.closed_record = closed_record
         self.calls = []
 
     def __call__(self, argv, timeout):
@@ -81,7 +82,9 @@ class FakeOrcaCli:
         if verb == "terminal show":
             if self.terminal_open:
                 self.terminal_open -= 1
-                return ok({"terminal": {}})
+                return ok({"terminal": {"connected": True, "orphaned": True}})
+            if self.closed_record:  # Orca keeps a closed terminal's record and answers ok
+                return ok({"terminal": {"connected": False, "orphaned": True}})
             return 1, json.dumps({"ok": False, "error": {"code": "terminal_handle_stale"}})
         return ok({})
 

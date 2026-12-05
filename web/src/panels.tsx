@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react'
+import { Mark } from './components/ui.tsx'
 import type { Row } from './lib/model.ts'
 import { accountName, ago, decisions, loopHealth, mailDecisions, redRuns, resetOf, until, type AccountsState, type LoopState, type Mail, type ProjectInfo, type Run } from './lib/panels.ts'
 
-const card = 'rounded-lg border border-zinc-700 bg-zinc-900 p-4'
-const muted = 'text-xs text-zinc-400'
+const card = 'min-w-0 rounded-[10px] border bg-card p-4'
+const muted = 'text-xs text-muted-foreground'
 
 // Every panel shows one of: loading, error (with any last good data kept), empty, or its content.
 function Panel({ title, aside, error, loading, empty, children }: {
@@ -11,17 +12,17 @@ function Panel({ title, aside, error, loading, empty, children }: {
 }) {
   return (
     <section aria-label={title} className={card}>
-      <h2 className="flex items-center gap-3 text-base font-bold">{title}<span className="ml-auto flex items-center gap-3 text-sm font-normal">{aside}</span></h2>
-      {error && <p role="alert" className="mt-2 rounded-md border border-amber-500/50 p-2 text-sm">Could not update. {error}</p>}
-      {loading && !error ? <p role="status" className="mt-2 text-sm text-zinc-400">Loading…</p>
-        : empty ? <p className="mt-2 text-sm text-zinc-400">{empty}</p> : <div className="mt-2">{children}</div>}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5"><h2 className="text-base font-bold">{title}</h2><span className="ml-auto flex items-center gap-3 text-sm">{aside}</span></div>
+      {error && <p role="alert" className="mt-2 rounded-md border border-you/50 p-2 text-sm">Could not update. {error}</p>}
+      {loading && !error ? <p role="status" className="mt-2 text-sm text-muted-foreground">Loading…</p>
+        : empty ? <p className="mt-2 text-sm text-muted-foreground">{empty}</p> : <div className="mt-2">{children}</div>}
     </section>
   )
 }
 
 function CheckNow({ pending, onClick }: { pending: boolean; onClick: () => void }) {
   return (
-    <button type="button" disabled={pending} onClick={onClick} className="rounded-md border border-zinc-600 px-3 py-1 text-sm hover:bg-zinc-800 disabled:text-zinc-500">
+    <button type="button" disabled={pending} onClick={onClick} className="rounded-md border border-border px-3 py-1 text-sm hover:bg-accent disabled:text-muted-foreground">
       {pending ? 'Checking…' : 'Check now'}
     </button>
   )
@@ -37,15 +38,15 @@ export function LoopPanel({ loop, error, now, onCheck }: { loop: LoopState | nul
       {result && (
         <>
           <p className="text-sm">
-            <b className={!health.up ? 'text-red-400' : result.paused ? 'text-amber-400' : 'text-emerald-400'}>{status}</b>
-            <span className="text-zinc-400"> · {health.why} · next check {until(result.next_check_at, now)}</span>
+            <b className={!health.up ? 'text-blk' : result.paused ? 'text-you' : 'text-done'}>{status}</b>
+            <span className="text-muted-foreground"> · {health.why} · next check {until(result.next_check_at, now)}</span>
           </p>
-          {result.hosts_down.length > 0 && <p className="mt-1 text-sm text-amber-400">Hosts down: {result.hosts_down.join(', ')}</p>}
+          {result.hosts_down.length > 0 && <p className="mt-1 text-sm text-you">Hosts down: {result.hosts_down.join(', ')}</p>}
           <h3 className="mt-3 text-sm font-semibold">Last actions</h3>
           {result.actions.length === 0 ? <p className={muted}>None in the last check.</p> : (
-            <ul className="divide-y divide-zinc-800 text-sm">
+            <ul className="divide-y divide-border text-sm">
               {result.actions.map((a, i) => (
-                <li key={i} className="flex gap-3 py-1"><span className="text-zinc-400">#{a.issue}</span><span>{a.kind} {a.role}</span><span className="ml-auto text-xs text-zinc-400">{a.state}</span></li>
+                <li key={i} className="flex gap-3 py-1"><span className="text-muted-foreground">#{a.issue}</span><span>{a.kind} {a.role}</span><span className="ml-auto text-xs text-muted-foreground">{a.state}</span></li>
               ))}
             </ul>
           )}
@@ -60,14 +61,15 @@ export function AccountsPanel({ accounts, error, now, onCheck }: { accounts: Acc
   return (
     <Panel title="Accounts" error={error} loading={!accounts} empty={accounts && accounts.usage.length === 0 ? 'No accounts reported yet.' : undefined}
       aside={<><span className={muted}>Checked {ago(at, now)}</span><CheckNow pending={!!accounts?.pending} onClick={onCheck} /></>}>
-      <ul className="divide-y divide-zinc-800 text-sm">
+      <p className="text-sm"><b>{accounts?.usage.filter((u) => u.available).length}</b> of {accounts?.usage.length} available</p>
+      <ul className="mt-1 max-h-72 divide-y divide-border overflow-y-auto pr-1 text-sm">
         {accounts?.usage.map((u) => {
           const reset = resetOf(u, now)
           return (
             <li key={accountName(u)} className="py-1.5">
               <div className="flex gap-3">
                 <span className="min-w-0 truncate">{accountName(u)}</span>
-                <b className={`ml-auto whitespace-nowrap ${u.available ? 'text-emerald-400' : 'text-amber-400'}`}>{u.available ? 'Available' : u.reason ?? 'Unavailable'}</b>
+                <b className={`ml-auto whitespace-nowrap ${u.available ? 'text-done' : 'text-you'}`}>{u.available ? 'Available' : u.reason ?? 'Unavailable'}</b>
               </div>
               <p className={muted}>
                 {u.windows.map((w) => `${w.name} ${Math.round(w.used_percent)}%${w.resets_at ? ` (resets ${until(w.resets_at, now)})` : ''}`).join(' · ') || 'No usage windows'}
@@ -89,14 +91,17 @@ export function DecisionsPanel({ rows, mail, error, now, link }: {
   const count = list.length + asked.length
   return (
     <Panel title={`Needs a decision · ${count}`} error={error} loading={false} empty={count === 0 ? 'Nothing waits on a decision.' : undefined}>
-      <ul className="divide-y divide-zinc-800 text-sm">
+      <ul className="divide-y divide-border text-sm">
         {asked.map((m) => (
           <li key={m.message_id} className="py-1">
-            <span className="text-zinc-400">{m.kind === 'question' ? 'Question' : 'Failed report'}</span> {m.subject}
+            <span className="text-muted-foreground">{m.kind === 'question' ? 'Question' : 'Failed report'}</span> {m.subject}
             <span className={`block ${muted}`}>{m.sender} · {ago(m.received_at, now)}{m.forward_id ? ' · sent to the orchestrator' : ' · waiting for the orchestrator tab'}</span>
           </li>
         ))}
-        {list.map(({ row, step }) => <li key={row.number} className="py-1"><span className="text-zinc-400">{link(row)}</span> {row.title}{step && <span className={`block ${muted}`}>{step}</span>}</li>)}
+        {list.map(({ row, step }) => (
+          <li key={row.number} className="flex gap-2 py-1.5"><Mark kind="you" className="mt-0.5" />
+            <span className="min-w-0"><span className="text-muted-foreground">{link(row)}</span> {row.title}{step && <span className={`block ${muted}`}>{step}</span>}</span></li>
+        ))}
       </ul>
     </Panel>
   )
@@ -109,7 +114,7 @@ export function CiPanel({ runs, info, error }: { runs: Run[] | undefined; info: 
     <Panel title="Staging and production CI" error={error} loading={!runs} >
       <ul className="text-sm">
         {red.map(({ branch, run }) => (
-          <li key={branch} className="py-1"><b className="text-red-400">Red</b> {branch}: {run.html_url ? <a className="underline-offset-2 hover:underline" href={run.html_url}>{run.name}</a> : run.name} <span className={muted}>until a green run follows</span></li>
+          <li key={branch} className="py-1"><b className="text-blk">✕ Red</b> {branch}: {run.html_url ? <a className="underline-offset-2 hover:underline" href={run.html_url}>{run.name}</a> : run.name} <span className={muted}>until a green run follows</span></li>
         ))}
       </ul>
     </Panel>

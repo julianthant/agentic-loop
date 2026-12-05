@@ -1,4 +1,56 @@
 @import "tailwindcss";
+@import "@fontsource-variable/geist";
 
-:root { color-scheme: dark; }
-body { margin: 0; background: #11161d; color: #e6ebf1; font-family: ui-sans-serif, system-ui, sans-serif; }
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-popover: var(--popover);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+  --color-run: var(--run);
+  --color-run-bg: var(--run-bg);
+  --color-you: var(--you);
+  --color-you-bg: var(--you-bg);
+  --color-blk: var(--blk);
+  --color-blk-bg: var(--blk-bg);
+  --color-done: var(--done);
+  --color-done-bg: var(--done-bg);
+  --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+}
+
+:root {
+  /* Night control room: only status earns colour, and every status also has a shape. */
+  color-scheme: dark;
+  --background: #11161d;
+  --foreground: #e6ebf1;
+  --card: #18202a;
+  --popover: #1e2834;
+  --muted: #1b2430;
+  --muted-foreground: #9aa6b5;
+  --faint: #7c8895;
+  --accent: #222c3a;
+  --border: #263241;
+  --ring: #5b8def;
+  --run: #5b8def;
+  --run-bg: #1d2d4a;
+  --you: #e8a33c;
+  --you-bg: #3b2d16;
+  --blk: #e5636a;
+  --blk-bg: #3a1d22;
+  --done: #52c48c;
+  --done-bg: #173326;
+}
+
+@layer base {
+  * { border-color: var(--border); scrollbar-color: var(--border) transparent; scrollbar-width: thin; }
+  body { margin: 0; background: var(--background); color: var(--foreground); font-family: var(--font-sans); font-size: 14px; line-height: 1.45; font-variant-numeric: tabular-nums; }
+  button:not(:disabled) { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  ::selection { background: var(--run-bg); }
+  a { text-underline-offset: 3px; }
+}

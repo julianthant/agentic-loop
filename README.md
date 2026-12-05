@@ -248,10 +248,31 @@ returns one reason per route. Seat choice reads the stores and makes no provider
 
 ## Page
 
-`web/` is the roadmap page. It reads the tracking API and follows its stream. Panels: the loop
-(running, paused or down, countdown to the next check, last actions, hosts down, **Check now**), accounts
-(availability, usage, reset times, checked at, **Check now**), tickets by milestone with stage,
-lease age and restarts, **Needs a decision** (tickets whose Agent state is Needs you), and red
-staging or production CI until a green run follows. The header counts down to the next GitHub
-read. Each panel shows loading, empty and error states. Run `npm run check` in `web/` for the
-view-function checks.
+`web/` is the roadmap page for every project the tracking service serves. It reads the tracking
+API and follows its stream; the project switcher picks the project. Milestone names and order come
+from the API.
+
+- Header: counts of tickets in flight, needing you, blocked, ready and held, tickets closed, open
+  issues and strays; the countdown to the next GitHub read; and whether the stream is live.
+- **Strays**: open issues with no card or no milestone, which the loop cannot see.
+- **Needs a decision**: tickets whose Agent state is Needs you and forwarded worker mail.
+- **Loop** (running, paused or down, next check, last actions, hosts down, **Check now**) and
+  **Accounts** (availability, usage, reset times, **Check now**).
+- Red staging or production CI until a green run follows.
+- **Now**: tickets with work on them by milestone, with the Code → Task CI → Review → Merge track
+  built from the card stage, the lease and the linked PR, the step, and the lease's role, route,
+  host, age and restarts.
+- **Roadmap**: Features × waves. A wave is one more than the longest `blocked_by` chain of tickets
+  in front of a ticket; open tickets without a Feature share the last row. Each square and Feature
+  opens its details.
+- **Milestones**: closed of total and open work by state, then two views: **Tickets** lists the
+  open tickets by state (available, with how many each unblocks; blocked, with what each waits on)
+  and **Features** groups them under their Feature. Below: blockers that sit in other milestones.
+
+States: Needs you, In progress (a lease or an In Progress card), Held (a Todo ticket labelled
+`later`), Blocked (an open `blocked_by`) and Available. Each has its own mark shape as well as colour.
+Below 1024px the page splits into Now, Roadmap, Milestones and Fleet tabs.
+
+In `web/`, `npm run dev` serves the page against the service at `FLEET_API` (default
+`http://127.0.0.1:8790`) and sends `FLEET_API_TOKEN` when set. `npm run check` runs the view-function
+checks (states, stage track, waves, Feature roll-up, milestone gates) and `npm run build` builds it.

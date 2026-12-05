@@ -57,7 +57,7 @@ def run(args):
     here = Path.cwd()
     root = next((path for path in (here, *here.parents) if (path / ".git").exists()), here)
     if root != here:
-        command = f"cd {shlex.quote(str(here))} && {command}"
+        command = f"cd {shlex.quote(str(here))} && {{ {command}; }}"
     try:
         handle = Orca(timeout=10).open_terminal(worktree=str(root), title=title, command=command)
     except OrcaError as error:
@@ -67,17 +67,19 @@ def run(args):
 
 
 def watcher(args, *flags):
-    return [str(FLEET), "watch", "--to", args.to, *(("--repo", args.repo) if args.repo else ()), *flags]
+    # The watcher's terminal may not inherit this session's environment; the token stays in the host's.
+    api_url = os.environ.get("FLEET_API_URL")
+    return [*(("env", f"FLEET_API_URL={api_url}") if api_url else ()), str(FLEET), "watch", "--to", args.to, *(("--repo", args.repo) if args.repo else ()), *flags]
 
 
 def wait_ci(repo, sha):
     """Return one line once every workflow run for sha has completed, or when the limit passes."""
-    deadline = clock() + CI_LIMIT_SECONDS
+    deadline, problem = clock() + CI_LIMIT_SECONDS, ""
     while clock() < deadline:
         try:
-            sample = api("runs", repo=repo)
-        except TrackingError:
-            sample = None
+            sample, problem = api("runs", repo=repo), ""
+        except TrackingError as error:
+            sample, problem = None, f" (last read: {error})"
         rows = [row for row in ((sample or {}).get("data") or {}).values()
                 if isinstance(row, dict) and str(row.get("head_sha", "")).startswith(sha)]
         if rows and not (sample or {}).get("stale") and all(row.get("status") == "completed" for row in rows):
@@ -87,7 +89,7 @@ def wait_ci(repo, sha):
             return f"CI {sha[:7]}: red: " + ", ".join(
                 f"{row.get('name')} {row.get('conclusion')} {row.get('html_url')}" for row in failed)
         sleep(POLL_SECONDS)
-    return f"CI {sha[:7]}: not finished after {CI_LIMIT_SECONDS // 3600} h; watcher stopped"
+    return f"CI {sha[:7]}: not finished after {CI_LIMIT_SECONDS // 3600} h; watcher stopped{problem}"
 
 
 def notify(terminal, line):

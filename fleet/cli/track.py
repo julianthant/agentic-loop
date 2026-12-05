@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+from argparse import ArgumentTypeError
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -18,8 +19,8 @@ class TrackingError(RuntimeError):
 
 def add_parser(verbs):
     parser = verbs.add_parser("track", help="set this session's card stage and step and its lease stage")
-    parser.add_argument("--state", required=True, help="the card's Agent state, also written as the lease stage")
-    parser.add_argument("--step", required=True, help="one sentence for the card's Step field")
+    parser.add_argument("--state", type=_text, required=True, help="the card's Agent state, also written as the lease stage")
+    parser.add_argument("--step", type=_text, required=True, help="one sentence for the card's Step field")
     session_arguments(parser)
     parser.set_defaults(run_track=run)
 
@@ -32,6 +33,12 @@ def session_arguments(parser, names=tuple(SESSION)):
     for name in names:
         default = os.environ.get(f"FLEET_{name.upper()}") or None
         parser.add_argument(f"--{name}", type=SESSION[name], default=default, required=default is None)
+
+
+def _text(value):
+    if not value.strip() or len(value) > 1024:
+        raise ArgumentTypeError("expected 1 to 1024 characters of text")
+    return value
 
 
 def run(args):

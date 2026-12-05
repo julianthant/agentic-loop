@@ -69,6 +69,14 @@ class TrackCommandTest(unittest.TestCase):
         self.assertEqual((code, tracking.requests), (1, []))
         self.assertIn("FLEET_DISPATCH_ID", err)
 
+    def test_an_empty_step_is_refused_before_any_write(self):
+        tracking = FakeTracking()
+        with self.assertRaises(SystemExit):
+            with patch.dict(os.environ, SESSION, clear=True), patch("fleet.cli.track.urlopen", tracking), \
+                    redirect_stderr(io.StringIO()):
+                main(["track", "--state", "Coding", "--step", " "])
+        self.assertEqual(tracking.requests, [])
+
     def test_unreachable_tracking_fails_fast(self):
         def unreachable(request, timeout):
             self.assertLessEqual(timeout, 10)

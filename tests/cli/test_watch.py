@@ -31,11 +31,17 @@ class WatchCommandTest(unittest.TestCase):
         with (patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE": "pane-one", "FLEET_REPO": "team/project"} | env,
                          clear=True),
               patch("fleet.cli.watch.Orca", lambda timeout: self.orca),
-              patch("fleet.cli.watch.api", lambda route, **query: self.samples.pop(0)),
+              patch("fleet.cli.watch.api", self.api),
               patch("fleet.cli.watch.sleep", self.sleeps.append),
               redirect_stdout(out), redirect_stderr(err)):
             code = main(["watch", *args])
         return code, out.getvalue(), err.getvalue()
+
+    def api(self, route, **query):
+        sample = self.samples.pop(0)
+        if isinstance(sample, Exception):
+            raise sample
+        return sample
 
     def sent(self):
         return [(fields["terminal"], fields["text"]) for method, fields in self.orca.calls if method == "send_text"]
@@ -74,6 +80,16 @@ class WatchCommandTest(unittest.TestCase):
         self.assertEqual(len(self.sent()), 1)
         self.assertIn("not finished after 3 h", self.sent()[0][1])
 
+    def test_a_timeout_names_the_last_tracking_error(self):
+        self.samples = [watch.TrackingError("tracking API unavailable: refused")]
+        with patch("fleet.cli.watch.clock", iter([0, 0, watch.CI_LIMIT_SECONDS + 1]).__next__):
+            self.invoke("--wait", "ci", SHA)
+        self.assertIn("(last read: tracking API unavailable: refused)", self.sent()[0][1])
+
+    def test_the_watcher_gets_this_session_tracking_url(self):
+        self.invoke("ci", SHA, FLEET_API_URL="http://tracking.test")
+        self.assertTrue(self.orca.calls[0][1]["command"].startswith("env FLEET_API_URL=http://tracking.test "))
+
     def test_command_watch_runs_the_command_then_reports_its_exit(self):
         code, _, _ = self.invoke("--", "npm", "run", "test it")
         self.assertEqual(code, 0)
@@ -104,4 +120,5 @@ class WatchCommandTest(unittest.TestCase):
         self.invoke("--", "true")
         [(_, fields)] = self.orca.calls
         self.assertEqual(fields["worktree"], here)
-        self.assertTrue(fields["command"].startswith(f"cd {shlex.quote(os.path.join(here, 'tests'))} && true; "))
+        self.assertTrue(fields["command"].startswith(f"cd {shlex.quote(os.path.join(here, 'tests'))} && {{ true; "))
+        self.assertTrue(fields["command"].endswith("-- true; }"))

@@ -46,7 +46,8 @@ class StartTest(LoopCase):
         self.assertTrue(start["brief"].startswith("/goal "))
         [lease] = self.leases()
         self.assertEqual((lease.issue, lease.role, lease.session.dispatch), (1, "coder", "ctx_1"))
-        self.assertEqual(self.tracking.cards[0], (1, "stage", "Coding"))
+        self.assertTrue(self.tracking.cards[0][2].startswith("claim "))
+        self.assertEqual(self.tracking.cards[1], (1, "stage", "Coding"))
         self.assertEqual(self.tracking.cards[-1], (1, "status", "In Progress"))
 
     def test_a_crash_between_claim_and_start_leaves_one_worker_after_a_rerun(self):
@@ -110,7 +111,8 @@ class LeaseTest(LoopCase):
         self.addCleanup(orca.release.set)
         self.loop.check()
         self.open_lease(age=11 * 60)
-        self.assertEqual([action["state"] for action in self.loop.check()["actions"]], ["started"])
+        prompts = [action["state"] for action in self.loop.check()["actions"] if action["kind"] == "prompt"]
+        self.assertEqual(prompts, ["started"])
         deadline = time.monotonic() + 5
         while self.leases()[0].prompted_at is None and time.monotonic() < deadline:
             time.sleep(0.01)

@@ -50,15 +50,18 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB):
     batch = orca.read_mail()
     forward_ids = {decision.forward_id for decision in store.list_decisions() if decision.forward_id}
     for message in batch:
-        pile = sort_mail(message, forward_ids)
-        if pile == "forward":
-            kind = "question" if message.get("type") == "question" else "failed report"
-            store.add(Decision(message["id"], kind, _sender(message), message.get("subject") or "",
-                               message.get("body") or "", now()))
-        elif pile == "answer":
-            store.record_answer(message["thread_id"], message.get("body") or "")
-        else:
-            log(f"fleet loop: mail {message.get('id')} ({message.get('type')} from {_sender(message)}): dropped")
+        try:
+            pile = sort_mail(message, forward_ids)
+            if pile == "forward":
+                kind = "question" if message.get("type") == "question" else "failed report"
+                store.add(Decision(message["id"], kind, _sender(message), message.get("subject") or "",
+                                   message.get("body") or "", now()))
+            elif pile == "answer":
+                store.record_answer(message["thread_id"], message.get("body") or "")
+            else:
+                log(f"fleet loop: mail {message.get('id')} ({message.get('type')} from {_sender(message)}): dropped")
+        except Exception as error:  # one message's failure never loses the rest of the batch
+            log(f"fleet loop: mail {message.get('id')}: {type(error).__name__}: {error}")
     orchestrator = None
     for decision in store.list_decisions():
         try:
@@ -81,6 +84,8 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB):
                     to=orchestrator, kind="question",
                     subject=f"{decision.kind.capitalize()} from {decision.sender}: {decision.subject}",
                     body=decision.body, request=f"fleet:mail:forward:{decision.message_id}:{orchestrator}")
+                # shortcut: a crash between this send and its record loses an answer that arrives in
+                # between, and the item stays listed; record answers by thread if that ever happens.
                 store.mark_forwarded(decision.message_id, forward_id)
         except Exception as error:  # one item's failure never holds up the others; the next check retries it
             log(f"fleet loop: mail {decision.message_id}: {type(error).__name__}: {error}")

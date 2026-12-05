@@ -121,6 +121,10 @@ class MailTest(TestCase):
         self.assertEqual([send["to"] for send in self.calls("send_mail")], ["term_new"])
         self.assertIsNotNone(self.store.list_decisions()[0].forward_id)
 
+    def test_a_malformed_message_does_not_lose_the_rest_of_its_batch(self):
+        self.check({"type": "question"}, message("m2", "question"))
+        self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m2"])
+
     def test_one_failing_item_does_not_hold_up_the_next(self):
         self.orca.fail_next("send_mail")
         self.check(message("m1", "question"), message("m2", "question"))

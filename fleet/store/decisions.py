@@ -26,11 +26,12 @@ class DecisionsStore:
         self.path = path
 
     @contextmanager
-    def _connect(self):
+    def _connect(self, *, write=True):
         try:
             with closing(sqlite3.connect(self.path)) as connection, connection:
                 connection.row_factory = sqlite3.Row
-                connection.execute("BEGIN IMMEDIATE")
+                if write:
+                    connection.execute("BEGIN IMMEDIATE")
                 connection.execute("""
                     CREATE TABLE IF NOT EXISTS decisions (
                         message_id TEXT PRIMARY KEY,
@@ -71,6 +72,6 @@ class DecisionsStore:
             connection.execute("DELETE FROM decisions WHERE message_id = ?", (message_id,))
 
     def list_decisions(self):
-        with self._connect() as connection:
+        with self._connect(write=False) as connection:
             rows = connection.execute("SELECT * FROM decisions ORDER BY received_at, message_id").fetchall()
         return [Decision(**row) for row in rows]

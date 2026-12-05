@@ -79,8 +79,13 @@ def _tier_and_kind(body, tiers):
     parts = [part.strip() for part in line.split(",")]
     names = [name for part in reversed(parts) for name in (part, LEGACY_TIERS.get(part))]
     tier = next((name for name in names if name in tiers), line)
-    kind = (_line(body, "Kind") or ("ui" if "ui" in parts else "backend")).casefold()
-    return tier, kind
+    return tier, ticket_kind(body)
+
+
+def ticket_kind(body):
+    """The Kind line, else the area a legacy Tier line opens with: `UI, simple` is ui and `docs` is docs."""
+    area = re.match(r"ui|docs", (_line(body, "Tier") or "").casefold())
+    return (_line(body, "Kind") or (area.group() if area else "backend")).casefold()
 
 
 def unknown_tier(tier, tiers):

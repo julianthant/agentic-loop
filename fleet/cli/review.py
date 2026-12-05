@@ -13,6 +13,7 @@ from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.loop.run.actions import Seat, launch_worker, session_lines
 from fleet.loop.run.binding import require_run
+from fleet.loop.run.inputs import ticket_kind
 from fleet.orca import Orca, OrcaError
 from fleet.store import Lease, LeaseSession
 from fleet.store.accounts import AccountKey, AccountsStore, AccountsStoreError, AccountUsage, UsageWindow
@@ -71,7 +72,7 @@ def review(args, owner):
     old = leases.get("reviewer")
     if old and old["age_seconds"] < LEASE_DEAD_AGE:
         return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
-    kind = (line(issue.get("body"), "Kind") or "backend").casefold()
+    kind = ticket_kind(issue.get("body"))
     now = time()
     seat = pick_seat(
         tier, kind, "reviewer", machine["tiers"], accounts(api("accounts").get("usage") or []),
@@ -167,11 +168,6 @@ def accounts(rows):
 
 def lease(row):
     return Lease(**{**row, "session": LeaseSession(**row["session"])})
-
-
-def line(body, name):
-    match = re.search(rf"^{name}:\s*(.+)$", body or "", re.MULTILINE | re.IGNORECASE)
-    return match.group(1).strip().strip("`").strip() if match else None
 
 
 def worktree():

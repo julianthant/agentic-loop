@@ -87,7 +87,7 @@ class TierTest(unittest.TestCase):
         tiers = {"normal": [], "hard": [], "top": []}
         forms = {"backend, hard": ("hard", "backend"), "backend, not multi-step": ("normal", "backend"),
                  "backend, easy": ("normal", "backend"), "backend": ("normal", "backend"),
-                 "UI, simple": ("normal", "ui"), "docs": ("normal", "backend"),
+                 "UI, simple": ("normal", "ui"), "docs": ("normal", "docs"), "UI": ("normal", "ui"),
                  "hard": ("hard", "backend"), "top": ("top", "backend"),
                  "operator live run": ("operator live run", "backend"), "research": ("research", "backend")}
         for line, expected in forms.items():
@@ -95,6 +95,7 @@ class TierTest(unittest.TestCase):
                 ticket, info = read_ticket(row(body=f"Tier: {line}"), tiers)
                 self.assertEqual((ticket.tier, info.kind), expected)
         self.assertEqual(read_ticket(row(body="Branch: task/a"), tiers)[0].tier, "normal")
+        self.assertEqual(read_ticket(row(body="Tier: UI, simple\nKind: backend"), tiers)[1].kind, "backend")
 
 
 class AccountCheckTest(LoopCase):

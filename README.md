@@ -132,7 +132,8 @@ environment, so set those in the shell profile.
 - A `Tier:` line names a configured tier (`normal`, `hard`, `top` unless the machine configuration
   changes them). Lines written before those names read by their last part: `backend, hard` is
   `hard`; `backend, not multi-step`, `backend, easy`, `UI, simple`, `backend`, `UI` and `docs` are
-  `normal`; a missing line is `normal`. Any other line, such as `research`, starts nowhere: the
+  `normal`; a missing line is `normal`. With no `Kind:` line, a line that opens with `UI` makes
+  the ticket Kind ui (Claude routes, no reviewer) and `docs` makes it Kind docs. Any other line, such as `research`, starts nowhere: the
   loop and `fleet start` report `waiting: unknown tier '<line>'; the tiers are ...`.
 - `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, stops the
   old one and raises `restarts`, leaving one live coder. It refuses a ticket with no coder.

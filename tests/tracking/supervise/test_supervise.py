@@ -1,0 +1,182 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from fleet.orca.fake import FakeOrca
+from fleet.store.accounts import AccountsStore
+from fleet.tracking.supervise import Supervisor
+
+REPO = "example-org/example-app"
+PROJECTS = [{"repository": REPO, "staging_branch": "staging", "production_branch": "main"}]
+
+
+class Clock:
+    def __init__(self, now):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+class Orca(FakeOrca):
+    """The fake adapter plus the terminal list the supervisor reads through call()."""
+
+    def call(self, *args, timeout=None):
+        self.record("call", args=args)
+        return {"terminals": [{"handle": handle, "title": title} for handle, title in self.titles.items()]}
+
+
+class Poller:
+    def __init__(self):
+        self.runs = {}
+        self.stale = False
+
+    def snapshot(self, repository):
+        return {"runs": {"data": dict(self.runs), "stale": self.stale}}
+
+
+def run(number, branch, conclusion, created, **fields):
+    return {"id": number, "head_branch": branch, "event": "push", "status": "completed",
+            "conclusion": conclusion, "created_at": created, "html_url": f"https://ci/{number}",
+            "run_attempt": 1} | fields
+
+
+class SupervisorCase(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.accounts = AccountsStore(Path(directory.name) / "accounts.sqlite3")
+        self.orca = Orca()
+        self.poller = Poller()
+        self.clock = Clock(1000.0)
+        self.supervisor = Supervisor(self.accounts, self.poller, PROJECTS, self.orca,
+                                     worktree="/checkouts/app", loop_command="fleet loop /checkouts/app",
+                                     clock=self.clock)
+
+    def tick(self, seconds=10):
+        self.clock.now += seconds
+        self.supervisor.tick()
+
+    def loop_checked(self, at):
+        self.accounts.record_check("loop", {"checked_at": at, "actions": [], "hosts_down": [],
+                                            "next_check_at": at + 60})
+
+    def calls(self, method):
+        return [fields for name, fields in self.orca.calls if name == method]
+
+
+class LoopTabTest(SupervisorCase):
+    def test_no_reopen_while_checks_are_fresh(self):
+        for _ in range(20):
+            self.loop_checked(self.clock.now)
+            self.tick()
+        self.assertEqual(self.calls("open_terminal"), [])
+
+    def test_one_reopen_per_outage(self):
+        self.loop_checked(self.clock.now)
+        for _ in range(30):  # 300 s without a check: one outage
+            self.tick()
+        self.assertEqual(self.calls("open_terminal"), [
+            {"worktree": "/checkouts/app", "title": "fleet loop", "command": "fleet loop /checkouts/app"}])
+        self.assertEqual(self.accounts.check_state("loop_tab")["result"]["outage"], 1000.0)
+
+        self.loop_checked(self.clock.now)  # the reopened loop checks, then dies again
+        for _ in range(30):
+            self.tick()
+        self.assertEqual(len(self.calls("open_terminal")), 2)
+
+    def test_reopens_when_no_check_ever_ran_and_retries_a_failed_open(self):
+        self.orca.fail_next("open_terminal")
+        self.tick()
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.calls("open_terminal")), 2)
+
+    def test_a_restarted_service_keeps_the_record(self):
+        self.loop_checked(self.clock.now)
+        self.tick(200)
+        again = Supervisor(self.accounts, self.poller, PROJECTS, self.orca, worktree="/checkouts/app",
+                           loop_command="fleet loop /checkouts/app", clock=self.clock)
+        self.clock.now += 10
+        again.tick()
+        self.assertEqual(len(self.calls("open_terminal")), 1)
+
+
+class ReleaseWakeTest(SupervisorCase):
+    def setUp(self):
+        super().setUp()
+        self.loop_checked(10**9)  # keep the loop fresh so only wakes are sent
+        self.orca.titles["term_orch"] = "orchestrator"
+
+    def wakes(self):
+        return [fields["text"] for fields in self.calls("send_text") if fields["terminal"] == "term_orch"]
+
+    def test_one_wake_per_red_run_and_none_for_its_rerun(self):
+        self.poller.runs = {1: run(1, "staging", "failure", "2026-01-01T00:00:00Z")}
+        self.tick()
+        self.tick()
+        self.poller.runs = {1: run(1, "staging", "failure", "2026-01-01T00:00:00Z", run_attempt=2)}
+        self.tick()
+        self.assertEqual(len(self.wakes()), 1)
+        self.assertIn("https://ci/1", self.wakes()[0])
+        listed = self.accounts.check_state("release_ci")["result"]["red"]
+        self.assertEqual([(row["run"], row["branch"]) for row in listed], [(1, "staging")])
+
+    def test_green_run_clears_the_list_and_a_new_red_run_wakes_again(self):
+        self.poller.runs = {1: run(1, "main", "failure", "2026-01-01T00:00:00Z")}
+        self.tick()
+        self.poller.runs[2] = run(2, "main", "success", "2026-01-02T00:00:00Z")
+        self.tick()
+        self.assertEqual(self.accounts.check_state("release_ci")["result"]["red"], [])
+        self.poller.runs[1] = run(1, "main", "failure", "2026-01-01T00:00:00Z", run_attempt=3)
+        self.tick()
+        self.poller.runs[3] = run(3, "main", "timed_out", "2026-01-03T00:00:00Z")
+        self.tick()
+        self.assertEqual(len(self.wakes()), 2)
+
+    def test_ignores_pull_requests_cancelled_runs_and_other_branches(self):
+        self.poller.runs = {
+            1: run(1, "staging", "failure", "2026-01-01T00:00:00Z", event="pull_request"),
+            2: run(2, "staging", "cancelled", "2026-01-02T00:00:00Z"),
+            3: run(3, "feature", "failure", "2026-01-03T00:00:00Z"),
+            4: run(4, "main", None, "2026-01-04T00:00:00Z", status="in_progress"),
+        }
+        self.tick()
+        self.assertEqual(self.wakes(), [])
+
+    def test_waits_for_the_orchestrator_tab_and_a_fresh_sample(self):
+        del self.orca.titles["term_orch"]
+        self.poller.runs = {1: run(1, "staging", "failure", "2026-01-01T00:00:00Z")}
+        self.tick()
+        self.orca.fail_next("call")
+        self.orca.titles["term_orch"] = "orchestrator"
+        self.tick()
+        self.poller.stale = True
+        self.tick()
+        self.assertEqual(self.wakes(), [])
+        self.assertEqual([row["woken"] for row in self.accounts.check_state("release_ci")["result"]["red"]],
+                         [False])
+        self.poller.stale = False
+        self.tick()
+        self.assertEqual(len(self.wakes()), 1)
+
+    def test_a_failed_send_is_retried_once(self):
+        self.poller.runs = {1: run(1, "staging", "failure", "2026-01-01T00:00:00Z")}
+        self.orca.fail_next("send_text")
+        self.tick()
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.wakes()), 2)  # the failed attempt and one delivered wake
+
+
+class IsolationTest(SupervisorCase):
+    def test_a_failed_reopen_does_not_stop_the_wake(self):
+        self.orca.titles["term_orch"] = "orchestrator"
+        self.orca.fail_next("open_terminal")
+        self.poller.runs = {1: run(1, "staging", "failure", "2026-01-01T00:00:00Z")}
+        self.tick()
+        self.assertEqual(len(self.calls("open_terminal")), 1)
+        self.assertEqual(len([f for f in self.calls("send_text") if f["terminal"] == "term_orch"]), 1)
+
+if __name__ == "__main__":
+    unittest.main()

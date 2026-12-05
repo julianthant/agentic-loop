@@ -1,6 +1,7 @@
 """Reads machine configuration: route tiers, role models, accounts and limits."""
 
 import os
+import re
 from pathlib import Path
 
 from fleet.config.project import ConfigError, read_toml
@@ -50,7 +51,7 @@ def load_machine(environ=os.environ):
     """Return tiers and roles with the spec defaults, plus accounts and limits, from config.toml."""
     path = config_dir(environ) / "config.toml"
     config = read_toml(path) if path.is_file() else {}
-    for key in ("tiers", "roles", "accounts", "limits", "loop"):
+    for key in ("tiers", "roles", "accounts", "limits", "loop", "hosts"):
         if not isinstance(config.get(key, {}), dict):
             raise ConfigError(f"{path}: '{key}' must be a table")
     tiers = {**DEFAULT_TIERS, **config.get("tiers", {})}
@@ -78,13 +79,41 @@ def load_machine(environ=os.environ):
     paused = config.get("loop", {}).get("paused", False)
     if type(paused) is not bool:
         raise ConfigError(f"{path}: 'loop.paused' must be a boolean")
+    accounts = config.get("accounts", {})
+    local_host = accounts.get("local_host", "local")
+    if not isinstance(local_host, str) or not local_host.strip():
+        raise ConfigError(f"{path}: 'accounts.local_host' must name the local host")
+    hosts = config.get("hosts", {})
+    environments = {"local"}
+    for name, target in hosts.items():
+        key = f"hosts.{name}"
+        if name == local_host:
+            raise ConfigError(f"{path}: '{key}' is the local host and cannot have a remote mapping")
+        environment = target.get("environment") if isinstance(target, dict) else None
+        if (not isinstance(environment, str) or not environment.isprintable() or environment != environment.strip()
+                or environment.casefold() in environments):
+            raise ConfigError(f"{path}: '{key}.environment' must name a distinct paired Orca environment")
+        environments.add(environment.casefold())
+        alias = target.get("ssh_alias")
+        if alias is not None and (not isinstance(alias, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", alias)):
+            raise ConfigError(f"{path}: '{key}.ssh_alias' must be an SSH host alias")
     return {
         "tiers": tiers,
         "roles": roles,
-        "accounts": config.get("accounts", {}),
+        "accounts": accounts,
         "limits": limits,
         "paused": paused,
+        "hosts": hosts,
     }
+
+
+def orca_target(machine, host):
+    if host == machine["accounts"].get("local_host", "local"):
+        return {"environment": "local"}
+    target = machine.get("hosts", {}).get(host)
+    if target is None:
+        raise ConfigError(f"unknown host {host!r}; configure hosts.{host}.environment in machine config")
+    return {"environment": target["environment"], "ssh_alias": target.get("ssh_alias")}
 
 
 def orca_account(machine, name):

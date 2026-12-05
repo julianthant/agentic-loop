@@ -81,18 +81,20 @@ def session_lines(repository, issue, role, database, *, remote_worktree=None, tr
     """Give the worker its Fleet session arguments through the brief."""
     env = ["env"]
     names = {"REPO": repository, "ISSUE": issue, "ROLE": role}
+    api_url = ""
     if remote_worktree:
         env += ["-u", "FLEET_DB"]
         names["PROJECT"] = remote_worktree
         if tracking_url and urlsplit(tracking_url).hostname not in ("localhost", "127.0.0.1", "::1"):
-            names["API_URL"] = tracking_url
+            fallback = re.sub(r'([\\\x60"$}])', r"\\\1", tracking_url)
+            api_url = f' FLEET_API_URL="${{FLEET_API_URL:-{fallback}}}"'
     else:
         database = Path(database).absolute()
         names.update(DB=database, PROJECT=database.parent.parent)
-    prefix = shlex.join([*env, *(f"FLEET_{name}={value}" for name, value in names.items())]) + \
-        " FLEET_DISPATCH_ID=<your Dispatch ID>"
+    prefix = shlex.join([*env, *(f"FLEET_{name}={value}" for name, value in names.items())]) + api_url + \
+        " FLEET_DISPATCH_ID='<your Dispatch ID>'"
     return [
-        *(["Use the worker host's configured tracking API token and URL when the URL is not supplied below."]
+        *(["Set FLEET_API_TOKEN and a reachable FLEET_API_URL in the worker host's environment."]
           if remote_worktree else []),
         f"Run every fleet command as `{prefix} fleet <verb> ...`, with your Dispatch ID from Orca filled in.",
         f"Every ten minutes run: `{prefix} fleet lease update`.",

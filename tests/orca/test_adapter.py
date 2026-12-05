@@ -2,12 +2,12 @@ import json
 import unittest
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
-from shlex import split
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import retry_id
+from tests.orca.support import PairedRunner, Runner, ok
 
 START_RECEIPT = {
     "dispatchId": "ctx_1",
@@ -16,25 +16,6 @@ START_RECEIPT = {
         {"kind": "terminal", "role": "agent", "id": "term_agent"},
     ],
 }
-
-
-class Runner:
-    """Records each command line and answers with queued replies."""
-
-    def __init__(self, *replies):
-        self.replies = list(replies)
-        self.calls = []
-
-    def __call__(self, argv, timeout):
-        self.calls.append(argv)
-        reply = self.replies.pop(0)
-        if isinstance(reply, BaseException):
-            raise reply
-        return reply
-
-
-def ok(result):
-    return 0, json.dumps({"ok": True, "result": result})
 
 
 def active(agent="codex", account="active"):
@@ -126,8 +107,8 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(runner.calls, [])
 
     def test_remote_start_borrows_the_remote_account_and_keeps_the_coordinator_run(self):
-        runner = Runner(active(account="previous"), ok({}), active(account="target"),
-                        ok(START_RECEIPT), ok({}), active(account="previous"), ok({}))
+        runner = PairedRunner(active(account="previous"), ok({}), active(account="target"),
+                              ok(START_RECEIPT), ok({}), active(account="previous"), ok({}))
         state = Path.home() / ".local/state/agentic-loop"
 
         def checked(argv, timeout):
@@ -142,17 +123,20 @@ class CommandLineTest(unittest.TestCase):
             worktree="/work/t1", agent="codex", model="sol", effort=None,
             brief="Do it", title="Coder", request="remote-1", run="run_1", account="target",
         )
-        first, select, verify, start, restore, confirm, rename = runner.calls
-        for command in (first, select, verify, restore, confirm):
-            self.assertEqual(command[:-1], [
-                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", "paired-host",
-            ])
         listing = ["orca", "account", "list", "--json"]
-        self.assertEqual([split(command[-1]) for command in (first, verify, confirm)], [listing] * 3)
-        self.assertEqual([split(command[-1]) for command in (select, restore)], [
-            ["orca", "account", "select", "--agent", "codex", "--account", identity, "--json"]
-            for identity in ("target", "previous")
+        self.assertEqual(runner.commands, [
+            listing, ["orca", "account", "select", "--agent", "codex", "--account", "target", "--json"],
+            listing, ["orca", "account", "select", "--agent", "codex", "--account", "previous", "--json"],
+            listing,
         ])
+        self.assertEqual([argv[1:3] for argv in runner.runner.calls], [
+            ["account", "list"], ["account", "select"], ["account", "list"],
+            ["orchestration", "worker-start"], ["account", "select"], ["account", "list"], ["terminal", "rename"],
+        ])
+        for command in runner.calls:
+            if command[1:3] != ["orchestration", "worker-start"]:
+                self.assertEqual(command[-3:], ["--environment", "paired-host", "--json"])
+        [start, rename] = [argv for argv in runner.calls if argv[2] in ("worker-start", "rename")]
         self.assertEqual(start, [
             "orca", "orchestration", "worker-start", "--spec", "Do it", "--worktree", "path:/work/t1",
             "--agent", "codex", "--model", "sol", "--retry-request", retry_id("remote-1"),
@@ -160,10 +144,34 @@ class CommandLineTest(unittest.TestCase):
         ])
         self.assertEqual(rename[-3:], ["--environment", "paired-host", "--json"])
 
-    def test_remote_ssh_failure_prevents_worker_start(self):
+    def test_remote_corrupt_receipt_prevents_worker_start_and_closes_terminal(self):
+        runner = PairedRunner(active(), corrupt=True)
+        with self.assertRaisesRegex(OrcaError, "incomplete command output"):
+            Orca(runner, environment="paired-host").start_worker(
+                worktree="/work/t1", agent="codex", model="sol", effort=None,
+                brief="Do it", title="Coder", request="remote-1", run="run_1", account="target",
+            )
+        self.assertEqual([argv[1:3] for argv in runner.calls], [
+            ["repo", "list"], ["terminal", "create"], ["terminal", "read"], ["terminal", "close"],
+        ])
+
+    def test_remote_ping_checks_the_paired_account_path(self):
+        runner = PairedRunner(ok({"runtime": {"reachable": True}}), active())
+        self.assertEqual(Orca(runner, environment="paired-host").ping(), {"runtime": {"reachable": True}})
+        self.assertEqual(runner.commands, [["orca", "account", "list", "--json"]])
+
+    def test_explicit_ssh_alias_is_used_only_for_the_account_command(self):
+        runner = Runner(active())
+        Orca(runner, environment="paired-host", ssh_alias="ssh-target").call("account", "list")
+        self.assertEqual(runner.calls, [[
+            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", "ssh-target",
+            "orca account list --json",
+        ]])
+
+    def test_remote_ssh_failure_prevents_worker_start_on_an_explicit_ssh_route(self):
         runner = Runner((255, ""))
         with self.assertRaisesRegex(OrcaError, "SSH could not reach"):
-            Orca(runner, environment="paired-host").start_worker(
+            Orca(runner, environment="paired-host", ssh_alias="ssh-target").start_worker(
                 worktree="/work/t1", agent="codex", model="sol", effort=None,
                 brief="Do it", title="Coder", request="remote-1", run="run_1", account="target",
             )
@@ -294,6 +302,15 @@ class WorktreeTest(unittest.TestCase):
         self.assertEqual(runner.calls[1], [
             "orca", "worktree", "create", "--repo", "path:/repo", "--name", "task/a", "--branch", "task/a",
             "--base-branch", "main", "--no-parent", "--setup", "skip", "--retry-request", retry_id("r1"), "--json"])
+
+    def test_relative_checkout_is_resolved_on_the_paired_host_before_creation(self):
+        runner = PairedRunner(fail("selector_not_found"), (0, "/checkouts/projects/app\n"), ok({}),
+                              ok({"worktree": {"path": "/wt/a"}}))
+        orca = Orca(runner, environment="paired-host")
+        self.assertEqual(orca.ensure_worktree(repo="projects/app", branch="task/a", base="main", request="r1"), "/wt/a")
+        [create] = [argv for argv in runner.calls if argv[1:3] == ["worktree", "create"]]
+        self.assertEqual(create[create.index("--repo") + 1], "path:/checkouts/projects/app")
+        self.assertEqual(create[-3:], ["--environment", "paired-host", "--json"])
 
     def test_other_show_failures_create_nothing(self):
         runner = Runner(fail("runtime_timeout"))

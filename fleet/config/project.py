@@ -26,7 +26,7 @@ def read_toml(path):
         raise ConfigError(f"{path}: {error}") from error
 
 
-def load_project(root):
+def load_project(root, *, known_hosts=None):
     """Return the validated fleet.toml at root; a relative host checkout is relative to that host's home."""
     path = root / "fleet.toml"
     if not path.is_file():
@@ -42,6 +42,8 @@ def load_project(root):
     for name, host in config["hosts"].items():
         if not isinstance(host, dict) or not isinstance(host.get("checkout"), str):
             raise ConfigError(f"{path}: missing required key 'hosts.{name}.checkout'")
+        if known_hosts is not None and name not in known_hosts:
+            raise ConfigError(f"{path}: unknown host {name!r}; configure hosts.{name}.environment in machine config")
     if not isinstance(config.get("size_ceilings", ""), str):
         raise ConfigError(f"{path}: 'size_ceilings' must be a str")
     return config

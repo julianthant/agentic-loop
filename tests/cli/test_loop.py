@@ -13,6 +13,17 @@ from tests.orca.test_adapter import Runner, ok
 
 
 class LoopStartupTest(unittest.TestCase):
+    def test_unknown_project_host_fails_validation_before_loop_start(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            example = Path(__file__).resolve().parents[2] / "docs" / "config" / "fleet.toml"
+            (root / "fleet.toml").write_text(example.read_text())
+            (root / "config.toml").write_text('[accounts]\nlocal_host = "laptop"\n')
+            error = io.StringIO()
+            with patch.dict(os.environ, {"FLEET_CONFIG_DIR": folder}, clear=True), redirect_stderr(error):
+                self.assertEqual(main(["loop", folder]), 1)
+            self.assertIn("unknown host 'desktop'", error.getvalue())
+
     def test_loop_creates_its_run_once_and_binds_before_each_start(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

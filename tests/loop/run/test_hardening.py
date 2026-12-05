@@ -1,10 +1,15 @@
+import json
+import os
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 from fleet.loop.run import Loop
 from fleet.loop.run.actions import Seat, claim_text
 from fleet.loop.run.inputs import read_ticket
+from fleet.orca.adapter import run_command
 from fleet.store import open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
@@ -109,9 +114,45 @@ class RemoteTest(LoopCase):
         self.assertEqual(lease.session.host, "pc")
         [fields] = [fields for name, fields in self.orcas["pc"].calls if name == "start_worker"]
         self.assertEqual(fields["worktree"], "/checkouts/pc-worktrees/task/a")
-        self.assertIn("FLEET_API_URL=https://tracking.example", fields["brief"])
+        self.assertIn('FLEET_API_URL="${FLEET_API_URL:-https://tracking.example}"', fields["brief"])
         self.assertNotIn("FLEET_DB=", fields["brief"])
         self.assertNotIn(str(self.dir), fields["brief"])
+
+    def test_remote_brief_heartbeat_posts_with_the_worker_hosts_api_settings(self):
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append((self.path, self.headers.get("Authorization"), payload))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        server = self.enterContext(HTTPServer(("127.0.0.1", 0), Handler))
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+
+        self.loop.machine = MACHINE | {"limits": {"acct-mac": {"sessions": 0}}}
+        self.tracking.url = "file://coordinator.invalid"
+        self.check()
+        [start] = [fields for name, fields in self.orcas["pc"].calls if name == "start_worker"]
+        [heartbeat] = [line.split("`")[1] for line in start["brief"].splitlines() if line.startswith("Every ten")]
+        bin_dir = Path(__file__).resolve().parents[3] / "bin"
+        code, output = run_command([
+            "env", f"PATH={bin_dir}:{os.environ['PATH']}", f"FLEET_DB={self.dir / 'wrong.sqlite3'}",
+            f"FLEET_API_URL=http://127.0.0.1:{server.server_port}", "FLEET_API_TOKEN=test-token",
+            "ORCA_TERMINAL_HANDLE=owned-pane", "/bin/sh", "-c",
+            heartbeat.replace("<your Dispatch ID>", "owned-dispatch"),
+        ], timeout=5)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(requests, [
+            ("/api/leases?repo=example-org%2Fexample-app&number=1", "Bearer test-token",
+             {"action": "update", "role": "coder", "dispatch": "owned-dispatch", "terminal": "owned-pane"}),
+        ])
+        self.assertFalse((self.dir / "wrong.sqlite3").exists())
 
     def test_a_dead_remote_coder_restarts_on_the_same_host(self):
         self.open_lease(host="pc", age=16 * 60)

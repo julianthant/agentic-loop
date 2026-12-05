@@ -182,17 +182,27 @@ so a retry uses the account and route of the original attempt. Starts, restarts,
 ticket handoffs share this custody path.
 Set `orca_id` on a machine account when its config key differs from Orca's account ID.
 
-Configure a remote host name as both an Orca paired environment and a noninteractive SSH alias
-with `orca` available on its remote command path. Fleet uses SSH for account commands and Orca's
-`worker-start --on` to keep the worker in the coordinator's Run. Every check pings the host's
-Orca runtime and checks the SSH account path. A host that does not answer is recorded as down and
-logged once. A claimed start or restart waits for its host to recover. The account check runs
-every 5 minutes or when requested.
+In machine config, map each remote project or account host key to its saved Orca environment
+name. For example, project `[hosts.build]` and account `hosts = ["build"]` use this machine entry:
 
-Remote workers keep progress in their ticket worktree and use the central tracking API for
-`fleet lease update`, stage changes and completion. Configure `FLEET_API_TOKEN` and a reachable
-`FLEET_API_URL` in the remote worker environment. A non-loopback `fleet loop --tracking` URL is
-also included in the worker brief.
+```toml
+[hosts.build]
+environment = "Paired Build"
+```
+
+The local key comes from `accounts.local_host` and defaults to `local`. Fleet refuses to start
+the loop or run ticket controls when a project names an unconfigured host. The paired server
+needs a registered checkout and a shell with `python3` and `orca` on its PATH. Fleet runs account
+commands in short-lived paired terminals and verifies their receipts. To use noninteractive SSH
+for a host's account commands, explicitly set `ssh_alias` on its machine entry.
+`worker-start --on` uses the paired environment and keeps the worker in the coordinator's Run.
+Each ping checks both the runtime and the account route. A claimed start or restart waits for an
+unreachable host to recover. The account check runs every 5 minutes or when requested.
+
+Remote workers keep progress in their ticket worktree. Their `fleet lease update` posts to
+`/api/leases` using the dispatch and terminal from that session. Set `FLEET_API_TOKEN` and a
+reachable `FLEET_API_URL` in the remote worker environment. The brief uses a non-loopback
+`fleet loop --tracking` URL as a fallback when the worker has no URL set.
 
 ## Seat choice
 

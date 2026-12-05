@@ -36,6 +36,9 @@ def main(argv=None):
 
     for verb in (start, restart, reroute, plan, audit, ticket_check):
         verb.add_parser(verbs)
+    from fleet.cli import handoff
+
+    handoff.add_parser(verbs)
     args = parser.parse_args(argv)
     if hasattr(args, "run_control"):
         return args.run_control(args)

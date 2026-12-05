@@ -1,0 +1,79 @@
+"""fleet track: set this session's lease stage and its card's stage and step through tracking."""
+
+import json
+import os
+import sys
+from argparse import ArgumentTypeError
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from fleet.cli.lease import _issue_number, _role
+
+TIMEOUT = 10
+
+
+class TrackingError(RuntimeError):
+    pass
+
+
+def add_parser(verbs):
+    parser = verbs.add_parser("track", help="set this session's card stage and step and its lease stage")
+    parser.add_argument("--state", type=_text, required=True, help="the card's Agent state, also written as the lease stage")
+    parser.add_argument("--step", type=_text, required=True, help="one sentence for the card's Step field")
+    session_arguments(parser)
+    parser.set_defaults(run_track=run)
+
+
+SESSION = {"repo": str, "issue": _issue_number, "role": _role}
+
+
+def session_arguments(parser, names=tuple(SESSION)):
+    """Add the named --repo, --issue and --role, defaulting to FLEET_REPO, FLEET_ISSUE and FLEET_ROLE."""
+    for name in names:
+        default = os.environ.get(f"FLEET_{name.upper()}") or None
+        parser.add_argument(f"--{name}", type=SESSION[name], default=default, required=default is None)
+
+
+def _text(value):
+    if not value.strip() or len(value) > 1024:
+        raise ArgumentTypeError("expected 1 to 1024 characters of text")
+    return value
+
+
+def run(args):
+    owner = {"dispatch": os.environ.get("FLEET_DISPATCH_ID"), "terminal": os.environ.get("ORCA_TERMINAL_HANDLE")}
+    if not all(owner.values()):
+        print("fleet track: FLEET_DISPATCH_ID and ORCA_TERMINAL_HANDLE must name this session", file=sys.stderr)
+        return 1
+    where = {"repo": args.repo, "number": args.issue}
+    try:
+        # The lease write proves this session owns the ticket before its card changes.
+        api("leases", {"action": "stage", "role": args.role, "stage": args.state, **owner}, **where)
+        api("cards", {"field": "stage", "value": args.state}, **where)
+        api("cards", {"field": "step", "value": args.step}, **where)
+    except TrackingError as error:
+        print(f"fleet track: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def api(route, body=None, **query):
+    """GET (no body) or POST one tracking API route and return its JSON reply."""
+    url = os.environ.get("FLEET_API_URL", "http://127.0.0.1:8790").rstrip("/") + f"/api/{route}"
+    headers = {"Content-Type": "application/json"} if body is not None else {}
+    if token := os.environ.get("FLEET_API_TOKEN"):
+        headers["Authorization"] = f"Bearer {token}"
+    request = Request(url + (f"?{urlencode(query)}" if query else ""), headers=headers,
+                      data=None if body is None else json.dumps(body).encode())
+    try:
+        with urlopen(request, timeout=TIMEOUT) as response:
+            return json.load(response)
+    except HTTPError as error:
+        try:
+            message = json.load(error).get("error")
+        except (ValueError, AttributeError, OSError):
+            message = None
+        raise TrackingError(f"{route}: HTTP {error.code}: {message or error.reason}") from error
+    except (URLError, OSError, ValueError) as error:
+        raise TrackingError(f"tracking API unavailable: {error}") from error

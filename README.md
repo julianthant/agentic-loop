@@ -38,6 +38,23 @@ Dispatch ID. Orca supplies `ORCA_TERMINAL_HANDLE`. Use `--db`, `--issue`,
 or `--role` to select the database or row explicitly. The row must exist and its
 dispatch and terminal must match the running session.
 
+## Session commands
+
+A coder or reviewer session gets `FLEET_REPO`, `FLEET_ISSUE` and `FLEET_ROLE` from the loop;
+`--repo`, `--issue` and `--role` override them. Each command returns within seconds.
+
+- `fleet track --state <state> --step <text>` writes the session's lease stage, then the card's
+  Agent state and Step, through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`), which
+  writes the card on GitHub and streams it to the page at once. A session that does not own the
+  lease is refused before the card changes.
+- `fleet watch ci <sha>` and `fleet watch -- <command>` open an Orca terminal in the current
+  worktree and return. That watcher texts the session one line when every workflow run for the
+  commit has completed (green, or red with the failed runs; it stops after 3 hours) or when the
+  command exits, naming the terminal that holds its output. A watcher whose session is gone
+  exits quietly.
+- `fleet ask <question>` sends the question to the orchestrator through Orca, prefixed with the
+  issue number, where it is listed for a decision. Orca wakes the session with the answer.
+
 ## Tickets
 
 Run `fleet ticket --project <owner/name or name> --body-file <file>` to publish one ticket.

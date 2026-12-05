@@ -40,12 +40,16 @@ def main(argv=None):
 
     review.add_parser(verbs)
     verdict.add_parser(verbs)
+    from fleet.cli import cleanup, finish
+
+    for verb in (finish, cleanup):
+        verb.add_parser(verbs)
     args = parser.parse_args(argv)
     if hasattr(args, "run_control"):
         return args.run_control(args)
     if args.verb in ("review", "verdict"):
         return getattr(args, f"run_{args.verb}")(args)
-    if args.verb in ("track", "watch", "ask"):
+    if args.verb in ("track", "watch", "ask", "finish", "cleanup"):
         return getattr(args, f"run_{args.verb}")(args)
     if args.verb == "accounts":
         return args.run_accounts(args)

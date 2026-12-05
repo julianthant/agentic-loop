@@ -68,6 +68,18 @@ A coder or reviewer session gets `FLEET_REPO`, `FLEET_ISSUE` and `FLEET_ROLE` fr
 - `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`
   with a `Tier:` line and the findings on the issue, texts the coder the comment link and deletes
   the reviewer lease. A rerun posts and reports nothing twice.
+- `fleet finish [--task-id <id>]` ends a ticket after its pull request merges. Until tracking
+  shows the merge it refuses and changes nothing. Then it deletes the session's coder lease,
+  sets the card's Status to Done and clears Agent state (the claim), Agent and Step, and sends
+  one `worker_done` report through Orca. Last, it opens a terminal in the main checkout that
+  waits until Orca has released the session's terminal and removes the worktree and its local
+  branch. A rerun completes a partial finish and does not repeat the report. Progress and
+  handoff files under `roadmap/tickets/<n>/` stay in place.
+- `fleet cleanup [--branch <name>] [--act]` lists the worktrees whose branch has a merged pull
+  request, as left by a session that died after its merge; `--act` removes them with their
+  local branches. Either command removes a worktree only when its head is the merged pull
+  request's head or the branch head on GitHub; any other worktree is kept and reported, and
+  Orca keeps one with local changes.
 
 ## Tickets
 

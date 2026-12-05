@@ -1,6 +1,7 @@
 """Serve the configured project checkouts from a single tracking process."""
 
 import os
+import shlex
 import sys
 from pathlib import Path
 from threading import Event, Thread
@@ -9,8 +10,10 @@ from fleet.config.machine import config_dir
 from fleet.config.project import ConfigError, load_project
 from fleet.config.roadmap import create_roadmap
 from fleet.github.cards import CardWriter
+from fleet.orca import Orca
 from fleet.tracking.api import Project, Tracking, make_server
 from fleet.tracking.poller import GitHubTransport, Poller
+from fleet.tracking.supervise import Supervisor
 
 
 def add_parser(verbs):
@@ -59,6 +62,12 @@ def serve(args):
             stop = Event()
             worker = Thread(target=poller.run, args=(stop,), daemon=True)
             worker.start()
+            roots = [str(root.resolve()) for root in args.roots]
+            address = "127.0.0.1" if args.bind == "0.0.0.0" else args.bind
+            command = shlex.join(["fleet", "loop", *roots, "--tracking", f"http://{address}:{args.port}"])
+            supervisor = Supervisor(tracking.accounts, poller, configs, Orca(timeout=30),
+                                    worktree=roots[0], loop_command=command)
+            Thread(target=supervisor.run, args=(stop,), daemon=True).start()
             try:
                 server.serve_forever()
             except KeyboardInterrupt:

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- fleet install fills the @…@ values for this machine and writes the result to LaunchAgents. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>agentic-loop.fleet-serve</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>export GH_TOKEN="${GH_TOKEN:-$(gh auth token)}"; exec "$0" serve "$@"</string>
+        <string>@FLEET@</string>
+        <string>@SERVE_ARGUMENTS@</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>@PATH@</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>@LOG@</string>
+    <key>StandardErrorPath</key>
+    <string>@LOG@</string>
+</dict>
+</plist>

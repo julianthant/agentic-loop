@@ -6,7 +6,7 @@ from http.client import HTTPException
 from threading import Lock, Thread
 from time import time
 
-from .details import IssueDetails
+from .details import CARD_FIELD, IssueDetails
 from .quota import PollUnavailable, Quota
 from .rest import RepositoryReads
 from .transport import GitHubTransport, Response
@@ -39,6 +39,10 @@ class Sample:
 class ProjectPoll:
     def __init__(self, project, transport, quota, now):
         self.reads = RepositoryReads(project, transport, quota)
+        self.demand = RepositoryReads(project, transport, quota)
+        self.demand_lock = Lock()
+        self.card_requests = {}
+        self.card_revision = 0
         self.details = IssueDetails(project, transport, quota)
         self.samples = {source: Sample() for source in (*SOURCES, "issue_details")}
         self.next_at = now
@@ -68,6 +72,7 @@ class Poller:
 
     def __init__(self, projects, transport, *, clock=time, hourly_limits=None, floor=250):
         self._clock = clock
+        self._transport = transport
         self._quota = Quota(clock, hourly_limits, floor)
         self._projects = {
             project["repository"]: ProjectPoll(project, transport, self._quota, clock())
@@ -76,6 +81,29 @@ class Poller:
 
     def snapshot(self, repository):
         return self._projects[repository].snapshot(self._clock())
+
+    def issue(self, repository, number):
+        project = self._projects[repository]
+        with project.demand_lock:
+            row = project.demand.issue(number)
+        return (row, project.details.read(row)) if row is not None else None
+
+    def comments(self, repository, number):
+        project = self._projects[repository]
+        with project.demand_lock:
+            return project.demand.comments(number)
+
+    def card_field(self, item, field):
+        return self._quota.request("graphql", lambda: self._transport.graphql(
+            CARD_FIELD, {"item": item, "field": field}
+        ))
+
+    def invalidate_card(self, repository, number):
+        project = self._projects[repository]
+        with project.state_lock:
+            project.card_revision += 1
+            project.card_requests[number] = project.card_revision
+            return project.card_revision
 
     def status(self):
         budgets = self._quota.status()
@@ -115,7 +143,15 @@ class Poller:
                 project.publish(**{source: self._read(project, source)})
             detail_sample = project.samples["issue_details"]
             if issues.last_good_at is not None:
-                data, error = project.details.refresh(issues.data)
+                with project.state_lock:
+                    requested = dict(project.card_requests)
+                data, error = project.details.refresh(issues.data, requested)
+                with project.state_lock:
+                    for number, revision in requested.items():
+                        if (project.card_requests.get(number) == revision
+                                and (number not in issues.data
+                                     or data.get(number, {}).get("card_revision") == revision)):
+                            del project.card_requests[number]
                 at = detail_sample.last_good_at if error else issues.last_good_at
                 detail_sample = Sample(data, at, error or issues.error)
             project.publish(issues=issues, issue_details=detail_sample)

@@ -78,6 +78,60 @@ class AccountsStore:
         except sqlite3.Error as error:
             raise AccountsStoreError("Could not access the account store") from error
 
+    @contextmanager
+    def _check_state(self, *, write=False):
+        with self._connect() as connection:
+            if write:
+                connection.execute("BEGIN IMMEDIATE")
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS fleet_checks (
+                    kind TEXT PRIMARY KEY,
+                    requested INTEGER NOT NULL DEFAULT 0,
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    checked_at REAL,
+                    result TEXT
+                )
+            """)
+            yield connection
+
+    def check_state(self, kind):
+        with self._check_state() as connection:
+            return self._check_row(connection, kind)
+
+    def request_check(self, kind):
+        with self._check_state(write=True) as connection:
+            connection.execute("""
+                INSERT INTO fleet_checks (kind, requested) VALUES (?, 1)
+                ON CONFLICT (kind) DO UPDATE SET requested = requested + (requested = completed)
+            """, (kind,))
+            return self._check_row(connection, kind)
+
+    def record_check(self, kind, result):
+        with self._check_state(write=True) as connection:
+            current = self._check_row(connection, kind)
+            request_id = result.get("request_id") or 0
+            if request_id > current["request_id"]:
+                raise ValueError("Unknown force-check request")
+            connection.execute("""
+                INSERT INTO fleet_checks (kind, completed, checked_at, result) VALUES (?, ?, ?, ?)
+                ON CONFLICT (kind) DO UPDATE SET
+                    completed = MAX(completed, excluded.completed),
+                    checked_at = MAX(COALESCE(checked_at, excluded.checked_at), excluded.checked_at),
+                    result = CASE WHEN checked_at IS NULL OR excluded.checked_at > checked_at
+                                  THEN excluded.result ELSE result END
+            """, (kind, request_id, result["checked_at"], json.dumps(result, allow_nan=False)))
+            return self._check_row(connection, kind)
+
+    @staticmethod
+    def _check_row(connection, kind):
+        row = connection.execute(
+            "SELECT requested, completed, result FROM fleet_checks WHERE kind = ?", (kind,)
+        ).fetchone()
+        if row is None:
+            return {"request_id": 0, "pending": False, "result": None}
+        return {"request_id": row["requested"], "pending": row["requested"] > row["completed"],
+                "result": json.loads(row["result"]) if row["result"] is not None else None}
+
     def last_checked_at(self):
         with self._connect() as connection:
             return _last_checked_at(connection)

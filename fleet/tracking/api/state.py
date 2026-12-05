@@ -1,0 +1,199 @@
+"""Project read models shared by requests and the event stream."""
+
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from threading import Lock
+from time import time
+
+from fleet.github.cards import CARD_FIELDS, CardFieldError
+from fleet.store import StoreError, open_project
+from fleet.store.accounts import AccountsStore, AccountsStoreError
+
+from .cards import Cards
+from .events import Events
+
+
+class APIError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+@dataclass(frozen=True)
+class Project:
+    database: Path
+    board: int | None = None
+    base_branch: str | None = None
+    task_ci_workflow: str | None = None
+    release_workflow: str | None = None
+    staging_branch: str | None = None
+    production_branch: str | None = None
+
+    def describe(self):
+        return {key: value for key, value in vars(self).items() if key != "database"}
+
+
+class Tracking:
+    def __init__(self, projects, poller, *, card_writer=None, accounts_database=None):
+        self.projects = dict(projects)
+        self.poller = poller
+        self.events = Events()
+        self.cards = Cards()
+        self.lease_locks = {repo: Lock() for repo in self.projects}
+        self._check_locks = {kind: Lock() for kind in ("loop", "accounts")}
+        self.card_writer = card_writer
+        self.accounts = AccountsStore(accounts_database) if accounts_database is not None else None
+
+    def project(self, repo):
+        if repo not in self.projects:
+            raise APIError(404, "Unknown project")
+        return self.projects[repo]
+
+    def leases(self, repo):
+        with open_project(self.project(repo).database) as store:
+            return [asdict(lease) for lease in store.list_leases()]
+
+    def issue(self, repo, number, *, comments=True):
+        self.project(repo)
+        sources = self.poller.snapshot(repo)
+        sample = sources["issues"]
+        row = (sample["data"] or {}).get(number)
+        details = (sources["issue_details"]["data"] or {}).get(number)
+        tracked = row is not None
+        if not tracked or details is None:
+            found = self.poller.issue(repo, number)
+            if found is None:
+                raise APIError(404, "Unknown issue")
+            row, details = found
+            sample = {"last_good_at": time(), "age_seconds": 0, "stale": False, "error": None}
+        leases = [lease for lease in self.leases(repo) if lease["issue"] == number]
+        data = self.issue_row(repo, number, row, details, leases, sources["pulls"]["data"] or {},
+                              tracked=tracked)
+        if comments:
+            data["comments"] = self.poller.comments(repo, number)
+        return sample | {"data": data}
+
+    def issue_row(self, repo, number, row, details, leases, pulls, *, tracked=True):
+        cards = [card for card in details.get("cards", []) if not card.get("isArchived")]
+        refs = details.get("pull_requests", [])
+        pull = next((ref for ref in refs if ref["state"] == "OPEN"), refs[0] if refs else None)
+        if pull and pull["repository"]["nameWithOwner"].casefold() == repo.casefold():
+            pull = pulls.get(pull["number"], pull)
+        revision = details.get("card_revision", 0)
+        card = self.cards.read(repo, number, cards[0] if cards else None, revision, tracked=tracked)
+        public_details = {key: value for key, value in details.items() if key not in {"card_revision", "cards"}}
+        return row | public_details | {"card": card, "leases": leases, "pull_request": pull}
+
+    def write_card(self, repo, number, field, value):
+        if self.card_writer is None:
+            raise APIError(503, "Card writer unavailable")
+        with self.cards.lock_for(repo, number):
+            card = self.issue(repo, number, comments=False)["data"]["card"]
+            if card is None:
+                raise APIError(404, "Issue has no active project card")
+            try:
+                self.card_writer(card["id"], field, value)
+            except CardFieldError as error:
+                raise APIError(400, str(error)) from error
+            projected = None if value is None else {CARD_FIELDS[field][1]: value}
+            tracked = number in (self.poller.snapshot(repo)["issues"]["data"] or {})
+            if tracked:
+                revision = self.poller.invalidate_card(repo, number)
+                card = self.cards.publish(repo, number, card, field, projected, revision)
+            else:
+                card = card | {field: projected}
+            self.events.publish("card", {"repository": repo, "number": number, "data": card}, immediate=True)
+            return card
+
+    def read(self, route, repo, number):
+        if route == "projects":
+            return [{"repository": name} | project.describe() for name, project in self.projects.items()]
+        if route in {"accounts", "loop"}:
+            return self.check_state(route)
+        if route == "status":
+            return self.status()
+        if route == "leases":
+            if number is None:
+                return self.leases(repo)
+            return self.issue(repo, number, comments=False)["data"]["leases"]
+        if route == "issues" and number is not None:
+            return self.issue(repo, number)
+        self.project(repo)
+        sources = self.poller.snapshot(repo)
+        if route != "issues":
+            return sources[route]
+        return self.issue_list(repo, sources, self.leases(repo))
+
+    def issue_list(self, repo, sources, rows):
+        sample = sources["issues"]
+        if sample["data"] is None:
+            return sample
+        details = sources["issue_details"]["data"] or {}
+        pulls = sources["pulls"]["data"] or {}
+        leases = {}
+        for lease in rows:
+            leases.setdefault(lease["issue"], []).append(lease)
+        return sample | {"data": [
+            self.issue_row(repo, number, row, details.get(number, {}), leases.get(number, []), pulls)
+            for number, row in sample["data"].items()
+        ]}
+
+    def check_state(self, kind):
+        if self.accounts is None:
+            return {"request_id": 0, "pending": False, "result": None}
+        state = self.accounts.check_state(kind)
+        if kind == "accounts":
+            state |= {"last_checked_at": self.accounts.last_checked_at(),
+                      "usage": [asdict(row) for row in self.accounts.list_accounts()]}
+        return state
+
+    def write_check(self, kind, result=None):
+        if self.accounts is None:
+            raise APIError(503, "Check store unavailable")
+        with self._check_locks[kind]:
+            try:
+                state = (self.accounts.request_check(kind) if result is None
+                         else self.accounts.record_check(kind, result))
+            except ValueError as error:
+                raise APIError(409, str(error)) from error
+            self.events.publish(f"{kind}_check", {"repository": None, "data": state}, immediate=True)
+            return state
+
+    def event_sources(self):
+        snapshots = {repo: self.poller.snapshot(repo) for repo in self.projects}
+        for repo, sources in snapshots.items():
+            for name in ("milestones", "pulls", "runs", "heads"):
+                yield (name, repo), sources[name]["data"]
+            try:
+                leases = self.leases(repo)
+            except StoreError:
+                yield ("project_health", repo), {"error": "Tracking store unavailable"}
+                continue
+            yield ("project_health", repo), {"error": None}
+            yield ("leases", repo), [stable_lease(lease) for lease in leases]
+            issues = self.issue_list(repo, sources, leases)["data"]
+            yield ("issues", repo), None if issues is None else [
+                row | {"leases": [stable_lease(lease) for lease in row["leases"]]} for row in issues
+            ]
+        try:
+            for kind in ("loop", "accounts"):
+                yield (kind, None), self.check_state(kind)
+        except AccountsStoreError:
+            yield ("checks_health", None), {"error": "Check store unavailable"}
+        else:
+            yield ("checks_health", None), {"error": None}
+        yield ("status", None), self.status(include_age=False, snapshots=snapshots)
+
+    def status(self, *, include_age=True, snapshots=None):
+        if snapshots is None:
+            snapshots = {repo: self.poller.snapshot(repo) for repo in self.projects}
+        excluded = {"data"} if include_age else {"data", "age_seconds"}
+        return self.poller.status() | {"sources": {
+            repo: {name: {key: value for key, value in sample.items() if key not in excluded}
+                   for name, sample in sources.items()}
+            for repo, sources in snapshots.items()
+        }}
+
+
+def stable_lease(lease):
+    return {key: value for key, value in lease.items() if key != "age_seconds"}

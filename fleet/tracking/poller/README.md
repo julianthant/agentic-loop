@@ -26,3 +26,9 @@ REST, including unfinished reads of those rows.
 Conditional requests still add request traffic. Several active projects on one token can
 trigger GitHub's secondary rate limit even when most REST responses are 304s. The poller honors
 retry instructions and reports a shared cooldown in `status()`.
+
+Numbered issue reads use the same REST and GraphQL budgets if the issue falls outside the current
+list. Comment reads are on demand, share the REST budget and cache up to 128 demand pages per
+project for conditional validation. Each issue's comment read is limited to ten pages. A confirmed
+local card write requests a targeted detail refresh on the next poll, including when the issue's
+REST record stayed the same.

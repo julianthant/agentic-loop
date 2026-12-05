@@ -24,6 +24,11 @@ Both print the version in `VERSION`. Add the repository's `bin` directory to you
 
 The [architecture rules and check commands](AGENTS.md) apply to each part. Ruff is a CI lint dependency.
 
+## Tracking service
+
+Run `fleet serve PROJECT_ROOT [PROJECT_ROOT ...]` to serve GitHub data and lease state from
+one process. See the [tracking API](fleet/tracking/api/README.md) for setup, routes and the stream.
+
 ## Lease heartbeat
 
 Run `fleet lease update` from a Fleet session to refresh its lease in the project database.

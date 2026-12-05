@@ -1,0 +1,211 @@
+"""Standard-library HTTP service for the tracking API."""
+
+import json
+import re
+from http.client import HTTPException
+from math import isfinite
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_address
+from secrets import compare_digest
+from urllib.parse import parse_qs, urlsplit
+
+from fleet.github.cards import CARD_FIELDS, CardWriteError
+from fleet.store import StoreError
+from fleet.store.accounts import AccountsStoreError
+from fleet.tracking.poller.quota import PollUnavailable
+
+from .checks import check_result
+from .events import Observer
+from .leases import write_lease
+from .state import APIError
+
+PROJECT_READS = {"issues", "milestones", "pulls", "runs", "heads", "leases"}
+GLOBAL_READS = {"projects", "status", "loop", "accounts"}
+CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop", "accounts") for action in ("check", "result")}
+
+
+def parse_target(target):
+    try:
+        path = urlsplit(target)
+    except ValueError:
+        raise APIError(400, "Invalid request target") from None
+    if path.scheme or path.netloc or not path.path.startswith("/api/"):
+        raise APIError(404, "Unknown route")
+    try:
+        query = parse_qs(path.query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
+    except ValueError:
+        raise APIError(400, "Invalid repo or number query") from None
+    if query.keys() - {"repo", "number"} or any(len(values) != 1 for values in query.values()):
+        raise APIError(400, "Invalid repo or number parameter")
+    repo = query.get("repo", [None])[0]
+    return path.path.removeprefix("/api/"), repo, query.get("number", [None])[0]
+
+
+def issue_number(raw):
+    if type(raw) is int:
+        raw = str(raw)
+    if not isinstance(raw, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", raw) or int(raw) >= 2**63:
+        raise APIError(400, "Issue number must be a positive integer")
+    return int(raw)
+
+
+def make_server(address, tracking, *, token=None, host_names=()):
+    host, _ = address
+    ip = ip_address(host)
+    if ip.version != 4:
+        raise ValueError("The tracking server requires an IPv4 bind address")
+    loopback = ip.is_loopback
+    if not loopback and not token:
+        raise ValueError("A remote bind requires an API token")
+
+    observer = Observer(tracking)
+
+    class Server(ThreadingHTTPServer):
+        def serve_forever(self, poll_interval=0.5):
+            observer.thread.start()
+            try:
+                super().serve_forever(poll_interval)
+            finally:
+                observer.stop.set()
+                tracking.events.wake()
+                observer.thread.join()
+
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 10
+
+        def log_message(self, *args):
+            pass
+
+        def authorize(self):
+            headers = self.headers.get_all("Host", [])
+            names = {host, *(name.lower() for name in host_names)}
+            if loopback:
+                names.add("localhost")
+            port = self.server.server_port
+            allowed = {f"{name}:{port}" for name in names}
+            if port == 80:
+                allowed.update(names)
+            if len(headers) != 1 or headers[0].lower() not in allowed:
+                raise APIError(400, "Invalid Host header")
+            origins = self.headers.get_all("Origin", [])
+            if origins and origins not in ([f"http://{headers[0]}"], [f"https://{headers[0]}"]):
+                raise APIError(403, "Origin must match the service")
+            if token and not compare_digest(self.headers.get("Authorization", "").encode(),
+                                            f"Bearer {token}".encode()):
+                raise APIError(401, "API token required")
+
+        def send_json(self, body, status=200):
+            payload = json.dumps(body, allow_nan=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                self.wfile.write(payload)
+            except (ConnectionError, TimeoutError):
+                pass
+
+        def do_GET(self):
+            self.dispatch(self.read)
+
+        def do_POST(self):
+            self.dispatch(self.write)
+
+        def body(self):
+            lengths = self.headers.get_all("Content-Length", [])
+            if (self.headers.get_content_type() != "application/json"
+                    or self.headers.get("Transfer-Encoding") or len(lengths) != 1
+                    or not re.fullmatch(r"[1-9][0-9]{0,5}", lengths[0])
+                    or int(lengths[0]) > 65536):
+                raise APIError(400, "Expected a JSON object of at most 64 KiB")
+            try:
+                body = json.loads(self.rfile.read(int(lengths[0])), parse_constant=invalid_constant,
+                                  parse_float=finite_float, object_pairs_hook=unique_fields)
+                json.dumps(body, ensure_ascii=False).encode("utf-8")
+            except (ValueError, UnicodeError, RecursionError, TimeoutError):
+                raise APIError(400, "Invalid JSON body") from None
+            if not isinstance(body, dict):
+                raise APIError(400, "Expected a JSON object")
+            return body
+
+        def write(self, route, repo, raw_number):
+            if route in CHECK_WRITES:
+                if repo is not None or raw_number is not None:
+                    raise APIError(400, "Unexpected repo or number parameter")
+                kind, action = route.split("/")
+                body = self.body()
+                if action == "check":
+                    if body:
+                        raise APIError(400, "Expected an empty force-check body")
+                    return self.send_json(tracking.write_check(kind), 202)
+                return self.send_json(tracking.write_check(kind, check_result(kind, body)))
+            if route not in {"cards", "leases"}:
+                raise APIError(404, "Unknown route")
+            if not repo:
+                raise APIError(400, "Expected repo")
+            tracking.project(repo)
+            number = issue_number(raw_number)
+            body = self.body()
+            if route == "leases":
+                return self.send_json(write_lease(tracking, repo, number, body))
+            field, value = body.get("field"), body.get("value")
+            if (body.keys() != {"field", "value"} or not isinstance(field, str) or field not in CARD_FIELDS
+                    or value is not None and (not isinstance(value, str) or not 0 < len(value) <= 1024)):
+                raise APIError(400, "Expected a card field and a text value or null")
+            self.send_json(tracking.write_card(repo, number, field, value))
+
+        def stream(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                for frame in tracking.events.stream(observer.stop):
+                    self.wfile.write(frame)
+            except (ConnectionError, TimeoutError):
+                pass
+
+        def dispatch(self, handler):
+            try:
+                self.authorize()
+                handler(*parse_target(self.path))
+            except APIError as error:
+                self.send_json({"error": str(error)}, error.status)
+            except (StoreError, AccountsStoreError):
+                self.send_json({"error": "Tracking store unavailable"}, 503)
+            except (OSError, HTTPException, PollUnavailable, CardWriteError):
+                self.send_json({"error": "Tracking source unavailable"}, 503)
+
+        def read(self, route, repo, raw_number):
+            if route == "events" and repo is None and raw_number is None:
+                return self.stream()
+            if route not in PROJECT_READS | GLOBAL_READS:
+                raise APIError(404, "Unknown route")
+            if route in PROJECT_READS and not repo:
+                raise APIError(400, "Expected repo")
+            if (route in GLOBAL_READS and repo is not None
+                    or raw_number is not None and route not in {"issues", "leases"}):
+                raise APIError(400, "Unexpected repo or number parameter")
+            number = issue_number(raw_number) if raw_number is not None else None
+            self.send_json(tracking.read(route, repo, number))
+
+    return Server(address, Handler)
+
+
+def invalid_constant(value):
+    raise ValueError(value)
+
+
+def finite_float(value):
+    number = float(value)
+    if not isfinite(number):
+        raise ValueError(value)
+    return number
+
+
+def unique_fields(pairs):
+    body = dict(pairs)
+    if len(body) != len(pairs):
+        raise ValueError("Duplicate JSON field")
+    return body

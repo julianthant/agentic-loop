@@ -92,6 +92,20 @@ class ProjectStore:
         self._connection = connection
         self._clock = clock
 
+    @contextmanager
+    def owned_lease(self, issue, role, *, dispatch, terminal):
+        """Require the current session in the same transaction as its write."""
+        with self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = self._connection.execute(
+                'SELECT dispatch, terminal, "commit" FROM leases WHERE issue = ? AND role = ?', (issue, role)
+            ).fetchone()
+            if row is None:
+                raise LeaseNotFound(f"No lease for issue {issue} ({role}).")
+            if (row["dispatch"], row["terminal"]) != (dispatch, terminal):
+                raise SessionMismatch(f"Current session does not own the lease for issue {issue} ({role}).")
+            yield row["commit"]
+
     def open_lease(self, issue, role, *, repository, stage, session, commit=None):
         now = self._clock()
         with self._connection:

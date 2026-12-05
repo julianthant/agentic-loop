@@ -1,5 +1,6 @@
 """Conditional reads of repository lists, with a validator for each page."""
 
+from collections import OrderedDict
 from urllib.parse import quote, urlencode
 
 from .quota import PollUnavailable
@@ -11,31 +12,40 @@ class RepositoryReads:
         self._transport = transport
         self._quota = quota
         self._pages = {}
+        self._demand_pages = OrderedDict()
         self._release_workflow = project.get("release_workflow")
         self._release_branches = tuple(dict.fromkeys(
             project[key] for key in ("staging_branch", "production_branch") if project.get(key)
         ))
 
-    def _page(self, path):
-        tag, cached = self._pages.get(path, (None, None))
+    def _page(self, path, *, demand=False, allow_missing=False):
+        pages = self._demand_pages if demand else self._pages
+        tag, cached = pages.get(path, (None, None))
+        if demand and path in pages:
+            pages.move_to_end(path)
         reply = self._quota.request("rest", lambda: self._transport.rest(path, tag))
         if reply.status == 304 and tag:
             return cached
+        if allow_missing and reply.status == 404:
+            pages.pop(path, None)
+            return None
         if reply.status != 200:
             raise PollUnavailable(f"GitHub REST returned HTTP {reply.status} for {path}")
-        self._pages[path] = reply.headers.get("etag"), reply.data
+        pages[path] = reply.headers.get("etag"), reply.data
+        if demand and len(pages) > 128:
+            pages.popitem(last=False)
         return reply.data
 
-    def _rows(self, endpoint, *, key=None, latest=False, **parameters):
+    def _rows(self, endpoint, *, key=None, latest=False, max_pages=None, **parameters):
         page, rows = 1, []
         while True:
             path = f"{self._root}/{endpoint}?{urlencode(dict(per_page=100, page=page, **parameters))}"
-            data = self._page(path)
+            data = self._page(path, demand=max_pages is not None)
             batch = data.get(key) if key is not None and isinstance(data, dict) else data
             if not isinstance(batch, list) or any(not isinstance(row, dict) for row in batch):
                 raise PollUnavailable(f"GitHub REST returned an invalid list for {endpoint}")
             rows.extend(batch)
-            if latest or len(batch) < 100:
+            if latest or len(batch) < 100 or page == max_pages:
                 return rows
             page += 1
 
@@ -43,6 +53,17 @@ class RepositoryReads:
         recent = self._rows("issues", latest=True, state="all", sort="updated", direction="desc")
         opened = self._rows("issues", state="open", sort="created", direction="asc")
         return {row["number"]: row for row in opened + recent if "pull_request" not in row}
+
+    def issue(self, number):
+        row = self._page(f"{self._root}/issues/{number}", demand=True, allow_missing=True)
+        if row is None:
+            return None
+        if not isinstance(row, dict) or row.get("number") != number or not row.get("node_id"):
+            raise PollUnavailable("GitHub REST returned an invalid issue")
+        return None if "pull_request" in row else row
+
+    def comments(self, number):
+        return self._rows(f"issues/{number}/comments", max_pages=10)
 
     def pulls(self):
         opened = self._rows("pulls", state="open", sort="created", direction="asc")

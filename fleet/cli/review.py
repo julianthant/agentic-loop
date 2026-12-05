@@ -1,0 +1,192 @@
+"""fleet review: the coder starts one reviewer for its green head, or learns that its tier moves."""
+
+import os
+import re
+import sys
+from pathlib import Path
+from time import time
+
+from fleet.accounts.pick import LEASE_DEAD_AGE, pick_seat
+from fleet.cli.track import TrackingError, api, session_arguments
+from fleet.config.machine import load_machine
+from fleet.config.project import ConfigError
+from fleet.orca import Orca, OrcaError
+from fleet.store import Lease, LeaseSession
+from fleet.store.accounts import AccountKey, AccountUsage, UsageWindow
+
+TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
+FIX_LIMIT = 3
+SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def add_parser(verbs):
+    parser = verbs.add_parser("review", help="start this ticket's reviewer for a green head")
+    parser.add_argument("commit", help="the full SHA of the pushed head to review")
+    db = os.environ.get("FLEET_DB") or None
+    parser.add_argument("--db", default=db, required=db is None,
+                        help="project database the reviewer's lease update names (default: FLEET_DB)")
+    session_arguments(parser, ("repo", "issue"))
+    parser.set_defaults(run_review=run)
+
+
+def run(args):
+    owner = {"dispatch": os.environ.get("FLEET_DISPATCH_ID"), "terminal": os.environ.get("ORCA_TERMINAL_HANDLE")}
+    if not all(owner.values()):
+        return fail("FLEET_DISPATCH_ID and ORCA_TERMINAL_HANDLE must name this session")
+    if not SHA.fullmatch(args.commit):
+        return fail("commit must be a full 40-character SHA")
+    try:
+        return review(args, owner)
+    except (TrackingError, OrcaError, ConfigError) as error:
+        return fail(str(error))
+
+
+def review(args, owner):
+    repo, number, commit = args.repo, args.issue, args.commit
+    issue = api("issues", repo=repo, number=number)["data"]
+    leases = {row["role"]: row for row in issue.get("leases") or []}
+    coder = leases.get("coder")
+    if not coder or {key: coder["session"][key] for key in owner} != owner:
+        return fail(f"this session does not hold the coder lease for #{number}")
+    tier = coder["session"]["tier"]
+    machine = load_machine()
+    comments = trusted(issue.get("comments") or [])
+    if fix_count(comments, tier) >= FIX_LIMIT:
+        return move_tier(repo, number, tier, machine["tiers"], owner)
+    verdict = next((c["body"].splitlines()[0] for c in comments
+                    if re.match(rf"REVIEW VERDICT: (PUSH|FIX) {commit}\s*$", c["body"].splitlines()[0])), None)
+    if verdict:
+        print(f"{commit[:7]} already has a verdict: {verdict}")
+        return 0
+    projects = api("projects")
+    project = next((p for p in projects if p["repository"] == repo), None)
+    if project is None:
+        return fail(f"tracking does not serve {repo}")
+    if problem := ci_problem(api("runs", repo=repo), project["task_ci_workflow"], commit):
+        return fail(problem)
+
+    old = leases.get("reviewer")
+    if old and old["age_seconds"] < LEASE_DEAD_AGE:
+        return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
+    kind = (line(issue.get("body"), "Kind") or "backend").casefold()
+    now = time()
+    seat = pick_seat(
+        tier, kind, "reviewer", machine["tiers"], accounts(api("accounts").get("usage") or []),
+        [lease(row) for p in projects for row in api("leases", repo=p["repository"])], now=now,
+        limits=machine["limits"], host=coder["session"]["host"], coder_route=coder["session"]["route"],
+    )
+    if seat.route is None and not seat.wait_reasons:
+        print(f"#{number} is a UI ticket: it has no reviewer; green task CI clears it")
+        return 0
+    if seat.route is None:
+        return fail("no free reviewer route: " + "; ".join(seat.wait_reasons))
+
+    agent, model, effort = seat.route.split("/")
+    # A rerun before the new lease is live repeats the key, so Orca replays that start instead of a second one.
+    attempt = old["restarts"] + 1 if old else 0
+    started = Orca(timeout=60).start_worker(
+        worktree=str(worktree()), agent=agent, model=model, effort=None if effort == "-" else effort,
+        brief=brief(repo, number, commit, args.db), title=f"#{number} reviewer · {model}",
+        request=f"fleet:{repo}#{number}:reviewer:{commit}:{attempt}",
+    )
+    session = {"dispatch": started["dispatch"], "terminal": started["terminal"], "host": coder["session"]["host"],
+               "account": seat.account.account, "route": seat.route, "tier": tier}
+    where = {"repo": repo, "number": number}
+    if old is None:
+        api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
+                       "session": session}, **where)
+    else:
+        mine = {key: session[key] for key in owner}
+        if {key: old["session"][key] for key in owner} != mine:
+            api("leases", {"action": "replace", "role": "reviewer",
+                           **{key: old["session"][key] for key in owner}, "session": session}, **where)
+        api("leases", {"action": "stage", "role": "reviewer", "stage": "Reviewing", "commit": commit, **mine},
+            **where)
+        # The new session has not run lease update yet; without this it would look dead at once.
+        api("leases", {"action": "update", "role": "reviewer", **mine}, **where)
+        api("leases", {"action": "restart", "role": "reviewer", "previously": old["restarts"], **mine}, **where)
+    print(f"#{number} reviewer · {model} started for {commit[:7]} ({session['dispatch']})")
+    return 0
+
+
+def trusted(comments):
+    return [c for c in comments if c.get("author_association") in TRUSTED and (c.get("body") or "").strip()]
+
+
+def fix_count(comments, tier):
+    """FIX verdicts recorded on this tier since the last ruling."""
+    count = 0
+    for comment in comments:
+        lines = comment["body"].splitlines()
+        if lines[0].startswith("Ruling:"):
+            count = 0
+        elif lines[0].startswith("REVIEW VERDICT: FIX") and lines[1:2] == [f"Tier: {tier}"]:
+            count += 1
+    return count
+
+
+def move_tier(repo, number, tier, tiers, owner):
+    order = list(tiers)
+    if tier in order and order.index(tier) + 1 < len(order):
+        following = order[order.index(tier) + 1]
+        print(f"#{number} has {FIX_LIMIT} FIX verdicts on tier {tier}: it moves to tier {following}. "
+              f"Hand off to a {following} route ({', '.join(tiers[following])}); start no reviewer.")
+        return 3
+    question = (f"#{number}: {FIX_LIMIT} FIX verdicts on the top tier {tier}; "
+                "decide how the ticket continues.")
+    Orca(timeout=10).call("orchestration", "ask", "--from", owner["terminal"], "--question", question)
+    print(f"#{number} has {FIX_LIMIT} FIX verdicts on the top tier {tier}: listed for a decision.")
+    return 3
+
+
+def ci_problem(sample, workflow, commit):
+    """Return why task CI is not green for commit, or None."""
+    if sample.get("stale") or not isinstance(sample.get("data"), dict):
+        return "tracking has no fresh workflow runs"
+    runs = [row for row in sample["data"].values() if row.get("head_sha") == commit
+            and Path(row.get("path") or "").name == workflow]
+    if not runs:
+        return f"no {workflow} run for {commit[:7]} yet"
+    latest = max(runs, key=lambda row: (row.get("run_number") or 0, row.get("run_attempt") or 0))
+    if latest.get("status") != "completed":
+        return f"task CI for {commit[:7]} is still {latest.get('status')}"
+    if latest.get("conclusion") != "success":
+        return f"task CI for {commit[:7]} is {latest.get('conclusion')}: {latest.get('html_url')}"
+    return None
+
+
+def accounts(rows):
+    return [AccountUsage(**{**row, "key": AccountKey(**row["key"]),
+                            "windows": tuple(UsageWindow(**window) for window in row["windows"])})
+            for row in rows]
+
+
+def lease(row):
+    return Lease(**{**row, "session": LeaseSession(**row["session"])})
+
+
+def line(body, name):
+    match = re.search(rf"^{name}:\s*(.+)$", body or "", re.MULTILINE | re.IGNORECASE)
+    return match.group(1).strip().strip("`").strip() if match else None
+
+
+def worktree():
+    here = Path.cwd()
+    return next((path for path in (here, *here.parents) if (path / ".git").exists()), here)
+
+
+def brief(repo, number, commit, db):
+    update = f"fleet lease update --db {db} --issue {number} --role reviewer"
+    return "\n".join([
+        f"/goal Review {repo}#{number} at {commit} and deliver the verdict.",
+        "Role: load the reviewer skill.",
+        f"You are the reviewer for {repo}#{number} at commit {commit}, in its coder's worktree. Edit nothing.",
+        f"With FLEET_DISPATCH_ID set to your Dispatch ID, run every ten minutes: {update}.",
+        "Finish with one command, which posts the verdict, tells the coder and ends your lease: "
+        f"fleet verdict PUSH|FIX --body-file <findings file> --repo {repo} --issue {number}",
+    ])
+
+
+def fail(message):
+    print(f"fleet review: {message}", file=sys.stderr)
+    return 1

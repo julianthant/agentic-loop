@@ -61,7 +61,7 @@ class Orca:
         receipt = self.call(
             "orchestration", "worker-start", "--spec", brief, "--worktree", f"path:{worktree}",
             "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
-            "--retry-request", request, *(("--run", run) if run else ()), "--full",
+            "--retry-request", retry_id(request), *(("--run", run) if run else ()), "--full",
         )
         terminals = [effect.get("id") for effect in receipt.get("effects") or []
                      if effect.get("kind") == "terminal" and effect.get("role") == "agent" and effect.get("id")]
@@ -157,7 +157,7 @@ class Orca:
             if error.code != "selector_not_found":
                 raise
         self.call("worktree", "create", "--repo", f"path:{repo}", "--name", branch, "--branch", branch,
-                  "--base-branch", base, "--no-parent", "--setup", "skip", "--retry-request", request)
+                  "--base-branch", base, "--no-parent", "--setup", "skip", "--retry-request", retry_id(request))
         return self._ticket_worktree(branch)
 
     def _ticket_worktree(self, branch):

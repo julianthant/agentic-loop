@@ -42,7 +42,7 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(started, {"dispatch": "ctx_1", "terminal": "term_agent"})
         self.assertEqual(runner.calls, [
             ["orca", "orchestration", "worker-start", "--spec", "Do it", "--worktree", "path:/work/t1",
-             "--agent", "codex", "--model", "sol", "--effort", "medium", "--retry-request", "4-coder-1",
+             "--agent", "codex", "--model", "sol", "--effort", "medium", "--retry-request", retry_id("4-coder-1"),
              "--run", "run_1", "--full", "--json"],
             ["orca", "terminal", "rename", "--terminal", "term_agent", "--title", "#4 coder · sol", "--json"],
         ])
@@ -53,7 +53,7 @@ class CommandLineTest(unittest.TestCase):
                                   brief="b", title="t", request="k")
         self.assertEqual(runner.calls[0], [
             "orca", "orchestration", "worker-start", "--spec", "b", "--worktree", "path:/w",
-            "--agent", "antigravity", "--model", "neon", "--retry-request", "k", "--full", "--json",
+            "--agent", "antigravity", "--model", "neon", "--retry-request", retry_id("k"), "--full", "--json",
         ])
 
     def test_start_needs_a_request_key(self):
@@ -134,6 +134,20 @@ class CommandLineTest(unittest.TestCase):
         self.assertNotEqual(retry_id("k1"), retry_id("k2"))
         self.assertRegex(retry_id("k1"), r"^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
+    def test_every_retry_request_is_a_uuid(self):
+        uuid = r"^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        runner = Runner(ok(START_RECEIPT), ok({}), ok({"messageId": "m"}), ok({}),
+                        fail("selector_not_found"), ok({}), ok({"worktree": {"path": "/wt/a"}}))
+        orca = Orca(runner)
+        orca.start_worker(worktree="/w", agent="a", model="m", effort=None, brief="b", title="t", request="4-coder-1")
+        orca.send_mail(to="t", kind="question", subject="s", body="b", request="4-mail")
+        orca.reply("m1", "b", request="4-reply")
+        orca.ensure_worktree(repo="/repo", branch="task/a", base="main", request="4-worktree")
+        keys = [argv[argv.index("--retry-request") + 1] for argv in runner.calls if "--retry-request" in argv]
+        self.assertEqual(len(keys), 4)
+        for key in keys:
+            self.assertRegex(key, uuid)
+
     def test_find_tab_reads_tab_titles_and_needs_exactly_one(self):
         def layouts(*titles):
             tabs = [{"title": title, "panes": {"type": "split", "children": [
@@ -176,7 +190,7 @@ class WorktreeTest(unittest.TestCase):
         self.assertEqual(self.ensure(runner), "/wt/a")
         self.assertEqual(runner.calls[1], [
             "orca", "worktree", "create", "--repo", "path:/repo", "--name", "task/a", "--branch", "task/a",
-            "--base-branch", "main", "--no-parent", "--setup", "skip", "--retry-request", "r1", "--json"])
+            "--base-branch", "main", "--no-parent", "--setup", "skip", "--retry-request", retry_id("r1"), "--json"])
 
     def test_other_show_failures_create_nothing(self):
         runner = Runner(fail("runtime_timeout"))

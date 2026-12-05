@@ -6,6 +6,7 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from time import time
+from urllib.parse import urlsplit
 
 from fleet.accounts.usage import hold_for_quota
 from fleet.config.machine import orca_account
@@ -76,33 +77,38 @@ def request_key(project, action, *, seat=None, lease=None):
     return f"fleet:{project.repository}#{action.issue}:{action.role}:{life}"
 
 
-def session_env(repository, issue, role, database):
-    """The prefix a started session runs every fleet command under, so no session verb needs an argument.
-
-    Orca sets no variables for a started worker, so the brief carries them; the project root holds the database.
-    """
-    database = Path(database).absolute()
-    names = {"REPO": repository, "ISSUE": issue, "ROLE": role, "DB": database, "PROJECT": database.parent.parent}
-    return shlex.join(["env", *(f"FLEET_{name}={value}" for name, value in names.items())]) + \
+def session_lines(repository, issue, role, database, *, remote_worktree=None, tracking_url=None):
+    """Give the worker its Fleet session arguments through the brief."""
+    env = ["env"]
+    names = {"REPO": repository, "ISSUE": issue, "ROLE": role}
+    if remote_worktree:
+        env += ["-u", "FLEET_DB"]
+        names["PROJECT"] = remote_worktree
+        if tracking_url and urlsplit(tracking_url).hostname not in ("localhost", "127.0.0.1", "::1"):
+            names["API_URL"] = tracking_url
+    else:
+        database = Path(database).absolute()
+        names.update(DB=database, PROJECT=database.parent.parent)
+    prefix = shlex.join([*env, *(f"FLEET_{name}={value}" for name, value in names.items())]) + \
         " FLEET_DISPATCH_ID=<your Dispatch ID>"
-
-
-def session_lines(repository, issue, role, database):
-    prefix = session_env(repository, issue, role, database)
     return [
+        *(["Use the worker host's configured tracking API token and URL when the URL is not supplied below."]
+          if remote_worktree else []),
         f"Run every fleet command as `{prefix} fleet <verb> ...`, with your Dispatch ID from Orca filled in.",
         f"Every ten minutes run: `{prefix} fleet lease update`.",
     ]
 
 
-def worker_brief(project, info, *, restarted):
-    progress = project.root / "roadmap" / "tickets" / str(info.issue) / "progress.md"
+def worker_brief(project, info, *, restarted, remote_worktree=None, tracking_url=None):
+    root = Path(remote_worktree) if remote_worktree else project.root
+    progress = root / "roadmap" / "tickets" / str(info.issue) / "progress.md"
     lines = [
         f"/goal Implement {project.repository}#{info.issue} and merge it with green CI.",
         "Role: load the worker skill.",
         f"You are the coder for {project.repository}#{info.issue}: {info.title}",
         f"Work on branch {info.branch} in this worktree.",
-        *session_lines(project.repository, info.issue, "coder", project.database),
+        *session_lines(project.repository, info.issue, "coder", project.database,
+                       remote_worktree=remote_worktree, tracking_url=tracking_url),
         f"Keep your progress in {progress}.",
     ]
     if restarted:
@@ -139,13 +145,15 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
     return LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route, seat.tier)
 
 
-def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine):
+def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None):
     """Ensure the worktree and start one coder under the request key; return its session."""
     path = orca.ensure_worktree(repo=project.hosts[seat.host], branch=info.branch,
                                 base=project.base_branch, request=key + ":worktree")
+    remote = seat.host != machine["accounts"].get("local_host", "local")
     return launch_worker(
         orca, accounts, machine, seat, run=run, worktree=path,
-        brief=worker_brief(project, info, restarted=action.kind == "restart"),
+        brief=worker_brief(project, info, restarted=action.kind == "restart",
+                           remote_worktree=path if remote else None, tracking_url=tracking_url),
         title=f"#{info.issue} coder", request=key,
     )
 
@@ -155,8 +163,9 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     # lease opens, so a crash in between reruns this start on the same seat and Orca request key.
     tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
     tracking.write_card(project.repository, action.issue, "stage", "Coding")
+    remote = seat.host != machine["accounts"].get("local_host", "local")
     session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, seat=seat),
-                           run=run, machine=machine)
+                           run=run, machine=machine, tracking_url=tracking.url if remote else None)
     with open_project(project.database) as store:
         try:
             store.open_lease(action.issue, "coder", repository=project.repository, stage="Coding",
@@ -172,7 +181,7 @@ def write_lease_card(tracking, project, issue, route):
     tracking.write_card(project.repository, issue, "status", "In Progress")
 
 
-def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now=time):
+def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now=time, tracking_url=None):
     """Read the dead screen once, hold a limited account, then start a fresh coder in the same worktree.
 
     old_orca is None when the dead session's host is down: its screen cannot be read nor its worker stopped.
@@ -194,7 +203,7 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
                         account.key.host, account.key.account, account.key.agent):
                     raise RuntimeError("the chosen account just reached its limit; the retry picks another")
     session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, lease=lease),
-                           run=run, machine=machine)
+                           run=run, machine=machine, tracking_url=tracking_url)
     # A rerun after a crash may already have recorded the new session.
     if old_orca is not None and old.dispatch != session.dispatch:
         try:

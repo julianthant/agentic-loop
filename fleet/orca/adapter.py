@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from shlex import join
 from uuid import NAMESPACE_URL, uuid5
 
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
@@ -39,13 +40,25 @@ class Orca:
 
     def call(self, *args, timeout=None):
         argv = [self.command, *args]
+        remote = self.environment not in (None, "local")
+        over_ssh = remote and args[0] == "account"
         if self.environment and args[0] != "account":
-            argv += ["--environment", self.environment]
+            environment = self.environment
+            if remote and args[:2] == ("orchestration", "worker-start"):
+                argv += ["--on", environment]
+                environment = "local"
+            elif remote and args[:2] == ("orchestration", "worker-stop"):
+                environment = "local"
+            argv += ["--environment", environment]
         argv.append("--json")
+        if over_ssh:
+            argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", self.environment, join(argv)]
         try:
             code, stdout = self.runner(argv, timeout or self.timeout)
         except OSError as error:
             raise OrcaError(f"{' '.join(args[:2])}: {error}") from error
+        if over_ssh and code == 255:
+            raise OrcaError("SSH could not reach the Orca account host")
         try:
             data = json.loads(stdout)
         except ValueError as error:
@@ -86,9 +99,11 @@ class Orca:
             raise ValueError("a worker start needs a request key")
         if not run:
             raise OrcaError("a worker start needs a bound Fleet Run")
-        if not account or self.environment not in (None, "local"):
+        if not account:
             raise OrcaError("a worker start needs an account on this Orca host")
-        with host_lock("account-launch") as lock:
+        target = self.environment if self.environment not in (None, "local") else None
+        lock_name = f"account-launch-{retry_id(target)}" if target else "account-launch"
+        with host_lock(lock_name) as lock:
             restore_selection(lock, self._select_account)
             previous = self._active_account(agent)
             if not previous:
@@ -194,7 +209,10 @@ class Orca:
 
     def ping(self, timeout=10):
         """Raise OrcaError when this host's Orca does not answer within timeout seconds."""
-        return self.call("status", timeout=timeout)
+        status = self.call("status", timeout=timeout)
+        if self.environment not in (None, "local"):
+            self.call("account", "list", timeout=timeout)
+        return status
 
     def ensure_worktree(self, *, repo, branch, base, request):
         """Return the path of the worktree on branch, creating it once from base when none exists."""

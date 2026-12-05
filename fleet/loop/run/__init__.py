@@ -66,7 +66,7 @@ class Loop:
         for host, orca in self.orcas.items():
             self.jobs.submit(("ping", host), partial(self._ping, host, orca))
         self._check_accounts()
-        if not self.paused and self.local_host in self.orcas:  # the loop's own tab owns the Run, so its mail is on the local host
+        if self.local_host in self.orcas:
             self.jobs.submit(("mail",), partial(check_mail, self.orcas[self.local_host],
                                                 DecisionsStore(self.accounts.path), self.log))
         project_leases = {}
@@ -128,33 +128,29 @@ class Loop:
         key = (project.repository, action.kind, action.issue, action.role, action.attempt)
         if action.needs_decision:
             return "needs a decision"
-        if self.jobs.state(key) != "idle":
-            return self.jobs.state(key)
         down = self._down()
+        claim = actions.read_claim(info.agent) if action.kind == "start" else None
+        host = lease.session.host if lease else claim[1] if claim else None
+        if host and (host in down or host not in self.orcas or host not in project.hosts):
+            return "waiting: host down"
+        if (state := self.jobs.state(key)) != "idle":
+            return state
         if action.kind == "prompt":
-            host = lease.session.host
-            if host in down or host not in self.orcas:
-                return "skipped: host down"
             return self._submit(key, partial(actions.prompt, self.orcas[host], project, action, lease))
-        # shortcut: seats only on the local host, because the brief's database and progress paths are local;
-        # seat remote hosts once lease update reaches the tracking API from them, and restart remote coders then.
-        if action.kind == "restart" and lease.session.host != self.local_host:
-            return f"needs a decision: the dead coder ran on {lease.session.host}; restart it there by hand"
-        seat = actions.claimed_seat(info.agent, accounts, action.tier) if action.kind == "start" else None
+        seat = actions.claimed_seat(info.agent, accounts, action.tier) if claim else None
+        if claim and seat is None:
+            return "needs a decision: the claimed account is no longer configured"
         if seat is None:
-            free = [account for account in accounts if account.key.host == self.local_host
-                    and account.key.host in project.hosts and account.key.host in self.orcas
-                    and account.key.host not in down]
+            free = [account for account in accounts
+                    if account.key.host in project.hosts and account.key.host in self.orcas]
             pick = pick_seat(action.tier, info.kind, "coder", self.machine["tiers"], free, seats, now=now,
-                             limits=self.machine["limits"])
+                             limits=self.machine["limits"], host=host)
             if pick.route is None:
                 return "waiting: " + "; ".join(pick.wait_reasons)
             claim = secrets.token_hex(6) if action.kind == "start" else ""
             seat = Seat(pick.account.host, pick.account.account, pick.route, action.tier, claim)
-        if seat.host != self.local_host:
-            return "needs a decision: the claim names another host; start it there by hand"
-        if seat.host in down or seat.host not in self.orcas:
-            return "skipped: host down"
+        if seat.host in down:
+            return "waiting: host down"
         # Count the seat at once so a second ticket in this check, or the next check while the job runs,
         # does not take it too.
         held = Lease(action.issue, "coder", project.repository, "Coding", None,
@@ -166,10 +162,9 @@ class Loop:
         if action.kind == "start":
             return self._submit(key, partial(actions.start, self.tracking, orca, self.accounts, project, info, seat, action,
                                              run=self.run_id, machine=self.machine))
-        old = lease.session.host
-        old_orca = None if old in down else self.orcas.get(old)
-        return self._submit(key, partial(actions.restart, orca, old_orca, self.accounts, project, info, seat,
-                                         action, lease, run=self.run_id, machine=self.machine))
+        return self._submit(key, partial(actions.restart, orca, self.orcas[host], self.accounts, project, info, seat,
+                                         action, lease, run=self.run_id, machine=self.machine,
+                                         tracking_url=self.tracking.url if host != self.local_host else None))
 
     def _submit(self, key, work):
         return "started" if self.jobs.submit(key, work) else self.jobs.state(key)

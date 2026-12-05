@@ -45,16 +45,16 @@ class MachineConfigTest(unittest.TestCase):
         self.assertEqual(config["limits"]["second-claude"], {"sessions": 3})
 
     def test_account_limits_validate_an_opus_override_and_zero_capacity(self):
-        config = self.load('[limits.seat]
+        config = self.load("""[limits.seat]
 sessions = 0
 opus_as = "claude-fable-example/high"
-')
+""")
         self.assertEqual(config["limits"]["seat"], {"sessions": 0, "opus_as": "claude-fable-example/high"})
         for invalid in ('sessions = -1', 'sessions = true', 'opus_as = "one-piece"'):
             with self.subTest(invalid=invalid), self.assertRaises(ConfigError):
-                self.load(f"[limits.seat]
+                self.load(f"""[limits.seat]
 {invalid}
-")
+""")
 
     def test_malformed_route_is_refused(self):
         with self.assertRaisesRegex(ConfigError, "'tiers.top'"):

@@ -11,7 +11,7 @@ from time import time
 
 from fleet.accounts.pick import account_route, pick_seat
 from fleet.cli.loop import projects_at
-from fleet.config.machine import check_route, config_dir, load_machine
+from fleet.config.machine import check_route, config_dir, load_machine, orca_target
 from fleet.config.project import ConfigError
 from fleet.loop.decide import Action
 from fleet.loop.run import actions
@@ -43,7 +43,7 @@ class Controls:
 
     def orca(self, host=None):
         host = host or self.host
-        return Orca(environment="local" if host == self.host else host)
+        return Orca(**orca_target(self.machine, host))
 
 
 def add_parser(verbs):
@@ -84,7 +84,7 @@ def guarded(args, action):
 def controls(args):
     machine = load_machine()
     host = machine["accounts"].get("local_host", "local")
-    [project] = projects_at([args.project], host)
+    [project] = projects_at([args.project], machine)
     if host not in project.hosts:
         raise Refused(f"this host {host!r} is not one of the project's hosts")
     directory = config_dir()

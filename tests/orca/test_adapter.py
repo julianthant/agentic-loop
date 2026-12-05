@@ -1,16 +1,13 @@
-import base64
-import hashlib
 import json
 import unittest
-import zlib
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
-from shlex import split
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import retry_id
+from tests.orca.support import PairedRunner, Runner, ok
 
 START_RECEIPT = {
     "dispatchId": "ctx_1",
@@ -21,58 +18,8 @@ START_RECEIPT = {
 }
 
 
-class Runner:
-    """Records each command line and answers with queued replies."""
-
-    def __init__(self, *replies):
-        self.replies = list(replies)
-        self.calls = []
-
-    def __call__(self, argv, timeout):
-        self.calls.append(argv)
-        reply = self.replies.pop(0)
-        if isinstance(reply, BaseException):
-            raise reply
-        return reply
-
-
-def ok(result):
-    return 0, json.dumps({"ok": True, "result": result})
-
-
 def active(agent="codex", account="active"):
     return ok({agent: {"activeAccountId": account}})
-
-
-class PairedRunner:
-    def __init__(self, *replies, corrupt=False):
-        self.runner = Runner(*replies)
-        self.calls = []
-        self.commands = []
-        self.corrupt = corrupt
-
-    def __call__(self, argv, timeout):
-        self.calls.append(argv)
-        if argv[1:3] == ["repo", "list"]:
-            return ok({"repos": [{"path": "/checkouts/project"}]})
-        if argv[1:3] == ["terminal", "create"]:
-            command = split(argv[argv.index("--command") + 1])
-            self.request = json.loads(base64.b64decode(command[-2]))
-            self.nonce = command[-1]
-            self.commands.append(self.request)
-            return ok({"terminal": {"handle": "scratch"}})
-        if argv[1:3] == ["terminal", "read"]:
-            code, stdout = self.runner(self.request, timeout)
-            raw = stdout.encode()
-            digest = hashlib.sha256(raw if not self.corrupt else b"torn").hexdigest()
-            encoded = base64.b64encode(zlib.compress(raw)).decode()
-            return ok({"terminal": {"tail": [
-                f"echo {self.nonce} END 0 {digest}", f"{self.nonce} {encoded}",
-                f"{self.nonce} END {code} {digest}",
-            ]}})
-        if argv[1:3] == ["terminal", "close"]:
-            return ok({})
-        return self.runner(argv, timeout)
 
 
 class CommandLineTest(unittest.TestCase):
@@ -182,6 +129,10 @@ class CommandLineTest(unittest.TestCase):
             listing, ["orca", "account", "select", "--agent", "codex", "--account", "previous", "--json"],
             listing,
         ])
+        self.assertEqual([argv[1:3] for argv in runner.runner.calls], [
+            ["account", "list"], ["account", "select"], ["account", "list"],
+            ["orchestration", "worker-start"], ["account", "select"], ["account", "list"], ["terminal", "rename"],
+        ])
         for command in runner.calls:
             if command[1:3] != ["orchestration", "worker-start"]:
                 self.assertEqual(command[-3:], ["--environment", "paired-host", "--json"])
@@ -216,6 +167,15 @@ class CommandLineTest(unittest.TestCase):
             "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", "ssh-target",
             "orca account list --json",
         ]])
+
+    def test_remote_ssh_failure_prevents_worker_start_on_an_explicit_ssh_route(self):
+        runner = Runner((255, ""))
+        with self.assertRaisesRegex(OrcaError, "SSH could not reach"):
+            Orca(runner, environment="paired-host", ssh_alias="ssh-target").start_worker(
+                worktree="/work/t1", agent="codex", model="sol", effort=None,
+                brief="Do it", title="Coder", request="remote-1", run="run_1", account="target",
+            )
+        self.assertEqual([command[0] for command in runner.calls], ["ssh"])
 
     def test_send_text_submits_it(self):
         runner = Runner(ok({}))
@@ -342,6 +302,15 @@ class WorktreeTest(unittest.TestCase):
         self.assertEqual(runner.calls[1], [
             "orca", "worktree", "create", "--repo", "path:/repo", "--name", "task/a", "--branch", "task/a",
             "--base-branch", "main", "--no-parent", "--setup", "skip", "--retry-request", retry_id("r1"), "--json"])
+
+    def test_relative_checkout_is_resolved_on_the_paired_host_before_creation(self):
+        runner = PairedRunner(fail("selector_not_found"), (0, "/checkouts/projects/app\n"), ok({}),
+                              ok({"worktree": {"path": "/wt/a"}}))
+        orca = Orca(runner, environment="paired-host")
+        self.assertEqual(orca.ensure_worktree(repo="projects/app", branch="task/a", base="main", request="r1"), "/wt/a")
+        [create] = [argv for argv in runner.calls if argv[1:3] == ["worktree", "create"]]
+        self.assertEqual(create[create.index("--repo") + 1], "path:/checkouts/projects/app")
+        self.assertEqual(create[-3:], ["--environment", "paired-host", "--json"])
 
     def test_other_show_failures_create_nothing(self):
         runner = Runner(fail("runtime_timeout"))

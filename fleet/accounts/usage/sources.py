@@ -1,25 +1,17 @@
 """Read Orca's account usage snapshot on the host that owns it."""
 
-from shlex import join
-
+from fleet.config.machine import orca_target
 from fleet.orca.adapter import Orca, run_command
 from fleet.store.accounts import UsageReading, UsageWindow
 
 
 class OrcaUsage:
-    def __init__(self, *, local_host="local", runner=run_command):
-        self.local_host = local_host
+    def __init__(self, machine, *, runner=run_command):
+        self.machine = machine
         self.runner = runner
 
     def __call__(self, host):
-        def run(argv, timeout):
-            if host != self.local_host:
-                argv = [
-                    "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", host, join(argv),
-                ]
-            return self.runner(argv, timeout)
-
-        result = Orca(runner=run, timeout=20).call("account", "list")
+        result = Orca(runner=self.runner, timeout=20, **orca_target(self.machine, host)).call("account", "list")
         limits = _object(_object(result).get("rateLimits"))
         readings = {}
         for agent, row in limits.items():

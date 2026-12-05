@@ -14,7 +14,7 @@ def check_accounts(store, machine, *, read_host=None, now=None):
     now = time() if now is None else now
     configured = _configured_accounts(machine)
     if read_host is None:
-        read_host = OrcaUsage(local_host=machine["accounts"].get("local_host", "local"))
+        read_host = OrcaUsage(machine)
     readings = {}
     for host in sorted({key.host for key in configured}):
         try:
@@ -61,7 +61,7 @@ def _configured_accounts(machine):
         if not isinstance(agent, str) or not agent or not isinstance(orca_id, str) or not orca_id:
             raise ConfigError("each account needs an agent and a nonempty Orca account ID")
         if not isinstance(hosts, list) or not hosts or not all(_valid_host(host) for host in hosts):
-            raise ConfigError("each account needs a list of host names or SSH aliases")
+            raise ConfigError("each account needs a list of host keys")
         for host in hosts:
             configured[AccountKey(host, agent, name)] = orca_id
     return configured

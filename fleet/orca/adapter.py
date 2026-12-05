@@ -1,13 +1,33 @@
 """Runs the orca CLI and accepts only exit 0 with JSON whose ok is literally true."""
 
+import base64
+import hashlib
 import json
 import subprocess
+import zlib
+from pathlib import PurePosixPath, PureWindowsPath
 from shlex import join
-from uuid import NAMESPACE_URL, uuid5
+from time import monotonic, sleep
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
 
 PAGE_LIMIT = 100
+
+_REMOTE_COMMAND = """import base64, hashlib, json, subprocess, sys, textwrap, zlib
+argv = json.loads(base64.b64decode(sys.argv[2]))
+try:
+    result = subprocess.run(argv, capture_output=True, timeout=float(sys.argv[1]))
+    code, data = result.returncode, result.stdout
+except subprocess.TimeoutExpired:
+    code, data = 124, b''
+except OSError:
+    code, data = 127, b''
+nonce = sys.argv[3]
+for chunk in textwrap.wrap(base64.b64encode(zlib.compress(data)).decode(), 48):
+    print(nonce + ' ' + chunk)
+print(nonce + ' END', code, hashlib.sha256(data).hexdigest())
+"""
 
 
 def retry_id(key):
@@ -31,17 +51,33 @@ def run_command(argv, timeout):
     return reply.returncode, reply.stdout
 
 
+def _read_receipt(lines, nonce):
+    parts = [line.removeprefix(nonce + " ") for line in lines if line.startswith(nonce + " ")]
+    if not parts or not parts[-1].startswith("END "):
+        return None
+    try:
+        _, code, digest = parts.pop().split()
+        raw = zlib.decompress(base64.b64decode("".join(parts), validate=True))
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError("digest mismatch")
+        return int(code), raw.decode()
+    except (ValueError, zlib.error) as error:
+        raise OrcaError("paired Orca returned incomplete command output") from error
+
+
 class Orca:
-    def __init__(self, runner=run_command, command="orca", environment=None, timeout=120):
+    def __init__(self, runner=run_command, command="orca", environment=None, timeout=120, *, ssh_alias=None):
         self.runner = runner
         self.command = command
         self.environment = environment
         self.timeout = timeout
+        self.ssh_alias = ssh_alias
 
     def call(self, *args, timeout=None):
         argv = [self.command, *args]
         remote = self.environment not in (None, "local")
-        over_ssh = remote and args[0] == "account"
+        remote_account = remote and args[0] == "account"
+        over_ssh = remote_account and self.ssh_alias is not None
         if self.environment and args[0] != "account":
             environment = self.environment
             if remote and args[:2] == ("orchestration", "worker-start"):
@@ -51,10 +87,15 @@ class Orca:
                 environment = "local"
             argv += ["--environment", environment]
         argv.append("--json")
-        if over_ssh:
-            argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", self.environment, join(argv)]
+        timeout = timeout or self.timeout
         try:
-            code, stdout = self.runner(argv, timeout or self.timeout)
+            if remote_account and not over_ssh:
+                code, stdout = self._paired_output(argv, timeout)
+            else:
+                if over_ssh:
+                    argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--",
+                            self.ssh_alias, join(argv)]
+                code, stdout = self.runner(argv, timeout)
         except OSError as error:
             raise OrcaError(f"{' '.join(args[:2])}: {error}") from error
         if over_ssh and code == 255:
@@ -68,6 +109,37 @@ class Orca:
             reason = error.get("code") if isinstance(error, dict) else None
             raise OrcaError(f"{' '.join(args[:2])} failed (exit {code}): {error}", reason)
         return data.get("result") or {}
+
+    def _paired_output(self, argv, timeout):
+        deadline = monotonic() + timeout
+
+        def remaining():
+            seconds = deadline - monotonic()
+            if seconds <= 0:
+                raise OrcaError("paired Orca returned no complete command receipt before timeout")
+            return seconds
+
+        repos = self.call("repo", "list", timeout=remaining()).get("repos") or []
+        checkout = next((repo["path"] for repo in repos if repo.get("path")), None)
+        if not checkout:
+            raise OrcaError("paired Orca needs a registered checkout to run a command")
+        nonce = uuid4().hex
+        payload = base64.b64encode(json.dumps(argv).encode()).decode()
+        # Orca pastes the command into the shell, so the entire program must be one physical line.
+        command = join(["python3", "-c", "exec(" + repr(_REMOTE_COMMAND) + ")", str(remaining()), payload, nonce])
+        result = self.call("terminal", "create", "--worktree", f"path:{checkout}", "--title", "Fleet transport",
+                           "--command", command, timeout=remaining())
+        handle = (result.get("terminal") or {}).get("handle")
+        if not handle:
+            raise OrcaError("paired Orca terminal create receipt lacks a handle")
+        try:
+            while True:
+                result = self.call("terminal", "read", "--terminal", handle, "--limit", "5000", timeout=remaining())
+                if (receipt := _read_receipt((result.get("terminal") or {}).get("tail") or [], nonce)) is not None:
+                    return receipt
+                sleep(min(0.2, remaining()))
+        finally:
+            self.call("terminal", "close", "--terminal", handle, timeout=min(timeout, 5))
 
     def create_run(self, terminal, *, request):
         receipt = self.call("orchestration", "run-create", "--objective", "Fleet loop", "--from", terminal,
@@ -221,6 +293,15 @@ class Orca:
         except OrcaError as error:
             if error.code != "selector_not_found":
                 raise
+        if (self.environment not in (None, "local")
+                and not (PurePosixPath(repo).is_absolute() or PureWindowsPath(repo).is_absolute())):
+            code, path = self._paired_output(
+                ["python3", "-c", "import sys; from pathlib import Path; print(Path.home() / sys.argv[1])", repo],
+                self.timeout,
+            )
+            if code or not path:
+                raise OrcaError("paired Orca could not resolve the checkout relative to the host's home")
+            repo = path.rstrip("\r\n")
         self.call("worktree", "create", "--repo", f"path:{repo}", "--name", branch, "--branch", branch,
                   "--base-branch", base, "--no-parent", "--setup", "skip", "--retry-request", retry_id(request))
         return self._ticket_worktree(branch)

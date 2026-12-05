@@ -2,7 +2,7 @@ from unittest import TestCase
 
 from fleet.accounts.usage.sources import OrcaUsage
 from fleet.store.accounts import UsageReading, UsageWindow
-from tests.orca.test_adapter import PairedRunner, ok
+from tests.orca.support import PairedRunner, ok
 
 
 class OrcaUsageTest(TestCase):

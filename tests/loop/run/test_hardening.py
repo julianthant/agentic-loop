@@ -114,7 +114,7 @@ class RemoteTest(LoopCase):
         self.assertEqual(lease.session.host, "pc")
         [fields] = [fields for name, fields in self.orcas["pc"].calls if name == "start_worker"]
         self.assertEqual(fields["worktree"], "/checkouts/pc-worktrees/task/a")
-        self.assertIn("FLEET_API_URL=https://tracking.example", fields["brief"])
+        self.assertIn('FLEET_API_URL="${FLEET_API_URL:-https://tracking.example}"', fields["brief"])
         self.assertNotIn("FLEET_DB=", fields["brief"])
         self.assertNotIn(str(self.dir), fields["brief"])
 

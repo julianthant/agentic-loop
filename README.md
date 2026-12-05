@@ -38,6 +38,10 @@ Dispatch ID. Orca supplies `ORCA_TERMINAL_HANDLE`. Use `--db`, `--issue`,
 or `--role` to select the database or row explicitly. The row must exist and its
 dispatch and terminal must match the running session.
 
+Only `fleet lease update`, run by the session, moves a lease's update time, with one exception:
+when the loop restarts a dead coder it refreshes the lease for the new session, so the next check
+does not find the lease still dead and restart the new session again.
+
 ## Session commands
 
 A coder or reviewer session gets `FLEET_REPO`, `FLEET_ISSUE` and `FLEET_ROLE` from the loop;
@@ -81,6 +85,28 @@ milestone, parent or blocker is refused before anything is written. A failure af
 exists prints the steps done and a rerun command with `--issue <n>`, which skips what GitHub
 already shows.
 
+## Orchestrator controls
+
+Each command runs in a project checkout (`--project`, default the current directory) on the local
+host, reads tickets from the tracking API (`--tracking`, default `FLEET_API_URL` or
+`http://127.0.0.1:8790`) and prints a JSON receipt. With no free seat it prints `waiting:` with one
+reason per route and exits 75; run it again later.
+
+- `fleet start <n> [--route <agent/model/effort>]` does the loop's start by hand, on the first free
+  route of the ticket's tier or only on the named route. It refuses a ticket that has a coder.
+- `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, stops the
+  old one and raises `restarts`, leaving one live coder. It refuses a ticket with no coder.
+- `fleet reroute <n> --tier <t>` or `--route <r>` records the tier or route on the lease (a route
+  also on the card's Agent field), then restarts the coder on it.
+- `fleet plan start --issue <n>` starts a planner on `roles.planner`.
+- `fleet audit start` starts one lead on `roles.audit_lead` whose brief names the
+  `roles.audit_workers` routes.
+- `fleet ticket-check start` starts one session on `roles.orchestrator` that reports overlapping
+  tickets and tickets out of date with the code.
+
+Planner, audit and ticket-check sessions hold no lease and start in the project checkout. A repeated
+planner start for the same issue, or audit or ticket check on the same UTC day, finds the first one.
+
 ## Loop decisions
 
 `fleet.loop.decide.decide(tickets, leases, now)` returns the actions for one loop check and runs
@@ -101,15 +127,19 @@ Each action runs as a background job keyed by project, kind, issue, role and att
 or repeated action is not started twice and a slow one never delays a check. A failed job retries
 after 1, 2, 4 and 8 minutes, then every 15 minutes.
 
-- Start: set the card's Agent state to Coding (the claim), find or create the ticket's worktree on
+- Start: write the claim to the card's Agent text (a claim token, host, route and a hash of the
+  account) and set Agent state to Coding, find or create the ticket's worktree on
   its `Branch:` line, start the coder on the first free route of its `Tier:` on the local host
   (`accounts.local_host`; the brief's paths are local) with a brief that
   begins with its `/goal` line in a tab titled `#<n> coder · <model>`, open the lease, then set
-  Status to In Progress. Orca replays a start with the same request key, so a rerun after a crash
-  finds the first worker.
+  Status to In Progress. A rerun after a crash reuses the claimed seat and the claim's Orca request
+  key, so Orca replays the first worker; a ticket that comes back to Todo claims again under a new
+  key. While a coder's lease exists and its card is still in Todo, each check writes the route and
+  In Progress again. A start or restart that is still running holds its seat in later checks.
 - Restart: read the dead session's screen once, hold its account for an hour on a usage-limit
   message (choosing another account if the replacement seat was on it), start a fresh coder in the
-  same worktree from its progress file, stop the old worker and raise `restarts`.
+  same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry
+  the lease's start time and attempt. A dead coder on another host is listed for a decision instead.
 - Prompt: send the session one line asking it to run `fleet lease update`.
 
 Every check pings each project host; a host that does not answer is recorded as down, logged once

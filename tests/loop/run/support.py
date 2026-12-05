@@ -35,6 +35,10 @@ class FakeTracking:
 
     def write_card(self, repo, number, field, value):
         self.cards.append((number, field, value))
+        for row in self.rows:
+            if row["number"] == number:
+                key = "text" if field in ("agent", "step") else "name"
+                row["card"][field] = None if value is None else {key: value}
 
 
 def row(number=1, status="Todo", body="Tier: normal\nKind: backend\nBranch: `task/a`"):
@@ -60,6 +64,7 @@ class LoopCase(unittest.TestCase):
         self.clock = Clock(time())
         self.logs = []
         self.jobs = Jobs(clock=self.clock)
+        self.addCleanup(self.jobs.wait, 5)  # runs after a test releases its hanging job, before the folder goes
         self.loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE,
                          clock=self.clock, jobs=self.jobs, log=self.logs.append)
 

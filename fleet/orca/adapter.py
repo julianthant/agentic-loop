@@ -66,12 +66,15 @@ def _read_receipt(lines, nonce):
 
 
 class Orca:
-    def __init__(self, runner=run_command, command="orca", environment=None, timeout=120, *, ssh_alias=None):
+    def __init__(self, runner=run_command, command="orca", environment=None, timeout=120, *, ssh_alias=None,
+                 coordinator=None):
+        """coordinator is the Run coordinator's terminal, for a start made from another terminal."""
         self.runner = runner
         self.command = command
         self.environment = environment
         self.timeout = timeout
         self.ssh_alias = ssh_alias
+        self.coordinator = coordinator
 
     def call(self, *args, timeout=None):
         argv = [self.command, *args]
@@ -190,7 +193,8 @@ class Orca:
                 receipt = self.call(
                     "orchestration", "worker-start", "--spec", brief, "--worktree", f"path:{worktree}",
                     "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
-                    "--retry-request", retry_id(request), "--run", run, "--full",
+                    "--retry-request", retry_id(request), "--run", run,
+                    *(("--from", self.coordinator) if self.coordinator else ()), "--full",
                 )
             finally:
                 restore_selection(lock, self._select_account)

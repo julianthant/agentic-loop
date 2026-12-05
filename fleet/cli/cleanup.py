@@ -54,7 +54,9 @@ def released(orca, terminal):
     deadline = clock() + WAIT_SECONDS
     while clock() < deadline:
         try:
-            orca.call("terminal", "show", "--terminal", terminal)
+            # Orca keeps a closed terminal's record: the show succeeds and says it is no longer connected.
+            if orca.call("terminal", "show", "--terminal", terminal).get("terminal", {}).get("connected") is False:
+                return True
         except OrcaError as error:
             if error.code in GONE:
                 return True

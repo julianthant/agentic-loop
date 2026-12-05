@@ -19,7 +19,7 @@ class FakePoller:
         return self.requested_revision
 
     def snapshot(self, repository):
-        issue = {"number": 7, "body": repository}
+        issue = {"number": 7, "body": repository, "type": {"name": "Task"}}
         detail = {"cards": [{"id": "card", "stage": {"name": self.stage}}],
                   "card_revision": self.seen_revision}
         return {
@@ -78,6 +78,9 @@ class TrackingHTTPTest(TestCase):
                 status, issue = self.request(f"/api/issues?repo={repository}&number=7")
                 self.assertEqual(status, 200)
                 self.assertEqual(issue["data"]["body"], repository)
+                self.assertEqual(issue["data"]["type"], {"name": "Task"})
+                [listed] = self.request(f"/api/issues?repo={repository}")[1]["data"]
+                self.assertEqual(listed["type"], {"name": "Task"})
                 self.assertEqual(issue["data"]["comments"], [{"body": "A comment", "id": 1}])
                 self.assertEqual(issue["data"]["card"]["stage"], {"name": "Todo"})
                 self.assertEqual(issue["data"]["leases"], [])

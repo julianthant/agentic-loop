@@ -8,7 +8,9 @@ from unittest.mock import patch
 
 from fleet.cli import main
 from fleet.loop.run.actions import Project
+from fleet.loop.run.binding import coordinator
 from fleet.orca import Orca
+from fleet.store.accounts import AccountsStore
 from tests.orca.test_adapter import Runner, ok
 
 
@@ -49,9 +51,11 @@ class LoopStartupTest(unittest.TestCase):
 
                 loop.return_value.run.side_effect = check
                 self.assertEqual(main(["loop", folder, "--paused"]), 0)
+                self.assertEqual(coordinator(AccountsStore(root / "accounts.sqlite3")), "pane-first")
                 os.environ["ORCA_TERMINAL_HANDLE"] = "pane-second"
                 (root / "config.toml").write_text("[loop]\npaused = true\n", encoding="utf-8")
                 self.assertEqual(main(["loop", folder]), 0)
+                self.assertEqual(coordinator(AccountsStore(root / "accounts.sqlite3")), "pane-second")
             self.assertEqual([argv[2] for argv in runner.calls if argv[1] == "orchestration"],
                              ["run-create", "run-use", "run-use"])
 

@@ -19,7 +19,7 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | GET route | Response |
 | --- | --- |
 | `/api/projects` | Configured repositories, board numbers, workflow names and branch names |
-| `/api/issues?repo=…` | Issue sample with bodies, card, GitHub issue links, leases and linked pull request |
+| `/api/issues?repo=…` | Issue sample with bodies, issue `type`, card, GitHub issue links, leases and linked pull request |
 | `/api/issues?repo=…&number=…` | One issue sample with up to 1,000 comments fetched on demand |
 | `/api/milestones?repo=…` | Milestone sample keyed by number |
 | `/api/pulls?repo=…` | Pull request sample keyed by number |
@@ -34,7 +34,8 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 Poll samples contain `data`, `last_good_at`, `age_seconds`, `stale` and `error`.
 The issue list covers all open records and up to 100 recently updated records. A numbered
 read can retrieve an issue outside the list. A linked open pull request takes precedence
-when several are linked. Timestamps use Unix seconds.
+when several are linked. Each issue carries GitHub's `type` object (`{"name": "Task"}`), or `null`
+for an untyped issue; the loop starts only Task and Bug issues. Timestamps use Unix seconds.
 
 ## Write routes
 

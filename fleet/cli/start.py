@@ -13,10 +13,10 @@ from fleet.accounts.pick import account_route, pick_seat
 from fleet.cli.loop import projects_at
 from fleet.config.machine import check_route, config_dir, load_machine, orca_target
 from fleet.config.project import ConfigError
-from fleet.loop.decide import Action
+from fleet.loop.decide import TICKET_TYPES, Action
 from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
-from fleet.loop.run.binding import require_run
+from fleet.loop.run.binding import coordinator, require_run
 from fleet.loop.run.inputs import TrackingClient, read_ticket
 from fleet.orca import Orca
 from fleet.store import open_project
@@ -43,14 +43,16 @@ class Controls:
 
     def orca(self, host=None):
         host = host or self.host
-        return Orca(**orca_target(self.machine, host))
+        # Orca refuses a start from a terminal that is not the Run's coordinator, so name the loop's.
+        return Orca(**orca_target(self.machine, host), coordinator=coordinator(self.accounts))
 
 
 def add_parser(verbs):
     parser = verbs.add_parser("start", help="start a ticket's coder by hand")
     parser.add_argument("issue", type=int)
     parser.add_argument("--route", type=route_arg, help="seat only this agent/model/effort route, or wait")
-    add_common(parser, lambda args, c: start(c, args.issue, args.route))
+    parser.add_argument("--host", help="seat only this project host (default: the first free route on any)")
+    add_common(parser, lambda args, c: start(c, args.issue, args.route, args.host))
 
 
 def add_common(parser, action):
@@ -107,33 +109,40 @@ def coder_lease(c, number):
         return next((lease for lease in store.list_leases() if (lease.issue, lease.role) == (number, "coder")), None)
 
 
-def pick(c, tier, kind, *, override=None, replacing=None):
-    """Seat tier's first free route, or only override; a lease being replaced does not hold its seat."""
+def pick(c, tier, kind, *, override=None, replacing=None, hosts=None):
+    """Seat tier's first free route, or only override, on this host or on hosts; a lease being replaced does not hold its seat."""
     now = time()
     with open_project(c.project.database) as store:
         # shortcut: counts this project's leases only; read every served project's when one host runs several.
         seats = [lease for lease in store.list_leases() if (lease.issue, lease.role) != replacing]
-    free = [account for account in c.accounts.list_accounts(now=now) if account.key.host == c.host]
+    free = [account for account in c.accounts.list_accounts(now=now) if account.key.host in (hosts or (c.host,))]
     seat = pick_seat(tier, kind, "coder", c.machine["tiers"], free, seats, now=now, limits=c.machine["limits"],
                      override=override)
     if seat.route is None:
         raise Waiting("; ".join(seat.wait_reasons))
-    return Seat(c.host, seat.account.account, seat.route, tier)
+    return Seat(seat.account.host, seat.account.account, seat.route, tier)
 
 
-def start(c, number, route=None):
+def start(c, number, route=None, host=None):
+    if host is not None and host not in c.project.hosts:
+        raise Refused(f"{host!r} is not one of the project's hosts: {', '.join(c.project.hosts)}")
     ticket, info = find_ticket(c, number)
+    if ticket.type not in TICKET_TYPES:
+        raise Refused(f"#{number} {f'is a {ticket.type}' if ticket.type else 'has no issue type'}; "
+                      "only a Task or Bug issue starts")
     if coder_lease(c, number):
         raise Refused(f"#{number} already has a coder; use fleet restart")
     # A start needs its own claim token, as the loop's do: the card's claim and Orca's request key carry it.
     # A rerun after a crash reuses the claim on the card, so Orca replays the first worker.
     seat = actions.claimed_seat(info.agent, c.accounts.list_accounts(), ticket.tier)
-    if seat is not None and seat.host != c.host:
-        raise Refused("this ticket's start is already claimed on another host")
-    if seat is None or (route is not None and route != seat.route and
-                        account_route(route, c.machine["limits"].get(seat.account, {})) != seat.route):
-        seat = replace(pick(c, ticket.tier, info.kind, override=route), claim=secrets.token_hex(6))
-    actions.start(c.tracking, c.orca(), c.accounts, c.project, info, seat, Action("start", number, "coder", 0, ticket.tier),
+    if seat is not None and seat.host not in c.project.hosts:
+        raise Refused("this ticket's start is already claimed on a host the project no longer names")
+    if seat is None or host not in (None, seat.host) or (
+            route is not None and route != seat.route and
+            account_route(route, c.machine["limits"].get(seat.account, {})) != seat.route):
+        seat = replace(pick(c, ticket.tier, info.kind, override=route, hosts=(host,) if host else tuple(c.project.hosts)),
+                       claim=secrets.token_hex(6))
+    actions.start(c.tracking, c.orca(seat.host), c.accounts, c.project, info, seat, Action("start", number, "coder", 0, ticket.tier),
                   run=require_run(c.accounts), machine=c.machine)
     lease = coder_lease(c, number)
     return {"issue": number, "route": lease.session.route, "account": lease.session.account, "dispatch": lease.session.dispatch,

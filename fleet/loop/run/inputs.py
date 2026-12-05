@@ -61,6 +61,12 @@ def _line(body, name):
     return match.group(1).strip().strip("`").strip() if match else None
 
 
+def _branch(body):
+    """Take the backticked name or the first word, so a line that goes on to `. PR into main.` reads as its branch."""
+    match = re.match(r"`([^`]+)`|[^\s`]+", _line(body, "Branch") or "")
+    return (match.group(1) or match.group()).strip() if match else None
+
+
 def _tier_and_kind(body, tiers):
     """Take the first configured tier name on the Tier line, so `Tier: backend, hard` reads as hard."""
     line = _line(body, "Tier")
@@ -84,8 +90,9 @@ def read_ticket(row, tiers=()):
         open_blockers=blockers, tier=tier, head=(pull.get("head") or {}).get("sha"),
         labels=frozenset(label["name"] for label in row.get("labels") or []),
         agent_state=(card.get("stage") or {}).get("name"),
+        type=(row.get("type") or {}).get("name"),
         # shortcut: no ceiling files yet; read them here once tracking serves the project's size ceilings.
     )
-    info = TicketInfo(number, row.get("title") or "", kind, _line(row.get("body"), "Branch") or f"task/{number}",
+    info = TicketInfo(number, row.get("title") or "", kind, _branch(row.get("body")) or f"task/{number}",
                       status, (card.get("agent") or {}).get("text"))
     return ticket, info

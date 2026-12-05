@@ -51,6 +51,13 @@ class CleanupCommandTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(orca.verbs(), ["terminal show"] * 3 + ["worktree list", "worktree rm"])
 
+    def test_after_takes_a_closed_terminals_kept_record_as_released(self):
+        orca = FakeOrcaCli(checkout(), terminal_open=1, closed_record=True)
+        with patch("fleet.cli.cleanup.sleep"):
+            code, _, _ = self.cleanup(FakeTracking(pull()), orca, "--act", "--after", "pane-one")
+        self.assertEqual(code, 0)
+        self.assertEqual(orca.verbs(), ["terminal show"] * 2 + ["worktree list", "worktree rm"])
+
     def test_after_gives_up_and_removes_nothing_while_the_terminal_stays_open(self):
         orca = FakeOrcaCli(checkout(), terminal_open=10**6)
         ticks = iter(range(0, 10**6, 600))

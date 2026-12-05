@@ -9,6 +9,7 @@ INTERVAL = 10
 LOOP_DOWN_AFTER = 120  # seconds; the page's LOOP_DOWN_AFTER matches
 LOOP_TITLE = "fleet loop"
 ORCHESTRATOR_TITLE = "orchestrator"
+KEEP_WOKEN = 200
 RED = {"failure", "timed_out", "startup_failure"}
 
 
@@ -72,18 +73,17 @@ class Supervisor:
 
     def watch_release(self):
         now = self.clock()
-        red, runs = [], {}
+        red = []
         for project in self.projects:
             sample = self.poller.snapshot(project["repository"])["runs"]
             if sample.get("stale") or sample.get("data") is None:
                 return  # an old sample could wake for a run that is already green
-            runs.update(sample["data"])
             branches = dict.fromkeys(project[key] for key in ("staging_branch", "production_branch"))
             red += [(project["repository"], branch, run)
                     for branch, run in red_runs(sample["data"].values(), branches)]
         record = self.checks.check_state("release_ci")["result"] or {}
-        # A woken run stays woken while GitHub still lists it, so a rerun after a green run sends nothing.
-        woken = {run for run in record.get("woken", []) if run in runs}
+        # Run ids only grow; the newest woken ids are kept so a rerun, even after a green run, sends nothing.
+        woken = set(record.get("woken", [])[-KEEP_WOKEN:])
         listed = release_list(red, woken)
         pending = [row for row in listed if not row["woken"]]
         terminal = self.orchestrator() if pending else None
@@ -94,8 +94,9 @@ class Supervisor:
                 row["woken"] = True
                 woken.add(row["run"])
         finally:
-            if listed != record.get("red") or sorted(woken) != record.get("woken", []):
-                self.checks.record_check("release_ci", {"checked_at": now, "red": listed, "woken": sorted(woken)})
+            kept = sorted(woken)[-KEEP_WOKEN:]
+            if listed != record.get("red") or kept != record.get("woken", []):
+                self.checks.record_check("release_ci", {"checked_at": now, "red": listed, "woken": kept})
 
     def orchestrator(self):
         try:

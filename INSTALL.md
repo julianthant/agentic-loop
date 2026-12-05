@@ -99,7 +99,16 @@ Open the address Vite prints; the loop panel shows the last check.
 
 ## 7. Other hosts
 
-Steps 1 to 3 are the whole install. Do not run `fleet install`: one service on the main host
-serves every project. Point the host at it over a private network: set `FLEET_API_URL` to the
-main host's address and `FLEET_API_TOKEN` to the token the main host's service uses, and run
-`fleet status`.
+Do not run `fleet install` on another host: one service on the main host serves every project.
+Point the host at it over a private network and check that it answers:
+
+```sh
+grep -qs '^export FLEET_API_URL=' "$profile" || echo 'export FLEET_API_URL="http://<main host address>:8790"' >> "$profile"
+grep -qs '^export FLEET_API_TOKEN=' "$profile" || echo 'export FLEET_API_TOKEN="<the main host service token>"' >> "$profile"
+```
+
+Replace the two placeholders in the profile, open a new shell, then check:
+
+```sh
+curl -fsS -H "Authorization: Bearer $FLEET_API_TOKEN" "$FLEET_API_URL/api/projects" && fleet status
+```

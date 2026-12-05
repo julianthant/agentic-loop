@@ -1,0 +1,106 @@
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from fleet.cli import main
+from fleet.github.client import GitHub
+from tests.github.fake import FakeGh
+
+BODY = """# area / slice: one complete ticket
+
+Outcome: the slice works.
+Stop when: merged with green CI.
+Owned paths: src/**
+Branch: `task/area/slice`
+Checks: the check command
+Skills: tdd
+Kind: backend
+Tier: normal
+Milestone: First cut
+Parent: other/plans#9
+Blocked by: #3, other/plans#4
+"""
+TRACKING = {
+    "projects": [{"repository": "team/project", "board": 5}],
+    "milestones": {"stale": False, "data": {"2": {"number": 2, "title": "First cut", "state": "open"},
+                                            "3": {"number": 3, "title": "Done cut", "state": "closed"}}},
+}
+
+
+class TicketCommandTest(unittest.TestCase):
+    def invoke(self, body, gh, *args):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "ticket.md"
+        path.write_text(body, encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with (patch("fleet.cli.ticket.tracking", lambda route, **_: TRACKING[route]),
+              patch("fleet.cli.ticket.GitHub", lambda: GitHub(gh)),
+              redirect_stdout(out), redirect_stderr(err)):
+            code = main(["ticket", "--project", "project", "--body-file", str(path), *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_full_ticket_write_sequence(self):
+        gh = FakeGh()
+        code, out, err = self.invoke(BODY, gh)
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out), {"number": 41, "url": "https://example.test/41"})
+        self.assertEqual(gh.names(), ["Resolve", "POST repos/team/project/issues", "AddSubIssue", "AddCard",
+                                      "CardField", "SetCardField", "AddBlockedBy", "AddBlockedBy"])
+        created = gh.calls[1][1]
+        self.assertEqual((created["title"], created["milestone"], created["type"]),
+                         ("area / slice: one complete ticket", 2, "Task"))
+        self.assertTrue(created["body"].startswith("Outcome: the slice works."))
+        self.assertEqual(gh.calls[2][1], {"parent": "I9", "child": "I41"})
+        self.assertEqual([call[1]["blocker"] for call in gh.calls[-2:]], ["I3", "I4"])
+        resolve = gh.calls[0][1]
+        self.assertEqual((resolve["owner"], resolve["board"], resolve["r0o"], resolve["r0n"]),
+                         ("team", 5, "other", "plans"))
+
+    def test_missing_milestone_is_refused_with_no_write(self):
+        for body, message in ((BODY.replace("Milestone: First cut\n", ""), "missing 'Milestone:'"),
+                              (BODY.replace("First cut", "Unknown cut"), "no open milestone"),
+                              (BODY.replace("First cut", "Done cut"), "no open milestone")):
+            gh = FakeGh()
+            code, out, err = self.invoke(body, gh)
+            self.assertEqual((code, out, gh.calls), (1, "", []))
+            self.assertIn(message, err)
+
+    def test_duplicated_label_line_is_refused_with_no_write(self):
+        gh = FakeGh()
+        code, _, err = self.invoke(BODY + "Tier: hard\n", gh)
+        self.assertEqual((code, gh.calls), (1, []))
+        self.assertIn("'Tier:' occurs 2 times", err)
+
+    def test_card_write_failure_reports_the_created_issue(self):
+        code, _, err = self.invoke(BODY, FakeGh(fail={"SetCardField"}))
+        report = json.loads(err)
+        self.assertEqual((code, report["number"], report["done"]), (1, 41, ["issue", "parent", "card"]))
+
+    def test_unknown_blocker_is_refused_before_the_issue_is_created(self):
+        gh = FakeGh(missing={4})
+        code, _, err = self.invoke(BODY, gh)
+        self.assertEqual((code, gh.names()), (1, ["Resolve"]))
+        self.assertIn("issue other/plans#4 not found", err)
+
+    def test_failure_partway_reports_the_issue_and_a_rerun_resumes(self):
+        gh = FakeGh(fail={"AddBlockedBy"})
+        code, out, err = self.invoke(BODY, gh)
+        report = json.loads(err)
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual((report["number"], report["done"]), (41, ["issue", "parent", "card", "status"]))
+        self.assertIn("--issue 41", report["resume"])
+
+        resumed = {"id": "I41", "number": 41, "url": "https://example.test/41", "parent": {"id": "I9"},
+                   "projectItems": {"nodes": [{"id": "CARD", "project": {"id": "BOARD"}}]},
+                   "blockedBy": {"nodes": [{"id": "I3"}]}}
+        gh = FakeGh(resumed=resumed)
+        gh.status = "Todo"
+        code, out, err = self.invoke(BODY, gh, "--issue", "41")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["number"], 41)
+        self.assertEqual(gh.names(), ["Resolve", "CardField", "AddBlockedBy"])
+        self.assertEqual(gh.calls[-1][1], {"issue": "I41", "blocker": "I4"})

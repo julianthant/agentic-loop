@@ -26,3 +26,12 @@ jobs:
       - name: Architecture
         shell: bash
         run: git ls-files -z | python -m tests.test_architecture
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Page model check
+        run: node web/src/lib/model.check.ts

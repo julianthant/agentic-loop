@@ -1,0 +1,31 @@
+"""fleet reroute: record a ticket's new tier or route, then restart its coder on it."""
+
+from dataclasses import replace
+
+from fleet.cli.restart import restart
+from fleet.cli.start import Refused, add_common, coder_lease, route_arg
+from fleet.store import open_project
+
+
+def add_parser(verbs):
+    parser = verbs.add_parser("reroute", help="move a ticket's coder to another tier or route")
+    parser.add_argument("issue", type=int)
+    to = parser.add_mutually_exclusive_group(required=True)
+    to.add_argument("--tier")
+    to.add_argument("--route", type=route_arg)
+    add_common(parser, lambda args, c: reroute(c, args.issue, tier=args.tier, route=args.route))
+
+
+def reroute(c, number, *, tier=None, route=None):
+    if tier is not None and tier not in c.machine["tiers"]:
+        raise Refused(f"no tier {tier!r}; the tiers are {', '.join(c.machine['tiers'])}")
+    lease = coder_lease(c, number)
+    if lease is None:
+        raise Refused(f"#{number} has no coder; use fleet start --route")
+    if route is not None:
+        c.tracking.write_card(c.project.repository, number, "agent", route)
+    # The lease row carries the tier and route, so the loop's later restarts keep the new tier.
+    session = replace(lease.session, tier=tier or lease.session.tier, route=route or lease.session.route)
+    with open_project(c.project.database) as store:
+        store.replace_session(number, "coder", session)
+    return restart(c, number, override=route)

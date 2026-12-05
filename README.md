@@ -270,8 +270,9 @@ from the API.
   and **Features** groups them under their Feature. Below: blockers that sit in other milestones.
 
 States: Needs you, In progress (a lease or an In Progress card), Held (a Todo ticket labelled
-`later`), Blocked (an open `blocked_by`) and Available. Each has its own mark shape; the page is
-grayscale, and its one accent colour marks only what needs the operator.
+`later`), Blocked (an open `blocked_by`) and Available. Each has its own mark shape and colour: done
+green, in progress blue, Needs you amber, Blocked and failed steps red; Held and Available stay
+gray. The rest of the page is graphite.
 Below 1024px the page splits into Now, Roadmap and Milestones tabs.
 
 In `web/`, `npm run dev` serves the page against the service at `FLEET_API` (default

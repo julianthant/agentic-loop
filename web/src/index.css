@@ -24,8 +24,9 @@
 }
 
 :root {
-  /* Graphite monotone. One accent, amber, marks only what needs the operator; every other
-     state is a shade of gray and carries its own mark shape. */
+  /* Graphite page. Each state has one colour, defined here only: done green, in progress blue,
+     needs you amber, blocked and failed red; held and available stay gray. Every state also
+     carries its own mark shape, so colour is never the only signal. */
   color-scheme: dark;
   --background: #0e0e10;
   --foreground: #ececee;
@@ -37,14 +38,14 @@
   --accent: #26262a;
   --border: #2a2a2e;
   --ring: #f2a93b;
-  --run: #a1a1a8;
-  --run-bg: #26262a;
+  --run: #60a5fa;
+  --run-bg: #16263d;
   --you: #f2a93b;
   --you-bg: #3a2b12;
-  --blk: #8c8c94;
-  --blk-bg: #222225;
-  --done: #e4e4e7;
-  --done-bg: #26262a;
+  --blk: #f87171;
+  --blk-bg: #3a1a1a;
+  --done: #4ade80;
+  --done-bg: #12301e;
 }
 
 @layer base {

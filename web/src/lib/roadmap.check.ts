@@ -1,7 +1,7 @@
 // Self-check for the roadmap view; model.check.ts runs it.
 import assert from 'node:assert/strict'
 import type { Milestone, Ref, Row } from './model.ts'
-import { build, kindOf, tally, trackOf } from './roadmap.ts'
+import { build, kindOf, tally, trackOf, whoLine } from './roadmap.ts'
 
 const REPO = 'o/p'
 const ref = (number: number, state = 'OPEN', repo = REPO): Ref => ({ number, state, repository: { nameWithOwner: repo } })
@@ -105,3 +105,8 @@ const busy = build([T(1, { leases: [lease('Coding')] }), T(2, { card: { status: 
 assert.deepEqual(busy.sections.map((s) => [s.name, s.rows.map((t) => t.number)]), [['A', [2, 1]], ['No milestone', [3]]])
 assert.deepEqual(tally(busy.now), { total: 3, done: 0, remaining: 3, you: 1, run: 2, blk: 0, held: 0, ready: 0 })
 console.log('roadmap ok')
+
+// Who line: route, account and host come from the lease session, then its age.
+const session = { route: 'claude/sonnet/medium', account: 'acct-a', host: 'mac' }
+assert.equal(whoLine({ ...lease('Coding', 40), session }, 100), 'coder · claude/sonnet/medium · acct-a · mac · lease 60s ago')
+assert.equal(whoLine({ ...lease('Coding', 40), restarts: 2 }, 100), 'coder · lease 60s ago · 2 restarts')

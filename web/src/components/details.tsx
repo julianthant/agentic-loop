@@ -2,8 +2,7 @@
 import { ArrowUpRight, Check, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { isOpen, type Row } from '../lib/model.ts'
-import { ago } from '../lib/panels.ts'
-import { KIND_LABEL, STAGES, isFeature, kindOf, newestLease, trackOf, type FeatureState, type Model } from '../lib/roadmap.ts'
+import { KIND_LABEL, STAGES, isFeature, kindOf, newestLease, trackOf, whoLine, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Mark, Pop, Section, StatusBadge, cn, rowButton } from './ui.tsx'
 
 const ext = { target: '_blank', rel: 'noopener noreferrer' }
@@ -46,18 +45,11 @@ export function StageTrack({ row, compact }: { row: Row; compact?: boolean }) {
   )
 }
 
-// The newest lease: role, route and host, its age and restarts. Accounts never show here.
+// The newest lease: role, route, account, host, age and restarts.
 export function Who({ row }: { row: Row }) {
   const lease = newestLease(row)
   if (!lease) return <span className="text-xs text-muted-foreground">No lease</span>
-  return (
-    <div className="grid text-xs leading-snug">
-      <span><span className="font-medium">{lease.role}</span>{lease.session?.route && <span className="text-muted-foreground"> {lease.session.route}</span>}</span>
-      <span className="text-muted-foreground">
-        {lease.session?.host && `${lease.session.host} · `}lease {ago(lease.updated_at, nowSeconds())}{lease.restarts > 0 && ` · ${lease.restarts} restarts`}
-      </span>
-    </div>
-  )
+  return <span className="text-xs leading-snug text-muted-foreground">{whoLine(lease, nowSeconds())}</span>
 }
 
 function MiniRow({ row }: { row: Row }) {

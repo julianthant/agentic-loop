@@ -1,7 +1,7 @@
 // Turns the tracking API's issues and milestones into what the page shows.
 import type { AccountsState, LoopState, Mail, Run, Status } from './panels.ts'
 export type Ref = { number: number; state: string; repository?: { nameWithOwner: string } }
-export type Session = { host?: string | null; route?: string | null }
+export type Session = { host?: string | null; route?: string | null; account?: string | null }
 export type Lease = { role: string; stage: string; restarts: number; updated_at: number; session?: Session | null }
 export type Pull = { number: number; title?: string; html_url?: string; url?: string; draft?: boolean; merged_at?: string | null; state?: string }
 export type Card = { status?: { name: string } | null; stage?: { name: string } | null; step?: { text: string } | null } | null

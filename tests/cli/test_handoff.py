@@ -1,0 +1,106 @@
+import json
+import unittest
+from dataclasses import replace
+from time import time
+
+from fleet.accounts.usage import hold_for_quota
+from fleet.store import LeaseSession, open_project
+from fleet.store.accounts import AccountKey, AccountsStore
+from tests.cli import test_controls as controls
+
+SOL, OPUS = controls.SOL, controls.OPUS
+
+
+class HandoffTest(unittest.TestCase):
+    setUp = controls.ControlsTest.setUp
+    fleet = controls.ControlsTest.fleet
+    leases = controls.ControlsTest.leases
+    live_workers = controls.ControlsTest.live_workers
+    starts = controls.ControlsTest.starts
+
+    def handoff(self, role="coder", dispatch="ctx_1", issue="7"):
+        path = self.root.parent / "handoff.md"
+        path.write_text("next: push the fix\n", encoding="utf-8")
+        return self.fleet("handoff", "--file", str(path), "--issue", issue, "--role", role, "--dispatch", dispatch)
+
+    def coder(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        [lease] = self.leases()
+        return lease
+
+    def test_coder_handoff_keeps_the_lease_row_and_moves_it_to_the_new_session(self):
+        before = self.coder()
+        code, out, err = self.handoff()
+        self.assertEqual((code, err), (0, ""))
+        [lease] = self.leases()
+        [worker] = self.live_workers()
+        self.assertEqual(lease.session.dispatch, worker["dispatchId"])
+        self.assertNotEqual(lease.session.dispatch, before.session.dispatch)
+        self.assertEqual((lease.started_at, lease.restarts, lease.stage), (before.started_at, 0, before.stage))
+        self.assertEqual(json.loads(out)["dispatch"], worker["dispatchId"])
+        handoff = self.root / "roadmap" / "tickets" / "7" / "handoff-coder.md"
+        self.assertEqual(handoff.read_text(encoding="utf-8"), "next: push the fix\n")
+        self.assertIn(str(handoff), self.starts()[-1]["brief"])
+        self.assertEqual(self.starts()[-1]["worktree"], self.starts()[0]["worktree"])
+
+    def test_old_session_is_stopped_only_after_the_new_one_is_confirmed(self):
+        self.coder()
+        self.handoff()
+        names = [name for name, _ in self.orca.calls]
+        self.assertLess(len(names) - 1 - names[::-1].index("start_worker"), names.index("stop_worker"))
+        self.assertEqual(self.orca.calls[names.index("stop_worker")][1], {"dispatch": "ctx_1"})
+
+    def test_a_failed_successor_start_stops_nothing(self):
+        before = self.coder()
+        self.orca.fail_next("start_worker")
+        self.assertEqual(self.handoff()[0], 1)
+        self.assertNotIn("stop_worker", [name for name, _ in self.orca.calls])
+        [lease] = self.leases()
+        self.assertEqual((lease.session, lease.updated_at), (before.session, before.updated_at))
+
+    def test_no_free_seat_stops_nothing_and_says_so(self):
+        lease = self.coder()
+        with open_project(self.database) as store:
+            store.replace_session(7, "coder", replace(lease.session, tier="hard"))
+        hold_for_quota(self.accounts_store(), AccountKey("mac", "claude", "acct-claude"), resets_at=time() + 3600)
+        code, out, err = self.handoff()
+        self.assertEqual((code, out), (75, ""))
+        self.assertIn("keeps running", err)
+        self.assertEqual(len(self.live_workers()), 1)
+        self.assertNotIn("stop_worker", [name for name, _ in self.orca.calls])
+        self.assertEqual(self.leases()[0].session.dispatch, lease.session.dispatch)
+
+    def test_reviewer_handoff_takes_a_model_other_than_the_coders(self):
+        self.coder()
+        with open_project(self.database) as store:
+            store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
+                             session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+        code, _, err = self.handoff("reviewer", "ctx_r")
+        self.assertEqual((code, err), (0, ""))
+        reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
+        self.assertEqual((reviewer.session.route, reviewer.commit), (OPUS, "abc123"))
+        self.assertEqual(self.starts()[-1]["title"], "#7 reviewer · opus")
+        self.assertIn("reviewer skill", self.starts()[-1]["brief"])
+
+    def test_a_session_that_does_not_hold_the_lease_is_refused(self):
+        self.coder()
+        code, _, err = self.handoff(dispatch="ctx_other")
+        self.assertEqual(code, 1)
+        self.assertIn("does not hold", err)
+        self.assertEqual(len(self.orca.workers), 1)
+
+    def test_orchestrator_handoff_opens_a_tab_on_the_orchestrator_model_then_closes_the_old_one(self):
+        closed = []
+        self.orca.call = lambda *args: closed.append(args) or {}
+        path = self.root.parent / "orchestrator.md"
+        path.write_text("state\n", encoding="utf-8")
+        code, _, err = self.fleet("handoff", "--orchestrator", "--file", str(path), "--from", "term_old")
+        self.assertEqual((code, err), (0, ""))
+        [(_, opened)] = [call for call in self.orca.calls if call[0] == "open_terminal"]
+        self.assertEqual(opened["title"], "orchestrator")
+        self.assertTrue(opened["command"].startswith("claude --model opus --effort medium "))
+        self.assertIn(str(path.resolve()), opened["command"])
+        self.assertEqual(closed, [("terminal", "close", "--terminal", "term_old", "--tab")])
+
+    def accounts_store(self):
+        return AccountsStore(self.root.parent / "config" / "accounts.sqlite3")

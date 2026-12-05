@@ -61,20 +61,23 @@ def serve(args):
                          host_names=args.host_name) as server:
             stop = Event()
             worker = Thread(target=poller.run, args=(stop,), daemon=True)
-            worker.start()
             roots = [str(root.resolve()) for root in args.roots]
             address = "127.0.0.1" if args.bind == "0.0.0.0" else args.bind
             command = shlex.join(["fleet", "loop", *roots, "--tracking", f"http://{address}:{args.port}"])
             supervisor = Supervisor(tracking.accounts, poller, configs, Orca(timeout=30),
                                     worktree=roots[0], loop_command=command)
-            Thread(target=supervisor.run, args=(stop,), daemon=True).start()
+            supervisor_worker = Thread(target=supervisor.run, args=(stop,), daemon=True)
+            worker.start()
             try:
+                supervisor_worker.start()
                 server.serve_forever()
             except KeyboardInterrupt:
                 pass
             finally:
                 stop.set()
                 worker.join(timeout=10)
+                if supervisor_worker.ident is not None:
+                    supervisor_worker.join()
     except (ConfigError, OSError, ValueError, OverflowError) as error:
         print(f"fleet serve: {error}", file=sys.stderr)
         return 1

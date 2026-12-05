@@ -155,14 +155,15 @@ after 1, 2, 4 and 8 minutes, then every 15 minutes.
 
 Set `[loop]` with `paused = true` in the machine config for a paused bring-up, including tabs
 reopened by the supervisor. A manually opened loop can also use `--paused`. The roadmap shows
-**Paused** while checks continue. The paused loop skips ticket actions and mail forwarding.
+**Paused** while checks continue. The loop keeps reading, storing and forwarding worker mail while
+ticket starts, restarts and prompts are paused.
 Run `fleet start <n>` to launch a canary by hand. Restart the loop without pause to resume
 automatic actions.
 
 - Start: write the claim to the card's Agent text (a claim token, host, route and a hash of the
   account) and set Agent state to Coding, find or create the ticket's worktree on
-  its `Branch:` line, start the coder on the first free route of its `Tier:` on the local host
-  (`accounts.local_host`; the brief's paths are local) with a brief that
+  its `Branch:` line on the seat's host, and start the coder on the first free route of its
+  `Tier:` across the project's configured hosts, with a brief that
   begins with its `/goal` line in a tab titled `#<n> coder · <model>`, open the lease, then set
   Status to In Progress. A rerun after a crash reuses the claimed seat and the claim's Orca request
   key, so Orca replays the first worker; a ticket that comes back to Todo claims again under a new
@@ -171,17 +172,27 @@ automatic actions.
 - Restart: read the dead session's screen once, hold its account for an hour on a usage-limit
   message (choosing another account if the replacement seat was on it), start a fresh coder in the
   same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry
-  the lease's start time and attempt. A dead coder on another host is listed for a decision instead.
+  the lease's start time and attempt. The replacement waits for a seat on the existing lease's host.
 - Prompt: send the session one line asking it to run `fleet lease update`.
 
-On the execution host, Fleet holds a host lock while it selects the chosen Orca account, verifies
-the active account, starts the worker, and restores the previous selection. A mismatch refuses the
-start. Fleet records the seat before sending the start request so a retry uses the account and
-route of the original attempt. Starts, restarts, reviewers and ticket handoffs share this path.
+On the coordinating machine, Fleet holds a separate lock for each target host while it selects
+the chosen Orca account, verifies the active account, starts the worker, and restores the previous
+selection. A mismatch refuses the start. Fleet records the seat before sending the start request
+so a retry uses the account and route of the original attempt. Starts, restarts, reviewers and
+ticket handoffs share this custody path.
 Set `orca_id` on a machine account when its config key differs from Orca's account ID.
 
-Every check pings each project host; a host that does not answer is recorded as down, logged once
-and skipped until it answers. The account check runs every 5 minutes or when requested.
+Configure a remote host name as both an Orca paired environment and a noninteractive SSH alias
+with `orca` available on its remote command path. Fleet uses SSH for account commands and Orca's
+`worker-start --on` to keep the worker in the coordinator's Run. Every check pings the host's
+Orca runtime and checks the SSH account path. A host that does not answer is recorded as down and
+logged once. A claimed start or restart waits for its host to recover. The account check runs
+every 5 minutes or when requested.
+
+Remote workers keep progress in their ticket worktree and use the central tracking API for
+`fleet lease update`, stage changes and completion. Configure `FLEET_API_TOKEN` and a reachable
+`FLEET_API_URL` in the remote worker environment. A non-loopback `fleet loop --tracking` URL is
+also included in the worker brief.
 
 ## Seat choice
 

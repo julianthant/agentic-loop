@@ -1,4 +1,4 @@
-"""Serialize local Orca launches while the provider account selection is borrowed."""
+"""Serialize launches per Orca host while its provider account selection is borrowed."""
 
 import json
 import os

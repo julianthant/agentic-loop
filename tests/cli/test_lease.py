@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -51,6 +52,23 @@ class LeaseCommandTest(unittest.TestCase):
 
         self.assertEqual(self.invoke([], FLEET_ISSUE="42", FLEET_ROLE="coder"), (0, ""))
         self.assertGreater(self.store.list_leases()[0].updated_at, 1000)
+
+    def test_remote_heartbeat_posts_the_owner_without_opening_local_sqlite(self):
+        self.add_leases()
+        with patch("fleet.cli.track.urlopen") as open_url:
+            open_url.return_value.__enter__.return_value = io.StringIO("{}")
+            result = self.invoke(
+                [], FLEET_DB="", FLEET_REPO="example/project", FLEET_ISSUE="42", FLEET_ROLE="coder",
+                FLEET_API_URL="https://tracking.example", FLEET_API_TOKEN="test-token",
+            )
+        self.assertEqual(result, (0, ""))
+        request = open_url.call_args.args[0]
+        self.assertEqual(request.full_url, "https://tracking.example/api/leases?repo=example%2Fproject&number=42")
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-token")
+        self.assertEqual(json.loads(request.data), {
+            "action": "update", "role": "coder", "dispatch": "current", "terminal": "pane-one",
+        })
+        self.assertEqual(self.store.list_leases()[0].updated_at, 1000)
 
     def test_missing_lease_returns_nonzero_with_plain_error(self):
         result, error = self.invoke(["--issue", "42", "--role", "reviewer"])

@@ -13,21 +13,35 @@ def add_parser(verbs):
     db = os.environ.get("FLEET_DB") or None
     issue = os.environ.get("FLEET_ISSUE") or None
     role = os.environ.get("FLEET_ROLE") or None
-    update.add_argument("--db", type=Path, default=db, required=db is None)
+    update.add_argument("--db", type=Path, default=db)
     update.add_argument("--issue", type=_issue_number, default=issue, required=issue is None)
     update.add_argument("--role", type=_role, default=role, required=role is None)
 
 
 def update(args):
+    owner = {"dispatch": os.environ.get("FLEET_DISPATCH_ID"), "terminal": os.environ.get("ORCA_TERMINAL_HANDLE")}
+    if args.db is None:
+        return update_remote(args, owner)
     try:
         with open_project(args.db) as store:
-            store.update_lease(
-                args.issue, args.role,
-                dispatch=os.environ.get("FLEET_DISPATCH_ID"),
-                terminal=os.environ.get("ORCA_TERMINAL_HANDLE"),
-            )
+            store.update_lease(args.issue, args.role, **owner)
     except StoreError as error:
         print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+def update_remote(args, owner):
+    from fleet.cli.track import TrackingError, api
+
+    repo = os.environ.get("FLEET_REPO")
+    if not (repo and os.environ.get("FLEET_API_URL") and os.environ.get("FLEET_API_TOKEN") and all(owner.values())):
+        print("fleet lease update: set --db or configure the tracking API and remote session environment", file=sys.stderr)
+        return 1
+    try:
+        api("leases", {"action": "update", "role": args.role, **owner}, repo=repo, number=args.issue)
+    except TrackingError as error:
+        print(f"fleet lease update: {error}", file=sys.stderr)
         return 1
     return 0
 

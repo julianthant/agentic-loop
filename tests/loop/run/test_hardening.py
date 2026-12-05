@@ -3,6 +3,7 @@ import time
 import unittest
 
 from fleet.loop.run import Loop
+from fleet.loop.run.actions import Seat, claim_text
 from fleet.loop.run.inputs import read_ticket
 from fleet.store import open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
@@ -99,10 +100,44 @@ class AccountCheckTest(LoopCase):
 class RemoteTest(LoopCase):
     hosts = ("mac", "pc")
 
-    def test_a_dead_remote_coder_waits_for_a_decision_instead_of_a_new_local_worktree(self):
+    def test_a_remote_seat_starts_on_its_host_with_an_api_heartbeat(self):
+        self.loop.machine = MACHINE | {"limits": {"acct-mac": {"sessions": 0}}}
+        [start] = self.check()["actions"]
+        self.assertEqual(start["state"], "started")
+        self.assertEqual(self.orcas["mac"].workers, [])
+        [lease] = self.leases()
+        self.assertEqual(lease.session.host, "pc")
+        [fields] = [fields for name, fields in self.orcas["pc"].calls if name == "start_worker"]
+        self.assertEqual(fields["worktree"], "/checkouts/pc-worktrees/task/a")
+        self.assertIn("FLEET_API_URL=https://tracking.example", fields["brief"])
+        self.assertNotIn("FLEET_DB=", fields["brief"])
+        self.assertNotIn(str(self.dir), fields["brief"])
+
+    def test_a_dead_remote_coder_restarts_on_the_same_host(self):
         self.open_lease(host="pc", age=16 * 60)
         [restart] = [action for action in self.check()["actions"] if action["kind"] == "restart"]
-        self.assertTrue(restart["state"].startswith("needs a decision"), restart)
+        self.assertEqual(restart["state"], "started")
+        self.assertEqual(self.orcas["mac"].workers, [])
+        [lease] = self.leases()
+        self.assertEqual((lease.session.host, lease.restarts), ("pc", 1))
+
+    def test_an_unreachable_claimed_host_waits_even_when_a_local_seat_is_free(self):
+        claim = claim_text(Seat("pc", "acct-pc", ROUTE, "normal", "existing"))
+        self.tracking.rows[0]["card"]["agent"] = {"text": claim}
+        self.orcas["pc"].down = True
+        self.check()
+        result = self.check()
+        self.assertEqual(result["hosts_down"], ["pc"])
+        self.assertIn("host down", result["actions"][0]["state"])
+        self.assertEqual(self.tracking.rows[0]["card"]["agent"]["text"], claim)
+        self.assertEqual((self.orcas["mac"].workers, self.orcas["pc"].workers, self.leases()), ([], [], []))
+
+    def test_a_dead_remote_coder_waits_if_its_host_is_down(self):
+        self.open_lease(host="pc", age=16 * 60)
+        self.orcas["pc"].down = True
+        self.check()
+        [restart] = [action for action in self.check()["actions"] if action["kind"] == "restart"]
+        self.assertIn("host down", restart["state"])
         self.assertEqual((self.orcas["mac"].workers, self.orcas["pc"].workers), ([], []))
 
 

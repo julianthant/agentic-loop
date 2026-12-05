@@ -1,4 +1,5 @@
 // Turns the tracking API's issues and milestones into what the page shows.
+import type { AccountsState, LoopState, Run, Status } from './panels.ts'
 export type Ref = { number: number; state: string }
 export type Lease = { role: string; stage: string; restarts: number; updated_at: number }
 export type Card = { status?: { name: string } | null; stage?: { name: string } | null; step?: { text: string } | null } | null
@@ -8,11 +9,14 @@ export type Row = {
   parent: Ref | null; sub_issues: Ref[]; card: Card; leases: Lease[]
 }
 export type Milestone = { number: number; title: string; open_issues: number; closed_issues: number }
-export type Store = { issues: Record<string, Row[]>; milestones: Record<string, Milestone[]> }
+export type Store = {
+  issues: Record<string, Row[]>; milestones: Record<string, Milestone[]>; runs: Record<string, Run[]>
+  loop: LoopState | null; accounts: AccountsState | null; status: Status | null
+}
 export type Ticket = { row: Row; stage: string; step: string | null; lease: { role: string; age: number; restarts: number } | null }
 export type Feature = { row: Row; total: number; done: number; elsewhere: number }
 
-export const emptyStore: Store = { issues: {}, milestones: {} }
+export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, loop: null, accounts: null, status: null }
 const byNumber = (a: { number: number }, b: { number: number }) => a.number - b.number
 const toList = (data: unknown): Milestone[] => Object.values((data ?? {}) as Record<string, Milestone>).sort(byNumber)
 
@@ -20,6 +24,13 @@ const toList = (data: unknown): Milestone[] => Object.values((data ?? {}) as Rec
 export function apply(store: Store, name: string, repo: string | null, data: unknown, number?: number): Store {
   if (name === 'issues' && repo && Array.isArray(data)) return { ...store, issues: { ...store.issues, [repo]: data as Row[] } }
   if (name === 'milestones' && repo && data) return { ...store, milestones: { ...store.milestones, [repo]: toList(data) } }
+  if ((name === 'loop' || name === 'loop_check') && data) return { ...store, loop: data as LoopState }
+  // A check frame carries no usage rows, so it merges into what the last full read showed.
+  if ((name === 'accounts' || name === 'accounts_check') && data) {
+    return { ...store, accounts: { usage: [], last_checked_at: null, ...store.accounts, ...(data as object) } as AccountsState }
+  }
+  if (name === 'runs' && repo && data) return { ...store, runs: { ...store.runs, [repo]: Object.values(data as Record<string, Run>) } }
+  if (name === 'status' && data) return { ...store, status: data as Status }
   if (name === 'card' && repo && store.issues[repo]) {
     const rows = store.issues[repo].map((row) => (row.number === number ? { ...row, card: data as Card } : row))
     return { ...store, issues: { ...store.issues, [repo]: rows } }

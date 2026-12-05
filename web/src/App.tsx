@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import { milestoneViews, remaining, strays, type Row, type Ticket } from './lib/model.ts'
+import { span } from './lib/panels.ts'
 import { useFeed } from './lib/use-data.ts'
+import { AccountsPanel, CiPanel, DecisionsPanel, LoopPanel, nextRead } from './panels.tsx'
 
-const age = (seconds: number) => (seconds < 90 ? `${seconds}s` : seconds < 5400 ? `${Math.round(seconds / 60)}m` : `${Math.round(seconds / 3600)}h`)
+const age = span
 const link = (row: Row) => (row.html_url ? <a className="underline-offset-2 hover:underline" href={row.html_url}>#{row.number}</a> : <>#{row.number}</>)
 
 function TicketRow({ t }: { t: Ticket }) {
@@ -23,11 +25,11 @@ function TicketRow({ t }: { t: Ticket }) {
 }
 
 export default function App() {
-  const { projects, store, live, error } = useFeed()
+  const { projects, info, store, live, error, errors, check } = useFeed()
   const [picked, setPicked] = useState<string | null>(null)
   const [now, setNow] = useState(Date.now() / 1000)
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now() / 1000), 5_000)
+    const timer = setInterval(() => setNow(Date.now() / 1000), 1_000)
     return () => clearInterval(timer)
   }, [])
   const repo = picked && projects.includes(picked) ? picked : projects[0]
@@ -48,12 +50,19 @@ export default function App() {
             </button>
           ))}
         </nav>
-        <span role="status" className={`ml-auto text-xs ${live ? 'text-zinc-400' : 'text-amber-400'}`}>{live ? 'Live' : 'Reconnecting…'}</span>
+        <span className="ml-auto text-xs text-zinc-400">{nextRead(repo ? store.status?.next_poll_at?.[repo] : null, now)}</span>
+        <span role="status" className={`text-xs text-xs ${live ? 'text-zinc-400' : 'text-amber-400'}`}>{live ? 'Live' : 'Reconnecting…'}</span>
       </header>
       {error && <p role="alert" className="rounded-md border border-amber-500/50 p-3 text-sm">Could not load the roadmap. {error}</p>}
       {!repo && !error && <p role="status" className="text-sm text-zinc-400">Loading the roadmap…</p>}
       {repo && (
         <>
+          <CiPanel runs={store.runs[repo]} info={info[repo]} error={errors.runs} />
+          <div className="grid gap-5 md:grid-cols-2">
+            <LoopPanel loop={store.loop} error={errors.loop} now={now} onCheck={() => void check('loop')} />
+            <AccountsPanel accounts={store.accounts} error={errors.accounts} now={now} onCheck={() => void check('accounts')} />
+          </div>
+          <DecisionsPanel rows={rows} link={link} />
           <p className="text-sm text-zinc-300">Remaining <b>{remaining(rows)}</b> open · Strays <b className={lost.length ? 'text-amber-400' : ''}>{lost.length}</b> <span className="text-zinc-500">(should be 0)</span></p>
           {lost.length > 0 && (
             <section aria-label="Strays" className="rounded-md border border-amber-500/50 p-3">

@@ -36,6 +36,10 @@ def main(argv=None):
 
     for verb in (start, restart, reroute, plan, audit, ticket_check):
         verb.add_parser(verbs)
+    from fleet.cli import handoff
+
+    handoff.add_parser(verbs)
+
     from fleet.cli import review, verdict
 
     review.add_parser(verbs)

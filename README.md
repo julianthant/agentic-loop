@@ -60,6 +60,15 @@ A coder or reviewer session gets `FLEET_REPO`, `FLEET_ISSUE` and `FLEET_ROLE` fr
   exits quietly.
 - `fleet ask <question>` sends the question to the orchestrator through Orca, prefixed with the
   issue number, where it is listed for a decision. Orca wakes the session with the answer.
+- `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project
+  checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
+  starts the successor in the ticket's worktree on the first free route of the lease's tier (a
+  reviewer on a model other than the coder's), moves the lease row to the new session keeping its
+  start time, restarts and stage, and only then stops this session. With no free seat it stops
+  nothing, prints `waiting:` and exits 75; the session keeps working and runs it again later.
+- `fleet handoff --orchestrator --file <handoff>` opens a tab titled `orchestrator` running
+  `roles.orchestrator` (a `claude` or `codex` route) with a prompt that names the handoff, then
+  closes this session's tab (`--from`, default `ORCA_TERMINAL_HANDLE`).
 - `fleet review <sha> --db <project database>` (coder; `FLEET_DB` sets the default) starts the ticket's reviewer once task CI is green on that commit:
   the next model of the coder's tier, on the coder's host and worktree, in a tab titled
   `#<n> reviewer · <model>`, with a reviewer lease for the commit. A live reviewer lease refuses a

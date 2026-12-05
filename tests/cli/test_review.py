@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from contextlib import redirect_stderr, redirect_stdout
 from email.message import Message
 from time import time
@@ -146,7 +147,8 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual((start["agent"], start["model"], start["effort"]), ("claude", "claude-sonnet-5-5", "medium"))
         self.assertEqual(start["title"], "#14 reviewer · claude-sonnet-5-5")
         self.assertIn("fleet verdict PUSH|FIX", start["brief"])
-        self.assertIn("fleet lease update --db project.sqlite3 --issue 14 --role reviewer", start["brief"])
+        self.assertIn(f"FLEET_ISSUE=14 FLEET_ROLE=reviewer FLEET_DB={Path('project.sqlite3').absolute()}", start["brief"])
+        self.assertIn("fleet lease update`", start["brief"])
         row = self.tracking.lease("reviewer")
         self.assertEqual((row["commit"], row["stage"]), (SHA, "Reviewing"))
         self.assertEqual(row["session"], {"dispatch": "ctx_reviewer1", "terminal": "pane-reviewer1", "host": "mac",

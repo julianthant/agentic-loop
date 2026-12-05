@@ -53,7 +53,8 @@ def add_parser(verbs):
 
 
 def add_common(parser, action):
-    parser.add_argument("--project", type=Path, default=Path("."), metavar="PROJECT_ROOT")
+    parser.add_argument("--project", type=Path, default=Path(os.environ.get("FLEET_PROJECT") or "."),
+                        metavar="PROJECT_ROOT", help="project checkout (default: FLEET_PROJECT, else here)")
     parser.add_argument("--tracking", default=os.environ.get("FLEET_API_URL", "http://127.0.0.1:8790"))
     parser.set_defaults(run_control=lambda args: guarded(args, action))
 

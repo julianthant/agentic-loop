@@ -9,11 +9,15 @@ branch once Orca has released this session's terminal. Every step is safe to rep
 import os
 import shlex
 import sys
+from pathlib import Path
 
-from fleet.cli.cleanup import leftovers
+from fleet.cli.cleanup import leftovers, sample
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.cli.watch import FLEET
+from fleet.config.project import ConfigError
+from fleet.github.client import GitHub, GitHubError
 from fleet.orca import Orca, OrcaError
+from fleet.orca.adapter import retry_id
 
 CARD = (("status", "Done"), ("stage", None), ("agent", None), ("step", None))
 
@@ -43,24 +47,36 @@ def run(args):
         api("leases", {"action": "delete", "role": "coder", **owner}, **where)
         for field, value in CARD:
             api("cards", {"field": field, "value": value}, **where)
-    except (TrackingError, OrcaError) as error:
+        remote = delete_remote(args.repo, branch, (pull.get("head") or {}).get("sha"))
+    except (TrackingError, OrcaError, GitHubError, ConfigError) as error:
         return fail(str(error))
     kept = [f"kept {row['path']}: head {row['head'][:7]} is not on GitHub" for row in worktrees if not row["proven"]]
     body = (f"Pull request #{pull['number']} merged as {pull.get('merge_commit_sha') or 'a merge commit'}; "
-            f"card Done, claim released, lease deleted. "
+            f"card Done, claim released, lease deleted{remote}. "
             + (" ".join(kept) if kept else f"Worktree and branch {branch} are removed once this session ends."))
     try:
         orca.call("orchestration", "send", "--type", "worker_done", "--outcome", "succeeded",
                   "--from", owner["terminal"], "--dispatch-id", owner["dispatch"],
                   *(("--task-id", args.task_id) if args.task_id else ()),
                   "--subject", f"#{args.issue} merged", "--body", body,
-                  "--retry-request", f"fleet-finish:{args.repo}#{args.issue}:{owner['dispatch']}")
+                  "--retry-request", retry_id(f"fleet-finish:{args.repo}#{args.issue}:{owner['dispatch']}"))
         if worktrees and not kept:
             remover(orca, args.repo, branch, owner["terminal"])
     except OrcaError as error:
         return fail(str(error))
     print(body)
     return 1 if kept else 0
+
+
+def delete_remote(repo, branch, merged_head):
+    """Delete the task branch on GitHub while it still holds the merged head; return a clause for the report."""
+    head = sample("heads", repo).get(branch)
+    if head is None:
+        return ""
+    if head != merged_head:
+        return f", remote branch {branch} kept: its head is not the merged head"
+    GitHub().delete_branch(repo, branch, Path(os.environ.get("FLEET_PROJECT") or "."))
+    return f", remote branch {branch} deleted"
 
 
 def remover(orca, repo, branch, terminal):

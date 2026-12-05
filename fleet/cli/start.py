@@ -53,7 +53,8 @@ def add_parser(verbs):
 
 
 def add_common(parser, action):
-    parser.add_argument("--project", type=Path, default=Path("."), metavar="PROJECT_ROOT")
+    parser.add_argument("--project", type=Path, default=Path(os.environ.get("FLEET_PROJECT") or "."),
+                        metavar="PROJECT_ROOT", help="project checkout (default: FLEET_PROJECT, else here)")
     parser.add_argument("--tracking", default=os.environ.get("FLEET_API_URL", "http://127.0.0.1:8790"))
     parser.set_defaults(run_control=lambda args: guarded(args, action))
 
@@ -124,7 +125,10 @@ def start(c, number, route=None):
     if coder_lease(c, number):
         raise Refused(f"#{number} already has a coder; use fleet restart")
     # A start needs its own claim token, as the loop's do: the card's claim and Orca's request key carry it.
-    seat = replace(pick(c, ticket.tier, info.kind, override=route), claim=secrets.token_hex(6))
+    # A rerun after a crash reuses the claim on the card, so Orca replays the first worker.
+    seat = actions.claimed_seat(info.agent, c.accounts.list_accounts(), ticket.tier)
+    if seat is None or route not in (None, seat.route):
+        seat = replace(pick(c, ticket.tier, info.kind, override=route), claim=secrets.token_hex(6))
     actions.start(c.tracking, c.orca(), c.project, info, seat, Action("start", number, "coder", 0, ticket.tier))
     lease = coder_lease(c, number)
     return {"issue": number, "route": seat.route, "account": seat.account, "dispatch": lease.session.dispatch,

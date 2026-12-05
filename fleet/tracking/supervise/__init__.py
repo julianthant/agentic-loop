@@ -10,6 +10,7 @@ LOOP_DOWN_AFTER = 120  # seconds; the page's LOOP_DOWN_AFTER matches
 LOOP_TITLE = "fleet loop"
 ORCHESTRATOR_TITLE = "orchestrator"
 KEEP_WOKEN = 200
+KEEP_STALE = 20
 RED = {"failure", "timed_out", "startup_failure"}
 
 
@@ -69,13 +70,17 @@ class Supervisor:
         outage = outage_to_reopen(self.checks.check_state("loop")["result"], confirmed, now)
         if outage is None:
             return
+        # Tabs that earlier outages opened may stay titled "fleet loop" after their loop died; never adopt one.
+        stale = [*record.get("stale", []), *([record["terminal"]] if record.get("terminal") else [])][-KEEP_STALE:]
         # An unconfirmed earlier open may have made its tab: adopt it instead of opening a second one.
-        terminal = self.tab(LOOP_TITLE) if record.get("outage") == outage else None
+        terminal = self.tab(LOOP_TITLE, skip=stale) if record.get("outage") == outage else None
         if terminal is None:
-            self.checks.record_check("loop_tab", {"checked_at": now, "outage": outage, "terminal": None})
+            self.checks.record_check("loop_tab", {"checked_at": now, "outage": outage, "terminal": None,
+                                                  "stale": stale})
             terminal = self.orca.open_terminal(worktree=self.worktree, title=LOOP_TITLE, command=self.loop_command)
         # A check row keeps only a strictly newer result, so the confirmation follows the pending row.
-        self.checks.record_check("loop_tab", {"checked_at": now + 0.001, "outage": outage, "terminal": terminal})
+        self.checks.record_check("loop_tab", {"checked_at": now + 0.001, "outage": outage, "terminal": terminal,
+                                              "stale": stale})
 
     def watch_release(self):
         now = self.clock()
@@ -110,6 +115,7 @@ class Supervisor:
         except OrcaError:
             return None
 
-    def tab(self, title):
+    def tab(self, title, skip=()):
         terminals = self.orca.call("terminal", "list", timeout=10).get("terminals") or []
-        return next((row["handle"] for row in terminals if row.get("title") == title and row.get("handle")), None)
+        return next((row["handle"] for row in terminals
+                     if row.get("title") == title and row.get("handle") and row["handle"] not in skip), None)

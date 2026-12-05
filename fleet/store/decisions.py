@@ -44,6 +44,8 @@ class DecisionsStore:
                         answer TEXT
                     )
                 """)
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS mail_read (id INTEGER PRIMARY KEY CHECK (id = 1), request TEXT NOT NULL)")
                 yield connection
         except sqlite3.Error as error:
             raise AccountsStoreError("Could not access the decision list") from error
@@ -75,3 +77,14 @@ class DecisionsStore:
         with self._connect(write=False) as connection:
             rows = connection.execute("SELECT * FROM decisions ORDER BY received_at, message_id").fetchall()
         return [Decision(**row) for row in rows]
+
+    # The Run's mail read key: a read is replayed under it until its batch is stored.
+    def read_request(self, new):
+        """Return the read key still open, or open new and return it."""
+        with self._connect() as connection:
+            connection.execute("INSERT OR IGNORE INTO mail_read VALUES (1, ?)", (new,))
+            return connection.execute("SELECT request FROM mail_read").fetchone()["request"]
+
+    def close_read(self, request):
+        with self._connect() as connection:
+            connection.execute("DELETE FROM mail_read WHERE request = ?", (request,))

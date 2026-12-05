@@ -1,6 +1,6 @@
 // Self-check for the model: node src/lib/model.check.ts
 import assert from 'node:assert/strict'
-import { ago, decisions, loopHealth, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
+import { ago, decisions, loopHealth, mailDecisions, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
 import { apply, emptyStore, milestoneViews, remaining, stageOf, strays, ticketOf, type Milestone, type Row } from './model.ts'
 
 const card = { stage: { name: 'Coding' }, step: { text: 'Writing tests' } }
@@ -78,4 +78,12 @@ assert.deepEqual(redRuns(runs, undefined), [])
 // Needs a decision lists open tickets whose card stage is Needs you, with the step as the reason.
 const ask = R(8, { card: { stage: { name: 'Needs you' }, step: { text: 'Pick a route' } } })
 assert.deepEqual(decisions([R(7), ask, { ...ask, number: 9, state: 'closed' }]).map((d) => [d.row.number, d.step]), [[8, 'Pick a route']])
+
+// Mail the loop forwarded joins the list from the decisions read and its stream event, and leaves once answered.
+const mail = { message_id: 'm1', kind: 'question', sender: 'ctx_1', subject: '#7: which table?', body: 'b', received_at: 5, forward_id: 'f1', answer: null }
+const withMail = apply(emptyStore, 'decisions', null, [mail, { ...mail, message_id: 'm2', answer: 'Yes' }])
+assert.deepEqual(mailDecisions(withMail.decisions).map((m) => [m.message_id, m.subject]), [['m1', '#7: which table?']])
+assert.deepEqual(apply(withMail, 'decisions', null, []).decisions, [])
+assert.equal(apply(withMail, 'decisions', null, null).decisions, withMail.decisions, 'a failed read keeps the last list')
+assert.deepEqual(mailDecisions(emptyStore.decisions), [])
 console.log('model ok')

@@ -1,6 +1,7 @@
 import io
 import os
 import shlex
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
@@ -114,9 +115,12 @@ class WatchCommandTest(unittest.TestCase):
         self.assertEqual(self.orca.calls, [])
 
     def test_a_subdirectory_opens_the_worktree_and_changes_into_it(self):
-        here = os.getcwd()
-        os.chdir("tests")
-        self.addCleanup(os.chdir, here)
+        # A temporary checkout, so the test needs neither a git checkout nor a given working directory.
+        here = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory()))
+        os.makedirs(os.path.join(here, ".git"))
+        os.makedirs(os.path.join(here, "tests"))
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(os.path.join(here, "tests"))
         self.invoke("--", "true")
         [(_, fields)] = self.orca.calls
         self.assertEqual(fields["worktree"], here)

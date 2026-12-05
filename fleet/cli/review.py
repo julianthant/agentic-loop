@@ -10,6 +10,7 @@ from fleet.accounts.pick import LEASE_DEAD_AGE, pick_seat
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import load_machine
 from fleet.config.project import ConfigError
+from fleet.loop.run.actions import session_lines
 from fleet.orca import Orca, OrcaError
 from fleet.store import Lease, LeaseSession
 from fleet.store.accounts import AccountKey, AccountUsage, UsageWindow
@@ -176,14 +177,13 @@ def worktree():
 
 
 def brief(repo, number, commit, db):
-    update = f"fleet lease update --db {db} --issue {number} --role reviewer"
     return "\n".join([
         f"/goal Review {repo}#{number} at {commit} and deliver the verdict.",
         "Role: load the reviewer skill.",
         f"You are the reviewer for {repo}#{number} at commit {commit}, in its coder's worktree. Edit nothing.",
-        f"With FLEET_DISPATCH_ID set to your Dispatch ID, run every ten minutes: {update}.",
+        *session_lines(repo, number, "reviewer", db),
         "Finish with one command, which posts the verdict, tells the coder and ends your lease: "
-        f"fleet verdict PUSH|FIX --body-file <findings file> --repo {repo} --issue {number}",
+        "fleet verdict PUSH|FIX --body-file <findings file>",
     ])
 
 

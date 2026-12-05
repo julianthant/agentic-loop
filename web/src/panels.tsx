@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import type { Row } from './lib/model.ts'
-import { accountName, ago, decisions, loopHealth, redRuns, resetOf, until, type AccountsState, type LoopState, type ProjectInfo, type Run } from './lib/panels.ts'
+import { accountName, ago, decisions, loopHealth, mailDecisions, redRuns, resetOf, until, type AccountsState, type LoopState, type Mail, type ProjectInfo, type Run } from './lib/panels.ts'
 
 const card = 'rounded-lg border border-zinc-700 bg-zinc-900 p-4'
 const muted = 'text-xs text-zinc-400'
@@ -80,11 +80,21 @@ export function AccountsPanel({ accounts, error, now, onCheck }: { accounts: Acc
   )
 }
 
-export function DecisionsPanel({ rows, link }: { rows: Row[]; link: (row: Row) => ReactNode }) {
+export function DecisionsPanel({ rows, mail, error, now, link }: {
+  rows: Row[]; mail: Mail[] | null; error?: string; now: number; link: (row: Row) => ReactNode
+}) {
   const list = decisions(rows)
+  const asked = mailDecisions(mail)
+  const count = list.length + asked.length
   return (
-    <Panel title={`Needs a decision · ${list.length}`} loading={false} empty={list.length === 0 ? 'Nothing waits on a decision.' : undefined}>
+    <Panel title={`Needs a decision · ${count}`} error={error} loading={false} empty={count === 0 ? 'Nothing waits on a decision.' : undefined}>
       <ul className="divide-y divide-zinc-800 text-sm">
+        {asked.map((m) => (
+          <li key={m.message_id} className="py-1">
+            <span className="text-zinc-400">{m.kind === 'question' ? 'Question' : 'Failed report'}</span> {m.subject}
+            <span className={`block ${muted}`}>{m.sender} · {ago(m.received_at, now)}{m.forward_id ? ' · sent to the orchestrator' : ' · waiting for the orchestrator tab'}</span>
+          </li>
+        ))}
         {list.map(({ row, step }) => <li key={row.number} className="py-1"><span className="text-zinc-400">{link(row)}</span> {row.title}{step && <span className={`block ${muted}`}>{step}</span>}</li>)}
       </ul>
     </Panel>

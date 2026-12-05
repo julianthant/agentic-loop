@@ -13,6 +13,11 @@ export type Usage = {
 export type AccountsState = Check & { last_checked_at: number | null; usage: Usage[] }
 export type Run = { id: number; name: string; head_branch: string; status: string; conclusion: string | null; event: string; html_url?: string; created_at: string }
 export type ProjectInfo = { repository: string; staging_branch?: string | null; production_branch?: string | null }
+// One mail item the loop forwarded to the orchestrator: a question or a failed final report.
+export type Mail = {
+  message_id: string; kind: string; sender: string; subject: string; body: string
+  received_at: number; forward_id: string | null; answer: string | null
+}
 export type Status = { next_poll_at?: Record<string, number | null> }
 
 export const LOOP_DOWN_AFTER = 120 // seconds without a check, the same limit tracking uses to reopen the loop tab
@@ -55,3 +60,5 @@ export function redRuns(runs: Run[], info: ProjectInfo | undefined) {
 // A ticket waits on a decision when its card says Needs you.
 export const decisions = (rows: Row[]) =>
   rows.filter((r) => r.state === 'open' && (r.card?.stage?.name === 'Needs you')).map((row) => ({ row, step: row.card?.step?.text ?? null }))
+// Forwarded mail waits on a decision until the orchestrator answers it; the loop then relays the answer.
+export const mailDecisions = (mail: Mail[] | null) => (mail ?? []).filter((m) => m.answer == null)

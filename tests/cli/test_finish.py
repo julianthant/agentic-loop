@@ -10,7 +10,9 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from fleet.cli import main
+from fleet.github.client import GitHubError
 from fleet.orca import Orca
+from fleet.orca.adapter import retry_id
 
 REPO = "team/project"
 SESSION = {"FLEET_REPO": REPO, "FLEET_ISSUE": "15", "FLEET_DISPATCH_ID": "ctx_one",
@@ -100,9 +102,22 @@ def checkout():
     return [worktree("/checkouts/project", "main", "b" * 40, main=True), worktree("/checkouts/project-wt/finish")]
 
 
-def invoke(module, tracking, orca, *args, **env):
+class FakeGitHub:
+    def __init__(self, fail=None):
+        self.deleted = []
+        self.fail = fail
+
+    def delete_branch(self, repo, branch, project_root):
+        if self.fail:
+            raise GitHubError(self.fail)
+        self.deleted.append((repo, branch, str(project_root)))
+        return True
+
+
+def invoke(module, tracking, orca, *args, github=None, **env):
     out, err = io.StringIO(), io.StringIO()
     with (patch.dict(os.environ, SESSION | env, clear=True), patch("fleet.cli.track.urlopen", tracking),
+          patch("fleet.cli.finish.GitHub", lambda: github or FakeGitHub()),
           patch(f"fleet.cli.{module}.Orca", lambda timeout: Orca(orca, timeout=timeout)),
           redirect_stdout(out), redirect_stderr(err)):
         code = main([module, *args])
@@ -130,7 +145,7 @@ class FinishCommandTest(unittest.TestCase):
         self.assertEqual(orca.verbs(), ["worktree list", "orchestration send", "worktree list", "terminal create"])
         send = orca.calls[1]
         for flag, value in (("--type", "worker_done"), ("--outcome", "succeeded"), ("--dispatch-id", "ctx_one"),
-                            ("--task-id", "task_one"), ("--retry-request", f"fleet-finish:{REPO}#15:ctx_one")):
+                            ("--task-id", "task_one"), ("--retry-request", retry_id(f"fleet-finish:{REPO}#15:ctx_one"))):
             self.assertEqual(send[send.index(flag) + 1], value)
         create = orca.calls[3]
         self.assertEqual(create[create.index("--worktree") + 1], "path:/checkouts/project")
@@ -148,6 +163,29 @@ class FinishCommandTest(unittest.TestCase):
         self.assertFalse(tracking.lease)
         self.assertEqual(orca.verbs().count("orchestration send"), 1)
         self.assertEqual(orca.verbs()[-1], "terminal create")
+
+    def test_the_remote_task_branch_is_deleted_only_while_it_holds_the_merged_head(self):
+        github = FakeGitHub()
+        tracking = FakeTracking(pull(), heads={"task/cli/finish": HEAD})
+        code, out, _ = invoke("finish", tracking, FakeOrcaCli(checkout()), github=github, FLEET_PROJECT="/checkouts/project")
+        self.assertEqual(code, 0)
+        self.assertEqual(github.deleted, [(REPO, "task/cli/finish", "/checkouts/project")])
+        self.assertIn("remote branch task/cli/finish deleted", out)
+        for heads in ({}, {"task/cli/finish": "d" * 40}):
+            with self.subTest(heads=heads):
+                github = FakeGitHub()
+                code, out, _ = invoke("finish", FakeTracking(pull(), heads=heads), FakeOrcaCli(checkout()), github=github)
+                self.assertEqual((code, github.deleted), (0, []))
+        self.assertIn("remote branch task/cli/finish kept: its head is not the merged head", out)
+
+    def test_a_failed_branch_delete_sends_no_report_and_a_rerun_finishes(self):
+        tracking, orca = FakeTracking(pull(), heads={"task/cli/finish": HEAD}), FakeOrcaCli(checkout())
+        code, _, err = invoke("finish", tracking, orca, github=FakeGitHub(fail="Forbidden"))
+        self.assertEqual(code, 1)
+        self.assertIn("Forbidden", err)
+        self.assertNotIn("orchestration send", orca.verbs())
+        self.assertEqual(self.finish(tracking, orca)[0], 0)
+        self.assertEqual(orca.verbs().count("orchestration send"), 1)
 
     def test_an_unpublished_branch_head_is_kept_and_reported(self):
         tracking = FakeTracking(pull(sha="c" * 40), heads={"task/cli/finish": "c" * 40})

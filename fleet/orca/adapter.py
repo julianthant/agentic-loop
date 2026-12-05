@@ -61,7 +61,7 @@ class Orca:
         receipt = self.call(
             "orchestration", "worker-start", "--spec", brief, "--worktree", f"path:{worktree}",
             "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
-            "--retry-request", request, *(("--run", run) if run else ()), "--full",
+            "--retry-request", retry_id(request), *(("--run", run) if run else ()), "--full",
         )
         terminals = [effect.get("id") for effect in receipt.get("effects") or []
                      if effect.get("kind") == "terminal" and effect.get("role") == "agent" and effect.get("id")]
@@ -101,9 +101,12 @@ class Orca:
             raise OrcaError("terminal create receipt lacks a handle")
         return handle
 
-    def read_mail(self):
-        """Take this tab's oldest unread batch from its bound Run; Orca marks the batch handled."""
-        return self.call("orchestration", "check", "--full").get("messages") or []
+    def read_mail(self, *, request):
+        """Take this tab's oldest unread batch from its bound Run; Orca marks the batch handled.
+
+        A repeat with the same request key returns the same batch, so a read lost before it was used can be taken again.
+        """
+        return self.call("orchestration", "check", "--full", "--retry-request", retry_id(request)).get("messages") or []
 
     def send_mail(self, *, to, kind, subject, body, request):
         """Send once per request key; a repeat replays the first send. Return the message id."""
@@ -157,7 +160,7 @@ class Orca:
             if error.code != "selector_not_found":
                 raise
         self.call("worktree", "create", "--repo", f"path:{repo}", "--name", branch, "--branch", branch,
-                  "--base-branch", base, "--no-parent", "--setup", "skip", "--retry-request", request)
+                  "--base-branch", base, "--no-parent", "--setup", "skip", "--retry-request", retry_id(request))
         return self._ticket_worktree(branch)
 
     def _ticket_worktree(self, branch):

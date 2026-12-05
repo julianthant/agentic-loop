@@ -108,6 +108,15 @@ class LoopTabTest(SupervisorCase):
         self.assertEqual(len(self.calls("open_terminal")), 1)
         self.assertEqual(self.accounts.check_state("loop_tab")["result"]["terminal"], "term_plain_1")
 
+    def test_a_retried_open_never_adopts_an_earlier_outage_tab(self):
+        self.tick()  # the first outage opens term_plain_1; its loop checks, then dies and leaves the tab
+        self.loop_checked(self.clock.now)
+        self.orca.fail_next("open_terminal")
+        self.tick(200)  # the second outage's open fails
+        self.tick()
+        self.assertEqual(len(self.calls("open_terminal")), 3)
+        self.assertEqual(self.accounts.check_state("loop_tab")["result"]["terminal"], "term_plain_2")
+
     def test_an_unconfirmed_open_with_no_tab_opens_again_but_not_while_orca_is_unreadable(self):
         self.orca.fail_next("open_terminal")
         self.tick()

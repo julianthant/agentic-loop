@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from time import time
@@ -50,6 +51,19 @@ def read_claim(agent):
     return tuple(words[1:]) if len(words) == 5 and words[0] == "claim" else None
 
 
+def claimed_seat(agent, accounts, tier):
+    """The seat an earlier, unfinished start claimed on the card, so a rerun records the worker's seat; else None."""
+    claim = read_claim(agent)
+    if claim is None:
+        return None
+    token, host, route, tag = claim
+    for account in accounts:
+        if (account.key.host, account.key.agent) == (host, route.split("/")[0]) and \
+                account_tag(account.key.account) == tag:
+            return Seat(host, account.key.account, route, tier, token)
+    return None  # the claimed account is gone from the configuration: claim again
+
+
 def request_key(project, action, *, seat=None, lease=None):
     """Orca replays a worker start for a repeated key, so a rerun after a crash finds the first worker.
 
@@ -60,15 +74,33 @@ def request_key(project, action, *, seat=None, lease=None):
     return f"fleet:{project.repository}#{action.issue}:{action.role}:{life}"
 
 
+def session_env(repository, issue, role, database):
+    """The prefix a started session runs every fleet command under, so no session verb needs an argument.
+
+    Orca sets no variables for a started worker, so the brief carries them; the project root holds the database.
+    """
+    database = Path(database).absolute()
+    names = {"REPO": repository, "ISSUE": issue, "ROLE": role, "DB": database, "PROJECT": database.parent.parent}
+    return shlex.join(["env", *(f"FLEET_{name}={value}" for name, value in names.items())]) + \
+        " FLEET_DISPATCH_ID=<your Dispatch ID>"
+
+
+def session_lines(repository, issue, role, database):
+    prefix = session_env(repository, issue, role, database)
+    return [
+        f"Run every fleet command as `{prefix} fleet <verb> ...`, with your Dispatch ID from Orca filled in.",
+        f"Every ten minutes run: `{prefix} fleet lease update`.",
+    ]
+
+
 def worker_brief(project, info, *, restarted):
-    lease = (f"fleet lease update --db {project.database} --issue {info.issue} --role coder "
-             "with FLEET_DISPATCH_ID set to your Dispatch ID")
     progress = project.root / "roadmap" / "tickets" / str(info.issue) / "progress.md"
     lines = [
         f"/goal Implement {project.repository}#{info.issue} and merge it with green CI.",
         "Role: load the worker skill.",
         f"You are the coder for {project.repository}#{info.issue}: {info.title}",
-        f"Work on branch {info.branch} in this worktree. Every ten minutes run: {lease}.",
+        f"Work on branch {info.branch} in this worktree.",
+        *session_lines(project.repository, info.issue, "coder", project.database),
         f"Keep your progress in {progress}.",
     ]
     if restarted:

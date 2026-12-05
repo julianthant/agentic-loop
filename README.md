@@ -34,9 +34,8 @@ per red staging or production run; `fleet install` writes its launchd entry. See
 ## Lease heartbeat
 
 Run `fleet lease update` from a Fleet session to refresh its lease in the project database.
-Set `FLEET_DB` (the database path), `FLEET_ISSUE`, `FLEET_ROLE` and `FLEET_DISPATCH_ID`;
-the loop's worker brief names the database, issue and role and asks the session to set its
-Dispatch ID. Orca supplies `ORCA_TERMINAL_HANDLE`. Use `--db`, `--issue`,
+It reads `FLEET_DB` (the database path), `FLEET_ISSUE`, `FLEET_ROLE` and `FLEET_DISPATCH_ID`;
+Orca supplies `ORCA_TERMINAL_HANDLE`. Use `--db`, `--issue`,
 or `--role` to select the database or row explicitly. The row must exist and its
 dispatch and terminal must match the running session.
 
@@ -46,8 +45,11 @@ does not find the lease still dead and restart the new session again.
 
 ## Session commands
 
-A coder or reviewer session gets `FLEET_REPO`, `FLEET_ISSUE` and `FLEET_ROLE` from the loop;
-`--repo`, `--issue` and `--role` override them. Each command returns within seconds.
+Orca sets no variables for a worker it starts, so the brief of a coder the loop starts, or of a
+reviewer `fleet review` starts, gives the prefix to run every fleet command under:
+`env FLEET_REPO=… FLEET_ISSUE=… FLEET_ROLE=… FLEET_DB=… FLEET_PROJECT=… FLEET_DISPATCH_ID=<its Dispatch ID>`.
+With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dispatch` or
+`--project`; those options still override the variables. Each command returns within seconds.
 
 - `fleet track --state <state> --step <text>` writes the session's lease stage, then the card's
   Agent state and Step, through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`), which

@@ -62,7 +62,7 @@ export default function App() {
             <LoopPanel loop={store.loop} error={errors.loop} now={now} onCheck={() => void check('loop')} />
             <AccountsPanel accounts={store.accounts} error={errors.accounts} now={now} onCheck={() => void check('accounts')} />
           </div>
-          <DecisionsPanel rows={rows} link={link} />
+          <DecisionsPanel rows={rows} mail={store.decisions} error={errors.decisions} now={now} link={link} />
           <p className="text-sm text-zinc-300">Remaining <b>{remaining(rows)}</b> open · Strays <b className={lost.length ? 'text-amber-400' : ''}>{lost.length}</b> <span className="text-zinc-500">(should be 0)</span></p>
           {lost.length > 0 && (
             <section aria-label="Strays" className="rounded-md border border-amber-500/50 p-3">

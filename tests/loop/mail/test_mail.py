@@ -7,6 +7,7 @@ from fleet.loop.mail import ORCHESTRATOR_TAB, check_mail, sort_mail
 from fleet.orca import OrcaError
 from fleet.orca.fake import FakeOrca
 from fleet.store import DecisionsStore
+from fleet.store.accounts import AccountsStoreError
 
 
 def message(id, type, *, outcome=None, thread=None, body="text"):
@@ -74,7 +75,10 @@ class MailTest(TestCase):
         self.check(message("a1", "status", thread=forward_id, body="Yes"),
                    message("a2", "status", thread=forward_id, body="Second answer"))
         self.check()
-        self.assertEqual([(reply["message_id"], reply["body"]) for reply in self.calls("reply")], [("m1", "Yes")])
+        [reply] = self.calls("reply")
+        self.assertEqual(reply["message_id"], "m1")
+        self.assertTrue(reply["body"].endswith("\n\nYes"))
+        self.assertIn("replaces any decision you made yourself", reply["body"])
         self.assertEqual(self.store.list_decisions(), [])
 
     def test_restart_after_a_failed_relay_neither_drops_nor_repeats_it(self):
@@ -102,6 +106,35 @@ class MailTest(TestCase):
         requests = [reply["request"] for reply in self.calls("reply")]
         self.assertEqual(len(set(requests)), 1)  # Orca replays a repeated key instead of replying twice
         self.assertEqual(self.store.list_decisions(), [])
+
+    def test_a_crash_before_the_batch_is_stored_replays_it_on_the_next_check(self):
+        class Crash(BaseException):
+            pass
+
+        add = self.store.add
+        self.store.add = lambda decision: (_ for _ in ()).throw(Crash())
+        with self.assertRaises(Crash):
+            self.check(message("m1", "question"))
+        self.store.add = add
+        restarted = FakeOrca()  # a new loop process: same store, same Orca with its read replays
+        restarted.titles, restarted.reads = self.orca.titles, self.orca.reads
+        self.orca = restarted
+        self.check()
+        self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m1"])
+        self.check(message("m2", "question"))  # once stored, the next check takes a fresh batch
+        self.assertEqual(len(self.store.list_decisions()), 2)
+        reads = [call["request"] for call in self.calls("read_mail")]
+        self.assertEqual(len(reads), 2)
+        self.assertNotEqual(*reads)
+
+    def test_a_failed_store_write_keeps_the_read_open_for_a_replay(self):
+        add = self.store.add
+        self.store.add = lambda decision: (_ for _ in ()).throw(AccountsStoreError("database is locked"))
+        self.check(message("m1", "question"), message("m2", "question"))
+        self.assertEqual(self.store.list_decisions(), [])
+        self.store.add = add
+        self.check()
+        self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m1", "m2"])
 
     def test_an_answer_for_a_finished_sender_leaves_the_list(self):
         self.check(message("m1", "question"))

@@ -115,6 +115,46 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(runner.calls[0][0], "/opt/orca")
         self.assertEqual(runner.calls[0][-3:], ["--environment", "host2", "--json"])
 
+    def test_ping_uses_a_short_timeout(self):
+        timeouts = []
+        runner = Runner(ok({}))
+        Orca(lambda argv, timeout: (timeouts.append(timeout), runner(argv, timeout))[1]).ping(timeout=5)
+        self.assertEqual((runner.calls[0], timeouts), (["orca", "status", "--json"], [5]))
+
+
+def fail(code):
+    return 1, json.dumps({"ok": False, "error": {"code": code}})
+
+
+SHOW = ["orca", "worktree", "show", "--worktree", "branch:task/a", "--json"]
+
+
+class WorktreeTest(unittest.TestCase):
+    def ensure(self, runner):
+        return Orca(runner).ensure_worktree(repo="/repo", branch="task/a", base="main", request="r1")
+
+    def test_an_existing_worktree_is_returned_and_never_recreated(self):
+        runner = Runner(ok({"worktree": {"path": "/wt/a", "isMainWorktree": False}}))
+        self.assertEqual(self.ensure(runner), "/wt/a")
+        self.assertEqual(runner.calls, [SHOW])
+
+    def test_a_missing_worktree_is_created_once_from_base(self):
+        runner = Runner(fail("selector_not_found"), ok({}), ok({"worktree": {"path": "/wt/a"}}))
+        self.assertEqual(self.ensure(runner), "/wt/a")
+        self.assertEqual(runner.calls[1], [
+            "orca", "worktree", "create", "--repo", "path:/repo", "--name", "task/a", "--branch", "task/a",
+            "--base-branch", "main", "--no-parent", "--setup", "skip", "--retry-request", "r1", "--json"])
+
+    def test_other_show_failures_create_nothing(self):
+        runner = Runner(fail("runtime_timeout"))
+        with self.assertRaises(OrcaError):
+            self.ensure(runner)
+        self.assertEqual(runner.calls, [SHOW])
+
+    def test_the_main_checkout_is_never_a_ticket_worktree(self):
+        with self.assertRaises(OrcaError):
+            self.ensure(Runner(ok({"worktree": {"path": "/repo", "isMainWorktree": True}})))
+
 
 class ResultTest(unittest.TestCase):
     def assert_fails(self, reply):

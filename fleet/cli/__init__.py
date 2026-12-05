@@ -20,6 +20,11 @@ def main(argv=None):
 
     accounts.add_parser(verbs)
     serve.add_parser(verbs)
+
+    from fleet.cli import loop
+
+    loop.add_parser(verbs)
+
     from fleet.cli import ticket
 
     ticket.add_parser(verbs)
@@ -34,6 +39,8 @@ def main(argv=None):
         return args.run_accounts(args)
     if args.verb == "serve":
         return args.run_serve(args)
+    if args.verb == "loop":
+        return args.run_loop(args)
     if args.verb == "lease":
         return lease.update(args)
     if args.verb == "ticket":

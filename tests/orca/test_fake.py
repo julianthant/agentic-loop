@@ -48,6 +48,19 @@ class FakeOrcaTest(unittest.TestCase):
         handle = orca.open_terminal(worktree="/r", title="fleet loop", command="fleet loop")
         self.assertEqual(orca.titles[handle], "fleet loop")
 
+    def test_a_down_host_fails_every_call(self):
+        orca = FakeOrca()
+        orca.ping()
+        orca.down = True
+        for call in (orca.ping, lambda: orca.send_text("term_1", "hi")):
+            with self.assertRaises(OrcaError):
+                call()
+
+    def test_the_same_branch_gives_the_same_worktree(self):
+        orca = FakeOrca()
+        first = orca.ensure_worktree(repo="/r", branch="task/a", base="main", request="k")
+        self.assertEqual(orca.ensure_worktree(repo="/r", branch="task/a", base="main", request="k2"), first)
+
 
 if __name__ == "__main__":
     unittest.main()

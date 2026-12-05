@@ -1,0 +1,215 @@
+import threading
+import time
+import unittest
+
+from fleet.loop.run import INTERVAL, Loop
+from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.jobs import Jobs, retry_delay
+from fleet.orca.fake import FakeOrca
+from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
+
+from .support import MACHINE, LoopCase, row
+
+
+class CrashAfterStart(FakeOrca):
+    """Starts the worker, then dies before the loop records it, once."""
+
+    crashed = False
+
+    def start_worker(self, **fields):
+        started = super().start_worker(**fields)
+        if not self.crashed:
+            self.crashed = True
+            raise RuntimeError("crashed after start")
+        return started
+
+
+class HangingOrca(FakeOrca):
+    def __init__(self):
+        super().__init__()
+        self.release = threading.Event()
+
+    def ensure_worktree(self, **fields):
+        self.release.wait(10)
+        return super().ensure_worktree(**fields)
+
+
+class StartTest(LoopCase):
+    def test_start_claims_starts_one_titled_worker_and_opens_its_lease(self):
+        result = self.check()
+        orca = self.orcas["mac"]
+        self.assertEqual([action["state"] for action in result["actions"]], ["started"])
+        self.assertEqual(len(orca.workers), 1)
+        self.assertEqual(orca.workers[0]["worktree"], "/checkouts/mac-worktrees/task/a")
+        self.assertEqual(orca.titles[orca.workers[0]["terminal"]], "#1 coder · gpt-sol")
+        start = next(fields for name, fields in orca.calls if name == "start_worker")
+        self.assertTrue(start["brief"].startswith("/goal "))
+        [lease] = self.leases()
+        self.assertEqual((lease.issue, lease.role, lease.session.dispatch), (1, "coder", "ctx_1"))
+        self.assertEqual(self.tracking.cards[0], (1, "stage", "Coding"))
+        self.assertEqual(self.tracking.cards[-1], (1, "status", "In Progress"))
+
+    def test_a_crash_between_claim_and_start_leaves_one_worker_after_a_rerun(self):
+        self.orcas["mac"].fail_next("ensure_worktree")
+        self.check()
+        self.assertEqual((self.orcas["mac"].workers, self.leases()), ([], []))
+        self.assertIn((1, "stage", "Coding"), self.tracking.cards)
+        self.clock.now += 61
+        self.check()
+        self.assertEqual(len(self.orcas["mac"].workers), 1)
+        self.assertEqual(len(self.leases()), 1)
+
+    def test_a_crash_between_start_and_lease_leaves_one_worker_after_a_rerun(self):
+        self.orcas["mac"] = orca = CrashAfterStart()
+        self.loop.orcas["mac"] = orca
+        self.check()
+        self.assertEqual((len(orca.workers), self.leases()), (1, []))
+        self.assertEqual(self.check()["actions"][0]["state"], "waiting")
+        self.clock.now += 61
+        self.check()
+        self.assertEqual(len(orca.workers), 1)
+        self.assertEqual([lease.session.dispatch for lease in self.leases()], ["ctx_1"])
+
+    def test_a_hanging_job_does_not_delay_the_next_check(self):
+        orca = self.loop.orcas["mac"] = HangingOrca()
+        self.addCleanup(orca.release.set)
+        began = time.monotonic()
+        self.loop.check()
+        second = self.loop.check()
+        self.assertLess(time.monotonic() - began, 2)
+        self.assertEqual(second["actions"][0]["state"], "running")
+        orca.release.set()
+        self.jobs.wait(5)
+        self.assertEqual(len(orca.workers), 1)
+
+    def test_no_free_route_waits(self):
+        self.tracking.rows = [row(body="Tier: top")]
+        result = self.check()
+        self.assertTrue(result["actions"][0]["state"].startswith("waiting: "))
+        self.assertEqual(self.orcas["mac"].workers, [])
+
+    def test_one_free_seat_goes_to_one_ticket(self):
+        self.loop.machine = MACHINE | {"limits": {"acct-mac": {"sessions": 1}}}
+        self.tracking.rows = [row(1), row(2, body="Branch: task/b")]
+        states = [action["state"] for action in self.check()["actions"]]
+        self.assertEqual(states[0], "started")
+        self.assertTrue(states[1].startswith("waiting: "))
+
+
+class LeaseTest(LoopCase):
+    def test_an_old_lease_gets_one_prompt(self):
+        self.open_lease(age=11 * 60)
+        self.check()
+        self.assertEqual([name for name, _ in self.orcas["mac"].calls if name == "send_text"], ["send_text"])
+        self.assertIsNotNone(self.leases()[0].prompted_at)
+        self.check()
+        self.assertEqual(len([name for name, _ in self.orcas["mac"].calls if name == "send_text"]), 1)
+
+    def test_a_prompt_is_not_dropped_behind_a_start_at_the_same_attempt(self):
+        orca = self.loop.orcas["mac"] = HangingOrca()
+        self.addCleanup(orca.release.set)
+        self.loop.check()
+        self.open_lease(age=11 * 60)
+        self.assertEqual([action["state"] for action in self.loop.check()["actions"]], ["started"])
+        deadline = time.monotonic() + 5
+        while self.leases()[0].prompted_at is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertIsNotNone(self.leases()[0].prompted_at)
+
+    def test_a_dead_coder_restarts_in_its_worktree_and_a_usage_limit_holds_its_account(self):
+        self.accounts.record_pass({AccountKey("mac", "codex", name): UsageReading(time.time(), ())
+                                   for name in ("acct-mac", "acct-mac-2")}, now=time.time())
+        self.open_lease(age=16 * 60)
+        self.orcas["mac"].screens["term_old_1"] = ["You've hit your usage limit."]
+        self.check()
+        orca = self.orcas["mac"]
+        self.assertEqual(orca.workers, [])
+        self.assertEqual([account.reason for account in self.accounts.list_accounts()], ["quota hold", None])
+        self.clock.now += 61
+        self.check()
+        self.assertIn(("stop_worker", {"dispatch": "ctx_old_1"}), orca.calls)
+        [lease] = self.leases()
+        self.assertEqual((lease.restarts, lease.session.dispatch), (1, "ctx_1"))
+        self.assertLess(lease.age_seconds, 60)
+        brief = next(fields["brief"] for name, fields in orca.calls if name == "start_worker")
+        self.assertIn("continue from its next step", brief)
+        self.assertEqual(lease.session.account, "acct-mac-2")
+        self.check()
+        self.assertEqual(len(orca.workers), 1)
+
+
+class HostTest(LoopCase):
+    hosts = ("mac", "pc")
+
+    def test_a_down_host_is_skipped_and_recorded_once(self):
+        self.orcas["pc"].down = True
+        self.open_lease(host="pc", age=11 * 60)
+        first = self.check()
+        self.clock.now += 61
+        second = self.check()
+        self.assertEqual((first["hosts_down"], second["hosts_down"]), (["pc"], ["pc"]))
+        self.assertEqual(second["actions"][0]["state"], "skipped: host down")
+        self.assertEqual([log for log in self.logs if "pc" in log], ["fleet loop: host pc does not answer; skipping it"])
+        self.orcas["pc"].down = False
+        self.clock.now += 121
+        self.check()
+        self.assertEqual(self.check()["hosts_down"], [])
+
+
+    def test_tickets_start_only_on_the_local_host(self):
+        self.tracking.rows = [row(2)]
+        # The remote account has more usage left, so only the local-host rule keeps the start off it.
+        self.accounts.record_pass({
+            AccountKey("mac", "codex", "acct-mac"): UsageReading(time.time(), (UsageWindow("5h", 50, None),)),
+            AccountKey("pc", "codex", "acct-pc"): UsageReading(time.time(), ()),
+        }, now=time.time())
+        self.check()
+        self.assertEqual((len(self.orcas["mac"].workers), self.orcas["pc"].workers), (1, []))
+
+
+class ForceCheckTest(LoopCase):
+    def test_a_force_check_runs_before_the_interval(self):
+        loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, log=self.logs.append)
+        stop = threading.Event()
+        runner = threading.Thread(target=loop.run, args=(stop,), kwargs={"poll": 0.01})
+        runner.start()
+        self.addCleanup(runner.join)
+        self.addCleanup(stop.set)
+        deadline = time.monotonic() + 5
+        while self.accounts.check_state("loop")["result"] is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        first = self.accounts.check_state("loop")["result"]
+        request = self.accounts.request_check("loop")["request_id"]
+        while self.accounts.check_state("loop")["pending"] and time.monotonic() < deadline:
+            time.sleep(0.01)
+        state = self.accounts.check_state("loop")
+        self.assertFalse(state["pending"])
+        self.assertEqual(state["result"]["request_id"], request)
+        self.assertLess(state["result"]["checked_at"], first["checked_at"] + INTERVAL)
+
+
+class PartsTest(unittest.TestCase):
+    def test_retries_after_1_2_4_8_then_every_15_minutes(self):
+        self.assertEqual([retry_delay(n) for n in range(1, 8)], [60, 120, 240, 480, 900, 900, 900])
+
+    def test_a_failed_job_waits_then_runs_again(self):
+        now = [0]
+        jobs = Jobs(clock=lambda: now[0])
+        jobs.submit("k", lambda: 1 / 0)
+        jobs.wait(5)
+        self.assertEqual((jobs.state("k"), jobs.submit("k", lambda: None)), ("waiting", False))
+        now[0] = 60
+        self.assertTrue(jobs.submit("k", lambda: None))
+
+    def test_issue_rows_become_tickets(self):
+        body = "Tier: hard\nKind: UI\nBranch: `task/x`"
+        ticket, info = read_ticket(row(7, status="Todo", body=body) | {
+            "blocked_by": [{"number": 3, "state": "OPEN"}, {"number": 4, "state": "CLOSED"}],
+            "pull_request": {"head": {"sha": "abc"}}})
+        self.assertEqual((ticket.tier, ticket.open_blockers, ticket.head, ticket.card), ("hard", (3,), "abc", "Todo"))
+        self.assertEqual((info.kind, info.branch), ("ui", "task/x"))
+        self.assertEqual(read_ticket({"number": 2, "state": "open"})[1].branch, "task/2")
+
+
+if __name__ == "__main__":
+    unittest.main()

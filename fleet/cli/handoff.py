@@ -10,7 +10,8 @@ from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
 from fleet.loop.run import actions
-from fleet.loop.run.actions import Seat
+from fleet.loop.run.actions import Seat, launch_worker
+from fleet.loop.run.binding import require_run
 from fleet.store import LeaseSession, open_project
 
 
@@ -56,15 +57,15 @@ def ticket(c, number, role, dispatch, handoff):
             raise Refused(f"#{number} has no coder lease, so a reviewer has no model to differ from")
         coder_route = leases["coder"].session.route
     seat = successor_seat(c, lease, info.kind, coder_route)
+    run = require_run(c.accounts)
     old = lease.session
     worktree = c.orca().ensure_worktree(repo=c.project.hosts[seat.host], branch=info.branch,
                                         base=c.project.base_branch,
                                         request=f"fleet:{c.project.repository}#{number}:{role}:worktree")
-    agent, model, effort = seat.route.split("/")
     # Keyed by the old session, so a rerun of this handoff finds the first successor.
-    started = c.orca().start_worker(
-        worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
-        brief=successor_brief(c.project, info, lease, path), title=f"#{number} {role} · {model}",
+    started = launch_worker(
+        c.orca(), c.machine, seat, run=run, worktree=worktree,
+        brief=successor_brief(c.project, info, lease, path), title=f"#{number} {role}",
         request=f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}",
     )
     session = LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route, seat.tier)

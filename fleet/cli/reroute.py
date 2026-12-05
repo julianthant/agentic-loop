@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from fleet.cli.restart import restart
 from fleet.cli.start import Refused, add_common, coder_lease, route_arg
+from fleet.loop.run.binding import require_run
 from fleet.store import open_project
 
 
@@ -22,6 +23,7 @@ def reroute(c, number, *, tier=None, route=None):
     lease = coder_lease(c, number)
     if lease is None:
         raise Refused(f"#{number} has no coder; use fleet start --route")
+    require_run(c.accounts)
     if route is not None:
         c.tracking.write_card(c.project.repository, number, "agent", route)
     # The lease row carries the tier and route, so the loop's later restarts keep the new tier.

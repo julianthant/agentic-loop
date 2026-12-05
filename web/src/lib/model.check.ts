@@ -50,7 +50,7 @@ assert.deepEqual(s.milestones['o/p'].map((m) => m.number), [1, 2])
 // Spans, ages and countdowns: a target in the past reads "due"; a loop with no check for over two minutes is down.
 assert.deepEqual([span(5), span(120), span(7200), span(259200)], ['5s', '2m', '2h', '3d'])
 assert.deepEqual([ago(90, 100), ago(null, 100), until(130, 100), until(100, 100), until(null, 100)], ['10s ago', 'never', 'in 30s', 'due', '—'])
-const res = (checked_at: number) => ({ request_id: 0, pending: false, result: { checked_at, next_check_at: checked_at + 60, actions: [], hosts_down: [] } })
+const res = (checked_at: number, paused = false) => ({ request_id: 0, pending: false, result: { checked_at, next_check_at: checked_at + 60, actions: [], hosts_down: [], paused } })
 assert.equal(loopHealth(res(100), 160).up, true)
 assert.equal(loopHealth(res(100), 221).up, false)
 assert.equal(loopHealth(null, 0).up, false)
@@ -63,6 +63,7 @@ assert.equal(resetOf(U({ quota_until: 50 }), 100), null)
 let c = apply(emptyStore, 'accounts', null, { request_id: 1, pending: false, result: null, last_checked_at: 10, usage: [U({})] })
 c = apply(c, 'accounts_check', null, { request_id: 2, pending: true, result: null })
 assert.deepEqual([c.accounts?.pending, c.accounts?.usage.length, c.accounts?.last_checked_at], [true, 1, 10])
+assert.equal(apply(emptyStore, 'loop_check', null, res(5, true)).loop?.result?.paused, true)
 assert.equal(apply(emptyStore, 'loop_check', null, res(5)).loop?.result?.checked_at, 5)
 
 // Red CI holds until a later green run on the same branch; PR runs and cancelled runs are ignored.

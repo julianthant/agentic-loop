@@ -3,6 +3,8 @@
 from time import gmtime, strftime
 
 from fleet.cli.start import add_common, pick
+from fleet.loop.run.actions import launch_worker
+from fleet.loop.run.binding import require_run
 
 
 def add_parser(verbs):
@@ -28,12 +30,11 @@ def start_role(c, role, *, key, title, brief):
     route = c.machine["roles"][role]
     # shortcut: these sessions hold no lease, so later seat picks do not count them; add a lease role if seats run short.
     seat = pick(c, role, "backend", override=route)
-    agent, model, effort = route.split("/")
-    started = c.orca().start_worker(
-        worktree=c.project.hosts[c.host], agent=agent, model=model, effort=None if effort == "-" else effort,
-        brief=brief, title=f"{title} · {model}", request=f"fleet:{c.project.repository}{key}",
+    started = launch_worker(
+        c.orca(), c.machine, seat, run=require_run(c.accounts), worktree=c.project.hosts[c.host],
+        brief=brief, title=title, request=f"fleet:{c.project.repository}{key}",
     )
-    return {"role": role, "route": route, "account": seat.account, **started}
+    return {"role": role, "route": seat.route, "account": seat.account, **started}
 
 
 def today():

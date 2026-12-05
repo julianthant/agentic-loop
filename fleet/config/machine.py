@@ -50,7 +50,7 @@ def load_machine(environ=os.environ):
     """Return tiers and roles with the spec defaults, plus accounts and limits, from config.toml."""
     path = config_dir(environ) / "config.toml"
     config = read_toml(path) if path.is_file() else {}
-    for key in ("tiers", "roles", "accounts", "limits"):
+    for key in ("tiers", "roles", "accounts", "limits", "loop"):
         if not isinstance(config.get(key, {}), dict):
             raise ConfigError(f"{path}: '{key}' must be a table")
     tiers = {**DEFAULT_TIERS, **config.get("tiers", {})}
@@ -63,9 +63,29 @@ def load_machine(environ=os.environ):
     for name, value in roles.items():
         for route in value if isinstance(value, list) else [value]:
             check_route(path, f"roles.{name}", route)
+    limits = config.get("limits", {})
+    for name, rule in limits.items():
+        key = f"limits.{name}"
+        if not isinstance(rule, dict):
+            raise ConfigError(f"{path}: '{key}' must be a table")
+        if "sessions" in rule and (type(rule["sessions"]) is not int or rule["sessions"] < 0):
+            raise ConfigError(f"{path}: '{key}.sessions' must be a nonnegative integer")
+        if "opus_as" in rule:
+            override = rule["opus_as"]
+            if not isinstance(override, str):
+                raise ConfigError(f"{path}: '{key}.opus_as' must be a model/effort string")
+            check_route(path, f"{key}.opus_as", f"claude/{override}")
+    paused = config.get("loop", {}).get("paused", False)
+    if type(paused) is not bool:
+        raise ConfigError(f"{path}: 'loop.paused' must be a boolean")
     return {
         "tiers": tiers,
         "roles": roles,
         "accounts": config.get("accounts", {}),
-        "limits": config.get("limits", {}),
+        "limits": limits,
+        "paused": paused,
     }
+
+
+def orca_account(machine, name):
+    return machine["accounts"].get(name, {}).get("orca_id", name)

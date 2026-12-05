@@ -18,9 +18,12 @@ class LoopStartupTest(unittest.TestCase):
             root = Path(folder)
             project = Project("example-org/example-app", root, root / "project.sqlite3", "main", {"local": str(root)})
             run = {"run": {"id": "run_fleet"}}
-            runner = Runner(ok(run), ok(run), ok({}), ok(run), ok({}))
+            first = {"run": {"id": "run_fleet", "coordinator_handle": "pane-first"}}
+            second = {"run": {"id": "run_fleet", "coordinator_handle": "pane-second"}}
+            runner = Runner(ok(run), ok(first), ok({}), ok(second), ok({}))
             with (
                 patch.dict(os.environ, {"FLEET_CONFIG_DIR": folder, "ORCA_TERMINAL_HANDLE": "pane-first"}),
+                patch.object(Path, "home", return_value=root),
                 patch("fleet.cli.loop.projects_at", return_value=[project]),
                 patch("fleet.cli.loop.Orca", return_value=Orca(runner)),
                 patch("fleet.cli.loop.Loop") as loop,
@@ -36,7 +39,8 @@ class LoopStartupTest(unittest.TestCase):
                 loop.return_value.run.side_effect = check
                 self.assertEqual(main(["loop", folder, "--paused"]), 0)
                 os.environ["ORCA_TERMINAL_HANDLE"] = "pane-second"
-                self.assertEqual(main(["loop", folder, "--paused"]), 0)
+                (root / "config.toml").write_text("[loop]\npaused = true\n", encoding="utf-8")
+                self.assertEqual(main(["loop", folder]), 0)
             self.assertEqual([argv[2] for argv in runner.calls if argv[1] == "orchestration"],
                              ["run-create", "run-use", "run-use"])
 

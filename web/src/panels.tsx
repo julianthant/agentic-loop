@@ -30,13 +30,14 @@ function CheckNow({ pending, onClick }: { pending: boolean; onClick: () => void 
 export function LoopPanel({ loop, error, now, onCheck }: { loop: LoopState | null; error?: string; now: number; onCheck: () => void }) {
   const health = loopHealth(loop, now)
   const result = loop?.result
+  const status = !health.up ? 'Down' : result?.paused ? 'Paused' : 'Running'
   return (
     <Panel title="Loop" error={error} loading={!loop} aside={<CheckNow pending={!!loop?.pending} onClick={onCheck} />}
       empty={loop && !result ? 'The loop has not checked yet. Start it with `fleet loop`.' : undefined}>
       {result && (
         <>
           <p className="text-sm">
-            <b className={health.up ? 'text-emerald-400' : 'text-red-400'}>{health.up ? 'Running' : 'Down'}</b>
+            <b className={!health.up ? 'text-red-400' : result.paused ? 'text-amber-400' : 'text-emerald-400'}>{status}</b>
             <span className="text-zinc-400"> · {health.why} · next check {until(result.next_check_at, now)}</span>
           </p>
           {result.hosts_down.length > 0 && <p className="mt-1 text-sm text-amber-400">Hosts down: {result.hosts_down.join(', ')}</p>}

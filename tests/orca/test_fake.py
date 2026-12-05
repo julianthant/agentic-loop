@@ -6,7 +6,7 @@ from fleet.orca.fake import FakeOrca
 
 def start(orca, request="k", **overrides):
     fields = dict(worktree="/w", agent="codex", model="sol", effort="medium",
-                  brief="b", title="#4 coder", request=request)
+                  brief="b", title="#4 coder", request=request, run="run_1", account="active")
     return orca.start_worker(**{**fields, **overrides})
 
 

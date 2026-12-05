@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 
 from fleet.cli import main
 from fleet.orca import OrcaError
+from fleet.store.accounts import AccountsStore
 
 REPO = "team/project"
 SHA = "a" * 40
@@ -127,6 +128,8 @@ class CommandCase(unittest.TestCase):
         config = tempfile.TemporaryDirectory()
         self.addCleanup(config.cleanup)
         self.config = config.name
+        AccountsStore(Path(self.config) / "accounts.sqlite3").record_check(
+            "loop_run", {"checked_at": time(), "run": "run_fleet"})
 
     def invoke(self, *argv, dispatch="ctx_coder", terminal="pane-coder"):
         out, err = io.StringIO(), io.StringIO()
@@ -146,6 +149,7 @@ class ReviewCommandTest(CommandCase):
         [start] = self.orca.starts
         self.assertEqual((start["agent"], start["model"], start["effort"]), ("claude", "claude-sonnet-5-5", "medium"))
         self.assertEqual(start["title"], "#14 reviewer · claude-sonnet-5-5")
+        self.assertEqual((start["run"], start["account"]), ("run_fleet", "cl1"))
         self.assertIn("fleet verdict PUSH|FIX", start["brief"])
         self.assertIn(f"FLEET_ISSUE=14 FLEET_ROLE=reviewer FLEET_DB={Path('project.sqlite3').absolute()}", start["brief"])
         self.assertIn("fleet lease update`", start["brief"])

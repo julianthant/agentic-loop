@@ -44,6 +44,7 @@ class StartTest(LoopCase):
         self.assertEqual(orca.titles[orca.workers[0]["terminal"]], "#1 coder · gpt-sol")
         start = next(fields for name, fields in orca.calls if name == "start_worker")
         self.assertTrue(start["brief"].startswith("/goal "))
+        self.assertEqual((start["run"], start["account"]), ("run_fleet", "acct-mac"))
         [lease] = self.leases()
         self.assertEqual((lease.issue, lease.role, lease.session.dispatch), (1, "coder", "ctx_1"))
         self.assertTrue(self.tracking.cards[0][2].startswith("claim "))
@@ -148,6 +149,7 @@ class LeaseTest(LoopCase):
         brief = next(fields["brief"] for name, fields in orca.calls if name == "start_worker")
         self.assertIn("continue from its next step", brief)
         self.assertEqual(lease.session.account, "acct-mac-2")
+        self.assertEqual((orca.workers[0]["run"], orca.workers[0]["account"]), ("run_fleet", "acct-mac-2"))
         self.check()
         self.assertEqual(len(orca.workers), 1)
 
@@ -183,7 +185,7 @@ class HostTest(LoopCase):
 
 class ForceCheckTest(LoopCase):
     def test_a_force_check_runs_before_the_interval(self):
-        loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, log=self.logs.append)
+        loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet", log=self.logs.append)
         stop = threading.Event()
         runner = threading.Thread(target=loop.run, args=(stop,), kwargs={"poll": 0.01})
         runner.start()

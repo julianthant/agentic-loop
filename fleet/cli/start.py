@@ -9,13 +9,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from time import time
 
-from fleet.accounts.pick import pick_seat
+from fleet.accounts.pick import account_route, pick_seat
 from fleet.cli.loop import projects_at
 from fleet.config.machine import check_route, config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.loop.decide import Action
 from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
+from fleet.loop.run.binding import require_run
 from fleet.loop.run.inputs import TrackingClient, read_ticket
 from fleet.orca import Orca
 from fleet.store import open_project
@@ -42,7 +43,7 @@ class Controls:
 
     def orca(self, host=None):
         host = host or self.host
-        return Orca(environment=None if host == self.host else host)
+        return Orca(environment="local" if host == self.host else host)
 
 
 def add_parser(verbs):
@@ -127,9 +128,13 @@ def start(c, number, route=None):
     # A start needs its own claim token, as the loop's do: the card's claim and Orca's request key carry it.
     # A rerun after a crash reuses the claim on the card, so Orca replays the first worker.
     seat = actions.claimed_seat(info.agent, c.accounts.list_accounts(), ticket.tier)
-    if seat is None or route not in (None, seat.route):
+    if seat is not None and seat.host != c.host:
+        raise Refused("this ticket's start is already claimed on another host")
+    if seat is None or (route is not None and route != seat.route and
+                        account_route(route, c.machine["limits"].get(seat.account, {})) != seat.route):
         seat = replace(pick(c, ticket.tier, info.kind, override=route), claim=secrets.token_hex(6))
-    actions.start(c.tracking, c.orca(), c.project, info, seat, Action("start", number, "coder", 0, ticket.tier))
+    actions.start(c.tracking, c.orca(), c.project, info, seat, Action("start", number, "coder", 0, ticket.tier),
+                  run=require_run(c.accounts), machine=c.machine)
     lease = coder_lease(c, number)
     return {"issue": number, "route": seat.route, "account": seat.account, "dispatch": lease.session.dispatch,
             "terminal": lease.session.terminal}

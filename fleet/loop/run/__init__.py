@@ -22,7 +22,7 @@ __all__ = ["INTERVAL", "Loop", "Project"]
 
 
 class Loop:
-    def __init__(self, projects, tracking, orcas, accounts, machine, *, clock=time, jobs=None, log=print):
+    def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print):
         """orcas maps each host name to its Orca adapter; accounts is the machine's AccountsStore."""
         self.local_host = machine["accounts"].get("local_host", "local")
         self.projects = list(projects)
@@ -30,6 +30,8 @@ class Loop:
         self.orcas = dict(orcas)
         self.accounts = accounts
         self.machine = machine
+        self.run_id = run
+        self.paused = paused
         self.clock = clock
         self.jobs = jobs or Jobs()
         self.log = log
@@ -64,7 +66,7 @@ class Loop:
         for host, orca in self.orcas.items():
             self.jobs.submit(("ping", host), partial(self._ping, host, orca))
         self._check_accounts()
-        if self.local_host in self.orcas:  # the loop's own tab owns the Run, so its mail is on the local host
+        if not self.paused and self.local_host in self.orcas:  # the loop's own tab owns the Run, so its mail is on the local host
             self.jobs.submit(("mail",), partial(check_mail, self.orcas[self.local_host],
                                                 DecisionsStore(self.accounts.path), self.log))
         project_leases = {}
@@ -91,13 +93,16 @@ class Loop:
             records += self._check_project(project, rows, project_leases[project.repository], seats, accounts, now)
         with self._hosts_lock:
             down = sorted(self.hosts_down)
-        result = {"checked_at": now, "next_check_at": self.next_check_at, "actions": records, "hosts_down": down}
+        result = {"checked_at": now, "next_check_at": self.next_check_at, "actions": records,
+                  "hosts_down": down, "paused": self.paused}
         if request_id:
             result["request_id"] = request_id
         self.accounts.record_check("loop", result)
         return result
 
     def _check_project(self, project, rows, leases, seats, accounts, now):
+        if self.paused:
+            return []
         tickets, infos = {}, {}
         for row in rows:
             ticket, info = read_ticket(row, self.machine["tiers"])
@@ -146,6 +151,8 @@ class Loop:
                 return "waiting: " + "; ".join(pick.wait_reasons)
             claim = secrets.token_hex(6) if action.kind == "start" else ""
             seat = Seat(pick.account.host, pick.account.account, pick.route, action.tier, claim)
+        if seat.host != self.local_host:
+            return "needs a decision: the claim names another host; start it there by hand"
         if seat.host in down or seat.host not in self.orcas:
             return "skipped: host down"
         # Count the seat at once so a second ticket in this check, or the next check while the job runs,
@@ -157,11 +164,12 @@ class Loop:
         self._in_flight[key] = held
         orca = self.orcas[seat.host]
         if action.kind == "start":
-            return self._submit(key, partial(actions.start, self.tracking, orca, project, info, seat, action))
+            return self._submit(key, partial(actions.start, self.tracking, orca, project, info, seat, action,
+                                             run=self.run_id, machine=self.machine))
         old = lease.session.host
         old_orca = None if old in down else self.orcas.get(old)
         return self._submit(key, partial(actions.restart, orca, old_orca, self.accounts, project, info, seat,
-                                         action, lease))
+                                         action, lease, run=self.run_id, machine=self.machine))
 
     def _submit(self, key, work):
         return "started" if self.jobs.submit(key, work) else self.jobs.state(key)

@@ -9,9 +9,10 @@ from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError, load_project
 from fleet.config.roadmap import create_roadmap
 from fleet.loop.run import Loop, Project
+from fleet.loop.run.binding import bind
 from fleet.loop.run.inputs import TrackingClient
 from fleet.orca import Orca, OrcaError
-from fleet.store.accounts import AccountsStore
+from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 TAB_TITLE = "fleet loop"
 
@@ -20,6 +21,7 @@ def add_parser(verbs):
     parser = verbs.add_parser("loop", help="check every minute and start, prompt and restart workers")
     parser.add_argument("roots", nargs="+", type=Path, metavar="PROJECT_ROOT")
     parser.add_argument("--tracking", default="http://127.0.0.1:8790", help="tracking service URL")
+    parser.add_argument("--paused", action="store_true", help="check without starting, restarting or prompting")
     parser.set_defaults(run_loop=run)
 
 
@@ -46,16 +48,25 @@ def run(args):
     except (ConfigError, OSError) as error:
         print(f"fleet loop: {error}", file=sys.stderr)
         return 1
-    orcas = {name: Orca(environment=None if name == local_host else name)
-             for project in projects for name in project.hosts}
     handle = os.environ.get("ORCA_TERMINAL_HANDLE")
-    if handle and local_host in orcas:
-        try:
-            orcas[local_host].rename_tab(handle, TAB_TITLE)
-        except OrcaError as error:
-            print(f"fleet loop: could not title the tab: {error}", file=sys.stderr)
+    if not handle:
+        print("fleet loop: start the loop in an Orca terminal", file=sys.stderr)
+        return 1
+    local = Orca(environment="local")
+    orcas = {name: Orca(environment=name) for project in projects for name in project.hosts if name != local_host}
+    orcas[local_host] = local
+    accounts = AccountsStore(directory / "accounts.sqlite3")
+    try:
+        run_id = bind(local, handle, accounts)
+    except (AccountsStoreError, OrcaError, OSError, ValueError) as error:
+        print(f"fleet loop: could not bind its Run: {error}", file=sys.stderr)
+        return 1
+    try:
+        local.rename_tab(handle, TAB_TITLE)
+    except OrcaError as error:
+        print(f"fleet loop: could not title the tab: {error}", file=sys.stderr)
     loop = Loop(projects, TrackingClient(args.tracking, os.environ.get("FLEET_API_TOKEN")), orcas,
-                AccountsStore(directory / "accounts.sqlite3"), machine)
+                accounts, machine, run=run_id, paused=args.paused or machine["paused"])
     try:
         loop.run(Event())
     except KeyboardInterrupt:

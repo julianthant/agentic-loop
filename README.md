@@ -116,7 +116,8 @@ host, reads tickets from the tracking API (`--tracking`, default `FLEET_API_URL`
 reason per route and exits 75; run it again later.
 
 - `fleet start <n> [--route <agent/model/effort>]` does the loop's start by hand, on the first free
-  route of the ticket's tier or only on the named route. It refuses a ticket that has a coder.
+  route of the ticket's tier or only on the named route. It needs the loop's bound Run and works
+  while the loop is paused. It refuses a ticket that has a coder.
 - `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, stops the
   old one and raises `restarts`, leaving one live coder. It refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the tier or route on the lease (a route
@@ -142,13 +143,21 @@ attempt.
 
 ## Loop
 
-Run `fleet loop PROJECT_ROOT [PROJECT_ROOT ...]` in an Orca tab; it titles the tab `fleet loop`.
+Run `fleet loop PROJECT_ROOT [PROJECT_ROOT ...]` in an Orca tab. It creates and records one
+Orca Run on the first start, binds the tab to that Run on every start, and titles the tab
+`fleet loop`. Worker starts name that Run explicitly. Fleet refuses starts before a Run is bound.
 It reads tickets from the tracking service (`--tracking`, default `http://127.0.0.1:8790`, with
 `FLEET_API_TOKEN` when set) and leases from each project database every 60 seconds, or at once when
 a loop check is requested, and records each check's time, actions and down hosts for the page.
 Each action runs as a background job keyed by project, kind, issue, role and attempt, so a running
 or repeated action is not started twice and a slow one never delays a check. A failed job retries
 after 1, 2, 4 and 8 minutes, then every 15 minutes.
+
+Set `[loop]` with `paused = true` in the machine config for a paused bring-up, including tabs
+reopened by the supervisor. A manually opened loop can also use `--paused`. The roadmap shows
+**Paused** while checks continue. The paused loop skips ticket actions and mail forwarding.
+Run `fleet start <n>` to launch a canary by hand. Restart the loop without pause to resume
+automatic actions.
 
 - Start: write the claim to the card's Agent text (a claim token, host, route and a hash of the
   account) and set Agent state to Coding, find or create the ticket's worktree on
@@ -165,6 +174,11 @@ after 1, 2, 4 and 8 minutes, then every 15 minutes.
   the lease's start time and attempt. A dead coder on another host is listed for a decision instead.
 - Prompt: send the session one line asking it to run `fleet lease update`.
 
+On the execution host, Fleet holds a host lock while it selects the chosen Orca account, verifies
+the active account, starts the worker, and restores the previous selection. A mismatch refuses the
+start. Starts, restarts, reviewers and ticket handoffs share this path. Set `orca_id` on a machine
+account when its config key differs from Orca's account ID.
+
 Every check pings each project host; a host that does not answer is recorded as down, logged once
 and skipped until it answers. The account check runs every 5 minutes or when requested.
 
@@ -177,14 +191,16 @@ review. An explicit route replaces the tier routes and must satisfy the ticket's
 
 Within a route, the picker favors the account with the fewest live leases across projects and hosts,
 then the most usage left in its tightest active window. Leases expire for seat counting after 15
-minutes. Per-account `limits.<account>.sessions` caps apply when configured. If every eligible route
-is blocked, the picker returns one reason per route. Seat choice reads the stores and makes no
-provider calls.
+minutes. In the machine config, `limits.<account>.sessions` sets the account's cap. Use `0` to
+disable seating on that account. `limits.<account>.opus_as` can give Claude Opus requests a
+different `model/effort` on that account. The lease carries the effective route and a reviewer
+must differ from the coder's effective model. If every eligible route is blocked, the picker
+returns one reason per route. Seat choice reads the stores and makes no provider calls.
 
 ## Page
 
 `web/` is the roadmap page. It reads the tracking API and follows its stream. Panels: the loop
-(running or down, countdown to the next check, last actions, hosts down, **Check now**), accounts
+(running, paused or down, countdown to the next check, last actions, hosts down, **Check now**), accounts
 (availability, usage, reset times, checked at, **Check now**), tickets by milestone with stage,
 lease age and restarts, **Needs a decision** (tickets whose Agent state is Needs you), and red
 staging or production CI until a green run follows. The header counts down to the next GitHub

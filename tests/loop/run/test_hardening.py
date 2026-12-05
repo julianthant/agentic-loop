@@ -80,7 +80,7 @@ class TierTest(unittest.TestCase):
 
 class AccountCheckTest(LoopCase):
     def test_a_requested_account_check_runs_before_the_next_loop_check(self):
-        loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, log=self.logs.append)
+        loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet", log=self.logs.append)
         stop = threading.Event()
         runner = threading.Thread(target=loop.run, args=(stop,), kwargs={"poll": 0.01})
         runner.start()

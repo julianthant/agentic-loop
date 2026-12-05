@@ -42,6 +42,7 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(handoff.read_text(encoding="utf-8"), "next: push the fix\n")
         self.assertIn(str(handoff), self.starts()[-1]["brief"])
         self.assertEqual(self.starts()[-1]["worktree"], self.starts()[0]["worktree"])
+        self.assertEqual((self.starts()[-1]["run"], self.starts()[-1]["account"]), ("run_fleet", "provider-id"))
 
     def test_old_session_is_stopped_only_after_the_new_one_is_confirmed(self):
         self.coder()

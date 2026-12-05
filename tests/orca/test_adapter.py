@@ -36,28 +36,38 @@ def ok(result):
     return 0, json.dumps({"ok": True, "result": result})
 
 
+def active(agent="codex", account="active"):
+    return ok({agent: {"activeAccountId": account}})
+
+
 class CommandLineTest(unittest.TestCase):
+    def setUp(self):
+        home = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(Path, "home", return_value=Path(home)))
+
     def test_start_worker_starts_then_titles_the_tab(self):
-        runner = Runner(ok(START_RECEIPT), ok({}))
+        runner = Runner(active(), ok(START_RECEIPT), ok({}))
         started = Orca(runner).start_worker(
             worktree="/work/t1", agent="codex", model="sol", effort="medium",
-            brief="Do it", title="#4 coder · sol", request="4-coder-1", run="run_1",
+            brief="Do it", title="#4 coder · sol", request="4-coder-1", run="run_1", account="active",
         )
         self.assertEqual(started, {"dispatch": "ctx_1", "terminal": "term_agent"})
-        self.assertEqual(runner.calls, [
+        self.assertEqual(runner.calls[0], ["orca", "account", "list", "--json"])
+        self.assertEqual(runner.calls[1:], [
             ["orca", "orchestration", "worker-start", "--spec", "Do it", "--worktree", "path:/work/t1",
              "--agent", "codex", "--model", "sol", "--effort", "medium", "--retry-request", retry_id("4-coder-1"),
              "--run", "run_1", "--full", "--json"],
             ["orca", "terminal", "rename", "--terminal", "term_agent", "--title", "#4 coder · sol", "--json"],
         ])
 
-    def test_start_without_effort_or_run_leaves_the_flags_out(self):
-        runner = Runner(ok(START_RECEIPT), ok({}))
+    def test_start_without_effort_leaves_the_flag_out(self):
+        runner = Runner(active("antigravity"), ok(START_RECEIPT), ok({}))
         Orca(runner).start_worker(worktree="/w", agent="antigravity", model="neon", effort=None,
-                                  brief="b", title="t", request="k")
-        self.assertEqual(runner.calls[0], [
+                                  brief="b", title="t", request="k", run="run_1", account="active")
+        self.assertEqual(runner.calls[1], [
             "orca", "orchestration", "worker-start", "--spec", "b", "--worktree", "path:/w",
-            "--agent", "antigravity", "--model", "neon", "--retry-request", retry_id("k"), "--full", "--json",
+            "--agent", "antigravity", "--model", "neon", "--retry-request", retry_id("k"),
+            "--run", "run_1", "--full", "--json",
         ])
 
     def test_start_needs_a_request_key(self):
@@ -66,10 +76,10 @@ class CommandLineTest(unittest.TestCase):
                                         brief="b", title="t", request="")
 
     def test_start_receipt_without_one_agent_terminal_fails(self):
-        runner = Runner(ok({"dispatchId": "ctx_1", "effects": []}))
-        with self.assertRaises(OrcaError):
-            Orca(runner).start_worker(worktree="/w", agent="a", model="m", effort=None,
-                                      brief="b", title="t", request="k")
+        runner = Runner(active(), ok({"dispatchId": "ctx_1", "effects": []}))
+        with self.assertRaisesRegex(OrcaError, "receipt lacks"):
+            Orca(runner).start_worker(worktree="/w", agent="codex", model="sol", effort=None,
+                                      brief="b", title="t", request="k", run="run_1", account="active")
 
     def test_start_verifies_and_restores_the_selected_account_under_one_lock(self):
         def selected(account):
@@ -183,10 +193,11 @@ class CommandLineTest(unittest.TestCase):
 
     def test_every_retry_request_is_a_uuid(self):
         uuid = r"^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$"
-        runner = Runner(ok(START_RECEIPT), ok({}), ok({"messageId": "m"}), ok({}),
+        runner = Runner(active(), ok(START_RECEIPT), ok({}), ok({"messageId": "m"}), ok({}),
                         fail("selector_not_found"), ok({}), ok({"worktree": {"path": "/wt/a"}}))
         orca = Orca(runner)
-        orca.start_worker(worktree="/w", agent="a", model="m", effort=None, brief="b", title="t", request="4-coder-1")
+        orca.start_worker(worktree="/w", agent="codex", model="sol", effort=None, brief="b", title="t",
+                          request="4-coder-1", run="run_1", account="active")
         orca.send_mail(to="t", kind="question", subject="s", body="b", request="4-mail")
         orca.reply("m1", "b", request="4-reply")
         orca.ensure_worktree(repo="/repo", branch="task/a", base="main", request="4-worktree")

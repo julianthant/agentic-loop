@@ -4,6 +4,8 @@ import json
 import subprocess
 from uuid import NAMESPACE_URL, uuid5
 
+from fleet.orca.custody import host_lock, remember_selection, restore_selection
+
 PAGE_LIMIT = 100
 
 
@@ -37,7 +39,7 @@ class Orca:
 
     def call(self, *args, timeout=None):
         argv = [self.command, *args]
-        if self.environment:
+        if self.environment and args[0] != "account":
             argv += ["--environment", self.environment]
         argv.append("--json")
         try:
@@ -54,15 +56,54 @@ class Orca:
             raise OrcaError(f"{' '.join(args[:2])} failed (exit {code}): {error}", reason)
         return data.get("result") or {}
 
-    def start_worker(self, *, worktree, agent, model, effort, brief, title, request, run=None):
+    def create_run(self, terminal, *, request):
+        receipt = self.call("orchestration", "run-create", "--objective", "Fleet loop", "--from", terminal,
+                            "--retry-request", retry_id(request), "--full")
+        run = (receipt.get("run") or {}).get("id")
+        if not run:
+            raise OrcaError("run-create receipt lacks a Run ID")
+        return run
+
+    def use_run(self, run, terminal):
+        receipt = self.call("orchestration", "run-use", "--id", run, "--from", terminal, "--full")
+        binding = receipt.get("run") or {}
+        if (binding.get("id"), binding.get("coordinator_handle")) != (run, terminal):
+            raise OrcaError("run-use did not confirm the Fleet Run belongs to this terminal")
+
+    def _active_account(self, agent):
+        listing = self.call("account", "list")
+        return (listing.get(agent) or {}).get("activeAccountId")
+
+    def _select_account(self, agent, account):
+        self.call("account", "select", "--agent", agent, "--account", account)
+        if self._active_account(agent) != account:
+            raise OrcaError("Orca account selection did not match the requested account")
+
+    def start_worker(self, *, worktree, agent, model, effort, brief, title, request, run=None, account=None):
         """Orca replays the first start for a repeated request key instead of starting a second worker."""
         if not request:
             raise ValueError("a worker start needs a request key")
-        receipt = self.call(
-            "orchestration", "worker-start", "--spec", brief, "--worktree", f"path:{worktree}",
-            "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
-            "--retry-request", retry_id(request), *(("--run", run) if run else ()), "--full",
-        )
+        if not run:
+            raise OrcaError("a worker start needs a bound Fleet Run")
+        if not account or self.environment not in (None, "local"):
+            raise OrcaError("a worker start needs an account on this Orca host")
+        with host_lock("account-launch") as lock:
+            restore_selection(lock, self._select_account)
+            previous = self._active_account(agent)
+            if not previous:
+                raise OrcaError("Orca has no active account selection to restore")
+            if previous != account:
+                remember_selection(lock, agent, previous)
+            try:
+                if previous != account:
+                    self._select_account(agent, account)
+                receipt = self.call(
+                    "orchestration", "worker-start", "--spec", brief, "--worktree", f"path:{worktree}",
+                    "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
+                    "--retry-request", retry_id(request), "--run", run, "--full",
+                )
+            finally:
+                restore_selection(lock, self._select_account)
         terminals = [effect.get("id") for effect in receipt.get("effects") or []
                      if effect.get("kind") == "terminal" and effect.get("role") == "agent" and effect.get("id")]
         if not receipt.get("dispatchId") or len(terminals) != 1:

@@ -1,9 +1,10 @@
+import { OctagonX, RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Mark } from './components/ui.tsx'
+import { Heading, Mark, cn } from './components/ui.tsx'
 import type { Row } from './lib/model.ts'
 import { accountName, ago, decisions, loopHealth, mailDecisions, redRuns, resetOf, until, type AccountsState, type LoopState, type Mail, type ProjectInfo, type Run } from './lib/panels.ts'
 
-const card = 'min-w-0 rounded-[10px] border bg-card p-4'
+const card = 'min-w-0 rounded-xl border bg-card p-5'
 const muted = 'text-xs text-muted-foreground'
 
 // Every panel shows one of: loading, error (with any last good data kept), empty, or its content.
@@ -12,18 +13,18 @@ function Panel({ title, aside, error, loading, empty, children }: {
 }) {
   return (
     <section aria-label={title} className={card}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5"><h2 className="text-base font-bold">{title}</h2><span className="ml-auto flex items-center gap-3 text-sm">{aside}</span></div>
-      {error && <p role="alert" className="mt-2 rounded-md border border-you/50 p-2 text-sm">Could not update. {error}</p>}
-      {loading && !error ? <p role="status" className="mt-2 text-sm text-muted-foreground">Loading…</p>
-        : empty ? <p className="mt-2 text-sm text-muted-foreground">{empty}</p> : <div className="mt-2">{children}</div>}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5"><Heading>{title}</Heading><span className="ml-auto flex items-center gap-3 text-sm">{aside}</span></div>
+      {error && <p role="alert" className="mt-3 rounded-md border border-you/50 bg-you-bg/40 p-2 text-sm">Could not update. {error}</p>}
+      {loading && !error ? <p role="status" className="mt-3 text-sm text-muted-foreground">Loading…</p>
+        : empty ? <p className="mt-3 text-sm text-muted-foreground">{empty}</p> : <div className="mt-3">{children}</div>}
     </section>
   )
 }
 
 function CheckNow({ pending, onClick }: { pending: boolean; onClick: () => void }) {
   return (
-    <button type="button" disabled={pending} onClick={onClick} className="rounded-md border border-border px-3 py-1 text-sm hover:bg-accent disabled:text-muted-foreground">
-      {pending ? 'Checking…' : 'Check now'}
+    <button type="button" disabled={pending} onClick={onClick} className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[13px] font-medium transition-colors hover:bg-accent active:bg-accent/60 disabled:text-muted-foreground">
+      <RefreshCw aria-hidden className={cn('size-3.5', pending && 'animate-spin')} />{pending ? 'Checking…' : 'Check now'}
     </button>
   )
 }
@@ -38,7 +39,9 @@ export function LoopPanel({ loop, error, now, onCheck }: { loop: LoopState | nul
       {result && (
         <>
           <p className="text-sm">
-            <b className={!health.up ? 'text-blk' : result.paused ? 'text-you' : 'text-done'}>{status}</b>
+            <span className={cn('mr-1 inline-flex h-6 items-center gap-1.5 rounded-md px-2 text-xs font-semibold', !health.up ? 'bg-you-bg text-you' : result.paused ? 'bg-you-bg text-you' : 'bg-done-bg text-done')}>
+              <Mark kind={!health.up ? 'blk' : result.paused ? 'held' : 'done'} className="size-3.5" />{status}
+            </span>
             <span className="text-muted-foreground"> · {health.why} · next check {until(result.next_check_at, now)}</span>
           </p>
           {result.hosts_down.length > 0 && <p className="mt-1 text-sm text-you">Hosts down: {result.hosts_down.join(', ')}</p>}
@@ -114,7 +117,7 @@ export function CiPanel({ runs, info, error }: { runs: Run[] | undefined; info: 
     <Panel title="Staging and production CI" error={error} loading={!runs} >
       <ul className="text-sm">
         {red.map(({ branch, run }) => (
-          <li key={branch} className="py-1"><b className="text-blk">✕ Red</b> {branch}: {run.html_url ? <a className="underline-offset-2 hover:underline" href={run.html_url}>{run.name}</a> : run.name} <span className={muted}>until a green run follows</span></li>
+          <li key={branch} className="py-1"><b className="inline-flex items-center gap-1 text-you"><OctagonX aria-hidden className="size-4" />Red</b> {branch}: {run.html_url ? <a className="underline-offset-2 hover:underline" href={run.html_url}>{run.name}</a> : run.name} <span className={muted}>until a green run follows</span></li>
         ))}
       </ul>
     </Panel>

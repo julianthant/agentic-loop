@@ -1,8 +1,10 @@
-// The roadmap's big pieces: the Now table, the Feature × wave graph with its side lists, and the milestone cards.
+// The roadmap's big pieces: the Now table, the Feature × wave graph and the milestone cards.
 import { isOpen, type Row } from '../lib/model.ts'
+import { useState } from 'react'
 import { KIND_LABEL, kindOf, shortTitle, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Details, IssueLink, Square, StageTrack, TicketButton, Who } from './details.tsx'
-import { Empty, Legend, Mark, Pop, StatusBar, Views, rowButton } from './ui.tsx'
+import { Check } from 'lucide-react'
+import { Closed, Empty, Legend, Mark, Pop, StatusBar, Views, cn, rowButton } from './ui.tsx'
 
 function Status({ row }: { row: Row }) {
   const kind = kindOf(row)
@@ -65,44 +67,60 @@ export function NowTable({ m }: { m: Model }) {
   )
 }
 
-// Features × waves: one square per open ticket, a count of closed ones per wave. The legend sits right above it.
+// Features × waves: one square per open ticket, a count of closed ones per wave, the legend right above.
+// Waves share the width equally and alternate a faint band so a column reads top to bottom.
 export function RoadmapGrid({ m }: { m: Model }) {
+  const [showHeld, setShowHeld] = useState(false)
   if (!m.grid.length) return <Empty>No open tickets to place on the graph.</Empty>
+  const held = m.grid.filter((r) => r.held).length
+  const rows = showHeld ? m.grid : m.grid.filter((r) => !r.held)
   const waves = Array.from({ length: m.maxWave }, (_, k) => k + 1)
+  const band = (w: number) => (w % 2 ? 'bg-muted/50' : '')
   return (
-    <div className="grid min-w-0 content-start gap-3">
+    <div className="grid min-w-0 content-start gap-4">
       <Legend />
-      <div className="overflow-x-auto max-md:[mask-image:linear-gradient(to_right,black_85%,transparent)]">
-        <table className="border-collapse text-[13px]">
+      <div className="overflow-x-auto rounded-lg border max-md:[mask-image:linear-gradient(to_right,black_85%,transparent)]">
+        <table className="w-full table-fixed border-collapse text-[13px]" style={{ minWidth: 200 + waves.length * 120 }}>
           <caption className="sr-only">Open tickets by Feature and wave. A wave is one more than the longest chain of tickets blocking it.</caption>
+          <colgroup><col className="w-[260px] max-md:w-[160px]" />{waves.map((w) => <col key={w} />)}</colgroup>
           <thead><tr className="border-b text-left text-xs text-muted-foreground">
-            <th scope="col" className="sticky left-0 z-10 bg-card py-2 pr-3 font-medium whitespace-nowrap">Feature · wave →</th>
-            {waves.map((w) => <th scope="col" key={w} className="min-w-16 px-1.5 py-2 font-medium">{w}</th>)}
+            <th scope="col" className="sticky left-0 z-10 bg-card px-3 py-2.5 font-medium">Feature</th>
+            {waves.map((w) => <th scope="col" key={w} className={cn('px-2 py-2.5 font-medium', band(w))}>Wave {w}</th>)}
           </tr></thead>
           <tbody>
-            {m.grid.map((r) => (
-              <tr key={r.number} className="border-b last:border-b-0">
-                <th scope="row" className="sticky left-0 z-10 w-[220px] max-w-[220px] bg-card py-1 pr-3 text-left font-normal max-md:max-w-[140px]">
-                  {r.feature ? <Pop trigger={
-                    <button type="button" className="block w-full truncate text-left font-semibold hover:underline">{r.feature.title}</button>
-                  }><Details m={m} row={r.feature} /></Pop> : <span className="text-muted-foreground">Not in a Feature</span>}
-                </th>
-                {waves.map((w) => {
-                  const c = r.cells.get(w)
-                  return (
-                    <td key={w} className="px-1 py-0.5 align-middle">
-                      {c && <span className="flex max-w-[12.5rem] flex-wrap items-center">
-                        {c.done > 0 && <span className="mr-1 text-xs font-semibold text-done" aria-label={`${c.done} closed in wave ${w}`}>{c.done}✓</span>}
-                        {c.open.map((row) => <Square key={row.number} m={m} row={row} wave={w} />)}
-                      </span>}
-                    </td>
-                  )
-                })}
-              </tr>
-            ))}
+            {rows.map((r) => {
+              const done = [...r.cells.values()].reduce((n, c) => n + c.done, 0)
+              return (
+                <tr key={r.number} className="border-b transition-colors last:border-b-0 hover:bg-accent/30">
+                  <th scope="row" className="sticky left-0 z-10 bg-card px-3 py-2 text-left font-normal">
+                    {r.feature ? <Pop trigger={
+                      <button type="button" className="block w-full truncate text-left font-semibold hover:underline">{r.feature.title}</button>
+                    }><Details m={m} row={r.feature} /></Pop> : <span className="font-semibold text-muted-foreground">Not in a Feature</span>}
+                    <span className="block text-xs text-muted-foreground">{done} closed · {r.left} open</span>
+                  </th>
+                  {waves.map((w) => {
+                    const c = r.cells.get(w)
+                    return (
+                      <td key={w} className={cn('px-1.5 py-1 align-middle', band(w))}>
+                        {c && <span className="flex flex-wrap items-center gap-0.5">
+                          {c.done > 0 && <span className="mr-1"><Closed n={c.done} label={`${c.done} closed in wave ${w}`} /></span>}
+                          {c.open.map((row) => <Square key={row.number} m={m} row={row} wave={w} />)}
+                        </span>}
+                      </td>
+                    )
+                  })}
+                </tr>
+              )
+            })}
           </tbody>
         </table>
       </div>
+      {held > 0 && (
+        <button type="button" aria-expanded={showHeld} onClick={() => setShowHeld(!showHeld)}
+          className="justify-self-start rounded-md border px-3 py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
+          {showHeld ? `Hide ${held} held Features` : `Show ${held} held Features`}
+        </button>
+      )}
     </div>
   )
 }
@@ -175,7 +193,7 @@ function FeaturesView({ m, v }: { m: Model; v: View }) {
 }
 
 function Gates({ m, v }: { m: Model; v: View }) {
-  if (!v.gates.length) return <p className="text-xs text-done">✓ Nothing in another milestone blocks it</p>
+  if (!v.gates.length) return <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"><Check aria-hidden className="size-3.5" strokeWidth={2.5} />Nothing in another milestone blocks it</p>
   return (
     <div className="grid gap-1">
       <h4 className="text-xs font-medium text-muted-foreground">Waits on {v.gates.length} from other milestones</h4>
@@ -190,10 +208,12 @@ export function Milestones({ m }: { m: Model }) {
   return (
     <ol className="grid grid-cols-3 gap-4 max-xl:grid-cols-2 max-md:grid-cols-1">
       {m.milestones.map((v) => (
-        <li key={v.milestone.number} aria-label={v.milestone.title} className="grid min-w-0 content-start gap-3 rounded-[10px] border bg-card p-4">
+        <li key={v.milestone.number} aria-label={v.milestone.title} className="grid min-w-0 content-start gap-4 rounded-xl border bg-card p-5">
           <div className="flex items-baseline gap-2">
-            <h3 className="text-[15px] font-bold">{v.milestone.title}</h3>
-            <span className="ml-auto text-[13px] text-muted-foreground"><b className="font-bold text-foreground">{v.closed}</b>/{v.total} closed</span>
+            <h3 className="min-w-0 text-[15px] font-bold">{v.milestone.title}</h3>
+            <span className="ml-auto text-right text-[13px] whitespace-nowrap text-muted-foreground">
+              <b className="text-xl font-bold text-foreground">{v.total ? Math.round((100 * v.closed) / v.total) : 0}%</b> · {v.closed}/{v.total} closed
+            </span>
           </div>
           <StatusBar t={v.open} closed={v.closed} />
           <div className="border-t pt-3">

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { TriangleAlert } from 'lucide-react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Milestones, NowTable, RoadmapGrid } from './components/board.tsx'
-import { Panel, Tabs, cn } from './components/ui.tsx'
+import { Heading, Mark, Panel, Tabs, cn } from './components/ui.tsx'
 import { remaining, strays, type Row } from './lib/model.ts'
 import { build, type Model } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
@@ -8,14 +9,24 @@ import { AccountsPanel, CiPanel, DecisionsPanel, LoopPanel, nextRead } from './p
 
 const link = (row: Row) => (row.html_url ? <a className="hover:underline" href={row.html_url}>#{row.number}</a> : <>#{row.number}</>)
 
+// The status strip: open tickets by state with the graph's marks, then progress and strays.
 function Counts({ m, open, lost }: { m: Model; open: number; lost: number }) {
-  const c = (n: number, label: string, warn = false) => <span className={warn && n ? 'text-you' : undefined}><b className="mr-1.5 text-lg font-bold">{n}</b>{label}</span>
+  const stat = (mark: ReactNode, n: number, label: string, warn = false) => (
+    <li className={cn('flex items-center gap-2 px-4 py-2.5', warn && n > 0 && 'text-you')}>
+      {mark}<b className="text-lg font-bold tabular-nums">{n}</b><span className="text-[13px] text-muted-foreground">{label}</span>
+    </li>
+  )
   return (
-    <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1.5 text-sm">
-      {c(m.now.length, 'in flight')}{c(m.you, 'need you', true)}{c(m.blocked.length, 'blocked')}{c(m.ready.length, 'available')}{c(m.held.length, 'held')}
-      <span aria-hidden className="h-5 w-px self-center bg-border" />
-      {c(m.overall.done, `of ${m.overall.total} tickets closed`)}{c(open, 'open issues')}{c(lost, 'strays', true)}
-    </div>
+    <ul aria-label="Counts" className="grid grid-cols-2 rounded-xl border bg-card sm:flex sm:flex-wrap sm:divide-x">
+      {stat(<Mark kind="run" />, m.now.length, 'in flight')}
+      {stat(<Mark kind="you" />, m.you, 'need you', true)}
+      {stat(<Mark kind="blk" />, m.blocked.length, 'blocked')}
+      {stat(<Mark kind="ready" />, m.ready.length, 'available')}
+      {stat(<Mark kind="held" />, m.held.length, 'held')}
+      {stat(<Mark kind="done" />, m.overall.done, `of ${m.overall.total} tickets closed`)}
+      {stat(null, open, 'open issues')}
+      {stat(null, lost, 'strays', true)}
+    </ul>
   )
 }
 
@@ -56,17 +67,17 @@ export default function App() {
       <RoadmapGrid m={m} />
     </Panel>
   )
-  const ms = m && <section aria-labelledby="h-ms" className="grid gap-3"><h2 id="h-ms" className="text-base font-bold">Milestones</h2><Milestones m={m} /></section>
+  const ms = m && <section aria-labelledby="h-ms" className="grid gap-3"><Heading id="h-ms">Milestones</Heading><Milestones m={m} /></section>
 
   return (
     <main className="mx-auto grid max-w-[1440px] grid-cols-[minmax(0,1fr)] gap-4 px-4 pt-6 pb-12 sm:px-6">
       <header className="grid gap-3.5">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
           <h1 className="text-[22px] font-bold tracking-[-0.015em]">Roadmap</h1>
-          <nav aria-label="Projects" className="flex flex-wrap gap-1 rounded-[10px] border bg-card p-1">
+          <nav aria-label="Projects" className="flex flex-wrap gap-1 rounded-xl border bg-card p-1">
             {projects.map((name) => (
               <button key={name} type="button" aria-pressed={name === repo} aria-label={name} onClick={() => setPicked(name)}
-                className={cn('rounded-md px-3 py-1.5 text-sm font-medium', name === repo ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground')}>
+                className={cn('rounded-lg px-3.5 py-1.5 text-sm font-medium transition-colors', name === repo ? 'bg-accent text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.4)]' : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground')}>
                 {name.split('/').pop()}
               </button>
             ))}
@@ -80,21 +91,21 @@ export default function App() {
         </div>
         {m && <Counts m={m} open={remaining(rows ?? [])} lost={lost.length} />}
       </header>
-      {error && <p role="alert" className="rounded-[10px] border border-you/50 bg-card p-4 text-sm">Could not load the roadmap. {error}</p>}
+      {error && <p role="alert" className="rounded-xl border border-you/50 bg-you-bg/30 p-4 text-sm">Could not load the roadmap. {error}</p>}
       {!repo && !error && <p role="status" className="text-sm text-muted-foreground">Loading the roadmap…</p>}
       {repo && !m && <p role={errors.issues ? 'alert' : 'status'} className="text-sm text-muted-foreground">{errors.issues ? `Could not load issues. ${errors.issues}` : 'Loading issues…'}</p>}
       {repo && (
         <>
           <CiPanel runs={store.runs[repo]} info={info[repo]} error={errors.runs} />
           {lost.length > 0 && (
-            <section aria-labelledby="h-strays" className="rounded-[10px] border border-you/50 bg-card p-4">
-              <h2 id="h-strays" className="mb-1 text-sm font-semibold">Strays · {lost.length} open issues the loop cannot see (no card or no milestone)</h2>
+            <section aria-labelledby="h-strays" className="rounded-xl border border-you/50 bg-you-bg/30 p-4">
+              <h2 id="h-strays" className="mb-1.5 inline-flex items-center gap-2 text-sm font-semibold"><TriangleAlert aria-hidden className="size-4 text-you" />Strays · {lost.length} open issues the loop cannot see (no card or no milestone)</h2>
               <ul className="grid gap-0.5">{lost.map((row) => <li key={row.number} className="text-sm">{link(row)} {row.title} <span className="text-xs text-muted-foreground">· {row.card ? 'no milestone' : 'no card'}</span></li>)}</ul>
             </section>
           )}
           {wide ? (
             <>
-              <div className="grid grid-cols-3 items-start gap-4">{decisions}{loop}{accounts}</div>
+              <div className="grid grid-cols-2 items-start gap-4">{decisions}<div className="grid gap-4">{loop}{accounts}</div></div>
               {nowPanel}{road}{ms}
             </>
           ) : (

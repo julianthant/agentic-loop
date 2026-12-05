@@ -24,26 +24,27 @@
 }
 
 :root {
-  /* Night control room: only status earns colour, and every status also has a shape. */
+  /* Graphite monotone. One accent, amber, marks only what needs the operator; every other
+     state is a shade of gray and carries its own mark shape. */
   color-scheme: dark;
-  --background: #11161d;
-  --foreground: #e6ebf1;
-  --card: #18202a;
-  --popover: #1e2834;
-  --muted: #1b2430;
-  --muted-foreground: #9aa6b5;
-  --faint: #7c8895;
-  --accent: #222c3a;
-  --border: #263241;
-  --ring: #5b8def;
-  --run: #5b8def;
-  --run-bg: #1d2d4a;
-  --you: #e8a33c;
-  --you-bg: #3b2d16;
-  --blk: #e5636a;
-  --blk-bg: #3a1d22;
-  --done: #52c48c;
-  --done-bg: #173326;
+  --background: #0e0e10;
+  --foreground: #ececee;
+  --card: #161618;
+  --popover: #1c1c1f;
+  --muted: #1e1e21;
+  --muted-foreground: #a1a1a8;
+  --faint: #6e6e76;
+  --accent: #26262a;
+  --border: #2a2a2e;
+  --ring: #f2a93b;
+  --run: #a1a1a8;
+  --run-bg: #26262a;
+  --you: #f2a93b;
+  --you-bg: #3a2b12;
+  --blk: #8c8c94;
+  --blk-bg: #222225;
+  --done: #e4e4e7;
+  --done-bg: #26262a;
 }
 
 @layer base {
@@ -51,6 +52,11 @@
   body { margin: 0; background: var(--background); color: var(--foreground); font-family: var(--font-sans); font-size: 14px; line-height: 1.45; font-variant-numeric: tabular-nums; }
   button:not(:disabled) { cursor: pointer; }
   :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-  ::selection { background: var(--run-bg); }
+  ::selection { background: #3a3a40; }
   a { text-underline-offset: 3px; }
 }
+
+/* Popovers rise into place from their trigger; nothing else on the page moves. */
+@keyframes pop-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
+.pop[data-state='open'] { animation: pop-in 160ms cubic-bezier(0.16, 1, 0.3, 1); transform-origin: var(--radix-popover-content-transform-origin); }
+@media (prefers-reduced-motion: reduce) { .pop[data-state='open'] { animation: none; } }

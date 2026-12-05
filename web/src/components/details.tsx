@@ -101,8 +101,8 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
       <Section title={frees.length ? `Unblocks ${frees.length}` : 'Unblocks nothing directly'}><List rows={frees} /></Section>
       {tickets.length > 0 && <Section title={`Tickets ${tickets.length}`}><div className="max-h-48 overflow-y-auto"><List rows={tickets} max={50} /></div></Section>}
       <div className="flex flex-wrap gap-4">
-        {row.html_url && <a href={row.html_url} {...ext} className="inline-flex items-center gap-1 text-xs font-medium text-run hover:underline">Open #{row.number} on GitHub<ArrowUpRight aria-hidden className="size-3.5" /></a>}
-        {row.pull_request && pullUrl(row) && <a href={pullUrl(row)} {...ext} className="inline-flex items-center gap-1 text-xs font-medium text-run hover:underline">PR #{row.pull_request.number}<ArrowUpRight aria-hidden className="size-3.5" /></a>}
+        {row.html_url && <a href={row.html_url} {...ext} className="inline-flex items-center gap-1 text-xs font-medium text-foreground underline decoration-faint hover:decoration-foreground">Open #{row.number} on GitHub<ArrowUpRight aria-hidden className="size-3.5" /></a>}
+        {row.pull_request && pullUrl(row) && <a href={pullUrl(row)} {...ext} className="inline-flex items-center gap-1 text-xs font-medium text-foreground underline decoration-faint hover:decoration-foreground">PR #{row.pull_request.number}<ArrowUpRight aria-hidden className="size-3.5" /></a>}
       </div>
     </>
   )

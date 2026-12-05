@@ -1,5 +1,5 @@
 // Shared pieces: the state mark, legend, status bar, panel frame and the popover and tabs primitives.
-import { Pause, X } from 'lucide-react'
+import { Check, Minus, X } from 'lucide-react'
 import { Popover as P, Tabs as T } from 'radix-ui'
 import type { ReactNode } from 'react'
 import { KIND_LABEL, KINDS, type Kind, type Tally } from '../lib/roadmap.ts'
@@ -7,7 +7,7 @@ import { KIND_LABEL, KINDS, type Kind, type Tally } from '../lib/roadmap.ts'
 export const cn = (...names: (string | false | null | undefined)[]) => names.filter(Boolean).join(' ')
 
 // One ticket's state. Shape carries it as well as colour: solid = in progress, "!" = needs you,
-// x = blocked, pause = held, hollow = ready, check = done.
+// x = blocked, dash on a dashed box = held, hollow = available, check = done.
 export function Mark({ kind, className }: { kind: Kind | 'done'; className?: string }) {
   return (
     <span aria-hidden className={cn('inline-grid size-4 shrink-0 place-items-center rounded-[4px] border-[1.5px] text-xs leading-none font-extrabold',
@@ -16,8 +16,8 @@ export function Mark({ kind, className }: { kind: Kind | 'done'; className?: str
       kind === 'done' && 'border-done bg-done-bg text-done', className)}>
       {kind === 'you' && '!'}
       {kind === 'blk' && <X className="size-3" strokeWidth={3} />}
-      {kind === 'held' && <Pause className="size-2.5" strokeWidth={3} />}
-      {kind === 'done' && '✓'}
+      {kind === 'held' && <Minus className="size-3" strokeWidth={3} />}
+      {kind === 'done' && <Check className="size-3" strokeWidth={3} />}
     </span>
   )
 }
@@ -26,9 +26,14 @@ export function Legend({ className }: { className?: string }) {
   return (
     <ul aria-label="Legend" className={cn('flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground', className)}>
       {KINDS.map((k) => <li key={k} className="inline-flex items-center gap-1.5"><Mark kind={k} />{KIND_LABEL[k]}</li>)}
-      <li className="inline-flex items-center gap-1.5"><span className="font-semibold text-done">3✓</span>closed in that wave</li>
+      <li className="inline-flex items-center gap-1.5"><Closed n={3} />closed in that wave</li>
     </ul>
   )
+}
+
+// A count of closed tickets: the number and a drawn check, in the done colour.
+export function Closed({ n, label }: { n: number; label?: string }) {
+  return <span aria-label={label} className="inline-flex items-center gap-0.5 text-xs font-semibold text-done">{n}<Check aria-hidden className="size-3.5" strokeWidth={2.5} /></span>
 }
 
 export function StatusBadge({ kind }: { kind: Kind | 'done' }) {
@@ -41,28 +46,36 @@ export function StatusBadge({ kind }: { kind: Kind | 'done' }) {
   )
 }
 
-// Stacked bar of closed and open work by state, with its numbers written out below.
+// Stacked bar of closed and open work by state, with a marked count for each part below it.
 export function StatusBar({ t, closed }: { t: Tally; closed: number }) {
-  const seg = [['closed', closed, 'bg-done'], [KIND_LABEL.run, t.run, 'bg-run'], [KIND_LABEL.you, t.you, 'bg-you'],
-    [KIND_LABEL.blk, t.blk, 'bg-blk/60'], [KIND_LABEL.ready, t.ready, 'bg-faint/60'], [KIND_LABEL.held, t.held, 'bg-faint/30']] as const
-  const parts = seg.filter(([, n]) => n > 0).map(([label, n]) => `${n} ${label.toLowerCase()}`)
+  const seg: [Kind | 'done', number, string][] = [['done', closed, 'bg-done'], ['run', t.run, 'bg-run'], ['you', t.you, 'bg-you'],
+    ['blk', t.blk, 'bg-blk/70'], ['ready', t.ready, 'bg-faint/70'], ['held', t.held, 'bg-faint/35']]
+  const parts = seg.filter(([, n]) => n > 0)
   return (
-    <div className="grid gap-1.5">
-      <div aria-hidden className="flex h-2 w-full gap-px overflow-hidden rounded-full bg-muted">
-        {seg.map(([k, n, c]) => n > 0 && <span key={k} className={c} style={{ flexGrow: n, flexBasis: 0, minWidth: 3 }} />)}
+    <div className="grid gap-2">
+      <div aria-hidden className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full bg-muted">
+        {parts.map(([k, n, c]) => <span key={k} className={c} style={{ flexGrow: n, flexBasis: 0, minWidth: 4 }} />)}
       </div>
-      <p className="text-xs text-muted-foreground">{parts.join(' · ') || 'No issues yet'}</p>
+      {parts.length ? (
+        <ul className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          {parts.map(([k, n]) => <li key={k} className="inline-flex items-center gap-1.5"><Mark kind={k} className="size-3.5" /><b className="font-semibold text-foreground">{n}</b>{k === 'done' ? 'closed' : KIND_LABEL[k].toLowerCase()}</li>)}
+        </ul>
+      ) : <p className="text-xs text-muted-foreground">No issues yet</p>}
     </div>
   )
+}
+
+export function Heading({ id, children }: { id?: string; children: ReactNode }) {
+  return <h2 id={id} className="text-base font-bold tracking-[-0.01em]">{children}</h2>
 }
 
 export function Panel({ title, meta, right, children, className, id }: {
   title: ReactNode; meta?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; id: string
 }) {
   return (
-    <section aria-labelledby={id} className={cn('min-w-0 rounded-[10px] border bg-card p-4', className)}>
-      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <h2 id={id} className="text-base font-bold tracking-[-0.01em]">{title}</h2>
+    <section aria-labelledby={id} className={cn('min-w-0 rounded-xl border bg-card p-5', className)}>
+      <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <Heading id={id}>{title}</Heading>
         {meta && <span className="text-xs text-muted-foreground">{meta}</span>}
         {right && <div className="ml-auto flex flex-wrap items-center gap-3 text-xs text-muted-foreground">{right}</div>}
       </div>
@@ -86,7 +99,7 @@ export function Pop({ trigger, children, side }: { trigger: ReactNode; children:
       <P.Trigger asChild>{trigger}</P.Trigger>
       <P.Portal>
         <P.Content side={side ?? 'bottom'} align="start" sideOffset={6} collisionPadding={12}
-          className="z-50 grid w-[min(380px,calc(100vw-24px))] gap-3 rounded-[10px] border bg-popover p-4 text-sm shadow-xl shadow-black/40">
+          className="pop z-50 grid w-[min(380px,calc(100vw-24px))] gap-3 rounded-xl border bg-popover p-4 text-sm shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]">
           {children}
         </P.Content>
       </P.Portal>

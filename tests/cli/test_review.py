@@ -159,6 +159,20 @@ class ReviewCommandTest(CommandCase):
                                           "account": "cl1", "route": "claude/claude-sonnet-5-5/medium",
                                           "tier": "normal"})
 
+    def test_a_retried_launch_keeps_the_first_accounts_lease_when_availability_changes(self):
+        original = self.tracking.accounts[1]
+        original["windows"] = [{"name": "session", "used_percent": 10, "resets_at": None}]
+        alternate = original | {"key": original["key"] | {"account": "cl2"},
+                                "windows": [{"name": "session", "used_percent": 50, "resets_at": None}]}
+        self.tracking.accounts.append(alternate)
+        with patch.object(self.tracking, "write", side_effect=ConnectionError("receipt lost")):
+            self.assertEqual(self.invoke("review", SHA)[0], 1)
+        original["available"] = False
+        code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0, output)
+        self.assertEqual([start["account"] for start in self.orca.starts], ["cl1", "cl1"])
+        self.assertEqual(self.tracking.lease("reviewer")["session"]["account"], "cl1")
+
     def test_a_second_start_is_refused_while_the_first_lease_is_live(self):
         self.assertEqual(self.invoke("review", SHA)[0], 0)
         code, output = self.invoke("review", SHA)

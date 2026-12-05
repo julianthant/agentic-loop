@@ -184,16 +184,14 @@ class HostTest(LoopCase):
         self.check()
         self.assertEqual(self.check()["hosts_down"], [])
 
-
-    def test_tickets_start_only_on_the_local_host(self):
+    def test_tickets_can_use_a_remote_account_with_more_usage_left(self):
         self.tracking.rows = [row(2)]
-        # The remote account has more usage left, so only the local-host rule keeps the start off it.
         self.accounts.record_pass({
             AccountKey("mac", "codex", "acct-mac"): UsageReading(time.time(), (UsageWindow("5h", 50, None),)),
             AccountKey("pc", "codex", "acct-pc"): UsageReading(time.time(), ()),
         }, now=time.time())
         self.check()
-        self.assertEqual((len(self.orcas["mac"].workers), self.orcas["pc"].workers), (1, []))
+        self.assertEqual((self.orcas["mac"].workers, len(self.orcas["pc"].workers)), ([], 1))
 
 
 class ForceCheckTest(LoopCase):

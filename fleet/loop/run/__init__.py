@@ -130,9 +130,11 @@ class Loop:
             return "needs a decision"
         down = self._down()
         claim = actions.read_claim(info.agent) if action.kind == "start" else None
-        host = lease.session.host if lease else claim[1] if claim else None
+        host = lease.session.host if lease else None
+        if claim:
+            host = claim[1]
         if host and (host in down or host not in self.orcas or host not in project.hosts):
-            return "waiting: host down"
+            return "skipped: host down" if action.kind == "prompt" else "waiting: host down"
         if (state := self.jobs.state(key)) != "idle":
             return state
         if action.kind == "prompt":
@@ -147,8 +149,8 @@ class Loop:
                              limits=self.machine["limits"], host=host)
             if pick.route is None:
                 return "waiting: " + "; ".join(pick.wait_reasons)
-            claim = secrets.token_hex(6) if action.kind == "start" else ""
-            seat = Seat(pick.account.host, pick.account.account, pick.route, action.tier, claim)
+            token = secrets.token_hex(6) if action.kind == "start" else ""
+            seat = Seat(pick.account.host, pick.account.account, pick.route, action.tier, token)
         if seat.host in down:
             return "waiting: host down"
         # Count the seat at once so a second ticket in this check, or the next check while the job runs,

@@ -26,6 +26,8 @@ class Clock:
 
 
 class FakeTracking:
+    url = "https://tracking.example"
+
     def __init__(self, rows):
         self.rows = rows
         self.cards = []

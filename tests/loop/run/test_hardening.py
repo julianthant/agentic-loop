@@ -102,7 +102,6 @@ class RemoteTest(LoopCase):
 
     def test_a_remote_seat_starts_on_its_host_with_an_api_heartbeat(self):
         self.loop.machine = MACHINE | {"limits": {"acct-mac": {"sessions": 0}}}
-        self.tracking.url = "https://tracking.example"
         [start] = self.check()["actions"]
         self.assertEqual(start["state"], "started")
         self.assertEqual(self.orcas["mac"].workers, [])
@@ -115,7 +114,6 @@ class RemoteTest(LoopCase):
         self.assertNotIn(str(self.dir), fields["brief"])
 
     def test_a_dead_remote_coder_restarts_on_the_same_host(self):
-        self.tracking.url = "https://tracking.example"
         self.open_lease(host="pc", age=16 * 60)
         [restart] = [action for action in self.check()["actions"] if action["kind"] == "restart"]
         self.assertEqual(restart["state"], "started")
@@ -124,7 +122,6 @@ class RemoteTest(LoopCase):
         self.assertEqual((lease.session.host, lease.restarts), ("pc", 1))
 
     def test_an_unreachable_claimed_host_waits_even_when_a_local_seat_is_free(self):
-        self.tracking.url = "https://tracking.example"
         claim = claim_text(Seat("pc", "acct-pc", ROUTE, "normal", "existing"))
         self.tracking.rows[0]["card"]["agent"] = {"text": claim}
         self.orcas["pc"].down = True
@@ -136,7 +133,6 @@ class RemoteTest(LoopCase):
         self.assertEqual((self.orcas["mac"].workers, self.orcas["pc"].workers, self.leases()), ([], [], []))
 
     def test_a_dead_remote_coder_waits_if_its_host_is_down(self):
-        self.tracking.url = "https://tracking.example"
         self.open_lease(host="pc", age=16 * 60)
         self.orcas["pc"].down = True
         self.check()

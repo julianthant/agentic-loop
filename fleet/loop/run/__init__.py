@@ -22,6 +22,7 @@ __all__ = ["INTERVAL", "Loop", "Project"]
 class Loop:
     def __init__(self, projects, tracking, orcas, accounts, machine, *, clock=time, jobs=None, log=print):
         """orcas maps each host name to its Orca adapter; accounts is the machine's AccountsStore."""
+        self.local_host = machine["accounts"].get("local_host", "local")
         self.projects = list(projects)
         self.tracking = tracking
         self.orcas = dict(orcas)
@@ -110,8 +111,11 @@ class Loop:
             if host in down or host not in self.orcas:
                 return "skipped: host down"
             return self._submit(key, partial(actions.prompt, self.orcas[host], project, action, lease))
-        free = [account for account in accounts if account.key.host in project.hosts
-                and account.key.host in self.orcas and account.key.host not in down]
+        # shortcut: seats only on the local host, because the brief's database and progress paths are local;
+        # seat remote hosts once lease update reaches the tracking API from them.
+        free = [account for account in accounts if account.key.host == self.local_host
+                and account.key.host in project.hosts and account.key.host in self.orcas
+                and account.key.host not in down]
         pick = pick_seat(action.tier, info.kind, "coder", self.machine["tiers"], free, seats, now=now,
                          limits=self.machine["limits"])
         if pick.route is None:
@@ -145,7 +149,7 @@ class Loop:
                 self.hosts_down.add(host)
             if newly:
                 self.log(f"fleet loop: host {host} does not answer; skipping it")
-            raise
+            return  # no retry backoff: the next check pings again, so a recovered host is used at once
         with self._hosts_lock:
             back = host in self.hosts_down
             self.hosts_down.discard(host)

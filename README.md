@@ -59,13 +59,14 @@ or repeated action is not started twice and a slow one never delays a check. A f
 after 1, 2, 4 and 8 minutes, then every 15 minutes.
 
 - Start: set the card's Agent state to Coding (the claim), find or create the ticket's worktree on
-  its `Branch:` line, start the coder on the first free route of its `Tier:` with a brief that
+  its `Branch:` line, start the coder on the first free route of its `Tier:` on the local host
+  (`accounts.local_host`; the brief's paths are local) with a brief that
   begins with its `/goal` line in a tab titled `#<n> coder · <model>`, open the lease, then set
   Status to In Progress. Orca replays a start with the same request key, so a rerun after a crash
   finds the first worker.
 - Restart: read the dead session's screen once, hold its account for an hour on a usage-limit
-  message, start a fresh coder in the same worktree from its progress file, stop the old worker and
-  raise `restarts`.
+  message (choosing another account if the replacement seat was on it), start a fresh coder in the
+  same worktree from its progress file, stop the old worker and raise `restarts`.
 - Prompt: send the session one line asking it to run `fleet lease update`.
 
 Every check pings each project host; a host that does not answer is recorded as down, logged once

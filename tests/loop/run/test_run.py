@@ -6,6 +6,7 @@ from fleet.loop.run import INTERVAL, Loop
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.jobs import Jobs, retry_delay
 from fleet.orca.fake import FakeOrca
+from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
 from .support import MACHINE, LoopCase, row
 
@@ -116,17 +117,23 @@ class LeaseTest(LoopCase):
         self.assertIsNotNone(self.leases()[0].prompted_at)
 
     def test_a_dead_coder_restarts_in_its_worktree_and_a_usage_limit_holds_its_account(self):
+        self.accounts.record_pass({AccountKey("mac", "codex", name): UsageReading(time.time(), ())
+                                   for name in ("acct-mac", "acct-mac-2")}, now=time.time())
         self.open_lease(age=16 * 60)
         self.orcas["mac"].screens["term_old_1"] = ["You've hit your usage limit."]
         self.check()
         orca = self.orcas["mac"]
+        self.assertEqual(orca.workers, [])
+        self.assertEqual([account.reason for account in self.accounts.list_accounts()], ["quota hold", None])
+        self.clock.now += 61
+        self.check()
         self.assertIn(("stop_worker", {"dispatch": "ctx_old_1"}), orca.calls)
         [lease] = self.leases()
         self.assertEqual((lease.restarts, lease.session.dispatch), (1, "ctx_1"))
         self.assertLess(lease.age_seconds, 60)
         brief = next(fields["brief"] for name, fields in orca.calls if name == "start_worker")
         self.assertIn("continue from its next step", brief)
-        self.assertEqual([account.reason for account in self.accounts.list_accounts()], ["quota hold"])
+        self.assertEqual(lease.session.account, "acct-mac-2")
         self.check()
         self.assertEqual(len(orca.workers), 1)
 
@@ -147,6 +154,17 @@ class HostTest(LoopCase):
         self.clock.now += 121
         self.check()
         self.assertEqual(self.check()["hosts_down"], [])
+
+
+    def test_tickets_start_only_on_the_local_host(self):
+        self.tracking.rows = [row(2)]
+        # The remote account has more usage left, so only the local-host rule keeps the start off it.
+        self.accounts.record_pass({
+            AccountKey("mac", "codex", "acct-mac"): UsageReading(time.time(), (UsageWindow("5h", 50, None),)),
+            AccountKey("pc", "codex", "acct-pc"): UsageReading(time.time(), ()),
+        }, now=time.time())
+        self.check()
+        self.assertEqual((len(self.orcas["mac"].workers), self.orcas["pc"].workers), (1, []))
 
 
 class ForceCheckTest(LoopCase):

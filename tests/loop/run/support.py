@@ -12,7 +12,8 @@ from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
 
 ROUTE = "codex/gpt-sol/medium"
-MACHINE = {"tiers": {"normal": [ROUTE], "hard": ["claude/opus/medium"]}, "limits": {}, "roles": {}, "accounts": {}}
+MACHINE = {"tiers": {"normal": [ROUTE], "hard": ["claude/opus/medium"]}, "limits": {}, "roles": {},
+           "accounts": {"local_host": "mac"}}
 REPO = "example-org/example-app"
 
 

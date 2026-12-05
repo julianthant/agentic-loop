@@ -8,7 +8,8 @@ from time import time
 from fleet.accounts.usage import hold_for_quota
 from fleet.store import LeaseExists, LeaseSession, open_project
 
-LIMIT_SCREEN = re.compile(r"usage limit|rate limit|hit your limit|limit reached|quota", re.IGNORECASE)
+LIMIT_SCREEN = re.compile(r"usage limit|hit your limit|limit reached|quota exceeded|out of credits", re.IGNORECASE)
+LIMIT_LINES = 15
 QUOTA_HOLD = 60 * 60
 
 
@@ -87,7 +88,7 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, now
     screen = ""
     if old_orca is not None:
         try:
-            screen = "\n".join(old_orca.read_tail(old.terminal))
+            screen = "\n".join(old_orca.read_tail(old.terminal, lines=LIMIT_LINES))
         except Exception:  # an unreadable screen is not a usage limit
             pass
     if LIMIT_SCREEN.search(screen):
@@ -96,8 +97,12 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, now
                     old.host, old.route.split("/")[0], old.account):
                 # shortcut: holds one hour; read the reset time from the screen when providers print one reliably.
                 hold_for_quota(accounts, account.key, resets_at=now() + QUOTA_HOLD)
+                if (seat.host, seat.account, seat.route.split("/")[0]) == (
+                        account.key.host, account.key.account, account.key.agent):
+                    raise RuntimeError("the chosen account just reached its limit; the retry picks another")
     session = start_worker(orca, project, info, seat, action)
-    if old_orca is not None and old.dispatch != session.dispatch:  # a rerun after a crash may already have recorded the new session
+    # A rerun after a crash may already have recorded the new session.
+    if old_orca is not None and old.dispatch != session.dispatch:
         try:
             old_orca.stop_worker(old.dispatch)
         except Exception:  # the dead session may already be gone

@@ -32,6 +32,11 @@ assert.deepEqual(strays(mixed).map((r) => r.number), [2, 3])
 assert.deepEqual(strays([R(1), R(2, { state: 'closed', milestone: null })]), [])
 assert.equal(stageOf(R(5, { card: null })), 'No card')
 assert.equal(stageOf(R(5, { card: { status: { name: 'Todo' } } })), 'Todo')
+// A Todo ticket the loop will not start, labelled later or waiting on the operator, reads Held.
+assert.equal(stageOf(R(5, { card: { status: { name: 'Todo' } }, labels: [{ name: 'later' }] })), 'Held')
+assert.equal(stageOf(R(5, { card: { status: { name: 'Todo' }, stage: { name: 'Needs you' } } })), 'Held')
+assert.equal(stageOf(R(5, { card: { status: { name: 'In Progress' }, stage: { name: 'Needs you' } } })), 'Needs you')
+assert.equal(stageOf(R(5, { card, labels: [{ name: 'later' }] })), 'Coding')
 
 // Lease age is read from the newest lease row; step comes from the card.
 const t = ticketOf(R(6, { leases: [{ role: 'reviewer', stage: 'x', restarts: 0, updated_at: 50 }, { role: 'coder', stage: 'y', restarts: 2, updated_at: 90 }] }), 100)

@@ -6,7 +6,7 @@ export type Card = { status?: { name: string } | null; stage?: { name: string } 
 export type Row = {
   number: number; title: string; state: 'open' | 'closed'; html_url?: string
   milestone: { number: number; title: string } | null
-  parent: Ref | null; sub_issues: Ref[]; card: Card; leases: Lease[]
+  parent: Ref | null; sub_issues: Ref[]; card: Card; leases: Lease[]; labels?: { name: string }[]
 }
 export type Milestone = { number: number; title: string; open_issues: number; closed_issues: number }
 export type Store = {
@@ -39,7 +39,10 @@ export function apply(store: Store, name: string, repo: string | null, data: unk
   return store
 }
 
-export const stageOf = (row: Row) => (row.card ? row.card.stage?.name ?? row.card.status?.name ?? 'No status' : 'No card')
+// The loop never starts a Todo ticket labelled later or whose card says Needs you; the page calls it Held.
+const held = (row: Row) =>
+  row.card?.status?.name === 'Todo' && (row.card.stage?.name === 'Needs you' || !!row.labels?.some((label) => label.name === 'later'))
+export const stageOf = (row: Row) => (held(row) ? 'Held' : row.card ? row.card.stage?.name ?? row.card.status?.name ?? 'No status' : 'No card')
 export const isOpen = (row: Row) => row.state === 'open'
 export const remaining = (rows: Row[]) => rows.filter(isOpen).length
 // An open issue with no card or no milestone is invisible to the loop; the count should be zero.

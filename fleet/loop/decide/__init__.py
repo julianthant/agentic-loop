@@ -7,6 +7,8 @@ from fleet.config.machine import DEFAULT_TIERS
 PROMPT_AGE = 10 * 60
 DEAD_AGE = 15 * 60
 RESTARTS_PER_TIER = 3
+HOLD_LABEL = "later"
+HOLD_STATE = "Needs you"
 
 
 @dataclass(frozen=True)
@@ -21,6 +23,8 @@ class Ticket:
     tier: str = "normal"
     head: str | None = None
     ceiling_files: frozenset = frozenset()
+    labels: frozenset = frozenset()
+    agent_state: str | None = None
 
 
 @dataclass(frozen=True)
@@ -60,6 +64,9 @@ def _ready(ticket, taken, busy_files):
         ticket.card == "Todo"
         and ticket.milestone is not None
         and not ticket.open_blockers
+        # The operator holds a ticket with the label or the card state; a hand start skips this check.
+        and HOLD_LABEL not in ticket.labels
+        and ticket.agent_state != HOLD_STATE
         and ticket.issue not in taken
         and not ticket.ceiling_files & busy_files
     )

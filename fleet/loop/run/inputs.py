@@ -82,6 +82,8 @@ def read_ticket(row, tiers=()):
     ticket = Ticket(
         issue=number, open=row.get("state") == "open", card=status, milestone=milestone,
         open_blockers=blockers, tier=tier, head=(pull.get("head") or {}).get("sha"),
+        labels=frozenset(label["name"] for label in row.get("labels") or []),
+        agent_state=(card.get("stage") or {}).get("name"),
         # shortcut: no ceiling files yet; read them here once tracking serves the project's size ceilings.
     )
     info = TicketInfo(number, row.get("title") or "", kind, _line(row.get("body"), "Branch") or f"task/{number}",

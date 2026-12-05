@@ -2,6 +2,7 @@ import threading
 import time
 import unittest
 
+from fleet.loop.decide import decide
 from fleet.loop.run import INTERVAL, Loop
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.jobs import Jobs, retry_delay
@@ -236,6 +237,15 @@ class PartsTest(unittest.TestCase):
         self.assertEqual((ticket.tier, ticket.open_blockers, ticket.head, ticket.card), ("hard", (3,), "abc", "Todo"))
         self.assertEqual((info.kind, info.branch), ("ui", "task/x"))
         self.assertEqual(read_ticket({"number": 2, "state": "open"})[1].branch, "task/2")
+
+    def test_held_tickets_do_not_start(self):
+        later = row(1) | {"labels": [{"name": "later"}]}
+        asked = row(2)
+        asked["card"]["stage"] = {"name": "Needs you"}
+        self.assertEqual(read_ticket(later)[0].labels, frozenset({"later"}))
+        self.assertEqual(read_ticket(asked)[0].agent_state, "Needs you")
+        tickets = [read_ticket(item)[0] for item in (later, asked, row(3))]
+        self.assertEqual([action.issue for action in decide(tickets, [], 0)], [3])
 
 
 if __name__ == "__main__":

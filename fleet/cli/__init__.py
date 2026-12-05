@@ -3,6 +3,8 @@
 from argparse import ArgumentParser
 from pathlib import Path
 
+from fleet.cli import lease
+
 
 def main(argv=None):
     version_file = Path(__file__).resolve().parents[2] / "VERSION"
@@ -12,6 +14,10 @@ def main(argv=None):
     parser.add_argument("--version", action="version", version=version)
     verbs = parser.add_subparsers(dest="verb", required=True)
     verbs.add_parser("status", help="print the framework version")
-    parser.parse_args(argv)
+    lease.add_parser(verbs)
+
+    args = parser.parse_args(argv)
+    if args.verb == "lease":
+        return lease.update(args)
     print(version)
     return 0

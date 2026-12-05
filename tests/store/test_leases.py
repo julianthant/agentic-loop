@@ -1,0 +1,91 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from fleet.store import LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project
+
+
+class LeaseStoreTest(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(directory) / "project.sqlite3"
+        self.now = 1000
+        self.store = self.enterContext(open_project(self.path, clock=lambda: self.now))
+        self.session = LeaseSession("start", "pane-one", "host-one", "seat-one", "route-one", "normal")
+
+    def add_lease(self, role="coder"):
+        self.store.open_lease(42, role, repository="example/project", stage="coding", session=self.session)
+
+    def test_open_persists_fields_and_allows_one_lease_per_role(self):
+        self.add_lease()
+        self.now = 1005
+        with self.assertRaises(LeaseExists):
+            self.add_lease()
+        self.add_lease("reviewer")
+        self.now = 1020
+
+        with open_project(self.path, clock=lambda: self.now) as reopened:
+            coder, reviewer = reopened.list_leases()
+
+        self.assertEqual(
+            (coder.repository, coder.issue, coder.role, coder.stage, coder.commit, coder.session),
+            ("example/project", 42, "coder", "coding", None, self.session),
+        )
+        self.assertEqual(
+            (coder.started_at, coder.updated_at, coder.prompted_at, coder.restarts, coder.age_seconds),
+            (1000, 1000, None, 0, 20),
+        )
+        self.assertEqual((reviewer.role, reviewer.age_seconds), ("reviewer", 15))
+
+    def test_heartbeat_refreshes_its_own_lease_and_clears_prompt(self):
+        self.add_lease()
+        self.add_lease("reviewer")
+        self.now = 1600
+        self.store.mark_prompted(42, "coder")
+        self.now = 1610
+        self.store.mark_prompted(42, "coder")
+        self.assertEqual(self.store.list_leases()[0].prompted_at, 1600)
+
+        self.store.update_lease(42, "coder", dispatch="start", terminal="pane-one")
+        self.now = 1615
+        coder, reviewer = self.store.list_leases()
+        self.assertEqual((coder.started_at, coder.updated_at, coder.prompted_at, coder.age_seconds),
+                         (1000, 1610, None, 5))
+        self.assertEqual(reviewer.updated_at, 1000)
+
+    def test_stage_prompt_restarts_and_replacement_preserve_times(self):
+        self.add_lease()
+        self.now = 1600
+        self.store.mark_prompted(42, "coder")
+        self.now = 1900
+        replacement = LeaseSession("next", "pane-two", "host-two", "seat-two", "route-two", "hard")
+        self.store.replace_session(42, "coder", replacement)
+        self.store.set_stage(42, "coder", "reviewing", "reviewed-head")
+        self.store.raise_restarts(42, "coder", previously=0)
+        self.store.raise_restarts(42, "coder", previously=0)
+        self.store.raise_restarts(42, "coder", previously=1)
+
+        with self.assertRaises(SessionMismatch):
+            self.store.update_lease(42, "coder", dispatch="start", terminal="pane-one")
+        with self.assertRaises(SessionMismatch):
+            self.store.update_lease(42, "coder", dispatch="next", terminal="pane-one")
+
+        lease, = self.store.list_leases()
+        self.assertEqual((lease.session, lease.stage, lease.commit, lease.restarts),
+                         (replacement, "reviewing", "reviewed-head", 2))
+        self.assertEqual((lease.started_at, lease.updated_at, lease.prompted_at, lease.age_seconds),
+                         (1000, 1000, 1600, 900))
+
+        self.store.update_lease(42, "coder", dispatch="next", terminal="pane-two")
+        self.assertEqual(self.store.list_leases()[0].updated_at, 1900)
+
+    def test_delete_is_repeatable_and_leaves_the_other_role(self):
+        self.add_lease()
+        self.add_lease("reviewer")
+        self.store.delete_lease(42, "coder")
+        self.store.delete_lease(42, "coder")
+
+        reviewer, = self.store.list_leases()
+        self.assertEqual(reviewer.role, "reviewer")
+        with self.assertRaises(LeaseNotFound):
+            self.store.update_lease(42, "coder", dispatch="start", terminal="pane-one")

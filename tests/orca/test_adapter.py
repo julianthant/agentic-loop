@@ -2,6 +2,7 @@ import json
 import unittest
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
+from shlex import split
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -123,6 +124,31 @@ class CommandLineTest(unittest.TestCase):
             Orca(runner).start_worker(worktree="/w", agent="codex", model="sol", effort=None,
                                       brief="b", title="t", request="k")
         self.assertEqual(runner.calls, [])
+
+    def test_remote_start_borrows_the_remote_account_and_keeps_the_coordinator_run(self):
+        runner = Runner(active(account="previous"), ok({}), active(account="target"),
+                        ok(START_RECEIPT), ok({}), active(account="previous"), ok({}))
+        Orca(runner, environment="paired-host").start_worker(
+            worktree="/work/t1", agent="codex", model="sol", effort=None,
+            brief="Do it", title="Coder", request="remote-1", run="run_1", account="target",
+        )
+        first, select, verify, start, restore, confirm, rename = runner.calls
+        for command in (first, select, verify, restore, confirm):
+            self.assertEqual(command[:-1], [
+                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", "paired-host",
+            ])
+        listing = ["orca", "account", "list", "--json"]
+        self.assertEqual([split(command[-1]) for command in (first, verify, confirm)], [listing] * 3)
+        self.assertEqual([split(command[-1]) for command in (select, restore)], [
+            ["orca", "account", "select", "--agent", "codex", "--account", identity, "--json"]
+            for identity in ("target", "previous")
+        ])
+        self.assertEqual(start, [
+            "orca", "orchestration", "worker-start", "--spec", "Do it", "--worktree", "path:/work/t1",
+            "--agent", "codex", "--model", "sol", "--retry-request", retry_id("remote-1"),
+            "--run", "run_1", "--full", "--on", "paired-host", "--environment", "local", "--json",
+        ])
+        self.assertEqual(rename[-3:], ["--environment", "paired-host", "--json"])
 
     def test_send_text_submits_it(self):
         runner = Runner(ok({}))

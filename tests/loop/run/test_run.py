@@ -6,6 +6,7 @@ from fleet.loop.run import INTERVAL, Loop
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.jobs import Jobs, retry_delay
 from fleet.orca.fake import FakeOrca
+from fleet.store import DecisionsStore
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
 from .support import MACHINE, LoopCase, row
@@ -55,13 +56,25 @@ class StartTest(LoopCase):
         self.open_lease(issue=2, age=11 * 60)
         self.open_lease(issue=3, age=16 * 60)
         self.tracking.rows = [row(1), row(2, status="In Progress"), row(3, status="In Progress")]
+        orca = self.orcas["mac"]
+        orca.titles["operator-pane"] = "orchestrator"
+        orca.inbox = [
+            {"id": "q", "type": "question", "subject": "Canary", "body": "Continue?"},
+            {"id": "f", "type": "worker_done", "subject": "Canary", "body": "Stopped",
+             "payload": {"outcome": "failed"}},
+        ]
         self.loop.paused = True
         result = self.check()
         self.assertEqual(result["actions"], [])
         self.assertTrue(result["paused"])
         self.assertEqual(self.accounts.check_state("loop")["result"], result)
-        self.assertEqual(self.orcas["mac"].workers, [])
-        self.assertFalse(any(name == "send_text" for name, _ in self.orcas["mac"].calls))
+        self.assertEqual(orca.workers, [])
+        self.assertFalse(any(name == "send_text" for name, _ in orca.calls))
+        self.assertEqual({(fields["to"], fields["body"]) for name, fields in orca.calls if name == "send_mail"},
+                         {("operator-pane", "Continue?"), ("operator-pane", "Stopped")})
+        decisions = DecisionsStore(self.accounts.path).list_decisions()
+        self.assertEqual({(entry.message_id, entry.kind) for entry in decisions},
+                         {("q", "question"), ("f", "failed report")})
 
     def test_a_crash_between_claim_and_start_leaves_one_worker_after_a_rerun(self):
         self.orcas["mac"].fail_next("ensure_worktree")

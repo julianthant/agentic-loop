@@ -101,9 +101,12 @@ class Orca:
             raise OrcaError("terminal create receipt lacks a handle")
         return handle
 
-    def read_mail(self):
-        """Take this tab's oldest unread batch from its bound Run; Orca marks the batch handled."""
-        return self.call("orchestration", "check", "--full").get("messages") or []
+    def read_mail(self, *, request):
+        """Take this tab's oldest unread batch from its bound Run; Orca marks the batch handled.
+
+        A repeat with the same request key returns the same batch, so a read lost before it was used can be taken again.
+        """
+        return self.call("orchestration", "check", "--full", "--retry-request", retry_id(request)).get("messages") or []
 
     def send_mail(self, *, to, kind, subject, body, request):
         """Send once per request key; a repeat replays the first send. Return the message id."""

@@ -103,6 +103,26 @@ class MailTest(TestCase):
         self.assertEqual(len(set(requests)), 1)  # Orca replays a repeated key instead of replying twice
         self.assertEqual(self.store.list_decisions(), [])
 
+    def test_a_crash_before_the_batch_is_stored_replays_it_on_the_next_check(self):
+        class Crash(BaseException):
+            pass
+
+        add = self.store.add
+        self.store.add = lambda decision: (_ for _ in ()).throw(Crash())
+        with self.assertRaises(Crash):
+            self.check(message("m1", "question"))
+        self.store.add = add
+        restarted = FakeOrca()  # a new loop process: same store, same Orca with its read replays
+        restarted.titles, restarted.reads = self.orca.titles, self.orca.reads
+        self.orca = restarted
+        self.check()
+        self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m1"])
+        self.check(message("m2", "question"))  # once stored, the next check takes a fresh batch
+        self.assertEqual(len(self.store.list_decisions()), 2)
+        reads = [call["request"] for call in self.calls("read_mail")]
+        self.assertEqual(len(reads), 2)
+        self.assertNotEqual(*reads)
+
     def test_an_answer_for_a_finished_sender_leaves_the_list(self):
         self.check(message("m1", "question"))
         forward_id = self.store.list_decisions()[0].forward_id

@@ -8,6 +8,7 @@ derived from the original message, so a repeat after a crash or restart replays 
 
 import json
 from time import time
+from uuid import uuid4
 
 from fleet.orca import OrcaError
 from fleet.store import Decision
@@ -45,9 +46,10 @@ def sort_mail(message, forward_ids):
 
 def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB):
     """Read one batch, record it, then do every forward and relay the store still owes."""
-    # shortcut: Orca marks a batch handled when it is read, so a crash before it is recorded
-    # loses that batch; read with --peek and acknowledge once Orca acknowledges current batches.
-    batch = orca.read_mail()
+    # Orca marks a batch handled when it is read; the read key stays open until the batch is
+    # stored, so a crash in between replays the same batch on the next check.
+    request = store.read_request(f"fleet:mail:read:{uuid4()}")
+    batch = orca.read_mail(request=request)
     forward_ids = {decision.forward_id for decision in store.list_decisions() if decision.forward_id}
     for message in batch:
         try:
@@ -62,6 +64,7 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB):
                 log(f"fleet loop: mail {message.get('id')} ({message.get('type')} from {_sender(message)}): dropped")
         except Exception as error:  # one message's failure never loses the rest of the batch
             log(f"fleet loop: mail {message.get('id')}: {type(error).__name__}: {error}")
+    store.close_read(request)
     orchestrator = None
     for decision in store.list_decisions():
         try:

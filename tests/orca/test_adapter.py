@@ -119,11 +119,11 @@ class CommandLineTest(unittest.TestCase):
     def test_mail_commands_carry_their_request_keys(self):
         runner = Runner(ok({"messages": [{"id": "m1"}]}), ok({"messageId": "m2"}), ok({"messageId": "m3"}))
         orca = Orca(runner)
-        self.assertEqual(orca.read_mail(), [{"id": "m1"}])
+        self.assertEqual(orca.read_mail(request="k0"), [{"id": "m1"}])
         self.assertEqual(orca.send_mail(to="term_o", kind="question", subject="S", body="B", request="k1"), "m2")
         orca.reply("m1", "Yes", request="k2")
         self.assertEqual(runner.calls, [
-            ["orca", "orchestration", "check", "--full", "--json"],
+            ["orca", "orchestration", "check", "--full", "--retry-request", retry_id("k0"), "--json"],
             ["orca", "orchestration", "send", "--to", "term_o", "--type", "question", "--subject", "S",
              "--body", "B", "--retry-request", retry_id("k1"), "--json"],
             ["orca", "orchestration", "reply", "--id", "m1", "--body", "Yes", "--retry-request", retry_id("k2"), "--json"],

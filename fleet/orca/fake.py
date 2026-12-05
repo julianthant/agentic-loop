@@ -15,6 +15,7 @@ class FakeOrca:
         self.down = False
         self.inbox = []  # messages read_mail returns once, in Orca's full shape
         self.sent = {}  # request key to the message id of its first send or reply
+        self.reads = {}  # request key to the batch its first read took
 
     def fail_next(self, method):
         self.failures.add(method)
@@ -72,10 +73,11 @@ class FakeOrca:
         self.titles[handle] = title
         return handle
 
-    def read_mail(self):
-        self.record("read_mail")
-        batch, self.inbox = self.inbox, []
-        return batch
+    def read_mail(self, *, request):
+        self.record("read_mail", request=request)
+        if request not in self.reads:
+            self.reads[request], self.inbox = self.inbox, []
+        return list(self.reads[request])
 
     def send_mail(self, *, to, kind, subject, body, request):
         self.record("send_mail", to=to, kind=kind, subject=subject, body=body, request=request)

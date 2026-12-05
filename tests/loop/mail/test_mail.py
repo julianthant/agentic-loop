@@ -1,0 +1,130 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from fleet.loop.mail import ORCHESTRATOR_TAB, check_mail, sort_mail
+from fleet.orca import OrcaError
+from fleet.orca.fake import FakeOrca
+from fleet.store import DecisionsStore
+
+
+def message(id, type, *, outcome=None, thread=None, body="text"):
+    payload = {"dispatchId": "ctx_worker", "taskId": "task_1"}
+    if outcome:
+        payload["outcome"] = outcome
+    return {"id": id, "type": type, "subject": "Subject", "body": body, "from_handle": "dispatch:ctx_worker",
+            "thread_id": thread or id, "payload": json.dumps(payload)}
+
+
+class MailTest(TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = DecisionsStore(Path(directory.name) / "accounts.sqlite3")
+        self.orca = FakeOrca()
+        self.orca.titles["term_orchestrator"] = ORCHESTRATOR_TAB
+        self.logs = []
+
+    def check(self, *batch):
+        self.orca.inbox = list(batch)
+        check_mail(self.orca, self.store, self.logs.append, now=lambda: 100)
+
+    def calls(self, method):
+        return [fields for name, fields in self.orca.calls if name == method]
+
+    def test_each_mail_type_lands_in_its_pile(self):
+        cases = [
+            (message("m1", "question"), "forward"),
+            (message("m2", "worker_done", outcome="failed"), "forward"),
+            (message("m3", "worker_done", outcome="succeeded"), "drop"),
+            (message("m4", "status"), "drop"),
+            (message("m5", "escalation"), "drop"),
+            (message("m6", "handoff"), "drop"),
+            (message("m7", "status", thread="fwd1"), "answer"),
+            (message("m8", "question", thread="fwd1"), "answer"),
+        ]
+        for mail, pile in cases:
+            with self.subTest(mail=mail["id"]):
+                self.assertEqual(sort_mail(mail, {"fwd1"}), pile)
+
+    def test_question_and_failed_report_are_forwarded_and_listed_others_logged(self):
+        self.check(message("m1", "question"), message("m2", "worker_done", outcome="failed"),
+                   message("m3", "worker_done", outcome="succeeded"), message("m4", "status"))
+        listed = {decision.message_id: decision for decision in self.store.list_decisions()}
+        self.assertEqual(set(listed), {"m1", "m2"})
+        self.assertEqual(listed["m2"].kind, "failed report")
+        self.assertEqual(listed["m1"].sender, "ctx_worker")
+        sends = self.calls("send_mail")
+        self.assertEqual([(send["to"], send["kind"]) for send in sends],
+                         [("term_orchestrator", "question"), ("term_orchestrator", "question")])
+        self.assertEqual(len(self.logs), 2)
+        self.assertTrue(all("dropped" in line for line in self.logs))
+
+    def test_a_forwarded_item_is_listed_and_sent_once(self):
+        self.check(message("m1", "question"))
+        self.check(message("m1", "question"))  # Orca redelivers it
+        self.check()
+        self.assertEqual(len(self.store.list_decisions()), 1)
+        self.assertEqual(len(self.calls("send_mail")), 1)
+
+    def test_answer_is_relayed_to_the_sender_once_and_the_item_leaves_the_list(self):
+        self.check(message("m1", "question"))
+        forward_id = self.store.list_decisions()[0].forward_id
+        self.check(message("a1", "status", thread=forward_id, body="Yes"),
+                   message("a2", "status", thread=forward_id, body="Second answer"))
+        self.check()
+        self.assertEqual([(reply["message_id"], reply["body"]) for reply in self.calls("reply")], [("m1", "Yes")])
+        self.assertEqual(self.store.list_decisions(), [])
+
+    def test_restart_after_a_failed_relay_neither_drops_nor_repeats_it(self):
+        self.check(message("m1", "question"))
+        forward_id = self.store.list_decisions()[0].forward_id
+        self.orca.fail_next("reply")
+        self.check(message("a1", "status", thread=forward_id, body="Yes"))
+        self.assertEqual(self.store.list_decisions()[0].answer, "Yes")
+        restarted = FakeOrca()  # a new loop process: same store and same Orca request keys
+        restarted.sent = self.orca.sent
+        self.orca = restarted
+        self.check()
+        self.check()
+        self.assertEqual(len(self.calls("reply")), 1)
+        self.assertEqual(self.store.list_decisions(), [])
+
+    def test_restart_after_a_relay_whose_record_was_lost_replays_the_same_reply(self):
+        self.check(message("m1", "question"))
+        forward_id = self.store.list_decisions()[0].forward_id
+        resolve = self.store.resolve
+        self.store.resolve = lambda message_id: (_ for _ in ()).throw(RuntimeError("crash"))
+        self.check(message("a1", "status", thread=forward_id, body="Yes"))
+        self.store.resolve = resolve
+        self.check()
+        requests = [reply["request"] for reply in self.calls("reply")]
+        self.assertEqual(len(set(requests)), 1)  # Orca replays a repeated key instead of replying twice
+        self.assertEqual(self.store.list_decisions(), [])
+
+    def test_an_answer_for_a_finished_sender_leaves_the_list(self):
+        self.check(message("m1", "question"))
+        forward_id = self.store.list_decisions()[0].forward_id
+        self.orca.reply = lambda *args, **kwargs: (_ for _ in ()).throw(OrcaError("closed", "dispatch_inactive"))
+        self.check(message("a1", "status", thread=forward_id, body="Yes"))
+        self.assertEqual(self.store.list_decisions(), [])
+        self.assertIn("finished", self.logs[-1])
+
+    def test_missing_orchestrator_tab_keeps_the_item_listed_until_it_appears(self):
+        del self.orca.titles["term_orchestrator"]
+        self.check(message("m1", "question"))
+        self.assertIsNone(self.store.list_decisions()[0].forward_id)
+        self.assertEqual(self.calls("send_mail"), [])
+        self.orca.titles["term_new"] = ORCHESTRATOR_TAB
+        self.check()
+        self.assertEqual([send["to"] for send in self.calls("send_mail")], ["term_new"])
+        self.assertIsNotNone(self.store.list_decisions()[0].forward_id)
+
+    def test_one_failing_item_does_not_hold_up_the_next(self):
+        self.orca.fail_next("send_mail")
+        self.check(message("m1", "question"), message("m2", "question"))
+        forwarded = [decision.message_id for decision in self.store.list_decisions() if decision.forward_id]
+        self.assertEqual(forwarded, ["m2"])
+        self.check()
+        self.assertTrue(all(decision.forward_id for decision in self.store.list_decisions()))

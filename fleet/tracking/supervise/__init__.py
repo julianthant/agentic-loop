@@ -64,12 +64,18 @@ class Supervisor:
 
     def watch_loop(self):
         now = self.clock()
-        reopened = (self.checks.check_state("loop_tab")["result"] or {}).get("outage")
-        outage = outage_to_reopen(self.checks.check_state("loop")["result"], reopened, now)
+        record = self.checks.check_state("loop_tab")["result"] or {}
+        confirmed = record.get("outage") if record.get("terminal") else None
+        outage = outage_to_reopen(self.checks.check_state("loop")["result"], confirmed, now)
         if outage is None:
             return
-        terminal = self.orca.open_terminal(worktree=self.worktree, title=LOOP_TITLE, command=self.loop_command)
-        self.checks.record_check("loop_tab", {"checked_at": now, "outage": outage, "terminal": terminal})
+        # An unconfirmed earlier open may have made its tab: adopt it instead of opening a second one.
+        terminal = self.tab(LOOP_TITLE) if record.get("outage") == outage else None
+        if terminal is None:
+            self.checks.record_check("loop_tab", {"checked_at": now, "outage": outage, "terminal": None})
+            terminal = self.orca.open_terminal(worktree=self.worktree, title=LOOP_TITLE, command=self.loop_command)
+        # A check row keeps only a strictly newer result, so the confirmation follows the pending row.
+        self.checks.record_check("loop_tab", {"checked_at": now + 0.001, "outage": outage, "terminal": terminal})
 
     def watch_release(self):
         now = self.clock()
@@ -100,8 +106,10 @@ class Supervisor:
 
     def orchestrator(self):
         try:
-            terminals = self.orca.call("terminal", "list", timeout=10).get("terminals") or []
+            return self.tab(ORCHESTRATOR_TITLE)
         except OrcaError:
             return None
-        return next((row["handle"] for row in terminals
-                     if row.get("title") == ORCHESTRATOR_TITLE and row.get("handle")), None)
+
+    def tab(self, title):
+        terminals = self.orca.call("terminal", "list", timeout=10).get("terminals") or []
+        return next((row["handle"] for row in terminals if row.get("title") == title and row.get("handle")), None)

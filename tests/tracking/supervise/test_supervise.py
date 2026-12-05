@@ -92,6 +92,31 @@ class LoopTabTest(SupervisorCase):
         self.tick()
         self.assertEqual(len(self.calls("open_terminal")), 2)
 
+    def test_a_lost_record_after_the_open_adopts_the_tab(self):
+        writes = self.accounts.record_check
+
+        def lose_confirmation(kind, result):
+            if kind == "loop_tab" and result["terminal"]:
+                raise OSError("disk full")
+            return writes(kind, result)
+
+        self.accounts.record_check = lose_confirmation
+        self.tick()
+        self.accounts.record_check = writes
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.calls("open_terminal")), 1)
+        self.assertEqual(self.accounts.check_state("loop_tab")["result"]["terminal"], "term_plain_1")
+
+    def test_an_unconfirmed_open_with_no_tab_opens_again_but_not_while_orca_is_unreadable(self):
+        self.orca.fail_next("open_terminal")
+        self.tick()
+        self.orca.fail_next("call")
+        self.tick()
+        self.assertEqual(len(self.calls("open_terminal")), 1)
+        self.tick()
+        self.assertEqual(len(self.calls("open_terminal")), 2)
+
     def test_a_restarted_service_keeps_the_record(self):
         self.loop_checked(self.clock.now)
         self.tick(200)

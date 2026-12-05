@@ -31,3 +31,13 @@ The loop supplies `FLEET_DB` (the database path), `FLEET_ISSUE`, `FLEET_ROLE`, a
 `FLEET_DISPATCH_ID`. Orca supplies `ORCA_TERMINAL_HANDLE`. Use `--db`, `--issue`,
 or `--role` to select the database or row explicitly. The row must exist and its
 dispatch and terminal must match the running session.
+
+## Loop decisions
+
+`fleet.loop.decide.decide(tickets, leases, now)` returns the actions for one loop check and runs
+none of them. It starts a ready ticket: open, card in Todo, a milestone, no open blocker, no live
+lease and no over-ceiling file shared with a live ticket. It prompts a coder whose lease is 10
+minutes old, once, and restarts a coder whose lease is 15 minutes old. The third restart with no
+new commit moves the ticket up a tier; at the top tier the restart is marked for a decision.
+Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and
+attempt.

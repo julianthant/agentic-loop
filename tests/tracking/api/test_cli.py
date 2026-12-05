@@ -2,6 +2,7 @@ from contextlib import redirect_stderr
 import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -30,8 +31,12 @@ checkout = "checkout"
                 patch.dict("os.environ", {"GH_TOKEN": "fixture", "FLEET_CONFIG_DIR": str(root / "config")}),
                 patch("fleet.cli.serve.Poller") as poller,
                 patch("fleet.cli.serve.make_server") as server,
+                patch("fleet.cli.serve.Orca") as orca,
+                patch.object(Thread, "join", autospec=True, side_effect=Thread.join) as join,
             ):
+                orca.return_value.open_terminal.return_value = "fixture-terminal"
                 self.assertEqual(main(["serve", str(root), "--port", "0"]), 0)
+                self.assertEqual(len({call.args[0] for call in join.call_args_list}), 2)
             service = server.call_args.args[1]
             self.assertEqual(service.read("projects", None, None)[0]["repository"], "team/project")
             self.assertEqual(service.projects["team/project"].database, root / "roadmap" / "project.sqlite3")

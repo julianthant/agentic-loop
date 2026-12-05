@@ -6,6 +6,7 @@ from pathlib import Path
 from time import time
 
 from fleet.accounts.pick import pick_seat
+from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
 from fleet.loop.run import actions
@@ -96,14 +97,7 @@ def successor_brief(project, info, lease, path):
     if lease.role == "coder":
         brief = actions.worker_brief(project, info, restarted=True)
     else:
-        update = (f"fleet lease update --db {project.database} --issue {info.issue} --role reviewer "
-                  "with FLEET_DISPATCH_ID set to your Dispatch ID")
-        brief = "\n".join((
-            f"/goal Review {project.repository}#{info.issue} at {lease.commit} and post the verdict.",
-            "Role: load the reviewer skill.",
-            f"You are the reviewer for {project.repository}#{info.issue}: {info.title}",
-            f"Review in this worktree on branch {info.branch}. Every ten minutes run: {update}.",
-        ))
+        brief = review.brief(project.repository, info.issue, lease.commit, project.database)
     return f"{brief}\nThe session before you handed off: read {path} first and continue from it."
 
 

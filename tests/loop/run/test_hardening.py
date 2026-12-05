@@ -1,6 +1,5 @@
 import json
 import os
-import subprocess
 import threading
 import time
 import unittest
@@ -10,6 +9,7 @@ from pathlib import Path
 from fleet.loop.run import Loop
 from fleet.loop.run.actions import Seat, claim_text
 from fleet.loop.run.inputs import read_ticket
+from fleet.orca.adapter import run_command
 from fleet.store import open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
@@ -141,16 +141,13 @@ class RemoteTest(LoopCase):
         [start] = [fields for name, fields in self.orcas["pc"].calls if name == "start_worker"]
         [heartbeat] = [line.split("`")[1] for line in start["brief"].splitlines() if line.startswith("Every ten")]
         bin_dir = Path(__file__).resolve().parents[3] / "bin"
-        result = subprocess.run(
-            ["/bin/sh", "-c", heartbeat.replace("<your Dispatch ID>", "owned-dispatch")],
-            env=os.environ | {
-                "PATH": f"{bin_dir}:{os.environ['PATH']}", "FLEET_DB": str(self.dir / "wrong.sqlite3"),
-                "FLEET_API_URL": f"http://127.0.0.1:{server.server_port}", "FLEET_API_TOKEN": "test-token",
-                "ORCA_TERMINAL_HANDLE": "owned-pane",
-            },
-            capture_output=True, text=True, timeout=5,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        code, output = run_command([
+            "env", f"PATH={bin_dir}:{os.environ['PATH']}", f"FLEET_DB={self.dir / 'wrong.sqlite3'}",
+            f"FLEET_API_URL=http://127.0.0.1:{server.server_port}", "FLEET_API_TOKEN=test-token",
+            "ORCA_TERMINAL_HANDLE=owned-pane", "/bin/sh", "-c",
+            heartbeat.replace("<your Dispatch ID>", "owned-dispatch"),
+        ], timeout=5)
+        self.assertEqual(code, 0, output)
         self.assertEqual(requests, [
             ("/api/leases?repo=example-org%2Fexample-app&number=1", "Bearer test-token",
              {"action": "update", "role": "coder", "dispatch": "owned-dispatch", "terminal": "owned-pane"}),

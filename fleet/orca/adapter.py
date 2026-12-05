@@ -279,10 +279,13 @@ class Orca:
         visit(listing.get("visualLayouts") or [], False)
         return handles[0] if len(handles) == 1 else None
 
-    def ping(self, timeout=10):
-        """Raise OrcaError when this host's Orca does not answer within timeout seconds."""
+    def ping(self, timeout=None):
+        """Check the runtime and, on a remote host, its account command route."""
+        remote = self.environment not in (None, "local")
+        if timeout is None:
+            timeout = 30 if remote and self.ssh_alias is None else 10
         status = self.call("status", timeout=timeout)
-        if self.environment not in (None, "local"):
+        if remote:
             self.call("account", "list", timeout=timeout)
         return status
 

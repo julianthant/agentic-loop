@@ -20,11 +20,17 @@ def main(argv=None):
 
     accounts.add_parser(verbs)
     serve.add_parser(verbs)
+
+    from fleet.cli import loop
+
+    loop.add_parser(verbs)
     args = parser.parse_args(argv)
     if args.verb == "accounts":
         return args.run_accounts(args)
     if args.verb == "serve":
         return args.run_serve(args)
+    if args.verb == "loop":
+        return args.run_loop(args)
     if args.verb == "lease":
         return lease.update(args)
     print(version)

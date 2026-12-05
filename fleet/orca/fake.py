@@ -11,12 +11,16 @@ class FakeOrca:
         self.screens = {}
         self.starts = {}
         self.failures = set()
+        self.worktrees = {}
+        self.down = False
 
     def fail_next(self, method):
         self.failures.add(method)
 
     def record(self, method, **fields):
         self.calls.append((method, fields))
+        if self.down:
+            raise OrcaError(f"{method} failed: host did not answer")
         if method in self.failures:
             self.failures.discard(method)
             raise OrcaError(f"{method} failed")
@@ -65,3 +69,11 @@ class FakeOrca:
         handle = f"term_plain_{len(self.titles) + 1}"
         self.titles[handle] = title
         return handle
+
+    def ping(self, timeout=10):
+        self.record("ping", timeout=timeout)
+        return {}
+
+    def ensure_worktree(self, *, repo, branch, base, request):
+        self.record("ensure_worktree", repo=repo, branch=branch, base=base, request=request)
+        return self.worktrees.setdefault(branch, f"{repo}-worktrees/{branch}")

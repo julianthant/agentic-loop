@@ -9,6 +9,10 @@ PAGE_LIMIT = 100
 class OrcaError(RuntimeError):
     """An orca command failed, timed out or answered with something other than ok: true."""
 
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
 
 def run_command(argv, timeout):
     try:
@@ -25,13 +29,13 @@ class Orca:
         self.environment = environment
         self.timeout = timeout
 
-    def call(self, *args):
+    def call(self, *args, timeout=None):
         argv = [self.command, *args]
         if self.environment:
             argv += ["--environment", self.environment]
         argv.append("--json")
         try:
-            code, stdout = self.runner(argv, self.timeout)
+            code, stdout = self.runner(argv, timeout or self.timeout)
         except OSError as error:
             raise OrcaError(f"{' '.join(args[:2])}: {error}") from error
         try:
@@ -40,7 +44,8 @@ class Orca:
             raise OrcaError(f"{' '.join(args[:2])}: invalid JSON") from error
         if not isinstance(data, dict) or code != 0 or data.get("ok") is not True:
             error = data.get("error") if isinstance(data, dict) else None
-            raise OrcaError(f"{' '.join(args[:2])} failed (exit {code}): {error}")
+            reason = error.get("code") if isinstance(error, dict) else None
+            raise OrcaError(f"{' '.join(args[:2])} failed (exit {code}): {error}", reason)
         return data.get("result") or {}
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request, run=None):
@@ -89,3 +94,24 @@ class Orca:
         if not handle:
             raise OrcaError("terminal create receipt lacks a handle")
         return handle
+
+    def ping(self, timeout=10):
+        """Raise OrcaError when this host's Orca does not answer within timeout seconds."""
+        return self.call("status", timeout=timeout)
+
+    def ensure_worktree(self, *, repo, branch, base, request):
+        """Return the path of the worktree on branch, creating it once from base when none exists."""
+        try:
+            return self._ticket_worktree(branch)
+        except OrcaError as error:
+            if error.code != "selector_not_found":
+                raise
+        self.call("worktree", "create", "--repo", f"path:{repo}", "--name", branch, "--branch", branch,
+                  "--base-branch", base, "--no-parent", "--setup", "skip", "--retry-request", request)
+        return self._ticket_worktree(branch)
+
+    def _ticket_worktree(self, branch):
+        worktree = self.call("worktree", "show", "--worktree", f"branch:{branch}").get("worktree") or {}
+        if worktree.get("isMainWorktree") or not worktree.get("path"):
+            raise OrcaError(f"branch {branch} has no ticket worktree")
+        return worktree["path"]

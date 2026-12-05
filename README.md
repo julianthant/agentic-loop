@@ -20,6 +20,7 @@ Both print the version in `VERSION`. Add the repository's `bin` directory to you
 | `fleet/accounts` | Account usage and seat choice |
 | `fleet/loop` | Start, prompt and restart decisions |
 | `fleet/cli` | Fleet commands |
+| `fleet/config` | Project `fleet.toml`, machine config and the roadmap folder ([configuration](docs/config/README.md)) |
 
 The [architecture rules and check commands](AGENTS.md) apply to each part. Ruff is a CI lint dependency.
 

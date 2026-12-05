@@ -1,0 +1,54 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from fleet.config import ConfigError, load_machine
+from fleet.config.machine import DEFAULT_ROLES, DEFAULT_TIERS
+
+EXAMPLE = (Path(__file__).resolve().parents[2] / "docs" / "config" / "config.toml").read_text()
+
+
+class MachineConfigTest(unittest.TestCase):
+    def load(self, text=None):
+        with tempfile.TemporaryDirectory() as folder:
+            if text is not None:
+                (Path(folder) / "config.toml").write_text(text)
+            return load_machine({"FLEET_CONFIG_DIR": folder})
+
+    def test_defaults_match_the_spec_tier_table(self):
+        config = self.load()
+        self.assertEqual(list(config["tiers"]), ["normal", "hard", "top"])
+        self.assertEqual(config["tiers"]["normal"], [
+            "codex/gpt-6.2-sol/medium",
+            "claude/claude-sonnet-5-5/medium",
+            "antigravity/gemini-4-neon-high/-",
+        ])
+        self.assertEqual(config["tiers"]["hard"], [
+            "codex/gpt-6.2-sol/xhigh",
+            "claude/claude-opus-5-5/medium",
+            "antigravity/gemini-4-neon-xhigh/-",
+        ])
+        self.assertEqual(config["tiers"]["top"], ["claude/claude-fable-5-2/medium", "codex/gpt-6.2-astra/medium"])
+        self.assertEqual(config["roles"]["planner"], "claude/claude-fable-5-2/medium")
+        self.assertEqual(config["roles"]["orchestrator"], "claude/claude-opus-5-5/medium")
+        self.assertEqual(config["roles"]["audit_lead"], "claude/claude-opus-5-5/medium")
+        self.assertEqual(len(config["roles"]["audit_workers"]), 3)
+        self.assertEqual(config["accounts"], {})
+        self.assertEqual(config["limits"], {})
+
+    def test_example_overrides_only_what_it_names(self):
+        config = self.load(EXAMPLE)
+        self.assertEqual(config["tiers"]["normal"], ["codex/gpt-6.2-sol/medium", "claude/claude-sonnet-5-5/medium"])
+        self.assertEqual(config["tiers"]["hard"], DEFAULT_TIERS["hard"])
+        self.assertEqual(config["roles"]["orchestrator"], DEFAULT_ROLES["orchestrator"])
+        self.assertEqual(config["accounts"]["first-codex"]["agent"], "codex")
+        self.assertEqual(config["limits"]["second-claude"], {"sessions": 3})
+
+    def test_malformed_route_is_refused(self):
+        with self.assertRaisesRegex(ConfigError, "'tiers.top'"):
+            self.load('[tiers]\ntop = ["claude-opus"]\n')
+
+    def test_folder_defaults_to_home_config(self):
+        from fleet.config.machine import config_dir
+
+        self.assertEqual(config_dir({}), Path.home() / ".config" / "agentic-loop")

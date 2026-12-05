@@ -1,0 +1,47 @@
+"""Reads a project's committed fleet.toml."""
+
+import tomllib
+
+REQUIRED = {
+    "repository": str,
+    "board": int,
+    "base_branch": str,
+    "task_ci_workflow": str,
+    "release_workflow": str,
+    "staging_branch": str,
+    "production_branch": str,
+    "hosts": dict,
+}
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def read_toml(path):
+    try:
+        with open(path, "rb") as file:
+            return tomllib.load(file)
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"{path}: {error}") from error
+
+
+def load_project(root):
+    """Return the validated fleet.toml at root; a relative host checkout is relative to that host's home."""
+    path = root / "fleet.toml"
+    if not path.is_file():
+        raise ConfigError(f"{path}: missing")
+    config = read_toml(path)
+    for key, kind in REQUIRED.items():
+        if key not in config:
+            raise ConfigError(f"{path}: missing required key '{key}'")
+        if type(config[key]) is not kind:
+            raise ConfigError(f"{path}: '{key}' must be a {kind.__name__}")
+    if not config["hosts"]:
+        raise ConfigError(f"{path}: 'hosts' needs at least one host")
+    for name, host in config["hosts"].items():
+        if not isinstance(host, dict) or not isinstance(host.get("checkout"), str):
+            raise ConfigError(f"{path}: missing required key 'hosts.{name}.checkout'")
+    if not isinstance(config.get("size_ceilings", ""), str):
+        raise ConfigError(f"{path}: 'size_ceilings' must be a str")
+    return config

@@ -1,0 +1,17 @@
+# Example fleet.toml for a made-up project. Commit it at the project root.
+repository = "example-org/example-app"
+board = 1
+base_branch = "development"
+task_ci_workflow = "checks.yml"
+release_workflow = "release.yml"
+staging_branch = "staging"
+production_branch = "main"
+# Optional: a file in the project that lists per-file size ceilings.
+size_ceilings = "ceilings.json"
+
+# One table per host. A relative checkout is relative to that host's home directory.
+[hosts.laptop]
+checkout = "Projects/example-app"
+
+[hosts.desktop]
+checkout = "/srv/checkouts/example-app"

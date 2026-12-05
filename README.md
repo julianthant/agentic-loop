@@ -54,6 +54,16 @@ A coder or reviewer session gets `FLEET_REPO`, `FLEET_ISSUE` and `FLEET_ROLE` fr
   exits quietly.
 - `fleet ask <question>` sends the question to the orchestrator through Orca, prefixed with the
   issue number, where it is listed for a decision. Orca wakes the session with the answer.
+- `fleet review <sha>` (coder) starts the ticket's reviewer once task CI is green on that commit:
+  the next model of the coder's tier, on the coder's host and worktree, in a tab titled
+  `#<n> reviewer · <model>`, with a reviewer lease for the commit. A live reviewer lease refuses a
+  second start; a dead one is replaced in the same row. A commit with a verdict, or a UI ticket,
+  starts nothing. After three FIX verdicts on the coder's tier since the last `Ruling:` it starts
+  nothing and exits 3: it names the next tier to hand off to, or at the top tier asks the
+  orchestrator for a decision.
+- `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`
+  with a `Tier:` line and the findings on the issue, texts the coder the comment link and deletes
+  the reviewer lease. A rerun posts and reports nothing twice.
 
 ## Tickets
 

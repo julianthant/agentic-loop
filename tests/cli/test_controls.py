@@ -1,0 +1,180 @@
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from time import time
+from unittest.mock import patch
+
+from fleet.cli import main
+from fleet.orca.fake import FakeOrca
+from fleet.store import open_project
+from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
+from tests.loop.run.support import FakeTracking, row
+
+REPO = "example-org/example-app"
+SOL = "codex/gpt-sol/medium"
+OPUS = "claude/opus/medium"
+MACHINE = f"""
+[tiers]
+normal = ["{SOL}", "{OPUS}"]
+hard = ["{OPUS}"]
+
+[roles]
+planner = "claude/fable/medium"
+orchestrator = "claude/opus/medium"
+audit_lead = "claude/opus/medium"
+audit_workers = ["grok/grok-fast/high", "claude/haiku/high"]
+
+[accounts]
+local_host = "mac"
+
+[limits]
+acct-codex = {{ sessions = 1 }}
+"""
+
+
+class ControlsTest(unittest.TestCase):
+    def setUp(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = directory / "app"
+        self.root.mkdir()
+        (self.root / ".gitignore").write_text("roadmap/\n", encoding="utf-8")
+        (self.root / "fleet.toml").write_text(
+            f'repository = "{REPO}"\nboard = 1\nbase_branch = "main"\ntask_ci_workflow = "ci.yml"\n'
+            'release_workflow = "release.yml"\nstaging_branch = "staging"\nproduction_branch = "main"\n'
+            '[hosts.mac]\ncheckout = "app"\n', encoding="utf-8")
+        config = directory / "config"
+        config.mkdir()
+        (config / "config.toml").write_text(MACHINE, encoding="utf-8")
+        AccountsStore(config / "accounts.sqlite3").record_pass(
+            {AccountKey("mac", agent, f"acct-{agent}"): UsageReading(time(), ()) for agent in ("codex", "claude")},
+            now=time())
+        self.database = self.root / "roadmap" / "project.sqlite3"
+        self.orca = FakeOrca()
+        self.tracking = FakeTracking([row(7), row(8, body="Tier: hard\nKind: backend\nBranch: task/b")])
+        self.enterContext(patch.dict("os.environ", {"FLEET_CONFIG_DIR": str(config)}))
+        self.enterContext(patch("fleet.cli.start.Orca", lambda environment=None: self.orca))
+        self.enterContext(patch("fleet.cli.start.TrackingClient", lambda url, token: self.tracking))
+
+    def fleet(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main([*argv, "--project", str(self.root)])
+        return code, out.getvalue(), err.getvalue()
+
+    def leases(self):
+        with open_project(self.database) as store:
+            return store.list_leases()
+
+    def live_workers(self):
+        return [worker for worker in self.orca.workers if worker["state"] != "stopped"]
+
+    def starts(self):
+        return [fields for name, fields in self.orca.calls if name == "start_worker"]
+
+    def test_start_seats_the_first_free_route_of_the_ticket_tier(self):
+        code, out, err = self.fleet("start", "7")
+        self.assertEqual((code, err), (0, ""))
+        [lease] = self.leases()
+        self.assertEqual((lease.issue, lease.role, lease.session.route, lease.session.tier),
+                         (7, "coder", SOL, "normal"))
+        self.assertEqual(json.loads(out)["route"], SOL)
+        self.assertEqual(self.tracking.cards, [(7, "stage", "Coding"), (7, "agent", SOL), (7, "status", "In Progress")])
+        self.assertEqual(self.starts()[0]["title"], "#7 coder · gpt-sol")
+
+    def test_start_with_a_route_seats_that_route(self):
+        code, _, err = self.fleet("start", "7", "--route", OPUS)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual([lease.session.route for lease in self.leases()], [OPUS])
+        self.assertEqual(self.starts()[0]["model"], "opus")
+
+    def test_start_with_a_full_route_waits_and_never_falls_to_another(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)  # acct-codex now holds its one session
+        code, out, err = self.fleet("start", "8", "--route", SOL)
+        self.assertEqual((code, out), (75, ""))
+        self.assertIn("waiting", err)
+        self.assertEqual([lease.issue for lease in self.leases()], [7])
+        self.assertEqual(len(self.orca.workers), 1)
+        self.assertNotIn(8, [card[0] for card in self.tracking.cards])
+
+    def test_start_refuses_a_ticket_that_has_a_coder(self):
+        self.fleet("start", "7")
+        code, _, err = self.fleet("start", "7")
+        self.assertEqual(code, 1)
+        self.assertIn("fleet restart", err)
+        self.assertEqual(len(self.orca.workers), 1)
+
+    def test_start_refuses_an_unknown_route_and_ticket(self):
+        self.assertEqual(self.fleet("start", "9")[0], 1)
+        with self.assertRaises(SystemExit):
+            self.fleet("start", "7", "--route", "codex/only-two")
+        self.assertEqual((self.orca.workers, self.leases()), ([], []))
+
+    def test_restart_leaves_exactly_one_live_coder(self):
+        self.fleet("start", "7")
+        code, out, err = self.fleet("restart", "7")
+        self.assertEqual((code, err), (0, ""))
+        [lease] = self.leases()
+        [worker] = self.live_workers()
+        self.assertEqual((lease.session.dispatch, lease.restarts), (worker["dispatchId"], 1))
+        self.assertEqual(json.loads(out)["dispatch"], worker["dispatchId"])
+        self.assertIn("A session before you stopped", self.starts()[-1]["brief"])
+        self.assertEqual(self.tracking.cards[-1], (7, "agent", SOL))
+
+    def test_restart_refuses_a_ticket_with_no_coder(self):
+        code, _, err = self.fleet("restart", "7")
+        self.assertEqual((code, self.orca.workers), (1, []))
+        self.assertIn("fleet start", err)
+
+    def test_reroute_by_tier_records_the_tier_and_restarts_on_it(self):
+        self.fleet("start", "7")
+        code, _, err = self.fleet("reroute", "7", "--tier", "hard")
+        self.assertEqual((code, err), (0, ""))
+        [lease] = self.leases()
+        self.assertEqual((lease.session.tier, lease.session.route, lease.restarts), ("hard", OPUS, 1))
+        self.assertEqual(len(self.live_workers()), 1)
+        self.assertEqual(self.tracking.cards[-1], (7, "agent", OPUS))
+
+    def test_reroute_by_route_records_the_route_before_the_restart(self):
+        self.fleet("start", "7")
+        self.tracking.cards.clear()
+        code, _, err = self.fleet("reroute", "7", "--route", OPUS)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.tracking.cards[0], (7, "agent", OPUS))
+        [lease] = self.leases()
+        self.assertEqual((lease.session.route, lease.session.tier), (OPUS, "normal"))
+        self.assertEqual([worker["model"] for worker in self.live_workers()], ["opus"])
+
+    def test_reroute_refuses_an_unknown_tier(self):
+        self.fleet("start", "7")
+        self.assertEqual(self.fleet("reroute", "7", "--tier", "huge")[0], 1)
+        self.assertEqual(self.leases()[0].restarts, 0)
+
+    def test_plan_start_starts_a_planner_on_the_planner_model(self):
+        code, _, err = self.fleet("plan", "start", "--issue", "12")
+        self.assertEqual((code, err), (0, ""))
+        [start] = self.starts()
+        self.assertEqual((start["agent"], start["model"], start["title"]), ("claude", "fable", "#12 planner · fable"))
+        self.assertEqual(start["worktree"], str(self.root.resolve()))
+        self.assertIn(f"{REPO}#12", start["brief"])
+        self.assertEqual(self.leases(), [])
+        self.fleet("plan", "start", "--issue", "12")
+        self.assertEqual(len(self.orca.workers), 1)  # a repeat finds the same planner
+
+    def test_audit_start_names_the_audit_workers_from_machine_config(self):
+        code, _, err = self.fleet("audit", "start")
+        self.assertEqual((code, err), (0, ""))
+        [start] = self.starts()
+        self.assertEqual((start["model"], start["title"]), ("opus", "audit lead · opus"))
+        for route in ("grok/grok-fast/high", "claude/haiku/high"):
+            self.assertIn(route, start["brief"])
+
+    def test_ticket_check_start_runs_on_the_orchestrator_model(self):
+        code, _, err = self.fleet("ticket-check", "start")
+        self.assertEqual((code, err), (0, ""))
+        [start] = self.starts()
+        self.assertEqual((start["model"], start["title"]), ("opus", "ticket check · opus"))
+        self.assertIn("overlap", start["brief"])
+        self.assertIn("out of date", start["brief"])

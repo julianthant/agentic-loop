@@ -69,6 +69,28 @@ milestone, parent or blocker is refused before anything is written. A failure af
 exists prints the steps done and a rerun command with `--issue <n>`, which skips what GitHub
 already shows.
 
+## Orchestrator controls
+
+Each command runs in a project checkout (`--project`, default the current directory) on the local
+host, reads tickets from the tracking API (`--tracking`, default `FLEET_API_URL` or
+`http://127.0.0.1:8790`) and prints a JSON receipt. With no free seat it prints `waiting:` with one
+reason per route and exits 75; run it again later.
+
+- `fleet start <n> [--route <agent/model/effort>]` does the loop's start by hand, on the first free
+  route of the ticket's tier or only on the named route. It refuses a ticket that has a coder.
+- `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, stops the
+  old one and raises `restarts`, leaving one live coder. It refuses a ticket with no coder.
+- `fleet reroute <n> --tier <t>` or `--route <r>` records the tier or route on the lease (a route
+  also on the card's Agent field), then restarts the coder on it.
+- `fleet plan start --issue <n>` starts a planner on `roles.planner`.
+- `fleet audit start` starts one lead on `roles.audit_lead` whose brief names the
+  `roles.audit_workers` routes.
+- `fleet ticket-check start` starts one session on `roles.orchestrator` that reports overlapping
+  tickets and tickets out of date with the code.
+
+Planner, audit and ticket-check sessions hold no lease and start in the project checkout. A repeated
+planner start for the same issue, or audit or ticket check on the same UTC day, finds the first one.
+
 ## Loop decisions
 
 `fleet.loop.decide.decide(tickets, leases, now)` returns the actions for one loop check and runs

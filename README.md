@@ -37,6 +37,20 @@ The loop supplies `FLEET_DB` (the database path), `FLEET_ISSUE`, `FLEET_ROLE`, a
 or `--role` to select the database or row explicitly. The row must exist and its
 dispatch and terminal must match the running session.
 
+## Tickets
+
+Run `fleet ticket --project <owner/name or name> --body-file <file>` to publish one ticket.
+The file starts with a `# <title>` line. Each of `Outcome:`, `Stop when:`, `Owned paths:`,
+`Branch:`, `Checks:`, `Skills:`, `Kind:`, `Tier:` and `Milestone:` occurs exactly once;
+`Parent:` and `Blocked by:` (comma-separated `owner/name#n` or `#n`, or `none`) are optional.
+The command reads the project and the open milestone by title from the tracking API
+(`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set), then
+uses `gh` to create the Task issue in that milestone, attach it to its parent, add its board
+card in Todo and add its blockers. It prints `{"number", "url"}`. A malformed body, an unknown
+milestone, parent or blocker is refused before anything is written. A failure after the issue
+exists prints the steps done and a rerun command with `--issue <n>`, which skips what GitHub
+already shows.
+
 ## Loop decisions
 
 `fleet.loop.decide.decide(tickets, leases, now)` returns the actions for one loop check and runs

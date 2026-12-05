@@ -41,3 +41,16 @@ minutes old, once, and restarts a coder whose lease is 15 minutes old. The third
 new commit moves the ticket up a tier; at the top tier the restart is marked for a decision.
 Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and
 attempt.
+
+## Seat choice
+
+`fleet.accounts.pick.pick_from_stores` reads account availability and the leases from the supplied
+project stores. A coder takes the first route in tier order with a free seat. A reviewer tries the
+tier routes with a model different from the coder's. UI tickets use the tier's Claude routes and skip
+review. An explicit route replaces the tier routes and must satisfy the ticket's role and kind.
+
+Within a route, the picker favors the account with the fewest live leases across projects and hosts,
+then the most usage left in its tightest active window. Leases expire for seat counting after 15
+minutes. Per-account `limits.<account>.sessions` caps apply when configured. If every eligible route
+is blocked, the picker returns one reason per route. Seat choice reads the stores and makes no
+provider calls.

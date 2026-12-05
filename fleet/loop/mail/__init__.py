@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from fleet.orca import OrcaError
 from fleet.store import Decision
+from fleet.store.accounts import AccountsStoreError
 
 ORCHESTRATOR_TAB = "orchestrator"
 # Orca tells an asking worker to decide for itself once the question is read by a tab that runs no agent,
@@ -55,6 +56,7 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB):
     request = store.read_request(f"fleet:mail:read:{uuid4()}")
     batch = orca.read_mail(request=request)
     forward_ids = {decision.forward_id for decision in store.list_decisions() if decision.forward_id}
+    stored = True
     for message in batch:
         try:
             pile = sort_mail(message, forward_ids)
@@ -67,8 +69,10 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB):
             else:
                 log(f"fleet loop: mail {message.get('id')} ({message.get('type')} from {_sender(message)}): dropped")
         except Exception as error:  # one message's failure never loses the rest of the batch
+            stored = stored and not isinstance(error, AccountsStoreError)  # a store failure replays the batch
             log(f"fleet loop: mail {message.get('id')}: {type(error).__name__}: {error}")
-    store.close_read(request)
+    if stored:
+        store.close_read(request)
     orchestrator = None
     for decision in store.list_decisions():
         try:

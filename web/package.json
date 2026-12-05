@@ -9,7 +9,10 @@
     "check": "node src/lib/model.check.ts"
   },
   "dependencies": {
+    "@fontsource-variable/geist": "^5.3.0",
     "@tailwindcss/vite": "^4.3.5",
+    "lucide-react": "^1.88.0",
+    "radix-ui": "^1.8.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwindcss": "^4.3.5"

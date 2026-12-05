@@ -44,7 +44,6 @@ export function resetOf(usage: Usage, now: number) {
   return open.length ? Math.max(...open) : null
 }
 
-export const accountName = (u: Usage) => `${u.key.agent} · ${u.key.account} · ${u.key.host}`
 
 // Staging and production are red while the newest finished run on the branch failed; a later green run clears it.
 export function redRuns(runs: Run[], info: ProjectInfo | undefined) {

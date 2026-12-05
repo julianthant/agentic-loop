@@ -1,7 +1,8 @@
 // Self-check for the model: node src/lib/model.check.ts
 import assert from 'node:assert/strict'
 import { ago, decisions, loopHealth, mailDecisions, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
-import { apply, emptyStore, milestoneViews, remaining, stageOf, strays, ticketOf, type Milestone, type Row } from './model.ts'
+import { apply, emptyStore, remaining, stageOf, strays, ticketOf, type Row } from './model.ts'
+import './roadmap.check.ts'
 
 const card = { stage: { name: 'Coding' }, step: { text: 'Writing tests' } }
 const R = (number: number, o: Partial<Row> = {}): Row => ({
@@ -9,21 +10,7 @@ const R = (number: number, o: Partial<Row> = {}): Row => ({
 })
 const A = { number: 1, title: 'A', open_issues: 3, closed_issues: 1 }
 const B = { number: 2, title: 'B', open_issues: 1, closed_issues: 0 }
-
-// A feature whose sub-issues span two milestones counts only the ones in each milestone.
-const rows = [
-  R(10, { sub_issues: [{ number: 11, state: 'open' }, { number: 12, state: 'closed' }, { number: 13, state: 'open' }] }),
-  R(11), R(12, { state: 'closed' }), R(13, { milestone: { number: 2, title: 'B' } }),
-]
-const [a, b] = milestoneViews(rows, [A, B], 0)
-assert.deepEqual(a.features.map((f) => [f.row.number, f.total, f.done, f.elsewhere]), [[10, 2, 1, 1]])
-assert.deepEqual(b.features.map((f) => [f.row.number, f.total, f.done, f.elsewhere]), [[10, 1, 0, 2]])
-assert.deepEqual(a.tickets.map((t) => t.row.number), [11, 12], 'a feature is a row, not a ticket')
-
-// A milestone of over 100 issues: the header is GitHub's count even though the list holds only open and recent rows.
-const big: Milestone = { number: 1, title: 'A', open_issues: 40, closed_issues: 130 }
-const [bigView] = milestoneViews(Array.from({ length: 40 }, (_, i) => R(i + 1)), [big], 0)
-assert.deepEqual([bigView.closed, bigView.total, bigView.remaining, bigView.tickets.length], [130, 170, 40, 40])
+const rows = [R(10, { sub_issues: [{ number: 11, state: 'open' }] }), R(11)]
 
 // Remaining counts open issues; strays are open issues with no card or no milestone.
 const mixed = [R(1), R(2, { card: null }), R(3, { milestone: null }), R(4, { state: 'closed', card: null })]

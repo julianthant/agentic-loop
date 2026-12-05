@@ -1,0 +1,138 @@
+// Issue links, the stage track, who is working, and the details popover every square and row opens.
+import { ArrowUpRight, Check, X } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { isOpen, type Row } from '../lib/model.ts'
+import { ago } from '../lib/panels.ts'
+import { KIND_LABEL, STAGES, isFeature, kindOf, newestLease, trackOf, type FeatureState, type Model } from '../lib/roadmap.ts'
+import { Mark, Pop, Section, StatusBadge, cn, rowButton } from './ui.tsx'
+
+const ext = { target: '_blank', rel: 'noopener noreferrer' }
+const nowSeconds = () => Date.now() / 1000
+
+export function IssueLink({ row, children, className }: { row: Row; children?: ReactNode; className?: string }) {
+  if (!row.html_url) return <span className={className}>{children ?? row.title}</span>
+  return <a href={row.html_url} {...ext} className={cn('hover:underline', className)}>{children ?? row.title}</a>
+}
+
+const pullUrl = (row: Row) => row.pull_request?.html_url ?? row.pull_request?.url
+
+export function StageTrack({ row, compact }: { row: Row; compact?: boolean }) {
+  const track = trackOf(row)
+  if (!track) return null
+  const pr = row.pull_request
+  return (
+    <ol className="inline-flex items-start" aria-label="Stage">
+      {STAGES.map((label, i) => {
+        const state = track[i]
+        const name = `${label}: ${state === 'active' ? 'in progress' : state === 'failed' ? 'stopped, needs you' : state}`
+        return (
+          <li key={label} className="flex items-start">
+            {i > 0 && <span aria-hidden className={cn('mt-[7px] h-px', compact ? 'w-2' : 'w-3', track[i - 1] === 'done' ? 'bg-done/60' : 'bg-border')} />}
+            <div className={cn('grid justify-items-center gap-1', compact ? 'w-12' : 'w-14')}>
+              <span role="img" aria-label={name} className={cn('grid size-3.5 place-items-center rounded-full border-[1.5px] border-faint text-background',
+                state === 'done' && 'border-done bg-done', state === 'active' && 'border-run bg-run ring-3 ring-run-bg',
+                state === 'failed' && 'border-you bg-you ring-3 ring-you-bg')}>
+                {state === 'done' && <Check aria-hidden className="size-2.5" strokeWidth={3} />}
+                {state === 'failed' && <X aria-hidden className="size-2.5" strokeWidth={3} />}
+              </span>
+              {i === 3 && pr && pullUrl(row)
+                ? <a href={pullUrl(row)} {...ext} aria-label={`Merge, PR #${pr.number}`} className="text-xs whitespace-nowrap underline">PR #{pr.number}</a>
+                : <span aria-hidden className={cn('text-xs whitespace-nowrap', state === 'pending' ? 'text-muted-foreground' : 'font-semibold')}>{label}</span>}
+            </div>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+// The newest lease: role, route and host, its age and restarts. Accounts never show here.
+export function Who({ row }: { row: Row }) {
+  const lease = newestLease(row)
+  if (!lease) return <span className="text-xs text-muted-foreground">No lease</span>
+  return (
+    <div className="grid text-xs leading-snug">
+      <span><span className="font-medium">{lease.role}</span>{lease.session?.route && <span className="text-muted-foreground"> {lease.session.route}</span>}</span>
+      <span className="text-muted-foreground">
+        {lease.session?.host && `${lease.session.host} · `}lease {ago(lease.updated_at, nowSeconds())}{lease.restarts > 0 && ` · ${lease.restarts} restarts`}
+      </span>
+    </div>
+  )
+}
+
+function MiniRow({ row }: { row: Row }) {
+  return (
+    <li className="flex items-start gap-2 py-0.5">
+      <Mark kind={isOpen(row) ? kindOf(row) : 'done'} className="mt-0.5" />
+      <IssueLink row={row} className="min-w-0 flex-1 text-[13px] leading-snug"><span className="text-muted-foreground">#{row.number}</span> {row.title}</IssueLink>
+    </li>
+  )
+}
+
+function List({ rows, max = 6 }: { rows: Row[]; max?: number }) {
+  if (!rows.length) return null
+  return <ul>{rows.slice(0, max).map((r) => <MiniRow key={r.number} row={r} />)}{rows.length > max && <li className="text-xs text-muted-foreground">and {rows.length - max} more</li>}</ul>
+}
+
+// Popover body for a ticket or a Feature: state, stage and who, waits on, unblocks, tickets, links.
+export function Details({ m, row, slice }: { m: Model; row: Row; slice?: FeatureState }) {
+  const fs = isFeature(row) ? slice ?? m.featureState(row) : null
+  const kind = fs ? fs.kind : isOpen(row) ? kindOf(row) : 'done'
+  const parent = m.find(row.parent)
+  const waits = fs ? fs.waits : m.blockers(row)
+  const frees = fs ? fs.frees : m.unblocks.get(row.number) ?? []
+  const step = row.card?.step?.text
+  const tickets = fs ? [...fs.tickets].sort((a, b) => +isOpen(b) - +isOpen(a) || a.number - b.number) : []
+  return (
+    <>
+      <div className="grid gap-1">
+        <IssueLink row={row} className="font-semibold leading-snug">{row.title}</IssueLink>
+        <p className="text-xs text-muted-foreground">#{row.number}{parent && <> · {parent.title}</>}{row.milestone && <> · {row.milestone.title}</>}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusBadge kind={kind} />
+        {fs && <span className="text-xs text-muted-foreground">{row.sub_issues.length ? `${fs.done}/${fs.tickets.length} tickets closed${fs.running ? ` · ${fs.running} in progress` : ''}` : 'Not split into tickets yet'}</span>}
+        {!fs && row.card?.stage?.name && <span className="text-xs text-muted-foreground">{row.card.stage.name}</span>}
+      </div>
+      {!fs && step && <p className="text-[13px] [overflow-wrap:anywhere]">{step}</p>}
+      {!fs && trackOf(row) && <StageTrack row={row} />}
+      {!fs && row.leases.length > 0 && <Who row={row} />}
+      <Section title={waits.length ? `Waits on ${waits.length}` : 'Waits on nothing'}><List rows={waits} /></Section>
+      <Section title={frees.length ? `Unblocks ${frees.length}` : 'Unblocks nothing directly'}><List rows={frees} /></Section>
+      {tickets.length > 0 && <Section title={`Tickets ${tickets.length}`}><div className="max-h-48 overflow-y-auto"><List rows={tickets} max={50} /></div></Section>}
+      <div className="flex flex-wrap gap-4">
+        {row.html_url && <a href={row.html_url} {...ext} className="inline-flex items-center gap-1 text-xs font-medium text-foreground underline decoration-faint hover:decoration-foreground">Open #{row.number} on GitHub<ArrowUpRight aria-hidden className="size-3.5" /></a>}
+        {row.pull_request && pullUrl(row) && <a href={pullUrl(row)} {...ext} className="inline-flex items-center gap-1 text-xs font-medium text-foreground underline decoration-faint hover:decoration-foreground">PR #{row.pull_request.number}<ArrowUpRight aria-hidden className="size-3.5" /></a>}
+      </div>
+    </>
+  )
+}
+
+// A graph square: a button named for its ticket, state and wave that opens the ticket's details.
+export function Square({ m, row, wave }: { m: Model; row: Row; wave: number }) {
+  const kind = kindOf(row)
+  return (
+    <Pop trigger={
+      <button type="button" aria-label={`#${row.number} ${row.title}, ${KIND_LABEL[kind]}, wave ${wave}`}
+        className="inline-grid size-7 place-items-center rounded-md hover:bg-accent data-[state=open]:bg-accent">
+        <Mark kind={kind} />
+      </button>
+    }><Details m={m} row={row} /></Pop>
+  )
+}
+
+// A list row for one ticket: mark, title, a note on the right; opens the ticket's details.
+export function TicketButton({ m, row, note, label }: { m: Model; row: Row; note: string; label?: string }) {
+  const kind = kindOf(row)
+  return (
+    <li>
+      <Pop side="left" trigger={
+        <button type="button" aria-label={`#${row.number} ${row.title}, ${KIND_LABEL[kind]}, ${note}`} className={rowButton}>
+          <Mark kind={kind} />
+          <span className="truncate text-[13px] font-medium">{label ?? row.title}</span>
+          <span className="max-w-[min(40vw,11rem)] truncate text-xs text-muted-foreground">{note}</span>
+        </button>
+      }><Details m={m} row={row} /></Pop>
+    </li>
+  )
+}

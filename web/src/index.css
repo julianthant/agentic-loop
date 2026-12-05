@@ -1,4 +1,62 @@
 @import "tailwindcss";
+@import "@fontsource-variable/geist";
 
-:root { color-scheme: dark; }
-body { margin: 0; background: #11161d; color: #e6ebf1; font-family: ui-sans-serif, system-ui, sans-serif; }
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-popover: var(--popover);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+  --color-run: var(--run);
+  --color-run-bg: var(--run-bg);
+  --color-you: var(--you);
+  --color-you-bg: var(--you-bg);
+  --color-blk: var(--blk);
+  --color-blk-bg: var(--blk-bg);
+  --color-done: var(--done);
+  --color-done-bg: var(--done-bg);
+  --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+}
+
+:root {
+  /* Graphite monotone. One accent, amber, marks only what needs the operator; every other
+     state is a shade of gray and carries its own mark shape. */
+  color-scheme: dark;
+  --background: #0e0e10;
+  --foreground: #ececee;
+  --card: #161618;
+  --popover: #1c1c1f;
+  --muted: #1e1e21;
+  --muted-foreground: #a1a1a8;
+  --faint: #6e6e76;
+  --accent: #26262a;
+  --border: #2a2a2e;
+  --ring: #f2a93b;
+  --run: #a1a1a8;
+  --run-bg: #26262a;
+  --you: #f2a93b;
+  --you-bg: #3a2b12;
+  --blk: #8c8c94;
+  --blk-bg: #222225;
+  --done: #e4e4e7;
+  --done-bg: #26262a;
+}
+
+@layer base {
+  * { border-color: var(--border); scrollbar-color: var(--border) transparent; scrollbar-width: thin; }
+  body { margin: 0; background: var(--background); color: var(--foreground); font-family: var(--font-sans); font-size: 14px; line-height: 1.45; font-variant-numeric: tabular-nums; }
+  button:not(:disabled) { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  ::selection { background: #3a3a40; }
+  a { text-underline-offset: 3px; }
+}
+
+/* Popovers rise into place from their trigger; nothing else on the page moves. */
+@keyframes pop-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
+.pop[data-state='open'] { animation: pop-in 160ms cubic-bezier(0.16, 1, 0.3, 1); transform-origin: var(--radix-popover-content-transform-origin); }
+@media (prefers-reduced-motion: reduce) { .pop[data-state='open'] { animation: none; } }

@@ -90,6 +90,16 @@ class ControlsTest(unittest.TestCase):
         self.assertIn(f"claim-{token}", self.starts()[0]["request"])
         self.assertEqual(self.starts()[0]["title"], "#7 coder · gpt-sol")
 
+    def test_a_rerun_after_a_crashed_start_reuses_the_claim_on_the_card(self):
+        self.orca.fail_next("ensure_worktree")
+        self.assertEqual(self.fleet("start", "7")[0], 1)
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        claims = [value for number, field, value in self.tracking.cards if field == "agent" and read_claim(value)]
+        self.assertEqual(len(set(claims)), 1)
+        worktrees = [fields["request"] for name, fields in self.orca.calls if name == "ensure_worktree"]
+        self.assertEqual((len(worktrees), len(set(worktrees))), (2, 1))
+        self.assertEqual(len(self.live_workers()), 1)
+
     def test_start_with_a_route_seats_that_route(self):
         code, _, err = self.fleet("start", "7", "--route", OPUS)
         self.assertEqual((code, err), (0, ""))

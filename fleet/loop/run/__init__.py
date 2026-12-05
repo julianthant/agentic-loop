@@ -135,7 +135,7 @@ class Loop:
         # seat remote hosts once lease update reaches the tracking API from them, and restart remote coders then.
         if action.kind == "restart" and lease.session.host != self.local_host:
             return f"needs a decision: the dead coder ran on {lease.session.host}; restart it there by hand"
-        seat = self._claimed_seat(info, accounts, action.tier) if action.kind == "start" else None
+        seat = actions.claimed_seat(info.agent, accounts, action.tier) if action.kind == "start" else None
         if seat is None:
             free = [account for account in accounts if account.key.host == self.local_host
                     and account.key.host in project.hosts and account.key.host in self.orcas
@@ -162,18 +162,6 @@ class Loop:
         old_orca = None if old in down else self.orcas.get(old)
         return self._submit(key, partial(actions.restart, orca, old_orca, self.accounts, project, info, seat,
                                          action, lease))
-
-    def _claimed_seat(self, info, accounts, tier):
-        """The seat an earlier, unfinished start of this ticket claimed, so a rerun records the worker's seat."""
-        claim = actions.read_claim(info.agent)
-        if claim is None:
-            return None
-        token, host, route, tag = claim
-        for account in accounts:
-            if (account.key.host, account.key.agent) == (host, route.split("/")[0]) and \
-                    actions.account_tag(account.key.account) == tag:
-                return Seat(host, account.key.account, route, tier, token)
-        return None  # the claimed account is gone from the configuration: claim again
 
     def _submit(self, key, work):
         return "started" if self.jobs.submit(key, work) else self.jobs.state(key)

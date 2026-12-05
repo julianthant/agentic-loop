@@ -51,6 +51,19 @@ def read_claim(agent):
     return tuple(words[1:]) if len(words) == 5 and words[0] == "claim" else None
 
 
+def claimed_seat(agent, accounts, tier):
+    """The seat an earlier, unfinished start claimed on the card, so a rerun records the worker's seat; else None."""
+    claim = read_claim(agent)
+    if claim is None:
+        return None
+    token, host, route, tag = claim
+    for account in accounts:
+        if (account.key.host, account.key.agent) == (host, route.split("/")[0]) and \
+                account_tag(account.key.account) == tag:
+            return Seat(host, account.key.account, route, tier, token)
+    return None  # the claimed account is gone from the configuration: claim again
+
+
 def request_key(project, action, *, seat=None, lease=None):
     """Orca replays a worker start for a repeated key, so a rerun after a crash finds the first worker.
 

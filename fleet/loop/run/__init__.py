@@ -12,7 +12,6 @@ from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.jobs import Jobs
 from fleet.store import Lease, LeaseSession, StoreError, open_project
-from fleet.store.accounts import AccountsStoreError
 
 INTERVAL = 60
 POLL = 1
@@ -41,12 +40,13 @@ class Loop:
         while not stop.is_set():
             try:
                 request = self.accounts.check_state("loop")
-                forced = request["pending"] and request["request_id"] != self._tried_request
-                if forced or self.clock() >= self.next_check_at:
-                    self._tried_request = request["request_id"] if forced else self._tried_request
-                    self.check(request["request_id"] if forced else 0)
-            except (AccountsStoreError, StoreError, ValueError) as error:
-                self.log(f"fleet loop: check failed: {error}")
+                pending = request["request_id"] if request["pending"] else 0
+                # A forced check runs once at once; if it fails, the next timed check answers it.
+                if pending and pending != self._tried_request or self.clock() >= self.next_check_at:
+                    self._tried_request = pending or self._tried_request
+                    self.check(pending)
+            except Exception as error:  # the loop outlives any one check
+                self.log(f"fleet loop: check failed: {type(error).__name__}: {error}")
                 self.next_check_at = self.clock() + INTERVAL
             stop.wait(poll)
 

@@ -32,8 +32,9 @@ one process. See the [tracking API](fleet/tracking/api/README.md) for setup, rou
 ## Lease heartbeat
 
 Run `fleet lease update` from a Fleet session to refresh its lease in the project database.
-The loop supplies `FLEET_DB` (the database path), `FLEET_ISSUE`, `FLEET_ROLE`, and
-`FLEET_DISPATCH_ID`. Orca supplies `ORCA_TERMINAL_HANDLE`. Use `--db`, `--issue`,
+Set `FLEET_DB` (the database path), `FLEET_ISSUE`, `FLEET_ROLE` and `FLEET_DISPATCH_ID`;
+the loop's worker brief names the database, issue and role and asks the session to set its
+Dispatch ID. Orca supplies `ORCA_TERMINAL_HANDLE`. Use `--db`, `--issue`,
 or `--role` to select the database or row explicitly. The row must exist and its
 dispatch and terminal must match the running session.
 
@@ -46,6 +47,29 @@ minutes old, once, and restarts a coder whose lease is 15 minutes old. The third
 new commit moves the ticket up a tier; at the top tier the restart is marked for a decision.
 Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and
 attempt.
+
+## Loop
+
+Run `fleet loop PROJECT_ROOT [PROJECT_ROOT ...]` in an Orca tab; it titles the tab `fleet loop`.
+It reads tickets from the tracking service (`--tracking`, default `http://127.0.0.1:8790`, with
+`FLEET_API_TOKEN` when set) and leases from each project database every 60 seconds, or at once when
+a loop check is requested, and records each check's time, actions and down hosts for the page.
+Each action runs as a background job keyed by project, kind, issue, role and attempt, so a running
+or repeated action is not started twice and a slow one never delays a check. A failed job retries
+after 1, 2, 4 and 8 minutes, then every 15 minutes.
+
+- Start: set the card's Agent state to Coding (the claim), find or create the ticket's worktree on
+  its `Branch:` line, start the coder on the first free route of its `Tier:` with a brief that
+  begins with its `/goal` line in a tab titled `#<n> coder · <model>`, open the lease, then set
+  Status to In Progress. Orca replays a start with the same request key, so a rerun after a crash
+  finds the first worker.
+- Restart: read the dead session's screen once, hold its account for an hour on a usage-limit
+  message, start a fresh coder in the same worktree from its progress file, stop the old worker and
+  raise `restarts`.
+- Prompt: send the session one line asking it to run `fleet lease update`.
+
+Every check pings each project host; a host that does not answer is recorded as down, logged once
+and skipped until it answers. The account check runs every 5 minutes or when requested.
 
 ## Seat choice
 

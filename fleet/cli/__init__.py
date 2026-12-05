@@ -36,7 +36,12 @@ def main(argv=None):
 
     for verb in (start, restart, reroute, plan, audit, ticket_check):
         verb.add_parser(verbs)
+    from fleet.cli import install
+
+    install.add_parser(verbs)
     args = parser.parse_args(argv)
+    if hasattr(args, "run_install"):
+        return args.run_install(args)
     if hasattr(args, "run_control"):
         return args.run_control(args)
     if args.verb in ("track", "watch", "ask"):

@@ -117,6 +117,23 @@ class PickSeatTests(unittest.TestCase):
         self.assertEqual(choose([lease(1, first, age=899, role="reviewer")]).route, SONNET)
         self.assertEqual(choose([lease(1, first, age=900)]).route, SOL)
 
+    def test_opus_override_and_zero_limit_apply_to_each_account(self):
+        opus = "claude/claude-opus-example/medium"
+        replacement = "claude/claude-fable-example/high"
+        seats = [account(1, "claude", used=0), account(2, "claude", used=25), account(3, "claude", used=50)]
+        limits = {"1": {"sessions": 0}, "2": {"sessions": 1, "opus_as": "claude-fable-example/high"}}
+
+        def choose(routes, role="coder", coder_route=None, leases=()):
+            return pick_seat("hard", "backend", role, {"hard": routes}, seats, leases, now=NOW,
+                             limits=limits, coder_route=coder_route)
+
+        first = choose([opus])
+        self.assertEqual((first.account, first.route), (seats[1].key, replacement))
+        for second in (choose([opus], leases=[lease(7, first)]), choose([opus], "reviewer", replacement)):
+            self.assertEqual((second.account, second.route), (seats[2].key, opus))
+        sonnet = "claude/claude-sonnet-example/medium"
+        self.assertEqual(choose([sonnet]).route, sonnet)
+
     def test_spreads_two_tickets_then_prefers_most_usage_left(self):
         accounts = [account(1, "codex"), account(2, "codex")]
 

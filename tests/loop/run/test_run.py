@@ -50,6 +50,18 @@ class StartTest(LoopCase):
         self.assertEqual(self.tracking.cards[1], (1, "stage", "Coding"))
         self.assertEqual(self.tracking.cards[-1], (1, "status", "In Progress"))
 
+    def test_paused_check_records_without_starting_restarting_or_prompting(self):
+        self.open_lease(issue=2, age=11 * 60)
+        self.open_lease(issue=3, age=16 * 60)
+        self.tracking.rows = [row(1), row(2, status="In Progress"), row(3, status="In Progress")]
+        self.loop.paused = True
+        result = self.check()
+        self.assertEqual(result["actions"], [])
+        self.assertTrue(result["paused"])
+        self.assertEqual(self.accounts.check_state("loop")["result"], result)
+        self.assertEqual(self.orcas["mac"].workers, [])
+        self.assertFalse(any(name == "send_text" for name, _ in self.orcas["mac"].calls))
+
     def test_a_crash_between_claim_and_start_leaves_one_worker_after_a_rerun(self):
         self.orcas["mac"].fail_next("ensure_worktree")
         self.check()

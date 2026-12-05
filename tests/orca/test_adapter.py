@@ -1,5 +1,9 @@
 import json
 import unittest
+from fcntl import LOCK_EX, LOCK_NB, flock
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import retry_id
@@ -66,6 +70,49 @@ class CommandLineTest(unittest.TestCase):
         with self.assertRaises(OrcaError):
             Orca(runner).start_worker(worktree="/w", agent="a", model="m", effort=None,
                                       brief="b", title="t", request="k")
+
+    def test_start_verifies_and_restores_the_selected_account_under_one_lock(self):
+        def selected(account):
+            return ok({"codex": {"activeAccountId": account}})
+
+        for observed in ("target", "unexpected"):
+            with self.subTest(observed=observed), TemporaryDirectory() as folder:
+                replies = [selected("previous"), ok({}), selected(observed)]
+                if observed == "target":
+                    replies.append(ok(START_RECEIPT))
+                replies += [ok({}), selected("previous")]
+                if observed == "target":
+                    replies.append(ok({}))
+                runner = Runner(*replies)
+                lock_file = Path(folder) / ".local/state/agentic-loop/account-launch.lock"
+
+                def checked(argv, timeout):
+                    if argv[1:3] != ["terminal", "rename"]:
+                        with lock_file.open() as other, self.assertRaises(BlockingIOError):
+                            flock(other, LOCK_EX | LOCK_NB)
+                    return runner(argv, timeout)
+
+                start = dict(worktree="/work/t1", agent="codex", model="sol", effort="medium",
+                             brief="Do it", title="Coder", request="start-1", run="run_1", account="target")
+                with patch.object(Path, "home", return_value=Path(folder)):
+                    if observed == "target":
+                        Orca(checked).start_worker(**start)
+                    else:
+                        with self.assertRaisesRegex(OrcaError, "account selection"):
+                            Orca(checked).start_worker(**start)
+                self.assertEqual([argv[2] for argv in runner.calls], [
+                    "list", "select", "list", *(("worker-start",) if observed == "target" else ()),
+                    "select", "list", *(("rename",) if observed == "target" else ()),
+                ])
+                selections = [argv[argv.index("--account") + 1] for argv in runner.calls if argv[2] == "select"]
+                self.assertEqual(selections, ["target", "previous"])
+
+    def test_start_without_a_bound_run_refuses_before_calling_orca(self):
+        runner = Runner(ok(START_RECEIPT), ok({}))
+        with self.assertRaisesRegex(OrcaError, "Run"):
+            Orca(runner).start_worker(worktree="/w", agent="codex", model="sol", effort=None,
+                                      brief="b", title="t", request="k")
+        self.assertEqual(runner.calls, [])
 
     def test_send_text_submits_it(self):
         runner = Runner(ok({}))

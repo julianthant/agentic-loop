@@ -14,6 +14,10 @@ from fleet.orca import OrcaError
 from fleet.store import Decision
 
 ORCHESTRATOR_TAB = "orchestrator"
+# Orca tells an asking worker to decide for itself once the question is read by a tab that runs no agent,
+# as the loop's tab is, and has no setting to stop it; so the relayed answer says it wins.
+SUPERSEDES = ("The orchestrator's answer to your question follows. It replaces any decision you made yourself "
+              "after Orca said your coordinator stopped: act on it and undo what it contradicts.")
 
 __all__ = ["ORCHESTRATOR_TAB", "check_mail", "sort_mail"]
 
@@ -70,7 +74,7 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB):
         try:
             if decision.answer is not None:
                 try:
-                    orca.reply(decision.message_id, decision.answer,
+                    orca.reply(decision.message_id, f"{SUPERSEDES}\n\n{decision.answer}",
                                request=f"fleet:mail:relay:{decision.message_id}")
                 except OrcaError as error:
                     if error.code != "dispatch_inactive":

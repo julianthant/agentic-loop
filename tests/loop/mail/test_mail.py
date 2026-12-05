@@ -74,7 +74,10 @@ class MailTest(TestCase):
         self.check(message("a1", "status", thread=forward_id, body="Yes"),
                    message("a2", "status", thread=forward_id, body="Second answer"))
         self.check()
-        self.assertEqual([(reply["message_id"], reply["body"]) for reply in self.calls("reply")], [("m1", "Yes")])
+        [reply] = self.calls("reply")
+        self.assertEqual(reply["message_id"], "m1")
+        self.assertTrue(reply["body"].endswith("\n\nYes"))
+        self.assertIn("replaces any decision you made yourself", reply["body"])
         self.assertEqual(self.store.list_decisions(), [])
 
     def test_restart_after_a_failed_relay_neither_drops_nor_repeats_it(self):

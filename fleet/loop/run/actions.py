@@ -9,6 +9,7 @@ from time import time
 
 from fleet.accounts.usage import hold_for_quota
 from fleet.config.machine import orca_account
+from fleet.orca.adapter import OrcaError, retry_id
 from fleet.store import LeaseExists, LeaseSession, open_project
 
 LIMIT_SCREEN = re.compile(r"usage limit|hit your limit|limit reached|quota exceeded|out of credits", re.IGNORECASE)
@@ -109,32 +110,52 @@ def worker_brief(project, info, *, restarted):
     return "\n".join(lines)
 
 
-def launch_worker(orca, machine, seat, *, run, worktree, brief, title, request):
+def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title, request):
+    key = f"worker_start:{retry_id(request)}"
+    saved = accounts.check_state(key)["result"]
+    if saved:
+        if (saved["run"], saved["host"]) != (run, seat.host):
+            raise OrcaError("this worker request belongs to a different Run or host")
+        seat = Seat(saved["host"], saved["account"], saved["route"], saved["tier"])
+        account = saved["orca_account"]
+    else:
+        account = orca_account(machine, seat.account)
+    intent = {"run": run, "host": seat.host, "account": seat.account, "route": seat.route,
+              "tier": seat.tier, "orca_account": account}
+
+    def reserve():
+        # Orca's request key can replay a worker after usage and the picker's preferred account have changed.
+        prior = accounts.check_state(key)["result"]
+        if prior is None:
+            accounts.record_check(key, intent | {"checked_at": time()})
+        elif any(prior[name] != value for name, value in intent.items()):
+            raise OrcaError("this worker request already reserved a different seat; retry the request")
+
     agent, model, effort = seat.route.split("/")
-    return orca.start_worker(
+    started = orca.start_worker(
         worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
-        account=orca_account(machine, seat.account), run=run, brief=brief, title=f"{title} · {model}", request=request,
-    )
-
-
-def start_worker(orca, project, info, seat, action, key, *, run, machine):
-    """Ensure the worktree and start one coder under the request key; return its session."""
-    path = orca.ensure_worktree(repo=project.hosts[seat.host], branch=info.branch,
-                                base=project.base_branch, request=key + ":worktree")
-    started = launch_worker(
-        orca, machine, seat, run=run, worktree=path,
-        brief=worker_brief(project, info, restarted=action.kind == "restart"),
-        title=f"#{info.issue} coder", request=key,
+        account=account, run=run, brief=brief, title=f"{title} · {model}", request=request, before_start=reserve,
     )
     return LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route, seat.tier)
 
 
-def start(tracking, orca, project, info, seat, action, *, run, machine):
+def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine):
+    """Ensure the worktree and start one coder under the request key; return its session."""
+    path = orca.ensure_worktree(repo=project.hosts[seat.host], branch=info.branch,
+                                base=project.base_branch, request=key + ":worktree")
+    return launch_worker(
+        orca, accounts, machine, seat, run=run, worktree=path,
+        brief=worker_brief(project, info, restarted=action.kind == "restart"),
+        title=f"#{info.issue} coder", request=key,
+    )
+
+
+def start(tracking, orca, accounts, project, info, seat, action, *, run, machine):
     # The claim is the card's Agent text naming the claim token and seat; Status leaves Todo only after the
     # lease opens, so a crash in between reruns this start on the same seat and Orca request key.
     tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
     tracking.write_card(project.repository, action.issue, "stage", "Coding")
-    session = start_worker(orca, project, info, seat, action, request_key(project, action, seat=seat),
+    session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, seat=seat),
                            run=run, machine=machine)
     with open_project(project.database) as store:
         try:
@@ -142,7 +163,7 @@ def start(tracking, orca, project, info, seat, action, *, run, machine):
                              session=session)
         except LeaseExists:
             pass
-    write_lease_card(tracking, project, action.issue, seat.route)
+    write_lease_card(tracking, project, action.issue, session.route)
 
 
 def write_lease_card(tracking, project, issue, route):
@@ -172,7 +193,7 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
                 if (seat.host, seat.account, seat.route.split("/")[0]) == (
                         account.key.host, account.key.account, account.key.agent):
                     raise RuntimeError("the chosen account just reached its limit; the retry picks another")
-    session = start_worker(orca, project, info, seat, action, request_key(project, action, lease=lease),
+    session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, lease=lease),
                            run=run, machine=machine)
     # A rerun after a crash may already have recorded the new session.
     if old_orca is not None and old.dispatch != session.dispatch:
@@ -185,6 +206,7 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
         store.raise_restarts(action.issue, "coder", previously=action.attempt - 1)
         # The new session has not run lease update yet; without this the next check would restart it again.
         store.update_lease(action.issue, "coder", dispatch=session.dispatch, terminal=session.terminal)
+    return session
 
 
 def prompt(orca, project, action, lease):

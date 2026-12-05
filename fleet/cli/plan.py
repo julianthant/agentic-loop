@@ -1,5 +1,6 @@
 """fleet plan start: start a planner on the planner model; start_role starts any session that holds no lease."""
 
+from dataclasses import asdict
 from time import gmtime, strftime
 
 from fleet.cli.start import add_common, pick
@@ -31,10 +32,11 @@ def start_role(c, role, *, key, title, brief):
     # shortcut: these sessions hold no lease, so later seat picks do not count them; add a lease role if seats run short.
     seat = pick(c, role, "backend", override=route)
     started = launch_worker(
-        c.orca(), c.machine, seat, run=require_run(c.accounts), worktree=c.project.hosts[c.host],
+        c.orca(), c.accounts, c.machine, seat, run=require_run(c.accounts), worktree=c.project.hosts[c.host],
         brief=brief, title=title, request=f"fleet:{c.project.repository}{key}",
     )
-    return {"role": role, "route": seat.route, "account": seat.account, **started}
+    receipt = asdict(started)
+    return {"role": role, **{key: receipt[key] for key in ("route", "account", "dispatch", "terminal")}}
 
 
 def today():

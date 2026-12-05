@@ -133,8 +133,8 @@ def start(c, number, route=None):
     if seat is None or (route is not None and route != seat.route and
                         account_route(route, c.machine["limits"].get(seat.account, {})) != seat.route):
         seat = replace(pick(c, ticket.tier, info.kind, override=route), claim=secrets.token_hex(6))
-    actions.start(c.tracking, c.orca(), c.project, info, seat, Action("start", number, "coder", 0, ticket.tier),
+    actions.start(c.tracking, c.orca(), c.accounts, c.project, info, seat, Action("start", number, "coder", 0, ticket.tier),
                   run=require_run(c.accounts), machine=c.machine)
     lease = coder_lease(c, number)
-    return {"issue": number, "route": seat.route, "account": seat.account, "dispatch": lease.session.dispatch,
+    return {"issue": number, "route": lease.session.route, "account": lease.session.account, "dispatch": lease.session.dispatch,
             "terminal": lease.session.terminal}

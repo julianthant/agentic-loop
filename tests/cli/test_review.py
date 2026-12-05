@@ -107,7 +107,8 @@ class FakeOrca:
     def __call__(self, **_):
         return self
 
-    def start_worker(self, **start):
+    def start_worker(self, *, before_start, **start):
+        before_start()
         self.starts.append(start)
         number = len({entry["request"] for entry in self.starts})
         return {"dispatch": f"ctx_reviewer{number}", "terminal": f"pane-reviewer{number}"}

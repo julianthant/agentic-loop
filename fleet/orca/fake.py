@@ -28,7 +28,8 @@ class FakeOrca:
             self.failures.discard(method)
             raise OrcaError(f"{method} failed")
 
-    def start_worker(self, *, worktree, agent, model, effort, brief, title, request, run=None, account=None):
+    def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
+                     run=None, account=None, before_start=None):
         self.record("start_worker", worktree=worktree, agent=agent, model=model, effort=effort,
                     brief=brief, title=title, request=request, run=run, account=account)
         if not request:
@@ -37,6 +38,8 @@ class FakeOrca:
             raise OrcaError("a worker start needs a bound Fleet Run")
         if not account:
             raise OrcaError("a worker start needs an account on this Orca host")
+        if before_start is not None:
+            before_start()
         if request not in self.starts:
             number = len(self.workers) + 1
             started = {"dispatch": f"ctx_{number}", "terminal": f"term_{number}"}

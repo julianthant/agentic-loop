@@ -12,7 +12,7 @@ from fleet.cli.start import Refused, Waiting, add_common, find_ticket
 from fleet.loop.run import actions
 from fleet.loop.run.actions import Seat, launch_worker
 from fleet.loop.run.binding import require_run
-from fleet.store import LeaseSession, open_project
+from fleet.store import open_project
 
 
 def add_parser(verbs):
@@ -63,19 +63,18 @@ def ticket(c, number, role, dispatch, handoff):
                                         base=c.project.base_branch,
                                         request=f"fleet:{c.project.repository}#{number}:{role}:worktree")
     # Keyed by the old session, so a rerun of this handoff finds the first successor.
-    started = launch_worker(
-        c.orca(), c.machine, seat, run=run, worktree=worktree,
+    session = launch_worker(
+        c.orca(), c.accounts, c.machine, seat, run=run, worktree=worktree,
         brief=successor_brief(c.project, info, lease, path), title=f"#{number} {role}",
         request=f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}",
     )
-    session = LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route, seat.tier)
     with open_project(c.project.database) as store:
         store.replace_session(number, role, session)  # keeps started at, restarts and stage
         store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)
     if role == "coder":
-        c.tracking.write_card(c.project.repository, number, "agent", seat.route)
+        c.tracking.write_card(c.project.repository, number, "agent", session.route)
     c.orca(old.host).stop_worker(old.dispatch)
-    return {"issue": number, "role": role, "route": seat.route, "account": seat.account,
+    return {"issue": number, "role": role, "route": session.route, "account": session.account,
             "dispatch": session.dispatch, "terminal": session.terminal, "handoff": str(path)}
 
 

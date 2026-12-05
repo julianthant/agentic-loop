@@ -22,9 +22,9 @@ def restart(c, number, *, override=None):
     seat = pick(c, tier, info.kind, override=override, replacing=(number, "coder"))
     # The loop's key for the same attempt, so a restart it already made is found, not repeated.
     action = Action("restart", number, "coder", lease.restarts + 1, tier)
-    actions.restart(c.orca(), c.orca(lease.session.host), c.accounts, c.project, info, seat, action, lease,
+    session = actions.restart(c.orca(), c.orca(lease.session.host), c.accounts, c.project, info, seat, action, lease,
                     run=require_run(c.accounts), machine=c.machine)
-    c.tracking.write_card(c.project.repository, number, "agent", seat.route)
+    c.tracking.write_card(c.project.repository, number, "agent", session.route)
     lease = coder_lease(c, number)
-    return {"issue": number, "route": seat.route, "account": seat.account, "dispatch": lease.session.dispatch,
+    return {"issue": number, "route": session.route, "account": session.account, "dispatch": lease.session.dispatch,
             "terminal": lease.session.terminal, "restarts": lease.restarts}

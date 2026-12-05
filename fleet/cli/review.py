@@ -3,6 +3,7 @@
 import os
 import re
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from time import time
 
@@ -84,17 +85,15 @@ def review(args, owner):
         return fail("no free reviewer route: " + "; ".join(seat.wait_reasons))
 
     seat = Seat(seat.account.host, seat.account.account, seat.route, tier)
-    model = seat.route.split("/")[1]
     # A rerun before the new lease is live repeats the key, so Orca replays that start instead of a second one.
     attempt = old["restarts"] + 1 if old else 0
-    run = require_run(AccountsStore(config_dir() / "accounts.sqlite3"))
+    store = AccountsStore(config_dir() / "accounts.sqlite3")
     started = launch_worker(
-        Orca(environment="local", timeout=60), machine, seat, run=run, worktree=str(worktree()),
+        Orca(environment="local", timeout=60), store, machine, seat, run=require_run(store), worktree=str(worktree()),
         brief=brief(repo, number, commit, args.db), title=f"#{number} reviewer",
         request=f"fleet:{repo}#{number}:reviewer:{commit}:{attempt}",
     )
-    session = {"dispatch": started["dispatch"], "terminal": started["terminal"], "host": seat.host,
-               "account": seat.account, "route": seat.route, "tier": tier}
+    session = asdict(started)
     where = {"repo": repo, "number": number}
     if old is None:
         api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
@@ -109,6 +108,7 @@ def review(args, owner):
         # The new session has not run lease update yet; without this it would look dead at once.
         api("leases", {"action": "update", "role": "reviewer", **mine}, **where)
         api("leases", {"action": "restart", "role": "reviewer", "previously": old["restarts"], **mine}, **where)
+    model = started.route.split("/")[1]
     print(f"#{number} reviewer · {model} started for {commit[:7]} ({session['dispatch']})")
     return 0
 

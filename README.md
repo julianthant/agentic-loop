@@ -176,8 +176,9 @@ automatic actions.
 
 On the execution host, Fleet holds a host lock while it selects the chosen Orca account, verifies
 the active account, starts the worker, and restores the previous selection. A mismatch refuses the
-start. Starts, restarts, reviewers and ticket handoffs share this path. Set `orca_id` on a machine
-account when its config key differs from Orca's account ID.
+start. Fleet records the seat before sending the start request so a retry uses the account and
+route of the original attempt. Starts, restarts, reviewers and ticket handoffs share this path.
+Set `orca_id` on a machine account when its config key differs from Orca's account ID.
 
 Every check pings each project host; a host that does not answer is recorded as down, logged once
 and skipped until it answers. The account check runs every 5 minutes or when requested.

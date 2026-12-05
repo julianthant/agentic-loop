@@ -79,7 +79,8 @@ class Orca:
         if self._active_account(agent) != account:
             raise OrcaError("Orca account selection did not match the requested account")
 
-    def start_worker(self, *, worktree, agent, model, effort, brief, title, request, run=None, account=None):
+    def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
+                     run=None, account=None, before_start=None):
         """Orca replays the first start for a repeated request key instead of starting a second worker."""
         if not request:
             raise ValueError("a worker start needs a request key")
@@ -97,6 +98,8 @@ class Orca:
             try:
                 if previous != account:
                     self._select_account(agent, account)
+                if before_start is not None:
+                    before_start()
                 receipt = self.call(
                     "orchestration", "worker-start", "--spec", brief, "--worktree", f"path:{worktree}",
                     "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),

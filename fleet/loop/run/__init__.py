@@ -164,7 +164,7 @@ class Loop:
         self._in_flight[key] = held
         orca = self.orcas[seat.host]
         if action.kind == "start":
-            return self._submit(key, partial(actions.start, self.tracking, orca, project, info, seat, action,
+            return self._submit(key, partial(actions.start, self.tracking, orca, self.accounts, project, info, seat, action,
                                              run=self.run_id, machine=self.machine))
         old = lease.session.host
         old_orca = None if old in down else self.orcas.get(old)

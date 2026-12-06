@@ -1,4 +1,3 @@
-from fleet.loop.run import Loop
 from fleet.orca.adapter import OrcaError
 from fleet.orca.fake import FakeOrca
 from fleet.store import LeaseSession, open_project
@@ -23,8 +22,7 @@ class UnknownLaunchOnce(FakeOrca):
 class GoalFirstTest(LoopCase):
     def setUp(self):
         super().setUp()
-        self.loop = Loop([self.project], self.tracking, self.orcas, self.accounts, {**MACHINE, "goal_first": ["codex"]},
-                         run="run_fleet", clock=self.clock, jobs=self.jobs, log=self.logs.append)
+        self.loop.machine = {**MACHINE, "goal_first": ["codex"]}
 
     def starts(self):
         return [fields for name, fields in self.orcas["mac"].calls if name == "start_worker"]

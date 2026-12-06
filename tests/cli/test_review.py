@@ -123,6 +123,10 @@ class FakeOrca:
         self.calls.append(args)
         return {}
 
+    def ask(self, terminal, question, run=None):
+        self.calls.append(("ask", terminal, run))
+        return {}
+
 
 class CommandCase(unittest.TestCase):
     def setUp(self):
@@ -289,7 +293,7 @@ class ReviewCommandTest(CommandCase):
         code, output = self.invoke("review", SHA)
         self.assertEqual((code, self.orca.starts), (3, []))
         [ask] = self.orca.calls
-        self.assertEqual(ask[:4], ("orchestration", "ask", "--from", "pane-coder"))
+        self.assertEqual(ask, ("ask", "pane-coder", None))
         self.assertIn("decision", output)
 
 

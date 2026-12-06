@@ -1,11 +1,8 @@
-"""Find and remove worktrees whose published heads are proven."""
-
 from fleet.finish import merged as merged_pull
 from fleet.orca import OrcaError
 
 
 def worktree_leftovers(orca, repo, pulls, heads, branch=None):
-    """Return each matching worktree and whether GitHub proves its head."""
     merged = {}
     for pull in pulls:
         head = pull.get("head") or {}

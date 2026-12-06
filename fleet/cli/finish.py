@@ -1,11 +1,3 @@
-"""fleet finish: after the PR merges, end the ticket and remove what its coder used.
-
-It refuses, changing nothing, until tracking shows the ticket's pull request merged. Then it deletes
-this session's lease row after closing its spawned terminals, sets the card Done and clears its
-Agent state (the claim), Agent and Step, and sends the one final report. A terminal in the main
-checkout removes the worktree and branch after this session's terminal closes.
-"""
-
 import os
 import shlex
 import sys
@@ -81,7 +73,6 @@ def run(args):
 
 
 def remove_work(repo, number):
-    """Remove the ticket's progress folder and evidence, and the feature's spec after its last ticket."""
     root = Path(os.environ.get("FLEET_PROJECT") or ".")
     work_dir = load_project(root).get("work_dir") if (root / "fleet.toml").is_file() else None
     if work_dir:
@@ -93,7 +84,6 @@ def remove_work(repo, number):
 
 
 def delete_remote(repo, branch, merged_head):
-    """Delete the task branch on GitHub while it still holds the merged head; return a clause for the report."""
     head = sample("heads", repo).get(branch)
     if head is None:
         return ""
@@ -104,7 +94,6 @@ def delete_remote(repo, branch, merged_head):
 
 
 def remover(orca, repo, branch, terminal):
-    """Open a terminal in the main checkout that waits for terminal to close, then removes branch's worktree."""
     listing = orca.call("worktree", "list", "--limit", "1000")
     main = next((row["path"] for row in listing.get("worktrees") or [] if row.get("isMainWorktree")
                  and (row.get("projectId") or "").casefold() == f"github:{repo}".casefold()), None)

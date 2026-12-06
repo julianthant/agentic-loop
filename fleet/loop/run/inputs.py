@@ -1,5 +1,3 @@
-"""Reads tickets from the tracking API and turns its issue rows into decide's tickets."""
-
 import json
 import re
 from dataclasses import dataclass
@@ -14,7 +12,7 @@ LOOKUP_TIMEOUT = 30
 
 
 class TrackingError(RuntimeError):
-    """Tracking did not answer, or its sample was stale or empty."""
+    pass
 
 
 class TrackingClient:
@@ -75,7 +73,6 @@ class TrackingClient:
 
 @dataclass(frozen=True)
 class TicketInfo:
-    """What the loop needs beyond decide's ticket to start one."""
 
     issue: int
     title: str
@@ -91,18 +88,15 @@ def _line(body, name):
 
 
 def _branch(body):
-    """Take the backticked name or the first word, so a line that goes on to `. PR into main.` reads as its branch."""
     match = re.match(r"`([^`]+)`|[^\s`]+", _line(body, "Branch") or "")
     return (match.group(1) or match.group().rstrip(".,;:")).strip() if match else None
 
 
-# Tier lines written before Fleet named its tiers give an area, then a difficulty: `backend, not multi-step`.
 LEGACY_TIERS = {"hard": "hard", "not multi-step": "normal", "easy": "normal", "simple": "normal",
                 "backend": "normal", "ui": "normal", "docs": "normal"}
 
 
 def _tier_and_kind(body, tiers):
-    """Read the Tier line as a configured tier, the last part first; a line that names none stays as written."""
     line = (_line(body, "Tier") or "normal").casefold()
     parts = [part.strip() for part in line.split(",")]
     names = [name for part in reversed(parts) for name in (part, LEGACY_TIERS.get(part))]
@@ -111,20 +105,17 @@ def _tier_and_kind(body, tiers):
 
 
 def ticket_kind(body):
-    """The Kind line, else the area a legacy Tier line opens with: `UI, simple` is ui and `docs` is docs."""
     area = re.match(r"ui|docs", (_line(body, "Tier") or "").casefold())
     return (_line(body, "Kind") or (area.group() if area else "backend")).casefold()
 
 
 def unknown_tier(tier, tiers):
-    """Why a ticket on tier cannot start, or None when the tier is configured and takes a coder."""
     if tier == "top":
         return "the top tier only advises: no coder starts on it"
     return None if tier in tiers else f"unknown tier {tier!r}; the tiers are {', '.join(tiers)}"
 
 
 def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
-    """Return decide's Ticket and its TicketInfo for one tracking issue row; tiers are the configured names."""
     number = row["number"]
     card = row.get("card") or {}
     status = (card.get("status") or {}).get("name")
@@ -138,7 +129,6 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
         labels=frozenset(label["name"] for label in row.get("labels") or []),
         agent_state=(card.get("stage") or {}).get("name"),
         type=(row.get("type") or {}).get("name"),
-        # shortcut: no ceiling files yet; read them here once tracking serves the project's size ceilings.
     )
     info = TicketInfo(number, row.get("title") or "", kind, _branch(row.get("body")) or f"task/{number}",
                       status, (card.get("agent") or {}).get("text"))

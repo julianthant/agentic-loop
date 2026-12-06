@@ -1,9 +1,3 @@
-"""fleet cleanup: list, or with --act remove, the worktrees and branches that merged tickets left behind.
-
-A worktree is removed only when its head is the head of a merged pull request or the branch head on
-GitHub; any other worktree is kept and reported. Orca refuses to remove a worktree with local changes.
-"""
-
 import sys
 import time
 
@@ -44,7 +38,6 @@ def released(orca, terminal):
     deadline = clock() + WAIT_SECONDS
     while clock() < deadline:
         try:
-            # Orca keeps a closed terminal's record: the show succeeds and says it is no longer connected.
             if orca.call("terminal", "show", "--terminal", terminal).get("terminal", {}).get("connected") is False:
                 return True
         except OrcaError as error:
@@ -55,7 +48,6 @@ def released(orca, terminal):
 
 
 def leftovers(orca, repo, branch=None):
-    """Return the worktrees of repo on branches with a merged pull request, each with whether its head is proven."""
     pulls, heads = sample("pulls", repo), sample("heads", repo)
     return worktree_leftovers(orca, repo, pulls.values(), heads, branch)
 

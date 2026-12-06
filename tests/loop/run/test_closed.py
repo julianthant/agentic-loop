@@ -1,11 +1,11 @@
-from fleet.orca import Orca
+from fleet.orca import Orca, OrcaError
 from fleet.store import LeaseSession, open_project
 from tests.cli.test_finish import FakeOrcaCli
 
 from .support import REPO, LoopCase, row
 
 
-class ClosedTicketTest(LoopCase):
+class ClosedTicketCase(LoopCase):
     def close_ticket(self, *, merged=False):
         ticket = row(status="In Progress")
         ticket["state"] = "closed"
@@ -19,6 +19,8 @@ class ClosedTicketTest(LoopCase):
         self.open_lease(age=60)
         return ticket
 
+
+class ClosedTicketTest(ClosedTicketCase):
     def test_closed_without_merge_stops_all_sessions_and_keeps_the_worktree(self):
         self.close_ticket()
         with open_project(self.project.database) as store:
@@ -71,3 +73,59 @@ class ClosedTicketTest(LoopCase):
         self.clock.now += 61
         self.check()
         self.assertEqual(self.tracking.cards[-1], (1, "step", None))
+
+    def test_retries_removal_of_a_proven_worktree_after_orca_refuses_it(self):
+        ticket = self.close_ticket(merged=True)
+        worktree = {"path": "/checkouts/published", "branch": "refs/heads/task/a",
+                    "projectId": f"github:{REPO}", "head": "a" * 40}
+        cli = FakeOrcaCli([worktree], refuse_rm="worktree is busy")
+        self.orcas["mac"].call = Orca(cli).call
+        self.check()
+        self.assertEqual(cli.worktrees, [worktree])
+        self.assertEqual(ticket["card"]["status"], {"name": "Done"})
+
+        cli.refuse_rm = None
+        self.clock.now += 61
+        self.check()
+        self.assertEqual(cli.worktrees, [])
+        self.assertEqual(cli.verbs().count("worktree rm"), 2)
+        self.assertEqual(len(self.tracking.cards), 4)
+
+    def test_foreign_merge_does_not_remove_a_local_worktree_with_the_same_pr_number(self):
+        ticket = self.close_ticket(merged=True)
+        ticket["pull_request"] = {"number": 2, "state": "MERGED", "repository": {"nameWithOwner": "other/project"}}
+        cli = FakeOrcaCli([{"path": "/checkouts/local", "branch": "refs/heads/task/a",
+                            "projectId": f"github:{REPO}", "head": "a" * 40}])
+        self.orcas["mac"].call = Orca(cli).call
+
+        self.check()
+
+        self.assertEqual(len(cli.worktrees), 1)
+        self.assertEqual(cli.verbs(), [])
+        self.assertEqual(ticket["card"]["status"], {"name": "Done"})
+
+
+class ClosedTicketTwoHostTest(ClosedTicketCase):
+    hosts = ("mac", "pc")
+
+    def test_offline_host_does_not_block_reachable_cleanup_or_card_completion(self):
+        ticket = self.close_ticket(merged=True)
+        worktree = {"path": "/checkouts/published", "branch": "refs/heads/task/a",
+                    "projectId": f"github:{REPO}", "head": "a" * 40}
+        local, remote = FakeOrcaCli([worktree]), FakeOrcaCli([worktree])
+        self.orcas["mac"].call = Orca(local).call
+
+        def unavailable(*args):
+            raise OrcaError("host did not answer")
+
+        self.orcas["pc"].call = unavailable
+        self.check()
+        self.assertEqual(local.worktrees, [])
+        self.assertEqual(ticket["card"]["status"], {"name": "Done"})
+
+        self.orcas["pc"].call = Orca(remote).call
+        self.clock.now += 61
+        self.check()
+        self.assertEqual(remote.worktrees, [])
+        self.assertEqual(local.verbs(), ["worktree list", "worktree rm"])
+        self.assertEqual(len(self.tracking.cards), 4)

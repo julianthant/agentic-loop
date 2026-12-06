@@ -1,5 +1,3 @@
-"""A temporary project store, account store, fake tracking and a settable clock for loop tests."""
-
 import tempfile
 import unittest
 from pathlib import Path
@@ -95,13 +93,12 @@ class LoopCase(unittest.TestCase):
         self.clock = Clock(time())
         self.logs = []
         self.jobs = Jobs(clock=self.clock)
-        self.addCleanup(self.jobs.wait, 5)  # runs after a test releases its hanging job, before the folder goes
+        self.addCleanup(self.jobs.wait, 5)
         self.loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE,
                          run="run_fleet", clock=self.clock, jobs=self.jobs, log=self.logs.append,
                          read_usage=self.read_usage, pull=quiet_pull)
 
     def read_usage(self):
-        """Stands in for the just-in-time Orca read; the seeded store is what Orca shows now."""
         self.reads += 1
 
     def check(self, request_id=0):

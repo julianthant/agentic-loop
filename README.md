@@ -28,6 +28,8 @@ The [architecture rules and check commands](AGENTS.md) apply to each part. Ruff 
 
 Run `fleet serve PROJECT_ROOT [PROJECT_ROOT ...]` to serve GitHub data and lease state from
 one process. See the [tracking API](fleet/tracking/api/README.md) for setup, routes and the stream.
+Use `/api/issue-lookup` to read issue state by number or exact title, including issues outside the
+recent list.
 For a red workflow run, read its jobs through `/api/jobs` and the first matching log lines
 for a failing job through `/api/job-errors`.
 The service reopens the `fleet loop` tab when the loop stops checking and wakes the orchestrator once
@@ -101,7 +103,9 @@ With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dis
   once no other ticket of the feature is open, `<work_dir>/specs/<feature>.md`. Unset, it leaves them in place.
   With `work_dir` set, each loop check also lists evidence folders of closed issues and loose paths in the
   work folder (all but `operations.md`, `specs`, `evidence`, `handoffs`, `research` and `verify`) in its
-  `sweep` action. It deletes evidence closed more than 24 hours ago and only reports the loose paths The sweep matches only issues in tracking's recent page, so evidence of older closed issues stays.
+  `sweep` action. The sweep uses tracking's title-prefix lookup, including issues outside the recent page.
+  It deletes an evidence folder only when every matching issue closed more than 24 hours ago.
+  Loose paths are reported.
 - `fleet cleanup [--branch <name>] [--act]` lists the worktrees whose branch has a merged pull
   request, as left by a session that died after its merge; `--act` removes them with their
   local branches. Either command removes a worktree only when its head is the merged pull

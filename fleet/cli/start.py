@@ -155,7 +155,7 @@ def start(c, number, route=None, host=None):
         raise Waiting(reason)
     # A start needs its own claim token, as the loop's do: the card's claim and Orca's request key carry it.
     # A rerun after a crash reuses the claim on the card, so Orca replays the first worker.
-    seat = actions.claimed_seat(info.agent, c.accounts.list_accounts(), ticket.tier)
+    seat = actions.claimed_seat(info.agent, c.accounts.list_accounts(), ticket.tier, c.machine["limits"])
     if seat is not None and seat.host not in c.project.hosts:
         raise Refused("this ticket's start is already claimed on a host the project no longer names")
     if seat is None or host not in (None, seat.host) or (

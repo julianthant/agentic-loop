@@ -152,14 +152,15 @@ class AccountsStore:
         """Publish the configured roster and one reading or source failure per account."""
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            last = _last_checked_at(connection)
-            if last is not None and now < last:
-                return
+            # An account gone from the configuration leaves at once, even when this pass is older than the last.
             for row in connection.execute("SELECT host, agent, account FROM accounts").fetchall():
                 if AccountKey(*row) not in readings:
                     connection.execute(
                         "DELETE FROM accounts WHERE (host, agent, account) = (?, ?, ?)", tuple(row)
                     )
+            last = _last_checked_at(connection)
+            if last is not None and now < last:
+                return
             for key, reading in readings.items():
                 _record_reading(connection, key, reading, now)
             connection.execute("INSERT OR REPLACE INTO account_check VALUES (1, ?)", (now,))
@@ -183,13 +184,14 @@ class AccountsStore:
             rows = connection.execute("SELECT * FROM accounts ORDER BY host, agent, account").fetchall()
         return [_account_usage(row, now) for row in rows]
 
-    def record_sign_in_hold(self, key, *, now=None):
-        now = time() if now is None else now
+    def record_sign_in_hold(self, key, *, now=None, until=None):
+        """Hold an account that cannot sign in until a usage reading taken after until, which defaults to now."""
+        held = until or (time() if now is None else now)
         with self._connect() as connection:
             connection.execute(
                 """UPDATE accounts SET sign_in_held_at = MAX(COALESCE(sign_in_held_at, ?), ?)
                    WHERE (host, agent, account) = (?, ?, ?)""",
-                (now, now, *astuple(key)),
+                (held, held, *astuple(key)),
             )
 
 

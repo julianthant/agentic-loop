@@ -17,6 +17,7 @@ class FakeOrca:
         self.inbox = []  # messages read_mail returns once, in Orca's full shape
         self.sent = {}  # request key to the message id of its first send or reply
         self.reads = {}  # request key to the batch its first read took
+        self.ran_on = []  # accounts the next started agents run on instead of their selection, in order
 
     def fail_next(self, method, *, code=None, request=None):
         """Queue one failure. A request id is an unknown outcome Orca says is safe to join."""
@@ -35,9 +36,10 @@ class FakeOrca:
                 raise error
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
-                     run=None, account=None, before_start=None):
+                     run=None, account=None, before_start=None, reselect=False):
         self.record("start_worker", worktree=worktree, agent=agent, model=model, effort=effort,
-                    brief=brief, title=title, request=request, run=run, account=account)
+                    brief=brief, title=title, request=request, run=run, account=account,
+                    **({"reselect": True} if reselect else {}))
         if not request:
             raise ValueError("a worker start needs a request key")
         if not run:
@@ -49,12 +51,17 @@ class FakeOrca:
         if request not in self.starts:
             number = len(self.workers) + 1
             started = {"dispatch": f"ctx_{number}", "terminal": f"term_{number}"}
+            ran_on = self.ran_on.pop(0) if self.ran_on else account
             self.workers.append({"dispatchId": started["dispatch"], "terminal": started["terminal"],
-                                 "run": run, "account": account, "worktree": worktree, "agent": agent, "model": model,
+                                 "run": run, "account": account, "ran_on": ran_on, "worktree": worktree, "agent": agent, "model": model,
                                  "effort": effort, "state": "ready"})
             self.titles[started["terminal"]] = title
             self.starts[request] = started
         return dict(self.starts[request])
+
+    def worker_account(self, agent, terminal):
+        self.record("worker_account", agent=agent, terminal=terminal)
+        return next((worker["ran_on"] for worker in self.workers if worker["terminal"] == terminal), None)
 
     def send_text(self, terminal, text):
         self.record("send_text", terminal=terminal, text=text)

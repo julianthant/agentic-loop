@@ -28,9 +28,8 @@ __all__ = ["INTERVAL", "Loop", "Project"]
 class Loop:
     def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print,
                  read_usage=None, pull=fast_forward):
-        """orcas maps each host name to its Orca adapter; accounts is the machine's AccountsStore.
-
-        read_usage reads Orca's account usage into accounts once, at the start of every check."""
+        """orcas maps each host name to its Orca adapter; accounts is the machine's AccountsStore; read_usage reads
+        Orca's account usage into accounts once, at the start of every check."""
         self.read_usage = read_usage or partial(check_accounts, accounts, machine)
         self.local_host = machine["accounts"].get("local_host", "local")
         self.projects = list(projects)
@@ -45,15 +44,13 @@ class Loop:
         self.log = log
         self.pull = pull
         self._pulls = {}  # repository to the pull outcomes no check has reported yet
-        self._pulls_lock = Lock()
         self._taken = {}  # repository to how many pull outcomes the running check has put in its result
         self.hosts_down = set()
-        self._hosts_lock = Lock()
         self.next_check_at = 0
         self._tried_request = 0
         self._sweeps = {}  # repository to the sweep results no check has reported yet
         self._released = []
-        self._results_lock = Lock()
+        self._pulls_lock, self._hosts_lock, self._results_lock = Lock(), Lock(), Lock()
         self._in_flight = {}  # job key to the seat its start or restart takes
         self._moves = {}  # dispatch of a session told to hand off to whether a seat was free at the last check
         self._last_calls = set()  # dispatches of kept sessions told to write their handoff at 98%
@@ -302,9 +299,9 @@ class Loop:
             return self._submit(key, partial(self._release, project, lease))
         if action.kind == "prompt":
             return self._submit(key, partial(actions.prompt, self.orcas[host], project, action, lease))
-        seat = actions.claimed_seat(info.agent, accounts, action.tier) if claim else None
+        seat = actions.claimed_seat(info.agent, accounts, action.tier, self.machine["limits"]) if claim else None
         if claim and seat is None:
-            return "needs a decision: the claimed account is no longer configured"
+            return "needs a decision: the claimed account is no longer configured or allows no sessions"
         if seat is None:
             free = [account for account in accounts
                     if account.key.host in project.hosts and account.key.host in self.orcas]
@@ -389,17 +386,15 @@ class Loop:
             return set(self.hosts_down)
 
     def _ping(self, host, orca):
+        # No retry backoff: the next check pings again, so a recovered host is used at once.
         try:
             orca.ping()
+            up = True
         except Exception:
-            with self._hosts_lock:
-                newly = host not in self.hosts_down
-                self.hosts_down.add(host)
-            if newly:
-                self.log(f"fleet loop: host {host} does not answer; skipping it")
-            return  # no retry backoff: the next check pings again, so a recovered host is used at once
+            up = False
         with self._hosts_lock:
-            back = host in self.hosts_down
-            self.hosts_down.discard(host)
-        if back:
-            self.log(f"fleet loop: host {host} answers again")
+            changed = (host in self.hosts_down) == up
+            (self.hosts_down.discard if up else self.hosts_down.add)(host)
+        if changed:
+            self.log(f"fleet loop: host {host} answers again" if up else
+                     f"fleet loop: host {host} does not answer; skipping it")

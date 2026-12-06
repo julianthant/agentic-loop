@@ -9,7 +9,7 @@ from pathlib import Path
 from time import time
 from urllib.parse import urlsplit
 
-from fleet.accounts.pick import account_limit
+from fleet.accounts.pick import account_limit, zero_sessions
 from fleet.accounts.usage import hold_for_quota, sign_in_refused
 from fleet.config.machine import orca_account
 from fleet.github.client import GitHubError, gh
@@ -21,6 +21,7 @@ from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey
 LIMIT_SCREEN = re.compile(r"usage limit|hit your limit|limit reached|quota exceeded|out of credits", re.IGNORECASE)
 LIMIT_LINES = 15
 QUOTA_HOLD = 60 * 60
+SIGN_IN_COOLDOWN = 30 * 60  # a launch that failed at sign-in keeps its account out this long, readings or not
 
 
 class SignInRefused(OrcaError):
@@ -64,8 +65,11 @@ def read_claim(agent):
     return tuple(words[1:]) if len(words) == 5 and words[0] == "claim" else None
 
 
-def claimed_seat(agent, accounts, tier):
-    """The seat an earlier, unfinished start claimed on the card, so a rerun records the worker's seat; else None."""
+def claimed_seat(agent, accounts, tier, limits=None):
+    """The seat an earlier, unfinished start claimed on the card, so a rerun records the worker's seat; else None.
+
+    A claimed account that left the configuration, or whose limit now allows the route no sessions, is no seat.
+    """
     claim = read_claim(agent)
     if claim is None:
         return None
@@ -73,6 +77,8 @@ def claimed_seat(agent, accounts, tier):
     for account in accounts:
         if (account.key.host, account.key.agent) == (host, route.split("/")[0]) and \
                 account_tag(account.key.account) == tag:
+            if zero_sessions((limits or {}).get(account.key.account, {}), route):
+                return None
             return Seat(host, account.key.account, route, tier, token)
     return None  # the claimed account is gone from the configuration: claim again
 
@@ -188,19 +194,39 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
             raise OrcaError("this worker request already reserved a different seat; retry the request")
 
     agent, model, effort = seat.route.split("/")
-    try:
-        started = orca.start_worker(
-            worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
-            account=account, run=run, brief=brief, title=f"{title} · {model}", request=issued, before_start=reserve,
-        )
-    except OrcaError as error:
-        if error.refused:
-            note_worker_refusal(accounts, request)
-            if sign_in_refused(str(error)) or sign_in_refused((error.code or "").replace("_", " ")):
-                accounts.record_sign_in_hold(account_key(seat))
-                raise SignInRefused(SIGN_IN_REQUIRED) from error
-        raise
-    return LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route, seat.tier)
+    for attempt in range(2):
+        try:
+            started = orca.start_worker(
+                worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
+                account=account, run=run, brief=brief, title=f"{title} · {model}", request=issued,
+                before_start=reserve, **({"reselect": True} if attempt else {}),
+            )
+        except OrcaError as error:
+            if error.refused:
+                note_worker_refusal(accounts, request)
+                if sign_in_refused(str(error)) or sign_in_refused((error.code or "").replace("_", " ")):
+                    now = time()
+                    accounts.record_sign_in_hold(account_key(seat), now=now, until=now + SIGN_IN_COOLDOWN)
+                    raise SignInRefused(SIGN_IN_REQUIRED) from error
+            raise
+        ran_on = orca.worker_account(agent, started["terminal"])
+        if ran_on in (None, account):  # None: this agent's profile cannot be read; its selection was confirmed
+            return LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route,
+                                seat.tier)
+        refuse_misrouted(orca, accounts, request, started, intent | {"ran_on": ran_on})
+        # The refusal takes the next request key; selecting again rewrites the selection the launch ignored.
+        issued = worker_request(accounts, request)
+        key = worker_start_key(issued)
+    failure = OrcaError(f"the worker ran on another account than {seat.account} twice; both were stopped")
+    failure.refused = True
+    raise failure
+
+
+def refuse_misrouted(orca, accounts, request, started, record):
+    """Stop a worker whose agent runs on another account than its lease, and count the start as refused."""
+    orca.stop_worker(started["dispatch"], terminal=started["terminal"])
+    note_worker_refusal(accounts, request)
+    accounts.record_check(f"account_mismatch:{started['dispatch']}", record | {"checked_at": time()})
 
 
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None):
@@ -225,8 +251,10 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     try:
         session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, seat=seat),
                                run=run, machine=machine, tracking_url=tracking.url if remote else None)
-    except SignInRefused:
-        tracking.write_card(project.repository, action.issue, "agent", None)
+    except OrcaError as error:
+        # A start that made no worker leaves no claim: the next check picks a seat afresh, never this one blindly.
+        if error.refused or isinstance(error, SignInRefused):
+            tracking.write_card(project.repository, action.issue, "agent", None)
         raise
     with open_project(project.database) as store:
         try:

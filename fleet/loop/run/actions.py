@@ -13,7 +13,8 @@ from fleet.accounts.usage import hold_for_quota
 from fleet.config.machine import orca_account
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
-from fleet.orca.adapter import OrcaError, launch_dispatch, launch_operation, retry_id
+from fleet.orca.adapter import OrcaError, retry_id
+from fleet.orca.launch import launch_dispatch, launch_operation
 from fleet.store import LeaseExists, LeaseSession, open_project
 
 LIMIT_SCREEN = re.compile(r"usage limit|hit your limit|limit reached|quota exceeded|out of credits", re.IGNORECASE)
@@ -152,8 +153,14 @@ def goal_first_brief(brief, dispatch, run):
     """A launched session gets no Orca preamble, so its brief names its lease identity and the loop's Run."""
     brief = brief.replace("FLEET_DISPATCH_ID='<your Dispatch ID>'", f"FLEET_DISPATCH_ID={dispatch} FLEET_RUN={run}")
     return brief.replace(", with your Dispatch ID from Orca filled in", "") + (
-        "\nOrca gives this session no Dispatch: ask with fleet ask, finish with fleet finish, "
-        "and send no orca orchestration mail.")
+        "\nOrca gives this session no Dispatch: ask with fleet ask and send no orca orchestration mail.")
+
+
+def seatable(accounts, machine):
+    """Seats a start may take: goal-first agents only on the loop host, whose Run their questions are mailed to."""
+    local = machine["accounts"].get("local_host", "local")
+    return [account for account in accounts
+            if account.key.host == local or account.key.agent not in machine.get("goal_first", ())]
 
 
 def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title, request):
@@ -172,11 +179,16 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
     else:
         account = orca_account(machine, seat.account)
     agent, model, effort = seat.route.split("/")
-    goal_first = agent in machine.get("goal_first", ())
-    # Saved before the launch, so a retry after an unknown outcome replays the same Orca operation.
-    operation = ((saved or {}).get("operation") or launch_operation(issued, int(time() * 1000))) if goal_first else None
-    intent = {"run": run, "host": seat.host, "account": seat.account, "route": seat.route,
-              "tier": seat.tier, "orca_account": account, **({"operation": operation} if goal_first else {})}
+    if saved:
+        # A retry replays the saved attempt's way of starting and its prompt, whatever the config or ticket now say.
+        goal_first, operation, brief = "operation" in saved, saved.get("operation"), saved.get("brief", brief)
+    else:
+        goal_first = agent in machine.get("goal_first", ())
+        operation = launch_operation(issued, int(time() * 1000)) if goal_first else None
+        if goal_first:
+            brief = goal_first_brief(brief, launch_dispatch(issued), run)
+    intent = {"run": run, "host": seat.host, "account": seat.account, "route": seat.route, "tier": seat.tier,
+              "orca_account": account, **({"operation": operation, "brief": brief} if goal_first else {})}
 
     def reserve():
         # Orca's request key can replay a worker after usage and the picker's preferred account have changed.
@@ -186,8 +198,6 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
         elif any(prior[name] != value for name, value in intent.items()):
             raise OrcaError("this worker request already reserved a different seat; retry the request")
 
-    if goal_first:
-        brief = goal_first_brief(brief, launch_dispatch(issued), run)
     try:
         started = orca.start_worker(
             worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,

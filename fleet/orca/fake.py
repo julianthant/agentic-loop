@@ -1,6 +1,7 @@
 """An in-memory Orca with the adapter's methods, for other parts' tests."""
 
-from fleet.orca.adapter import OrcaError, launch_dispatch
+from fleet.orca.adapter import OrcaError
+from fleet.orca.launch import launch_dispatch
 
 
 class FakeOrca:

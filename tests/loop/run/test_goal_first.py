@@ -1,6 +1,10 @@
+from types import SimpleNamespace
+
+from fleet.loop.run.actions import seatable
 from fleet.orca.adapter import OrcaError
 from fleet.orca.fake import FakeOrca
 from fleet.store import LeaseSession, open_project
+from fleet.store.accounts import AccountKey
 
 from .support import MACHINE, REPO, ROUTE, LoopCase
 
@@ -49,6 +53,23 @@ class GoalFirstTest(LoopCase):
         self.assertRegex(first["operation"], r"^\d{13}-[0-9a-f]{32}$")
         self.assertEqual((second["operation"], second["request"]), (first["operation"], first["request"]))
         self.assertEqual(len(self.leases()), 1)
+
+    def test_a_retry_replays_the_saved_launch_whatever_the_config_and_title_now_say(self):
+        self.orcas["mac"] = self.loop.orcas["mac"] = UnknownLaunchOnce()
+        self.check()
+        self.loop.machine = MACHINE
+        self.tracking.rows[0]["title"] = "renamed"
+        self.clock.now += 61
+        self.check()
+        first, second = self.starts()
+        self.assertTrue(second["goal_first"])
+        self.assertEqual((second["brief"], second["operation"]), (first["brief"], first["operation"]))
+
+    def test_goal_first_agents_take_seats_only_on_the_loop_host(self):
+        machine = {**MACHINE, "goal_first": ["grok"]}
+        accounts = [SimpleNamespace(key=AccountKey(host, agent, "a")) for host in ("mac", "pc") for agent in ("grok", "codex")]
+        self.assertEqual([(a.key.host, a.key.agent) for a in seatable(accounts, machine)],
+                         [("mac", "grok"), ("mac", "codex"), ("pc", "codex")])
 
     def test_a_dead_launched_coder_restarts_launched_and_its_terminal_is_closed(self):
         session = LeaseSession("launch-old", "term_old", "mac", "acct-mac", ROUTE, "normal")

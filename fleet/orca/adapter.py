@@ -11,6 +11,7 @@ from time import monotonic, sleep
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
+from fleet.orca.launch import UNKNOWN_LAUNCH, launch_dispatch, launched
 
 PAGE_LIMIT = 100
 
@@ -33,27 +34,6 @@ print(nonce + ' END', code, hashlib.sha256(data).hexdigest())
 def retry_id(key):
     """Orca takes only a UUID as a retry request; a UUID made from the key replays the first request."""
     return str(uuid5(NAMESPACE_URL, key))
-
-
-LAUNCH_PREFIX = "launch-"
-
-
-def launch_dispatch(request):
-    """The lease identity of a session started with agent launch, which Orca gives no Dispatch."""
-    return LAUNCH_PREFIX + retry_id(request)
-
-
-def launched(dispatch):
-    return (dispatch or "").startswith(LAUNCH_PREFIX)
-
-
-def launch_operation(request, now_ms):
-    """Orca's agent launch operation id: the first attempt's epoch milliseconds, then 32 hex digits from the key."""
-    return f"{now_ms:013d}-{uuid5(NAMESPACE_URL, request).hex}"
-
-
-# Outcomes after which a launch may have started an agent: a retry must replay its operation id, never take a new one.
-UNKNOWN_LAUNCH = {None, "agent_session_operation_unknown", "runtime_timeout"}
 
 
 class OrcaError(RuntimeError):
@@ -257,8 +237,16 @@ class Orca:
         outcome = result.get("outcome") or {}
         handle = outcome.get("handle") if outcome.get("kind") == "terminal" else None
         delivered = (result.get("prompt") or {}).get("outcome")
-        if handle and delivered != "handed-to-terminal":  # not refused: a retry replays this launch's terminal
-            raise OrcaError(f"agent launch opened {handle} but its /goal prompt was {delivered or 'not reported'}")
+        if handle and delivered != "handed-to-terminal":
+            # Orca replays a stored prompt outcome without sending it again, so only a closed terminal frees a new launch.
+            problem = f"agent launch opened {handle} but its /goal prompt was {delivered or 'not reported'}"
+            try:
+                self.call("terminal", "close", "--terminal", handle)
+            except OrcaError as error:
+                raise OrcaError(f"{problem}; closing it failed, so a retry replays it: {error}") from error
+            failure = OrcaError(f"{problem}; it is closed")
+            failure.refused = True
+            raise failure
         return {"dispatchId": launch_dispatch(request),
                 "effects": [{"kind": "terminal", "role": "agent", "id": handle}] if handle else []}
 

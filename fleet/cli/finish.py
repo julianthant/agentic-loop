@@ -17,7 +17,8 @@ from fleet.cli.watch import FLEET
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
 from fleet.orca import Orca, OrcaError
-from fleet.orca.adapter import launched, retry_id
+from fleet.orca.adapter import retry_id
+from fleet.orca.launch import launched
 
 CARD = (("status", "Done"), ("stage", None), ("agent", None), ("step", None))
 

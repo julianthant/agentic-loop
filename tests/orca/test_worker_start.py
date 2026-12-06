@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from fleet.orca import Orca, OrcaError
-from fleet.orca.adapter import launch_dispatch, launch_operation, launched
+from fleet.orca.launch import launch_dispatch, launch_operation, launched
 from tests.orca.support import Runner, ok
 
 
@@ -127,16 +127,22 @@ class GoalFirstLaunchTest(unittest.TestCase):
             self.start(Runner(grok(), fail("invalid_argument")))
         self.assertTrue(caught.exception.refused)
         for reply in (fail("agent_session_operation_unknown", retrySafe=True, operationId="x"),
+                      fail("agent_session_operation_conflict"),
                       fail("runtime_timeout"), TimeoutError("timed out"), (0, "not json")):
             with self.subTest(reply=reply), self.assertRaises(OrcaError) as caught:
                 self.start(Runner(grok(), reply))
             self.assertFalse(caught.exception.refused)
 
-    def test_a_prompt_not_handed_to_the_terminal_is_no_start_and_no_refusal(self):
+    def test_a_prompt_not_handed_to_the_terminal_frees_a_new_launch_only_once_its_terminal_is_closed(self):
         for prompt in ("not-delivered", "unconfirmed", None):
-            with self.subTest(prompt=prompt), self.assertRaisesRegex(OrcaError, "prompt") as caught:
-                self.start(Runner(grok(), launch(prompt)))
-            self.assertFalse(caught.exception.refused)
+            runner = Runner(grok(), launch(prompt), ok({}))
+            with self.subTest(prompt=prompt), self.assertRaisesRegex(OrcaError, "it is closed") as caught:
+                self.start(runner)
+            self.assertTrue(caught.exception.refused)
+            self.assertEqual(runner.calls[2][1:5], ["terminal", "close", "--terminal", "t1"])
+        with self.assertRaisesRegex(OrcaError, "closing it failed") as caught:
+            self.start(Runner(grok(), launch("unconfirmed"), fail("terminal_handle_stale")))
+        self.assertFalse(caught.exception.refused)
 
     def test_a_chat_launch_has_no_terminal_to_lease(self):
         with self.assertRaisesRegex(OrcaError, "one agent terminal"):

@@ -164,8 +164,8 @@ class Loop:
             return {**record, "state": "waiting: mid-merge"}
         others = [seat for seat in seats if seat is not lease]
         # The worktree lives on the lease's host, so the new seat is on it too.
-        pick = pick_seat(session.tier, info.kind, "coder", self.machine["tiers"],
-                         [a for a in accounts if a.key.host == session.host], others, now=now,
+        free = [a for a in actions.seatable(accounts, self.machine) if a.key.host == session.host]
+        pick = pick_seat(session.tier, info.kind, "coder", self.machine["tiers"], free, others, now=now,
                          limits=self.machine["limits"])
         if pick.route is None:
             return {**record, "state": f"waiting: {reason}; " + "; ".join(pick.wait_reasons)}
@@ -232,7 +232,7 @@ class Loop:
         if claim and seat is None:
             return "needs a decision: the claimed account is no longer configured"
         if seat is None:
-            free = [account for account in accounts
+            free = [account for account in actions.seatable(accounts, self.machine)
                     if account.key.host in project.hosts and account.key.host in self.orcas]
             pick = pick_seat(action.tier, info.kind, "coder", self.machine["tiers"], free, seats, now=now,
                              limits=self.machine["limits"], host=host)

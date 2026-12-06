@@ -134,7 +134,8 @@ def pick(c, tier, kind, *, override=None, replacing=None, hosts=None):
     with open_project(c.project.database) as store:
         # shortcut: counts this project's leases only; read every served project's when one host runs several.
         seats = [lease for lease in store.list_leases() if (lease.issue, lease.role) != replacing]
-    free = [account for account in c.accounts.list_accounts(now=now) if account.key.host in (hosts or (c.host,))]
+    free = [account for account in actions.seatable(c.accounts.list_accounts(now=now), c.machine)
+            if account.key.host in (hosts or (c.host,))]
     seat = pick_seat(tier, kind, "coder", c.machine["tiers"], free, seats, now=now, limits=c.machine["limits"],
                      override=override)
     if seat.route is None:

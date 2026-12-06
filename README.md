@@ -58,11 +58,14 @@ default (`goal_first` in the machine config), never starts its goal under `worke
 starts such an agent with `orca agent launch --surface terminal` and the brief as its prompt, for
 every start, restart, handoff and reviewer. The session is outside the Run and has no Dispatch, so
 its lease identity is `launch-<uuid>`, made from the start's request key; the brief writes it
-literally into the prefix with `FLEET_RUN`, the loop's Run. The launch's operation id is the same
-uuid, so a repeated start replays the first launch. `fleet ask` sends the question to that Run,
-whose mail the loop forwards to the orchestrator; `fleet finish` sends no final report and closes
-its own terminal; a restart or handoff closes the old session's terminal instead of stopping a
-Dispatch.
+literally into the prefix with `FLEET_RUN`, the loop's Run. The launch's operation id, the first
+attempt's epoch milliseconds and 32 hex digits from the request key, is saved with the brief before
+the launch; a retry replays both, so Orca returns the first launch instead of opening a second. A
+launch whose prompt Orca did not hand to the terminal is closed, and only then does a new attempt
+start. `fleet ask` mails the question to that Run, whose mail the loop forwards to the
+orchestrator, so goal-first agents take seats only on the loop host; `fleet finish` sends no final
+report and closes its own terminal; a restart or handoff closes the old session's terminal instead
+of stopping a Dispatch.
 
 - `fleet track --state <state> --step <text>` writes the session's lease stage, then the card's
   Agent state and Step, through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`), which

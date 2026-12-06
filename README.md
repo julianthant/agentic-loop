@@ -67,10 +67,10 @@ fails to hand off the prompt, Fleet requires proof the terminal stopped before t
 `fleet ask` mails the loop's Run, so goal-first seats are available only on the loop host.
 On finish, restart or handoff, Fleet closes the old session by its terminal handle.
 
-- `fleet track --state <state> --step <text>` writes the session's lease stage, then the card's
-  Agent state and Step, through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`), which
-  writes the card on GitHub and streams it to the page at once. A session that does not own the
-  lease is refused before the card changes.
+- `fleet track --state <state> --step <text>` requires lease ownership and writes the lease stage, then
+  the card's Agent state and Step through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`).
+  The API writes the card on GitHub and streams it to the page. The orchestrator sets the `Needs you`
+  hold. To request a decision, coders and reviewers keep their stage and use `fleet ask`.
 - `fleet watch ci <sha>` and `fleet watch -- <command>` open an Orca terminal in the current
   worktree and return. That watcher texts the session one line when every workflow run for the
   commit has completed (green, or red with the failed runs; it stops after 3 hours) or when the
@@ -203,13 +203,13 @@ planner start for the same issue, or audit or ticket check on the same UTC day, 
 
 ## Loop decisions
 
-`fleet.loop.decide.decide(tickets, leases, now)` returns the actions for one loop check and runs
-none of them. It starts a ready ticket: open, issue type Task or Bug, card in Todo, a milestone,
-no open blocker, no live lease and no over-ceiling file shared with a live ticket. A Feature
-parent or an untyped issue is never a ticket: the loop does not start it and `fleet start` refuses it. A ticket labelled `later`, or whose card
-Agent state is `Needs you`, is held: the loop never starts it and the roadmap page shows it as Held
-instead of Todo. On an active loop, a held or non-work issue releases its advisor and then its coder. Otherwise,
-the loop prompts a coder whose lease is 10 minutes old, once, and restarts a coder whose lease is
+`fleet.loop.decide.decide(tickets, leases, now)` returns one check's actions without running them.
+The loop starts an open Task or Bug in Todo with a milestone, no open blocker, no live lease and
+no over-ceiling file shared with a live ticket. Both the loop and `fleet start` skip other issue types.
+The `later` label and the `Needs you` Agent state hold a ticket. The orchestrator sets `Needs you` via
+`fleet release` or the tracking card API. The loop skips held tickets and the roadmap shows them as Held.
+The active loop releases the advisor and then the coder on held or non-work issues. Otherwise, it
+prompts a coder whose lease is 10 minutes old, once, and restarts a coder whose lease is
 15 minutes old. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
 The decision list flags three FIX verdicts, three hours without a pushed branch commit, or two failed rounds after advice on hard.
 Each condition gets one item per tier. New commits, coder escalations and trusted `Ruling:` comments reset the no-commit and after-advice flags.

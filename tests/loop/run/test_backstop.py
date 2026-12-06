@@ -131,14 +131,16 @@ class BackstopTest(LoopCase):
 
     def test_a_legacy_null_fix_flag_can_fire(self):
         self.start()
+        [lease] = self.leases()
         with open_project(self.project.database, clock=self.clock) as store:
-            store.save_backstop(self.leases()[0], {"head": "a" * 40, "flags": {"fix": None}, "escalations": 0})
+            store.save_backstop(lease, {"head": "a" * 40, "flags": {"fix": None}, "escalations": 0})
         for sha in "abc":
             self.fix(sha, "normal")
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
 
     def test_hard_coder_stays_on_hard_and_flags_two_post_diagnosis_fixes(self):
         self.start("hard")
+        self.orcas["mac"].titles["operator-pane"] = "orchestrator"
         self.comment("Escalation 1: tests keep failing")
         self.fix("a", "hard")
         self.comment("Diagnosis: round 1\nTier: top\n\nCause.")
@@ -150,11 +152,21 @@ class BackstopTest(LoopCase):
         self.fix("c", "hard")
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds", "stuck after advice: 2 rounds"])
         self.assertEqual(self.flags().count("stuck after advice: 2 rounds"), 1)
+        first_requests = self.forwarded_requests()
+        self.assertEqual(len(first_requests), 2)
         self.assertEqual(self.leases()[0].session, self.session)
         self.comment("Ruling: narrow the test")
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
         self.comment("Ruling: address the review findings\nResets: FIX count")
         self.assertEqual(self.flags(), [])
+        self.comment("Escalation 2: tests keep failing")
+        self.comment("Diagnosis: round 2\nTier: top\n\nCause.")
+        self.fix("d", "hard")
+        self.fix("e", "hard")
+        self.assertEqual(self.flags(), ["stuck after advice: 2 rounds"])
+        requests = self.forwarded_requests()
+        self.assertEqual(len(requests), 3)
+        self.assertNotIn(requests[-1], first_requests)
 
     def test_a_green_branch_head_clears_earlier_red_ci_for_the_hard_backstop(self):
         self.start("hard")

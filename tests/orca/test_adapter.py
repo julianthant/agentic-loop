@@ -38,7 +38,7 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(runner.calls[1:], [
             ["orca", "orchestration", "worker-start", "--spec", "Do it", "--worktree", "path:/work/t1",
              "--agent", "codex", "--model", "sol", "--effort", "medium", "--retry-request", retry_id("4-coder-1"),
-             "--run", "run_1", "--full", "--json"],
+             "--run", "run_1", "--full", "--timeout-ms", "120000", "--json"],
             ["orca", "account", "list", "--json"],
             ["orca", "terminal", "rename", "--terminal", "term_agent", "--title", "#4 coder · sol", "--json"],
         ])
@@ -150,7 +150,7 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(start, [
             "orca", "orchestration", "worker-start", "--spec", "Do it", "--worktree", "path:/work/t1",
             "--agent", "codex", "--model", "sol", "--retry-request", retry_id("remote-1"),
-            "--run", "run_1", "--full", "--on", "paired-host", "--environment", "local", "--json",
+            "--run", "run_1", "--full", "--timeout-ms", "120000", "--on", "paired-host", "--environment", "local", "--json",
         ])
         self.assertEqual(rename[-3:], ["--environment", "paired-host", "--json"])
 

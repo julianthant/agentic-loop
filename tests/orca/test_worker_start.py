@@ -84,12 +84,12 @@ READY = {"dispatchId": "dispatch", "effects": [{"kind": "terminal", "role": "age
 
 
 class WorkerAccountTest(unittest.TestCase):
-    def start(self, runner, agent, *, reselect=False):
+    def start(self, runner, agent, *, reselect=False, account="active"):
         home = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(Path, "home", return_value=Path(home)))
         return Orca(runner).start_worker(
             worktree="/w", agent=agent, model="model", effort=None, brief="b", title="t",
-            request="k", run="run_1", account="active", reselect=reselect)
+            request="k", run="run_1", account=account, reselect=reselect)
 
     def test_claude_account_comes_from_the_started_terminals_profile(self):
         listing = ok({"claude": {"activeAccountId": "active", "accounts": [
@@ -108,6 +108,25 @@ class WorkerAccountTest(unittest.TestCase):
     def test_start_prefers_the_account_named_in_the_worker_receipt(self):
         runner = Runner(active(), ok(READY | {"accountId": "other"}), ok({}))
         self.assertEqual(self.start(runner, "codex")["account"], "other")
+
+    def test_unready_codex_start_is_stopped_before_restoring_the_account(self):
+        borrowed = ok({"codex": {"activeAccountId": "borrowed"}})
+        receipt = READY | {"state": "starting", "stage": "agent_not_ready",
+                           "effects": [READY["effects"][0] | {"action": "created"}]}
+        runner = Runner(active(), ok({}), borrowed, (1, json.dumps({"ok": True, "result": receipt})),
+                        ok({"processAction": "closed_agent_terminal"}), ok({}), active())
+
+        def check_deadline(argv, timeout):
+            if argv[2] == "worker-start":
+                self.assertEqual(int(argv[argv.index("--timeout-ms") + 1]), 120_000)
+                self.assertGreater(timeout, 120)
+            return runner(argv, timeout)
+
+        with self.assertRaisesRegex(OrcaError, "agent_not_ready") as caught:
+            self.start(check_deadline, "codex", account="borrowed")
+        self.assertTrue(caught.exception.refused)
+        self.assertEqual([argv[2] for argv in runner.calls],
+                         ["list", "select", "list", "worker-start", "worker-stop", "select", "list"])
 
 
 def antigravity(selected, signed_in=None):

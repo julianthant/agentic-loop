@@ -1,6 +1,15 @@
 """Orca's own account of a failed command: its words and the terminals it left open."""
 
 
+class OrcaError(RuntimeError):
+    def __init__(self, message, code=None, request=None):
+        super().__init__(message)
+        self.code = code
+        self.request = request  # Orca's ID for joining a request whose outcome is unknown
+        self.refused = False  # A new request is safe after a definite refusal.
+        self.receipt = {}
+
+
 def failure_text(data, stderr):
     data = data if isinstance(data, dict) else {}
     error = data.get("lastError") or data.get("error")
@@ -28,3 +37,16 @@ def opened_terminals(data):
             if handle and handle not in found:
                 found.append(handle)
     return found
+
+
+def clean_failed_start(orca, error, *, codex):
+    receipt = error.receipt
+    try:
+        if codex and receipt.get("state") == "starting" and (dispatch := receipt.get("dispatchId")):
+            orca.stop_worker(dispatch)
+            error.refused = True
+        elif error.refused:
+            for terminal in opened_terminals(receipt):
+                orca.close_terminal(terminal)
+    except (OrcaError, OSError) as cleanup:
+        raise OrcaError(f"{error}; could not close the failed launch shell: {cleanup}") from error

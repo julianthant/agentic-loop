@@ -1,9 +1,12 @@
 """Owns the fleet command and its verbs."""
 
+import os
+import sys
 from argparse import ArgumentParser
 from pathlib import Path
 
 from fleet.cli import lease
+from fleet.orca.advisor import ADVISOR_MARKER
 
 
 def main(argv=None):
@@ -52,6 +55,15 @@ def main(argv=None):
 
     install.add_parser(verbs)
     args = parser.parse_args(argv)
+    cwd = Path.cwd()
+    if os.environ.get("FLEET_ROLE") == "advisor" or any(
+        (path / ADVISOR_MARKER).is_file() for path in (cwd, *cwd.parents)
+    ):
+        heartbeat = args.verb == "lease" and args.role == "advisor"
+        diagnosis = args.verb == "verdict" and args.verdict == "DIAGNOSIS"
+        if not (heartbeat or diagnosis):
+            print("fleet: an advisor is read-only. Use fleet lease update or fleet verdict DIAGNOSIS.", file=sys.stderr)
+            return 1
     if hasattr(args, "run_install"):
         return args.run_install(args)
     if hasattr(args, "run_control"):

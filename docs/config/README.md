@@ -33,10 +33,11 @@ Every table is optional. Missing tiers and roles take these defaults.
 | hard | Sol 6.2 xhigh, Opus 5.5 medium, Neon xhigh |
 | top | Fable 5.2 medium, Astra 6.2 medium |
 
-The top tier never codes: a stuck hard-tier coder runs `fleet advise` and a read-only top-route advisor
-(a model other than the coder's, with its own `advisor` lease) answers each of its requests with a
-`Diagnosis:` comment while the coder keeps its tier. The advisor stays until `fleet advise --done` or
-`fleet finish`. Fable stays on Max accounts through `model_stop` on the Pro rows.
+`fleet advise` uses `tiers.hard` for a normal coder and `tiers.top` for a hard coder. The advisor
+uses a different model and has its own lease and detached checkout. The coder keeps its tier and
+receives a `Diagnosis:` for each round. `fleet advise --done` and `fleet finish` close the advisor
+and remove its checkout. The top tier is reserved for advice. Fable stays on Max accounts through
+`model_stop` on the Pro rows.
 
 | Role | Default |
 | --- | --- |

@@ -77,6 +77,8 @@ takes `stage`, optional `commit`, and a `session` object with `dispatch`, `termi
 stage and optional commit, `replace` with a new `session`, `restart` with the
 `previously` observed restart count, and `delete` to remove the row. Only the heartbeat
 advances the update timestamp on an existing lease.
+Reviewer and advisor `open` and `replace` requests can give the owning coder's `dispatch`
+and `terminal` in `spawned_by` to record the worker on the coder's spawned-terminal ledger.
 
 ## Change stream
 

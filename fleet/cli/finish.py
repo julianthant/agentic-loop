@@ -11,6 +11,7 @@ import shlex
 import sys
 from pathlib import Path
 
+from fleet.cli.advise import advisor_lock, advisor_paths, release
 from fleet.cli.cleanup import leftovers, sample
 from fleet.cli.close_spawned import close_spawned
 from fleet.cli.track import TrackingError, api, session_arguments
@@ -46,15 +47,20 @@ def run(args):
         if not branch:
             return fail(f"tracking has no details of pull request #{pull.get('number')} yet; nothing changed")
         worktrees = leftovers(orca, args.repo, branch)
-        close_spawned(orca, issue.get("leases", ()), owner, include_live=True, allow_missing=True)
-        # The lease delete proves this session owns the ticket before its card changes.
-        api("leases", {"action": "delete", "role": "coder", **owner}, **where)
-        release_advisor(orca, issue, where)
+        with advisor_lock(args.repo, args.issue):
+            leases = api("leases", **where)
+            advisor = next((row for row in leases if row["role"] == "advisor"), None)
+            db = os.environ.get("FLEET_DB") or Path(os.environ.get("FLEET_PROJECT") or ".") / "roadmap/project.sqlite3"
+            _, pending = advisor_paths(db, args.issue)
+            close_spawned(orca, leases, owner, include_live=True, allow_missing=advisor is None and not pending.exists())
+            release(orca, advisor, db, where)
+            # The lease delete proves this session owns the ticket before its card changes.
+            api("leases", {"action": "delete", "role": "coder", **owner}, **where)
         for field, value in CARD:
             api("cards", {"field": field, "value": value}, **where)
         remote = delete_remote(args.repo, branch, (pull.get("head") or {}).get("sha"))
         remove_work(args.repo, args.issue)
-    except (TrackingError, OrcaError, GitHubError, ConfigError, OSError) as error:
+    except (TrackingError, OrcaError, GitHubError, ConfigError, OSError, ValueError) as error:
         return fail(str(error))
     kept = [f"kept {row['path']}: head {row['head'][:7]} is not on GitHub" for row in worktrees if not row["proven"]]
     body = (f"Pull request #{pull['number']} merged as {pull.get('merge_commit_sha') or 'a merge commit'}; "
@@ -85,19 +91,6 @@ def remove_work(repo, number):
         if sample.get("stale") or not isinstance(sample.get("data"), list):
             raise TrackingError(f"tracking has no fresh issues for {repo}; rerun fleet finish")
         remove_material(root, work_dir, number, title, sample["data"])
-
-
-def release_advisor(orca, issue, where):
-    """End the ticket's advisor, which stays on its lease until the coder is done with it."""
-    advisor = next((row for row in issue.get("leases") or [] if row["role"] == "advisor"), None)
-    if advisor:
-        session = advisor["session"]
-        api("leases", {"action": "delete", "role": "advisor", "dispatch": session["dispatch"],
-                       "terminal": session["terminal"]}, **where)
-        try:
-            orca.stop_worker(session["dispatch"], terminal=session["terminal"])
-        except OrcaError:  # the advisor may already be gone
-            pass
 
 
 def delete_remote(repo, branch, merged_head):

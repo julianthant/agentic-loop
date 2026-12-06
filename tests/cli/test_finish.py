@@ -37,6 +37,7 @@ class FakeTracking:
         self.card = {"status": "In Progress", "stage": "Merging", "agent": "codex/sol/medium", "step": "Merging"}
         self.writes = []
         self.spawned = []
+        self.advisor = None
 
     def __call__(self, request, timeout):
         route = request.full_url.split("/api/")[1].split("?")[0]
@@ -47,12 +48,19 @@ class FakeTracking:
                 raise OSError("connection reset")
             self.writes.append((route, body))
             if route == "leases":
-                self.lease = False
+                if body["role"] == "coder":
+                    self.lease = False
+                elif body["action"] == "stage":
+                    self.advisor["stage"] = body["stage"]
+                else:
+                    self.advisor = None
             else:
                 self.card[body["field"]] = body["value"]
             return reply(None)
         leases = [{"role": "coder", "session": {"host": "host-one", "dispatch": "ctx_one", "terminal": "pane-one"},
                    "spawned": self.spawned}] if self.lease else []
+        if self.advisor:
+            leases.append(self.advisor)
         if route == "leases":
             return reply(leases)
         data = {"issues": {"number": 15, "pull_request": self.pull, "leases": leases},
@@ -67,11 +75,12 @@ def reply(body):
 class FakeOrcaCli:
     """Answers orca commands by verb and records each command line."""
 
-    def __init__(self, worktrees=(), refuse_rm=None, terminal_open=0, closed_record=False):
+    def __init__(self, worktrees=(), refuse_rm=None, terminal_open=0, closed_record=False, refuse_stop=False):
         self.worktrees = list(worktrees)
         self.refuse_rm = refuse_rm
         self.terminal_open = terminal_open
         self.closed_record = closed_record
+        self.refuse_stop = refuse_stop
         self.calls = []
 
     def __call__(self, argv, timeout):
@@ -79,6 +88,9 @@ class FakeOrcaCli:
         verb = " ".join(argv[1:3])
         if verb == "worktree list":
             return ok({"worktrees": self.worktrees, "truncated": False})
+        if verb == "orchestration worker-stop" and self.refuse_stop:
+            self.refuse_stop = False
+            return 1, json.dumps({"ok": False, "error": {"code": "runtime_unavailable"}})
         if verb == "worktree rm":
             if self.refuse_rm:
                 return 1, json.dumps({"ok": False, "error": {"code": "git_failed", "message": self.refuse_rm}})
@@ -213,6 +225,21 @@ class FinishCommandTest(unittest.TestCase):
                          ["worktree list", "terminal close", "terminal close", "orchestration send", "terminal close"])
         closed = [argv[4] for argv in orca.calls if argv[1:3] == ["terminal", "close"]]
         self.assertEqual(closed, ["pane-done", "pane-live", "pane-one"])
+
+    def test_finish_retries_advisor_cleanup_before_releasing_the_coder(self):
+        tracking, orca = FakeTracking(pull()), FakeOrcaCli(refuse_stop=True)
+        tracking.advisor = {"role": "advisor", "stage": "Advising", "commit": HEAD,
+                            "session": {"dispatch": "ctx_advisor", "terminal": "pane-advisor", "host": "host-one"}}
+        code, _, err = self.finish(tracking, orca)
+        self.assertEqual(code, 1)
+        self.assertIn("runtime_unavailable", err)
+        self.assertTrue(tracking.lease)
+        self.assertEqual(tracking.advisor["stage"], "Releasing")
+        self.assertEqual(self.finish(tracking, orca)[0], 0)
+        self.assertIsNone(tracking.advisor)
+        self.assertFalse(tracking.lease)
+        self.assertEqual(orca.verbs().count("orchestration worker-stop"), 2)
+        self.assertEqual(orca.verbs().count("orchestration send"), 1)
 
     def test_close_spawned_uses_the_coders_recorded_terminals_and_checks_ownership(self):
         tracking, orca = FakeTracking(), FakeOrcaCli()

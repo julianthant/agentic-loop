@@ -33,10 +33,11 @@ class VerdictCommandTest(CommandCase):
         self.addCleanup(Path(findings.name).unlink)
         self.findings = findings.name
 
-    def deliver(self, kind="FIX", **session):
+    def deliver(self, kind="FIX", *, round_no=None, **session):
         session = {"dispatch": "ctx_reviewer", "terminal": "pane-reviewer"} | session
+        options = ("--round", str(round_no)) if round_no is not None else ()
         with patch("fleet.cli.verdict.GitHub", self.github):
-            return self.invoke("verdict", kind, "--body-file", self.findings, **session)
+            return self.invoke("verdict", kind, "--body-file", self.findings, *options, **session)
 
     def test_posts_the_result_reports_once_and_deletes_the_row(self):
         self.assertEqual(self.deliver(), (0, "https://github.test/c/1\n"))
@@ -59,31 +60,40 @@ class VerdictCommandTest(CommandCase):
     def test_a_diagnosis_answers_the_escalation_and_keeps_the_advisor_lease(self):
         self.advisor()
         self.ask("stuck")
-        self.assertEqual(self.deliver("DIAGNOSIS")[0], 0)
+        self.assertEqual(self.deliver("DIAGNOSIS", round_no=1, role="advisor")[0], 0)
         [(_, _, body)] = self.github.posted
         self.assertTrue(body.startswith("Diagnosis: round 1\nTier: top"))
-        self.assertIn("ask the same advisor again", self.orca.sent[0][1])
+        [message] = self.orca.mail.values()
+        self.assertIn("ask the same advisor again", message["body"])
         self.assertIsNotNone(self.tracking.lease("advisor"))
         self.assertIsNotNone(self.tracking.lease("reviewer"))
         self.assertIsNotNone(self.tracking.lease("coder"))
 
-    def test_a_rerun_posts_once_and_a_follow_up_is_a_new_round(self):
+    def test_two_outstanding_requests_keep_their_rounds_even_if_the_older_answer_retries(self):
         self.advisor()
-        self.ask("stuck")
-        self.deliver("DIAGNOSIS")
-        self.deliver("DIAGNOSIS")
-        self.ask("stuck")  # the coder's second Escalation comment
-        self.tracking.comments[-1] = comment("Escalation 2: again")
-        self.deliver("DIAGNOSIS")
-        self.assertEqual([body.splitlines()[0] for _, _, body in self.github.posted],
-                         ["Diagnosis: round 1", "Diagnosis: round 2"])
-        self.assertEqual(len(self.orca.sent), 3)
+        self.ask("first", "second")
+        Path(self.findings).write_text("First cause.", encoding="utf-8")
+        self.orca.fail_send = True
+        self.assertEqual(self.deliver("DIAGNOSIS", round_no=1)[0], 1)
+        self.orca.fail_send = False
+        Path(self.findings).write_text("Second cause.", encoding="utf-8")
+        self.assertEqual(self.deliver("DIAGNOSIS", round_no=2)[0], 0)
+        Path(self.findings).write_text("First cause.", encoding="utf-8")
+        self.assertEqual(self.deliver("DIAGNOSIS", round_no=1)[0], 0)
+        self.assertEqual(self.deliver("DIAGNOSIS", round_no=1)[0], 0)
+        self.assertEqual([(body.splitlines()[0], body.splitlines()[-1]) for _, _, body in self.github.posted],
+                         [("Diagnosis: round 1", "First cause."), ("Diagnosis: round 2", "Second cause.")])
+        self.assertEqual([message["subject"] for message in self.orca.mail.values()],
+                         ["Diagnosis: round 2 for #14", "Diagnosis: round 1 for #14"])
 
     def test_a_diagnosis_needs_an_advisor_lease_and_an_escalation(self):
-        code, output = self.deliver("DIAGNOSIS")
+        code, output = self.deliver("DIAGNOSIS", round_no=1)
         self.assertIn("no advisor lease", output)
         self.advisor()
+        self.assertEqual(self.deliver("DIAGNOSIS", round_no=1)[0], 1)
+        self.ask("stuck")
         self.assertEqual(self.deliver("DIAGNOSIS")[0], 1)
+        self.assertEqual(self.deliver("DIAGNOSIS", round_no=2)[0], 1)
         self.assertEqual(self.github.posted, [])
 
     def test_a_failed_report_keeps_the_row_and_a_rerun_does_not_post_again(self):

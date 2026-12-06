@@ -31,15 +31,15 @@ def pick_seat(
     host=None, coder_route=None, override=None,
 ):
     """Return a seat, a wait with reasons, or an empty result for UI review."""
-    if role not in {"coder", "reviewer"}:
-        raise ValueError("Seat role must be coder or reviewer")
+    if role not in {"coder", "reviewer", "advisor"}:
+        raise ValueError("Seat role must be coder, reviewer or advisor")
     ui = kind.casefold() == "ui"
     if ui and role == "reviewer":
         return SeatPick()
     coder_model = None
-    if role == "reviewer":
+    if role in {"reviewer", "advisor"}:
         if coder_route is None:
-            raise ValueError("Reviewer seat choice requires the coder route")
+            raise ValueError("Reviewer or advisor seat choice requires the coder route")
         coder_model = coder_route.split("/")[1]
 
     if role == "coder" and tier == "top":

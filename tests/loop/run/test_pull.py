@@ -40,8 +40,10 @@ class FastForwardTest(unittest.TestCase):
     def test_a_clean_checkout_on_the_base_fetches_and_fast_forwards(self):
         git = Git()
         self.assertEqual(fast_forward("/p", "main", git), "fast-forwarded")
-        self.assertEqual(git.calls[-1], ("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "origin/main"))
-        self.assertIn(("status", "--porcelain", "--untracked-files=all"), git.calls)
+        self.assertEqual(git.calls[-1], ("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore",
+                                         "refs/remotes/origin/main"))
+        self.assertIn(("fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"), git.calls)
+        self.assertIn(("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"), git.calls)
 
     def test_a_branch_switch_during_the_fetch_stops_the_merge(self):
         git = Git()
@@ -98,6 +100,35 @@ class FastForwardTest(unittest.TestCase):
             self.assertTrue(fast_forward(local, "main").startswith("failed: merge --ff-only"))
             self.assertEqual((local / "build.out").read_text(), "local only\n")
             self.assertEqual(git(local, "rev-parse", "HEAD")[1], head)
+
+    def test_a_real_fetch_mapping_that_leaves_out_the_base_still_fast_forwards(self):
+        with tempfile.TemporaryDirectory() as folder:
+            origin, local = Path(folder, "origin"), Path(folder, "local")
+            origin.mkdir()
+            self.assertEqual(git(origin, "init", "-q", "-b", "main")[0], 0)
+            commit(origin, "--allow-empty", "-m", "first")
+            self.assertEqual(git(folder, "clone", "-q", str(origin), str(local))[0], 0)
+            git(local, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+            commit(origin, "--allow-empty", "-m", "second")
+            self.assertEqual(fast_forward(local, "main"), "fast-forwarded")
+            self.assertEqual(git(local, "rev-parse", "HEAD")[1], git(origin, "rev-parse", "HEAD")[1])
+
+    def test_a_real_dirty_submodule_hidden_by_its_ignore_setting_is_skipped(self):
+        with tempfile.TemporaryDirectory() as folder:
+            sub, local = Path(folder, "sub"), Path(folder, "local")
+            for repo in (sub, local):
+                repo.mkdir()
+                self.assertEqual(git(repo, "init", "-q", "-b", "main")[0], 0)
+            (sub / "file.txt").write_text("committed\n")
+            git(sub, "add", "file.txt")
+            commit(sub, "-m", "sub")
+            code, out = git(local, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "mod")
+            self.assertEqual(code, 0, out)
+            git(local, "config", "-f", ".gitmodules", "submodule.mod.ignore", "dirty")
+            git(local, "add", ".gitmodules")
+            commit(local, "-m", "add mod")
+            (local / "mod" / "file.txt").write_text("edited\n")
+            self.assertEqual(fast_forward(local, "main"), "skipped: local changes")
 
     def test_up_to_date_is_reported_as_such(self):
         self.assertEqual(fast_forward("/p", "main", Git(merge=(0, "Already up to date."))), "up to date")

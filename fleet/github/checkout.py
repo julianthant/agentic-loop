@@ -19,7 +19,8 @@ def _skip_reason(path, branch, run):
         return f"not a git checkout: {current}"
     if current != branch:
         return f"on {current}, not {branch}"
-    code, changes = run(path, "status", "--porcelain", "--untracked-files=all")
+    code, changes = run(path, "status", "--porcelain", "--untracked-files=all",
+                        "--ignore-submodules=none")
     if code:
         return f"git status failed: {changes}"
     if changes:
@@ -40,13 +41,15 @@ def fast_forward(path, branch, run=git):
             return f"skipped: {path} is inside the checkout at {top}"
         if reason := _skip_reason(path, branch, run):
             return f"skipped: {reason}"
-        code, out = run(path, "fetch", "origin", branch)
+        # An explicit refspec: a narrow remote.origin.fetch would otherwise leave origin/<branch> stale.
+        tracking = f"refs/remotes/origin/{branch}"
+        code, out = run(path, "fetch", "origin", f"+refs/heads/{branch}:{tracking}")
         if code:
             return f"failed: fetch: {out}"
         # The fetch can take minutes: look again, so a branch switch or edit made meanwhile is not merged over.
         if reason := _skip_reason(path, branch, run):
             return f"skipped: {reason}"
-        code, out = run(path, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", f"origin/{branch}")
+        code, out = run(path, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", tracking)
         if code:
             return f"failed: merge --ff-only: {out}"
         return "up to date" if out.startswith("Already up to date") else "fast-forwarded"

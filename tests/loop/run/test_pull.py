@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from fleet.github.checkout import fast_forward
+from fleet.github.checkout import fast_forward, git
 from fleet.loop.run import Loop
 
 from .support import MACHINE, LoopCase, quiet_pull
@@ -12,13 +12,28 @@ class Git:
     """Answers git calls from a table keyed by the first argument and records every call."""
 
     def __init__(self, **answers):
-        self.answers = {"rev-parse": (0, "main"), "status": (0, ""), "fetch": (0, ""),
+        self.head = "main"
+        self.answers = {"toplevel": (0, "/p"), "status": (0, ""), "fetch": (0, ""),
                         "merge": (0, "Updating a..b"), **answers}
         self.calls = []
 
     def __call__(self, path, *args):
         self.calls.append(args)
+        if args[:2] == ("rev-parse", "--show-toplevel"):
+            return self.answers["toplevel"]
+        if args[0] == "rev-parse":
+            return self.answers.get("rev-parse", (0, self.head))
         return self.answers[args[0]]
+
+    def verbs(self):
+        return [call[0] for call in self.calls]
+
+
+def commit(path, *args):
+    """Commits in a test repository through the checkout's own git runner."""
+    code, out = git(path, "-c", "user.name=test", "-c", "user.email=test", "-c", "commit.gpgsign=false",
+                    "commit", "-q", *args)
+    assert code == 0, out
 
 
 class FastForwardTest(unittest.TestCase):
@@ -30,38 +45,68 @@ class FastForwardTest(unittest.TestCase):
 
     def test_a_branch_switch_during_the_fetch_stops_the_merge(self):
         git = Git()
-        heads = iter([(0, "main"), (0, "task/x")])
-        git.answers["rev-parse"] = None
-        call = git.__call__
 
         def switching(path, *args):
-            if args[0] == "rev-parse":
-                git.calls.append(args)
-                return next(heads)
-            return call(path, *args)
+            if args[0] == "status" and "fetch" in git.verbs():
+                git.head = "task/x"  # the switch lands while the post-fetch scan runs
+            return git(path, *args)
         self.assertEqual(fast_forward("/p", "main", switching), "skipped: on task/x, not main")
-        self.assertNotIn("merge", [c[0] for c in git.calls])
+        self.assertIn("fetch", git.verbs())
+        self.assertNotIn("merge", git.verbs())
 
     def test_an_edit_made_during_the_fetch_stops_the_merge(self):
         git = Git()
         states = iter([(0, ""), (0, "?? new.txt")])
-        git.answers["status"] = None
-        call = git.__call__
 
         def editing(path, *args):
             if args[0] == "status":
+                git.calls.append(args)
                 return next(states)
-            return call(path, *args)
+            return git(path, *args)
         self.assertEqual(fast_forward("/p", "main", editing), "skipped: local changes")
-        self.assertNotIn("merge", [c[0] for c in git.calls])
+        self.assertNotIn("merge", git.verbs())
+
+    def test_a_folder_inside_another_checkout_is_skipped_without_fetching(self):
+        git = Git(toplevel=(0, "/parent"))
+        self.assertEqual(fast_forward("/parent/p", "main", git), "skipped: /parent/p is inside the checkout at /parent")
+        self.assertNotIn("fetch", git.verbs())
+
+    def test_a_real_ignored_folder_inside_a_clean_parent_checkout_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            parent = Path(folder)
+            self.assertEqual(git(parent, "init", "-q", "-b", "main")[0], 0)
+            (parent / ".gitignore").write_text("project/\n")
+            git(parent, "add", ".gitignore")
+            commit(parent, "-m", "ignore project")
+            (parent / "project").mkdir()
+            self.assertTrue(fast_forward(parent / "project", "main").startswith("skipped:"))
+
+    def test_a_real_ignored_file_the_update_would_overwrite_is_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            origin, local = Path(folder, "origin"), Path(folder, "local")
+            origin.mkdir()
+            self.assertEqual(git(origin, "init", "-q", "-b", "main")[0], 0)
+            (origin / ".gitignore").write_text("build.out\n")
+            git(origin, "add", ".gitignore")
+            commit(origin, "-m", "ignore build.out")
+            self.assertEqual(git(folder, "clone", "-q", str(origin), str(local))[0], 0)
+            (origin / "build.out").write_text("tracked upstream\n")
+            git(origin, "add", "-f", "build.out")
+            commit(origin, "-m", "track build.out")
+            (local / "build.out").write_text("local only\n")
+            head = git(local, "rev-parse", "HEAD")[1]
+            self.assertTrue(fast_forward(local, "main").startswith("failed: merge --ff-only"))
+            self.assertEqual((local / "build.out").read_text(), "local only\n")
+            self.assertEqual(git(local, "rev-parse", "HEAD")[1], head)
 
     def test_up_to_date_is_reported_as_such(self):
         self.assertEqual(fast_forward("/p", "main", Git(merge=(0, "Already up to date."))), "up to date")
 
     def test_another_branch_is_skipped_without_fetching(self):
-        git = Git(**{"rev-parse": (0, "task/x")})
+        git = Git()
+        git.head = "task/x"
         self.assertEqual(fast_forward("/p", "main", git), "skipped: on task/x, not main")
-        self.assertEqual(len(git.calls), 1)
+        self.assertNotIn("fetch", git.verbs())
 
     def test_local_changes_are_skipped_without_fetching(self):
         git = Git(status=(0, " M file.py"))
@@ -128,3 +173,24 @@ class LoopPullTest(LoopCase):
         self.jobs.wait(5)
         reported = [a["state"] for a in loop.check()["actions"] if a["kind"] == "pull"]
         self.assertEqual(reported, ["skipped: local changes"])
+
+    def test_a_skip_whose_check_fails_to_save_is_reported_once_by_the_next_saved_check(self):
+        outcomes = iter(["skipped: local changes", "failed: fetch: no network", "up to date", "up to date"])
+        loop = self.loop_with(lambda *_: next(outcomes))
+        save, saves = self.accounts.record_check, []
+
+        def flaky(name, result):
+            saves.append(result)
+            if len(saves) == 2:  # the check that would publish the skip
+                self.jobs.wait(5)  # the next pull's outcome arrives during the failed save
+                raise OSError("disk full")
+            return save(name, result)
+        self.accounts.record_check = flaky
+        loop.check()
+        self.jobs.wait(5)
+        with self.assertRaises(OSError):
+            loop.check()
+        reported = [a["state"] for a in loop.check()["actions"] if a["kind"] == "pull"]
+        self.assertEqual(reported, ["skipped: local changes", "failed: fetch: no network"])
+        self.jobs.wait(5)
+        self.assertEqual([a for a in loop.check()["actions"] if a["kind"] == "pull"], [])

@@ -1,6 +1,7 @@
 """Fast-forwards a project's main checkout to the latest base branch."""
 
 import subprocess
+from pathlib import Path
 
 TIMEOUT = 120
 
@@ -31,6 +32,12 @@ def _skip_reason(path, branch, run):
 def fast_forward(path, branch, run=git):
     """Return what happened as one line; never reset, stash or merge a non-fast-forward."""
     try:
+        # An ignored folder inside another checkout would make git act on that parent checkout.
+        code, top = run(path, "rev-parse", "--show-toplevel")
+        if code:
+            return f"skipped: not a git checkout: {top}"
+        if Path(top).resolve() != Path(path).resolve():
+            return f"skipped: {path} is inside the checkout at {top}"
         if reason := _skip_reason(path, branch, run):
             return f"skipped: {reason}"
         code, out = run(path, "fetch", "origin", branch)

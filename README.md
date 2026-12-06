@@ -93,8 +93,13 @@ With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dis
   its own session terminal. The terminal in the main checkout waits for that close and removes the worktree and its local
   branch. Finish cannot remove them itself: Orca refuses to remove a worktree from a terminal
   inside it. The terminal counts as closed when Orca no longer knows it or shows it as not
-  connected, and the wait gives up after an hour; `fleet cleanup --act` then removes what is left. A rerun completes a partial finish and does not repeat the report. Progress and
-  handoff files under `roadmap/tickets/<n>/` stay in place.
+  connected, and the wait gives up after an hour; `fleet cleanup --act` then removes what is left. A rerun completes a partial finish and does not repeat the report. When the project's
+  `fleet.toml` sets `work_dir`, finish also deletes `roadmap/tickets/<n>/`, the ticket's
+  `<work_dir>/evidence/<feature>/<lane>/` (feature and lane from the title `<feature> / <lane>: ...`) and,
+  once no other ticket of the feature is open, `<work_dir>/specs/<feature>.md`. Unset, it leaves them in place.
+  With `work_dir` set, each loop check also lists evidence folders of closed issues and loose paths in the
+  work folder (all but `operations.md`, `specs`, `evidence`, `handoffs`, `research` and `verify`) in its
+  `sweep` action. It deletes evidence closed more than 24 hours ago and only reports the loose paths The sweep matches only issues in tracking's recent page, so evidence of older closed issues stays.
 - `fleet cleanup [--branch <name>] [--act]` lists the worktrees whose branch has a merged pull
   request, as left by a session that died after its merge; `--act` removes them with their
   local branches. Either command removes a worktree only when its head is the merged pull

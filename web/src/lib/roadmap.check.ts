@@ -117,6 +117,8 @@ const session = { route: 'claude/claude-sonnet-5-5/medium', account: 'claude-acc
 const w = whoParts({ ...lease('Coding', 40), restarts: 1, session }, 100)
 assert.equal(w.top, 'Coder · Sonnet 5.5 medium')
 assert.deepEqual(w.items, ['acct-a', 'mac', '60s ago', '1 restart'])
+assert.deepEqual(whoParts({ ...lease('Coding', 40), session: { ...session, account: '' } }, 100).items,
+  ['mac', '60s ago'])
 assert.equal(w.stale, false)
 assert.deepEqual(whoParts({ ...lease('Coding', 40), restarts: 2 }, 100).items, ['60s ago', '2 restarts'])
 assert.deepEqual(whoParts(lease('Advising', 40), 100, { ...lease('Coding', 30), restarts: 2, escalations: 1 }).items,

@@ -1,6 +1,8 @@
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from fleet.store import LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project
 
@@ -15,6 +17,26 @@ class LeaseStoreTest(unittest.TestCase):
 
     def add_lease(self, role="coder"):
         self.store.open_lease(42, role, repository="example/project", stage="coding", session=self.session)
+
+    def test_session_writes_refuse_an_account_configured_for_a_different_agent(self):
+        config = self.path.parent / "config.toml"
+        config.write_text('[accounts.seat-one]\nagent = "codex"\nhosts = ["host-one"]\n', encoding="utf-8")
+        self.enterContext(patch.dict("os.environ", {"FLEET_CONFIG_DIR": str(config.parent)}))
+        self.session = replace(self.session, route="codex/model/medium")
+        self.add_lease()
+        lease, = self.store.list_leases()
+        mismatch = replace(self.session, route="claude/model/medium")
+        attempts = {
+            "open": lambda: self.store.open_lease(43, "coder", repository="example/project", stage="coding",
+                                                  session=mismatch),
+            "replace": lambda: self.store.replace_session(42, "coder", mismatch),
+            "restart": lambda: self.store.restart_session(lease, mismatch),
+            "promote": lambda: self.store.promote_coder(42, replace(mismatch, tier="hard"), 1, "reason"),
+        }
+        for operation, write in attempts.items():
+            with self.subTest(operation=operation), self.assertRaisesRegex(SessionMismatch, "account.*route"):
+                write()
+        self.assertEqual(self.store.list_leases(), [lease])
 
     def test_open_persists_fields_and_allows_one_lease_per_role(self):
         self.add_lease()

@@ -309,8 +309,16 @@ class ControlsTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(self.tracking.cards[0], (7, "agent", OPUS))
         [lease] = self.leases()
-        self.assertEqual((lease.session.route, lease.session.tier), (OPUS, "normal"))
+        self.assertEqual((lease.session.route, lease.session.tier, lease.session.account), (OPUS, "normal", "acct-claude"))
         self.assertEqual([worker["model"] for worker in self.live_workers()], ["opus"])
+
+    def test_reroute_to_another_agent_clears_the_account_while_waiting(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        self.orca_shows = {AccountKey("mac", "claude", "acct-claude"): (UsageWindow("session", 100, time() + 600),)}
+        code, _, error = self.fleet("reroute", "7", "--route", OPUS)
+        self.assertEqual(code, 75, error)
+        [lease] = self.leases()
+        self.assertEqual((lease.session.route, lease.session.account, lease.restarts), (OPUS, "", 0))
 
     def test_reroute_refuses_an_unknown_tier(self):
         self.fleet("start", "7")

@@ -42,6 +42,34 @@ class WorkerStartRefusalTest(unittest.TestCase):
         self.assertFalse(caught.exception.refused)
         self.assertIsNone(caught.exception.request)
 
+    def test_failed_start_preserves_orcas_error_and_closes_only_created_terminals(self):
+        receipt = {
+            "status": "failed",
+            "failedStage": "agent_ready",
+            "message": "workspace routing discovery timed out",
+            "effects": [
+                {"kind": "terminal", "action": "reused", "id": "existing-pane"},
+                {"kind": "terminal", "action": "created", "id": "failed-pane"},
+            ],
+            "residualResources": [
+                {"kind": "terminal", "action": "created", "id": "failed-pane"},
+                {"kind": "terminal", "action": "created", "id": "setup-pane"},
+            ],
+        }
+        runner = Runner(active(), (1, json.dumps({"ok": True, "result": receipt})), ok({}), ok({}))
+        with self.assertRaisesRegex(OrcaError, "workspace routing discovery timed out") as caught:
+            self.start(runner)
+        self.assertTrue(caught.exception.refused)
+        self.assertEqual(
+            [argv[4] for argv in runner.calls if argv[1:3] == ["terminal", "close"]],
+            ["failed-pane", "setup-pane"],
+        )
+
+    def test_start_failure_uses_stderr_when_the_receipt_has_no_message(self):
+        runner = Runner(active(), (1, json.dumps({"ok": False}), "provider sign-in failed\n"))
+        with self.assertRaisesRegex(OrcaError, "provider sign-in failed"):
+            self.start(runner)
+
 
 def antigravity(selected, signed_in=None):
     return ok({"antigravity": {"activeAccountId": signed_in, "selectedAccountId": selected,

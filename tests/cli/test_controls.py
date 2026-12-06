@@ -17,6 +17,11 @@ from tests.loop.run.support import FakeTracking, row
 REPO = "example-org/example-app"
 SOL = "codex/gpt-sol/medium"
 OPUS = "claude/opus/medium"
+CODEX_ACCOUNT = """[accounts.acct-codex]
+orca_id = "provider-id"
+agent = "codex"
+hosts = ["mac"]
+"""
 MACHINE = f"""
 [tiers]
 normal = ["{SOL}", "{OPUS}"]
@@ -30,9 +35,8 @@ audit_workers = ["grok/grok-fast/high", "claude/haiku/high"]
 
 [accounts]
 local_host = "mac"
-[accounts.acct-codex]
-orca_id = "provider-id"
-agent = "codex"
+{CODEX_ACCOUNT}[accounts.acct-claude]
+agent = "claude"
 hosts = ["mac"]
 
 [loop]
@@ -191,6 +195,14 @@ class ControlsTest(unittest.TestCase):
         self.assertEqual(len(set(claims)), 1)
         self.assertEqual(len([name for name, _ in self.orca.calls if name == "ensure_worktree"]), 2)
         self.assertEqual(len(self.live_workers()), 1)
+
+    def test_start_does_not_replay_a_claim_for_an_account_removed_from_config(self):
+        self.orca.fail_next("ensure_worktree")
+        self.assertEqual(self.fleet("start", "7")[0], 1)
+        (self.config / "config.toml").write_text(MACHINE.replace(CODEX_ACCOUNT, ""), encoding="utf-8")
+        code, _, error = self.fleet("start", "7")
+        self.assertEqual((code, error), (0, ""))
+        self.assertEqual(self.leases()[0].session.account, "acct-claude")
 
     def test_start_with_a_route_seats_that_route(self):
         code, _, err = self.fleet("start", "7", "--route", OPUS)

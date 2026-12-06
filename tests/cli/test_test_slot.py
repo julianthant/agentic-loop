@@ -19,7 +19,7 @@ class TestSlotCommandTest(TestCase):
         response = {"granted": False, "holders": [{"repository": "team/other", "issue": 8, "taken_at": 1}]}
         error = io.StringIO()
         with (patch.dict(os.environ, env, clear=True),
-              patch("fleet.cli.track.api", return_value=response),
+              patch("fleet.cli.test_slot.api", return_value=response),
               redirect_stdout(io.StringIO()), redirect_stderr(error)):
             result = main(["test-slot", "take", "--host", "wsl"])
         self.assertEqual(result, 75)

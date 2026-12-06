@@ -27,3 +27,7 @@ first-codex = { sessions = 4 }
 # first-codex = { sessions = 4, one_session = { session = 85, weekly_above = 90 }, capacity = 4, weights = { "gpt-6.2-sol/high" = 2 } }
 second-claude = { sessions = 3 }
 third-antigravity = { sessions = { gemini = 2, claude = 1 } }
+
+# Optional WSL test capacity for the tracking machine. CI is the default for checks.
+[hosts.wsl]
+test_slots = 2

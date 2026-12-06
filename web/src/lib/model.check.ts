@@ -4,6 +4,11 @@ import { ago, byAgent, decisions, thresholds, loopHealth, mailDecisions, redRuns
 import { apply, emptyStore, remaining, stageOf, strays, ticketOf, type Row } from './model.ts'
 import './roadmap.check.ts'
 
+const slots = { capacity: 2, holders: [{ repository: 'team/project', issue: 7, taken_at: 50 }] }
+const withSlots = apply(emptyStore, 'test-slots', null, slots)
+assert.deepEqual(withSlots.testSlots, slots)
+assert.deepEqual(apply(withSlots, 'test-slots', null, { capacity: 2, holders: [] }).testSlots, { capacity: 2, holders: [] })
+
 const card = { stage: { name: 'Coding' }, step: { text: 'Writing tests' } }
 const R = (number: number, o: Partial<Row> = {}): Row => ({
   number, title: `t${number}`, state: 'open', milestone: { number: 1, title: 'A' }, parent: null, sub_issues: [], card, leases: [], ...o,

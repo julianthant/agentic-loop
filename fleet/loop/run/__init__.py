@@ -80,6 +80,7 @@ class Loop:
         for project in self.projects:
             try:
                 with open_project(project.database) as store:
+                    store.expire_test_slots(now - DEAD_AGE)
                     project_leases[project.repository] = store.list_leases()
             except StoreError as error:
                 self.log(f"fleet loop: {project.repository}: {error}")

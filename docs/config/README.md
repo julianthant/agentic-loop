@@ -42,6 +42,12 @@ Every table is optional. Missing tiers and roles take these defaults.
 
 ### Account usage
 
+WSL is a test host. Set `[hosts.wsl]` with `test_slots = 2` in the tracking machine's
+config to allow two concurrent coder reservations across the served projects. The cap
+defaults to zero. Restart tracking after changing it. Use `fleet test-slot take --host wsl`
+before running WSL checks and `fleet test-slot release` when they stop. When the slots are
+full, run the checks in CI.
+
 Fleet reads `orca account list` on every configured host at each seat choice (`fleet start`,
 `restart`, `reroute`, `review`, `plan`, `handoff` and each loop check) and picks from that reading;
 there is no periodic checker. The last reading is kept in `accounts.sqlite3` in the machine

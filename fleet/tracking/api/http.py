@@ -18,10 +18,11 @@ from .checks import check_result
 from .events import Observer
 from .leases import write_lease
 from .state import APIError
+from .test_slots import write_test_slot
 
 JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID"}
 PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", *JOB_READS}
-GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions"}
+GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slots"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
 
 
@@ -144,7 +145,7 @@ def make_server(address, tracking, *, token=None, host_names=()):
                         raise APIError(400, "Expected an empty force-check body")
                     return self.send_json(tracking.write_check(kind), 202)
                 return self.send_json(tracking.write_check(kind, check_result(kind, body)))
-            if route not in {"cards", "leases"}:
+            if route not in {"cards", "leases", "test-slots"}:
                 raise APIError(404, "Unknown route")
             if not repo:
                 raise APIError(400, "Expected repo")
@@ -153,6 +154,8 @@ def make_server(address, tracking, *, token=None, host_names=()):
             body = self.body()
             if route == "leases":
                 return self.send_json(write_lease(tracking, repo, number, body))
+            if route == "test-slots":
+                return self.send_json(write_test_slot(tracking, repo, number, body))
             field, value = body.get("field"), body.get("value")
             if (body.keys() != {"field", "value"} or not isinstance(field, str) or field not in CARD_FIELDS
                     or value is not None and (not isinstance(value, str) or not 0 < len(value) <= 1024)):

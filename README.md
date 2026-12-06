@@ -80,18 +80,22 @@ With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dis
   `#<n> reviewer · <model>`, with a reviewer lease for the commit. The coder lease records the
   spawned terminal. A live reviewer lease refuses a
   second start; a dead one is replaced in the same row. A commit with a verdict, or a UI ticket,
-  starts nothing. After three FIX verdicts on the coder's tier since the last `Ruling:` it starts
-  nothing and exits 3: it names the next tier to hand off to, or, when that tier would be `top` (or
-  at `top`), asks the orchestrator for a decision. The top tier never takes a coder.
-- `fleet advise <sha> --reason "<one line>" --db <project database>` asks the ticket's advisor at the
+  starts nothing. Three FIX verdicts can raise a decision for the orchestrator.
+- `fleet escalate <n> --reason "<one line>"` asks the ticket's advisor at the
   current coder head and posts `Escalation <k>: <reason>` on the issue. Normal coders use hard advisors
   and hard coders use top advisors. The advisor uses a different model and has its own lease and detached
   checkout under the ticket folder. The coder keeps its lease, worktree and tier and can ask during red CI.
   With no free seat, the command prints `waiting:` and exits 75. Retry at the next lease renewal. A live
   advisor gets follow-ups by mail and a replacement reads the issue's Escalation and Diagnosis history.
-  Advisors can run `fleet lease update` and `fleet verdict DIAGNOSIS`. `fleet advise --done` and
+  Advisors can run `fleet lease update` and `fleet verdict DIAGNOSIS`. `fleet escalate <n> --done` and
   `fleet finish` close the advisor session and remove its checkout before releasing its lease.
   Fable stays on Max accounts through `model_stop` on the Pro rows.
+  Request advice when fixes keep failing on the same problem. Use the usual renewal and handoff
+  commands for quota stops, restarts and session replacement.
+- After the first Diagnosis, each distinct failed head counts once. FIX verdicts and red task CI
+  on the current pushed head qualify. After two failed heads, a normal coder's next `fleet review` or
+  `fleet escalate` hands the same worktree to a hard coder, who continues from the progress file
+  and Diagnosis history. A hard coder keeps the ticket and raises a decision for the orchestrator.
 - `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`
   with a `Tier:` line and the findings on the issue, texts the coder the comment link and deletes
   the reviewer lease, marking its recorded terminal done. `fleet verdict DIAGNOSIS --round <k> --body-file <file>`
@@ -195,6 +199,9 @@ Agent state is `Needs you`, is held: the loop never starts it and the roadmap pa
 instead of Todo. On an active loop, a held or non-work issue releases its advisor and then its coder. Otherwise,
 the loop prompts a coder whose lease is 10 minutes old, once, and restarts a coder whose lease is
 15 minutes old. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
+The decision list flags three FIX verdicts, three hours without a pushed branch commit, or two
+failed rounds after advice on hard. Each condition gets one item per tier. New commits, coder
+escalations and trusted `Ruling:` comments clear active flags.
 Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and
 attempt.
 
@@ -342,7 +349,7 @@ from the API.
   is live; below it, counts of tickets in flight, needing you,
   blocked, available and held, total tickets and tickets remaining (across all milestones), open issues and strays.
 - **Who** column: the newest lease on two lines, role and short model on top, then account, host,
-  lease age and restarts; the full route is the tooltip and an age past 10 minutes turns amber.
+  lease age, coder restarts and escalations. The full route is the tooltip and an age past 10 minutes turns amber.
 - **Strays**: open issues with no card or no milestone, which the loop cannot see.
 - Red staging or production CI until a green run follows.
 - Accounts over their `one_session` usage threshold, from the last loop check, with each session

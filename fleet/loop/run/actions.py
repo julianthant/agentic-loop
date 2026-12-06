@@ -146,6 +146,7 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, tracking_url
     lines = [
         f"/goal Implement {project.repository}#{info.issue} and merge it with green CI.",
         "Role: load the worker skill.",
+        "Follow this repository's coder controls in README.md, including when to request advice.",
         f"You are the coder for {project.repository}#{info.issue}: {info.title}",
         f"Work on branch {info.branch} in this worktree.",
         *session_lines(project.repository, info.issue, "coder", project.database,

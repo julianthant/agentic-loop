@@ -33,7 +33,8 @@ def git(path, *args):
     env = {**os.environ, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     reply = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True,
                            timeout=TIMEOUT, check=False, env=env)
-    return reply.returncode, reply.stdout.strip() or reply.stderr.strip()
+    stdout, stderr = reply.stdout.strip(), reply.stderr.strip()
+    return reply.returncode, (stderr or stdout) if reply.returncode else (stdout or stderr)
 
 
 def _off_branch(path, branch, run):
@@ -45,7 +46,6 @@ def _off_branch(path, branch, run):
 
 
 def _skip_reason(path, branch, run):
-    """Why the checkout must be left alone, or None."""
     if reason := _off_branch(path, branch, run):
         return reason
     code, changes = run(path, "status", "--porcelain", "--untracked-files=no",

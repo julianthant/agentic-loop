@@ -157,6 +157,15 @@ class FinishCommandTest(unittest.TestCase):
         self.assertIn("cleanup --repo team/project --branch task/cli/finish --act --after pane-one", command)
         self.assertIn("removed once this session ends", out)
 
+    def test_a_launched_session_sends_no_report_and_closes_its_own_terminal_last(self):
+        tracking, orca = FakeTracking(pull()), FakeOrcaCli(checkout())
+        code, out, err = invoke("finish", tracking, orca, FLEET_DISPATCH_ID="launch-one")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(tracking.writes[0][1]["dispatch"], "launch-one")
+        self.assertEqual(orca.verbs(), ["worktree list", "worktree list", "terminal create", "terminal close"])
+        self.assertEqual(orca.calls[-1][orca.calls[-1].index("--terminal") + 1], "pane-one")
+        self.assertIn("removed once this session ends", out)
+
     def test_a_rerun_after_a_partial_finish_completes_it(self):
         tracking, orca = FakeTracking(pull(), fail="cards"), FakeOrcaCli(checkout())
         self.assertEqual(self.finish(tracking, orca)[0], 1)

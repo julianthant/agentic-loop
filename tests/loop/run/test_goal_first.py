@@ -1,0 +1,45 @@
+from fleet.loop.run import Loop
+from fleet.store import LeaseSession, open_project
+
+from .support import MACHINE, REPO, ROUTE, LoopCase
+
+
+class GoalFirstTest(LoopCase):
+    def setUp(self):
+        super().setUp()
+        self.loop = Loop([self.project], self.tracking, self.orcas, self.accounts, {**MACHINE, "goal_first": ["codex"]},
+                         run="run_fleet", clock=self.clock, jobs=self.jobs, log=self.logs.append)
+
+    def starts(self):
+        return [fields for name, fields in self.orcas["mac"].calls if name == "start_worker"]
+
+    def test_a_goal_first_agent_is_launched_with_its_lease_identity_in_the_brief(self):
+        self.check()
+        [start] = self.starts()
+        [lease] = self.leases()
+        self.assertTrue(start["goal_first"])
+        self.assertTrue(lease.session.dispatch.startswith("launch-"))
+        self.assertTrue(start["brief"].startswith("/goal "))
+        self.assertIn(f"FLEET_DISPATCH_ID={lease.session.dispatch} FLEET_RUN=run_fleet", start["brief"])
+        self.assertNotIn("<your Dispatch ID>", start["brief"])
+        with open_project(self.project.database) as store:
+            store.update_lease(1, "coder", dispatch=lease.session.dispatch, terminal=lease.session.terminal)
+
+    def test_a_dead_launched_coder_restarts_launched_and_its_terminal_is_closed(self):
+        session = LeaseSession("launch-old", "term_old", "mac", "acct-mac", ROUTE, "normal")
+        with open_project(self.project.database, clock=lambda: self.clock.now - 16 * 60) as store:
+            store.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
+        self.check()
+        self.assertIn(("stop_worker", {"dispatch": "launch-old", "terminal": "term_old"}), self.orcas["mac"].calls)
+        [start] = self.starts()
+        self.assertTrue(start["goal_first"] and start["brief"].startswith("/goal "))
+        [lease] = self.leases()
+        self.assertEqual(lease.restarts, 1)
+        self.assertIn(f"FLEET_DISPATCH_ID={lease.session.dispatch} ", start["brief"])
+
+    def test_other_agents_keep_the_supervised_worker_start(self):
+        self.loop.machine = MACHINE
+        self.check()
+        [start] = self.starts()
+        self.assertFalse(start["goal_first"])
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_1")

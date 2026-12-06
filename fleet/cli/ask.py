@@ -26,7 +26,10 @@ def run(args):
     if args.issue:
         question = f"#{args.issue}: {question}"
     try:
-        receipt = Orca(timeout=10).call("orchestration", "ask", "--from", args.sender, "--question", question)
+        # A launched session is outside the Run, so it names the loop's Run, whose mail goes to the orchestrator.
+        run = os.environ.get("FLEET_RUN")
+        receipt = Orca(timeout=10).call("orchestration", "ask", "--from", args.sender, "--question", question,
+                                        *(("--to", f"run:{run}") if run else ()))
     except OrcaError as error:
         print(f"fleet ask: {error}", file=sys.stderr)
         return 1

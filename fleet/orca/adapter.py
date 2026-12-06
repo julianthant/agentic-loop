@@ -35,6 +35,18 @@ def retry_id(key):
     return str(uuid5(NAMESPACE_URL, key))
 
 
+LAUNCH_PREFIX = "launch-"
+
+
+def launch_dispatch(request):
+    """The lease identity of a session started with agent launch, which Orca gives no Dispatch."""
+    return LAUNCH_PREFIX + retry_id(request)
+
+
+def launched(dispatch):
+    return (dispatch or "").startswith(LAUNCH_PREFIX)
+
+
 class OrcaError(RuntimeError):
     """An orca command failed, timed out or answered with something other than ok: true."""
 
@@ -181,8 +193,12 @@ class Orca:
             raise OrcaError("Orca account selection did not match the requested account")
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
-                     run=None, account=None, before_start=None):
-        """Orca replays the first start for a repeated request key instead of starting a second worker."""
+                     run=None, account=None, before_start=None, goal_first=False):
+        """Orca replays the first start for a repeated request key instead of starting a second worker.
+
+        goal_first starts the agent with agent launch, whose first input is brief itself rather than Orca's worker
+        preamble; such a session is outside the Run and its dispatch is launch_dispatch(request).
+        """
         if not request:
             raise ValueError("a worker start needs a request key")
         if not run:
@@ -203,12 +219,15 @@ class Orca:
                     self._select_account(agent, account)
                 if before_start is not None:
                     before_start()
-                receipt = self.call(
-                    "orchestration", "worker-start", "--spec", brief, "--worktree", f"path:{worktree}",
-                    "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
-                    "--retry-request", retry_id(request), "--run", run,
-                    *(("--from", self.coordinator) if self.coordinator else ()), "--full",
-                )
+                if goal_first:
+                    receipt = self._launch(worktree, agent, model, effort, brief, request)
+                else:
+                    receipt = self.call(
+                        "orchestration", "worker-start", "--spec", brief, "--worktree", f"path:{worktree}",
+                        "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
+                        "--retry-request", retry_id(request), "--run", run,
+                        *(("--from", self.coordinator) if self.coordinator else ()), "--full",
+                    )
             finally:
                 restore_selection(lock, self._select_account)
         terminals = [effect.get("id") for effect in receipt.get("effects") or []
@@ -217,6 +236,21 @@ class Orca:
             raise OrcaError("worker-start receipt lacks a dispatch or its one agent terminal")
         self.rename_tab(terminals[0], title)
         return {"dispatch": receipt["dispatchId"], "terminal": terminals[0]}
+
+    def _launch(self, worktree, agent, model, effort, brief, request):
+        """Shape an agent launch receipt like a worker-start one; the launch's operation id replays a lost reply."""
+        try:
+            result = self.call("agent", "launch", "--agent", agent, "--worktree", f"path:{worktree}",
+                               "--model", model, *(("--effort", effort) if effort else ()), "--surface", "terminal",
+                               "--prompt", brief, "--retry-launch", retry_id(request))
+        except OrcaError as error:
+            # Only an unknown outcome may have started an agent; anything else started none.
+            error.refused = error.code != "agent_session_operation_unknown"
+            raise
+        outcome = result.get("outcome") or {}
+        handle = outcome.get("handle") if outcome.get("kind") == "terminal" else None
+        return {"dispatchId": launch_dispatch(request),
+                "effects": [{"kind": "terminal", "role": "agent", "id": handle}] if handle else []}
 
     def send_text(self, terminal, text):
         return self.call("terminal", "send", "--terminal", terminal, "--text", text, "--enter")
@@ -231,7 +265,9 @@ class Orca:
             if not cursor:
                 return workers
 
-    def stop_worker(self, dispatch):
+    def stop_worker(self, dispatch, terminal=None):
+        if launched(dispatch):  # no Dispatch to fence: closing its terminal ends the session
+            return self.call("terminal", "close", "--terminal", terminal)
         return self.call("orchestration", "worker-stop", "--dispatch", dispatch)
 
     def rename_tab(self, terminal, title):

@@ -118,6 +118,12 @@ def load_machine(environ=os.environ):
                 len(route.split("/")) == 2 and "" not in route.split("/") and type(weight) is int and weight > 0
                 for route, weight in weights.items()):
             raise ConfigError(f"{path}: '{key}.weights' must map model/effort to a positive integer")
+    # Agents whose first input must be the brief's /goal line, which Orca's worker preamble would precede.
+    goal_first = config.get("goal_first", ["grok"])
+    agents = {route.split("/")[0] for value in [*tiers.values(), *roles.values()]
+              for route in (value if isinstance(value, list) else [value])}
+    if not isinstance(goal_first, list) or not all(isinstance(agent, str) and agent in agents for agent in goal_first):
+        raise ConfigError(f"{path}: 'goal_first' must list agents that a tier or role route names: {sorted(agents)}")
     paused = config.get("loop", {}).get("paused", False)
     if type(paused) is not bool:
         raise ConfigError(f"{path}: 'loop.paused' must be a boolean")
@@ -146,6 +152,7 @@ def load_machine(environ=os.environ):
         "limits": limits,
         "paused": paused,
         "hosts": hosts,
+        "goal_first": goal_first,
     }
 
 

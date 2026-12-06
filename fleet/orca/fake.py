@@ -1,6 +1,6 @@
 """An in-memory Orca with the adapter's methods, for other parts' tests."""
 
-from fleet.orca.adapter import OrcaError
+from fleet.orca.adapter import OrcaError, launch_dispatch
 
 
 class FakeOrca:
@@ -35,9 +35,9 @@ class FakeOrca:
                 raise error
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
-                     run=None, account=None, before_start=None):
+                     run=None, account=None, before_start=None, goal_first=False):
         self.record("start_worker", worktree=worktree, agent=agent, model=model, effort=effort,
-                    brief=brief, title=title, request=request, run=run, account=account)
+                    brief=brief, title=title, request=request, run=run, account=account, goal_first=goal_first)
         if not request:
             raise ValueError("a worker start needs a request key")
         if not run:
@@ -48,7 +48,8 @@ class FakeOrca:
             before_start()
         if request not in self.starts:
             number = len(self.workers) + 1
-            started = {"dispatch": f"ctx_{number}", "terminal": f"term_{number}"}
+            started = {"dispatch": launch_dispatch(request) if goal_first else f"ctx_{number}",
+                       "terminal": f"term_{number}"}
             self.workers.append({"dispatchId": started["dispatch"], "terminal": started["terminal"],
                                  "run": run, "account": account, "worktree": worktree, "agent": agent, "model": model,
                                  "effort": effort, "state": "ready"})
@@ -64,8 +65,8 @@ class FakeOrca:
         self.record("list_workers", run=run)
         return [dict(worker) for worker in self.workers if worker["run"] == run]
 
-    def stop_worker(self, dispatch):
-        self.record("stop_worker", dispatch=dispatch)
+    def stop_worker(self, dispatch, terminal=None):
+        self.record("stop_worker", dispatch=dispatch, terminal=terminal)
         for worker in self.workers:
             if worker["dispatchId"] == dispatch:
                 worker["state"] = "stopped"

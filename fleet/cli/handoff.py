@@ -72,7 +72,7 @@ def ticket(c, number, role, dispatch, handoff):
         store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)
     if role == "coder":
         c.tracking.write_card(c.project.repository, number, "agent", session.route)
-    c.orca(old.host).stop_worker(old.dispatch)
+    c.orca(old.host).stop_worker(old.dispatch, old.terminal)
     return {"issue": number, "role": role, "route": session.route, "account": session.account,
             "dispatch": session.dispatch, "terminal": session.terminal, "handoff": str(path)}
 

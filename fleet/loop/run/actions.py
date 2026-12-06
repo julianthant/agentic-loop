@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from fleet.accounts.usage import hold_for_quota
 from fleet.config.machine import orca_account
 from fleet.loop.run.binding import coordinator
-from fleet.orca.adapter import OrcaError, retry_id
+from fleet.orca.adapter import OrcaError, launch_dispatch, retry_id
 from fleet.store import LeaseExists, LeaseSession, open_project
 
 LIMIT_SCREEN = re.compile(r"usage limit|hit your limit|limit reached|quota exceeded|out of credits", re.IGNORECASE)
@@ -146,6 +146,14 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, tracking_url
     return "\n".join(lines)
 
 
+def goal_first_brief(brief, dispatch, run):
+    """A launched session gets no Orca preamble, so its brief names its lease identity and the loop's Run."""
+    brief = brief.replace("FLEET_DISPATCH_ID='<your Dispatch ID>'", f"FLEET_DISPATCH_ID={dispatch} FLEET_RUN={run}")
+    return brief.replace(", with your Dispatch ID from Orca filled in", "") + (
+        "\nOrca gives this session no Dispatch: ask with fleet ask, finish with fleet finish, "
+        "and send no orca orchestration mail.")
+
+
 def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title, request):
     current = getattr(orca, "coordinator", None)
     if current:
@@ -173,10 +181,14 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
             raise OrcaError("this worker request already reserved a different seat; retry the request")
 
     agent, model, effort = seat.route.split("/")
+    goal_first = agent in machine.get("goal_first", ())
+    if goal_first:
+        brief = goal_first_brief(brief, launch_dispatch(issued), run)
     try:
         started = orca.start_worker(
             worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
             account=account, run=run, brief=brief, title=f"{title} · {model}", request=issued, before_start=reserve,
+            goal_first=goal_first,
         )
     except OrcaError as error:
         if error.refused:
@@ -247,7 +259,7 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
     # A rerun after a crash may already have recorded the new session.
     if old_orca is not None and old.dispatch != session.dispatch:
         try:
-            old_orca.stop_worker(old.dispatch)
+            old_orca.stop_worker(old.dispatch, old.terminal)
         except Exception:  # the dead session may already be gone
             pass
     with open_project(project.database) as store:

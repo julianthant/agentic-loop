@@ -89,6 +89,14 @@ seat = { sessions = { gemini = 2, claude = 1, gpt = 0 } }
             with self.subTest(invalid=invalid), self.assertRaises(ConfigError):
                 self.load(f"[limits.seat]\n{invalid}\n")
 
+    def test_goal_first_agents_default_to_grok_and_validate(self):
+        self.assertEqual(self.load()["goal_first"], ["grok"])
+        self.assertEqual(self.load('goal_first = []\n')["goal_first"], [])
+        with self.assertRaisesRegex(ConfigError, "goal_first"):
+            self.load('goal_first = "grok"\n')
+        with self.assertRaisesRegex(ConfigError, "goal_first"):
+            self.load('goal_first = ["grock"]\n')
+
     def test_malformed_route_is_refused(self):
         with self.assertRaisesRegex(ConfigError, "'tiers.top'"):
             self.load('[tiers]\ntop = ["claude-opus"]\n')

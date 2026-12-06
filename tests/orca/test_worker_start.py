@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from fleet.orca import Orca, OrcaError
+from fleet.orca.adapter import launch_dispatch, launched, retry_id
 from tests.orca.support import Runner, ok
 
 
@@ -86,3 +87,44 @@ class AntigravitySelectionTest(unittest.TestCase):
                         ok({}), antigravity("previous", signed_in="target"))
         with self.assertRaisesRegex(OrcaError, "account selection did not match"):
             self.start(runner)
+
+
+def grok():
+    return ok({"grok": {"activeAccountId": "active"}})
+
+
+class GoalFirstLaunchTest(unittest.TestCase):
+    def start(self, runner):
+        return Orca(runner).start_worker(
+            worktree="/w", agent="grok", model="grok-4.7", effort="xhigh", brief="/goal Do it.", title="t",
+            request="k", run="run_1", account="active", goal_first=True)
+
+    def test_the_brief_is_the_launch_prompt_and_the_dispatch_comes_from_the_request(self):
+        runner = Runner(grok(), ok({"outcome": {"kind": "terminal", "handle": "t1"}}), ok({}))
+        started = self.start(runner)
+        launch = runner.calls[1]
+        self.assertEqual(launch[1:3], ["agent", "launch"])
+        self.assertEqual(launch[launch.index("--prompt") + 1], "/goal Do it.")
+        self.assertEqual(launch[launch.index("--retry-launch") + 1], retry_id("k"))
+        self.assertEqual(launch[launch.index("--surface") + 1], "terminal")
+        self.assertEqual(started, {"dispatch": launch_dispatch("k"), "terminal": "t1"})
+        self.assertTrue(launched(started["dispatch"]))
+
+    def test_a_refused_launch_takes_a_new_key_and_an_unknown_one_replays(self):
+        with self.assertRaises(OrcaError) as caught:
+            self.start(Runner(grok(), fail("invalid_argument")))
+        self.assertTrue(caught.exception.refused)
+        with self.assertRaises(OrcaError) as caught:
+            self.start(Runner(grok(), fail("agent_session_operation_unknown", retrySafe=True, operationId="x")))
+        self.assertFalse(caught.exception.refused)
+
+    def test_a_chat_launch_has_no_terminal_to_lease(self):
+        with self.assertRaisesRegex(OrcaError, "one agent terminal"):
+            self.start(Runner(grok(), ok({"outcome": {"kind": "structured", "handle": "c1"}})))
+
+    def test_a_launched_session_stops_by_closing_its_terminal(self):
+        runner = Runner(ok({}), ok({}))
+        Orca(runner).stop_worker(launch_dispatch("k"), "t1")
+        Orca(runner).stop_worker("ctx_1", "t2")
+        self.assertEqual([argv[1:5] for argv in runner.calls],
+                         [["terminal", "close", "--terminal", "t1"], ["orchestration", "worker-stop", "--dispatch", "ctx_1"]])

@@ -176,8 +176,9 @@ class Orca:
         if (binding.get("id"), binding.get("coordinator_handle")) != (run, terminal):
             raise OrcaError("run-use did not confirm the Fleet Run belongs to this terminal")
 
-    def _active_account(self, agent):
-        listing = self.call("account", "list")
+    def _active_account(self, agent, *, listing=None):
+        if listing is None:
+            listing = self.call("account", "list")
         entry = listing.get(agent) or {}
         # Antigravity launches with its selection, which may differ from or replace the active account.
         if entry.get("restoresSelectionAtLaunch") or not entry.get("activeAccountId"):
@@ -217,13 +218,15 @@ class Orca:
     def _start_on_account(self, lock_name, agent, account, reselect, before_start, start):
         with host_lock(lock_name) as lock:
             restore_selection(lock, self._select_account)
-            previous = self._active_account(agent)
-            if not previous:
+            listing = self.call("account", "list")
+            system = account == "system" and agent not in listing
+            previous = self._active_account(agent, listing=listing)
+            if not system and not previous:
                 raise OrcaError("Orca has no active account selection to restore")
-            if previous != account:
+            if not system and previous != account:
                 remember_selection(lock, agent, previous)
             try:
-                if previous != account or reselect:
+                if not system and (previous != account or reselect):
                     try:
                         self._select_account(agent, account)
                     except OrcaError as error:
@@ -238,7 +241,9 @@ class Orca:
                     raise OrcaError("worker-start receipt lacks a dispatch or its one agent terminal")
                 terminal = terminals[0]
                 try:
-                    if agent == "claude":
+                    if system:
+                        observed = "system"
+                    elif agent == "claude":
                         observed = claude_account(self, terminal)
                     else:
                         observed = receipt.get("accountId") or self._active_account(agent)

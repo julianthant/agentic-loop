@@ -201,6 +201,12 @@ class GoalFirstLaunchTest(unittest.TestCase):
         self.assertEqual([argv[1:3] for argv in runner.calls],
                          [["account", "list"], ["agent", "launch"], ["terminal", "rename"]])
 
+    def test_managed_agent_with_no_selection_refuses_a_system_account_start(self):
+        runner = Runner(ok({"grok": {"activeAccountId": None}}))
+        with self.assertRaisesRegex(OrcaError, "no active account selection"):
+            self.start(runner, account="system")
+        self.assertEqual([argv[1:3] for argv in runner.calls], [["account", "list"]])
+
     def test_the_operation_id_matches_orcas_retry_launch_format(self):
         self.assertRegex(OPERATION, r"^\d{13}-[0-9a-f]{32}$")
         self.assertEqual(OPERATION, launch_operation("k", 1765000000000))

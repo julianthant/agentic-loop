@@ -1,14 +1,11 @@
 import json
-import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import astuple, dataclass, field
 from functools import cached_property
-from time import time
 
 from fleet.config.machine import load_machine
 
 
-SCHEMA_VERSION = 3
 CREATE_LEASES = """
 CREATE TABLE leases (
     issue INTEGER NOT NULL CHECK (issue > 0),
@@ -85,6 +82,20 @@ BACKSTOP_SCHEMA = (
     END""",
 )
 
+CODER_ROUTES_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS coder_routes (
+        issue INTEGER NOT NULL, route TEXT NOT NULL, PRIMARY KEY (issue, route)
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS record_first_coder_route AFTER INSERT ON leases
+    WHEN NEW.role = 'coder' BEGIN
+        INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route);
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS record_next_coder_route AFTER UPDATE OF route ON leases
+    WHEN NEW.role = 'coder' AND NEW.route != OLD.route BEGIN
+        INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route);
+    END""",
+)
+
 
 class StoreError(RuntimeError):
     pass
@@ -134,37 +145,11 @@ class Lease:
     escalation_reason: str | None = None
     escalated_at: float | None = None
     tier_started_at: float | None = None
+    coder_routes: list[str] = field(default_factory=list)
 
-
-@contextmanager
-def open_project(path, *, clock=time):
-    """Open the project store at path with a clock that returns Unix seconds."""
-    try:
-        with closing(sqlite3.connect(path)) as connection:
-            connection.row_factory = sqlite3.Row
-            with connection:
-                connection.execute("BEGIN IMMEDIATE")
-                version = connection.execute("PRAGMA user_version").fetchone()[0]
-                if version == 0:
-                    connection.execute(CREATE_LEASES)
-                elif version == 1:
-                    # Version 2 adds the advisor role; SQLite cannot alter a CHECK, so the table is rebuilt.
-                    connection.execute("ALTER TABLE leases RENAME TO leases_v1")
-                    connection.execute(CREATE_LEASES)
-                    connection.execute("INSERT INTO leases SELECT * FROM leases_v1")
-                    connection.execute("DROP TABLE leases_v1")
-                elif version not in (2, SCHEMA_VERSION):
-                    raise StoreError(f"Unsupported project database schema version {version}.")
-                if version < 3:
-                    for column in ("escalations INTEGER NOT NULL DEFAULT 0", "escalation_reason TEXT",
-                                   "escalated_at REAL", "tier_started_at REAL"):
-                        connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
-                    connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-                for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA, *BACKSTOP_SCHEMA):
-                    connection.execute(statement)
-            yield ProjectStore(connection, clock)
-    except sqlite3.Error as error:
-        raise StoreError(f"Project database error: {error}") from error
+    @property
+    def coder_models(self):
+        return {route.split("/")[1] for route in (self.session.route, *self.coder_routes)}
 
 
 class ProjectStore:
@@ -367,7 +352,13 @@ class ProjectStore:
             return capacity or existing is not None
 
     def list_leases(self):
-        rows = self._connection.execute("SELECT * FROM leases ORDER BY issue, role").fetchall()
+        rows = self._connection.execute(
+            """SELECT leases.*, CASE WHEN role = 'coder' THEN (
+                   SELECT json_group_array(route) FROM (
+                       SELECT route FROM coder_routes WHERE issue = leases.issue ORDER BY route
+                   )) ELSE '[]' END AS coder_routes
+               FROM leases ORDER BY issue, role"""
+        ).fetchall()
         spawned = {}
         for row in self._connection.execute("SELECT * FROM spawned ORDER BY rowid"):
             issue, dispatch, terminal, host, done = row
@@ -388,6 +379,7 @@ class ProjectStore:
 
     def _lease(self, row, now, spawned):
         fields = dict(row)
+        fields["coder_routes"] = json.loads(fields["coder_routes"])
         if self._account_mismatch(fields["account"], fields["route"]):
             fields["account"] = ""
         session = LeaseSession(**{

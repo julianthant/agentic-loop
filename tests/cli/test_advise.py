@@ -92,6 +92,19 @@ class AdviseCommandTest(AdviseCase):
         self.assertEqual(coder["escalation_reason"], "same failure after several fixes")
         self.assertEqual(self.invoke("escalate", "14", "--done")[0], 0)
 
+    def test_advisor_skips_all_models_that_coded_the_ticket(self):
+        coder = self.tracking.lease("coder")
+        coder["session"]["tier"] = "normal"
+        coder["coder_routes"] = ["claude/claude-opus-5-5/medium"]
+        self.tracking.accounts.append(self.tracking.accounts[0] | {
+            "key": {"host": "mac", "agent": "antigravity", "account": "ag1"},
+        })
+
+        code, output = self.ask()
+
+        self.assertEqual(code, 0, output)
+        self.assertEqual([start["model"] for start in self.orca.starts], ["gemini-4-neon-xhigh"])
+
     def test_review_hands_normal_off_after_one_fix_and_one_red_head_following_advice(self):
         coder = self.tracking.lease("coder")
         coder["session"]["tier"] = "normal"

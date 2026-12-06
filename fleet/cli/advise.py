@@ -22,7 +22,7 @@ from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import ticket_kind
 from fleet.orca import Orca, OrcaError
-from fleet.orca.advisor import git, prepare_checkout
+from fleet.orca.advisor import git, prepare_checkout, stop_advisor
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 WAITING = 75
@@ -82,11 +82,13 @@ def advise(args, owner):
     tier = NEXT_TIER.get(coder["session"]["tier"])
     if tier is None:
         return fail(f"#{number}'s coder has no next tier for advice")
+    excluded_models = lease(coder).coder_models
     checkout, pending_file = advisor_paths(args.db, number)
     comments = trusted(issue.get("comments") or [])
     closing = old is not None and old["stage"] == "Releasing"
     round_no = next_round(comments, args.reason, args.commit, retry=old is not None and not closing)
-    if old and not closing and old["age_seconds"] < LEASE_DEAD_AGE:
+    if (old and not closing and old["age_seconds"] < LEASE_DEAD_AGE
+            and old["session"]["route"].split("/")[1] not in excluded_models):
         pending_file.unlink(missing_ok=True)  # an earlier start may have opened the lease before its reply was lost
         url = escalate(repo, number, comments, round_no, args.reason, args.commit)
         record(where, owner, round_no, args.reason)
@@ -106,14 +108,19 @@ def advise(args, owner):
         return fail(f"rerun the pending Escalation {pending['round']} with its original head and reason first")
     machine = load_machine()
     store = AccountsStore(config_dir() / "accounts.sqlite3")
-    if pending and pending.get("session"):
-        session = pending["session"]
-    else:
-        seat = advisor_seat(store, machine, tier, issue, coder["session"], pending)
+    session = pending and pending.get("session")
+    if session and session["route"].split("/")[1] in excluded_models:
+        stop_advisor(Orca(timeout=10), session["dispatch"], session["terminal"])
+        session = None
+        del pending["session"]
+        pending["key"] = advisor_key(repo, number)
+        save_pending(pending_file, pending)
+    if not session:
+        seat = advisor_seat(store, machine, tier, issue, coder["session"]["host"], pending, excluded_models)
         if seat is None:
             return WAITING
         if not pending:
-            pending = {"key": f"fleet:{repo}#{number}:advisor:{uuid4().hex}", "round": round_no,
+            pending = {"key": advisor_key(repo, number), "round": round_no,
                        "reason": args.reason, "commit": args.commit}
             save_pending(pending_file, pending)
         if "url" not in pending:
@@ -124,6 +131,7 @@ def advise(args, owner):
         started = launch_worker(
             Orca(environment="local", timeout=60), store, machine, seat, run=require_run(store), worktree=str(checkout),
             brief=brief(repo, number, args.db, pending), title=f"#{number} advisor", request=pending["key"],
+            excluded_models=excluded_models,
         )
         session = pending["session"] = asdict(started)
         save_pending(pending_file, pending)
@@ -134,18 +142,25 @@ def advise(args, owner):
     return 0
 
 
-def advisor_seat(store, machine, tier, issue, coder, pending):
+def advisor_key(repo, number):
+    return f"fleet:{repo}#{number}:advisor:{uuid4().hex}"
+
+
+def advisor_seat(store, machine, tier, issue, host, pending, excluded_models):
     if pending:
         requested = worker_request(store, pending["key"])
         saved = store.check_state(worker_start_key(requested))["result"]
         if saved:
+            if saved["route"].split("/")[1] in excluded_models:
+                print(f"waiting: reserved advisor route {saved['route']} uses a model that held the coder lease")
+                return None
             return Seat(saved["host"], saved["account"], saved["route"], saved["tier"])
     check_accounts(store, machine)
     now = time()
     seat = pick_seat(
         tier, ticket_kind(issue.get("body")), "advisor", machine["tiers"], store.list_accounts(now=now),
         [lease(row) for p in api("projects") for row in api("leases", repo=p["repository"])], now=now,
-        limits=machine["limits"], host=coder["host"], coder_route=coder["route"],
+        limits=machine["limits"], host=host, excluded_models=excluded_models,
     )
     if seat.route is None:
         print("waiting: no free advisor seat; run fleet escalate again at your next lease renewal: "

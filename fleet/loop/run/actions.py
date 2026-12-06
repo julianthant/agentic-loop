@@ -120,14 +120,14 @@ def off_loop_host(host, agent, machine):
     return agent in machine.get("goal_first", ()) and host != machine["accounts"].get("local_host", "local")
 
 
-def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title, request):
+def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title, request, excluded_models=()):
     current = getattr(orca, "coordinator", None)
     if current:
         # The terminal is the loop tab recorded now, not the one saved on an earlier request.
         orca.coordinator = coordinator(accounts) or current
     for attempt in range(2):
         session, seat = launch_attempt(orca, accounts, machine, seat, run=run, worktree=worktree, brief=brief,
-                                       title=title, request=request, attempt=attempt)
+                                       title=title, request=request, attempt=attempt, excluded_models=excluded_models)
         if session is not None:
             return session
     failure = OrcaError("Fleet could not verify the leased account for either worker. Both workers were stopped.")
@@ -135,7 +135,7 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
     raise failure
 
 
-def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title, request, attempt):
+def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title, request, attempt, excluded_models):
     issued = worker_request(accounts, request)
     key = worker_start_key(issued)
     saved = accounts.check_state(key)["result"]
@@ -147,6 +147,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
     else:
         account = orca_account(machine, seat.account)
     agent, model, effort = seat.route.split("/")
+    if model in excluded_models:
+        raise OrcaError(f"reserved worker route {seat.route} uses a model that held the coder lease")
     if saved:
         # A retry replays the saved attempt's way of starting and its prompt, whatever the config or ticket now say.
         goal_first, operation, prompt = "operation" in saved, saved.get("operation"), saved.get("brief", brief)

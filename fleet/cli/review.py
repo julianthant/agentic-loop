@@ -98,7 +98,7 @@ def review(args, owner):
             old = None
         elif old["age_seconds"] < LEASE_DEAD_AGE:
             return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
-    excluded_models = {lease(coder).latest_coder_model}
+    excluded_models = lease(coder).latest_coder_models
     check_accounts(store, machine)  # the pick uses Orca's usage as of now
     now = time()
     seat = pick_seat(

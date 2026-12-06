@@ -33,6 +33,20 @@ class ReviewerSeatTest(CommandCase):
         self.assertEqual(code, 0, output)
         self.assertEqual([start["model"] for start in self.orca.starts], ["gpt-6.2-sol"])
 
+    def test_reviewer_skips_the_running_coder_model_while_a_reroute_waits(self):
+        coder = self.tracking.lease("coder")
+        coder["session"]["route"] = "claude/claude-sonnet-5-5/medium"
+        coder["confirmed_coder_route"] = CODER["route"]
+        coder["coder_routes"] = [CODER["route"], coder["session"]["route"]]
+        self.tracking.accounts.append(self.tracking.accounts[0] | {
+            "key": {"host": "mac", "agent": "antigravity", "account": "ag1"},
+        })
+
+        code, output = self.invoke("review", SHA)
+
+        self.assertEqual(code, 0, output)
+        self.assertEqual([start["model"] for start in self.orca.starts], ["gemini-4-neon-high"])
+
     def test_inactive_dispatch_releases_a_fresh_reviewer_lease(self):
         self.assertEqual(self.invoke("review", SHA)[0], 0)
         first = self.tracking.lease("reviewer")["session"]["dispatch"]
@@ -154,14 +168,15 @@ class ReviewerSeatTest(CommandCase):
         with open_project(db) as store:
             coder, = store.list_leases()
             self.assertEqual(coder.coder_routes, [CODER["route"]])
-            store.replace_session(14, "coder", replace(coder.session, account="cl1", route="claude/claude-sonnet-5-5/medium"))
+            store.replace_session(14, "coder", replace(coder.session, dispatch="ctx_takeover", account="cl1",
+                                                       route="claude/claude-sonnet-5-5/medium"))
         reader = Tracking({REPO: TrackedProject(db)}, None)
         self.tracking.leases = reader.leases(REPO)
         self.tracking.accounts.append(self.tracking.accounts[0] | {
             "key": {"host": "mac", "agent": "antigravity", "account": "ag1"},
         })
 
-        code, output = self.invoke("review", SHA)
+        code, output = self.invoke("review", SHA, dispatch="ctx_takeover")
 
         self.assertEqual(code, 0, output)
         self.assertEqual(self.tracking.lease("reviewer")["session"]["route"], "codex/gpt-6.2-sol/medium")

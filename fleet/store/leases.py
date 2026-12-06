@@ -94,6 +94,20 @@ CODER_ROUTES_SCHEMA = (
     WHEN NEW.role = 'coder' AND NEW.route != OLD.route BEGIN
         INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route);
     END""",
+    """CREATE TABLE IF NOT EXISTS confirmed_coder_routes (issue INTEGER PRIMARY KEY, route TEXT NOT NULL)""",
+    """CREATE TRIGGER IF NOT EXISTS confirm_first_coder_route AFTER INSERT ON leases
+    WHEN NEW.role = 'coder' BEGIN
+        INSERT OR REPLACE INTO confirmed_coder_routes VALUES (NEW.issue, NEW.route);
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS confirm_next_coder_route AFTER UPDATE OF dispatch, terminal ON leases
+    WHEN NEW.role = 'coder' AND (NEW.dispatch != OLD.dispatch OR NEW.terminal != OLD.terminal) BEGIN
+        INSERT OR REPLACE INTO confirmed_coder_routes VALUES (NEW.issue, NEW.route);
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS release_confirmed_coder_route AFTER DELETE ON leases
+    WHEN OLD.role = 'coder' BEGIN
+        DELETE FROM confirmed_coder_routes WHERE issue = OLD.issue;
+    END""",
+    """INSERT OR IGNORE INTO confirmed_coder_routes SELECT issue, route FROM leases WHERE role = 'coder'""",
 )
 
 
@@ -146,14 +160,16 @@ class Lease:
     escalated_at: float | None = None
     tier_started_at: float | None = None
     coder_routes: list[str] = field(default_factory=list)
+    confirmed_coder_route: str | None = None
 
     @property
     def coder_models(self):
         return {route.split("/")[1] for route in (self.session.route, *self.coder_routes)}
 
     @property
-    def latest_coder_model(self):
-        return self.session.route.split("/")[1]
+    def latest_coder_models(self):
+        routes = {self.session.route, self.confirmed_coder_route or self.session.route}
+        return {route.split("/")[1] for route in routes}
 
 
 class ProjectStore:
@@ -360,7 +376,10 @@ class ProjectStore:
             """SELECT leases.*, CASE WHEN role = 'coder' THEN (
                    SELECT json_group_array(route) FROM (
                        SELECT route FROM coder_routes WHERE issue = leases.issue ORDER BY route
-                   )) ELSE '[]' END AS coder_routes
+                   )) ELSE '[]' END AS coder_routes,
+                   CASE WHEN role = 'coder' THEN (
+                       SELECT route FROM confirmed_coder_routes WHERE issue = leases.issue
+                   ) END AS confirmed_coder_route
                FROM leases ORDER BY issue, role"""
         ).fetchall()
         spawned = {}

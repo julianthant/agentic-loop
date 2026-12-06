@@ -119,7 +119,8 @@ class HandoffTest(unittest.TestCase):
     def test_reviewer_handoff_takes_an_earlier_coder_model(self):
         coder = self.coder()
         with open_project(self.database) as store:
-            store.replace_session(7, "coder", replace(coder.session, account="acct-claude", route=OPUS))
+            store.replace_session(7, "coder", replace(coder.session, dispatch="ctx_takeover", account="acct-claude",
+                                                      route=OPUS))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
 
@@ -132,7 +133,8 @@ class HandoffTest(unittest.TestCase):
     def test_reviewer_handoff_waits_when_only_the_latest_coder_model_is_free(self):
         coder = self.coder()
         with open_project(self.database) as store:
-            store.replace_session(7, "coder", replace(coder.session, account="acct-claude", route=OPUS))
+            store.replace_session(7, "coder", replace(coder.session, dispatch="ctx_takeover", account="acct-claude",
+                                                      route=OPUS))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
         hold_for_quota(self.accounts_store(), AccountKey("mac", "codex", "acct-codex"), resets_at=time() + 3600)
@@ -142,6 +144,21 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual((code, out), (75, ""))
         self.assertIn("same model as the coder", err)
         self.assertNotIn("stop_worker", [name for name, _ in self.orca.calls])
+        reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
+        self.assertEqual(reviewer.session.dispatch, "ctx_r")
+
+    def test_reviewer_handoff_waits_while_a_reroute_away_from_the_only_free_model_is_pending(self):
+        coder = self.coder()
+        with open_project(self.database) as store:
+            store.replace_session(7, "coder", replace(coder.session, account="acct-claude", route=OPUS))
+            store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
+                             session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+        hold_for_quota(self.accounts_store(), AccountKey("mac", "claude", "acct-claude"), resets_at=time() + 3600)
+
+        code, out, err = self.handoff("reviewer", "ctx_r")
+
+        self.assertEqual((code, out), (75, ""))
+        self.assertIn("same model as the coder", err)
         reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
         self.assertEqual(reviewer.session.dispatch, "ctx_r")
 

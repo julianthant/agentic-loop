@@ -61,7 +61,7 @@ def ticket(c, number, role, dispatch, handoff):
         if "coder" not in leases:
             raise Refused(f"#{number} has no coder lease, so a reviewer has no model to differ from")
         coder = leases["coder"]
-        excluded_models = {coder.latest_coder_model}
+        excluded_models = coder.latest_coder_models
         if any(entry["dispatch"] == dispatch for entry in coder.spawned):
             spawned_by = {"dispatch": coder.session.dispatch, "terminal": coder.session.terminal}
     seat = successor_seat(c, lease, info.kind, excluded_models)

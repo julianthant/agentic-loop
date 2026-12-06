@@ -102,6 +102,35 @@ class LeaseStoreTest(unittest.TestCase):
         self.assertCountEqual(coder.coder_routes, ["codex/first/medium", "claude/second/medium",
                                                   "claude/third/medium", "codex/fourth/high", "codex/fifth/high"])
 
+    def test_a_route_change_without_a_new_session_keeps_the_confirmed_coder_route(self):
+        self.session = replace(self.session, route="codex/first/medium")
+        self.add_lease()
+        self.store.replace_session(42, "coder", replace(self.session, route="claude/second/medium"))
+        pending, = self.store.list_leases()
+        self.store.replace_session(42, "coder", replace(pending.session, dispatch="restart"))
+        restarted, = self.store.list_leases()
+        self.store.delete_lease(42, "coder")
+        self.store.open_lease(42, "coder", repository="example/project", stage="coding",
+                              session=replace(self.session, route="codex/third/high"))
+        reopened, = self.store.list_leases()
+
+        self.assertEqual((pending.session.route, pending.confirmed_coder_route),
+                         ("claude/second/medium", "codex/first/medium"))
+        self.assertEqual(pending.latest_coder_models, {"first", "second"})
+        self.assertEqual(restarted.confirmed_coder_route, "claude/second/medium")
+        self.assertEqual(restarted.latest_coder_models, {"second"})
+        self.assertEqual(reopened.confirmed_coder_route, "codex/third/high")
+
+    def test_a_coder_lease_from_before_confirmed_routes_counts_its_route_as_confirmed(self):
+        self.add_lease()
+        self.store._connection.execute("DELETE FROM confirmed_coder_routes")
+        self.store._connection.commit()
+
+        with open_project(self.path) as store:
+            coder, = store.list_leases()
+
+        self.assertEqual(coder.confirmed_coder_route, "route-one")
+
     def test_heartbeat_refreshes_its_own_lease_and_clears_prompt(self):
         self.add_lease()
         self.add_lease("reviewer")

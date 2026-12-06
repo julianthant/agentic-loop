@@ -59,20 +59,32 @@ class ClosedTicketTest(ClosedTicketCase):
         self.assertTrue(any("keep /checkouts/unpublished" in message for message in self.logs))
 
     def test_retries_merged_cleanup_after_the_lease_is_gone(self):
-        self.close_ticket(merged=True)
+        ticket = self.close_ticket(merged=True)
         pulls = self.tracking.pull_requests
         self.tracking.pull_requests = {}
         cli = FakeOrcaCli()
         self.orcas["mac"].call = Orca(cli).call
-        self.tracking.rows[0]["pull_request"] = {"number": 2, "state": "MERGED"}
+        ticket["pull_request"] = {"number": 2, "state": "MERGED"}
 
         self.check()
         self.assertEqual(self.leases(), [])
-        self.assertEqual(self.tracking.cards, [])
+        self.assertEqual(ticket["card"]["status"], {"name": "Done"})
+        self.assertEqual(cli.verbs(), [])
         self.tracking.pull_requests = pulls
         self.clock.now += 61
         self.check()
-        self.assertEqual(self.tracking.cards[-1], (1, "step", None))
+        self.assertEqual(cli.verbs(), ["worktree list"])
+        self.assertEqual(len(self.tracking.cards), 4)
+
+    def test_closed_ticket_outside_the_issue_sample_releases_its_lease(self):
+        ticket = self.close_ticket()
+        self.tracking.issues = lambda repo: []
+        self.assertEqual(self.tracking.issue(REPO, ticket["number"]), ticket)
+
+        self.check()
+
+        self.assertEqual(self.leases(), [])
+        self.assertIn(("stop_worker", {"dispatch": "ctx_old_1", "terminal": "term_old_1"}), self.orcas["mac"].calls)
 
     def test_retries_removal_of_a_proven_worktree_after_orca_refuses_it(self):
         ticket = self.close_ticket(merged=True)

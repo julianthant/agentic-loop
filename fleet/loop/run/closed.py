@@ -74,13 +74,13 @@ def needs_finish(row):
 
 def finish_closed(project, row, pull, tracking, orcas, down, hosts, log):
     repo, number = project.repository, row["number"]
+    if (card := row.get("card")) is not None:
+        finish_card(partial(tracking.write_card, repo, number), card)
     linked_repo = (pull.get("repository") or {}).get("nameWithOwner")
     if linked_repo and linked_repo.casefold() != repo.casefold():
         hosts.clear()
     if hosts:
         finish_worktrees(repo, number, pull, tracking, orcas, down, hosts, log)
-    if (card := row.get("card")) is not None:
-        finish_card(partial(tracking.write_card, repo, number), card)
     if hosts:
         raise OrcaError(f"merged worktree cleanup pending for {repo}#{number}")
 

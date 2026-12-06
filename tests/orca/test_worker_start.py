@@ -1,5 +1,8 @@
 import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from fleet.orca import Orca, OrcaError
 from tests.orca.support import Runner, ok
@@ -38,3 +41,48 @@ class WorkerStartRefusalTest(unittest.TestCase):
             self.start(runner)
         self.assertFalse(caught.exception.refused)
         self.assertIsNone(caught.exception.request)
+
+
+def antigravity(selected, signed_in=None):
+    return ok({"antigravity": {"activeAccountId": signed_in, "selectedAccountId": selected,
+                               "restoresSelectionAtLaunch": True}})
+
+
+class AntigravitySelectionTest(unittest.TestCase):
+    def setUp(self):
+        home = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(Path, "home", return_value=Path(home)))
+
+    def start(self, runner):
+        Orca(runner).start_worker(
+            worktree="/w", agent="antigravity", model="neon", effort=None, brief="b", title="t",
+            request="k", run="run_1", account="target")
+
+    def test_start_selects_the_leased_account_and_restores_the_previous_one(self):
+        runner = Runner(antigravity("previous"), ok({}), antigravity("target"),
+                        ok({"dispatchId": "ctx_1", "effects": [{"kind": "terminal", "role": "agent", "id": "t1"}]}),
+                        ok({}), antigravity("previous"), ok({}))
+        self.start(runner)
+        self.assertEqual([argv[2] for argv in runner.calls],
+                         ["list", "select", "list", "worker-start", "select", "list", "rename"])
+        selections = [argv[argv.index("--account") + 1] for argv in runner.calls if argv[2] == "select"]
+        self.assertEqual(selections, ["target", "previous"])
+
+    def test_a_listing_with_neither_field_still_refuses(self):
+        runner = Runner(ok({"antigravity": {"activeAccountId": None}}))
+        with self.assertRaisesRegex(OrcaError, "no active account selection"):
+            self.start(runner)
+
+    def test_a_diverged_signed_in_account_does_not_hide_the_selection(self):
+        runner = Runner(antigravity("previous", signed_in="target"), ok({}), antigravity("target", signed_in="target"),
+                        ok({"dispatchId": "ctx_1", "effects": [{"kind": "terminal", "role": "agent", "id": "t1"}]}),
+                        ok({}), antigravity("previous", signed_in="target"), ok({}))
+        self.start(runner)
+        selections = [argv[argv.index("--account") + 1] for argv in runner.calls if argv[2] == "select"]
+        self.assertEqual(selections, ["target", "previous"])
+
+    def test_confirmation_reads_the_selection_not_the_signed_in_account(self):
+        runner = Runner(antigravity("previous", signed_in="other"), ok({}), antigravity("other", signed_in="target"),
+                        ok({}), antigravity("previous", signed_in="target"))
+        with self.assertRaisesRegex(OrcaError, "account selection did not match"):
+            self.start(runner)

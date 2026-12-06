@@ -32,10 +32,10 @@ STOPPED = {"dispatchId": "failed-dispatch", "state": "stopped", "processAction":
 
 
 class WorkerStartRefusalTest(unittest.TestCase):
-    def start(self, runner):
+    def start(self, runner, **target):
         home = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(Path, "home", return_value=Path(home)))
-        return Orca(runner).start_worker(
+        return Orca(runner, **target).start_worker(
             worktree="/w", agent="codex", model="sol", effort=None, brief="b", title="t",
             request="k", run="run_1", account="active")
 
@@ -123,15 +123,15 @@ class WorkerStartRefusalTest(unittest.TestCase):
                          ["failed-dispatch", "second-dispatch"])
         self.assertEqual(sum(argv[2] == "worker-start" for argv in runner.calls), 2)
 
-    def test_a_replayed_start_joins_the_retry_after_the_recorded_stop(self):
-        lost_terminal = fail("terminal_handle_stale")
+    def test_a_paired_start_replays_the_retry_using_the_run_hosts_stop_receipt(self):
         stop_record = ok({"state": "completed", "method": "orchestration.workerStop", "receipt": STOPPED})
-        runner = Runner(active(), unobserved_start(), lost_terminal, stop_record,
+        runner = Runner(active(), unobserved_start(), fail("terminal_handle_stale"), stop_record,
                         ok(READY | {"accountId": "active"}), ok({}))
         with patch("time.sleep"):
-            self.assertEqual(self.start(runner)["terminal"], "worker-pane")
-        self.assertEqual([argv[2] for argv in runner.calls],
-                         ["list", "worker-start", "read", "request-show", "worker-start", "rename"])
+            self.assertEqual(self.start(runner, environment="paired", ssh_alias="paired-ssh")["terminal"], "worker-pane")
+        self.assertEqual([(argv[2], argv[-2]) for argv in runner.calls[1:]],
+                         [("worker-start", "local"), ("read", "paired"), ("request-show", "local"),
+                          ("worker-start", "local"), ("rename", "paired")])
 
     def test_unknown_outcome_does_not_close_a_potentially_live_worker(self):
         receipt = {"status": "outcome_unknown",

@@ -62,7 +62,6 @@ def worker_start_receipt(orca, agent, command):
     codex = agent == "codex"
     timeout = orca.timeout
     if codex:
-        # Leave time for Orca to report whether it is still waiting for sign-in.
         command += ("--timeout-ms", str(max(1, int(timeout * 1000))))
         timeout += 30
     request_index = command.index("--retry-request") + 1
@@ -76,7 +75,6 @@ def worker_start_receipt(orca, agent, command):
             if attempt:
                 error.refused = True
                 raise
-            # Replaying the original UUID returns the original failure.
             retry = str(uuid5(UUID(command[request_index]), "codex-discovery-retry"))
             command = (*command[:request_index], retry, *command[request_index + 1:])
             time.sleep(2)
@@ -98,7 +96,6 @@ def stop_discovery_timeout(orca, error, request):
     except OrcaError as read_error:
         if read_error.code not in TERMINAL_GONE:
             return False
-        # A replay may find the shell closed by our own recorded stop.
         status = orca.call("orchestration", "request-show", "--request", stop_key, "--full")
         if status.get("state") != "completed" or status.get("method") != "orchestration.workerStop":
             return False

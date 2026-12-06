@@ -75,6 +75,8 @@ assert.deepEqual(redRuns(runs, undefined), [])
 // Needs a decision lists open tickets whose card stage is Needs you, with the step as the reason.
 const ask = R(8, { card: { stage: { name: 'Needs you' }, step: { text: 'Pick a route' } } })
 assert.deepEqual(decisions([R(7), ask, { ...ask, number: 9, state: 'closed' }]).map((d) => [d.row.number, d.step]), [[8, 'Pick a route']])
+const flag = { repository: 'team/project', issue: 7, tier: 'normal', condition: 'fix', reason: 'stuck: 3 FIX rounds' }
+assert.deepEqual(decisions([R(7), ask], [flag]).map((d) => [d.row.number, d.step]), [[7, flag.reason], [8, 'Pick a route']])
 
 // Mail the loop forwarded joins the list from the decisions read and its stream event, and leaves once answered.
 const mail = { message_id: 'm1', kind: 'question', sender: 'ctx_1', subject: '#7: which table?', body: 'b', received_at: 5, forward_id: 'f1', answer: null }

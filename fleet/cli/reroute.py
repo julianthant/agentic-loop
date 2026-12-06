@@ -23,7 +23,7 @@ def reroute(c, number, *, tier=None, route=None):
     tiers = c.machine["tiers"]
     others = {r for name, routes in tiers.items() if name != "top" for r in routes}
     if tier == "top" or (route is not None and route in tiers.get("top", ()) and route not in others):
-        raise Refused("the top tier only advises; start an advisor with fleet advise")
+        raise Refused("the top tier only advises; coders can ask for advice with fleet escalate")
     lease = coder_lease(c, number)
     if lease is None:
         raise Refused(f"#{number} has no coder; use fleet start --route")

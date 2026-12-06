@@ -3,8 +3,10 @@ import type { Row } from './model.ts'
 
 export type LoopAction = { repository: string; issue: number; role: string; kind: string; state: string; tier?: string; account?: string }
 export type OverThreshold = { agent: string; account: string; reason: string }
+type Backstop = { repository: string; issue: number; tier: string; condition: string; reason: string }
 export type LoopResult = {
-  checked_at: number; next_check_at: number; actions: LoopAction[]; hosts_down: string[]; paused?: boolean; over_threshold?: OverThreshold[]
+  checked_at: number; next_check_at: number; actions: LoopAction[]; hosts_down: string[]; paused?: boolean
+  over_threshold?: OverThreshold[]; decisions?: Backstop[]
 }
 export type Check = { request_id: number; pending: boolean; result: { checked_at: number } | null }
 export type LoopState = Omit<Check, 'result'> & { result: LoopResult | null }
@@ -59,9 +61,13 @@ export function redRuns(runs: Run[], info: ProjectInfo | undefined) {
   })
 }
 
-// A ticket waits on a decision when its card says Needs you.
-export const decisions = (rows: Row[]) =>
-  rows.filter((r) => r.state === 'open' && (r.card?.stage?.name === 'Needs you')).map((row) => ({ row, step: row.card?.step?.text ?? null }))
+export const decisions = (rows: Row[], flags: Backstop[] = []) =>
+  rows.filter((row) => row.state === 'open').flatMap((row) => [
+    ...(row.card?.stage?.name === 'Needs you' ? [{ row, step: row.card?.step?.text ?? null, key: `${row.number}:card` }] : []),
+    ...flags.filter((flag) => flag.issue === row.number).map((flag) => ({
+      row, step: flag.reason, key: `${row.number}:${flag.tier}:${flag.condition}`,
+    })),
+  ])
 // Forwarded mail waits on a decision until the orchestrator answers it; the loop then relays the answer.
 export const mailDecisions = (mail: Mail[] | null) => (mail ?? []).filter((m) => m.answer == null)
 

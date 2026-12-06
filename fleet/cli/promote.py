@@ -1,0 +1,111 @@
+"""Hand off a normal ticket after two failed attempts following advisor feedback."""
+
+from dataclasses import asdict
+from time import time
+
+from fleet.accounts.pick import pick_seat
+from fleet.accounts.usage import check_accounts
+from fleet.cli.track import TrackingError, api
+from fleet.config.machine import config_dir, load_machine
+from fleet.github.client import GitHub
+from fleet.loop.escalation import AFTER_ADVICE, escalations, evidence, trusted
+from fleet.loop.run.actions import Seat, launch_worker, session_lines, worker_request, worker_start_key
+from fleet.loop.run.binding import require_run
+from fleet.loop.run.inputs import read_ticket, ticket_kind
+from fleet.orca import Orca, OrcaError
+from fleet.store.accounts import AccountsStore
+
+TRANSITION = "Transition: hard"
+
+
+def due(issue, coder, repo, *, projects=None, runs=None):
+    if coder["session"]["tier"] != "normal":
+        return False
+    comments = trusted(issue.get("comments") or [])
+    if not any(row["body"].startswith("Diagnosis: round ") for row in comments):
+        return False
+    projects = api("projects") if projects is None else projects
+    project = next((p for p in projects if p["repository"] == repo), None)
+    if project is None:
+        raise TrackingError(f"tracking does not serve {repo}")
+    runs = api("runs", repo=repo) if runs is None else runs
+    if runs.get("stale") or not isinstance(runs.get("data"), dict):
+        raise TrackingError("tracking has no fresh workflow runs")
+    _, info = read_ticket(issue)
+    _, _, failed = evidence(comments, runs["data"].values(), tier="normal",
+                            since=coder.get("tier_started_at") or coder["started_at"],
+                            branch=info.branch, workflow=project["task_ci_workflow"])
+    return len(failed) >= AFTER_ADVICE
+
+
+def handoff(args, owner, issue, coder, *, locked=False):
+    from fleet.cli.advise import release
+    from fleet.cli.review import lease, worktree
+    from fleet.loop.run.advisor import advisor_lock
+
+    repo, number = args.repo, args.issue
+    if not locked:
+        with advisor_lock(repo, number):
+            return handoff(args, owner, issue, coder, locked=True)
+    where = {"repo": repo, "number": number}
+    current = {row["role"]: row for row in api("leases", **where)}
+    session = current.get("coder", {}).get("session", {})
+    if session.get("tier") != "normal" or any(session.get(key) != value for key, value in owner.items()):
+        raise TrackingError(f"this session no longer owns the normal-tier coder lease for #{number}")
+
+    machine = load_machine()
+    accounts = AccountsStore(config_dir() / "accounts.sqlite3")
+    key = f"fleet:{repo}#{number}:promotion:{owner['dispatch']}"
+    reserved = accounts.check_state(worker_start_key(worker_request(accounts, key)))["result"]
+    if reserved:
+        seat = Seat(reserved["host"], reserved["account"], reserved["route"], reserved["tier"])
+    else:
+        check_accounts(accounts, machine)
+        now = time()
+        occupied = [lease(row) for p in api("projects") for row in api("leases", repo=p["repository"])
+                    if not (p["repository"] == repo and row["issue"] == number and row["role"] == "advisor")]
+        pick = pick_seat("hard", ticket_kind(issue.get("body")), "coder", machine["tiers"],
+                         accounts.list_accounts(now=now), occupied, now=now, limits=machine["limits"],
+                         host=coder["session"]["host"])
+        if pick.route is None:
+            print("waiting: no free hard-tier coder seat; " + "; ".join(pick.wait_reasons))
+            return 75
+        seat = Seat(pick.account.host, pick.account.account, pick.route, "hard")
+
+    run = require_run(accounts)
+    orca = Orca(environment="local", timeout=60)
+    release(orca, current.get("advisor"), args.db, where)
+    _, info = read_ticket(issue)
+    brief = "\n".join([
+        f"/goal Implement {repo}#{number} and merge it with green CI.",
+        "Role: load the worker skill.",
+        "Follow this repository's coder controls in README.md.",
+        f"Continue as the hard-tier coder in the existing worktree on {info.branch}.",
+        "Read roadmap's ticket progress.md and the full Diagnosis history on the issue before continuing.",
+        *session_lines(repo, number, "coder", args.db),
+    ])
+    started = launch_worker(orca, accounts, machine, seat, run=run, worktree=str(worktree()),
+                            brief=brief, title=f"#{number} coder", request=key)
+    comments = escalations(trusted(issue.get("comments") or []))
+    ordinal = max(max(comments, default=0), coder.get("escalations", 0))
+    reason = "handoff to hard after two failed rounds following advice"
+    latest = comments.get(ordinal, {}).get("body", "")
+    if latest != f"Escalation {ordinal}: {reason}\n{TRANSITION}":
+        ordinal += 1
+        GitHub().comment(repo, number, f"Escalation {ordinal}: {reason}\n{TRANSITION}")
+    try:
+        api("leases", {"action": "promote", "role": "coder", "session": asdict(started),
+                       "number": ordinal, "reason": reason, **owner}, **where)
+    except TrackingError:
+        live = next((row["session"] for row in api("leases", **where) if row["role"] == "coder"), None)
+        if live != asdict(started):
+            if live != coder["session"]:
+                orca.stop_worker(started.dispatch, terminal=started.terminal)
+            raise
+    api("cards", {"field": "agent", "value": started.route}, **where)
+    print(f"#{number} handed off to its hard-tier coder", flush=True)
+    try:
+        orca.stop_worker(owner["dispatch"], terminal=owner["terminal"])
+    except OrcaError:
+        pass  # The successor lease retains the replaced terminal for cleanup.
+    return 0

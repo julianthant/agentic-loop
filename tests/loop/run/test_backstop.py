@@ -1,0 +1,71 @@
+from datetime import datetime, timezone
+
+from fleet.store import LeaseSession, open_project
+from tests.loop.run.support import LoopCase, REPO, ROUTE, row
+
+
+class BackstopTest(LoopCase):
+    def start(self, tier="normal"):
+        self.tracking.rows = [row(status="In Progress") | {"comments": []}]
+        self.tracking.branch_heads["task/a"] = "a" * 40
+        self.session = LeaseSession("ctx_coder", "pane-coder", "mac", "acct-mac", ROUTE, tier)
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.open_lease(1, "coder", repository=REPO, stage="Coding", session=self.session)
+
+    def comment(self, body, author="OWNER"):
+        at = datetime.fromtimestamp(self.clock(), timezone.utc).isoformat()
+        self.tracking.rows[0]["comments"].append({"body": body, "author_association": author, "created_at": at})
+        self.clock.now += 1
+
+    def fix(self, sha, tier):
+        self.comment(f"REVIEW VERDICT: FIX {sha * 40}\nTier: {tier}\nFindings.")
+
+    def flags(self):
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.update_lease(1, "coder", dispatch=self.session.dispatch, terminal=self.session.terminal)
+        self.check()
+        return [flag["reason"] for flag in self.check()["decisions"]]
+
+    def test_three_fixes_flag_once_and_a_new_commit_clears_the_flag(self):
+        self.start()
+        self.fix("a", "normal")
+        self.fix("b", "normal")
+        self.comment(f"REVIEW VERDICT: FIX {'c' * 40}\nTier: normal", author="NONE")
+        self.assertEqual(self.flags(), [])
+        self.fix("c", "normal")
+        self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
+        self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
+        self.assertEqual(self.leases()[0].session, self.session)
+        self.tracking.branch_heads["task/a"] = "d" * 40
+        self.assertEqual(self.flags(), [])
+        self.fix("d", "normal")
+        self.assertEqual(self.flags(), [])
+
+    def test_three_hours_without_commit_flag_once_and_clear_on_commit(self):
+        self.start()
+        self.assertEqual(self.flags(), [])
+        self.clock.now += 3 * 3600
+        self.assertEqual(self.flags(), ["stuck: no commit for 3h"])
+        self.assertEqual(self.flags(), ["stuck: no commit for 3h"])
+        self.tracking.branch_heads["task/a"] = "b" * 40
+        self.assertEqual(self.flags(), [])
+        self.clock.now += 3 * 3600
+        self.assertEqual(self.flags(), [])
+        self.assertEqual(self.leases()[0].restarts, 0)
+
+    def test_hard_coder_stays_on_hard_and_flags_two_post_diagnosis_fixes(self):
+        self.start("hard")
+        self.comment("Escalation 1: tests keep failing")
+        self.fix("a", "hard")
+        self.comment("Diagnosis: round 1\nTier: top\n\nCause.")
+        self.fix("b", "hard")
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.raise_restarts(1, "coder", previously=0)
+            store.replace_session(1, "coder", self.session)
+        self.assertEqual(self.flags(), [])
+        self.fix("c", "hard")
+        self.assertEqual(self.flags(), ["stuck: 3 FIX rounds", "stuck after advice: 2 rounds"])
+        self.assertEqual(self.flags().count("stuck after advice: 2 rounds"), 1)
+        self.assertEqual(self.leases()[0].session, self.session)
+        self.comment("Ruling: narrow the test")
+        self.assertEqual(self.flags(), [])

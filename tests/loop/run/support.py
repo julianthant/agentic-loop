@@ -36,9 +36,23 @@ class FakeTracking:
         self.rows = rows
         self.lookup_rows = []
         self.cards = []
+        self.branch_heads = {}
+        self.workflow_runs = {}
 
     def issues(self, repo):
         return self.rows
+
+    def issue(self, repo, number):
+        return next(row for row in self.rows if row["number"] == number)
+
+    def heads(self, repo):
+        return self.branch_heads
+
+    def runs(self, repo):
+        return self.workflow_runs
+
+    def task_workflow(self, repo):
+        return "ci.yml"
 
     def issues_by_prefix(self, repo, prefix):
         return [row for row in self.rows + self.lookup_rows if row["title"].startswith(prefix)]

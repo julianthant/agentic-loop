@@ -4,11 +4,10 @@ import os
 import sys
 from pathlib import Path
 
-from fleet.cli.advise import escalations
 from fleet.cli.lease import _issue_number
-from fleet.cli.review import trusted
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.github.client import GitHub, GitHubError
+from fleet.loop.escalation import escalations, trusted
 from fleet.loop.run.advisor import advisor_lock
 from fleet.orca import Orca, OrcaError
 
@@ -58,14 +57,15 @@ def deliver(repo, number, verdict, findings, owner, *, round_no=None):
     if diagnosis:
         if mine["stage"] == "Releasing":
             return fail(f"#{number}'s advisor is being released")
-        if round_no not in escalations(comments):
+        request = escalations(comments).get(round_no)
+        if not request or request["body"].splitlines()[-1] == "Transition: hard":
             return fail(f"#{number} has no Escalation {round_no} to answer")
         heading = f"Diagnosis: round {round_no}"
     elif not mine["commit"]:
         return fail(f"the reviewer lease for #{number} names no commit")
     else:
         heading = f"REVIEW VERDICT: {verdict} {mine['commit']}"
-    # The tier line is the review result fleet review counts FIX verdicts by.
+    # The tier line ties FIX and Diagnosis evidence to the routes that produced it.
     posted = next((c for c in comments if c["body"].split("\n", 1)[0].strip() == heading), None)
     url = posted.get("html_url") if posted else GitHub().comment(repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}")
     coder = leases.get("coder")
@@ -73,7 +73,7 @@ def deliver(repo, number, verdict, findings, owner, *, round_no=None):
         if coder:
             Orca(timeout=10).send_mail(
                 to=coder["session"]["terminal"], kind="status", subject=f"{heading} for #{number}",
-                body=f"{url} Continue from your progress file and ask the same advisor again with fleet advise.",
+                body=f"{url} Continue from your progress file. Follow up with fleet escalate {number} --reason.",
                 request=f"fleet:{repo}#{number}:diagnosis:{round_no}:{coder['session']['dispatch']}",
             )
         print(url)

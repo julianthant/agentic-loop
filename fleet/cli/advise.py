@@ -1,7 +1,6 @@
 """Ask the next-tier advisor, which keeps its lease for follow-ups."""
 
 import os
-import re
 import sys
 from dataclasses import asdict
 from time import time
@@ -9,33 +8,39 @@ from uuid import uuid4
 
 from fleet.accounts.pick import LEASE_DEAD_AGE, pick_seat
 from fleet.accounts.usage import check_accounts
-from fleet.cli.review import SHA, lease, trusted, worktree
+from fleet.cli import promote
+from fleet.cli.lease import _issue_number
+from fleet.cli.review import SHA, lease, worktree
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
+from fleet.loop.escalation import NEXT_TIER, escalations, trusted
 from fleet.loop.run.actions import Seat, launch_worker, session_lines, worker_request, worker_start_key
 from fleet.loop.run.advisor import advisor_lock, advisor_paths, read_pending, release_advisor, save_pending
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.inputs import ticket_kind
 from fleet.orca import Orca, OrcaError
-from fleet.orca.advisor import prepare_checkout
+from fleet.orca.advisor import git, prepare_checkout
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 WAITING = 75
-NEXT_TIER = {"normal": "hard", "hard": "top"}
-ESCALATION = re.compile(r"Escalation ([1-9][0-9]{0,18}): ")
 
 
-def add_parser(verbs):
-    parser = verbs.add_parser("advise", help="ask this ticket's next-tier advisor")
-    parser.add_argument("commit", nargs="?", help="the full SHA of the coder's current head")
-    parser.add_argument("--reason", help="one line: what the coder tried and why it is stuck")
-    parser.add_argument("--done", action="store_true", help="release the advisor: the coder needs no more advice")
+def add_parser(verbs, name):
+    parser = verbs.add_parser(name, help="ask this ticket's next-tier advisor")
+    if name == "escalate":
+        parser.add_argument("issue", type=_issue_number, help="the ticket number")
+        parser.set_defaults(commit=None)
+    else:
+        parser.add_argument("commit", nargs="?", help="the full SHA of the coder's current head")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--reason", help="one line: what the coder tried and why it is stuck")
+    mode.add_argument("--done", action="store_true", help="release the advisor")
     db = os.environ.get("FLEET_DB") or None
     parser.add_argument("--db", default=db, required=db is None,
                         help="project database the advisor's lease update names (default: FLEET_DB)")
-    session_arguments(parser, ("repo", "issue"))
+    session_arguments(parser, ("repo",) if name == "escalate" else ("repo", "issue"))
     parser.set_defaults(run_advise=run)
 
 
@@ -43,9 +48,10 @@ def run(args):
     owner = {"dispatch": os.environ.get("FLEET_DISPATCH_ID"), "terminal": os.environ.get("ORCA_TERMINAL_HANDLE")}
     if not all(owner.values()):
         return fail("FLEET_DISPATCH_ID and ORCA_TERMINAL_HANDLE must name this session")
-    if not args.done and not (args.reason and args.reason.strip() and len(args.reason.splitlines()) == 1
-                              and args.commit and SHA.fullmatch(args.commit)):
-        return fail("give the full 40-character head SHA and --reason, or --done")
+    if not args.done:
+        args.reason = args.reason.strip()
+        if not args.reason or len(args.reason) > 1024 or len(args.reason.splitlines()) != 1 or "\x00" in args.reason:
+            return fail("give a nonempty one-line --reason up to 1024 characters")
     try:
         with advisor_lock(args.repo, args.issue):
             return advise(args, owner)
@@ -66,6 +72,12 @@ def advise(args, owner):
         released = release(Orca(timeout=10), old, args.db, where)
         print(f"#{number} advisor released" if released else f"#{number} has no advisor")
         return 0
+    if promote.due(issue, coder, repo):
+        return promote.handoff(args, owner, issue, coder, locked=True)
+    if args.commit is None and args.verb == "escalate":
+        args.commit = git(worktree(), "rev-parse", "--verify", "HEAD")
+    if not args.commit or not SHA.fullmatch(args.commit):
+        return fail("give the full 40-character head SHA and --reason, or --done")
     tier = NEXT_TIER.get(coder["session"]["tier"])
     if tier is None:
         return fail(f"#{number}'s coder has no next tier for advice")
@@ -76,6 +88,7 @@ def advise(args, owner):
     if old and not closing and old["age_seconds"] < LEASE_DEAD_AGE:
         pending_file.unlink(missing_ok=True)  # an earlier start may have opened the lease before its reply was lost
         url = escalate(repo, number, comments, round_no, args.reason, args.commit)
+        record(where, owner, round_no, args.reason)
         session = old["session"]
         Orca(timeout=10).send_mail(
             to=session["terminal"], kind="dispatch", subject=f"Follow-up from the coder for #{number}",
@@ -105,6 +118,7 @@ def advise(args, owner):
         if "url" not in pending:
             pending["url"] = escalate(repo, number, comments, pending["round"], args.reason, args.commit)
             save_pending(pending_file, pending)
+        record(where, owner, pending["round"], args.reason)
         prepare_checkout(worktree(), checkout, args.commit)
         started = launch_worker(
             Orca(environment="local", timeout=60), store, machine, seat, run=require_run(store), worktree=str(checkout),
@@ -133,7 +147,7 @@ def advisor_seat(store, machine, tier, issue, coder, pending):
         limits=machine["limits"], host=coder["host"], coder_route=coder["route"],
     )
     if seat.route is None:
-        print("waiting: no free advisor seat; run fleet advise again at your next lease renewal: "
+        print("waiting: no free advisor seat; run fleet escalate again at your next lease renewal: "
               + "; ".join(seat.wait_reasons))
         return None
     return Seat(seat.account.host, seat.account.account, seat.route, tier)
@@ -150,8 +164,8 @@ def release(orca, advisor, db, where):
                            delete=lambda row: write(row, "delete"))
 
 
-def escalations(comments):
-    return {int(match[1]): row for row in comments if (match := ESCALATION.match(row["body"]))}
+def record(where, owner, number, reason):
+    api("leases", {"action": "escalate", "role": "coder", "number": number, "reason": reason, **owner}, **where)
 
 
 def escalation_body(round_no, reason, commit):
@@ -200,5 +214,5 @@ def brief(repo, number, db, pending):
 
 
 def fail(message):
-    print(f"fleet advise: {message}", file=sys.stderr)
+    print(f"fleet escalate: {message}", file=sys.stderr)
     return 1

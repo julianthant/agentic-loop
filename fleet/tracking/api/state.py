@@ -180,7 +180,17 @@ class Tracking:
         return self.accounts.check_state(kind)
 
     def decision_list(self):
-        return [] if self.decisions is None else [asdict(row) for row in self.decisions.list_decisions()]
+        if self.decisions is None:
+            return []
+        mail = [asdict(row) for row in self.decisions.list_decisions()]
+        flags = (self.accounts.check_state("loop")["result"] or {}).get("decisions", [])
+        stuck = [{
+            "message_id": f"{row['repository']}#{row['issue']}:{row['tier']}:{row['condition']}",
+            "kind": "stuck", "sender": "loop", "subject": f"#{row['issue']} {row['reason']}",
+            "body": f"https://github.com/{row['repository']}/issues/{row['issue']}",
+            "received_at": row["at"], "forward_id": None, "answer": None,
+        } for row in flags]
+        return sorted(mail + stuck, key=lambda row: (row["received_at"], row["message_id"]))
 
     def write_check(self, kind, result=None):
         if self.accounts is None:

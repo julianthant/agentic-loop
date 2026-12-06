@@ -1,8 +1,15 @@
 """Read Orca's account usage snapshot on the host that owns it."""
 
+from dataclasses import dataclass
+
 from fleet.config.machine import orca_target
 from fleet.orca.adapter import Orca, run_command
 from fleet.store.accounts import UsageReading, UsageWindow
+
+
+@dataclass(frozen=True)
+class IdleReading(UsageReading):
+    """Orca's last Claude reading for an account whose token expired because Claude has not run since."""
 
 
 class OrcaUsage:
@@ -130,13 +137,21 @@ def _resolve_account(result, limits, agent, row):
 def _reading(raw):
     row = _object(raw)
     updated = row.get("updatedAt")
-    if row.get("status") != "ok" or not _number(updated) or not updated:
+    idle = _idle_claude(row)
+    if (row.get("status") != "ok" and not idle) or not _number(updated) or not updated:
         return None
     buckets = row.get("buckets")
     windows = _bucket_windows(buckets) if isinstance(buckets, list) and buckets else _top_windows(row)
     if windows:
-        return UsageReading(updated / 1000, tuple(windows))
+        return (IdleReading if idle else UsageReading)(updated / 1000, tuple(windows))
     return None
+
+
+def _idle_claude(row):
+    return (
+        row.get("provider") == "claude" and row.get("status") == "error"
+        and _object(row.get("usageMetadata")).get("failureKind") == "stale-token"
+    )
 
 
 def _top_windows(row):

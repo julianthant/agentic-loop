@@ -316,7 +316,7 @@ class ReviewCommandTest(CommandCase):
         self.tracking.comments += [verdict("FIX", tier="hard")] * 3
         code, output = self.invoke("review", SHA)
         self.assertEqual((code, self.orca.starts), (3, []))
-        self.assertEqual(self.orca.calls[0][:2], ("orchestration", "ask"))
+        self.assertEqual(self.orca.calls[0], ("ask", "pane-coder", None))
         self.assertIsNone(self.tracking.lease("reviewer"))
 
 

@@ -131,6 +131,25 @@ class FastForwardTest(unittest.TestCase):
         commit(origin, "-m", "second")
         return origin, local
 
+    def test_a_real_checkout_with_an_untracked_file_fast_forwards(self):
+        with tempfile.TemporaryDirectory() as folder:
+            origin, local = self.clone_behind(folder)
+            untracked = local / "local.txt"
+            untracked.write_text("local only\n")
+            self.assertEqual(fast_forward(local, "main"), "fast-forwarded")
+            self.assertEqual(git(local, "rev-parse", "HEAD")[1], git(origin, "rev-parse", "HEAD")[1])
+            self.assertEqual(untracked.read_text(), "local only\n")
+
+    def test_a_real_untracked_file_the_update_would_overwrite_is_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, local = self.clone_behind(folder)
+            untracked = local / "new.txt"
+            untracked.write_text("local only\n")
+            head = git(local, "rev-parse", "HEAD")[1]
+            self.assertTrue(fast_forward(local, "main").startswith("failed: merge --ff-only"))
+            self.assertEqual(untracked.read_text(), "local only\n")
+            self.assertEqual(git(local, "rev-parse", "HEAD")[1], head)
+
     def test_a_real_fetch_mapping_onto_a_local_branch_leaves_that_branch_alone(self):
         with tempfile.TemporaryDirectory() as folder:
             origin, local = self.clone_behind(folder)

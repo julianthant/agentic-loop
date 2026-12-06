@@ -114,15 +114,28 @@ class BackstopTest(LoopCase):
 
     def test_three_hours_without_commit_flag_once_and_clear_on_commit(self):
         self.start()
+        self.orcas["mac"].titles["operator-pane"] = "orchestrator"
         self.assertEqual(self.flags(), [])
         self.clock.now += 3 * 3600
         self.assertEqual(self.flags(), ["stuck: no commit for 3h"])
         self.assertEqual(self.flags(), ["stuck: no commit for 3h"])
+        [first_request] = self.forwarded_requests()
         self.tracking.branch_heads["task/a"] = "b" * 40
         self.assertEqual(self.flags(), [])
         self.clock.now += 3 * 3600
         self.assertEqual(self.flags(), ["stuck: no commit for 3h"])
+        [_, next_request] = self.forwarded_requests()
+        self.assertNotEqual(next_request, first_request)
+        self.assertEqual(self.forwarded_requests(), [first_request, next_request])
         self.assertEqual(self.leases()[0].restarts, 0)
+
+    def test_a_legacy_null_fix_flag_can_fire(self):
+        self.start()
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.save_backstop(self.leases()[0], {"head": "a" * 40, "flags": {"fix": None}, "escalations": 0})
+        for sha in "abc":
+            self.fix(sha, "normal")
+        self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
 
     def test_hard_coder_stays_on_hard_and_flags_two_post_diagnosis_fixes(self):
         self.start("hard")

@@ -90,6 +90,7 @@ def review(args, owner):
     if old:
         dispatch, terminal = (old["session"][name] for name in ("dispatch", "terminal"))
         if worker_settled(orca, None if launched(dispatch) else dispatch, terminal=terminal):
+            # Keep the new request key after deleting the lease, even if the next seat pick has to wait.
             if retired.get("dispatch") != dispatch:
                 retired = {"checked_at": max(time(), retired.get("checked_at", 0) + 1), "dispatch": dispatch}
                 store.record_check(retirement_key, retired)

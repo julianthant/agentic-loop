@@ -70,7 +70,8 @@ def ticket(c, number, role, dispatch, handoff):
     worktree = c.orca().ensure_worktree(repo=c.project.hosts[seat.host], branch=info.branch,
                                         base=c.project.base_branch)
     # Keyed by the old session, so a rerun of this handoff finds the first successor.
-    session = launch_worker(
+    start = review.start_reviewer if role == "reviewer" else launch_worker
+    session = start(
         c.orca(), c.accounts, c.machine, seat, run=run, worktree=worktree,
         brief=successor_brief(c.project, info, lease, path), title=f"#{number} {role}",
         request=f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}", excluded_models=excluded_models,

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from fleet.accounts.usage import hold_for_quota
 from fleet.config.machine import orca_account
+from fleet.loop.run.binding import coordinator
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.store import LeaseExists, LeaseSession, open_project
 
@@ -71,10 +72,31 @@ def request_key(project, action, *, seat=None, lease=None):
     """Orca replays a worker start for a repeated key, so a rerun after a crash finds the first worker.
 
     A start is keyed by its claim and a restart by its lease's start time and attempt, so a ticket that
-    returns to Todo, or a new lease life, never replays an earlier, finished worker.
+    returns to Todo, or a new lease life, never replays an earlier, finished worker. A definite refusal
+    of this key is counted apart, in worker_request, so the next attempt is a new Orca request.
     """
     life = f"claim-{seat.claim}" if action.kind == "start" else f"{lease.started_at!r}:{action.attempt}"
     return f"fleet:{project.repository}#{action.issue}:{action.role}:{life}"
+
+
+def _refusal_kind(request):
+    return f"worker_refusal:{request}"
+
+
+def worker_request(accounts, request):
+    """The Orca request for this attempt. A recorded refusal takes the next key; otherwise this key.
+
+    An unknown outcome records nothing, so the next attempt joins the same request.
+    """
+    count = (accounts.check_state(_refusal_kind(request))["result"] or {}).get("count") or 0
+    return request if not count else f"{request}:retry:{count}"
+
+
+def note_worker_refusal(accounts, request):
+    kind = _refusal_kind(request)
+    prior = accounts.check_state(kind)["result"] or {}
+    checked_at = max(time(), float(prior.get("checked_at") or 0)) + 1
+    accounts.record_check(kind, {"checked_at": checked_at, "count": int(prior.get("count") or 0) + 1})
 
 
 def session_lines(repository, issue, role, database, *, remote_worktree=None, tracking_url=None):
@@ -125,7 +147,12 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, tracking_url
 
 
 def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title, request):
-    key = f"worker_start:{retry_id(request)}"
+    current = getattr(orca, "coordinator", None)
+    if current:
+        # The terminal is the loop tab recorded now, not the one saved on an earlier request.
+        orca.coordinator = coordinator(accounts) or current
+    issued = worker_request(accounts, request)
+    key = f"worker_start:{retry_id(issued)}"
     saved = accounts.check_state(key)["result"]
     if saved:
         if (saved["run"], saved["host"]) != (run, seat.host):
@@ -146,10 +173,15 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
             raise OrcaError("this worker request already reserved a different seat; retry the request")
 
     agent, model, effort = seat.route.split("/")
-    started = orca.start_worker(
-        worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
-        account=account, run=run, brief=brief, title=f"{title} · {model}", request=request, before_start=reserve,
-    )
+    try:
+        started = orca.start_worker(
+            worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
+            account=account, run=run, brief=brief, title=f"{title} · {model}", request=issued, before_start=reserve,
+        )
+    except OrcaError as error:
+        if error.refused:
+            note_worker_refusal(accounts, request)
+        raise
     return LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route, seat.tier)
 
 

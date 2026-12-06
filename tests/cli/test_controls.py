@@ -71,7 +71,9 @@ class ControlsTest(unittest.TestCase):
 
     def orca_at(self, **target):
         self.targets.append(target)
-        return self.orcas.setdefault(target["environment"], FakeOrca())
+        orca = self.orcas.setdefault(target["environment"], FakeOrca())
+        orca.coordinator = target.get("coordinator")
+        return orca
 
     def add_remote_host(self):
         with (self.config / "config.toml").open("a", encoding="utf-8") as config:
@@ -98,6 +100,14 @@ class ControlsTest(unittest.TestCase):
 
     def starts(self):
         return [fields for name, fields in self.orca.calls if name == "start_worker"]
+
+    def record_terminal(self, terminal):
+        self.terminal_at = getattr(self, "terminal_at", time()) + 1
+        self.accounts.record_check("loop_run", {
+            "checked_at": self.terminal_at, "run": "run_fleet", "terminal": terminal})
+
+    def named_terminals(self):
+        return {target["coordinator"] for target in self.targets}
 
     def test_manual_start_works_while_paused_and_seats_the_first_free_route(self):
         code, out, err = self.fleet("start", "7")
@@ -283,3 +293,50 @@ class ControlsTest(unittest.TestCase):
         self.assertEqual((start["model"], start["title"]), ("opus", "ticket check · opus"))
         self.assertIn("overlap", start["brief"])
         self.assertIn("out of date", start["brief"])
+
+    def test_restart_and_reroute_name_the_loop_terminal_current_at_the_call(self):
+        self.record_terminal("term_first")
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        self.record_terminal("term_second")
+        self.targets.clear()
+        self.assertEqual(self.fleet("restart", "7")[0], 0)
+        self.assertEqual(self.named_terminals(), {"term_second"})
+        self.record_terminal("term_third")
+        self.targets.clear()
+        self.assertEqual(self.fleet("reroute", "7", "--tier", "hard")[0], 0)
+        self.assertEqual(self.named_terminals(), {"term_third"})
+
+    def test_a_refused_start_retries_with_a_new_request_and_the_current_terminal(self):
+        self.record_terminal("term_first")
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        started = {fields["request"] for fields in self.starts()}
+        self.orca.fail_next("start_worker", code="consumer_fenced")
+        self.record_terminal("term_second")
+        self.targets.clear()
+        code, _, err = self.fleet("restart", "7")
+        self.assertEqual(code, 1)
+        self.assertIn("start_worker failed", err)
+        self.assertEqual(self.leases()[0].restarts, 0)
+        self.assertEqual(len(self.live_workers()), 1)
+        refused = self.starts()[-1]["request"]
+        self.assertNotIn(refused, started)
+        self.assertEqual(self.named_terminals(), {"term_second"})
+        self.record_terminal("term_third")
+        self.targets.clear()
+        code, _, err = self.fleet("reroute", "7", "--tier", "hard")
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotEqual(self.starts()[-1]["request"], refused)
+        self.assertEqual(self.named_terminals(), {"term_third"})
+        self.assertEqual(len(self.live_workers()), 1)
+
+    def test_an_unknown_start_outcome_joins_on_the_same_request(self):
+        self.record_terminal("term_first")
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        self.orca.fail_next("start_worker", request="orca-join-1")
+        self.assertEqual(self.fleet("restart", "7")[0], 1)
+        unknown = self.starts()[-1]["request"]
+        self.record_terminal("term_second")
+        self.targets.clear()
+        self.assertEqual(self.fleet("restart", "7")[0], 0)
+        self.assertEqual(self.starts()[-1]["request"], unknown)
+        self.assertEqual(self.named_terminals(), {"term_second"})

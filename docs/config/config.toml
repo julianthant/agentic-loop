@@ -17,8 +17,13 @@ hosts = ["laptop"]
 agent = "claude"
 hosts = ["laptop", "desktop"]
 
+[accounts.third-antigravity]
+agent = "antigravity"
+hosts = ["laptop"]
+
 [limits]
 first-codex = { sessions = 4 }
-# Optional usage thresholds; see "Usage thresholds" in the README.
+# Optional usage thresholds; see "Limits" in docs/config/README.md.
 # first-codex = { sessions = 4, one_session = { session = 85, weekly_above = 90 }, capacity = 4, weights = { "gpt-6.2-sol/high" = 2 } }
 second-claude = { sessions = 3 }
+third-antigravity = { sessions = { gemini = 2, claude = 1 } }

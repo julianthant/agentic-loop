@@ -43,6 +43,7 @@ class MachineConfigTest(unittest.TestCase):
         self.assertEqual(config["roles"]["orchestrator"], DEFAULT_ROLES["orchestrator"])
         self.assertEqual(config["accounts"]["first-codex"]["agent"], "codex")
         self.assertEqual(config["limits"]["second-claude"], {"sessions": 3})
+        self.assertEqual(config["limits"]["third-antigravity"], {"sessions": {"gemini": 2, "claude": 1}})
 
     def test_account_limits_validate_an_opus_override_and_zero_capacity(self):
         config = self.load("""[limits.seat]
@@ -69,6 +70,23 @@ weights = { "gpt-6.2-sol/high" = 2 }
                         'model_stop = { "gpt-6.2-sol" = 90 }', 'capacity = 0', 'weights = { "sol" = 2 }',
                         'weights = { "gpt-6.2-sol/high" = 0 }'):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "limits.seat"):
+                self.load(f"[limits.seat]\n{invalid}\n")
+
+    def test_account_limits_accept_and_validate_per_model_family_session_caps(self):
+        config = self.load("""[limits]
+seat = { sessions = { gemini = 2, claude = 1, gpt = 0 } }
+""")
+        self.assertEqual(config["limits"]["seat"], {"sessions": {"gemini": 2, "claude": 1, "gpt": 0}})
+        for invalid in (
+            "sessions = {}",
+            "sessions = { gemini = -1 }",
+            "sessions = { gemini = true }",
+            'sessions = { gemini = "2" }',
+            'sessions = { "" = 1 }',
+            'sessions = { " gemini" = 1 }',
+            "sessions = { gemini = 2, Gemini = 1 }",
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ConfigError):
                 self.load(f"[limits.seat]\n{invalid}\n")
 
     def test_malformed_route_is_refused(self):

@@ -1,6 +1,7 @@
 """Choose seats from account and lease snapshots without probing a provider."""
 
-from collections import defaultdict
+import re
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from time import time
 
@@ -9,6 +10,13 @@ from fleet.store.accounts import AccountKey
 LEASE_DEAD_AGE = 15 * 60
 WINDOW_NAMES = {"session": "5-hour", "weekly": "weekly"}
 LAST_CALL = {"session": 98, "weekly": 98}  # the kept session writes its handoff before the limit stops it
+_FAMILY_ALIASES = {
+    "opus": "claude",
+    "sonnet": "claude",
+    "haiku": "claude",
+    "fable": "claude",
+}
+_WINDOW_STOPWORDS = frozenset({"and", "or", "model", "models", "other", "all", "limit", "remaining"})
 
 
 @dataclass(frozen=True)
@@ -41,10 +49,14 @@ def pick_seat(
         reason = "tier has no Claude route" if ui and tier in tiers else "tier has no configured routes"
         return SeatPick(wait_reasons=(reason,))
 
+    live = [lease for lease in leases if now - lease.updated_at < LEASE_DEAD_AGE]
     sessions = defaultdict(list)  # the routes each (agent, account) runs
-    for lease in leases:
-        if now - lease.updated_at < LEASE_DEAD_AGE:
-            sessions[lease.session.route.split("/")[0], lease.session.account].append(lease.session.route)
+    for lease in live:
+        sessions[lease.session.route.split("/")[0], lease.session.account].append(lease.session.route)
+    family_sessions = Counter(
+        (lease.session.route.split("/")[0], lease.session.account, model_family(lease.session.route))
+        for lease in live
+    )
     candidates = [account for account in accounts if host is None or account.key.host == host]
     limits = limits or {}
     reasons = []
@@ -52,11 +64,21 @@ def pick_seat(
         if ui and not route.startswith("claude/"):
             reasons.append(f"{route}: UI requires a Claude route")
             continue
-        seat, effective, blockers = _pick_account(route, candidates, sessions, limits, now, coder_model)
+        seat, effective, blockers = _pick_account(
+            route, candidates, sessions, family_sessions, limits, now, coder_model,
+        )
         if seat is not None:
             return SeatPick(effective, seat)
         reasons.append(f"{route}: {blockers}")
     return SeatPick(wait_reasons=tuple(reasons))
+
+
+def model_family(route):
+    """Return the normalized model family for a route string."""
+    parts = route.split("/")
+    model = parts[1] if len(parts) > 1 else parts[0]
+    token = re.split(r"[-_./\s]+", model.casefold(), maxsplit=1)[0]
+    return _FAMILY_ALIASES.get(token, token)
 
 
 def account_route(route, rule):
@@ -66,7 +88,62 @@ def account_route(route, rule):
     return route
 
 
-def _pick_account(route, accounts, sessions, limits, now, coder_model):
+def _window_families(name):
+    """Return the model families a bucket window covers, or None for an account-wide window."""
+    if "·" in name:
+        group = name.split("·", 1)[0]
+    elif ":" in name:
+        group = name.split(":", 1)[0]
+    elif re.search(r"\bmodels?\b", name, re.IGNORECASE):
+        group = name
+    else:
+        return None
+    tokens = {token for token in re.findall(r"[a-z0-9]+", group.casefold()) if token not in _WINDOW_STOPWORDS}
+    return frozenset(tokens) or None
+
+
+def _windows_for_family(windows, family):
+    """Return the windows applying to family, and whether any window was scoped to a model family."""
+    scoped = False
+    matched = []
+    for window in windows:
+        families = _window_families(window.name)
+        if families is None:
+            matched.append(window)
+        else:
+            scoped = True
+            if family in families:
+                matched.append(window)
+    return tuple(matched), scoped
+
+
+def _availability_blocker(account, route_windows, scoped, now):
+    if account.quota_until is not None and now < account.quota_until:
+        return "quota hold"
+    if any(window.exhausted(now) for window in route_windows):
+        return "quota exhausted"
+    if account.stale:
+        return "usage source unavailable"
+    if scoped and not route_windows:
+        return "usage source unavailable"
+    if not account.available:
+        # AccountsStore marks an account unavailable when any window is exhausted;
+        # when another family's bucket is what exhausted it, this family is still free.
+        if account.reason == "quota exhausted" and any(window.exhausted(now) for window in account.windows):
+            return None
+        return account.reason or "account unavailable"
+    return None
+
+
+def _session_limit(rule, agent, account_name, family, sessions, family_sessions):
+    limit = rule.get("sessions")
+    if isinstance(limit, dict):
+        cap = next((cap for name, cap in limit.items() if name.casefold() == family), 0)
+        return family_sessions[agent, account_name, family], cap
+    return len(sessions[agent, account_name]), limit
+
+
+def _pick_account(route, accounts, sessions, family_sessions, limits, now, coder_model):
     agent = route.split("/")[0]
     free = []
     blockers = []
@@ -79,8 +156,11 @@ def _pick_account(route, accounts, sessions, limits, now, coder_model):
         if effective.split("/")[1] == coder_model:
             blockers.append("same model as the coder")
             continue
-        if not account.available:
-            blockers.append(account.reason or "account unavailable")
+        family = model_family(effective)
+        route_windows, scoped = _windows_for_family(account.windows, family)
+        blocker = _availability_blocker(account, route_windows, scoped, now)
+        if blocker is not None:
+            blockers.append(blocker)
             continue
         held = sessions[agent, key.account]
         count = len(held)
@@ -94,7 +174,7 @@ def _pick_account(route, accounts, sessions, limits, now, coder_model):
         if count and (tripped := over_threshold(account, rule.get("one_session"), now)):
             blockers.append(f"{key.account}: one session at {tripped}")
             continue
-        cap = rule.get("sessions")
+        count, cap = _session_limit(rule, agent, key.account, family, sessions, family_sessions)
         if cap is not None and count >= cap:
             blockers.append("no free sessions")
             continue
@@ -103,7 +183,7 @@ def _pick_account(route, accounts, sessions, limits, now, coder_model):
             blockers.append(f"{key.account}: capacity {rule['capacity']} used")
             continue
         used = max(
-            (window.used_percent for window in account.windows
+            (window.used_percent for window in route_windows
              if window.resets_at is None or now < window.resets_at),
             default=0,
         )

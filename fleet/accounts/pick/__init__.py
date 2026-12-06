@@ -165,13 +165,13 @@ def _pick_account(route, accounts, sessions, family_sessions, limits, now, coder
         held = sessions[agent, key.account]
         count = len(held)
         model = effective.split("/")[1]
-        if tripped := over_threshold(account, rule.get("stop"), now):
+        if tripped := over_threshold(account, rule.get("stop"), now, family):
             blockers.append(f"{key.account}: stopped at {tripped}")
             continue
-        if tripped := over_threshold(account, rule.get("model_stop", {}).get(model), now):
+        if tripped := over_threshold(account, rule.get("model_stop", {}).get(model), now, family):
             blockers.append(f"{key.account}: {model} stopped at {tripped}")
             continue
-        if count and (tripped := over_threshold(account, rule.get("one_session"), now)):
+        if count and (tripped := over_threshold(account, rule.get("one_session"), now, family)):
             blockers.append(f"{key.account}: one session at {tripped}")
             continue
         count, cap = _session_limit(rule, agent, key.account, family, sessions, family_sessions)
@@ -198,14 +198,27 @@ def _weight(weights, route):
     return weights.get(route.split("/", 1)[1], 1)
 
 
-def over_threshold(account, thresholds, now):
-    """The first live usage window at or over `<window>`, or over `<window>_above`, as text, or None."""
+def window_kind(name):
+    """session for a 5-hour window and weekly for a weekly one, read from a bucket's period too, else None."""
+    if name in WINDOW_NAMES:
+        return name
+    period = name.casefold()
+    if "week" in period:
+        return "weekly"
+    return "session" if re.search(r"\b(five|5)[\s-]*h", period) else None
+
+
+def over_threshold(account, thresholds, now, family=None):
+    """The first live usage window at or over `<window>`, or over `<window>_above`, as text, or None; with a
+    model family, only the windows that apply to its routes."""
     thresholds = thresholds or {}
-    for window in account.windows:
-        if window.resets_at is not None and now >= window.resets_at:
+    windows = account.windows if family is None else _windows_for_family(account.windows, family)[0]
+    for window in windows:
+        kind = window_kind(window.name)
+        if kind is None or window.resets_at is not None and now >= window.resets_at:
             continue
         name, used = WINDOW_NAMES.get(window.name, window.name), window.used_percent
-        at, above = thresholds.get(window.name), thresholds.get(f"{window.name}_above")
+        at, above = thresholds.get(kind), thresholds.get(f"{kind}_above")
         if at is not None and used >= at:
             return f"{name} {used:g}% >= {at:g}%"
         if above is not None and used > above:
@@ -214,27 +227,29 @@ def over_threshold(account, thresholds, now):
 
 
 def extra_sessions(accounts, leases, limits, now):
-    """Accounts over their one-session threshold; every live lease on them but the oldest, with the reason; and
-    the oldest, with the window, once its account reaches 98% of a window."""
-    over, near = {}, {}
+    """Accounts over their one-session threshold; every live lease on them but the oldest whose model family's
+    windows are over it, with the reason; and the oldest, with the window, once its windows reach 98%."""
+    by_seat, over = {}, {}
     for account in accounts:
-        tripped = over_threshold(account, limits.get(account.key.account, {}).get("one_session"), now)
-        if tripped:
-            seat = (account.key.agent, account.key.account)
+        seat = (account.key.agent, account.key.account)
+        by_seat.setdefault(seat, account)
+        if tripped := over_threshold(account, limits.get(account.key.account, {}).get("one_session"), now):
             over.setdefault(seat, tripped)
-            if last := over_threshold(account, LAST_CALL, now):
-                near.setdefault(seat, last)
     live = sorted((lease for lease in leases if now - lease.updated_at < LEASE_DEAD_AGE),
                   key=lambda lease: (lease.started_at, lease.issue, lease.role))
     kept, moves, last = set(), [], []
     for lease in live:
         seat = (lease.session.route.split("/")[0], lease.session.account)
-        if seat in kept:
-            moves.append((lease, f"{seat[1]}: one session at {over[seat]}"))
-        elif seat in over:
+        if seat not in over:
+            continue
+        family = model_family(lease.session.route)
+        tripped = over_threshold(by_seat[seat], limits.get(seat[1], {}).get("one_session"), now, family)
+        if seat not in kept:
             kept.add(seat)
-            if seat in near:
-                last.append((lease, f"{seat[1]}: {near[seat]}"))
+            if tripped and (near := over_threshold(by_seat[seat], LAST_CALL, now, family)):
+                last.append((lease, f"{seat[1]}: {near}"))
+        elif tripped:
+            moves.append((lease, f"{seat[1]}: one session at {tripped}"))
     return over, moves, last
 
 

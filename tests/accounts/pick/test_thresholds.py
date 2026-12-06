@@ -117,3 +117,58 @@ class ExtraSessionTests(unittest.TestCase):
         self.assertEqual(pick(weekly=96).wait_reasons, (f"{opus}: max: one session at weekly 96% >= 96%",))
         _, moves, last = extra_sessions([account("max", "claude", session=10, weekly=98)], leases, limits, NOW)
         self.assertEqual(([moved.issue for moved, _ in moves], [kept.issue for kept, _ in last]), ([2, 3], [1]))
+
+
+GEMINI = "antigravity/gemini-4-neon/xhigh"
+AG_SONNET = "antigravity/claude-sonnet-5-5/medium"
+
+
+def buckets(gemini_hour=10, gemini_week=10, claude_hour=10, claude_week=10):
+    windows = (UsageWindow("Gemini Models · Five Hour", gemini_hour, None),
+               UsageWindow("Gemini Models · Weekly", gemini_week, None),
+               UsageWindow("Claude and GPT models · Five Hour", claude_hour, None),
+               UsageWindow("Claude and GPT models · Weekly", claude_week, None))
+    return AccountUsage(AccountKey("host", "antigravity", "ag"), True, None, windows, NOW, NOW, False, None)
+
+
+class BucketThresholdTests(unittest.TestCase):
+    SESSIONS = {"sessions": {"gemini": 2, "claude": 1}}
+
+    def pick(self, route, usage, leases=(), **rule):
+        return pick_seat("t", "backend", "coder", {"t": [route]}, [usage], leases, now=NOW,
+                         limits={"ag": {**self.SESSIONS, **rule}})
+
+    def test_thresholds_read_the_windows_of_the_route_family_beside_per_family_caps(self):
+        held = [lease(1, "ag", GEMINI)]
+        one = {"one_session": {"session": 85}}
+        hot = buckets(gemini_hour=87)
+        self.assertEqual(self.pick(GEMINI, hot, held, **one).wait_reasons,
+                         (f"{GEMINI}: ag: one session at Gemini Models · Five Hour 87% >= 85%",))
+        self.assertEqual(self.pick(AG_SONNET, hot, held, **one).route, AG_SONNET)
+        self.assertEqual(self.pick(GEMINI, buckets(claude_hour=87), held, **one).route, GEMINI)
+        stop = {"stop": {"weekly": 90}}
+        self.assertEqual(self.pick(AG_SONNET, buckets(claude_week=95), **stop).wait_reasons,
+                         (f"{AG_SONNET}: ag: stopped at Claude and GPT models · Weekly 95% >= 90%",))
+        self.assertEqual(self.pick(GEMINI, buckets(claude_week=95), **stop).route, GEMINI)
+        model_stop = {"model_stop": {"gemini-4-neon": {"weekly": 90}}}
+        self.assertIsNone(self.pick(GEMINI, buckets(gemini_week=91), **model_stop).route)
+        self.assertEqual(self.pick(GEMINI, buckets(claude_week=91), **model_stop).route, GEMINI)
+
+    def test_weighted_capacity_counts_every_family_beside_per_family_caps(self):
+        rule = {"capacity": 2, "weights": {"gemini-4-neon/xhigh": 2}}
+        self.assertEqual(self.pick(AG_SONNET, buckets(), [lease(1, "ag", GEMINI)], **rule).wait_reasons,
+                         (f"{AG_SONNET}: ag: capacity 2 used",))
+        self.assertEqual(self.pick(AG_SONNET, buckets(), [], **rule).route, AG_SONNET)
+
+    def test_only_sessions_of_the_family_over_its_bucket_move_and_the_oldest_gets_the_last_call(self):
+        limits = {"ag": {**self.SESSIONS, "one_session": {"session": 85}}}
+        leases = [lease(1, "ag", GEMINI, started=100), lease(2, "ag", GEMINI, started=200),
+                  lease(3, "ag", AG_SONNET, started=300)]
+        over, moves, last = extra_sessions([buckets(gemini_hour=98)], leases, limits, NOW)
+        self.assertEqual(over, {("antigravity", "ag"): "Gemini Models · Five Hour 98% >= 85%"})
+        self.assertEqual([(moved.issue, reason) for moved, reason in moves],
+                         [(2, "ag: one session at Gemini Models · Five Hour 98% >= 85%")])
+        self.assertEqual([(kept.issue, reason) for kept, reason in last],
+                         [(1, "ag: Gemini Models · Five Hour 98% >= 98%")])
+        _, moves, last = extra_sessions([buckets(claude_hour=90)], leases, limits, NOW)
+        self.assertEqual(([moved.issue for moved, _ in moves], last), ([3], []))

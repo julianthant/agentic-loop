@@ -28,6 +28,8 @@ The [architecture rules and check commands](AGENTS.md) apply to each part. Ruff 
 
 Run `fleet serve PROJECT_ROOT [PROJECT_ROOT ...]` to serve GitHub data and lease state from
 one process. See the [tracking API](fleet/tracking/api/README.md) for setup, routes and the stream.
+For a red workflow run, read its jobs through `/api/jobs` and the first matching log lines
+for a failing job through `/api/job-errors`.
 The service reopens the `fleet loop` tab when the loop stops checking and wakes the orchestrator once
 per red staging or production run; `fleet install` writes its launchd entry. See [install](docs/install.md).
 

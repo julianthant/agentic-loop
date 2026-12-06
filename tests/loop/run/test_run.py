@@ -248,7 +248,8 @@ class PartsTest(unittest.TestCase):
 
     def test_the_branch_line_gives_the_branch_and_drops_the_rest(self):
         for line, branch in (("Branch: `task/x`. PR into main.", "task/x"), ("Branch: task/x", "task/x"),
-                             ("Branch: `task/loop/a-b`", "task/loop/a-b"), ("branch:  task/x PR into main", "task/x")):
+                             ("Branch: `task/loop/a-b`", "task/loop/a-b"), ("branch:  task/x PR into main", "task/x"),
+                             ("Branch: task/x. PR into main.", "task/x")):
             with self.subTest(line=line):
                 self.assertEqual(read_ticket(row(body=f"Tier: normal\n{line}\nKind: backend"))[1].branch, branch)
 

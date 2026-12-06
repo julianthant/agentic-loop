@@ -23,6 +23,24 @@ class ArchitectureRulesTest(unittest.TestCase):
                 self.assert_violation("process owner", "fleet/loop/actions.py", source)
                 self.assertEqual([], violations_for(PurePosixPath("fleet/orca/client.py"), source))
 
+    def test_blocking_calls_need_a_timeout(self):
+        for source in (
+            "import subprocess\nsubprocess.run(['git'])",
+            "from subprocess import check_output\ncheck_output(['git'])",
+            "from urllib.request import urlopen\nurlopen('http://x')",
+            "import http.client\nhttp.client.HTTPConnection('x')",
+            "child = make()\nchild.communicate()",
+        ):
+            with self.subTest(source=source):
+                self.assert_violation("unbounded call", "fleet/orca/client.py", source)
+        for source in (
+            "import subprocess\nsubprocess.run(['git'], timeout=5)",
+            "from urllib.request import urlopen\nurlopen('http://x', timeout=5)",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual([], violations_for(PurePosixPath("fleet/orca/client.py"), source))
+        self.assertEqual([], violations_for(PurePosixPath("tests/helper.py"), "import subprocess\nsubprocess.run([])"))
+
     def test_file_over_400_lines(self):
         self.assert_violation("file size", "docs/design.md", "rule\n" * 401)
         self.assertEqual([], violations_for(PurePosixPath("docs/design.md"), "rule\n" * 400))

@@ -167,7 +167,8 @@ environment, so set those in the shell profile.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the tier or route on the lease (a route
   also on the card's Agent field), then restarts the coder on it.
 - `fleet release <n> --reason <text>` posts the reason on the issue, sets the card's Agent state
-  to `Needs you`, and releases the coder and reviewer leases after closing their recorded sessions.
+  to `Needs you`, and releases its advisor, coder and reviewer sessions. Advisor release removes
+  the detached checkout before releasing its lease.
 - `fleet plan start --issue <n>` starts a planner on `roles.planner`.
 - `fleet audit start` starts one lead on `roles.audit_lead` whose brief names the
   `roles.audit_workers` routes.
@@ -191,7 +192,7 @@ none of them. It starts a ready ticket: open, issue type Task or Bug, card in To
 no open blocker, no live lease and no over-ceiling file shared with a live ticket. A Feature
 parent or an untyped issue is never a ticket: the loop does not start it and `fleet start` refuses it. A ticket labelled `later`, or whose card
 Agent state is `Needs you`, is held: the loop never starts it and the roadmap page shows it as Held
-instead of Todo. On an active loop, a held or non-work issue releases its coder lease. Otherwise,
+instead of Todo. On an active loop, a held or non-work issue releases its advisor and then its coder. Otherwise,
 the loop prompts a coder whose lease is 10 minutes old, once, and restarts a coder whose lease is
 15 minutes old. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
 Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and

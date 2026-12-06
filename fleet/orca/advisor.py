@@ -29,7 +29,7 @@ def stop_advisor(orca, dispatch, terminal):
     try:
         orca.stop_worker(dispatch, terminal=terminal)
     except OrcaError as error:
-        if error.code not in TERMINAL_GONE | {"dispatch_not_found"}:
+        if error.code not in TERMINAL_GONE | {"dispatch_not_found", "dispatch_inactive"}:
             raise
         orca.close_terminal(terminal)
 

@@ -11,7 +11,7 @@ import shlex
 import sys
 from pathlib import Path
 
-from fleet.cli.advise import advisor_lock, advisor_paths, release
+from fleet.cli.advise import release
 from fleet.cli.cleanup import leftovers, sample
 from fleet.cli.close_spawned import close_spawned
 from fleet.cli.track import TrackingError, api, session_arguments
@@ -19,6 +19,7 @@ from fleet.cli.watch import FLEET
 from fleet.config.project import ConfigError, load_project
 from fleet.finish import remove_material
 from fleet.github.client import GitHub, GitHubError
+from fleet.loop.run.advisor import advisor_lock, advisor_paths
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import retry_id
 

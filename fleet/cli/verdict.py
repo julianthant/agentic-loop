@@ -4,11 +4,12 @@ import os
 import sys
 from pathlib import Path
 
-from fleet.cli.advise import advisor_lock, escalations
+from fleet.cli.advise import escalations
 from fleet.cli.lease import _issue_number
 from fleet.cli.review import trusted
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.github.client import GitHub, GitHubError
+from fleet.loop.run.advisor import advisor_lock
 from fleet.orca import Orca, OrcaError
 
 

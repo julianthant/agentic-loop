@@ -339,18 +339,6 @@ def prompt(orca, project, action, lease):
         store.mark_prompted(action.issue, action.role)
 
 
-def release(orca, project, lease):
-    session = lease.session
-    try:
-        orca.stop_worker(session.dispatch, terminal=session.terminal)
-    except OrcaError as error:
-        if error.code != "dispatch_inactive":
-            raise
-        orca.close_terminal(session.terminal)
-    with open_project(project.database) as store:
-        return store.delete_lease(lease.issue, lease.role, session=session)
-
-
 def tell_to_hand_off(orca, lease, reason):
     orca.send_text(lease.session.terminal, (
         f"Account over its usage threshold ({reason}); it keeps only its oldest session. Finish your current step, "

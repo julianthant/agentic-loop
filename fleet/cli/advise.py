@@ -1,11 +1,9 @@
 """Ask the next-tier advisor, which keeps its lease for follow-ups."""
 
-import json
 import os
 import re
 import sys
 from dataclasses import asdict
-from pathlib import Path
 from time import time
 from uuid import uuid4
 
@@ -17,12 +15,11 @@ from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
 from fleet.loop.run.actions import Seat, launch_worker, session_lines, worker_request, worker_start_key
+from fleet.loop.run.advisor import advisor_lock, advisor_paths, read_pending, release_advisor, save_pending
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.inputs import ticket_kind
 from fleet.orca import Orca, OrcaError
-from fleet.orca.adapter import retry_id
-from fleet.orca.advisor import prepare_checkout, remove_checkout, stop_advisor
-from fleet.orca.custody import host_lock
+from fleet.orca.advisor import prepare_checkout
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 WAITING = 75
@@ -54,10 +51,6 @@ def run(args):
             return advise(args, owner)
     except (TrackingError, OrcaError, AccountsStoreError, ConfigError, GitHubError, OSError, ValueError) as error:
         return fail(str(error))
-
-
-def advisor_lock(repo, number):
-    return host_lock(f"advisor-{retry_id(f'{repo.casefold()}#{number}')}")
 
 
 def advise(args, owner):
@@ -146,43 +139,15 @@ def advisor_seat(store, machine, tier, issue, coder, pending):
     return Seat(seat.account.host, seat.account.account, seat.route, tier)
 
 
-def advisor_paths(db, number):
-    ticket = Path(db).absolute().parent / "tickets" / str(number)
-    return ticket / "advisor", ticket / "advisor-start.json"
-
-
-def read_pending(path):
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-
-
-def save_pending(path, state):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(state), encoding="utf-8")
-    temp.replace(path)
-
-
 def release(orca, advisor, db, where):
-    checkout, pending_file = advisor_paths(db, where["number"])
-    pending = read_pending(pending_file)
-    if not (advisor or pending):
-        return False
-    session = advisor["session"] if advisor else pending.get("session")
-    if not session:
-        raise TrackingError("advisor launch is unresolved; retry the original request before releasing it")
-    owner = {key: session[key] for key in ("dispatch", "terminal")}
-    if advisor and advisor["stage"] != "Releasing":
-        api("leases", {"action": "stage", "role": "advisor", "stage": "Releasing",
-                       "commit": advisor["commit"], **owner}, **where)
-    stop_advisor(orca, owner["dispatch"], owner["terminal"])
-    remove_checkout(checkout)
-    pending_file.unlink(missing_ok=True)
-    if advisor:
-        api("leases", {"action": "delete", "role": "advisor", **owner}, **where)
-    return True
+    def write(current, action, **fields):
+        api("leases", {"action": action, "role": "advisor", "dispatch": current.session.dispatch,
+                       "terminal": current.session.terminal, **fields}, **where)
+        return True
+
+    return release_advisor(orca, db, where["number"], lease(advisor) if advisor else None,
+                           mark=lambda row: write(row, "stage", stage="Releasing", commit=row.commit),
+                           delete=lambda row: write(row, "delete"))
 
 
 def escalations(comments):

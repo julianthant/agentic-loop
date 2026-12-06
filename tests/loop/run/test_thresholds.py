@@ -61,18 +61,42 @@ class ThresholdMoveTests(LoopCase):
         self.assertEqual(self.moves(self.check())[0][1][:7], "moving:")
         self.assertEqual([prompt["terminal"] for prompt in self.prompts()], ["term_2", "term_2"])
 
-    def test_a_resting_session_keeps_its_lease_so_no_dead_session_restart_takes_over(self):
+    def renew(self, issue):
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.update_lease(issue, "coder", dispatch=f"ctx_{issue}", terminal=f"term_{issue}")
+
+    def kinds(self, result, issue):
+        return [(action["kind"], action["state"]) for action in result["actions"] if action["issue"] == issue]
+
+    def test_a_resting_session_renews_its_own_lease_on_the_loop_prompt_and_is_not_restarted(self):
         self.usage("acct-plus")
         self.check()
-        for _ in range(4):
-            self.clock.now += 5 * 60
-            with open_project(self.project.database, clock=self.clock) as store:  # the kept session works on
-                store.update_lease(1, "coder", dispatch="ctx_1", terminal="term_1")
+        for _ in range(2):
+            self.clock.now += 11 * 60
+            self.renew(1)  # the kept session works on
             result = self.check()
-            self.assertEqual([action["kind"] for action in result["actions"]], ["move"])
-        resting = next(lease for lease in self.leases() if lease.issue == 2)
-        self.assertLess(self.clock.now - resting.updated_at, 6 * 60)
-        self.assertEqual((self.orcas["mac"].workers, len(self.prompts())), ([], 1))
+            self.assertIn(("prompt", "started"), self.kinds(result, 2))
+            self.renew(2)  # the resting session answers the lease prompt itself
+        self.clock.now += 5 * 60
+        self.renew(1)
+        result = self.check()
+        self.assertEqual([kind for kind, _ in self.kinds(result, 2)], ["move"])
+        lease_prompts = [p for p in self.prompts() if p["terminal"] == "term_2" and "lease update now" in p["text"]]
+        self.assertEqual((len(lease_prompts), self.orcas["mac"].workers), (2, []))
+
+    def test_a_session_that_dies_while_resting_is_restarted_only_on_a_seat_the_cap_allows(self):
+        self.usage("acct-plus")
+        self.check()
+        self.clock.now += 16 * 60
+        self.renew(1)
+        [(kind, state)] = self.kinds(self.check(), 2)
+        self.assertEqual(kind, "restart")
+        self.assertTrue(state.startswith("waiting: ") and "acct-plus: one session at 5-hour 87% >= 85%" in state,
+                        state)
+        self.usage("acct-plus", "acct-spare")
+        self.assertEqual(self.kinds(self.check(), 2)[0][0], "restart")
+        restarted = next(lease for lease in self.leases() if lease.issue == 2)
+        self.assertEqual(restarted.session.account, "acct-spare")
 
     def test_at_98_percent_the_kept_session_is_told_once_to_write_its_handoff(self):
         self.usage("acct-plus", "acct-spare", session=98)

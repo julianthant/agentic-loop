@@ -39,10 +39,9 @@ Orca supplies `ORCA_TERMINAL_HANDLE`. Use `--db`, `--issue`,
 or `--role` to select the database or row explicitly. The row must exist and its
 dispatch and terminal must match the running session.
 
-Only `fleet lease update`, run by the session, moves a lease's update time, with two exceptions:
+Only `fleet lease update`, run by the session, moves a lease's update time, with one exception:
 when the loop restarts a dead coder it refreshes the lease for the new session, so the next check
-does not find the lease still dead and restart the new session again; and the loop renews the
-lease of a session resting until a seat frees (see usage thresholds).
+does not find the lease still dead and restart the new session again.
 
 ## Session commands
 
@@ -269,8 +268,9 @@ session at 5-hour 87% >= 85%`. When an account crosses its `one_session` thresho
 more sessions, each loop check keeps the oldest and texts every other one to finish its step and
 run `fleet handoff`, which starts the successor on the first free route of the lease's tier. With
 no free route the handoff waits: the session stops working, the ticket rests, and the loop texts
-it again once a seat frees. While it rests the loop renews its lease each check, so the dead-coder
-restart does not take over. No session is stopped mid-step. When the kept session's account reaches
+it again once a seat frees. A resting session still answers the 10-minute lease prompt with
+`fleet lease update`; one that dies while resting is restarted as usual, on a seat the thresholds
+allow. No session is stopped mid-step. When the kept session's account reaches
 98% of a window, the loop texts it once to write its handoff to `roadmap/tickets/<n>/handoff-<role>.md`
 and keep working; a restart brief names that file before the progress file. The loop check lists
 the accounts over the threshold and records a `move` action per session being moved (`moving:` or

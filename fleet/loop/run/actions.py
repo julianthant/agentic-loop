@@ -236,12 +236,8 @@ def tell_to_hand_off(orca, lease, reason):
     orca.send_text(lease.session.terminal, (
         f"Account over its usage threshold ({reason}); it keeps only its oldest session. Finish your current step, "
         "write a handoff with /handoff, then run fleet handoff --file <that handoff>. If it prints waiting:, do no "
-        "more work and end your turn: the loop texts you again when a seat frees."))
-
-
-def renew_resting(project, lease, clock):
-    with open_project(project.database, clock=clock) as store:
-        store.update_lease(lease.issue, lease.role, dispatch=lease.session.dispatch, terminal=lease.session.terminal)
+        "more work and end your turn: the loop texts you again when a seat frees, and you still answer its "
+        "lease prompts with fleet lease update."))
 
 
 def tell_to_write_handoff(orca, lease, reason):

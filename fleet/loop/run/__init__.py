@@ -210,10 +210,6 @@ class Loop:
                 actions.tell_to_hand_off(self.orcas[host], lease, reason)
                 self._moves[dispatch] = free
             self._submit((project.repository, "move", lease.issue, lease.role, dispatch), tell)
-        elif not free:
-            # A resting session is alive but idle, so the loop renews its lease and no dead-session restart takes over.
-            self._submit((project.repository, "rest", lease.issue, lease.role, dispatch),
-                         partial(actions.renew_resting, project, lease, self.clock))
         return {**record, "state": state}
 
     def _last_call(self, project, lease, reason):

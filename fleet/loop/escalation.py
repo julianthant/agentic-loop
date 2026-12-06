@@ -1,5 +1,3 @@
-"""Interpret trusted issue history and task CI for both coder controls and the backstop."""
-
 import re
 from datetime import datetime
 from pathlib import Path
@@ -28,9 +26,8 @@ def escalations(comments):
 
 
 def evidence(comments, runs, *, tier, since, branch, head, workflow):
-    """Count distinct FIX heads and a still-red task CI run on the current branch head."""
     asked = escalations(comments)
-    ruling = 0
+    ruling = fix_ruling = 0
     diagnosis = None
     fixes = {}
     failed = {}
@@ -42,8 +39,10 @@ def evidence(comments, runs, *, tier, since, branch, head, workflow):
         if lines[0].startswith("Ruling:"):
             ruling = at
             diagnosis = None
-            fixes.clear()
             failed.clear()
+            if lines[1:2] == ["Resets: FIX count"]:
+                fix_ruling = at
+                fixes.clear()
         elif (match := FIX.fullmatch(lines[0].strip())) and lines[1:2] == [f"Tier: {tier}"]:
             fixes[match[1]] = at
             if diagnosis is not None:
@@ -65,4 +64,4 @@ def evidence(comments, runs, *, tier, since, branch, head, workflow):
             at = timestamp(latest.get("run_started_at") or latest.get("created_at"))
             if at >= diagnosis:
                 failed[head] = max(failed.get(head, 0), timestamp(latest.get("updated_at")) or at)
-    return ruling, fixes, failed
+    return (ruling, fix_ruling), fixes, failed

@@ -211,9 +211,9 @@ The `later` label and the `Needs you` Agent state hold a ticket. The orchestrato
 The active loop releases the advisor and then the coder on held or non-work issues. Otherwise, it
 prompts a coder whose lease is 10 minutes old, once, and restarts a coder whose lease is
 15 minutes old. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
-The decision list flags three FIX verdicts, three hours without a pushed branch commit, or two
-failed rounds after advice on hard. Each condition gets one item per tier. New commits, coder
-escalations and trusted `Ruling:` comments clear active flags.
+The decision list flags three FIX verdicts, three hours without a pushed branch commit, or two failed rounds after advice on hard.
+Each condition gets one item per tier. New commits, coder escalations and trusted `Ruling:` comments reset the no-commit and after-advice flags.
+The FIX flag survives pushes and escalations. A trusted `Ruling:` comment with exactly `Resets: FIX count` on line two clears it and restarts the count.
 Closed tickets release any remaining leases. When a linked PR merged, the loop also sets the card Done,
 clears its agent fields, and uses the cleanup proof to remove published worktrees and report any it keeps.
 

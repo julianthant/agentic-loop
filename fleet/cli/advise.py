@@ -72,12 +72,12 @@ def advise(args, owner):
         released = release(Orca(timeout=10), old, args.db, where)
         print(f"#{number} advisor released" if released else f"#{number} has no advisor")
         return 0
-    if promote.due(issue, coder, repo):
-        return promote.handoff(args, owner, issue, coder, locked=True)
     if args.commit is None and args.verb == "escalate":
         args.commit = git(worktree(), "rev-parse", "--verify", "HEAD")
     if not args.commit or not SHA.fullmatch(args.commit):
         return fail("give the full 40-character head SHA and --reason, or --done")
+    if promote.due(issue, coder, repo, args.commit):
+        return promote.handoff(args, owner, issue, coder, locked=True)
     tier = NEXT_TIER.get(coder["session"]["tier"])
     if tier is None:
         return fail(f"#{number}'s coder has no next tier for advice")

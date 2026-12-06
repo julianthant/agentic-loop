@@ -18,17 +18,17 @@ from fleet.store.accounts import AccountsStore
 TRANSITION = "Transition: hard"
 
 
-def due(issue, coder, repo, *, projects=None, runs=None):
+def due(issue, coder, repo, commit):
     if coder["session"]["tier"] != "normal":
         return False
     comments = trusted(issue.get("comments") or [])
     if not any(row["body"].startswith("Diagnosis: round ") for row in comments):
         return False
-    projects = api("projects") if projects is None else projects
+    projects = api("projects")
     project = next((p for p in projects if p["repository"] == repo), None)
     if project is None:
         raise TrackingError(f"tracking does not serve {repo}")
-    runs = api("runs", repo=repo) if runs is None else runs
+    runs = api("runs", repo=repo)
     if runs.get("stale") or not isinstance(runs.get("data"), dict):
         raise TrackingError("tracking has no fresh workflow runs")
     _, info = read_ticket(issue)
@@ -36,7 +36,8 @@ def due(issue, coder, repo, *, projects=None, runs=None):
     head = None if heads.get("stale") else (heads.get("data") or {}).get(info.branch)
     _, _, failed = evidence(comments, runs["data"].values(), tier="normal",
                             since=coder.get("tier_started_at") or coder["started_at"],
-                            branch=info.branch, head=head, workflow=project["task_ci_workflow"])
+                            branch=info.branch, head=head if head == commit else None,
+                            workflow=project["task_ci_workflow"])
     return len(failed) >= AFTER_ADVICE
 
 

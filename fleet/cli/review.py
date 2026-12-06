@@ -57,7 +57,7 @@ def review(args, owner):
         return fail(f"this session does not hold the coder lease for #{number}")
     tier = coder["session"]["tier"]
     comments = trusted(issue.get("comments") or [])
-    if promote.due(issue, coder, repo):
+    if promote.due(issue, coder, repo, commit):
         return promote.handoff(args, owner, issue, coder)
     verdict = next((c["body"].splitlines()[0] for c in comments
                     if re.match(rf"REVIEW VERDICT: (PUSH|FIX) {commit}\s*$", c["body"].splitlines()[0])), None)

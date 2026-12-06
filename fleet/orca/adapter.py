@@ -170,8 +170,10 @@ class Orca:
     def _active_account(self, agent):
         listing = self.call("account", "list")
         entry = listing.get(agent) or {}
-        # Antigravity reports no active account, only the selection it restores at launch.
-        return entry.get("activeAccountId") or entry.get("selectedAccountId")
+        # Antigravity launches with its selection, which may differ from or replace the active account.
+        if entry.get("restoresSelectionAtLaunch") or not entry.get("activeAccountId"):
+            return entry.get("selectedAccountId")
+        return entry.get("activeAccountId")
 
     def _select_account(self, agent, account):
         self.call("account", "select", "--agent", agent, "--account", account)

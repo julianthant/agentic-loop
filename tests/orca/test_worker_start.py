@@ -43,8 +43,8 @@ class WorkerStartRefusalTest(unittest.TestCase):
         self.assertIsNone(caught.exception.request)
 
 
-def antigravity(selected):
-    return ok({"antigravity": {"activeAccountId": None, "selectedAccountId": selected,
+def antigravity(selected, signed_in=None):
+    return ok({"antigravity": {"activeAccountId": signed_in, "selectedAccountId": selected,
                                "restoresSelectionAtLaunch": True}})
 
 
@@ -71,4 +71,18 @@ class AntigravitySelectionTest(unittest.TestCase):
     def test_a_listing_with_neither_field_still_refuses(self):
         runner = Runner(ok({"antigravity": {"activeAccountId": None}}))
         with self.assertRaisesRegex(OrcaError, "no active account selection"):
+            self.start(runner)
+
+    def test_a_diverged_signed_in_account_does_not_hide_the_selection(self):
+        runner = Runner(antigravity("previous", signed_in="target"), ok({}), antigravity("target", signed_in="target"),
+                        ok({"dispatchId": "ctx_1", "effects": [{"kind": "terminal", "role": "agent", "id": "t1"}]}),
+                        ok({}), antigravity("previous", signed_in="target"), ok({}))
+        self.start(runner)
+        selections = [argv[argv.index("--account") + 1] for argv in runner.calls if argv[2] == "select"]
+        self.assertEqual(selections, ["target", "previous"])
+
+    def test_confirmation_reads_the_selection_not_the_signed_in_account(self):
+        runner = Runner(antigravity("previous", signed_in="other"), ok({}), antigravity("other", signed_in="target"),
+                        ok({}), antigravity("previous", signed_in="target"))
+        with self.assertRaisesRegex(OrcaError, "account selection did not match"):
             self.start(runner)

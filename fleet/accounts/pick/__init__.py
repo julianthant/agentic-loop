@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from time import time
 
-from fleet.store.accounts import AccountKey, stale_reason
+from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey, stale_reason
 
 LEASE_DEAD_AGE = 15 * 60
 WINDOW_NAMES = {"session": "5-hour", "weekly": "weekly"}
@@ -75,6 +75,8 @@ def pick_seat(
 
 def account_limit(account, route, now):
     """Why a lease's account is at its limit for the route's model family (a hold or a 100% window), or None."""
+    if account.reason == SIGN_IN_REQUIRED:
+        return SIGN_IN_REQUIRED
     if account.quota_until is not None and now < account.quota_until:
         return "quota hold"
     windows = _windows_for_family(account.windows, model_family(route))[0]
@@ -126,6 +128,8 @@ def _windows_for_family(windows, family):
 
 
 def _availability_blocker(account, route_windows, scoped, now):
+    if account.reason == SIGN_IN_REQUIRED:
+        return SIGN_IN_REQUIRED
     if account.quota_until is not None and now < account.quota_until:
         return "quota hold"
     if any(window.exhausted(now) for window in route_windows):

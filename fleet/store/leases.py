@@ -179,6 +179,18 @@ class ProjectStore:
                 astuple(session),
             )
 
+    def restart_session(self, lease, session):
+        """Transfer a lease only while the worker being replaced still owns it."""
+        with self._connection:
+            result = self._connection.execute(
+                """UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?,
+                       restarts = restarts + 1, updated_at = ?, prompted_at = NULL
+                   WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ? AND restarts = ?""",
+                (*astuple(session), self._clock(), lease.issue, lease.role, lease.session.dispatch,
+                 lease.session.terminal, lease.restarts),
+            )
+            return result.rowcount == 1
+
     def _record_spawned(self, issue, session, owner):
         # This write is in the same transaction as the spawned lease's open or replacement.
         self._connection.execute(
@@ -203,9 +215,14 @@ class ProjectStore:
             (previously,),
         )
 
-    def delete_lease(self, issue, role):
+    def delete_lease(self, issue, role, *, session=None):
+        match = "issue = ? AND role = ?"
+        values = (issue, role)
+        if session is not None:
+            match += " AND dispatch = ? AND terminal = ?"
+            values += (session.dispatch, session.terminal)
         with self._connection:
-            self._connection.execute("DELETE FROM leases WHERE issue = ? AND role = ?", (issue, role))
+            return self._connection.execute(f"DELETE FROM leases WHERE {match}", values).rowcount == 1
 
     def list_leases(self):
         rows = self._connection.execute("SELECT * FROM leases ORDER BY issue, role").fetchall()

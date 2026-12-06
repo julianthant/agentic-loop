@@ -43,6 +43,7 @@ class FakeTracking:
         self.leases = [lease_row("coder", CODER)]
         self.comments = []
         self.body = "Kind: backend\nTier: normal"
+        self.heads = {"task/14": SHA}
         self.runs = {1: {"head_sha": SHA, "path": ".github/workflows/ci.yml", "run_number": 1,
                          "status": "completed", "conclusion": "success", "html_url": "https://github.test/r/1"}}
         self.accounts = [{"key": {"host": "mac", "agent": agent, "account": f"{agent[:2]}1"}, "available": True,
@@ -72,6 +73,7 @@ class FakeTracking:
                                                         "comments": self.comments}},
             "projects": lambda: [{"repository": REPO, "task_ci_workflow": "ci.yml"} | self.project],
             "runs": lambda: {"stale": False, "data": {str(key): run for key, run in self.runs.items()}},
+            "heads": lambda: {"stale": False, "data": self.heads},
             "accounts": lambda: {"usage": self.accounts},
             "leases": lambda: rows,
         }[route]()

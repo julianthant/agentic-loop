@@ -69,3 +69,18 @@ class BackstopTest(LoopCase):
         self.assertEqual(self.leases()[0].session, self.session)
         self.comment("Ruling: narrow the test")
         self.assertEqual(self.flags(), [])
+
+    def test_a_green_branch_head_clears_earlier_red_ci_for_the_hard_backstop(self):
+        self.start("hard")
+        self.comment("Escalation 1: tests keep failing")
+        self.comment("Diagnosis: round 1\nTier: top\n\nCause.")
+        at = datetime.fromtimestamp(self.clock(), timezone.utc).isoformat()
+        run = {"path": ".github/workflows/ci.yml", "head_branch": "task/a", "created_at": at,
+               "status": "completed", "conclusion": "failure"}
+        self.tracking.workflow_runs = {
+            1: run | {"run_number": 1, "head_sha": "b" * 40},
+            2: run | {"run_number": 2, "head_sha": "c" * 40},
+            3: run | {"run_number": 3, "head_sha": "a" * 40, "conclusion": "success"},
+        }
+        self.assertEqual(self.flags(), [])
+        self.assertEqual(self.leases()[0].session, self.session)

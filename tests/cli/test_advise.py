@@ -107,6 +107,7 @@ class AdviseCommandTest(AdviseCase):
             "head_sha": "c" * 40, "head_branch": "task/14", "conclusion": "failure",
             "created_at": datetime.fromtimestamp(start + 3, timezone.utc).isoformat(),
         }
+        self.tracking.heads["task/14"] = "c" * 40
         coder["restarts"] = 5
         with patch("fleet.cli.promote.GitHub", self.github), chdir(self.coder):
             code, output = self.invoke("review", SHA)
@@ -129,6 +130,7 @@ class AdviseCommandTest(AdviseCase):
         ])
         red = self.tracking.runs[1] | {"head_sha": "b" * 40, "head_branch": "task/14",
                                       "conclusion": "failure", "created_at": now}
+        self.tracking.heads["task/14"] = "b" * 40
         self.tracking.runs.update({2: red, 3: red | {"run_attempt": 2}, 4: red | {
             "head_sha": "c" * 40, "head_branch": "task/other",
         }})
@@ -136,6 +138,24 @@ class AdviseCommandTest(AdviseCase):
         self.assertEqual(code, 0, output)
         self.assertEqual((coder["session"]["tier"], coder["escalations"]), ("normal", 1))
         self.assertIsNotNone(self.tracking.lease("reviewer"))
+
+    def test_green_head_supersedes_red_ci_on_earlier_heads_before_review(self):
+        coder = self.tracking.lease("coder")
+        coder["session"]["tier"] = "normal"
+        now = datetime.fromtimestamp(coder["started_at"] + 1, timezone.utc).isoformat()
+        self.assertEqual(self.ask()[0], 0)
+        self.tracking.comments.append(comment("Diagnosis: round 1\nTier: hard\n\nCause") | {"created_at": now})
+        run = self.tracking.runs[1] | {"head_branch": "task/14", "created_at": now}
+        self.tracking.runs.update({
+            1: run | {"run_number": 3},
+            2: run | {"head_sha": "b" * 40, "conclusion": "failure"},
+            3: run | {"head_sha": "c" * 40, "conclusion": "failure", "run_number": 2},
+        })
+        with patch("fleet.cli.promote.GitHub", self.github), chdir(self.coder):
+            code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0, output)
+        self.assertEqual((coder["session"]["tier"], coder["escalations"]), ("normal", 1))
+        self.assertEqual(self.tracking.lease("reviewer")["commit"], SHA)
 
     def test_top_coder_cannot_start_an_advisor(self):
         self.tracking.leases[0]["session"]["tier"] = "top"

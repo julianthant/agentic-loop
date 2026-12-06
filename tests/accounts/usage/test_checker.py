@@ -66,21 +66,22 @@ class CheckerTest(TestCase):
         self.assertFalse(hold_for_quota(self.store, self.key, resets_at=60, now=60))
 
     def test_hold_ends_when_a_later_reading_shows_the_window_reset(self):
-        def read(used):
-            return lambda host: {("codex", "example"): UsageReading(30, (UsageWindow("session", used, 500),))}
+        def read(used, observed=30, reset=500):
+            return lambda host: {("codex", "example"): UsageReading(observed, (UsageWindow("session", used, reset),))}
 
         check_accounts(self.store, self.config, read_host=read(10), now=20)
         hold_for_quota(self.store, self.key, resets_at=3600, now=25)
         check_accounts(self.store, self.config, read_host=read(100), now=31)
         self.assertEqual("quota hold", self.store.list_accounts(now=32)[0].reason)
-        later = lambda host: {("codex", "example"): UsageReading(40, (UsageWindow("session", 5, 900),))}
-        check_accounts(self.store, self.config, read_host=later, now=41)
+        check_accounts(self.store, self.config, read_host=read(5, 40, 900), now=41)
         row, = self.store.list_accounts(now=42)
         self.assertTrue(row.available)
         self.assertIsNone(row.quota_until)
 
     def test_an_old_reading_names_its_age_and_is_never_free(self):
-        read = lambda host: {("codex", "example"): UsageReading(10, (UsageWindow("session", 1, None),))}
+        def read(host):
+            return {("codex", "example"): UsageReading(10, (UsageWindow("session", 1, None),))}
+
         check_accounts(self.store, self.config, read_host=read, now=20)
         row, = self.store.list_accounts(now=10 + 20 * 60)
         self.assertFalse(row.available)

@@ -13,7 +13,9 @@ from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
 
 ROUTE = "codex/gpt-sol/medium"
 MACHINE = {"tiers": {"normal": [ROUTE], "hard": ["claude/opus/medium"]}, "limits": {}, "roles": {},
-           "accounts": {"local_host": "mac"}}
+           "accounts": {"local_host": "mac", "acct-pc": {"agent": "codex", "hosts": ["pc"]},
+                        **{f"acct-{name}": {"agent": "codex", "hosts": ["mac"]}
+                           for name in ("mac", "mac-2", "plus", "spare")}}}
 REPO = "example-org/example-app"
 
 

@@ -50,18 +50,14 @@ class FakeOrca:
             before_start()
         if request not in self.starts:
             number = len(self.workers) + 1
-            started = {"dispatch": f"ctx_{number}", "terminal": f"term_{number}"}
             ran_on = self.ran_on.pop(0) if self.ran_on else account
+            started = {"dispatch": f"ctx_{number}", "terminal": f"term_{number}", "account": ran_on}
             self.workers.append({"dispatchId": started["dispatch"], "terminal": started["terminal"],
-                                 "run": run, "account": account, "ran_on": ran_on, "worktree": worktree, "agent": agent, "model": model,
+                                 "run": run, "account": account, "worktree": worktree, "agent": agent, "model": model,
                                  "effort": effort, "state": "ready"})
             self.titles[started["terminal"]] = title
             self.starts[request] = started
         return dict(self.starts[request])
-
-    def worker_account(self, agent, terminal):
-        self.record("worker_account", agent=agent, terminal=terminal)
-        return next((worker["ran_on"] for worker in self.workers if worker["terminal"] == terminal), None)
 
     def send_text(self, terminal, text):
         self.record("send_text", terminal=terminal, text=text)

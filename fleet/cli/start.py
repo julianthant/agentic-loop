@@ -10,7 +10,7 @@ from pathlib import Path
 from time import time
 
 from fleet.accounts.pick import account_route, pick_seat
-from fleet.accounts.usage import check_accounts
+from fleet.accounts.usage import check_accounts, configured_usage
 from fleet.cli.loop import projects_at
 from fleet.config.machine import check_route, config_dir, load_machine, orca_target
 from fleet.config.project import ConfigError
@@ -134,7 +134,8 @@ def pick(c, tier, kind, *, override=None, replacing=None, hosts=None):
     with open_project(c.project.database) as store:
         # shortcut: counts this project's leases only; read every served project's when one host runs several.
         seats = [lease for lease in store.list_leases() if (lease.issue, lease.role) != replacing]
-    free = [account for account in c.accounts.list_accounts(now=now) if account.key.host in (hosts or (c.host,))]
+    free = [account for account in configured_usage(c.accounts, c.machine, now=now)
+            if account.key.host in (hosts or (c.host,))]
     seat = pick_seat(tier, kind, "coder", c.machine["tiers"], free, seats, now=now, limits=c.machine["limits"],
                      override=override)
     if seat.route is None:
@@ -155,7 +156,7 @@ def start(c, number, route=None, host=None):
         raise Waiting(reason)
     # A start needs its own claim token, as the loop's do: the card's claim and Orca's request key carry it.
     # A rerun after a crash reuses the claim on the card, so Orca replays the first worker.
-    seat = actions.claimed_seat(info.agent, c.accounts.list_accounts(), ticket.tier, c.machine["limits"])
+    seat = actions.claimed_seat(info.agent, configured_usage(c.accounts, c.machine), ticket.tier, c.machine["limits"])
     if seat is not None and seat.host not in c.project.hosts:
         raise Refused("this ticket's start is already claimed on a host the project no longer names")
     if seat is None or host not in (None, seat.host) or (

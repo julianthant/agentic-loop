@@ -6,7 +6,7 @@ from threading import Lock
 from time import time
 
 from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
-from fleet.accounts.usage import check_accounts
+from fleet.accounts.usage import check_accounts, configured_usage
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork
 from fleet.loop.mail import check_mail
@@ -92,7 +92,7 @@ class Loop:
         # A start or restart still running holds its seat although its lease may not exist yet.
         self._in_flight = {key: seat for key, seat in self._in_flight.items() if self.jobs.state(key) != "idle"}
         seats += self._in_flight.values()
-        accounts = self.accounts.list_accounts(now=now)
+        accounts = configured_usage(self.accounts, self.machine, now=now)
         over, extra, last = extra_sessions(accounts, [lease for leases in project_leases.values() for lease in leases],
                                      self.machine["limits"], now)
         moves = {(lease.repository, lease.issue, lease.role): reason for lease, reason in extra}
@@ -124,7 +124,7 @@ class Loop:
             switches = self._switch_limited(project, rows, project_leases[project.repository], seats, accounts, now)
             switching[project.repository] = {record["issue"] for record in switches}
             records += switches
-        accounts = self.accounts.list_accounts(now=now)  # a limit seen on a screen is now held
+        accounts = configured_usage(self.accounts, self.machine, now=now)  # a screen limit is now held
         for project, rows in prepared:
             records += self._check_project(project, rows, project_leases[project.repository], seats, accounts,
                                            switching[project.repository], moves, last_calls, now)
@@ -161,7 +161,7 @@ class Loop:
             reason = actions.switch_reason(self.orcas[session.host], self.accounts, lease, account, now,
                                            dead=now - lease.updated_at >= DEAD_AGE)
             if reason:
-                accounts[:] = self.accounts.list_accounts(now=now)
+                accounts[:] = configured_usage(self.accounts, self.machine, now=now)
                 records.append(self._switch(project, lease, info, reason, seats, accounts, now))
         return records
 

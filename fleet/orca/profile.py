@@ -4,13 +4,14 @@ import json
 from pathlib import PurePath
 from time import sleep
 
-# The agent's profile is the config directory in its process environment; only Claude's is read today.
-PROFILE_VARIABLES = {"claude": "CLAUDE_CONFIG_DIR"}
-
-# Prints a JSON list of the values of argv[2] in every process whose environment names terminal argv[1].
+# Only print Claude's config directories for the terminal Orca just started.
 PROBE = """import ctypes, ctypes.util, json, os, subprocess, sys
-mark, name = ('ORCA_TERMINAL_HANDLE=' + sys.argv[1]).encode(), (sys.argv[2] + '=').encode()
+mark, name = ('ORCA_TERMINAL_HANDLE=' + sys.argv[1]).encode(), b'CLAUDE_CONFIG_DIR='
 def linux(pid):
+    with open('/proc/%d/cmdline' % pid, 'rb') as file:
+        exe = file.read().split(b'\\0', 1)[0]
+    if os.path.basename(exe) != b'claude':
+        return []
     with open('/proc/%d/environ' % pid, 'rb') as file:
         return file.read().split(b'\\0')
 def darwin(pid):
@@ -23,6 +24,8 @@ def darwin(pid):
         return []
     raw = buffer.raw[:size.value]
     words = [word for word in raw[4:].split(b'\\0') if word]
+    if len(words) < 2 or os.path.basename(words[1]) != b'claude':
+        return []
     return words[1 + int.from_bytes(raw[:4], sys.byteorder):]
 if sys.platform == 'darwin':
     pids, read = subprocess.run(['ps', '-ax', '-o', 'pid='], capture_output=True, text=True).stdout.split(), darwin
@@ -38,10 +41,6 @@ for pid in pids:
         found.update(word[len(name):].decode(errors='replace') for word in words if word.startswith(name))
 print(json.dumps(sorted(found)))
 """
-
-
-def probe_argv(terminal, agent):
-    return ["python3", "-c", PROBE, terminal, PROFILE_VARIABLES[agent]]
 
 
 def read_profiles(output):
@@ -70,15 +69,10 @@ def probe_account(entry, profiles):
     return accounts.pop() if len(accounts) == 1 else "unlisted"
 
 
-def worker_account(orca, agent, terminal, attempts=5):
-    """Read the profile of the agent in terminal on orca's host, waiting a little for the process to appear.
-
-    Only Claude's profile is read; other agents launch on the selection start_worker confirmed under the host lock.
-    """
-    if agent not in PROFILE_VARIABLES:
-        return None
-    argv = probe_argv(terminal, agent)
-    for attempt in range(attempts):
+def claude_account(orca, terminal):
+    """Read Claude's account on Orca's host, waiting briefly for its process to appear."""
+    argv = ["python3", "-c", PROBE, terminal]
+    for attempt in range(5):
         if attempt:
             sleep(1)
         if orca.environment in (None, "local"):
@@ -87,5 +81,5 @@ def worker_account(orca, agent, terminal, attempts=5):
             code, output = orca.terminal_output(argv, orca.timeout)
         profiles = read_profiles(output) if code == 0 else None
         if profiles:
-            return probe_account(orca.call("account", "list").get(agent) or {}, profiles)
+            return probe_account(orca.call("account", "list").get("claude") or {}, profiles)
     return None

@@ -113,7 +113,7 @@ class FakeOrca:
         before_start()
         self.starts.append(start)
         number = len({entry["request"] for entry in self.starts})
-        return {"dispatch": f"ctx_reviewer{number}", "terminal": f"pane-reviewer{number}"}
+        return {"dispatch": f"ctx_reviewer{number}", "terminal": f"pane-reviewer{number}", "account": start["account"]}
 
     def stop_worker(self, dispatch, *, terminal=None):
         self.stopped.append(dispatch)

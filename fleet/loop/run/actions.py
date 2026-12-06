@@ -21,7 +21,7 @@ from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey
 LIMIT_SCREEN = re.compile(r"usage limit|hit your limit|limit reached|quota exceeded|out of credits", re.IGNORECASE)
 LIMIT_LINES = 15
 QUOTA_HOLD = 60 * 60
-SIGN_IN_COOLDOWN = 30 * 60  # a launch that failed at sign-in keeps its account out this long, readings or not
+SIGN_IN_COOLDOWN = 30 * 60
 
 
 class SignInRefused(OrcaError):
@@ -65,11 +65,8 @@ def read_claim(agent):
     return tuple(words[1:]) if len(words) == 5 and words[0] == "claim" else None
 
 
-def claimed_seat(agent, accounts, tier, limits=None):
-    """The seat an earlier, unfinished start claimed on the card, so a rerun records the worker's seat; else None.
-
-    A claimed account that left the configuration, or whose limit now allows the route no sessions, is no seat.
-    """
+def claimed_seat(agent, accounts, tier, limits):
+    """The configured seat an unfinished start claimed, if it still allows sessions."""
     claim = read_claim(agent)
     if claim is None:
         return None
@@ -77,7 +74,7 @@ def claimed_seat(agent, accounts, tier, limits=None):
     for account in accounts:
         if (account.key.host, account.key.agent) == (host, route.split("/")[0]) and \
                 account_tag(account.key.account) == tag:
-            if zero_sessions((limits or {}).get(account.key.account, {}), route):
+            if zero_sessions(limits.get(account.key.account, {}), route):
                 return None
             return Seat(host, account.key.account, route, tier, token)
     return None  # the claimed account is gone from the configuration: claim again
@@ -199,25 +196,23 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
             started = orca.start_worker(
                 worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
                 account=account, run=run, brief=brief, title=f"{title} · {model}", request=issued,
-                before_start=reserve, **({"reselect": True} if attempt else {}),
+                before_start=reserve, reselect=attempt > 0,
             )
         except OrcaError as error:
             if error.refused:
                 note_worker_refusal(accounts, request)
                 if sign_in_refused(str(error)) or sign_in_refused((error.code or "").replace("_", " ")):
-                    now = time()
-                    accounts.record_sign_in_hold(account_key(seat), now=now, until=now + SIGN_IN_COOLDOWN)
-                    raise SignInRefused(SIGN_IN_REQUIRED) from error
+                    accounts.record_sign_in_hold(account_key(seat), until=time() + SIGN_IN_COOLDOWN)
             raise
-        ran_on = orca.worker_account(agent, started["terminal"])
-        if ran_on in (None, account):  # None: this agent's profile cannot be read; its selection was confirmed
+        ran_on = started["account"]
+        if ran_on == account:
             return LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route,
                                 seat.tier)
         refuse_misrouted(orca, accounts, request, started, intent | {"ran_on": ran_on})
         # The refusal takes the next request key; selecting again rewrites the selection the launch ignored.
         issued = worker_request(accounts, request)
         key = worker_start_key(issued)
-    failure = OrcaError(f"the worker ran on another account than {seat.account} twice; both were stopped")
+    failure = OrcaError("Fleet could not verify the leased account for either worker. Both workers were stopped.")
     failure.refused = True
     raise failure
 

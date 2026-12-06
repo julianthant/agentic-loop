@@ -101,6 +101,10 @@ def worker_request(accounts, request):
     return request if not count else f"{request}:retry:{count}"
 
 
+def worker_start_key(issued):
+    return f"worker_start:{retry_id(issued)}"
+
+
 def note_worker_refusal(accounts, request):
     kind = _refusal_kind(request)
     prior = accounts.check_state(kind)["result"] or {}
@@ -161,7 +165,7 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
         # The terminal is the loop tab recorded now, not the one saved on an earlier request.
         orca.coordinator = coordinator(accounts) or current
     issued = worker_request(accounts, request)
-    key = f"worker_start:{retry_id(issued)}"
+    key = worker_start_key(issued)
     saved = accounts.check_state(key)["result"]
     if saved:
         if (saved["run"], saved["host"]) != (run, seat.host):

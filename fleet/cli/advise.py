@@ -16,7 +16,7 @@ from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
-from fleet.loop.run.actions import Seat, launch_worker, session_lines, worker_request
+from fleet.loop.run.actions import Seat, launch_worker, session_lines, worker_request, worker_start_key
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.inputs import ticket_kind
 from fleet.orca import Orca, OrcaError
@@ -129,7 +129,7 @@ def advise(args, owner):
 def advisor_seat(store, machine, tier, issue, coder, pending):
     if pending:
         requested = worker_request(store, pending["key"])
-        saved = store.check_state(f"worker_start:{requested}")["result"]
+        saved = store.check_state(worker_start_key(requested))["result"]
         if saved:
             return Seat(saved["host"], saved["account"], saved["route"], saved["tier"])
     check_accounts(store, machine)

@@ -139,6 +139,8 @@ class AdviseCommandTest(AdviseCase):
 
         with patch.object(self.orca, "start_worker", side_effect=lose_receipt):
             self.assertEqual(self.ask()[0], 1)
+        for row in self.tracking.accounts:
+            row["available"] = False
         self.assertEqual(self.ask()[0], 0)
         first, second, retry = [s["request"] for s in self.orca.starts]
         self.assertNotEqual(first, second)

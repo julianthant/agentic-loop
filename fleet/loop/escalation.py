@@ -1,5 +1,3 @@
-"""Interpret trusted issue history and task CI for both coder controls and the backstop."""
-
 import re
 from datetime import datetime
 from pathlib import Path
@@ -28,7 +26,6 @@ def escalations(comments):
 
 
 def evidence(comments, runs, *, tier, since, branch, head, workflow):
-    """Return the latest rulings (any, FIX), distinct FIX heads and post-advice failures."""
     asked = escalations(comments)
     ruling = fix_ruling = 0
     diagnosis = None

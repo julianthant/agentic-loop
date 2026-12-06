@@ -1,5 +1,3 @@
-"""Surface stuck tickets without changing the coder's seat, lease or card."""
-
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import AFTER_ADVICE, evidence, trusted
 from fleet.loop.run.inputs import TrackingError
@@ -11,8 +9,12 @@ FIX_LIMIT = 3
 
 def publish_backstop(accounts, repository, flags):
     DecisionsStore(accounts.path).sync_backstop(repository, (
-        Decision(f"{repository}#{row['issue']}:{row['tier']}:{row['condition']}", "stuck", repository,
-                 f"#{row['issue']} {row['reason']}", f"https://github.com/{repository}/issues/{row['issue']}", row["at"])
+        Decision(
+            f"{repository}#{row['issue']}:{row['tier']}:{row['condition']}"
+            + (f":{row['at']}" if row["condition"] == "fix" else ""),
+            "stuck", repository, f"#{row['issue']} {row['reason']}",
+            f"https://github.com/{repository}/issues/{row['issue']}", row["at"],
+        )
         for row in flags
     ))
 

@@ -13,8 +13,11 @@ batch and sorts each message by type:
 The list lives in the `decisions` table of the accounts database and is served at
 `GET /api/decisions` and as the `decisions` event on the tracking stream. An item leaves when its
 answer has been relayed, or when the sender's Dispatch has ended and Orca refuses the reply.
-The same endpoint includes stuck tickets from the loop's latest check. Resolve those by posting a trusted
-`Ruling:` on the issue. A coder escalation or a new pushed commit also clears the flag.
+The same endpoint includes stuck tickets from the loop's latest check. To clear a FIX decision and
+restart its count, post a trusted `Ruling:` comment on the issue with exactly `Resets: FIX count` on
+line two. The next three FIX verdicts on that tier open a new decision and send a new notification.
+For no-commit and after-advice flags, a trusted `Ruling:`, a coder escalation or a new pushed commit
+still resets the flag.
 
 When the checkout is behind and hits the same pull blocker twice in a row, the loop forwards one pull
 decision for the project to the orchestrator. The loop ignores replies to that item and clears it after

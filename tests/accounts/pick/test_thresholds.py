@@ -87,3 +87,13 @@ class ExtraSessionTests(unittest.TestCase):
         self.assertEqual(over, {("codex", "plus"): "5-hour 87% >= 85%"})
         self.assertEqual([(moved.issue, reason) for moved, reason in moves],
                          [(2, "plus: one session at 5-hour 87% >= 85%")])
+
+    def test_an_uncapped_account_with_a_weekly_rule_keeps_one_session_and_ignores_five_hour_use(self):
+        grok = "grok/grok-4.7/high"
+        limits = {"grok": {"one_session": {"weekly": 94}}}
+        leases = [lease(1, "grok", grok, started=100), lease(2, "grok", grok, started=200),
+                  lease(3, "grok", grok, started=300)]
+        _, moves = extra_sessions([account("grok", "grok", session=99, weekly=94)], leases, limits, NOW)
+        self.assertEqual([moved.issue for moved, _ in moves], [2, 3])
+        over, moves = extra_sessions([account("grok", "grok", session=99, weekly=93)], leases, limits, NOW)
+        self.assertEqual((over, moves), ({}, []))

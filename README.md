@@ -255,7 +255,9 @@ resets. An account without these keys has no thresholds.
   for a model the provider drops to a lesser one past that use.
 - `one_session = { session = 85, weekly = 90 }` drops the account's cap to one live session when
   either window reaches its value. Set it on the plans the rule covers, such as Claude Pro, Codex
-  Plus and Antigravity accounts.
+  Plus and Antigravity accounts. An account with no `sessions` cap, such as Grok, takes
+  `one_session = { weekly = 94 }`: past that every session but the oldest hands off, and the oldest
+  runs until the account reaches its limit.
 - `capacity = 4` with `weights = { "<model>/<effort>" = 2 }` caps the summed weight of the
   account's live sessions; a route with no weight weighs 1.
 

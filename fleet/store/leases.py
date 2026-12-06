@@ -2,7 +2,10 @@ import json
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import astuple, dataclass, field
+from functools import cached_property
 from time import time
+
+from fleet.config.machine import load_machine
 
 
 SCHEMA_VERSION = 3
@@ -99,6 +102,10 @@ class SessionMismatch(StoreError):
     pass
 
 
+class AccountAgentMismatch(SessionMismatch):
+    pass
+
+
 @dataclass(frozen=True)
 class LeaseSession:
     dispatch: str
@@ -165,6 +172,20 @@ class ProjectStore:
         self._connection = connection
         self._clock = clock
 
+    @cached_property
+    def _accounts(self):
+        return load_machine()["accounts"]
+
+    def _account_mismatch(self, account, route):
+        if not account:
+            return False
+        entry = self._accounts.get(account)
+        return isinstance(entry, dict) and entry.get("agent") != route.partition("/")[0]
+
+    def _validate_account(self, session):
+        if self._account_mismatch(session.account, session.route):
+            raise AccountAgentMismatch("The account belongs to a different agent than the lease route.")
+
     @contextmanager
     def owned_lease(self, issue, role, *, dispatch, terminal):
         """Require the current session in the same transaction as its write."""
@@ -180,6 +201,7 @@ class ProjectStore:
             yield row["commit"]
 
     def open_lease(self, issue, role, *, repository, stage, session, commit=None, spawned_by=None):
+        self._validate_account(session)
         now = self._clock()
         with self._connection:
             result = self._connection.execute(
@@ -218,6 +240,7 @@ class ProjectStore:
         self._change(issue, role, "prompted_at = COALESCE(prompted_at, ?)", (self._clock(),))
 
     def replace_session(self, issue, role, session, *, spawned_by=None):
+        self._validate_account(session)
         with self._connection:
             if spawned_by is not None:
                 self._record_spawned(issue, session, spawned_by)
@@ -235,6 +258,7 @@ class ProjectStore:
         )
 
     def promote_coder(self, issue, session, number, reason):
+        self._validate_account(session)
         now = self._clock()
         result = self._connection.execute(
             """UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?,
@@ -265,6 +289,7 @@ class ProjectStore:
 
     def restart_session(self, lease, session):
         """Transfer a lease only while the worker being replaced still owns it."""
+        self._validate_account(session)
         with self._connection:
             result = self._connection.execute(
                 """UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?,
@@ -350,7 +375,7 @@ class ProjectStore:
                 {"dispatch": dispatch, "terminal": terminal, "host": host, "done": bool(done)}
             )
         now = self._clock()
-        return [_lease(row, now, spawned.get(row["issue"], []) if row["role"] == "coder" else []) for row in rows]
+        return [self._lease(row, now, spawned.get(row["issue"], []) if row["role"] == "coder" else []) for row in rows]
 
     def _change(self, issue, role, assignment, values):
         with self._connection:
@@ -361,9 +386,11 @@ class ProjectStore:
                 raise LeaseNotFound(f"No lease for issue {issue} ({role}).")
 
 
-def _lease(row, now, spawned):
-    fields = dict(row)
-    session = LeaseSession(**{
-        name: fields.pop(name) for name in ("dispatch", "terminal", "host", "account", "route", "tier")
-    })
-    return Lease(**fields, session=session, age_seconds=max(0, now - fields["updated_at"]), spawned=spawned)
+    def _lease(self, row, now, spawned):
+        fields = dict(row)
+        if self._account_mismatch(fields["account"], fields["route"]):
+            fields["account"] = ""
+        session = LeaseSession(**{
+            name: fields.pop(name) for name in ("dispatch", "terminal", "host", "account", "route", "tier")
+        })
+        return Lease(**fields, session=session, age_seconds=max(0, now - fields["updated_at"]), spawned=spawned)

@@ -28,10 +28,12 @@ def reroute(c, number, *, tier=None, route=None):
     if lease is None:
         raise Refused(f"#{number} has no coder; use fleet start --route")
     require_run(c.accounts)
-    if route is not None:
-        c.tracking.write_card(c.project.repository, number, "agent", route)
-    # The lease row carries the tier and route, so the loop's later restarts keep the new tier.
-    session = replace(lease.session, tier=tier or lease.session.tier, route=route or lease.session.route)
+    old = lease.session
+    new_route = route or old.route
+    account = old.account if new_route.partition("/")[0] == old.route.partition("/")[0] else ""
+    session = replace(old, tier=tier or old.tier, route=new_route, account=account)
     with open_project(c.project.database) as store:
         store.replace_session(number, "coder", session)
+    if route is not None:
+        c.tracking.write_card(c.project.repository, number, "agent", route)
     return restart(c, number, override=route)

@@ -70,13 +70,15 @@ or force-check conflicts return 409.
 The loop can consume pending requests from the read routes, the stream
 or the shared account store. A result acknowledges only the request it carries.
 
-Lease requests take `action` and `role` (`coder` or `reviewer`). The `open` action
+Lease requests take `action` and `role` (`coder`, `reviewer` or `advisor`). The `open` action
 takes `stage`, optional `commit`, and a `session` object with `dispatch`, `terminal`,
 `host`, `account`, `route` and `tier`. Other actions take the current `dispatch` and
 `terminal`. Use `update` for heartbeat, `prompted` to mark a prompt, `stage` to update
 stage and optional commit, `replace` with a new `session`, `restart` with the
 `previously` observed restart count, and `delete` to remove the row. Only the heartbeat
 advances the update timestamp on an existing lease.
+Reviewer and advisor `open` and `replace` requests can give the owning coder's `dispatch`
+and `terminal` in `spawned_by` to record the worker on the coder's spawned-terminal ledger.
 
 ## Change stream
 

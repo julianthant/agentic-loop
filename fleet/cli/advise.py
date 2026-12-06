@@ -1,0 +1,204 @@
+"""Ask the next-tier advisor, which keeps its lease for follow-ups."""
+
+import os
+import re
+import sys
+from dataclasses import asdict
+from time import time
+from uuid import uuid4
+
+from fleet.accounts.pick import LEASE_DEAD_AGE, pick_seat
+from fleet.accounts.usage import check_accounts
+from fleet.cli.review import SHA, lease, trusted, worktree
+from fleet.cli.track import TrackingError, api, session_arguments
+from fleet.config.machine import config_dir, load_machine
+from fleet.config.project import ConfigError
+from fleet.github.client import GitHub, GitHubError
+from fleet.loop.run.actions import Seat, launch_worker, session_lines, worker_request, worker_start_key
+from fleet.loop.run.advisor import advisor_lock, advisor_paths, read_pending, release_advisor, save_pending
+from fleet.loop.run.binding import require_run
+from fleet.loop.run.inputs import ticket_kind
+from fleet.orca import Orca, OrcaError
+from fleet.orca.advisor import prepare_checkout
+from fleet.store.accounts import AccountsStore, AccountsStoreError
+
+WAITING = 75
+NEXT_TIER = {"normal": "hard", "hard": "top"}
+ESCALATION = re.compile(r"Escalation ([1-9][0-9]{0,18}): ")
+
+
+def add_parser(verbs):
+    parser = verbs.add_parser("advise", help="ask this ticket's next-tier advisor")
+    parser.add_argument("commit", nargs="?", help="the full SHA of the coder's current head")
+    parser.add_argument("--reason", help="one line: what the coder tried and why it is stuck")
+    parser.add_argument("--done", action="store_true", help="release the advisor: the coder needs no more advice")
+    db = os.environ.get("FLEET_DB") or None
+    parser.add_argument("--db", default=db, required=db is None,
+                        help="project database the advisor's lease update names (default: FLEET_DB)")
+    session_arguments(parser, ("repo", "issue"))
+    parser.set_defaults(run_advise=run)
+
+
+def run(args):
+    owner = {"dispatch": os.environ.get("FLEET_DISPATCH_ID"), "terminal": os.environ.get("ORCA_TERMINAL_HANDLE")}
+    if not all(owner.values()):
+        return fail("FLEET_DISPATCH_ID and ORCA_TERMINAL_HANDLE must name this session")
+    if not args.done and not (args.reason and args.reason.strip() and len(args.reason.splitlines()) == 1
+                              and args.commit and SHA.fullmatch(args.commit)):
+        return fail("give the full 40-character head SHA and --reason, or --done")
+    try:
+        with advisor_lock(args.repo, args.issue):
+            return advise(args, owner)
+    except (TrackingError, OrcaError, AccountsStoreError, ConfigError, GitHubError, OSError, ValueError) as error:
+        return fail(str(error))
+
+
+def advise(args, owner):
+    repo, number = args.repo, args.issue
+    where = {"repo": repo, "number": number}
+    issue = {"leases": api("leases", **where)} if args.done else api("issues", **where)["data"]
+    leases = {row["role"]: row for row in issue.get("leases") or []}
+    coder = leases.get("coder")
+    if not coder or {key: coder["session"][key] for key in owner} != owner:
+        return fail(f"this session does not hold the coder lease for #{number}")
+    old = leases.get("advisor")
+    if args.done:
+        released = release(Orca(timeout=10), old, args.db, where)
+        print(f"#{number} advisor released" if released else f"#{number} has no advisor")
+        return 0
+    tier = NEXT_TIER.get(coder["session"]["tier"])
+    if tier is None:
+        return fail(f"#{number}'s coder has no next tier for advice")
+    checkout, pending_file = advisor_paths(args.db, number)
+    comments = trusted(issue.get("comments") or [])
+    closing = old is not None and old["stage"] == "Releasing"
+    round_no = next_round(comments, args.reason, args.commit, retry=old is not None and not closing)
+    if old and not closing and old["age_seconds"] < LEASE_DEAD_AGE:
+        pending_file.unlink(missing_ok=True)  # an earlier start may have opened the lease before its reply was lost
+        url = escalate(repo, number, comments, round_no, args.reason, args.commit)
+        session = old["session"]
+        Orca(timeout=10).send_mail(
+            to=session["terminal"], kind="dispatch", subject=f"Follow-up from the coder for #{number}",
+            body=question(round_no, args.reason, args.commit, url),
+            request=f"fleet:{repo}#{number}:advisor:{session['dispatch']}:round:{round_no}",
+        )
+        print(f"#{number} advisor asked again: {url}")
+        return 0
+    if old:
+        release(Orca(timeout=10), old, args.db, where)
+
+    pending = read_pending(pending_file)
+    if pending and (pending["commit"], pending["reason"]) != (args.commit, args.reason):
+        return fail(f"rerun the pending Escalation {pending['round']} with its original head and reason first")
+    machine = load_machine()
+    store = AccountsStore(config_dir() / "accounts.sqlite3")
+    if pending and pending.get("session"):
+        session = pending["session"]
+    else:
+        seat = advisor_seat(store, machine, tier, issue, coder["session"], pending)
+        if seat is None:
+            return WAITING
+        if not pending:
+            pending = {"key": f"fleet:{repo}#{number}:advisor:{uuid4().hex}", "round": round_no,
+                       "reason": args.reason, "commit": args.commit}
+            save_pending(pending_file, pending)
+        if "url" not in pending:
+            pending["url"] = escalate(repo, number, comments, pending["round"], args.reason, args.commit)
+            save_pending(pending_file, pending)
+        prepare_checkout(worktree(), checkout, args.commit)
+        started = launch_worker(
+            Orca(environment="local", timeout=60), store, machine, seat, run=require_run(store), worktree=str(checkout),
+            brief=brief(repo, number, args.db, pending), title=f"#{number} advisor", request=pending["key"],
+        )
+        session = pending["session"] = asdict(started)
+        save_pending(pending_file, pending)
+    api("leases", {"action": "open", "role": "advisor", "stage": "Advising", "commit": args.commit,
+                   "session": session, "spawned_by": owner}, **where)
+    pending_file.unlink()
+    print(f"#{number} advisor · {session['route'].split('/')[1]} started ({session['dispatch']}): {pending['url']}")
+    return 0
+
+
+def advisor_seat(store, machine, tier, issue, coder, pending):
+    if pending:
+        requested = worker_request(store, pending["key"])
+        saved = store.check_state(worker_start_key(requested))["result"]
+        if saved:
+            return Seat(saved["host"], saved["account"], saved["route"], saved["tier"])
+    check_accounts(store, machine)
+    now = time()
+    seat = pick_seat(
+        tier, ticket_kind(issue.get("body")), "advisor", machine["tiers"], store.list_accounts(now=now),
+        [lease(row) for p in api("projects") for row in api("leases", repo=p["repository"])], now=now,
+        limits=machine["limits"], host=coder["host"], coder_route=coder["route"],
+    )
+    if seat.route is None:
+        print("waiting: no free advisor seat; run fleet advise again at your next lease renewal: "
+              + "; ".join(seat.wait_reasons))
+        return None
+    return Seat(seat.account.host, seat.account.account, seat.route, tier)
+
+
+def release(orca, advisor, db, where):
+    def write(current, action, **fields):
+        api("leases", {"action": action, "role": "advisor", "dispatch": current.session.dispatch,
+                       "terminal": current.session.terminal, **fields}, **where)
+        return True
+
+    return release_advisor(orca, db, where["number"], lease(advisor) if advisor else None,
+                           mark=lambda row: write(row, "stage", stage="Releasing", commit=row.commit),
+                           delete=lambda row: write(row, "delete"))
+
+
+def escalations(comments):
+    return {int(match[1]): row for row in comments if (match := ESCALATION.match(row["body"]))}
+
+
+def escalation_body(round_no, reason, commit):
+    return f"Escalation {round_no}: {reason}\nHead: {commit}"
+
+
+def next_round(comments, reason, commit, *, retry):
+    asked = escalations(comments)
+    latest = max(asked, default=0)
+    if retry and latest and asked[latest]["body"] == escalation_body(latest, reason, commit):
+        if not any(row["body"].split("\n", 1)[0] == f"Diagnosis: round {latest}" for row in comments):
+            return latest
+    return latest + 1
+
+
+def escalate(repo, number, comments, round_no, reason, commit):
+    body = escalation_body(round_no, reason, commit)
+    if posted := escalations(comments).get(round_no):
+        if posted["body"] != body:
+            raise TrackingError(f"Escalation {round_no} already names a different request")
+        return posted["html_url"]
+    return GitHub().comment(repo, number, body)
+
+
+def question(round_no, reason, commit, url):
+    return (f"Escalation {round_no}: {reason} ({url})\nRead the diff and CI for head {commit}. "
+            f"Answer with fleet verdict DIAGNOSIS --round {round_no} --body-file <findings file>.")
+
+
+def brief(repo, number, db, pending):
+    return "\n".join([
+        f"/goal Advise the coder of {repo}#{number}: answer each Escalation with a Diagnosis until it releases you.",
+        "Role: load the reviewer skill, but diagnose instead of reviewing.",
+        f"You are the advisor for {repo}#{number}, in a detached checkout of the coder's head. "
+        "Edit, commit, push, review and merge nothing: the coder writes every fix.",
+        question(pending["round"], pending["reason"], pending["commit"], pending["url"]),
+        "Read the issue, its REVIEW VERDICT: FIX comments, every Escalation and Diagnosis comment so far, the "
+        "failing CI (`gh pr checks`), the diff against the base and the coder's handoff and progress files, then "
+        "find the root cause.",
+        *session_lines(repo, number, "advisor", db),
+        "Write the cause, the fix plan and the tests that must fail first, then run: "
+        "fleet verdict DIAGNOSIS with the request's --round. It posts a comment that starts `Diagnosis:` and "
+        "tells the coder. Then end your turn and stay available: follow-ups reach you as messages, each answered "
+        "the same way, and you keep answering lease prompts with fleet lease update until the coder releases you.",
+    ])
+
+
+def fail(message):
+    print(f"fleet advise: {message}", file=sys.stderr)
+    return 1

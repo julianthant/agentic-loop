@@ -57,6 +57,6 @@ def _issue_number(value):
 
 
 def _role(value):
-    if value not in ("coder", "reviewer"):
-        raise ArgumentTypeError("role must be coder or reviewer")
+    if value not in ("coder", "reviewer", "advisor"):
+        raise ArgumentTypeError("role must be coder, reviewer or advisor")
     return value

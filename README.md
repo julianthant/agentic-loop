@@ -81,11 +81,22 @@ With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dis
   spawned terminal. A live reviewer lease refuses a
   second start; a dead one is replaced in the same row. A commit with a verdict, or a UI ticket,
   starts nothing. After three FIX verdicts on the coder's tier since the last `Ruling:` it starts
-  nothing and exits 3: it names the next tier to hand off to, or at the top tier asks the
-  orchestrator for a decision.
+  nothing and exits 3: it names the next tier to hand off to, or, when that tier would be `top` (or
+  at `top`), asks the orchestrator for a decision. The top tier never takes a coder.
+- `fleet advise <sha> --reason "<one line>" --db <project database>` asks the ticket's advisor at the
+  current coder head and posts `Escalation <k>: <reason>` on the issue. Normal coders use hard advisors
+  and hard coders use top advisors. The advisor uses a different model and has its own lease and detached
+  checkout under the ticket folder. The coder keeps its lease, worktree and tier and can ask during red CI.
+  With no free seat, the command prints `waiting:` and exits 75. Retry at the next lease renewal. A live
+  advisor gets follow-ups by mail and a replacement reads the issue's Escalation and Diagnosis history.
+  Advisors can run `fleet lease update` and `fleet verdict DIAGNOSIS`. `fleet advise --done` and
+  `fleet finish` close the advisor session and remove its checkout before releasing its lease.
+  Fable stays on Max accounts through `model_stop` on the Pro rows.
 - `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`
   with a `Tier:` line and the findings on the issue, texts the coder the comment link and deletes
-  the reviewer lease, marking its recorded terminal done. A rerun posts and reports nothing twice.
+  the reviewer lease, marking its recorded terminal done. `fleet verdict DIAGNOSIS --round <k> --body-file <file>`
+  posts `Diagnosis: round <k>` with the cause, fix plan and tests that must fail first. The advisor uses
+  the round from its request. Fleet tells the coder once per round and keeps the advisor lease for follow-ups.
 - `fleet close-spawned <n> [--all]` closes the ticket's recorded, done terminals by handle, on
   each terminal's original host. Only the current coder can run it. `--all` also closes live
   spawned sessions. The ledger follows the coder lease across session replacements.
@@ -156,7 +167,8 @@ environment, so set those in the shell profile.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the tier or route on the lease (a route
   also on the card's Agent field), then restarts the coder on it.
 - `fleet release <n> --reason <text>` posts the reason on the issue, sets the card's Agent state
-  to `Needs you`, and releases the coder and reviewer leases after closing their recorded sessions.
+  to `Needs you`, and releases its advisor, coder and reviewer sessions. Advisor release removes
+  the detached checkout before releasing its lease.
 - `fleet plan start --issue <n>` starts a planner on `roles.planner`.
 - `fleet audit start` starts one lead on `roles.audit_lead` whose brief names the
   `roles.audit_workers` routes.
@@ -180,9 +192,9 @@ none of them. It starts a ready ticket: open, issue type Task or Bug, card in To
 no open blocker, no live lease and no over-ceiling file shared with a live ticket. A Feature
 parent or an untyped issue is never a ticket: the loop does not start it and `fleet start` refuses it. A ticket labelled `later`, or whose card
 Agent state is `Needs you`, is held: the loop never starts it and the roadmap page shows it as Held
-instead of Todo. On an active loop, a held or non-work issue releases its coder lease. Otherwise,
+instead of Todo. On an active loop, a held or non-work issue releases its advisor and then its coder. Otherwise,
 the loop prompts a coder whose lease is 10 minutes old, once, and restarts a coder whose lease is
-15 minutes old. Every restart keeps the coder lease's tier.
+15 minutes old. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
 Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and
 attempt.
 

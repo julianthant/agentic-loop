@@ -1,4 +1,7 @@
-from .support import LoopCase, row
+from fleet.orca.advisor import git, prepare_checkout
+from fleet.store import LeaseSession, open_project
+
+from .support import REPO, LoopCase, row
 
 
 class ReleaseTest(LoopCase):
@@ -35,3 +38,31 @@ class ReleaseTest(LoopCase):
         self.check()
         self.assertEqual(self.leases(), [])
         self.assertEqual(self.check()["actions"][0]["state"], "released: held")
+
+    def test_held_ticket_closes_its_advisor_and_worktree_before_releasing_the_coder(self):
+        self.tracking.rows[0]["labels"] = [{"name": "later"}]
+        self.open_lease(age=60)
+        advisor = LeaseSession("advisor-dispatch", "advisor-terminal", "mac", "advisor-account", "claude/opus/medium", "hard")
+        with open_project(self.project.database) as store:
+            store.open_lease(1, "advisor", repository=REPO, stage="Advising", session=advisor,
+                             spawned_by={"dispatch": "ctx_old_1", "terminal": "term_old_1"})
+        git(self.dir, "init", "-b", "task/a")
+        git(self.dir, "-c", "user.name=Fleet tests", "-c", "user.email=fixture", "commit", "--allow-empty", "-qm", "Head")
+        checkout = self.dir / "tickets/1/advisor"
+        prepare_checkout(self.dir, checkout, git(self.dir, "rev-parse", "HEAD"))
+        pending = checkout.with_name("advisor-start.json")
+        pending.write_text('{"commit": "old"}', encoding="utf-8")
+
+        self.orcas["mac"].fail_next("stop_worker")
+        self.check()
+        self.assertEqual([(lease.role, lease.stage) for lease in self.leases()],
+                         [("advisor", "Releasing"), ("coder", "Coding")])
+        self.assertTrue(checkout.is_dir())
+        self.clock.now += 61
+        self.check()
+        self.assertEqual([lease.role for lease in self.leases()], ["coder"])
+        self.assertTrue(self.leases()[0].spawned[0]["done"])
+        self.assertFalse(checkout.exists())
+        self.assertFalse(pending.exists())
+        self.check()
+        self.assertEqual(self.leases(), [])

@@ -155,22 +155,27 @@ class TrackingHTTPTest(TestCase):
         self.assertEqual(self.request(url, role | {"action": "delete"} | owner), (200, None))
         self.assertEqual(self.request(url), (200, []))
 
-    def test_spawned_reviewer_is_recorded_only_for_the_current_coder_and_release_marks_it_done(self):
+    def test_spawned_workers_are_recorded_only_for_the_current_coder_and_release_marks_them_done(self):
         url = "/api/leases?repo=team/project&number=7"
         coder = {key: f"coder-{key}" for key in ("dispatch", "terminal", "host", "account", "route", "tier")}
         owner = {key: coder[key] for key in ("dispatch", "terminal")}
-        reviewer = coder | {"dispatch": "review-dispatch", "terminal": "review-terminal"}
         self.assertEqual(self.request(url, {"action": "open", "role": "coder", "stage": "Coding", "session": coder})[0],
                          200)
-        start = {"action": "open", "role": "reviewer", "stage": "Reviewing", "session": reviewer}
-        self.assertEqual(self.request(url, start | {"spawned_by": owner | {"terminal": "other"}})[0], 409)
-        self.assertEqual(self.request(url, start | {"spawned_by": owner})[0], 200)
-        spawned = {key: reviewer[key] for key in ("dispatch", "terminal", "host")}
-        self.assertEqual(self.request(url)[1][0]["spawned"], [spawned | {"done": False}])
-        release = {"action": "delete", "role": "reviewer", "dispatch": reviewer["dispatch"],
-                   "terminal": reviewer["terminal"]}
-        self.assertEqual(self.request(url, release), (200, None))
-        self.assertEqual(self.request(url)[1][0]["spawned"], [spawned | {"done": True}])
+        closed = []
+        for role, stage in (("reviewer", "Reviewing"), ("advisor", "Advising")):
+            with self.subTest(role=role):
+                session = coder | {"dispatch": f"{role}-dispatch", "terminal": f"{role}-terminal"}
+                start = {"action": "open", "role": role, "stage": stage, "session": session}
+                self.assertEqual(self.request(url, start | {"spawned_by": owner | {"terminal": "other"}})[0], 409)
+                self.assertEqual(self.request(url, start | {"spawned_by": owner})[0], 200)
+                spawned = {key: session[key] for key in ("dispatch", "terminal", "host")}
+                row = next(row for row in self.request(url)[1] if row["role"] == "coder")
+                self.assertEqual(row["spawned"], [*closed, spawned | {"done": False}])
+                release = {"action": "delete", "role": role, "dispatch": session["dispatch"],
+                           "terminal": session["terminal"]}
+                self.assertEqual(self.request(url, release), (200, None))
+                closed.append(spawned | {"done": True})
+                self.assertEqual(self.request(url)[1][0]["spawned"], closed)
 
     def test_force_checks_are_coalesced_and_results_only_acknowledge_their_request(self):
         for kind in ("loop",):

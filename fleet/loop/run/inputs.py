@@ -98,7 +98,9 @@ def ticket_kind(body):
 
 
 def unknown_tier(tier, tiers):
-    """Why a ticket on tier cannot start, or None when the tier is configured."""
+    """Why a ticket on tier cannot start, or None when the tier is configured and takes a coder."""
+    if tier == "top":
+        return "the top tier only advises: no coder starts on it"
     return None if tier in tiers else f"unknown tier {tier!r}; the tiers are {', '.join(tiers)}"
 
 

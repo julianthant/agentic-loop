@@ -11,8 +11,10 @@ from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork
 from fleet.loop.mail import check_mail
 from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
+from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
 from fleet.loop.run.jobs import Jobs
+from fleet.loop.run.release import release
 from fleet.loop.work import sweep
 from fleet.store import DecisionsStore, Lease, LeaseSession, StoreError, open_project
 
@@ -206,7 +208,7 @@ class Loop:
                 records.append({"repository": project.repository, "issue": lease.issue, "role": "coder",
                                 "kind": "card", "attempt": lease.restarts, "tier": lease.session.tier,
                                 "state": self._submit(key, work)})
-            if info and (reason := moves.get((lease.repository, lease.issue, lease.role))):
+            if info and lease.role != "advisor" and (reason := moves.get((lease.repository, lease.issue, lease.role))):
                 records.append(self._move(project, lease, info, reason, seats, accounts, now))
             if info and (reason := last_calls.get((lease.repository, lease.issue, lease.role))):
                 records.append(self._last_call(project, lease, reason))
@@ -248,7 +250,9 @@ class Loop:
             self._sweeps.setdefault(project.repository, []).append(result)
 
     def _release(self, project, lease):
-        if actions.release(self.orcas[lease.session.host], project, lease):
+        with advisor_lock(project.repository, lease.issue):
+            released = release(self.orcas[lease.session.host], project, lease)
+        if released:
             with self._results_lock:
                 self._released.append({"repository": project.repository, "issue": lease.issue, "role": lease.role,
                                        "kind": "release", "attempt": lease.restarts, "tier": lease.session.tier,

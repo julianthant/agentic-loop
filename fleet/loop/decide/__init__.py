@@ -47,8 +47,12 @@ def decide(tickets, leases, now):
     busy_files = set().union(*(open_tickets[issue].ceiling_files for issue in live))
     # A dead coder is restarted, never started again; a dead reviewer blocks nothing.
     coders = [lease for lease in leases if lease.role == "coder"]
-    actions = [_coder_action(open_tickets[lease.issue], lease, now) for lease in coders]
-    actions = [action for action in actions if action]
+    advisors_to_release = [lease for lease in leases
+                           if lease.role == "advisor" and held_or_nonwork(open_tickets[lease.issue])]
+    closing_advisors = {lease.issue for lease in advisors_to_release}
+    actions = [_release_action(lease) for lease in advisors_to_release]
+    actions += [action for lease in coders if lease.issue not in closing_advisors
+                if (action := _coder_action(open_tickets[lease.issue], lease, now))]
     taken = live | {lease.issue for lease in coders}
     for issue, ticket in sorted(open_tickets.items()):
         if _ready(ticket, taken, busy_files):
@@ -76,9 +80,13 @@ def _coder_action(ticket, lease, now):
     age = now - lease.updated_at
     tier = lease.session.tier
     if held_or_nonwork(ticket):
-        return Action("release", lease.issue, lease.role, lease.restarts, tier)
+        return _release_action(lease)
     if age < DEAD_AGE:
         if age >= PROMPT_AGE and lease.prompted_at is None:
             return Action("prompt", lease.issue, lease.role, lease.restarts, tier)
         return None
     return Action("restart", lease.issue, lease.role, lease.restarts + 1, tier)
+
+
+def _release_action(lease):
+    return Action("release", lease.issue, lease.role, lease.restarts, lease.session.tier)

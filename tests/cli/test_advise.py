@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch
 
+from fleet.orca import OrcaError
 from tests.cli.test_review import SHA, CommandCase, comment
 from tests.cli.test_verdict import FakeGitHub
 
@@ -43,11 +44,17 @@ class AdviseCommandTest(AdviseCase):
         self.assertEqual(self.invoke("review", SHA)[0], 0)
         self.assertIsNotNone(self.tracking.lease("reviewer"))
 
-    def test_only_a_hard_tier_coder_may_ask(self):
+    def test_normal_coder_gets_a_hard_advisor_without_changing_tier(self):
         self.tracking.leases[0]["session"]["tier"] = "normal"
         code, output = self.ask()
-        self.assertEqual((code, self.orca.starts, self.github.posted), (1, [], []))
-        self.assertIn("hard-tier", output)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.tracking.lease("advisor")["session"]["tier"], "hard")
+        self.assertEqual(self.tracking.lease("coder")["session"]["tier"], "normal")
+
+    def test_top_coder_cannot_start_an_advisor(self):
+        self.tracking.leases[0]["session"]["tier"] = "top"
+        self.assertEqual(self.ask()[0], 1)
+        self.assertEqual((self.orca.starts, self.github.posted), ([], []))
 
     def test_only_the_coder_session_may_ask(self):
         self.assertEqual(self.advise(SHA, "--reason", "x", dispatch="ctx_other")[0], 1)
@@ -93,6 +100,16 @@ class AdviseCommandTest(AdviseCase):
         self.assertIsNone(self.tracking.lease("advisor"))
         self.assertEqual(self.orca.stopped, ["ctx_reviewer1"])
         self.assertIsNotNone(self.tracking.lease("coder"))
+
+    def test_advisor_release_keeps_its_handle_until_orca_confirms_stop(self):
+        self.assertEqual(self.ask()[0], 0)
+        with patch.object(self.orca, "stop_worker", side_effect=OrcaError("runtime unavailable")):
+            code, output = self.advise("--done")
+        self.assertEqual(code, 1, output)
+        self.assertIn("runtime unavailable", output)
+        self.assertIsNotNone(self.tracking.lease("advisor"))
+        self.assertEqual(self.advise("--done")[0], 0)
+        self.assertIsNone(self.tracking.lease("advisor"))
 
     def test_an_advisor_cannot_write_the_ticket_through_track(self):
         code, output = self.invoke("track", "--state", "x", "--step", "y", "--role", "advisor")

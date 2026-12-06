@@ -75,6 +75,17 @@ class Tracking:
             data["comments"] = self.poller.comments(repo, number)
         return sample | {"data": data}
 
+    def lookup_issue(self, repo, field, value):
+        self.project(repo)
+        rows = self.poller.lookup_issue(repo, field, value)
+        if field == "prefix":
+            return rows
+        if not rows:
+            raise APIError(404, "Unknown issue")
+        if len(rows) != 1:
+            raise APIError(409, "Multiple issues have that exact title")
+        return rows[0]
+
     def issue_row(self, repo, number, row, details, leases, pulls, *, tracked=True):
         cards = [card for card in details.get("cards", []) if not card.get("isArchived")]
         refs = details.get("pull_requests", [])
@@ -123,6 +134,10 @@ class Tracking:
         if route == "issues" and number is not None:
             return self.issue(repo, number)
         self.project(repo)
+        if route == "jobs":
+            return self.poller.jobs(repo, number)
+        if route == "job-errors":
+            return self.poller.job_errors(repo, number)
         sources = self.poller.snapshot(repo)
         if route != "issues":
             return sources[route]

@@ -1,9 +1,16 @@
 """Conditional reads of repository lists, with a validator for each page."""
 
+import re
 from collections import OrderedDict
 from urllib.parse import quote, urlencode
 
 from .quota import PollUnavailable
+
+
+class RestError(PollUnavailable):
+    def __init__(self, status, path):
+        super().__init__(f"GitHub REST returned HTTP {status} for {path}")
+        self.status = status
 
 
 class RepositoryReads:
@@ -32,22 +39,22 @@ class RepositoryReads:
             pages.pop(path, None)
             return None
         if reply.status != 200:
-            raise PollUnavailable(f"GitHub REST returned HTTP {reply.status} for {path}")
+            raise RestError(reply.status, path)
         pages[path] = reply.headers.get("etag"), reply.data
         if demand and len(pages) > 128:
             pages.popitem(last=False)
         return reply.data
 
-    def _rows(self, endpoint, *, key=None, latest=False, max_pages=None, **parameters):
+    def _rows(self, endpoint, *, key=None, latest=False, max_pages=None, per_page=100, demand=False, **parameters):
         page, rows = 1, []
         while True:
-            path = f"{self._root}/{endpoint}?{urlencode(dict(per_page=100, page=page, **parameters))}"
-            data = self._page(path, demand=max_pages is not None)
+            path = f"{self._root}/{endpoint}?{urlencode(dict(per_page=per_page, page=page, **parameters))}"
+            data = self._page(path, demand=demand or max_pages is not None)
             batch = data.get(key) if key is not None and isinstance(data, dict) else data
             if not isinstance(batch, list) or any(not isinstance(row, dict) for row in batch):
                 raise PollUnavailable(f"GitHub REST returned an invalid list for {endpoint}")
             rows.extend(batch)
-            if latest or len(batch) < 100 or page == max_pages:
+            if latest or len(batch) < per_page or page == max_pages:
                 return rows
             page += 1
 
@@ -55,6 +62,9 @@ class RepositoryReads:
         recent = self._rows("issues", latest=True, state="all", sort="updated", direction="desc")
         opened = self._rows("issues", state="open", sort="created", direction="asc")
         return {row["number"]: row for row in opened + recent if "pull_request" not in row}
+
+    def issue_history(self):
+        return self._rows("issues", state="all", sort="created", direction="asc")
 
     def issue(self, number):
         row = self._page(f"{self._root}/issues/{number}", demand=True, allow_missing=True)
@@ -82,6 +92,46 @@ class RepositoryReads:
             for branch in self._release_branches:
                 rows.extend(self._rows(endpoint, key="workflow_runs", latest=True, branch=branch))
         return {row["id"]: row for row in rows}
+
+    def jobs(self, run_id):
+        run = self._page(f"{self._root}/actions/runs/{run_id}", demand=True)
+        attempt = run.get("run_attempt") if isinstance(run, dict) else None
+        if type(attempt) is not int or attempt < 1 or run.get("id") != run_id:
+            raise PollUnavailable("GitHub REST returned an invalid workflow run")
+        endpoint = f"actions/runs/{run_id}/attempts/{attempt}/jobs"
+        try:
+            return self._rows(endpoint, key="jobs", demand=True)
+        except RestError as error:
+            if not 500 <= error.status < 600:
+                raise
+        try:
+            return self._rows(endpoint, key="jobs", per_page=30, demand=True)
+        except PollUnavailable:
+            return self._check_jobs(run_id, run.get("head_sha"))
+
+    def _check_jobs(self, run_id, sha):
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise PollUnavailable("GitHub REST returned an invalid workflow head SHA")
+        checks = self._rows(f"commits/{sha}/check-runs", key="check_runs", filter="latest", demand=True)
+        job_url = re.compile(rf"https://github\.com{re.escape(self._root.removeprefix('/repos'))}"
+                             rf"/actions/runs/{run_id}/job/([1-9][0-9]{{0,18}})", re.IGNORECASE)
+        jobs = []
+        for check in checks:
+            url = check.get("details_url")
+            match = job_url.fullmatch(url) if isinstance(url, str) else None
+            if match:
+                jobs.append({key: check.get(key) for key in
+                             ("name", "status", "conclusion", "started_at", "completed_at")} | {
+                    "id": int(match[1]), "run_id": run_id, "head_sha": sha, "html_url": url, "steps": [],
+                })
+        return jobs
+
+    def job_errors(self, job_id):
+        path = f"{self._root}/actions/jobs/{job_id}/logs"
+        reply = self._quota.request("rest", lambda: self._transport.job_log(path))
+        if reply.status != 200:
+            raise RestError(reply.status, path)
+        return reply.data
 
     def milestones(self):
         rows = {row["number"]: row for row in self._rows("milestones", state="all")}

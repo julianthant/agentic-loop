@@ -275,7 +275,9 @@ class SweepTest(LoopCase):
         for name in (".work/evidence/f/l/a.png", ".work/stray.txt"):
             (self.dir / name).parent.mkdir(parents=True, exist_ok=True)
             (self.dir / name).write_text("x")
-        self.tracking.rows[:] = [{**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"}]
+        self.tracking.lookup_rows = [
+            {**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"},
+        ]
         self.check()  # the scan runs as a job; the next check reports what it found
         record = next(r for r in self.check()["actions"] if r["kind"] == "sweep")
         self.assertEqual((record["removed"], record["strays"]), ([".work/evidence/f/l"], [".work/stray.txt"]))
@@ -286,8 +288,10 @@ class SweepTest(LoopCase):
     def test_a_removal_is_reported_even_when_a_later_scan_finishes_before_the_check_reads(self):
         project = Project(REPO, self.dir, self.project.database, "main", {"mac": "/checkouts/mac"}, ".work")
         (self.dir / ".work/evidence/f/l").mkdir(parents=True)
-        rows = [{**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"}]
-        self.loop._sweep_job(project, rows, 1_800_000_000)
-        self.loop._sweep_job(project, rows, 1_800_000_000)  # the empty second scan must not hide the first
-        record = self.loop._sweep(project, rows, 1_800_000_000)
+        self.tracking.lookup_rows = [
+            {**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"},
+        ]
+        self.loop._sweep_job(project, 1_800_000_000)
+        self.loop._sweep_job(project, 1_800_000_000)  # the empty second scan must not hide the first
+        record = self.loop._sweep(project, 1_800_000_000)
         self.assertEqual(record["removed"], [".work/evidence/f/l"])

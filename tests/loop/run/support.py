@@ -34,10 +34,14 @@ class FakeTracking:
 
     def __init__(self, rows):
         self.rows = rows
+        self.lookup_rows = []
         self.cards = []
 
     def issues(self, repo):
         return self.rows
+
+    def issues_by_prefix(self, repo, prefix):
+        return [row for row in self.rows + self.lookup_rows if row["title"].startswith(prefix)]
 
     def write_card(self, repo, number, field, value):
         self.cards.append((number, field, value))

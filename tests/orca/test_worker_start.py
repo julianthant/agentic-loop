@@ -19,7 +19,9 @@ def fail(code, **data):
 
 class WorkerStartRefusalTest(unittest.TestCase):
     def start(self, runner):
-        Orca(runner).start_worker(
+        home = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(Path, "home", return_value=Path(home)))
+        return Orca(runner).start_worker(
             worktree="/w", agent="codex", model="sol", effort=None, brief="b", title="t",
             request="k", run="run_1", account="active")
 
@@ -70,6 +72,32 @@ class WorkerStartRefusalTest(unittest.TestCase):
         runner = Runner(active(), (1, json.dumps({"ok": False}), "provider sign-in failed\n"))
         with self.assertRaisesRegex(OrcaError, "provider sign-in failed"):
             self.start(runner)
+
+    def test_codex_discovery_timeout_closes_the_shell_before_retrying(self):
+        receipt = {
+            "status": "failed",
+            "failedStage": "agent_ready",
+            "message": "codex's turn start was not observed",
+            "effects": [{"kind": "terminal", "action": "created", "role": "agent", "id": "failed-pane"}],
+        }
+        error = 1, json.dumps({"ok": True, "result": receipt})
+        screen = ok({"terminal": {"tail": [
+            "Error: account/read failed: workspace routing discovery timed out (code -32603)",
+            "$",
+        ]}})
+        runner = Runner(active(), error, screen, ok({}), ok(READY | {"accountId": "active"}), ok({}))
+        with patch("fleet.orca.adapter.sleep") as backoff:
+            self.assertEqual(self.start(runner)["terminal"], "worker-pane")
+        self.assertEqual([argv[2] for argv in runner.calls],
+                         ["list", "worker-start", "read", "close", "worker-start", "rename"])
+        self.assertEqual(runner.calls[2][4], "failed-pane")
+        self.assertEqual(runner.calls[3][4], "failed-pane")
+        first, second = runner.calls[1], runner.calls[4]
+        request_index = first.index("--retry-request") + 1
+        self.assertNotEqual(first[request_index], second[request_index])
+        self.assertEqual(first[:request_index] + first[request_index + 1:],
+                         second[:request_index] + second[request_index + 1:])
+        backoff.assert_called_once()
 
     def test_unknown_outcome_does_not_close_a_potentially_live_worker(self):
         receipt = {"status": "outcome_unknown",

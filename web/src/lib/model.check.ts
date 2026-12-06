@@ -1,6 +1,6 @@
 // Self-check for the model: node src/lib/model.check.ts
 import assert from 'node:assert/strict'
-import { ago, decisions, loopHealth, mailDecisions, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
+import { ago, decisions, thresholds, loopHealth, mailDecisions, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
 import { apply, emptyStore, remaining, stageOf, strays, ticketOf, type Row } from './model.ts'
 import './roadmap.check.ts'
 
@@ -80,3 +80,10 @@ assert.deepEqual(apply(withMail, 'decisions', null, []).decisions, [])
 assert.equal(apply(withMail, 'decisions', null, null).decisions, withMail.decisions, 'a failed read keeps the last list')
 assert.deepEqual(mailDecisions(emptyStore.decisions), [])
 console.log('model ok')
+
+// An account over its threshold lists the sessions being moved off it, and no other account's.
+const moving = { repository: 'o/r', issue: 7, role: 'coder', kind: 'move', account: 'plus', state: 'resting: plus: one session at 5-hour 87% >= 85%; no route' }
+const check = { checked_at: 1, next_check_at: 2, hosts_down: [], over_threshold: [{ agent: 'codex', account: 'plus', reason: '5-hour 87% >= 85%' }],
+  actions: [moving, { ...moving, issue: 8, account: 'plusplus', state: 'moving: plusplus: one session at weekly 91% >= 90%' }, { ...moving, issue: 9, kind: 'prompt', state: 'started' }] }
+assert.deepEqual(thresholds(check).map((t) => [t.account, t.moves.map((m) => m.issue)]), [['plus', [7]]])
+assert.deepEqual(thresholds(null), [])

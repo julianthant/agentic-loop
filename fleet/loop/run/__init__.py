@@ -5,7 +5,7 @@ from functools import partial
 from threading import Lock
 from time import time
 
-from fleet.accounts.pick import pick_seat
+from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
 from fleet.accounts.usage import check_if_due
 from fleet.loop.decide import decide
 from fleet.loop.mail import check_mail
@@ -40,6 +40,8 @@ class Loop:
         self.next_check_at = 0
         self._tried_request = 0
         self._in_flight = {}  # job key to the seat its start or restart takes
+        self._moves = {}  # dispatch of a session told to hand off to whether a seat was free at the last check
+        self._last_calls = set()  # dispatches of kept sessions told to write their handoff at 98%
 
     def run(self, stop, poll=POLL):
         """Check every INTERVAL seconds, or at once when a force check is pending, until stop is set."""
@@ -81,6 +83,19 @@ class Loop:
         self._in_flight = {key: seat for key, seat in self._in_flight.items() if self.jobs.state(key) != "idle"}
         seats += self._in_flight.values()
         accounts = self.accounts.list_accounts(now=now)
+        over, extra, last = extra_sessions(accounts, [lease for leases in project_leases.values() for lease in leases],
+                                     self.machine["limits"], now)
+        moves = {(lease.repository, lease.issue, lease.role): reason for lease, reason in extra}
+        last_calls = {(lease.repository, lease.issue, lease.role): reason for lease, reason in last}
+        self._last_calls &= {lease.session.dispatch for lease, _ in last}
+        live = {lease.session.dispatch: lease for leases in project_leases.values() for lease in leases}
+        for dispatch in self._moves.keys() - {lease.session.dispatch for lease, _ in extra}:
+            lease = live.get(dispatch)
+            if lease is None:
+                self._moves.pop(dispatch, None)  # in place: a move job may be writing to it
+            elif lease.session.host not in self._down() and lease.session.host in self.orcas:
+                # It no longer has to move but may be resting on the hand-off text; forget it once told.
+                self.jobs.submit(("resume", dispatch), partial(self._resume, self.orcas[lease.session.host], lease))
         records = []
         for project in self.projects:
             if project.repository not in project_leases:
@@ -90,17 +105,20 @@ class Loop:
             except TrackingError as error:
                 self.log(f"fleet loop: {error}")
                 continue
-            records += self._check_project(project, rows, project_leases[project.repository], seats, accounts, now)
+            records += self._check_project(project, rows, project_leases[project.repository], seats, accounts,
+                                           moves, last_calls, now)
         with self._hosts_lock:
             down = sorted(self.hosts_down)
         result = {"checked_at": now, "next_check_at": self.next_check_at, "actions": records,
-                  "hosts_down": down, "paused": self.paused}
+                  "hosts_down": down, "paused": self.paused,
+                  "over_threshold": [{"agent": agent, "account": account, "reason": reason}
+                                     for (agent, account), reason in sorted(over.items())]}
         if request_id:
             result["request_id"] = request_id
         self.accounts.record_check("loop", result)
         return result
 
-    def _check_project(self, project, rows, leases, seats, accounts, now):
+    def _check_project(self, project, rows, leases, seats, accounts, moves, last_calls, now):
         if self.paused:
             return []
         tickets, infos = {}, {}
@@ -117,6 +135,10 @@ class Loop:
                 records.append({"repository": project.repository, "issue": lease.issue, "role": "coder",
                                 "kind": "card", "attempt": lease.restarts, "tier": lease.session.tier,
                                 "state": self._submit(key, work)})
+            if info and (reason := moves.get((lease.repository, lease.issue, lease.role))):
+                records.append(self._move(project, lease, info, reason, seats, accounts, now))
+            if info and (reason := last_calls.get((lease.repository, lease.issue, lease.role))):
+                records.append(self._last_call(project, lease, reason))
         for action in decide(tickets.values(), leases, now, tuple(self.machine["tiers"])):
             lease = leases_by_key.get((action.issue, action.role))
             state = self._dispatch(project, action, infos[action.issue], lease, seats, accounts, now)
@@ -169,6 +191,53 @@ class Loop:
         return self._submit(key, partial(actions.restart, orca, self.orcas[host], self.accounts, project, info, seat,
                                          action, lease, run=self.run_id, machine=self.machine,
                                          tracking_url=self.tracking.url if host != self.local_host else None))
+
+    def _move(self, project, lease, info, reason, seats, accounts, now):
+        """Tell a session on an account over its threshold to hand off; again once a seat frees after it rested."""
+        record = {"repository": project.repository, "issue": lease.issue, "role": lease.role, "kind": "move",
+                  "attempt": lease.restarts, "tier": lease.session.tier, "account": lease.session.account}
+        host, dispatch = lease.session.host, lease.session.dispatch
+        if host in self._down() or host not in self.orcas:
+            return {**record, "state": "skipped: host down"}
+        others = [seat for seat in seats
+                  if (seat.repository, seat.issue, seat.role) != (lease.repository, lease.issue, lease.role)]
+        coder = next((seat.session.route for seat in others
+                      if (seat.repository, seat.issue, seat.role) == (lease.repository, lease.issue, "coder")), None)
+        if lease.role == "reviewer" and coder is None:
+            pick = SeatPick(wait_reasons=("no coder lease",))
+        else:
+            pick = pick_seat(lease.session.tier, info.kind, lease.role, self.machine["tiers"],
+                             [account for account in accounts if account.key.host == host], others, now=now,
+                             limits=self.machine["limits"], coder_route=coder)
+        free = pick.route is not None
+        state = f"moving: {reason}" if free else f"resting: {reason}; " + "; ".join(pick.wait_reasons)
+        if dispatch in self._moves and not free:
+            self._moves[dispatch] = False  # so the next free seat texts it again, whatever the last text said
+        elif dispatch not in self._moves or (free and not self._moves[dispatch]):
+            def tell():
+                actions.tell_to_hand_off(self.orcas[host], lease, reason)
+                self._moves[dispatch] = free
+            self._submit((project.repository, "move", lease.issue, lease.role, dispatch), tell)
+        return {**record, "state": state}
+
+    def _resume(self, orca, lease):
+        actions.tell_to_resume(orca, lease)
+        self._moves.pop(lease.session.dispatch, None)
+
+    def _last_call(self, project, lease, reason):
+        """Ask the one session left on an account at 98% of a window to write its handoff, once."""
+        host, dispatch = lease.session.host, lease.session.dispatch
+        state = f"handoff due: {reason}"
+        if host in self._down() or host not in self.orcas:
+            state = "skipped: host down"
+        elif dispatch not in self._last_calls:
+            def tell():
+                actions.tell_to_write_handoff(self.orcas[host], lease, reason)
+                self._last_calls.add(dispatch)
+            self._submit((project.repository, "last call", lease.issue, lease.role, dispatch), tell)
+        return {"repository": project.repository, "issue": lease.issue, "role": lease.role, "kind": "last call",
+                "attempt": lease.restarts, "tier": lease.session.tier, "account": lease.session.account,
+                "state": state}
 
     def _submit(self, key, work):
         return "started" if self.jobs.submit(key, work) else self.jobs.state(key)

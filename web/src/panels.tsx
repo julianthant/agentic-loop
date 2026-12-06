@@ -1,7 +1,7 @@
-import { OctagonX, RefreshCw } from 'lucide-react'
+import { Gauge, OctagonX, RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Heading, cn } from './components/ui.tsx'
-import { loopHealth, redRuns, until, type AccountsState, type LoopState, type ProjectInfo, type Run } from './lib/panels.ts'
+import { loopHealth, redRuns, thresholds, until, type AccountsState, type LoopState, type ProjectInfo, type Run } from './lib/panels.ts'
 
 const card = 'min-w-0 rounded-xl border bg-card p-5'
 const muted = 'text-xs text-muted-foreground'
@@ -57,6 +57,28 @@ export function CiPanel({ runs, info, error }: { runs: Run[] | undefined; info: 
       <ul className="text-sm">
         {red.map(({ branch, run }) => (
           <li key={branch} className="py-1"><b className="inline-flex items-center gap-1 text-you"><OctagonX aria-hidden className="size-4" />Red</b> {branch}: {run.html_url ? <a className="underline-offset-2 hover:underline" href={run.html_url}>{run.name}</a> : run.name} <span className={muted}>until a green run follows</span></li>
+        ))}
+      </ul>
+    </Panel>
+  )
+}
+
+// Accounts over their one-session threshold and the sessions the loop is moving off them; hidden when none.
+export function ThresholdPanel({ loop }: { loop: LoopState | null }) {
+  const over = thresholds(loop?.result)
+  if (over.length === 0) return null
+  return (
+    <Panel title="Accounts over their usage threshold" loading={false}>
+      <ul className="grid gap-1 text-sm">
+        {over.map((o) => (
+          <li key={`${o.agent}/${o.account}`}>
+            <b className="inline-flex items-center gap-1 text-you"><Gauge aria-hidden className="size-4" />{o.account}</b> <span className={muted}>{o.agent} · {o.reason} · one session</span>
+            {o.moves.length > 0 && (
+              <ul className="ml-5 list-disc">
+                {o.moves.map((m) => <li key={`${m.repository}#${m.issue}/${m.role}`}>{m.repository}#{m.issue} {m.role}: {m.state.startsWith('resting') ? 'resting until a seat frees' : 'moving to another seat'}</li>)}
+              </ul>
+            )}
+          </li>
         ))}
       </ul>
     </Panel>

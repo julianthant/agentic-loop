@@ -57,6 +57,21 @@ opus_as = "claude-fable-example/high"
 {invalid}
 """)
 
+    def test_account_limits_validate_usage_thresholds_and_weighted_capacity(self):
+        text = """[limits.seat]
+one_session = { session = 85, weekly_above = 90 }
+stop = { session = 95 }
+model_stop = { "gpt-6.2-sol" = { weekly = 90 } }
+capacity = 4
+weights = { "gpt-6.2-sol/high" = 2 }
+"""
+        self.assertEqual(self.load(text)["limits"]["seat"]["one_session"], {"session": 85, "weekly_above": 90})
+        for invalid in ('stop = { hourly = 50 }', 'one_session = { session = 101 }', 'stop = 95',
+                        'model_stop = { "gpt-6.2-sol" = 90 }', 'capacity = 0', 'weights = { "sol" = 2 }',
+                        'weights = { "gpt-6.2-sol/high" = 0 }'):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "limits.seat"):
+                self.load(f"[limits.seat]\n{invalid}\n")
+
     def test_account_limits_accept_and_validate_per_model_family_session_caps(self):
         config = self.load("""[limits]
 seat = { sessions = { gemini = 2, claude = 1, gpt = 0 } }

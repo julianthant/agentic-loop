@@ -72,6 +72,18 @@ Each `limits.<account>` table configures seating limits for that account key:
   run workers from separate model families side by side (any model family not listed in the table
   defaults to `0`).
 - `opus_as`: optional `model/effort` string that rewrites Claude Opus requests on that account.
+- `stop`, `model_stop` and `one_session`: usage thresholds keyed `session` (the 5-hour window) or
+  `weekly`, applying at or above the percentage, or `session_above` / `weekly_above`, applying
+  strictly above it. `stop = { session = 95 }` starts no new session; `model_stop =
+  { "<model>" = { weekly = 90 } }` treats that model as unavailable; `one_session` keeps one live
+  session on the account, across every model family, and the loop texts the others to hand off.
+  Per plan: Claude Pro, Codex Plus and Antigravity `{ session = 85, weekly_above = 90 }`; Grok
+  `{ weekly_above = 94 }`; Claude Max (`sessions = 10`) and Codex Pro Lite
+  `{ session = 94, weekly = 96 }`.
+- `capacity` with `weights = { "<model>/<effort>" = 2 }`: caps the summed weight of the account's
+  live sessions; a route with no weight weighs 1.
+
+See "Seat choice" in the root README for how the loop moves and rests sessions.
 
 ## Roadmap folder
 

@@ -65,6 +65,16 @@ class SeatTest(LoopCase):
         self.check()
         self.assertEqual([lease.session.account for lease in self.leases()], ["acct-mac"])
 
+    def test_a_claim_for_a_zero_session_account_never_launches(self):
+        for cap in (0, {"gpt": 0}):
+            with self.subTest(cap=cap):
+                self.loop.machine = MACHINE | {"limits": {"acct-mac": {"sessions": cap}}}
+                claim = claim_text(Seat("mac", "acct-mac", ROUTE, "normal", "existing"))
+                self.tracking.rows[0]["card"]["agent"] = {"text": claim}
+                [action] = self.check()["actions"]
+                self.assertIn("allows no sessions", action["state"])
+                self.assertEqual(self.orcas["mac"].workers, [])
+
     def test_a_seat_taken_by_a_start_in_flight_is_counted(self):
         self.loop.machine = MACHINE | {"limits": {"acct-mac": {"sessions": 1}}}
         orca = self.loop.orcas["mac"] = HangingOrca()

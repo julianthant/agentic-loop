@@ -17,6 +17,7 @@ class FakeOrca:
         self.inbox = []  # messages read_mail returns once, in Orca's full shape
         self.sent = {}  # request key to the message id of its first send or reply
         self.reads = {}  # request key to the batch its first read took
+        self.ran_on = []  # accounts the next started agents run on instead of their selection, in order
 
     def fail_next(self, method, *, code=None, request=None):
         """Queue one failure. A request id is an unknown outcome Orca says is safe to join."""
@@ -35,9 +36,10 @@ class FakeOrca:
                 raise error
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
-                     run=None, account=None, before_start=None):
+                     run=None, account=None, before_start=None, reselect=False):
         self.record("start_worker", worktree=worktree, agent=agent, model=model, effort=effort,
-                    brief=brief, title=title, request=request, run=run, account=account)
+                    brief=brief, title=title, request=request, run=run, account=account,
+                    **({"reselect": True} if reselect else {}))
         if not request:
             raise ValueError("a worker start needs a request key")
         if not run:
@@ -48,7 +50,8 @@ class FakeOrca:
             before_start()
         if request not in self.starts:
             number = len(self.workers) + 1
-            started = {"dispatch": f"ctx_{number}", "terminal": f"term_{number}"}
+            ran_on = self.ran_on.pop(0) if self.ran_on else account
+            started = {"dispatch": f"ctx_{number}", "terminal": f"term_{number}", "account": ran_on}
             self.workers.append({"dispatchId": started["dispatch"], "terminal": started["terminal"],
                                  "run": run, "account": account, "worktree": worktree, "agent": agent, "model": model,
                                  "effort": effort, "state": "ready"})

@@ -85,6 +85,15 @@ def account_limit(account, route, now):
     return next((f"{window.name} {window.used_percent:g}%" for window in windows if window.exhausted(now)), None)
 
 
+def zero_sessions(rule, route):
+    """Whether an account's limit rule allows the route's model family no sessions at all."""
+    limit = rule.get("sessions")
+    if isinstance(limit, dict):
+        family = model_family(account_route(route, rule))
+        return next((cap for name, cap in limit.items() if name.casefold() == family), 0) == 0
+    return limit == 0
+
+
 def model_family(route):
     """Return the normalized model family for a route string."""
     parts = route.split("/")

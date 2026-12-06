@@ -11,6 +11,8 @@ from time import monotonic, sleep
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
+from fleet.orca.failure import OrcaError, clean_failed_start, failure_text
+from fleet.orca.profile import claude_account
 
 PAGE_LIMIT = 100
 TERMINAL_GONE = {"terminal_handle_stale", "terminal_not_found"}
@@ -36,22 +38,16 @@ def retry_id(key):
     return str(uuid5(NAMESPACE_URL, key))
 
 
-class OrcaError(RuntimeError):
-    """An orca command failed, timed out or answered with something other than ok: true."""
-
-    def __init__(self, message, code=None, request=None):
-        super().__init__(message)
-        self.code = code
-        self.request = request  # Orca's id for a request it says is safe to retry: its outcome is unknown
-        self.refused = False  # worker-start failed and created no worker; the next attempt needs a new key
-
-
 def run_command(argv, timeout):
+    return run_orca(argv, timeout)[:2]
+
+
+def run_orca(argv, timeout):
     try:
         reply = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired as error:
         raise TimeoutError(f"timed out after {timeout} s") from error
-    return reply.returncode, reply.stdout
+    return reply.returncode, reply.stdout, reply.stderr
 
 
 def _read_receipt(lines, nonce):
@@ -69,9 +65,8 @@ def _read_receipt(lines, nonce):
 
 
 class Orca:
-    def __init__(self, runner=run_command, command="orca", environment=None, timeout=120, *, ssh_alias=None,
+    def __init__(self, runner=run_orca, command="orca", environment=None, timeout=120, *, ssh_alias=None,
                  coordinator=None):
-        """coordinator is the Run coordinator's terminal, for a start made from another terminal."""
         self.runner = runner
         self.command = command
         self.environment = environment
@@ -97,11 +92,13 @@ class Orca:
         try:
             if remote_account and not over_ssh:
                 code, stdout = self.terminal_output(argv, timeout)
+                stderr = ""
             else:
                 if over_ssh:
                     argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--",
                             self.ssh_alias, join(argv)]
-                code, stdout = self.runner(argv, timeout)
+                code, stdout, *rest = self.runner(argv, timeout)
+                stderr = rest[0] if rest else ""
         except OSError as error:
             raise OrcaError(f"{' '.join(args[:2])}: {error}") from error
         if over_ssh and code == 255:
@@ -109,16 +106,25 @@ class Orca:
         try:
             data = json.loads(stdout)
         except ValueError as error:
-            raise OrcaError(f"{' '.join(args[:2])}: invalid JSON") from error
+            raise OrcaError(f"{' '.join(args[:2])} failed (exit {code}): invalid JSON; "
+                            f"{failure_text(None, stderr)}") from error
         if not isinstance(data, dict) or code != 0 or data.get("ok") is not True:
-            error = data.get("error") if isinstance(data, dict) else None
+            envelope = data if isinstance(data, dict) else {}
+            payload = envelope.get("result")
+            receipt = envelope | payload if isinstance(payload, dict) else envelope
+            error = envelope.get("error")
             reason = error.get("code") if isinstance(error, dict) else None
             detail = error.get("data") if isinstance(error, dict) else None
             retry = detail.get("requestId") if isinstance(detail, dict) and detail.get("retrySafe") else None
-            failure = OrcaError(f"{' '.join(args[:2])} failed (exit {code}): {error}", reason, retry)
-            # A worker-start Orca answered, with no join id, created no worker. A timeout has no code path here.
-            if retry is None and args[:2] == ("orchestration", "worker-start"):
-                failure.refused = True
+            failure = OrcaError(f"{' '.join(args[:2])} failed (exit {code}): {failure_text(receipt, stderr)}",
+                                reason, retry)
+            failure.receipt = receipt
+            if args[:2] == ("orchestration", "worker-start") and retry is None:
+                status = receipt.get("status") or receipt.get("state")
+                failure.refused = status == "failed" or (
+                    status is None and (envelope.get("ok") is False or receipt.get("failedStage"))
+                    and reason not in {"runtime_timeout", "start_outcome_unknown"}
+                )
             raise failure
         return data.get("result") or {}
 
@@ -182,8 +188,8 @@ class Orca:
             raise OrcaError("Orca account selection did not match the requested account")
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
-                     run=None, account=None, before_start=None):
-        """Orca replays the first start for a repeated request key instead of starting a second worker."""
+                     run=None, account=None, before_start=None, reselect=False):
+        """Start or replay a worker under Orca's request key, returning the observed account."""
         if not request:
             raise ValueError("a worker start needs a request key")
         if not run:
@@ -192,6 +198,16 @@ class Orca:
             raise OrcaError("a worker start needs an account on this Orca host")
         target = self.environment if self.environment not in (None, "local") else None
         lock_name = f"account-launch-{retry_id(target)}" if target else "account-launch"
+        started = self._start_on_account(lock_name, agent, account, reselect, before_start, (
+            "orchestration", "worker-start", "--spec", brief, "--worktree", f"path:{worktree}",
+            "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
+            "--retry-request", retry_id(request), "--run", run,
+            *(("--from", self.coordinator) if self.coordinator else ()), "--full",
+        ))
+        self.rename_tab(started["terminal"], title)
+        return started
+
+    def _start_on_account(self, lock_name, agent, account, reselect, before_start, command):
         with host_lock(lock_name) as lock:
             restore_selection(lock, self._select_account)
             previous = self._active_account(agent)
@@ -200,24 +216,41 @@ class Orca:
             if previous != account:
                 remember_selection(lock, agent, previous)
             try:
-                if previous != account:
-                    self._select_account(agent, account)
+                if previous != account or reselect:
+                    try:
+                        self._select_account(agent, account)
+                    except OrcaError as error:
+                        error.refused = True  # no worker exists yet: the next attempt takes a new request
+                        raise
                 if before_start is not None:
                     before_start()
-                receipt = self.call(
-                    "orchestration", "worker-start", "--spec", brief, "--worktree", f"path:{worktree}",
-                    "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
-                    "--retry-request", retry_id(request), "--run", run,
-                    *(("--from", self.coordinator) if self.coordinator else ()), "--full",
-                )
+                receipt = self._worker_start_receipt(agent, command)
+                terminals = [effect.get("id") for effect in receipt.get("effects") or []
+                             if effect.get("kind") == "terminal" and effect.get("role") == "agent" and effect.get("id")]
+                if not receipt.get("dispatchId") or len(terminals) != 1:
+                    raise OrcaError("worker-start receipt lacks a dispatch or its one agent terminal")
+                terminal = terminals[0]
+                try:
+                    if agent == "claude":
+                        observed = claude_account(self, terminal)
+                    else:
+                        observed = receipt.get("accountId") or self._active_account(agent)
+                except (OrcaError, OSError):
+                    observed = None
+                return {"dispatch": receipt["dispatchId"], "terminal": terminal, "account": observed}
             finally:
                 restore_selection(lock, self._select_account)
-        terminals = [effect.get("id") for effect in receipt.get("effects") or []
-                     if effect.get("kind") == "terminal" and effect.get("role") == "agent" and effect.get("id")]
-        if not receipt.get("dispatchId") or len(terminals) != 1:
-            raise OrcaError("worker-start receipt lacks a dispatch or its one agent terminal")
-        self.rename_tab(terminals[0], title)
-        return {"dispatch": receipt["dispatchId"], "terminal": terminals[0]}
+
+    def _worker_start_receipt(self, agent, command):
+        codex = agent == "codex"
+        if codex:
+            # Leave time for Orca to report whether it is still waiting for sign-in.
+            command += ("--timeout-ms", str(max(1, int(self.timeout * 1000))))
+        try:
+            return self.call(*command, timeout=self.timeout + 30 if codex else self.timeout)
+        except OrcaError as error:
+            clean_failed_start(self, error, codex=codex)
+            raise
 
     def send_text(self, terminal, text):
         return self.call("terminal", "send", "--terminal", terminal, "--text", text, "--enter")

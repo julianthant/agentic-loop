@@ -11,7 +11,8 @@ from fleet.store.accounts import AccountKey
 _SIGN_IN_REFUSAL = re.compile(
     r"\b(?:sign[ _-]?in required|log[ _-]?in required|please (?:sign|log) in|not logged in|"
     r"(?:please )?run /login|payment (?:is )?past due|payment required|billing (?:error|issue)|"
-    r"credit balance is too low|authentication (?:failed|required))\b", re.IGNORECASE,
+    r"credit balance is too low|authentication (?:failed|required)|workspace routing discovery timed out)\b",
+    re.IGNORECASE,
 )
 
 
@@ -42,6 +43,12 @@ def check_accounts(store, machine, *, read_host=None, now=None):
     store.record_pass({
         key: readings[key.host].get((key.agent, orca_id)) for key, orca_id in configured.items()
     }, now=now)
+
+
+def configured_usage(store, machine, *, now=None):
+    """Usage for this machine's configured accounts, even while the store awaits a fresh check."""
+    roster = _configured_accounts(machine)
+    return [row for row in store.list_accounts(now=now) if row.key in roster]
 
 
 def hold_for_quota(store, key, *, resets_at, now=None):

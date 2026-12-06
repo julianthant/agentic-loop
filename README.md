@@ -254,6 +254,14 @@ selection. A mismatch refuses the start. Fleet records the seat before sending t
 so a retry uses the account and route of the original attempt. Starts, restarts, reviewers and
 ticket handoffs share this custody path.
 Set `orca_id` on a machine account when its config key differs from Orca's account ID.
+Fleet verifies the account before opening a worker's lease. It reads Claude's running
+profile and uses Orca's launch receipt or a post-launch account read for other agents.
+If verification fails, Fleet stops the worker, records the refusal, and retries once
+after selecting the leased account again. When Orca definitively refuses a start, Fleet
+reports its error and closes any shells the start receipt identifies as newly created.
+Codex starts are serialized per Orca host. Fleet holds the selected account through
+startup and stops a Codex dispatch that is still waiting for readiness when its
+startup budget expires, before restoring the previous selection.
 
 CI is the default for coder checks. To use WSL, set `test_slots` under `[hosts.wsl]`
 in the tracking machine's config. The cap defaults to zero. Before starting WSL checks,
@@ -303,6 +311,7 @@ and model family, defaulting any unlisted family to `0`. `limits.<account>.opus_
 `model/effort` on that account. The lease carries the effective route and a reviewer must differ
 from the coder's effective model. If every eligible route is blocked, the picker returns one reason
 per route. Seat choice reads the stores and makes no provider calls.
+The account checker removes stored rows for accounts deleted from machine config.
 
 Usage thresholds read the checker's last reading of each window, `session` (the 5-hour window)
 and `weekly`, given as percentages until the window resets. `session` or `weekly` applies at or
@@ -337,6 +346,8 @@ the accounts over the threshold and records a `move` action per session being mo
 A provider sign-in or billing refusal in the session or an Orca escalation holds its account with
 the reason `sign-in required`. Fleet retries the ticket on another available account. A successful
 usage reading whose observation is newer than the hold clears it.
+For a sign-in failure during launch, the successful reading must be observed after a
+30-minute cooldown.
 
 ## Page
 

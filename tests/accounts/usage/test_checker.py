@@ -96,3 +96,34 @@ class CheckerTest(TestCase):
         check_accounts(self.store, self.config, read_host=read, now=20)
         self.assertEqual([], self.store.list_accounts())
         self.assertEqual(21, self.store.last_checked_at())
+
+    def test_checker_prunes_removed_accounts_even_when_the_host_is_unreadable(self):
+        check_accounts(self.store, self.config,
+                       read_host=lambda host: {("codex", "example"): UsageReading(20, ())}, now=20)
+        other = AccountKey("local", "codex", "other")
+
+        def unreadable(host):
+            raise TimeoutError("unreachable")
+
+        config = {"accounts": {"other": {"agent": "codex", "hosts": ["local"]}}}
+        check_accounts(self.store, config, read_host=unreadable, now=21)
+        self.assertEqual([other], [row.key for row in self.store.list_accounts(now=21)])
+
+    def test_slow_pass_cannot_remove_an_account_added_by_a_newer_pass(self):
+        reading = UsageReading(21, ())
+        check_accounts(self.store, self.config, read_host=lambda host: {("codex", "example"): reading}, now=21)
+        check_accounts(self.store, {"accounts": {}}, now=20)
+        self.assertEqual([self.key], [row.key for row in self.store.list_accounts(now=21)])
+
+    def test_launch_sign_in_hold_requires_a_reading_after_the_cooldown(self):
+        def read(at):
+            check_accounts(self.store, self.config,
+                           read_host=lambda host: {("codex", "example"): UsageReading(at, ())}, now=at)
+
+        read(20)
+        self.store.record_sign_in_hold(self.key, now=21, until=50)
+        self.store.record_sign_in_hold(self.key, now=30)
+        read(49)
+        self.assertEqual("sign-in required", self.store.list_accounts(now=49)[0].reason)
+        read(51)
+        self.assertTrue(self.store.list_accounts(now=51)[0].available)

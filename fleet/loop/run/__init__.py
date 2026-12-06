@@ -6,7 +6,7 @@ from threading import Lock
 from time import time
 
 from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
-from fleet.accounts.usage import check_accounts
+from fleet.accounts.usage import check_accounts, configured_usage
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork
 from fleet.loop.mail import check_mail
@@ -97,7 +97,7 @@ class Loop:
         # A start or restart still running holds its seat although its lease may not exist yet.
         self._in_flight = {key: seat for key, seat in self._in_flight.items() if self.jobs.state(key) != "idle"}
         seats += self._in_flight.values()
-        accounts = self.accounts.list_accounts(now=now)
+        accounts = configured_usage(self.accounts, self.machine, now=now)
         over, extra, last = extra_sessions(accounts, [lease for leases in project_leases.values() for lease in leases],
                                      self.machine["limits"], now)
         moves = {(lease.repository, lease.issue, lease.role): reason for lease, reason in extra}
@@ -129,7 +129,7 @@ class Loop:
             switches = self._switch_limited(project, rows, project_leases[project.repository], seats, accounts, now)
             switching[project.repository] = {record["issue"] for record in switches}
             records += switches
-        accounts = self.accounts.list_accounts(now=now)  # a limit seen on a screen is now held
+        accounts = configured_usage(self.accounts, self.machine, now=now)  # a limit seen on a screen is now held
         decisions = []
         for project, rows in prepared:
             work, flags = self._check_project(project, rows, project_leases[project.repository], seats, accounts,
@@ -169,7 +169,7 @@ class Loop:
             reason = actions.switch_reason(self.orcas[session.host], self.accounts, lease, account, now,
                                            dead=now - lease.updated_at >= DEAD_AGE)
             if reason:
-                accounts[:] = self.accounts.list_accounts(now=now)
+                accounts[:] = configured_usage(self.accounts, self.machine, now=now)
                 records.append(self._switch(project, lease, info, reason, seats, accounts, now))
         return records
 
@@ -287,9 +287,9 @@ class Loop:
             return self._submit(key, partial(self._release, project, lease))
         if action.kind == "prompt":
             return self._submit(key, partial(actions.prompt, self.orcas[host], project, action, lease))
-        seat = actions.claimed_seat(info.agent, accounts, action.tier) if claim else None
+        seat = actions.claimed_seat(info.agent, accounts, action.tier, self.machine["limits"]) if claim else None
         if claim and seat is None:
-            return "needs a decision: the claimed account is no longer configured"
+            return "needs a decision: the claimed account is no longer configured or allows no sessions"
         if seat is None:
             free = [account for account in accounts
                     if account.key.host in project.hosts and account.key.host in self.orcas]

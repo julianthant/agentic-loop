@@ -3,17 +3,16 @@
 import hashlib
 import json
 import re
-import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from time import time
-from urllib.parse import urlsplit
 
-from fleet.accounts.pick import account_limit
+from fleet.accounts.pick import account_limit, zero_sessions
 from fleet.accounts.usage import hold_for_quota, sign_in_refused
 from fleet.config.machine import orca_account
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
+from fleet.loop.run.briefs import goal_first_brief, handoff_path, worker_brief
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.launch import launch_dispatch, launch_operation
 from fleet.store import LeaseExists, LeaseSession, open_project
@@ -22,6 +21,7 @@ from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey
 LIMIT_SCREEN = re.compile(r"usage limit|hit your limit|limit reached|quota exceeded|out of credits", re.IGNORECASE)
 LIMIT_LINES = 15
 QUOTA_HOLD = 60 * 60
+SIGN_IN_COOLDOWN = 30 * 60
 
 
 class SignInRefused(OrcaError):
@@ -65,8 +65,8 @@ def read_claim(agent):
     return tuple(words[1:]) if len(words) == 5 and words[0] == "claim" else None
 
 
-def claimed_seat(agent, accounts, tier):
-    """The seat an earlier, unfinished start claimed on the card, so a rerun records the worker's seat; else None."""
+def claimed_seat(agent, accounts, tier, limits):
+    """The configured seat an unfinished start claimed, if it still allows sessions."""
     claim = read_claim(agent)
     if claim is None:
         return None
@@ -74,18 +74,20 @@ def claimed_seat(agent, accounts, tier):
     for account in accounts:
         if (account.key.host, account.key.agent) == (host, route.split("/")[0]) and \
                 account_tag(account.key.account) == tag:
+            if zero_sessions(limits.get(account.key.account, {}), route):
+                return None
             return Seat(host, account.key.account, route, tier, token)
     return None  # the claimed account is gone from the configuration: claim again
 
 
-def request_key(project, action, *, seat=None, lease=None):
+def request_key(project, action, *, claim=None, lease=None):
     """Orca replays a worker start for a repeated key, so a rerun after a crash finds the first worker.
 
     A start is keyed by its claim and a restart by its lease's start time and attempt, so a ticket that
     returns to Todo, or a new lease life, never replays an earlier, finished worker. A definite refusal
     of this key is counted apart, in worker_request, so the next attempt is a new Orca request.
     """
-    life = f"claim-{seat.claim}" if action.kind == "start" else f"{lease.started_at!r}:{action.attempt}"
+    life = f"claim-{claim}" if action.kind == "start" else f"{lease.started_at!r}:{action.attempt}"
     return f"fleet:{project.repository}#{action.issue}:{action.role}:{life}"
 
 
@@ -113,60 +115,6 @@ def note_worker_refusal(accounts, request):
     accounts.record_check(kind, {"checked_at": checked_at, "count": int(prior.get("count") or 0) + 1})
 
 
-def session_lines(repository, issue, role, database, *, remote_worktree=None, tracking_url=None):
-    """Give the worker its Fleet session arguments through the brief."""
-    env = ["env"]
-    names = {"REPO": repository, "ISSUE": issue, "ROLE": role}
-    api_url = ""
-    if remote_worktree:
-        env += ["-u", "FLEET_DB"]
-        names["PROJECT"] = remote_worktree
-        if tracking_url and urlsplit(tracking_url).hostname not in ("localhost", "127.0.0.1", "::1"):
-            fallback = re.sub(r'([\\\x60"$}])', r"\\\1", tracking_url)
-            api_url = f' FLEET_API_URL="${{FLEET_API_URL:-{fallback}}}"'
-    else:
-        database = Path(database).absolute()
-        names.update(DB=database, PROJECT=database.parent.parent)
-    prefix = shlex.join([*env, *(f"FLEET_{name}={value}" for name, value in names.items())]) + api_url + \
-        " FLEET_DISPATCH_ID='<your Dispatch ID>'"
-    return [
-        *(["Set FLEET_API_TOKEN and a reachable FLEET_API_URL in the worker host's environment."]
-          if remote_worktree else []),
-        f"Run every fleet command as `{prefix} fleet <verb> ...`, with your Dispatch ID from Orca filled in.",
-        f"Every ten minutes run: `{prefix} fleet lease update`.",
-    ]
-
-
-def handoff_path(root, issue, role):
-    return Path(root) / "roadmap" / "tickets" / str(issue) / f"handoff-{role}.md"
-
-
-def worker_brief(project, info, *, restarted, remote_worktree=None, tracking_url=None):
-    root = Path(remote_worktree) if remote_worktree else project.root
-    progress = root / "roadmap" / "tickets" / str(info.issue) / "progress.md"
-    lines = [
-        f"/goal Implement {project.repository}#{info.issue} and merge it with green CI.",
-        "Role: load the worker skill.",
-        f"You are the coder for {project.repository}#{info.issue}: {info.title}",
-        f"Work on branch {info.branch} in this worktree.",
-        *session_lines(project.repository, info.issue, "coder", project.database,
-                       remote_worktree=remote_worktree, tracking_url=tracking_url),
-        f"Keep your progress in {progress}.",
-    ]
-    if restarted:
-        handoff = handoff_path(root, info.issue, "coder")
-        lines.append(f"A session before you stopped: read {handoff} if it exists, then {progress}, "
-                     "and continue from its next step.")
-    return "\n".join(lines)
-
-
-def goal_first_brief(brief, dispatch, run):
-    """A launched session gets no Orca preamble, so its brief names its lease identity and the loop's Run."""
-    brief = brief.replace("FLEET_DISPATCH_ID='<your Dispatch ID>'", f"FLEET_DISPATCH_ID={dispatch} FLEET_RUN={run}")
-    return brief.replace(", with your Dispatch ID from Orca filled in", "") + (
-        "\nOrca gives this session no Dispatch: ask with fleet ask and send no orca orchestration mail.")
-
-
 def off_loop_host(host, agent, machine):
     """A goal-first agent off the loop host could not mail its questions to the loop's Run, which lives there."""
     return agent in machine.get("goal_first", ()) and host != machine["accounts"].get("local_host", "local")
@@ -177,6 +125,17 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
     if current:
         # The terminal is the loop tab recorded now, not the one saved on an earlier request.
         orca.coordinator = coordinator(accounts) or current
+    for attempt in range(2):
+        session, seat = launch_attempt(orca, accounts, machine, seat, run=run, worktree=worktree, brief=brief,
+                                       title=title, request=request, attempt=attempt)
+        if session is not None:
+            return session
+    failure = OrcaError("Fleet could not verify the leased account for either worker. Both workers were stopped.")
+    failure.refused = True
+    raise failure
+
+
+def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title, request, attempt):
     issued = worker_request(accounts, request)
     key = worker_start_key(issued)
     saved = accounts.check_state(key)["result"]
@@ -190,18 +149,22 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
     agent, model, effort = seat.route.split("/")
     if saved:
         # A retry replays the saved attempt's way of starting and its prompt, whatever the config or ticket now say.
-        goal_first, operation, brief = "operation" in saved, saved.get("operation"), saved.get("brief", brief)
+        goal_first, operation, prompt = "operation" in saved, saved.get("operation"), saved.get("brief", brief)
     else:
+        prompt = brief
         goal_first = agent in machine.get("goal_first", ())
         if goal_first and off_loop_host(seat.host, agent, machine):
             raise OrcaError(f"{agent} starts with /goal only on the loop host, not on {seat.host}")
         operation = launch_operation(issued, int(time() * 1000)) if goal_first else None
         if goal_first:
-            brief = goal_first_brief(brief, launch_dispatch(issued), run)
+            prompt = goal_first_brief(brief, launch_dispatch(issued), run)
     intent = {"run": run, "host": seat.host, "account": seat.account, "route": seat.route, "tier": seat.tier,
-              "orca_account": account, **({"operation": operation, "brief": brief} if goal_first else {})}
+              "orca_account": account, **({"operation": operation, "brief": prompt} if goal_first else {})}
+
+    reserved_here = False
 
     def reserve():
+        nonlocal reserved_here
         # Orca's request key can replay a worker after usage and the picker's preferred account have changed.
         prior = accounts.check_state(key)["result"]
         if prior is None:
@@ -211,6 +174,7 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
         elif {name: value for name, value in prior.items() if name not in ("checked_at", "execution_host")} != intent:
             # Another caller won the reservation, perhaps with the other way of starting; the retry replays it.
             raise OrcaError("this worker request already reserved a different seat or way of starting; retry it")
+        reserved_here = True
 
     def note_host(host):
         prior = accounts.check_state(key)["result"]
@@ -219,18 +183,32 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
     try:
         started = orca.start_worker(
             worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
-            account=account, run=run, brief=brief, title=f"{title} · {model}", request=issued, before_start=reserve,
-            goal_first=goal_first, operation=operation,
+            account=account, run=run, brief=prompt, title=f"{title} · {model}", request=issued, before_start=reserve,
+            reselect=attempt > 0, goal_first=goal_first, operation=operation,
             launch_host=(saved or {}).get("execution_host"), note_host=note_host,
         )
     except OrcaError as error:
+        if error.refused and not reserved_here and accounts.check_state(key)["result"] is not None:
+            # Account selection failed before we could reconcile an outstanding request.
+            error.refused = False
         if error.refused:
             note_worker_refusal(accounts, request)
             if sign_in_refused(str(error)) or sign_in_refused((error.code or "").replace("_", " ")):
-                accounts.record_sign_in_hold(account_key(seat))
-                raise SignInRefused(SIGN_IN_REQUIRED) from error
+                accounts.record_sign_in_hold(account_key(seat), until=time() + SIGN_IN_COOLDOWN)
         raise
-    return LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route, seat.tier)
+    ran_on = started["account"]
+    if ran_on == account:
+        return LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route,
+                            seat.tier), seat
+    refuse_misrouted(orca, accounts, request, started, intent | {"ran_on": ran_on})
+    return None, seat
+
+
+def refuse_misrouted(orca, accounts, request, started, record):
+    """Stop a worker whose agent runs on another account than its lease, and count the start as refused."""
+    orca.stop_worker(started["dispatch"], terminal=started["terminal"])
+    note_worker_refusal(accounts, request)
+    accounts.record_check(f"account_mismatch:{started['dispatch']}", record | {"checked_at": time()})
 
 
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None):
@@ -253,10 +231,12 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     tracking.write_card(project.repository, action.issue, "stage", "Coding")
     remote = seat.host != machine["accounts"].get("local_host", "local")
     try:
-        session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, seat=seat),
+        session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, claim=seat.claim),
                                run=run, machine=machine, tracking_url=tracking.url if remote else None)
-    except SignInRefused:
-        tracking.write_card(project.repository, action.issue, "agent", None)
+    except OrcaError as error:
+        # A start that made no worker leaves no claim: the next check picks a seat afresh, never this one blindly.
+        if error.refused or isinstance(error, SignInRefused):
+            tracking.write_card(project.repository, action.issue, "agent", None)
         raise
     with open_project(project.database) as store:
         try:

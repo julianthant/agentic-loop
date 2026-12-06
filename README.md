@@ -57,19 +57,15 @@ With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dis
 
 ### Goal-first agents
 
-Orca's worker preamble comes before the brief, so an agent that must read `/goal` first, Grok by
-default (`goal_first` in the machine config), never starts its goal under `worker-start`. Fleet
-starts such an agent with `orca agent launch --surface terminal` and the brief as its prompt, for
-every start, restart, handoff and reviewer. The session is outside the Run and has no Dispatch, so
-its lease identity is `launch-<uuid>`, made from the start's request key; the brief writes it
-literally into the prefix with `FLEET_RUN`, the loop's Run. The launch's operation id, the first
-attempt's epoch milliseconds and 32 hex digits from the request key, is saved with the brief before
-the launch; a retry replays both, so Orca returns the first launch instead of opening a second. A
-launch whose prompt Orca did not hand to the terminal is closed, and only then does a new attempt
-start. `fleet ask` mails the question to that Run, whose mail the loop forwards to the
-orchestrator, so goal-first agents take seats only on the loop host; `fleet finish` sends no final
-report and closes its own terminal; a restart or handoff closes the old session's terminal instead
-of stopping a Dispatch.
+Fleet uses `orca agent launch --surface terminal` for starts, restarts, handoffs and reviews for
+agents listed in `goal_first` (Grok by default). That sends the brief's opening `/goal` as the first
+input. These sessions run outside Orca's Run and use a `launch-<uuid>` lease identity derived from
+the request key. The brief includes that identity and `FLEET_RUN` in its Fleet command prefix.
+Fleet saves the brief and operation ID before launch. The ID combines the first attempt's epoch
+milliseconds with 32 hex digits from the request key. Retries replay the same launch. If Orca
+fails to hand off the prompt, Fleet requires proof the terminal stopped before trying a new launch.
+`fleet ask` mails the loop's Run, so goal-first seats are available only on the loop host.
+On finish, restart or handoff, Fleet closes the old session by its terminal handle.
 
 - `fleet track --state <state> --step <text>` writes the session's lease stage, then the card's
   Agent state and Step, through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`), which
@@ -96,18 +92,22 @@ of stopping a Dispatch.
   `#<n> reviewer · <model>`, with a reviewer lease for the commit. The coder lease records the
   spawned terminal. A live reviewer lease refuses a
   second start; a dead one is replaced in the same row. A commit with a verdict, or a UI ticket,
-  starts nothing. After three FIX verdicts on the coder's tier since the last `Ruling:` it starts
-  nothing and exits 3: it names the next tier to hand off to, or, when that tier would be `top` (or
-  at `top`), asks the orchestrator for a decision. The top tier never takes a coder.
-- `fleet advise <sha> --reason "<one line>" --db <project database>` asks the ticket's advisor at the
+  starts nothing. Three FIX verdicts can raise a decision for the orchestrator.
+- `fleet escalate <n> --reason "<one line>"` asks the ticket's advisor at the
   current coder head and posts `Escalation <k>: <reason>` on the issue. Normal coders use hard advisors
   and hard coders use top advisors. The advisor uses a different model and has its own lease and detached
   checkout under the ticket folder. The coder keeps its lease, worktree and tier and can ask during red CI.
   With no free seat, the command prints `waiting:` and exits 75. Retry at the next lease renewal. A live
   advisor gets follow-ups by mail and a replacement reads the issue's Escalation and Diagnosis history.
-  Advisors can run `fleet lease update` and `fleet verdict DIAGNOSIS`. `fleet advise --done` and
+  Advisors can run `fleet lease update` and `fleet verdict DIAGNOSIS`. `fleet escalate <n> --done` and
   `fleet finish` close the advisor session and remove its checkout before releasing its lease.
   Fable stays on Max accounts through `model_stop` on the Pro rows.
+  Request advice when fixes keep failing on the same problem. Use the usual renewal and handoff
+  commands for quota stops, restarts and session replacement.
+- After the first Diagnosis, each distinct failed head counts once. FIX verdicts and red task CI
+  on the current pushed head qualify. After two failed heads, a normal coder's next `fleet review` or
+  `fleet escalate` hands the same worktree to a hard coder, who continues from the progress file
+  and Diagnosis history. A hard coder keeps the ticket and raises a decision for the orchestrator.
 - `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`
   with a `Tier:` line and the findings on the issue, texts the coder the comment link and deletes
   the reviewer lease, marking its recorded terminal done. `fleet verdict DIAGNOSIS --round <k> --body-file <file>`
@@ -211,6 +211,9 @@ Agent state is `Needs you`, is held: the loop never starts it and the roadmap pa
 instead of Todo. On an active loop, a held or non-work issue releases its advisor and then its coder. Otherwise,
 the loop prompts a coder whose lease is 10 minutes old, once, and restarts a coder whose lease is
 15 minutes old. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
+The decision list flags three FIX verdicts, three hours without a pushed branch commit, or two
+failed rounds after advice on hard. Each condition gets one item per tier. New commits, coder
+escalations and trusted `Ruling:` comments clear active flags.
 Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and
 attempt.
 
@@ -263,6 +266,14 @@ selection. A mismatch refuses the start. Fleet records the seat before sending t
 so a retry uses the account and route of the original attempt. Starts, restarts, reviewers and
 ticket handoffs share this custody path.
 Set `orca_id` on a machine account when its config key differs from Orca's account ID.
+Fleet verifies the account before opening a worker's lease. It reads Claude's running
+profile and uses Orca's launch receipt or a post-launch account read for other agents.
+If verification fails, Fleet stops the worker, records the refusal, and retries once
+after selecting the leased account again. When Orca definitively refuses a start, Fleet
+reports its error and closes any shells the start receipt identifies as newly created.
+Codex starts are serialized per Orca host. Fleet holds the selected account through
+startup and stops a Codex dispatch that is still waiting for readiness when its
+startup budget expires, before restoring the previous selection.
 
 CI is the default for coder checks. To use WSL, set `test_slots` under `[hosts.wsl]`
 in the tracking machine's config. The cap defaults to zero. Before starting WSL checks,
@@ -312,6 +323,7 @@ and model family, defaulting any unlisted family to `0`. `limits.<account>.opus_
 `model/effort` on that account. The lease carries the effective route and a reviewer must differ
 from the coder's effective model. If every eligible route is blocked, the picker returns one reason
 per route. Seat choice reads the stores and makes no provider calls.
+The account checker removes stored rows for accounts deleted from machine config.
 
 Usage thresholds read the checker's last reading of each window, `session` (the 5-hour window)
 and `weekly`, given as percentages until the window resets. `session` or `weekly` applies at or
@@ -346,6 +358,8 @@ the accounts over the threshold and records a `move` action per session being mo
 A provider sign-in or billing refusal in the session or an Orca escalation holds its account with
 the reason `sign-in required`. Fleet retries the ticket on another available account. A successful
 usage reading whose observation is newer than the hold clears it.
+For a sign-in failure during launch, the successful reading must be observed after a
+30-minute cooldown.
 
 ## Page
 
@@ -358,7 +372,7 @@ from the API.
   is live; below it, counts of tickets in flight, needing you,
   blocked, available and held, total tickets and tickets remaining (across all milestones), open issues and strays.
 - **Who** column: the newest lease on two lines, role and short model on top, then account, host,
-  lease age and restarts; the full route is the tooltip and an age past 10 minutes turns amber.
+  lease age, coder restarts and escalations. The full route is the tooltip and an age past 10 minutes turns amber.
 - **Strays**: open issues with no card or no milestone, which the loop cannot see.
 - Red staging or production CI until a green run follows.
 - Accounts over their `one_session` usage threshold, from the last loop check, with each session

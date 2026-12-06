@@ -5,19 +5,21 @@ from threading import Lock
 from time import time
 
 from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
-from fleet.accounts.usage import check_accounts
+from fleet.accounts.usage import check_accounts, configured_usage
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork
 from fleet.loop.mail import check_mail
 from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
+from fleet.loop.run.backstop import check_backstop, publish_backstop
 from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.release import release
 from fleet.loop.run.seating import dispatch_seat, seatable
-from fleet.loop.work import sweep
+from fleet.loop.run.sweeps import check_sweep
 from fleet.store import DecisionsStore, Lease, LeaseSession, StoreError, open_project
+from fleet.store.accounts import AccountsStoreError
 
 INTERVAL = 60
 POLL = 1
@@ -95,7 +97,7 @@ class Loop:
         # A start or restart still running holds its seat although its lease may not exist yet.
         self._in_flight = {key: seat for key, seat in self._in_flight.items() if self.jobs.state(key) != "idle"}
         seats += self._in_flight.values()
-        accounts = self.accounts.list_accounts(now=now)
+        accounts = configured_usage(self.accounts, self.machine, now=now)
         over, extra, last = extra_sessions(accounts, [lease for leases in project_leases.values() for lease in leases],
                                      self.machine["limits"], now)
         moves = {(lease.repository, lease.issue, lease.role): reason for lease, reason in extra}
@@ -127,14 +129,17 @@ class Loop:
             switches = self._switch_limited(project, rows, project_leases[project.repository], seats, accounts, now)
             switching[project.repository] = {record["issue"] for record in switches}
             records += switches
-        accounts = self.accounts.list_accounts(now=now)  # a limit seen on a screen is now held
+        accounts = configured_usage(self.accounts, self.machine, now=now)  # a limit seen on a screen is now held
+        decisions = []
         for project, rows in prepared:
-            records += self._check_project(project, rows, project_leases[project.repository], seats, accounts,
-                                           switching[project.repository], moves, last_calls, now)
+            work, flags = self._check_project(project, rows, project_leases[project.repository], seats, accounts,
+                                                 switching[project.repository], moves, last_calls, now)
+            records += work
+            decisions += flags
         with self._hosts_lock:
             down = sorted(self.hosts_down)
         result = {"checked_at": now, "next_check_at": self.next_check_at, "actions": records,
-                  "hosts_down": down, "paused": self.paused,
+                  "hosts_down": down, "paused": self.paused, "decisions": decisions,
                   "over_threshold": [{"agent": agent, "account": account, "reason": reason}
                                      for (agent, account), reason in sorted(over.items())]}
         if request_id:
@@ -164,7 +169,7 @@ class Loop:
             reason = actions.switch_reason(self.orcas[session.host], self.accounts, lease, account, now,
                                            dead=now - lease.updated_at >= DEAD_AGE)
             if reason:
-                accounts[:] = self.accounts.list_accounts(now=now)
+                accounts[:] = configured_usage(self.accounts, self.machine, now=now)
                 records.append(self._switch(project, lease, info, reason, seats, accounts, now))
         return records
 
@@ -214,12 +219,18 @@ class Loop:
                 for state in done if state.startswith(("skipped", "failed"))]
 
     def _check_project(self, project, rows, leases, seats, accounts, switching, moves, last_calls, now):
-        if self.paused:
-            return []
         tickets, infos = {}, {}
         for row in rows:
             ticket, info = read_ticket(row, self.machine["tiers"])
             tickets[ticket.issue], infos[ticket.issue] = ticket, info
+        try:
+            flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, leases, now, self.log)
+            publish_backstop(self.accounts, project.repository, flags)
+        except (StoreError, AccountsStoreError) as error:
+            self.log(f"fleet loop: {project.repository}: {error}")
+            flags = []
+        if self.paused:
+            return [], flags
         leases_by_key = {(lease.issue, lease.role): lease for lease in leases}
         records = []
         for lease in leases:
@@ -244,34 +255,8 @@ class Loop:
             records.append({"repository": project.repository, "issue": action.issue, "role": action.role,
                             "kind": action.kind, "attempt": action.attempt, "tier": action.tier, "state": state})
         if project.work_dir:
-            records.append(self._sweep(project, now))
-        return records
-
-    def _sweep(self, project, now):
-        """Scan in a job, delete evidence of long-closed issues, and report what the last scan found."""
-        key = (project.repository, "sweep", 0, "loop", 0)
-        state = self._submit(key, partial(self._sweep_job, project, now))
-        with self._results_lock:
-            done = self._sweeps.pop(project.repository, [])  # every finished scan is reported once
-        last = {"closed": [], "strays": [], **done[-1]} if done else {}
-        for name in ("removed", "errors"):
-            last[name] = [item for result in done for item in result.get(name, [])]
-        return {"repository": project.repository, "issue": 0, "role": "loop", "kind": "sweep", "attempt": 0,
-                "tier": "-", "state": state, **last}
-
-    def _sweep_job(self, project, now):
-        def lookup(prefix):
-            try:
-                return self.tracking.issues_by_prefix(project.repository, prefix)
-            except TrackingError as error:
-                raise OSError(str(error)) from error
-
-        try:
-            result = sweep(project.root, project.work_dir, lookup, now)
-        except OSError as error:  # one project's unreadable folder must not stop the others
-            result = {"errors": [str(error)]}
-        with self._results_lock:
-            self._sweeps.setdefault(project.repository, []).append(result)
+            records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))
+        return records, flags
 
     def _release(self, project, lease):
         with advisor_lock(project.repository, lease.issue):
@@ -337,8 +322,9 @@ class Loop:
         if lease.role == "reviewer" and coder is None:
             pick = SeatPick(wait_reasons=("no coder lease",))
         else:
+            free_accounts = [account for account in seatable(accounts, self.machine) if account.key.host == host]
             pick = pick_seat(lease.session.tier, info.kind, lease.role, self.machine["tiers"],
-                             [account for account in accounts if account.key.host == host], others, now=now,
+                             free_accounts, others, now=now,
                              limits=self.machine["limits"], coder_route=coder)
         free = pick.route is not None
         state = f"moving: {reason}" if free else f"resting: {reason}; " + "; ".join(pick.wait_reasons)

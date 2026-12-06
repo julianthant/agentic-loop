@@ -10,9 +10,10 @@ from fleet.accounts.usage import check_accounts
 from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
-from fleet.loop.run import actions
 from fleet.loop.run.actions import Seat, launch_worker
 from fleet.loop.run.binding import require_run
+from fleet.loop.run.briefs import worker_brief
+from fleet.loop.run.seating import seatable
 from fleet.store import open_project
 
 
@@ -91,7 +92,7 @@ def successor_seat(c, lease, kind, coder_route):
     now = time()
     with open_project(c.project.database) as store:
         seats = [other for other in store.list_leases() if (other.issue, other.role) != (lease.issue, lease.role)]
-    free = [account for account in c.accounts.list_accounts(now=now) if account.key.host == c.host]
+    free = [account for account in seatable(c.accounts.list_accounts(now=now), c.machine) if account.key.host == c.host]
     tier = lease.session.tier
     seat = pick_seat(tier, kind, lease.role, c.machine["tiers"], free, seats, now=now,
                      limits=c.machine["limits"], coder_route=coder_route)
@@ -103,7 +104,7 @@ def successor_seat(c, lease, kind, coder_route):
 
 def successor_brief(project, info, lease, path):
     if lease.role == "coder":
-        brief = actions.worker_brief(project, info, restarted=True)
+        brief = worker_brief(project, info, restarted=True)
     else:
         brief = review.brief(project.repository, info.issue, lease.commit, project.database)
     return f"{brief}\nThe session before you handed off: read {path} first and continue from it."

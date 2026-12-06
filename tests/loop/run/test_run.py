@@ -6,6 +6,7 @@ from fleet.loop.decide import decide
 from fleet.loop.run import INTERVAL, Loop, Project
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.jobs import Jobs, retry_delay
+from fleet.loop.run.sweeps import check_sweep, run_sweep
 from fleet.orca.fake import FakeOrca
 from fleet.store import DecisionsStore
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
@@ -52,6 +53,36 @@ class StartTest(LoopCase):
         self.assertTrue(self.tracking.cards[0][2].startswith("claim "))
         self.assertEqual(self.tracking.cards[1], (1, "stage", "Coding"))
         self.assertEqual(self.tracking.cards[-1], (1, "status", "In Progress"))
+
+    def test_start_stops_a_misrouted_worker_then_reselects_the_leased_account(self):
+        orca = self.orcas["mac"]
+        orca.ran_on = ["wrong-account"]
+        self.check()
+        first, second = [fields for name, fields in orca.calls if name == "start_worker"]
+        self.assertNotEqual(first["request"], second["request"])
+        self.assertTrue(second["reselect"])
+        stopped, running = orca.workers
+        self.assertEqual(stopped["state"], "stopped")
+        [lease] = self.leases()
+        self.assertEqual((lease.session.dispatch, lease.session.account), (running["dispatchId"], "acct-mac"))
+        record = self.accounts.check_state("account_mismatch:ctx_1")["result"]
+        self.assertEqual(record["ran_on"], "wrong-account")
+
+    def test_start_rejects_an_unverified_account_and_stops_after_the_second_refusal(self):
+        orca = self.orcas["mac"]
+        orca.ran_on = [None, "wrong-account"]
+        self.check()
+        self.assertEqual([worker["state"] for worker in orca.workers], ["stopped", "stopped"])
+        self.assertEqual(self.leases(), [])
+        self.assertIsNone(self.tracking.cards[-1][2])
+
+    def test_sign_in_timeout_holds_the_account_before_another_attempt(self):
+        orca = self.orcas["mac"]
+        orca.fail_next("start_worker", code="workspace routing discovery timed out")
+        self.check()
+        self.assertEqual(self.accounts.list_accounts()[0].reason, "sign-in required")
+        self.assertEqual(self.leases(), [])
+        self.assertIsNone(self.tracking.cards[-1][2])
 
     def test_paused_check_records_without_starting_restarting_or_prompting(self):
         self.open_lease(issue=2, age=11 * 60)
@@ -298,7 +329,8 @@ class SweepTest(LoopCase):
         self.tracking.lookup_rows = [
             {**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"},
         ]
-        self.loop._sweep_job(project, 1_800_000_000)
-        self.loop._sweep_job(project, 1_800_000_000)  # the empty second scan must not hide the first
-        record = self.loop._sweep(project, 1_800_000_000)
+        for _ in range(2):  # the empty second scan must not hide the first
+            run_sweep(project, self.tracking, self.loop._sweeps, self.loop._results_lock, 1_800_000_000)
+        record = check_sweep(project, self.tracking, self.loop._submit, self.loop._sweeps,
+                             self.loop._results_lock, 1_800_000_000)
         self.assertEqual(record["removed"], [".work/evidence/f/l"])

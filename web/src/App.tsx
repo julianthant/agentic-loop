@@ -5,7 +5,7 @@ import { Heading, Mark, Panel, Tabs, cn } from './components/ui.tsx'
 import { remaining, strays, type Row } from './lib/model.ts'
 import { build, type Model } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
-import { span } from './lib/panels.ts'
+import { decisions, span } from './lib/panels.ts'
 import { CiPanel, LoopButton, nextRead } from './panels.tsx'
 import { UsageButton } from './usage.tsx'
 
@@ -60,6 +60,7 @@ export default function App() {
   const milestones = (repo && store.milestones[repo]) || null
   const m = useMemo(() => (repo && rows ? build(rows, milestones ?? [], repo) : null), [repo, rows, milestones])
   const lost = rows ? strays(rows) : []
+  const pending = decisions(rows ?? [], store.loop?.result?.decisions?.filter((flag) => flag.repository === repo))
 
   const nowPanel = m && <Panel id="h-now" title="Now" meta={`${m.now.length} in flight`}><NowTable m={m} /></Panel>
   const road = m && (
@@ -113,6 +114,13 @@ export default function App() {
       {repo && (
         <>
           <CiPanel runs={store.runs[repo]} info={info[repo]} error={errors.runs} />
+          {pending.length > 0 && (
+            <Panel id="h-decisions" title="Needs a decision">
+              <ul className="grid gap-1 text-sm">
+                {pending.map(({ row, step, key }) => <li key={key}>{link(row)} {row.title}{step && <span className="ml-2 text-you">{step}</span>}</li>)}
+              </ul>
+            </Panel>
+          )}
           {lost.length > 0 && (
             <section aria-labelledby="h-strays" className="rounded-xl border border-you/50 bg-you-bg/30 p-4">
               <h2 id="h-strays" className="mb-1.5 inline-flex items-center gap-2 text-sm font-semibold"><TriangleAlert aria-hidden className="size-4 text-you" />Strays · {lost.length} open issues the loop cannot see (no card or no milestone)</h2>

@@ -26,16 +26,17 @@ const shortModel = (model: string, agent: string) =>
 export const STALE_LEASE = 600 // seconds; the prompt age after which a lease reads as stale
 
 // Two lines for a lease: `top` role and model; `items` account, host, age and restarts, each kept whole; `route` for the tooltip.
-export function whoParts(l: Lease, now: number) {
+export function whoParts(l: Lease, now: number, coder = l) {
   const [agent = '', model, effort] = (l.session?.route ?? '').split('/')
   const role = l.role[0].toUpperCase() + l.role.slice(1)
   const top = [role, [model && shortModel(model, agent), effort].filter(Boolean).join(' ')].filter(Boolean).join(' · ')
   const age = ago(l.updated_at, now)
   const items = [
     l.session?.account?.replace(new RegExp(`^${agent}-`), ''), l.session?.host, age,
-    l.restarts > 0 && `${l.restarts} restart${l.restarts === 1 ? '' : 's'}`,
+    coder.restarts > 0 && `${coder.restarts} restart${coder.restarts === 1 ? '' : 's'}`,
+    !!coder.escalations && `${coder.escalations} escalation${coder.escalations === 1 ? '' : 's'}`,
   ].filter((x): x is string => !!x)
-  return { top, items, ageIndex: items.indexOf(age), stale: now - l.updated_at > STALE_LEASE, route: l.session?.route }
+  return { top, items, ageIndex: items.indexOf(age), stale: now - l.updated_at > STALE_LEASE, route: l.session?.route ?? undefined }
 }
 
 // Needs you first, then a lease or In Progress card, then Held (the rule the loop uses), then open blockers.

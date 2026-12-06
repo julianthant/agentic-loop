@@ -24,9 +24,25 @@ class TrackingClient:
         self.opener = opener
 
     def issues(self, repo):
-        sample = self._send("GET", "issues", {"repo": repo})
-        if sample.get("stale") or not isinstance(sample.get("data"), list):
-            raise TrackingError(f"tracking has no fresh issues for {repo}")
+        return self._sample(repo, "issues", list)
+
+    def issue(self, repo, number):
+        return self._sample(repo, "issues", dict, number=number)
+
+    def heads(self, repo):
+        return self._sample(repo, "heads", dict)
+
+    def runs(self, repo):
+        return self._sample(repo, "runs", dict)
+
+    def task_workflow(self, repo):
+        projects = self._send("GET", "projects", {})
+        return next((row["task_ci_workflow"] for row in projects if row["repository"] == repo), None)
+
+    def _sample(self, repo, name, kind, **query):
+        sample = self._send("GET", name, {"repo": repo, **query})
+        if sample.get("stale") or not isinstance(sample.get("data"), kind):
+            raise TrackingError(f"tracking has no fresh {name} for {repo}")
         return sample["data"]
 
     def issues_by_prefix(self, repo, prefix):

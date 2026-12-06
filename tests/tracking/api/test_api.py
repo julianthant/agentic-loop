@@ -177,6 +177,26 @@ class TrackingHTTPTest(TestCase):
                 closed.append(spawned | {"done": True})
                 self.assertEqual(self.request(url)[1][0]["spawned"], closed)
 
+    def test_coder_escalation_replay_and_promotion_keep_restart_count_separate(self):
+        url = "/api/leases?repo=team/project&number=7"
+        owner = {"dispatch": "original", "terminal": "original-pane"}
+        coder = owner | {"host": "fixture", "account": "original-account", "route": "codex/example/medium", "tier": "normal"}
+        self.assertEqual(self.request(url, {"role": "coder", "action": "open", "stage": "Coding", "session": coder})[0], 200)
+        ask = owner | {"role": "coder", "action": "escalate", "number": 1, "reason": "Repeated CI failure"}
+        self.assertEqual(self.request(url, ask | {"terminal": "other"})[0], 409)
+        self.assertEqual(self.request(url, ask | {"reason": "Line one\nLine two"})[0], 400)
+        first = self.request(url, ask)[1]
+        replay = self.request(url, ask)[1]
+        self.assertEqual((replay["escalations"], replay["escalation_reason"], replay["restarts"]), (1, ask["reason"], 0))
+        self.assertEqual(replay["escalated_at"], first["escalated_at"])
+        successor = coder | {"dispatch": "successor", "terminal": "successor-pane", "tier": "hard"}
+        move = ask | {"action": "promote", "number": 2, "session": successor}
+        status, lease = self.request(url, move)
+        self.assertEqual(status, 200)
+        self.assertEqual((lease["session"], lease["escalations"], lease["restarts"]), (successor, 2, 0))
+        self.assertEqual(lease["spawned"], [owner | {"host": coder["host"], "done": True}])
+        self.assertEqual(self.request(url, move)[0], 409)
+
     def test_force_checks_are_coalesced_and_results_only_acknowledge_their_request(self):
         for kind in ("loop",):
             with self.subTest(kind=kind):
@@ -204,6 +224,16 @@ class TrackingHTTPTest(TestCase):
         self.assertEqual([row["message_id"] for row in self.request("/api/decisions")[1]], ["m1"])
         self.assertIn(("decisions", None), {key for key, _ in self.tracking.event_sources()})
         store.resolve("m1")
+        self.assertEqual(self.request("/api/decisions"), (200, []))
+
+    def test_decisions_include_the_latest_loop_backstop(self):
+        from fleet.loop.run.backstop import publish_backstop
+        flag = {"issue": 7, "tier": "hard", "condition": "after-advice", "reason": "stuck after advice: 2 rounds", "at": 100}
+        publish_backstop(self.tracking.accounts, "team/project", [flag])
+        status, items = self.request("/api/decisions")
+        self.assertEqual(status, 200)
+        self.assertEqual([(item["kind"], item["subject"]) for item in items], [("stuck", "#7 stuck after advice: 2 rounds")])
+        publish_backstop(self.tracking.accounts, "team/project", [])
         self.assertEqual(self.request("/api/decisions"), (200, []))
 
     def test_a_newer_remote_card_value_can_win_at_the_first_post_write_poll(self):

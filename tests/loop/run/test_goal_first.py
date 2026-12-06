@@ -86,6 +86,19 @@ class GoalFirstTest(LoopCase):
         self.assertEqual((second["operation"], second["request"]), (first["operation"], first["request"]))
         self.assertEqual(len(self.leases()), 1)
 
+    def test_a_goal_first_account_mismatch_stops_the_worker_before_starting_a_new_operation(self):
+        orca = self.orcas["mac"]
+        orca.ran_on = ["other-account"]
+        self.check()
+        first, second = self.starts()
+        stopped, running = orca.workers
+        self.assertEqual(stopped["state"], "stopped")
+        self.assertNotEqual(first["operation"], second["operation"])
+        self.assertTrue(second["reselect"])
+        self.assertTrue(second["brief"].startswith("/goal "))
+        self.assertIn(f"FLEET_DISPATCH_ID={running['dispatchId']} ", second["brief"])
+        self.assertEqual(self.leases()[0].session.dispatch, running["dispatchId"])
+
     def test_a_retry_replays_the_saved_launch_whatever_the_config_and_title_now_say(self):
         self.orcas["mac"] = self.loop.orcas["mac"] = UnknownLaunchOnce()
         self.check()
@@ -162,7 +175,7 @@ class PairedClaimTest(LoopCase):
     def test_a_claim_on_a_paired_host_whose_start_reserved_its_request_is_replayed_as_reserved(self):
         old = Seat("pc", "acct-pc", ROUTE, "normal", "0123456789ab")
         self.tracking.rows[0]["card"]["agent"] = {"text": claim_text(old)}
-        request = request_key(self.project, Action("start", 1, "coder", 0, "normal"), seat=old)
+        request = request_key(self.project, Action("start", 1, "coder", 0, "normal"), claim=old.claim)
         self.accounts.record_check(f"worker_start:{retry_id(request)}", {
             "run": "run_fleet", "host": "pc", "account": "acct-pc", "route": ROUTE, "tier": "normal",
             "orca_account": "acct-pc", "checked_at": time()})

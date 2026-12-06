@@ -8,8 +8,7 @@ from time import time
 from unittest.mock import patch
 
 from fleet.cli import main
-from fleet.loop.run.actions import Seat, claim_text, read_claim
-from fleet.orca.adapter import retry_id
+from fleet.loop.run.actions import read_claim
 from fleet.orca.fake import FakeOrca
 from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
@@ -18,6 +17,11 @@ from tests.loop.run.support import FakeTracking, row
 REPO = "example-org/example-app"
 SOL = "codex/gpt-sol/medium"
 OPUS = "claude/opus/medium"
+CODEX_ACCOUNT = """[accounts.acct-codex]
+orca_id = "provider-id"
+agent = "codex"
+hosts = ["mac"]
+"""
 MACHINE = f"""
 [tiers]
 normal = ["{SOL}", "{OPUS}"]
@@ -31,9 +35,8 @@ audit_workers = ["grok/grok-fast/high", "claude/haiku/high"]
 
 [accounts]
 local_host = "mac"
-[accounts.acct-codex]
-orca_id = "provider-id"
-agent = "codex"
+{CODEX_ACCOUNT}[accounts.acct-claude]
+agent = "claude"
 hosts = ["mac"]
 
 [loop]
@@ -193,6 +196,14 @@ class ControlsTest(unittest.TestCase):
         self.assertEqual(len([name for name, _ in self.orca.calls if name == "ensure_worktree"]), 2)
         self.assertEqual(len(self.live_workers()), 1)
 
+    def test_start_does_not_replay_a_claim_for_an_account_removed_from_config(self):
+        self.orca.fail_next("ensure_worktree")
+        self.assertEqual(self.fleet("start", "7")[0], 1)
+        (self.config / "config.toml").write_text(MACHINE.replace(CODEX_ACCOUNT, ""), encoding="utf-8")
+        code, _, error = self.fleet("start", "7")
+        self.assertEqual((code, error), (0, ""))
+        self.assertEqual(self.leases()[0].session.account, "acct-claude")
+
     def test_start_with_a_route_seats_that_route(self):
         code, _, err = self.fleet("start", "7", "--route", OPUS)
         self.assertEqual((code, err), (0, ""))
@@ -265,23 +276,6 @@ class ControlsTest(unittest.TestCase):
         code, _, err = self.fleet("start", "8", "--host", "elsewhere")
         self.assertEqual(code, 1)
         self.assertIn("elsewhere", err)
-
-    def test_a_claim_off_the_loop_host_is_refused_until_reserved_and_then_only_replayed(self):
-        self.add_remote_host()
-        config = self.config / "config.toml"
-        config.write_text('goal_first = ["codex"]\n' + config.read_text(encoding="utf-8"), encoding="utf-8")
-        self.tracking.rows[0]["card"]["agent"] = {"text": claim_text(Seat("pc", "acct-pc", SOL, "normal", "0123456789ab"))}
-        reserved = {"run": "run_fleet", "host": "pc", "account": "acct-pc", "route": SOL, "tier": "normal",
-                    "orca_account": "acct-pc", "checked_at": time()}
-        for argv, refusal in ((("start", "7"), "off the loop host"), (("start", "7", "--host", "mac"), "off the loop host"),
-                              (("start", "7", "--host", "mac"), "replay it"), (("start", "7", "--route", OPUS), "replay it")):
-            if refusal == "replay it":  # Orca may have started the reserved worker; a new claim would start a second
-                self.accounts.record_check(f"worker_start:{retry_id(f'fleet:{REPO}#7:coder:claim-0123456789ab')}", reserved)
-            code, _, err = self.fleet(*argv)
-            self.assertEqual((code, refusal in err), (1, True))
-        self.assertEqual((self.starts(), self.orcas.get("Paired PC") and self.orcas["Paired PC"].workers), ([], None))
-        self.assertEqual(self.fleet("start", "7")[0], 0)
-        self.assertEqual((len(self.orcas["Paired PC"].workers), [lease.session.host for lease in self.leases()]), (1, ["pc"]))
 
     def test_restart_leaves_exactly_one_live_coder(self):
         self.fleet("start", "7")

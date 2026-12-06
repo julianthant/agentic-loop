@@ -44,7 +44,8 @@ def main(argv=None):
 
     from fleet.cli import advise, review, verdict
 
-    advise.add_parser(verbs)
+    advise.add_parser(verbs, "advise")
+    advise.add_parser(verbs, "escalate")
     review.add_parser(verbs)
     verdict.add_parser(verbs)
     from fleet.cli import cleanup, close_spawned, finish
@@ -66,9 +67,14 @@ def main(argv=None):
             return 1
     if hasattr(args, "run_install"):
         return args.run_install(args)
+    if args.verb == "reroute" and os.environ.get("FLEET_ROLE") in {"coder", "reviewer"}:
+        print("fleet reroute: this control is for the orchestrator.", file=sys.stderr)
+        return 1
     if hasattr(args, "run_control"):
         return args.run_control(args)
-    if args.verb in ("advise", "review", "verdict"):
+    if args.verb in ("advise", "escalate"):
+        return args.run_advise(args)
+    if args.verb in ("review", "verdict"):
         return getattr(args, f"run_{args.verb}")(args)
     if args.verb in ("track", "watch", "ask", "finish", "cleanup"):
         return getattr(args, f"run_{args.verb}")(args)

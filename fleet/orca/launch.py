@@ -2,7 +2,7 @@
 
 from uuid import NAMESPACE_URL, uuid5
 
-from fleet.orca.errors import TERMINAL_GONE, OrcaError
+from fleet.orca.failure import TERMINAL_GONE, OrcaError
 
 LAUNCH_PREFIX = "launch-"
 # Outcomes after which a launch may have started an agent: a retry must replay its operation id, never take a new one.
@@ -51,7 +51,7 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
         failure = OrcaError(f"{problem}; it is stopped")
         failure.refused = True
         raise failure
-    return {"dispatchId": launch_dispatch(request),
+    return {"dispatchId": launch_dispatch(request), "accountId": result.get("accountId"),
             "effects": [{"kind": "terminal", "role": "agent", "id": handle}] if handle else []}
 
 

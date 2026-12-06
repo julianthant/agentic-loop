@@ -183,13 +183,14 @@ class AccountsStore:
             rows = connection.execute("SELECT * FROM accounts ORDER BY host, agent, account").fetchall()
         return [_account_usage(row, now) for row in rows]
 
-    def record_sign_in_hold(self, key, *, now=None):
-        now = time() if now is None else now
+    def record_sign_in_hold(self, key, *, now=None, until=None):
+        """Clear the sign-in hold on a successful reading observed after the supplied cutoff."""
+        held = until if until is not None else (time() if now is None else now)
         with self._connect() as connection:
             connection.execute(
                 """UPDATE accounts SET sign_in_held_at = MAX(COALESCE(sign_in_held_at, ?), ?)
                    WHERE (host, agent, account) = (?, ?, ?)""",
-                (now, now, *astuple(key)),
+                (held, held, *astuple(key)),
             )
 
 

@@ -13,7 +13,9 @@ from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
 
 ROUTE = "codex/gpt-sol/medium"
 MACHINE = {"tiers": {"normal": [ROUTE], "hard": ["claude/opus/medium"]}, "limits": {}, "roles": {},
-           "accounts": {"local_host": "mac"}}
+           "accounts": {"local_host": "mac", "acct-pc": {"agent": "codex", "hosts": ["pc"]},
+                        **{f"acct-{name}": {"agent": "codex", "hosts": ["mac"]}
+                           for name in ("mac", "mac-2", "plus", "spare")}}}
 REPO = "example-org/example-app"
 
 
@@ -36,9 +38,23 @@ class FakeTracking:
         self.rows = rows
         self.lookup_rows = []
         self.cards = []
+        self.branch_heads = {}
+        self.workflow_runs = {}
 
     def issues(self, repo):
         return self.rows
+
+    def issue(self, repo, number):
+        return next(row for row in self.rows if row["number"] == number)
+
+    def heads(self, repo):
+        return self.branch_heads
+
+    def runs(self, repo):
+        return self.workflow_runs
+
+    def task_workflow(self, repo):
+        return "ci.yml"
 
     def issues_by_prefix(self, repo, prefix):
         return [row for row in self.rows + self.lookup_rows if row["title"].startswith(prefix)]

@@ -28,22 +28,23 @@ class CommandLineTest(unittest.TestCase):
         self.enterContext(patch.object(Path, "home", return_value=Path(home)))
 
     def test_start_worker_starts_then_titles_the_tab(self):
-        runner = Runner(active(), ok(START_RECEIPT), ok({}))
+        runner = Runner(active(), ok(START_RECEIPT), active(), ok({}))
         started = Orca(runner).start_worker(
             worktree="/work/t1", agent="codex", model="sol", effort="medium",
             brief="Do it", title="#4 coder · sol", request="4-coder-1", run="run_1", account="active",
         )
-        self.assertEqual(started, {"dispatch": "ctx_1", "terminal": "term_agent"})
+        self.assertEqual(started, {"dispatch": "ctx_1", "terminal": "term_agent", "account": "active"})
         self.assertEqual(runner.calls[0], ["orca", "account", "list", "--json"])
         self.assertEqual(runner.calls[1:], [
             ["orca", "orchestration", "worker-start", "--spec", "Do it", "--worktree", "path:/work/t1",
              "--agent", "codex", "--model", "sol", "--effort", "medium", "--retry-request", retry_id("4-coder-1"),
-             "--run", "run_1", "--full", "--json"],
+             "--run", "run_1", "--full", "--timeout-ms", "120000", "--json"],
+            ["orca", "account", "list", "--json"],
             ["orca", "terminal", "rename", "--terminal", "term_agent", "--title", "#4 coder · sol", "--json"],
         ])
 
     def test_a_hand_start_names_the_runs_coordinator_terminal(self):
-        runner = Runner(active(), ok(START_RECEIPT), ok({}))
+        runner = Runner(active(), ok(START_RECEIPT), active(), ok({}))
         Orca(runner, coordinator="term_loop").start_worker(
             worktree="/w", agent="codex", model="sol", effort=None, brief="b", title="t", request="r",
             run="run_1", account="active")
@@ -51,7 +52,7 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(start[start.index("--from") + 1], "term_loop")
 
     def test_start_without_effort_leaves_the_flag_out(self):
-        runner = Runner(active("antigravity"), ok(START_RECEIPT), ok({}))
+        runner = Runner(active("antigravity"), ok(START_RECEIPT), active("antigravity"), ok({}))
         Orca(runner).start_worker(worktree="/w", agent="antigravity", model="neon", effort=None,
                                   brief="b", title="t", request="k", run="run_1", account="active")
         self.assertEqual(runner.calls[1], [
@@ -79,7 +80,7 @@ class CommandLineTest(unittest.TestCase):
             with self.subTest(observed=observed), TemporaryDirectory() as folder:
                 replies = [selected("previous"), ok({}), selected(observed)]
                 if observed == "target":
-                    replies.append(ok(START_RECEIPT))
+                    replies += [ok(START_RECEIPT), selected("target")]
                 replies += [ok({}), selected("previous")]
                 if observed == "target":
                     replies.append(ok({}))
@@ -101,7 +102,7 @@ class CommandLineTest(unittest.TestCase):
                         with self.assertRaisesRegex(OrcaError, "account selection"):
                             Orca(checked).start_worker(**start)
                 self.assertEqual([argv[2] for argv in runner.calls], [
-                    "list", "select", "list", *(("worker-start",) if observed == "target" else ()),
+                    "list", "select", "list", *(("worker-start", "list") if observed == "target" else ()),
                     "select", "list", *(("rename",) if observed == "target" else ()),
                 ])
                 selections = [argv[argv.index("--account") + 1] for argv in runner.calls if argv[2] == "select"]
@@ -116,7 +117,7 @@ class CommandLineTest(unittest.TestCase):
 
     def test_remote_start_borrows_the_remote_account_and_keeps_the_coordinator_run(self):
         runner = PairedRunner(active(account="previous"), ok({}), active(account="target"),
-                              ok(START_RECEIPT), ok({}), active(account="previous"), ok({}))
+                              ok(START_RECEIPT), active(account="target"), ok({}), active(account="previous"), ok({}))
         state = Path.home() / ".local/state/agentic-loop"
 
         def checked(argv, timeout):
@@ -134,12 +135,13 @@ class CommandLineTest(unittest.TestCase):
         listing = ["orca", "account", "list", "--json"]
         self.assertEqual(runner.commands, [
             listing, ["orca", "account", "select", "--agent", "codex", "--account", "target", "--json"],
-            listing, ["orca", "account", "select", "--agent", "codex", "--account", "previous", "--json"],
+            listing, listing, ["orca", "account", "select", "--agent", "codex", "--account", "previous", "--json"],
             listing,
         ])
         self.assertEqual([argv[1:3] for argv in runner.runner.calls], [
             ["account", "list"], ["account", "select"], ["account", "list"],
-            ["orchestration", "worker-start"], ["account", "select"], ["account", "list"], ["terminal", "rename"],
+            ["orchestration", "worker-start"], ["account", "list"], ["account", "select"], ["account", "list"],
+            ["terminal", "rename"],
         ])
         for command in runner.calls:
             if command[1:3] != ["orchestration", "worker-start"]:
@@ -148,7 +150,7 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(start, [
             "orca", "orchestration", "worker-start", "--spec", "Do it", "--worktree", "path:/work/t1",
             "--agent", "codex", "--model", "sol", "--retry-request", retry_id("remote-1"),
-            "--run", "run_1", "--full", "--on", "paired-host", "--environment", "local", "--json",
+            "--run", "run_1", "--full", "--timeout-ms", "120000", "--on", "paired-host", "--environment", "local", "--json",
         ])
         self.assertEqual(rename[-3:], ["--environment", "paired-host", "--json"])
 
@@ -271,7 +273,7 @@ class CommandLineTest(unittest.TestCase):
 
     def test_every_retry_request_is_a_uuid(self):
         uuid = r"^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$"
-        runner = Runner(active(), ok(START_RECEIPT), ok({}), ok({"messageId": "m"}), ok({}),
+        runner = Runner(active(), ok(START_RECEIPT), active(), ok({}), ok({"messageId": "m"}), ok({}),
                         fail("selector_not_found"), ok({}), ok({"worktree": {"path": "/wt/a"}}))
         orca = Orca(runner)
         orca.start_worker(worktree="/w", agent="codex", model="sol", effort=None, brief="b", title="t",
@@ -283,7 +285,6 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(len(keys), 3)
         for key in keys:
             self.assertRegex(key, uuid)
-
     def test_find_tab_reads_tab_titles_and_needs_exactly_one(self):
         def layouts(*titles):
             tabs = [{"title": title, "panes": {"type": "split", "children": [

@@ -3,17 +3,16 @@
 import secrets
 
 from fleet.accounts.pick import pick_seat
-from fleet.loop.run.actions import Seat, claimed_seat, off_loop_host, request_key, worker_request
-from fleet.orca.adapter import retry_id
+from fleet.loop.run.actions import Seat, claimed_seat, off_loop_host, request_key, worker_request, worker_start_key
 
 
 def seatable(accounts, machine):
     return [account for account in accounts if not off_loop_host(account.key.host, account.key.agent, machine)]
 
 
-def reserved_claim(accounts, project, action, seat):
+def reserved_claim(accounts, project, action, claim):
     """The claimed start reserved its Orca request: Orca may have started it, so only a replay of it may run."""
-    key = f"worker_start:{retry_id(worker_request(accounts, request_key(project, action, seat=seat)))}"
+    key = worker_start_key(worker_request(accounts, request_key(project, action, claim=claim)))
     return accounts.check_state(key)["result"] is not None
 
 
@@ -23,14 +22,14 @@ def unreserved_off_host_claim(accounts, machine, project, action, seat):
     Replacing the claim automatically could race a paused start of it, so the orchestrator clears the claim instead.
     """
     return off_loop_host(seat.host, seat.route.split("/")[0], machine) and \
-        not reserved_claim(accounts, project, action, seat)
+        not reserved_claim(accounts, project, action, seat.claim)
 
 
 def dispatch_seat(store, machine, project, action, info, claim, accounts, seats, hosts, host, now):
     """The claimed seat, else a free one on the project's reachable hosts; a state string when there is none."""
-    seat = claimed_seat(info.agent, accounts, action.tier) if claim else None
+    seat = claimed_seat(info.agent, accounts, action.tier, machine["limits"]) if claim else None
     if claim and seat is None:
-        return "needs a decision: the claimed account is no longer configured"
+        return "needs a decision: the claimed account is no longer configured or allows no sessions"
     if seat is not None:
         if unreserved_off_host_claim(store, machine, project, action, seat):
             return f"needs a decision: the claim is on {seat.host}, off the loop host, where a goal-first agent cannot start"

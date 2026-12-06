@@ -49,7 +49,7 @@ export function StageTrack({ row, compact }: { row: Row; compact?: boolean }) {
 export function Who({ row }: { row: Row }) {
   const lease = newestLease(row)
   if (!lease) return <span className="text-xs text-muted-foreground">No lease</span>
-  const w = whoParts(lease, nowSeconds())
+  const w = whoParts(lease, nowSeconds(), row.leases.find((l) => l.role === 'coder'))
   return (
     <span className="block min-w-44 text-xs leading-snug" title={w.route}>
       <span className="block whitespace-nowrap text-foreground">{w.top}</span>

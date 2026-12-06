@@ -15,6 +15,8 @@ OPERATIONS = {
     "stage": OWNER_FIELDS | {"stage"},
     "replace": OWNER_FIELDS | {"session"},
     "restart": OWNER_FIELDS | {"previously"},
+    "escalate": OWNER_FIELDS | {"number", "reason"},
+    "promote": OWNER_FIELDS | {"number", "reason", "session"},
     "delete": OWNER_FIELDS,
 }
 
@@ -48,6 +50,12 @@ def lease_arguments(body):
         body["session"] = LeaseSession(**data)
     if action == "restart" and (type(body["previously"]) is not int or not 0 <= body["previously"] < 2**63 - 1):
         raise APIError(400, "Expected a nonnegative restart count")
+    if action in {"escalate", "promote"}:
+        require_text(body["reason"], "reason")
+        if (role != "coder" or len(body["reason"].splitlines()) != 1
+                or type(body["number"]) is not int or not 0 < body["number"] < 2**63
+                or action == "promote" and body["session"].tier != "hard"):
+            raise APIError(400, "Expected a coder escalation with a positive number, a one-line reason and a hard successor for promotion")
     return action, role
 
 
@@ -99,5 +107,9 @@ def apply_lease(store, repo, number, role, action, body):
             store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"))
         elif action == "restart":
             store.raise_restarts(number, role, previously=body["previously"])
+        elif action == "escalate":
+            store.record_escalation(number, body["number"], body["reason"])
+        elif action == "promote":
+            store.promote_coder(number, body["session"], body["number"], body["reason"])
         else:
             store.delete_lease(number, role)

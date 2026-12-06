@@ -1,10 +1,11 @@
+import json
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import astuple, dataclass, field
 from time import time
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 CREATE_LEASES = """
 CREATE TABLE leases (
     issue INTEGER NOT NULL CHECK (issue > 0),
@@ -67,6 +68,20 @@ TEST_SLOTS_SCHEMA = (
     END""",
 )
 
+BACKSTOP_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS backstop (
+        issue INTEGER NOT NULL,
+        tier TEXT NOT NULL,
+        state TEXT NOT NULL,
+        PRIMARY KEY (issue, tier)
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS delete_coder_backstop AFTER DELETE ON leases
+    WHEN OLD.role = 'coder'
+    BEGIN
+        DELETE FROM backstop WHERE issue = OLD.issue;
+    END""",
+)
+
 
 class StoreError(RuntimeError):
     pass
@@ -108,6 +123,10 @@ class Lease:
     prompted_at: float | None
     age_seconds: float
     spawned: list[dict] = field(default_factory=list)
+    escalations: int = 0
+    escalation_reason: str | None = None
+    escalated_at: float | None = None
+    tier_started_at: float | None = None
 
 
 @contextmanager
@@ -121,17 +140,20 @@ def open_project(path, *, clock=time):
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
                 if version == 0:
                     connection.execute(CREATE_LEASES)
-                    connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 elif version == 1:
                     # Version 2 adds the advisor role; SQLite cannot alter a CHECK, so the table is rebuilt.
                     connection.execute("ALTER TABLE leases RENAME TO leases_v1")
                     connection.execute(CREATE_LEASES)
                     connection.execute("INSERT INTO leases SELECT * FROM leases_v1")
                     connection.execute("DROP TABLE leases_v1")
-                    connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-                elif version != SCHEMA_VERSION:
+                elif version not in (2, SCHEMA_VERSION):
                     raise StoreError(f"Unsupported project database schema version {version}.")
-                for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA):
+                if version < 3:
+                    for column in ("escalations INTEGER NOT NULL DEFAULT 0", "escalation_reason TEXT",
+                                   "escalated_at REAL", "tier_started_at REAL"):
+                        connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
+                    connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA, *BACKSTOP_SCHEMA):
                     connection.execute(statement)
             yield ProjectStore(connection, clock)
     except sqlite3.Error as error:
@@ -200,8 +222,45 @@ class ProjectStore:
             if spawned_by is not None:
                 self._record_spawned(issue, session, spawned_by)
             self._change(
-                issue, role, "dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?",
-                astuple(session),
+                issue, role, "dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?, "
+                "tier_started_at = CASE WHEN tier != ? THEN ? ELSE tier_started_at END",
+                (*astuple(session), session.tier, self._clock()),
+            )
+
+    def record_escalation(self, issue, number, reason):
+        self._connection.execute(
+            """UPDATE leases SET escalations = ?, escalation_reason = ?, escalated_at = ?
+               WHERE issue = ? AND role = 'coder' AND escalations < ?""",
+            (number, reason, self._clock(), issue, number),
+        )
+
+    def promote_coder(self, issue, session, number, reason):
+        now = self._clock()
+        result = self._connection.execute(
+            """UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?,
+                   stage = 'Coding', tier_started_at = ?, updated_at = ?, prompted_at = NULL
+               WHERE issue = ? AND role = 'coder' AND tier = 'normal' AND host = ? AND escalations < ?""",
+            (*astuple(session), now, now, issue, session.host, number),
+        )
+        if not result.rowcount:
+            raise SessionMismatch("Only the current normal-tier coder can hand off to a new hard-tier coder.")
+        self.record_escalation(issue, number, reason)
+
+    def backstop(self, issue, tier):
+        row = self._connection.execute(
+            "SELECT state FROM backstop WHERE issue = ? AND tier = ?", (issue, tier)
+        ).fetchone()
+        return json.loads(row["state"]) if row else {}
+
+    def save_backstop(self, lease, state):
+        with self._connection:
+            self._connection.execute(
+                """INSERT INTO backstop (issue, tier, state)
+                   SELECT issue, tier, ? FROM leases WHERE issue = ? AND role = 'coder' AND tier = ?
+                       AND dispatch = ? AND terminal = ? AND escalations = ?
+                   ON CONFLICT (issue, tier) DO UPDATE SET state = excluded.state""",
+                (json.dumps(state), lease.issue, lease.session.tier, lease.session.dispatch,
+                 lease.session.terminal, lease.escalations),
             )
 
     def restart_session(self, lease, session):

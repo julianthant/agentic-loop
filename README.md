@@ -229,10 +229,10 @@ Each action runs as a background job keyed by project, kind, issue, role and att
 or repeated action is not started twice and a slow one never delays a check. A failed job retries
 after 1, 2, 4 and 8 minutes, then every 15 minutes.
 
-Each check also fetches `origin/<base_branch>` and runs `git merge --ff-only` in each project's main
-checkout on this host, as a background job. It skips a checkout that is not on the base branch or has
-local changes (ignored paths such as `roadmap/` do not count), never resets, stashes or merges
-otherwise, and lists a skip or failure as a `pull` action. A failed pull never blocks the check.
+Each check fetches the remote base and fast-forwards the main checkout in a background job.
+An off-base branch or tracked edits skip the merge. Git refuses updates that would overwrite untracked files.
+Skips and failures appear as `pull` actions. If the base is behind, the same blocker twice in a row opens
+one decision for the orchestrator, which clears when the pull succeeds.
 
 Set `[loop]` with `paused = true` in the machine config for a paused bring-up, including tabs
 reopened by the supervisor. A manually opened loop can also use `--paused`. The roadmap shows

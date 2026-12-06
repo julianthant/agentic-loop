@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from time import time
 
+from fleet.github.checkout import PullResult
 from fleet.loop.run import Loop, Project
 from fleet.loop.run.jobs import Jobs
 from fleet.orca.fake import FakeOrca
@@ -20,7 +21,7 @@ REPO = "example-org/example-app"
 
 
 def quiet_pull(path, branch):
-    return "up to date"
+    return PullResult("up to date")
 
 
 class Clock:

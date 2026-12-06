@@ -62,18 +62,7 @@ class SwitchTest(LoopCase):
         self.accounts.record_pass({key: UsageReading(when + 2, ()), alternate: UsageReading(when + 1, ())}, now=when + 2)
         self.assertTrue(self.accounts.list_accounts(now=when + 2)[0].available)
 
-    def test_orca_escalation_uses_the_failed_dispatch_even_without_screen_output(self):
-        self.tracking.rows = [row(1, status="In Progress")]
-        self.usage()
-        self.open_lease(age=60)
-        self.orcas["mac"].inbox = [{"id": "refusal", "type": "escalation", "subject": "Agent stopped",
-                                    "body": "Sign-in required", "payload": dumps({"dispatchId": "ctx_old_1"})}]
-        self.check()
-        self.check()
-        self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
-        self.assertEqual(self.accounts.list_accounts(now=self.clock.now)[0].reason, "sign-in required")
-
-    def test_escalation_quoting_a_codex_start_error_leaves_the_claude_sender_available(self):
+    def open_claude_lease(self):
         self.tracking.rows = [row(1, status="In Progress")]
         key = AccountKey("mac", "claude", "acct-claude")
         self.loop.machine = MACHINE | {"accounts": MACHINE["accounts"] | {
@@ -83,6 +72,20 @@ class SwitchTest(LoopCase):
         session = LeaseSession("ctx_claude", "term_claude", key.host, key.account, "claude/opus/medium", "hard")
         with open_project(self.project.database, clock=self.clock) as store:
             store.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
+        return key, session
+
+    def test_claude_login_prompt_on_its_own_screen_holds_its_account(self):
+        key, session = self.open_claude_lease()
+        self.orcas["mac"].screens[session.terminal] = ["Please run /login"]
+
+        [record] = self.check()["actions"]
+
+        self.assertEqual(record["kind"], "switch")
+        [account] = [account for account in self.accounts.list_accounts(now=self.clock.now) if account.key == key]
+        self.assertEqual(account.reason, "sign-in required")
+
+    def test_escalation_quoting_a_codex_start_error_leaves_the_claude_sender_available(self):
+        key, session = self.open_claude_lease()
         self.orcas["mac"].inbox = [{
             "id": "review-start", "type": "escalation", "subject": "Could not start the Codex reviewer",
             "body": "The Codex reviewer reported `account/read failed: workspace routing discovery timed out`.",
@@ -90,6 +93,16 @@ class SwitchTest(LoopCase):
         }]
 
         self.check()
+        self.check()
+
+        [account] = [account for account in self.accounts.list_accounts(now=self.clock.now) if account.key == key]
+        self.assertTrue(account.available, account.reason)
+        self.assertEqual(self.leases()[0].session, session)
+
+    def test_legacy_mail_marker_does_not_hold_the_account(self):
+        key, session = self.open_claude_lease()
+        self.accounts.record_check(f"sign_in:{session.dispatch}", {"checked_at": self.clock.now})
+
         self.check()
 
         [account] = [account for account in self.accounts.list_accounts(now=self.clock.now) if account.key == key]

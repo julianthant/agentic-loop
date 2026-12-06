@@ -308,11 +308,7 @@ def account_key(session):
 
 def switch_reason(orca, store, lease, account, now, *, dead):
     reason = account and account_limit(account, lease.session.route, now)
-    dispatch = lease.session.dispatch
-    if store.check_state(f"sign_in:{dispatch}")["result"]:
-        stopped = SIGN_IN_REQUIRED
-    else:
-        stopped = screen_stop(orca, lease) if not reason and not dead else None
+    stopped = screen_stop(orca, lease) if not reason and not dead else None
     if stopped == SIGN_IN_REQUIRED:
         store.record_sign_in_hold(account_key(lease.session), now=now)
         return stopped

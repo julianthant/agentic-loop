@@ -154,7 +154,8 @@ class FastForwardTest(unittest.TestCase):
                 (hooks / hook).chmod(0o755)
             hostile = Path(folder, "global.gitconfig")
             hostile.write_text(f"[core]\n\thooksPath = {hooks}\n[merge]\n\tff = false\n[pull]\n\ttwohead = ours\n"
-                               "[status]\n\tshowUntrackedFiles = no\n")
+                               "[status]\n\tshowUntrackedFiles = no\n"
+                               f"[url \"{Path(folder, 'missing')}\"]\n\tinsteadOf = {origin}\n")
             commit(local, "--allow-empty", "-m", "unpushed")
             git(local, "branch", "saved-work", "HEAD")
             git(local, "reset", "-q", "--hard", "HEAD~1")

@@ -10,11 +10,18 @@ PINNED = ("-c", "core.hooksPath=/dev/null", "-c", "merge.verifySignatures=false"
           "-c", "fetch.recurseSubmodules=false")
 
 
+def _credentials():
+    """The user's credential settings as -c pairs: the only system or global config a fetch keeps."""
+    reply = subprocess.run(["git", "config", "--get-regexp", r"^credential\."], capture_output=True, text=True,
+                           timeout=TIMEOUT, check=False)
+    return [part for line in reply.stdout.splitlines() for part in ("-c", line.replace(" ", "=", 1))]
+
+
 def git(path, *args):
-    """Run git in path; system and global config are ignored, except by fetch, which needs their credentials."""
-    env = {**os.environ, "LC_ALL": "C"}
-    if "fetch" not in args:
-        env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    """Run git in path with system and global config ignored, so only the repository's own config applies."""
+    if "fetch" in args:
+        args = (*_credentials(), *args)
+    env = {**os.environ, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     reply = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True,
                            timeout=TIMEOUT, check=False, env=env)
     return reply.returncode, reply.stdout.strip() or reply.stderr.strip()

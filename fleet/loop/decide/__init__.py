@@ -72,7 +72,6 @@ def _ready(ticket, taken, busy_files):
 
 
 def _coder_action(lease, now):
-    # A restart keeps the lease's tier: only three FIX verdicts move a ticket, never restarts.
     age = now - lease.updated_at
     tier = lease.session.tier
     if age < DEAD_AGE:

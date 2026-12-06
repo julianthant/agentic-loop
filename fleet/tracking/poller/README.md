@@ -7,7 +7,7 @@ Provide a clock returning Unix seconds and a transport returning `Response(statu
 to drive polling without a network connection.
 
 `snapshot(repository)` returns one sample per source. Issues, pull requests, workflow runs and
-milestones use numeric keys. Branch heads map branch names to commit SHAs. The issue and pull
+milestones use numeric keys. Each milestone also carries `tickets` (`open` and `closed` counts of Task and Bug issues, from search totals), recounted only when the milestone or its GitHub counters change; it is absent when the search is unavailable. Branch heads map branch names to commit SHAs. The issue and pull
 request samples include all open records and up to 100 recently updated records. Workflow runs
 include the newest 100 repository runs and up to 100 runs of the configured release workflow
 on each configured release branch. Issue details are keyed by issue number and contain card

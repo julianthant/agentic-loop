@@ -267,7 +267,7 @@ from the API.
   in front of a ticket; open tickets without a Feature share the last row, and Features whose open
   tickets are all held fold behind a button. Each square and Feature opens its details. A dropdown
   limits the graph to one milestone.
-- **Milestones**: closed of total tickets (Features and other issues are not counted) and open work by state, then two views: **Tickets** lists the
+- **Milestones**: closed of total tickets (Tasks and Bugs only, from tracking's per-milestone counts, so old closed tickets still count) and open work by state, then two views: **Tickets** lists the
   open tickets by state (available, with how many each unblocks; blocked, with what each waits on)
   and **Features** groups them under their Feature. Below: blockers that sit in other milestones.
 

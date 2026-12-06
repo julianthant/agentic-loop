@@ -1,6 +1,7 @@
 import unittest
 from http.client import IncompleteRead
 from threading import Event, Thread
+from urllib.parse import urlencode
 
 from fleet.tracking.poller import Poller, Response
 
@@ -233,6 +234,31 @@ class PollerTest(unittest.TestCase):
         poller.poll()
         self.assertGreater(len(self.github.rest_calls), 1)
         self.assertEqual(poller.status()["next_poll_at"][SECOND["repository"]], start + 27)
+
+    def test_milestones_carry_task_and_bug_totals_counted_only_when_the_milestone_changes(self):
+        path = "/repos/sample/first/milestones?per_page=100&page=1&state=all"
+        milestone = {"number": 3, "title": "Cut", "open_issues": 5, "closed_issues": 40}
+        totals = {"open": 2, "closed": 38}  # Features and untyped issues make up the rest of the counters
+
+        self.github.serve(path, [milestone], '"one"')
+        for state in ("open", "closed"):
+            query = f'repo:sample/first milestone:"Cut" type:Task,Bug is:issue state:{state}'
+            self.github.replies["/search/issues?" + urlencode({"q": query, "per_page": 1})] = (
+                lambda etag, state=state: Response(200, {}, {"total_count": totals[state]}))
+        searches = lambda: [p for p, _ in self.github.rest_calls if p.startswith("/search/")]
+        self.poller.poll()
+        self.assertEqual(len(searches()), 2)
+        self.assertEqual(self.poller.snapshot(PROJECT["repository"])["milestones"]["data"][3]["tickets"], totals)
+        self.clock.now += 3
+        self.poller.poll()
+        self.assertEqual(len(searches()), 2)
+        self.github.serve(path, [milestone | {"closed_issues": 41}], '"two"')
+        totals["closed"] = 39
+        self.clock.now += 3
+        self.poller.poll()
+        self.assertEqual(len(searches()), 4)
+        self.assertEqual(self.poller.snapshot(PROJECT["repository"])["milestones"]["data"][3]["tickets"],
+                         {"open": 2, "closed": 39})
 
     def test_run_publishes_other_projects_while_a_project_read_is_blocked(self):
         poller = Poller([PROJECT, SECOND], self.github, clock=self.clock)

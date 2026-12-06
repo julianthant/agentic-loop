@@ -1,7 +1,7 @@
 // Self-check for the roadmap view; model.check.ts runs it.
 import assert from 'node:assert/strict'
 import type { Milestone, Ref, Row } from './model.ts'
-import { build, kindOf, tally, trackOf, whoParts } from './roadmap.ts'
+import { build, projectTotals, kindOf, tally, trackOf, whoParts } from './roadmap.ts'
 
 const REPO = 'o/p'
 const ref = (number: number, state = 'OPEN', repo = REPO): Ref => ({ number, state, repository: { nameWithOwner: repo } })
@@ -92,6 +92,12 @@ const lone = build([T(1), T(2, { parent: ref(99) })], [M(1, 'A')], REPO).milesto
 assert.deepEqual(lone.loose.map((t) => t.number), [1, 2], 'a ticket whose Feature is outside the feed is listed with no Feature')
 assert.deepEqual(a.gates, [])
 assert.deepEqual([a.closed, a.total, a.open.remaining], [1, 2, 1], 'card counts are the milestone\'s tickets from rows, not GitHub counters or Features')
+// Served counts from tracking replace the rows' totals, so closed tickets beyond the served rows still count; segments stay from open rows.
+const counted = build([T(1), T(2, { state: 'closed' })], [{ ...M(1, 'A'), tickets: { open: 5, closed: 738 } }], REPO)
+const [cm] = counted.milestones
+assert.deepEqual([cm.closed, cm.total, cm.open.remaining], [738, 743, 1], 'card totals come from tracking\'s Task and Bug counts')
+assert.deepEqual(counted.project, { total: 743, remaining: 5 }, 'the summary adds every milestone\'s totals')
+assert.deepEqual(projectTotals([{ closed: 1, total: 2 }], [T(9), T(10, { state: 'closed', milestone: null })]), { total: 4, remaining: 2 }, 'tickets in no milestone join the summary')
 assert.equal(sm.msOf(sm.by.get(5)!), null, 'an issue with no milestone takes none from its Feature')
 
 // A project with no Features, no milestones or no rows still builds.

@@ -75,9 +75,11 @@ class WorkerStartRefusalTest(unittest.TestCase):
 
     def test_codex_discovery_timeout_closes_the_shell_before_retrying(self):
         receipt = {
-            "status": "failed",
-            "failedStage": "agent_ready",
-            "message": "codex's turn start was not observed",
+            "state": "outcome_unknown",
+            "stage": "turn_start_unobserved",
+            "turnStart": "unobserved",
+            "lastError": "codex's turn start was not observed",
+            "dispatchId": "failed-dispatch",
             "effects": [{"kind": "terminal", "action": "created", "role": "agent", "id": "failed-pane"}],
         }
         error = 1, json.dumps({"ok": True, "result": receipt})
@@ -85,13 +87,14 @@ class WorkerStartRefusalTest(unittest.TestCase):
             "Error: account/read failed: workspace routing discovery timed out (code -32603)",
             "$",
         ]}})
-        runner = Runner(active(), error, screen, ok({}), ok(READY | {"accountId": "active"}), ok({}))
-        with patch("fleet.orca.adapter.sleep") as backoff:
+        stopped = ok({"dispatchId": "failed-dispatch", "state": "stopped", "processAction": "closed_agent_terminal"})
+        runner = Runner(active(), error, screen, stopped, ok(READY | {"accountId": "active"}), ok({}))
+        with patch("time.sleep") as backoff:
             self.assertEqual(self.start(runner)["terminal"], "worker-pane")
         self.assertEqual([argv[2] for argv in runner.calls],
-                         ["list", "worker-start", "read", "close", "worker-start", "rename"])
+                         ["list", "worker-start", "read", "worker-stop", "worker-start", "rename"])
         self.assertEqual(runner.calls[2][4], "failed-pane")
-        self.assertEqual(runner.calls[3][4], "failed-pane")
+        self.assertEqual(runner.calls[3][4], "failed-dispatch")
         first, second = runner.calls[1], runner.calls[4]
         request_index = first.index("--retry-request") + 1
         self.assertNotEqual(first[request_index], second[request_index])

@@ -27,8 +27,8 @@ def escalations(comments):
     return {int(match[1]): row for row in comments if (match := ESCALATION.match(row["body"]))}
 
 
-def evidence(comments, runs, *, tier, since, branch, workflow):
-    """One failed round per head, from a FIX or the latest still-red run of the task workflow."""
+def evidence(comments, runs, *, tier, since, branch, head, workflow):
+    """Count distinct FIX heads and a still-red task CI run on the current branch head."""
     asked = escalations(comments)
     ruling = 0
     diagnosis = None
@@ -54,18 +54,15 @@ def evidence(comments, runs, *, tier, since, branch, workflow):
                     and lines[1:2] == [f"Tier: {NEXT_TIER.get(tier)}"]):
                 diagnosis = at
 
-    if diagnosis is not None:
-        latest = {}
-        for run in runs:
-            head = run.get("head_sha")
-            if (not head or run.get("head_branch") != branch
-                    or Path(run.get("path") or "").name != workflow):
-                continue
-            order = (run.get("run_number") or 0, run.get("run_attempt") or 0, timestamp(run.get("created_at")))
-            if head not in latest or order > latest[head][0]:
-                latest[head] = order, run
-        for head, (_, run) in latest.items():
-            at = timestamp(run.get("run_started_at") or run.get("created_at"))
-            if at >= diagnosis and run.get("status") == "completed" and run.get("conclusion") in RED:
-                failed[head] = max(failed.get(head, 0), timestamp(run.get("updated_at")) or at)
+    if diagnosis is not None and head:
+        latest = max(
+            (run for run in runs if run.get("head_sha") == head and run.get("head_branch") == branch
+             and Path(run.get("path") or "").name == workflow),
+            key=lambda run: (run.get("run_number") or 0, run.get("run_attempt") or 0, timestamp(run.get("created_at"))),
+            default=None,
+        )
+        if latest and latest.get("status") == "completed" and latest.get("conclusion") in RED:
+            at = timestamp(latest.get("run_started_at") or latest.get("created_at"))
+            if at >= diagnosis:
+                failed[head] = max(failed.get(head, 0), timestamp(latest.get("updated_at")) or at)
     return ruling, fixes, failed

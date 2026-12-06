@@ -32,9 +32,11 @@ def due(issue, coder, repo, *, projects=None, runs=None):
     if runs.get("stale") or not isinstance(runs.get("data"), dict):
         raise TrackingError("tracking has no fresh workflow runs")
     _, info = read_ticket(issue)
+    heads = api("heads", repo=repo)
+    head = None if heads.get("stale") else (heads.get("data") or {}).get(info.branch)
     _, _, failed = evidence(comments, runs["data"].values(), tier="normal",
                             since=coder.get("tier_started_at") or coder["started_at"],
-                            branch=info.branch, workflow=project["task_ci_workflow"])
+                            branch=info.branch, head=head, workflow=project["task_ci_workflow"])
     return len(failed) >= AFTER_ADVICE
 
 

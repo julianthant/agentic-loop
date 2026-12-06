@@ -55,7 +55,7 @@ def refresh(project, tracking, infos, leases, now, log):
 def decide_backstop(previous, lease, head, comments, runs, branch, workflow, now):
     since = lease.tier_started_at or lease.started_at
     tier = lease.session.tier
-    ruling, fixes, failed = evidence(comments, runs, tier=tier, since=since, branch=branch, workflow=workflow)
+    ruling, fixes, failed = evidence(comments, runs, tier=tier, since=since, branch=branch, head=head, workflow=workflow)
     prior_head = previous.get("head")
     head_changed = bool(previous) and head is not None and head != prior_head
     head_at = now if head_changed else previous.get("head_at", since)

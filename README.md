@@ -92,8 +92,8 @@ With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dis
   Fable stays on Max accounts through `model_stop` on the Pro rows.
   Request advice when fixes keep failing on the same problem. Use the usual renewal and handoff
   commands for quota stops, restarts and session replacement.
-- After the first Diagnosis, each distinct failed head counts once. A FIX or a task CI failure
-  that remains red qualifies. After two failed heads, a normal coder's next `fleet review` or
+- After the first Diagnosis, each distinct failed head counts once. FIX verdicts and red task CI
+  on the current pushed head qualify. After two failed heads, a normal coder's next `fleet review` or
   `fleet escalate` hands the same worktree to a hard coder, who continues from the progress file
   and Diagnosis history. A hard coder keeps the ticket and raises a decision for the orchestrator.
 - `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`

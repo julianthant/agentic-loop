@@ -194,6 +194,7 @@ class TrackingHTTPTest(TestCase):
         status, lease = self.request(url, move)
         self.assertEqual(status, 200)
         self.assertEqual((lease["session"], lease["escalations"], lease["restarts"]), (successor, 2, 0))
+        self.assertEqual(lease["spawned"], [owner | {"host": coder["host"], "done": True}])
         self.assertEqual(self.request(url, move)[0], 409)
 
     def test_force_checks_are_coalesced_and_results_only_acknowledge_their_request(self):

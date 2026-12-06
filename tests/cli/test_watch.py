@@ -67,8 +67,7 @@ class WatchCommandTest(unittest.TestCase):
     def test_watcher_names_the_failed_runs(self):
         self.samples = [runs(run("completed", "failure"), run("completed", "success", name="Other"))]
         self.invoke("--wait", "ci", SHA)
-        self.assertEqual(self.sent(), [("pane-one", "CI abc1234: red: CI failure https://example.test/CI. "
-                                       f"Run `fleet review {SHA}` before the next fix: exit 3 means the tier moves.")])
+        self.assertEqual(self.sent(), [("pane-one", "CI abc1234: red: CI failure https://example.test/CI")])
 
     def test_watcher_waits_out_a_stale_sample(self):
         self.samples = [runs(run("completed", "failure"), stale=True), runs(run("completed", "success"))]

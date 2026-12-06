@@ -7,7 +7,6 @@ from pathlib import Path
 from time import time
 from unittest.mock import patch
 
-import fleet.cli.reroute  # noqa: F401  (imported so the GitHub patch below can resolve it)
 from fleet.cli import main
 from fleet.loop.run.actions import read_claim
 from fleet.orca.fake import FakeOrca
@@ -67,7 +66,6 @@ class ControlsTest(unittest.TestCase):
         self.tracking = FakeTracking([row(7), row(8, body="Tier: hard\nKind: backend\nBranch: task/b")])
         self.enterContext(patch.dict("os.environ", {"FLEET_CONFIG_DIR": str(config), "ORCA_AGENT_LAUNCH_TOKEN": ""}))
         self.orcas, self.targets = {"local": self.orca}, []
-        self.github = self.enterContext(patch("fleet.cli.reroute.GitHub"))
         self.enterContext(patch("fleet.cli.start.Orca", self.orca_at))
         self.enterContext(patch("fleet.cli.start.TrackingClient", lambda url, token: self.tracking))
         self.reads = []
@@ -272,7 +270,6 @@ class ControlsTest(unittest.TestCase):
         self.assertEqual((lease.session.tier, lease.session.route, lease.restarts), ("hard", OPUS, 1))
         self.assertEqual(len(self.live_workers()), 1)
         self.assertEqual(self.tracking.cards[-1], (7, "agent", OPUS))
-        self.github.return_value.comment.assert_called_once_with(REPO, 7, "Tier moved: normal -> hard")
 
     def test_reroute_by_route_records_the_route_before_the_restart(self):
         self.fleet("start", "7")

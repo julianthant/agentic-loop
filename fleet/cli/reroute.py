@@ -4,7 +4,6 @@ from dataclasses import replace
 
 from fleet.cli.restart import restart
 from fleet.cli.start import Refused, add_common, coder_lease, route_arg
-from fleet.github.client import GitHub
 from fleet.loop.run.binding import require_run
 from fleet.store import open_project
 
@@ -31,7 +30,4 @@ def reroute(c, number, *, tier=None, route=None):
     session = replace(lease.session, tier=tier or lease.session.tier, route=route or lease.session.route)
     with open_project(c.project.database) as store:
         store.replace_session(number, "coder", session)
-    if session.tier != lease.session.tier:
-        # `fleet review` counts failed rounds on the new tier from this comment on.
-        GitHub().comment(c.project.repository, number, f"Tier moved: {lease.session.tier} -> {session.tier}")
     return restart(c, number, override=route)

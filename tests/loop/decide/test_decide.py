@@ -104,11 +104,13 @@ class DecideTest(unittest.TestCase):
 
     def test_restarts_never_change_the_tier(self):
         dead = 15 * MINUTE
-        for tier in ("normal", "hard", "top"):
-            for restarts in (0, 2, 5):
-                with self.subTest(tier=tier, restarts=restarts):
-                    self.assertActions([ticket(head="abc")], [lease(age=dead, restarts=restarts, commit="abc", tier=tier)],
-                                       [Action("restart", 1, "coder", restarts + 1, tier)])
+        cases = (("normal", 0, None, None), ("normal", 2, None, None), ("normal", 2, "abc", "abc"),
+                 ("normal", 2, "def", "abc"), ("hard", 2, None, None), ("hard", 5, None, None),
+                 ("top", 2, None, None))
+        for tier, restarts, head, commit in cases:
+            with self.subTest(tier=tier, restarts=restarts, head=head, commit=commit):
+                row = lease(age=dead, restarts=restarts, commit=commit, tier=tier)
+                self.assertActions([ticket(head=head)], [row], [Action("restart", 1, "coder", restarts + 1, tier)])
 
     def test_closed_ticket_lease_gets_no_action(self):
         self.assertActions([ticket(open=False)], [lease(age=20 * MINUTE)], [])

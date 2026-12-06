@@ -57,22 +57,19 @@ def review(args, owner):
     tier = coder["session"]["tier"]
     machine = load_machine()
     comments = trusted(issue.get("comments") or [])
-    branch = re.search(r"^Branch: `([^`]+)`", issue.get("body") or "", re.M)
-    projects = api("projects")
-    runs = api("runs", repo=repo)
-    workflow = next((p["task_ci_workflow"] for p in projects if p["repository"] == repo), None)
-    if failed_rounds(comments, runs, workflow, branch and branch[1], tier) >= FIX_LIMIT:
+    if fix_count(comments, tier) >= FIX_LIMIT:
         return move_tier(repo, number, tier, machine["tiers"], owner)
     verdict = next((c["body"].splitlines()[0] for c in comments
                     if re.match(rf"REVIEW VERDICT: (PUSH|FIX) {commit}\s*$", c["body"].splitlines()[0])), None)
     if verdict:
         print(f"{commit[:7]} already has a verdict: {verdict}")
         return 0
+    projects = api("projects")
     project = next((p for p in projects if p["repository"] == repo), None)
     if project is None:
         return fail(f"tracking does not serve {repo}")
     workflows = [w for w in (project["task_ci_workflow"], project.get("pr_ci_workflow")) if w]
-    if problem := ci_problem(runs, workflows, commit):
+    if problem := ci_problem(api("runs", repo=repo), workflows, commit):
         return fail(problem)
 
     old = leases.get("reviewer")
@@ -125,39 +122,29 @@ def trusted(comments):
     return [c for c in comments if c.get("author_association") in TRUSTED and (c.get("body") or "").strip()]
 
 
-def failed_rounds(comments, sample, workflow, branch, tier):
-    """Heads that failed a fix round on tier: FIX verdicts tagged tier, and red task CI heads of the branch.
-
-    A ruling or a `Tier moved:` comment starts red heads over; one head counts once whatever failed it.
-    """
-    ruled, tier_start, heads = "", "", set()
-    for c in comments:
-        lines = c["body"].splitlines()
-        at = c.get("created_at") or ""
+def fix_count(comments, tier):
+    """FIX verdicts recorded on this tier since the last ruling."""
+    count = 0
+    for comment in comments:
+        lines = comment["body"].splitlines()
         if lines[0].startswith("Ruling:"):
-            ruled, tier_start, heads = at, "", set()
-        elif lines[0].startswith("Tier moved:"):
-            tier_start = at
+            count = 0
         elif lines[0].startswith("REVIEW VERDICT: FIX") and lines[1:2] == [f"Tier: {tier}"]:
-            heads.add(lines[0].split()[-1])
-    if not sample.get("stale") and isinstance(sample.get("data"), dict) and workflow and branch:
-        heads |= {row["head_sha"] for row in sample["data"].values()
-                  if row.get("head_branch") == branch and Path(row.get("path") or "").name == workflow
-                  and row.get("conclusion") == "failure" and (row.get("created_at") or "") > max(ruled, tier_start)}
-    return len(heads)
+            count += 1
+    return count
 
 
 def move_tier(repo, number, tier, tiers, owner):
     order = list(tiers)
     if tier in order and order.index(tier) + 1 < len(order):
         following = order[order.index(tier) + 1]
-        print(f"#{number} has {FIX_LIMIT} failed fix rounds on tier {tier}: it moves to tier {following}. "
+        print(f"#{number} has {FIX_LIMIT} FIX verdicts on tier {tier}: it moves to tier {following}. "
               f"Hand off to a {following} route ({', '.join(tiers[following])}); start no reviewer.")
         return 3
-    question = (f"#{number}: {FIX_LIMIT} failed fix rounds on the top tier {tier}; "
+    question = (f"#{number}: {FIX_LIMIT} FIX verdicts on the top tier {tier}; "
                 "decide how the ticket continues.")
     Orca(timeout=10).call("orchestration", "ask", "--from", owner["terminal"], "--question", question)
-    print(f"#{number} has {FIX_LIMIT} failed fix rounds on the top tier {tier}: listed for a decision.")
+    print(f"#{number} has {FIX_LIMIT} FIX verdicts on the top tier {tier}: listed for a decision.")
     return 3
 
 

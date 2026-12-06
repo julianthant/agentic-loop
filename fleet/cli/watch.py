@@ -87,8 +87,7 @@ def wait_ci(repo, sha):
             if not failed:
                 return f"CI {sha[:7]}: green ({len(rows)} runs)"
             return f"CI {sha[:7]}: red: " + ", ".join(
-                f"{row.get('name')} {row.get('conclusion')} {row.get('html_url')}" for row in failed
-            ) + f". Run `fleet review {sha}` before the next fix: exit 3 means the tier moves."
+                f"{row.get('name')} {row.get('conclusion')} {row.get('html_url')}" for row in failed)
         sleep(POLL_SECONDS)
     return f"CI {sha[:7]}: not finished after {CI_LIMIT_SECONDS // 3600} h; watcher stopped{problem}"
 

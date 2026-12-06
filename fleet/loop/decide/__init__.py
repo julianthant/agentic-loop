@@ -78,5 +78,4 @@ def _coder_action(lease, now):
         if age >= PROMPT_AGE and lease.prompted_at is None:
             return Action("prompt", lease.issue, lease.role, lease.restarts, tier)
         return None
-    # A restart never changes the tier: only failed fix rounds do, and `fleet review` counts those.
     return Action("restart", lease.issue, lease.role, lease.restarts + 1, tier)

@@ -32,3 +32,5 @@ list. Comment reads are on demand, share the REST budget and cache up to 128 dem
 project for conditional validation. Each issue's comment read is limited to ten pages. A confirmed
 local card write requests a targeted detail refresh on the next poll, including when the issue's
 REST record stayed the same.
+
+Cards added, edited or removed outside Fleet leave the issue unchanged, so every 30 seconds the poller reads the Project's items (one GraphQL call per 100 cards, at most ten pages) and requests a targeted detail refresh for each issue whose card timestamp changed. The first scan only records a baseline.

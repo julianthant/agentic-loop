@@ -203,7 +203,8 @@ class HostTest(LoopCase):
 
 class ForceCheckTest(LoopCase):
     def test_a_force_check_runs_before_the_interval(self):
-        loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet", log=self.logs.append)
+        loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet", log=self.logs.append,
+                    read_usage=self.read_usage)
         stop = threading.Event()
         runner = threading.Thread(target=loop.run, args=(stop,), kwargs={"poll": 0.01})
         runner.start()
@@ -248,7 +249,8 @@ class PartsTest(unittest.TestCase):
 
     def test_the_branch_line_gives_the_branch_and_drops_the_rest(self):
         for line, branch in (("Branch: `task/x`. PR into main.", "task/x"), ("Branch: task/x", "task/x"),
-                             ("Branch: `task/loop/a-b`", "task/loop/a-b"), ("branch:  task/x PR into main", "task/x")):
+                             ("Branch: `task/loop/a-b`", "task/loop/a-b"), ("branch:  task/x PR into main", "task/x"),
+                             ("Branch: task/x. PR into main.", "task/x")):
             with self.subTest(line=line):
                 self.assertEqual(read_ticket(row(body=f"Tier: normal\n{line}\nKind: backend"))[1].branch, branch)
 

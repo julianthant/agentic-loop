@@ -62,13 +62,19 @@ class LoopCase(unittest.TestCase):
         self.accounts.record_pass({AccountKey(host, "codex", f"acct-{host}"): UsageReading(time(), ())
                                    for host in self.hosts}, now=time())
         self.orcas = {host: FakeOrca() for host in self.hosts}
+        self.reads = 0
         self.tracking = FakeTracking([row()])
         self.clock = Clock(time())
         self.logs = []
         self.jobs = Jobs(clock=self.clock)
         self.addCleanup(self.jobs.wait, 5)  # runs after a test releases its hanging job, before the folder goes
         self.loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE,
-                         run="run_fleet", clock=self.clock, jobs=self.jobs, log=self.logs.append)
+                         run="run_fleet", clock=self.clock, jobs=self.jobs, log=self.logs.append,
+                         read_usage=self.read_usage)
+
+    def read_usage(self):
+        """Stands in for the just-in-time Orca read; the seeded store is what Orca shows now."""
+        self.reads += 1
 
     def check(self, request_id=0):
         result = self.loop.check(request_id)

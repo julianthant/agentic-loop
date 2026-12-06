@@ -6,6 +6,7 @@ from pathlib import Path
 from time import time
 
 from fleet.accounts.pick import pick_seat
+from fleet.accounts.usage import check_accounts
 from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
@@ -79,6 +80,7 @@ def ticket(c, number, role, dispatch, handoff):
 
 def successor_seat(c, lease, kind, coder_route):
     """The tier's first free route; this session's own seat counts as free, a reviewer avoids the coder's model."""
+    check_accounts(c.accounts, c.machine)  # the pick uses Orca's usage as of now
     now = time()
     with open_project(c.project.database) as store:
         seats = [other for other in store.list_leases() if (other.issue, other.role) != (lease.issue, lease.role)]

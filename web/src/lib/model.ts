@@ -27,10 +27,7 @@ export function apply(store: Store, name: string, repo: string | null, data: unk
   if (name === 'issues' && repo && Array.isArray(data)) return { ...store, issues: { ...store.issues, [repo]: data as Row[] } }
   if (name === 'milestones' && repo && data) return { ...store, milestones: { ...store.milestones, [repo]: toList(data) } }
   if ((name === 'loop' || name === 'loop_check') && data) return { ...store, loop: data as LoopState }
-  // A check frame carries no usage rows, so it merges into what the last full read showed.
-  if ((name === 'accounts' || name === 'accounts_check') && data) {
-    return { ...store, accounts: { usage: [], last_checked_at: null, ...store.accounts, ...(data as object) } as AccountsState }
-  }
+  if (name === 'accounts' && data) return { ...store, accounts: data as AccountsState }
   if (name === 'runs' && repo && data) return { ...store, runs: { ...store.runs, [repo]: Object.values(data as Record<string, Run>) } }
   if (name === 'status' && data) return { ...store, status: data as Status }
   if (name === 'decisions' && Array.isArray(data)) return { ...store, decisions: data as Mail[] }

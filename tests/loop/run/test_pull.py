@@ -4,7 +4,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from fleet.github.checkout import PINNED, fast_forward, git
+from fleet.github.checkout import PINNED, _credentials, fast_forward, git
 from fleet.loop.run import Loop
 
 from .support import MACHINE, LoopCase, quiet_pull
@@ -155,7 +155,8 @@ class FastForwardTest(unittest.TestCase):
             hostile = Path(folder, "global.gitconfig")
             hostile.write_text(f"[core]\n\thooksPath = {hooks}\n[merge]\n\tff = false\n[pull]\n\ttwohead = ours\n"
                                "[status]\n\tshowUntrackedFiles = no\n"
-                               f"[url \"{Path(folder, 'missing')}\"]\n\tinsteadOf = {origin}\n")
+                               f"[url \"{Path(folder, 'missing')}\"]\n\tinsteadOf = {origin}\n"
+                               '[credential]\n\thelper = "!f() {\\n echo; }; f"\n')
             commit(local, "--allow-empty", "-m", "unpushed")
             git(local, "branch", "saved-work", "HEAD")
             git(local, "reset", "-q", "--hard", "HEAD~1")
@@ -166,6 +167,10 @@ class FastForwardTest(unittest.TestCase):
             saved = git(local, "rev-parse", "refs/heads/saved-work")[1]
             with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(hostile)}):
                 self.assertEqual(fast_forward(local, "main"), "fast-forwarded")
+                pairs = _credentials()
+            self.assertEqual(pairs[::2], ["-c"] * (len(pairs) // 2))
+            self.assertTrue(all(value.startswith("credential.") for value in pairs[1::2]))
+            self.assertIn("credential.helper=!f() {\n echo; }; f", pairs)
             self.assertEqual(git(local, "rev-parse", "refs/heads/main")[1], git(origin, "rev-parse", "HEAD")[1])
             self.assertEqual(git(local, "rev-parse", "refs/heads/saved-work")[1], saved)
             self.assertEqual(git(local, "status", "--porcelain")[1], "")

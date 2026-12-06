@@ -12,9 +12,11 @@ PINNED = ("-c", "core.hooksPath=/dev/null", "-c", "merge.verifySignatures=false"
 
 def _credentials():
     """The user's credential settings as -c pairs: the only system or global config a fetch keeps."""
-    reply = subprocess.run(["git", "config", "--get-regexp", r"^credential\."], capture_output=True, text=True,
-                           timeout=TIMEOUT, check=False)
-    return [part for line in reply.stdout.splitlines() for part in ("-c", line.replace(" ", "=", 1))]
+    reply = subprocess.run(["git", "config", "--null", "--get-regexp", r"^credential\."], capture_output=True,
+                           text=True, timeout=TIMEOUT, check=False)
+    # Each record is key, newline, value; a value may itself hold newlines, and a bare key means true.
+    return [part for record in reply.stdout.split("\0") if record.startswith("credential.")
+            for part in ("-c", record.replace("\n", "=", 1))]
 
 
 def git(path, *args):

@@ -118,6 +118,25 @@ class AdviseCommandTest(AdviseCase):
         self.assertIsNone(self.tracking.lease("reviewer"))
         self.assertIn("ctx_coder", self.orca.stopped)
 
+    def test_review_counts_retried_ci_and_fix_for_the_same_head_once(self):
+        coder = self.tracking.lease("coder")
+        coder["session"]["tier"] = "normal"
+        now = datetime.fromtimestamp(coder["started_at"] + 1, timezone.utc).isoformat()
+        self.assertEqual(self.ask()[0], 0)
+        self.tracking.comments.extend([
+            comment("Diagnosis: round 1\nTier: hard\n\nCause") | {"created_at": now},
+            verdict("FIX", "b" * 40) | {"created_at": now},
+        ])
+        red = self.tracking.runs[1] | {"head_sha": "b" * 40, "head_branch": "task/14",
+                                      "conclusion": "failure", "created_at": now}
+        self.tracking.runs.update({2: red, 3: red | {"run_attempt": 2}, 4: red | {
+            "head_sha": "c" * 40, "head_branch": "task/other",
+        }})
+        code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0, output)
+        self.assertEqual((coder["session"]["tier"], coder["escalations"]), ("normal", 1))
+        self.assertIsNotNone(self.tracking.lease("reviewer"))
+
     def test_top_coder_cannot_start_an_advisor(self):
         self.tracking.leases[0]["session"]["tier"] = "top"
         self.assertEqual(self.ask()[0], 1)

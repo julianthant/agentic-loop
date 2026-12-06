@@ -33,6 +33,7 @@ def evidence(comments, runs, *, tier, since, branch, workflow):
     ruling = 0
     diagnosis = None
     fixes = {}
+    failed = {}
     for row in comments:
         lines = row["body"].splitlines()
         at = timestamp(row.get("created_at"))
@@ -42,27 +43,29 @@ def evidence(comments, runs, *, tier, since, branch, workflow):
             ruling = at
             diagnosis = None
             fixes.clear()
+            failed.clear()
         elif (match := FIX.fullmatch(lines[0].strip())) and lines[1:2] == [f"Tier: {tier}"]:
             fixes[match[1]] = at
+            if diagnosis is not None:
+                failed[match[1]] = at
         elif diagnosis is None and (match := re.fullmatch(r"Diagnosis: round (\d{1,19})", lines[0])):
             ask = asked.get(int(match[1]))
             if (ask and "Transition: hard" not in ask["body"].splitlines()[2:]
                     and lines[1:2] == [f"Tier: {NEXT_TIER.get(tier)}"]):
                 diagnosis = at
 
-    failed = {}
     if diagnosis is not None:
-        failed.update((head, at) for head, at in fixes.items() if at > diagnosis)
         latest = {}
         for run in runs:
             head = run.get("head_sha")
             if (not head or run.get("head_branch") != branch
                     or Path(run.get("path") or "").name != workflow):
                 continue
-            order = (timestamp(run.get("created_at")), run.get("run_number", 0))
+            order = (run.get("run_number") or 0, run.get("run_attempt") or 0, timestamp(run.get("created_at")))
             if head not in latest or order > latest[head][0]:
                 latest[head] = order, run
-        for head, ((at, _), run) in latest.items():
+        for head, (_, run) in latest.items():
+            at = timestamp(run.get("run_started_at") or run.get("created_at"))
             if at >= diagnosis and run.get("status") == "completed" and run.get("conclusion") in RED:
                 failed[head] = max(failed.get(head, 0), timestamp(run.get("updated_at")) or at)
     return ruling, fixes, failed

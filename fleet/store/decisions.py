@@ -58,6 +58,16 @@ class DecisionsStore:
                 tuple(asdict(decision).values()),
             ).rowcount == 1
 
+    def sync_backstop(self, repository, decisions):
+        """Keep the current backstop items for one project alongside worker mail."""
+        pending = {row.message_id: tuple(asdict(row).values()) for row in decisions}
+        with self._connect() as connection:
+            existing = {row["message_id"] for row in connection.execute(
+                "SELECT message_id FROM decisions WHERE kind = 'stuck' AND sender = ?", (repository,)
+            )}
+            connection.executemany("DELETE FROM decisions WHERE message_id = ?", ((key,) for key in existing - pending.keys()))
+            connection.executemany("INSERT OR IGNORE INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)", pending.values())
+
     def mark_forwarded(self, message_id, forward_id):
         with self._connect() as connection:
             connection.execute("UPDATE decisions SET forward_id = ? WHERE message_id = ?", (forward_id, message_id))

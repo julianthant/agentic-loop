@@ -13,12 +13,13 @@ from fleet.loop.mail import check_mail
 from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
-from fleet.loop.run.backstop import check_backstop
+from fleet.loop.run.backstop import check_backstop, publish_backstop
 from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.release import release
 from fleet.loop.run.sweeps import check_sweep
 from fleet.store import DecisionsStore, Lease, LeaseSession, StoreError, open_project
+from fleet.store.accounts import AccountsStoreError
 
 INTERVAL = 60
 POLL = 1
@@ -224,7 +225,8 @@ class Loop:
             tickets[ticket.issue], infos[ticket.issue] = ticket, info
         try:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, leases, now, self.log)
-        except StoreError as error:
+            publish_backstop(self.accounts, project.repository, flags)
+        except (StoreError, AccountsStoreError) as error:
             self.log(f"fleet loop: {project.repository}: {error}")
             flags = []
         if self.paused:

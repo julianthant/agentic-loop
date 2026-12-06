@@ -36,7 +36,7 @@ export function whoParts(l: Lease, now: number, coder = l) {
     coder.restarts > 0 && `${coder.restarts} restart${coder.restarts === 1 ? '' : 's'}`,
     !!coder.escalations && `${coder.escalations} escalation${coder.escalations === 1 ? '' : 's'}`,
   ].filter((x): x is string => !!x)
-  return { top, items, ageIndex: items.indexOf(age), stale: now - l.updated_at > STALE_LEASE, route: l.session?.route }
+  return { top, items, ageIndex: items.indexOf(age), stale: now - l.updated_at > STALE_LEASE, route: l.session?.route ?? undefined }
 }
 
 // Needs you first, then a lease or In Progress card, then Held (the rule the loop uses), then open blockers.

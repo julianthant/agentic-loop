@@ -3,10 +3,18 @@
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import AFTER_ADVICE, evidence, trusted
 from fleet.loop.run.inputs import TrackingError
-from fleet.store import StoreError, open_project
+from fleet.store import Decision, DecisionsStore, StoreError, open_project
 
 STUCK_SECONDS = 3 * 3600
 FIX_LIMIT = 3
+
+
+def publish_backstop(accounts, repository, flags):
+    DecisionsStore(accounts.path).sync_backstop(repository, (
+        Decision(f"{repository}#{row['issue']}:{row['tier']}:{row['condition']}", "stuck", repository,
+                 f"#{row['issue']} {row['reason']}", f"https://github.com/{repository}/issues/{row['issue']}", row["at"])
+        for row in flags
+    ))
 
 
 def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log):

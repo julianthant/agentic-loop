@@ -226,13 +226,13 @@ class TrackingHTTPTest(TestCase):
         self.assertEqual(self.request("/api/decisions"), (200, []))
 
     def test_decisions_include_the_latest_loop_backstop(self):
-        flag = {"repository": "team/project", "issue": 7, "tier": "hard",
-                "condition": "after-advice", "reason": "stuck after advice: 2 rounds", "at": 100}
-        self.tracking.accounts.record_check("loop", {"checked_at": 101, "decisions": [flag]})
+        from fleet.loop.run.backstop import publish_backstop
+        flag = {"issue": 7, "tier": "hard", "condition": "after-advice", "reason": "stuck after advice: 2 rounds", "at": 100}
+        publish_backstop(self.tracking.accounts, "team/project", [flag])
         status, items = self.request("/api/decisions")
         self.assertEqual(status, 200)
         self.assertEqual([(item["kind"], item["subject"]) for item in items], [("stuck", "#7 stuck after advice: 2 rounds")])
-        self.tracking.accounts.record_check("loop", {"checked_at": 102, "decisions": []})
+        publish_backstop(self.tracking.accounts, "team/project", [])
         self.assertEqual(self.request("/api/decisions"), (200, []))
 
     def test_a_newer_remote_card_value_can_win_at_the_first_post_write_poll(self):

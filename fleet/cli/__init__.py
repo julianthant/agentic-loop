@@ -43,9 +43,9 @@ def main(argv=None):
 
     review.add_parser(verbs)
     verdict.add_parser(verbs)
-    from fleet.cli import cleanup, finish
+    from fleet.cli import cleanup, close_spawned, finish
 
-    for verb in (finish, cleanup):
+    for verb in (finish, cleanup, close_spawned):
         verb.add_parser(verbs)
     from fleet.cli import install
 
@@ -59,6 +59,8 @@ def main(argv=None):
         return getattr(args, f"run_{args.verb}")(args)
     if args.verb in ("track", "watch", "ask", "finish", "cleanup"):
         return getattr(args, f"run_{args.verb}")(args)
+    if args.verb == "close-spawned":
+        return args.run_close_spawned(args)
     if args.verb == "serve":
         return args.run_serve(args)
     if args.verb == "loop":

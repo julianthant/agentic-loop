@@ -204,8 +204,25 @@ class CommandLineTest(unittest.TestCase):
 
     def test_stop_worker(self):
         runner = Runner(ok({"processAction": "closed_agent_terminal"}))
-        self.assertEqual(Orca(runner).stop_worker("ctx_1"), {"processAction": "closed_agent_terminal"})
+        self.assertEqual(Orca(runner).stop_worker("ctx_1", terminal="term_1"), {"processAction": "closed_agent_terminal"})
         self.assertEqual(runner.calls, [["orca", "orchestration", "worker-stop", "--dispatch", "ctx_1", "--json"]])
+
+    def test_stop_worker_closes_the_recorded_terminal_if_the_dispatch_stop_did_not(self):
+        runner = Runner(ok({}), ok({}))
+        Orca(runner).stop_worker("ctx_1", terminal="term_1")
+        self.assertEqual(runner.calls, [
+            ["orca", "orchestration", "worker-stop", "--dispatch", "ctx_1", "--json"],
+            ["orca", "terminal", "close", "--terminal", "term_1", "--json"],
+        ])
+
+    def test_close_terminal_uses_the_recorded_host_and_tolerates_an_already_closed_terminal(self):
+        runner = Runner(ok({}), (1, json.dumps({"ok": False, "error": {"code": "terminal_handle_stale"}})))
+        orca = Orca(runner, environment="paired")
+        orca.close_terminal("term_1")
+        orca.close_terminal("term_1")
+        self.assertEqual(runner.calls, [
+            ["orca", "terminal", "close", "--terminal", "term_1", "--environment", "paired", "--json"],
+        ] * 2)
 
     def test_rename_tab(self):
         runner = Runner(ok({}))

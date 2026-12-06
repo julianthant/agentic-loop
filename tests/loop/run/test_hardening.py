@@ -6,7 +6,6 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from fleet.loop.run import Loop
 from fleet.loop.run.actions import Seat, claim_text
 from fleet.loop.run.inputs import read_ticket
 from fleet.orca.adapter import run_command
@@ -96,24 +95,6 @@ class TierTest(unittest.TestCase):
                 self.assertEqual((ticket.tier, info.kind), expected)
         self.assertEqual(read_ticket(row(body="Branch: task/a"), tiers)[0].tier, "normal")
         self.assertEqual(read_ticket(row(body="Tier: UI, simple\nKind: backend"), tiers)[1].kind, "backend")
-
-
-class AccountCheckTest(LoopCase):
-    def test_a_requested_account_check_runs_before_the_next_loop_check(self):
-        loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet", log=self.logs.append)
-        stop = threading.Event()
-        runner = threading.Thread(target=loop.run, args=(stop,), kwargs={"poll": 0.01})
-        runner.start()
-        self.addCleanup(runner.join)
-        self.addCleanup(stop.set)
-        deadline = time.monotonic() + 5
-        while self.accounts.check_state("loop")["result"] is None and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.accounts.request_check("accounts")
-        deadline = time.monotonic() + 3
-        while self.accounts.check_state("accounts")["pending"] and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.assertFalse(self.accounts.check_state("accounts")["pending"])
 
 
 class RemoteTest(LoopCase):

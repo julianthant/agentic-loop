@@ -8,6 +8,7 @@ from pathlib import Path
 from time import time
 
 from fleet.accounts.pick import LEASE_DEAD_AGE, pick_seat
+from fleet.accounts.usage import check_accounts
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
@@ -16,10 +17,11 @@ from fleet.loop.run.binding import require_run
 from fleet.loop.run.inputs import ticket_kind
 from fleet.orca import Orca, OrcaError
 from fleet.store import Lease, LeaseSession
-from fleet.store.accounts import AccountKey, AccountsStore, AccountsStoreError, AccountUsage, UsageWindow
+from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 FIX_LIMIT = 3
+TASK_BRANCHES = ("task/", "feasibility/")
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -69,16 +71,19 @@ def review(args, owner):
     project = next((p for p in projects if p["repository"] == repo), None)
     if project is None:
         return fail(f"tracking does not serve {repo}")
-    if problem := ci_problem(runs, project["task_ci_workflow"], commit):
+    workflows = [w for w in (project["task_ci_workflow"], project.get("pr_ci_workflow")) if w]
+    if problem := ci_problem(runs, workflows, commit):
         return fail(problem)
 
     old = leases.get("reviewer")
     if old and old["age_seconds"] < LEASE_DEAD_AGE:
         return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
     kind = ticket_kind(issue.get("body"))
+    store = AccountsStore(config_dir() / "accounts.sqlite3")
+    check_accounts(store, machine)  # the pick uses Orca's usage as of now
     now = time()
     seat = pick_seat(
-        tier, kind, "reviewer", machine["tiers"], accounts(api("accounts").get("usage") or []),
+        tier, kind, "reviewer", machine["tiers"], store.list_accounts(now=now),
         [lease(row) for p in projects for row in api("leases", repo=p["repository"])], now=now,
         limits=machine["limits"], host=coder["session"]["host"], coder_route=coder["session"]["route"],
     )
@@ -91,7 +96,6 @@ def review(args, owner):
     seat = Seat(seat.account.host, seat.account.account, seat.route, tier)
     # A rerun before the new lease is live repeats the key, so Orca replays that start instead of a second one.
     attempt = old["restarts"] + 1 if old else 0
-    store = AccountsStore(config_dir() / "accounts.sqlite3")
     started = launch_worker(
         Orca(environment="local", timeout=60), store, machine, seat, run=require_run(store), worktree=str(worktree()),
         brief=brief(repo, number, commit, args.db), title=f"#{number} reviewer",
@@ -162,26 +166,28 @@ def move_tier(repo, number, tier, tiers, owner):
     return 3
 
 
-def ci_problem(sample, workflow, commit):
-    """Return why task CI is not green for commit, or None."""
+def ci_problem(sample, workflows, commit):
+    """Return why no workflow is green for commit, or None; workflows[0] checks task branches, the rest the others."""
     if sample.get("stale") or not isinstance(sample.get("data"), dict):
         return "tracking has no fresh workflow runs"
-    runs = [row for row in sample["data"].values() if row.get("head_sha") == commit
-            and Path(row.get("path") or "").name == workflow]
-    if not runs:
-        return f"no {workflow} run for {commit[:7]} yet"
-    latest = max(runs, key=lambda row: (row.get("run_number") or 0, row.get("run_attempt") or 0))
-    if latest.get("status") != "completed":
-        return f"task CI for {commit[:7]} is still {latest.get('status')}"
-    if latest.get("conclusion") != "success":
-        return f"task CI for {commit[:7]} is {latest.get('conclusion')}: {latest.get('html_url')}"
-    return None
-
-
-def accounts(rows):
-    return [AccountUsage(**{**row, "key": AccountKey(**row["key"]),
-                            "windows": tuple(UsageWindow(**window) for window in row["windows"])})
-            for row in rows]
+    problems = []
+    for workflow in workflows:
+        # pr.yml also runs, thinly, on task/* and feasibility/* heads; it clears only the other branch kinds.
+        runs = [row for row in sample["data"].values() if row.get("head_sha") == commit
+                and Path(row.get("path") or "").name == workflow
+                and (workflow == workflows[0] or not row.get("head_branch", "").startswith(TASK_BRANCHES))]
+        if not runs:
+            problems.append(f"no {workflow} run for {commit[:7]} yet")
+            continue
+        latest = max(runs, key=lambda row: (row.get("run_number") or 0, row.get("run_attempt") or 0))
+        if latest.get("status") != "completed":
+            problems.append(f"{workflow} for {commit[:7]} is still {latest.get('status')}")
+        elif latest.get("conclusion") != "success":
+            problems.append(f"{workflow} for {commit[:7]} is {latest.get('conclusion')}: {latest.get('html_url')}")
+        else:
+            print(f"{commit[:7]} is green on {workflow}")
+            return None
+    return "; ".join(problems)
 
 
 def lease(row):

@@ -10,6 +10,7 @@ from pathlib import Path
 from time import time
 
 from fleet.accounts.pick import account_route, pick_seat
+from fleet.accounts.usage import check_accounts
 from fleet.cli.loop import projects_at
 from fleet.config.machine import check_route, config_dir, load_machine, orca_target
 from fleet.config.project import ConfigError
@@ -128,6 +129,7 @@ def coder_lease(c, number):
 
 def pick(c, tier, kind, *, override=None, replacing=None, hosts=None):
     """Seat tier's first free route, or only override, on this host or on hosts; a lease being replaced does not hold its seat."""
+    check_accounts(c.accounts, c.machine)  # the pick uses Orca's usage as of now
     now = time()
     with open_project(c.project.database) as store:
         # shortcut: counts this project's leases only; read every served project's when one host runs several.

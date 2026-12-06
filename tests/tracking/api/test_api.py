@@ -156,7 +156,7 @@ class TrackingHTTPTest(TestCase):
         self.assertEqual(self.request(url), (200, []))
 
     def test_force_checks_are_coalesced_and_results_only_acknowledge_their_request(self):
-        for kind in ("loop", "accounts"):
+        for kind in ("loop",):
             with self.subTest(kind=kind):
                 force = f"/api/{kind}/check"
                 result = f"/api/{kind}/result"

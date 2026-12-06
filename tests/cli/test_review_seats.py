@@ -12,7 +12,7 @@ from tests.loop.run.support import MACHINE, FakeTracking, quiet_pull, row
 
 
 class ReviewerSeatTest(CommandCase):
-    def test_reviewer_skips_every_model_from_the_coders_route_history(self):
+    def test_reviewer_skips_only_the_latest_coder_model(self):
         coder = self.tracking.lease("coder")
         coder["session"]["route"] = "claude/claude-sonnet-5-5/medium"
         read = self.tracking.read
@@ -31,7 +31,7 @@ class ReviewerSeatTest(CommandCase):
             code, output = self.invoke("review", SHA)
 
         self.assertEqual(code, 0, output)
-        self.assertEqual([start["model"] for start in self.orca.starts], ["gemini-4-neon-high"])
+        self.assertEqual([start["model"] for start in self.orca.starts], ["gpt-6.2-sol"])
 
     def test_inactive_dispatch_releases_a_fresh_reviewer_lease(self):
         self.assertEqual(self.invoke("review", SHA)[0], 0)
@@ -132,7 +132,7 @@ class ReviewerSeatTest(CommandCase):
         self.assertNotEqual(self.orca.starts[-1]["request"], first["request"])
         self.assertEqual(self.tracking.lease("reviewer")["session"]["route"], "antigravity/gemini-4-neon-high/-")
 
-    def test_loop_upgrades_v3_and_review_uses_the_upgraded_projects_route_history(self):
+    def test_loop_upgrades_v3_and_review_skips_only_the_latest_coder_model(self):
         root = Path(self.config)
         db = root / "project.sqlite3"
         with open_project(db) as store:
@@ -164,4 +164,4 @@ class ReviewerSeatTest(CommandCase):
         code, output = self.invoke("review", SHA)
 
         self.assertEqual(code, 0, output)
-        self.assertEqual(self.tracking.lease("reviewer")["session"]["route"], "antigravity/gemini-4-neon-high/-")
+        self.assertEqual(self.tracking.lease("reviewer")["session"]["route"], "codex/gpt-6.2-sol/medium")

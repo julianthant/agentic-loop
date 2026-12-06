@@ -151,6 +151,10 @@ class Lease:
     def coder_models(self):
         return {route.split("/")[1] for route in (self.session.route, *self.coder_routes)}
 
+    @property
+    def latest_coder_model(self):
+        return self.session.route.split("/")[1]
+
 
 class ProjectStore:
     def __init__(self, connection, clock):

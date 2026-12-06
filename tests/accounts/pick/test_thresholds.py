@@ -102,3 +102,18 @@ class ExtraSessionTests(unittest.TestCase):
         self.assertEqual([moved.issue for moved, _ in moves], [2, 3])
         over, moves, _ = extra_sessions([account("grok", "grok", session=99, weekly=94)], leases, limits, NOW)
         self.assertEqual((over, moves), ({}, []))
+
+    def test_a_max_account_drops_from_ten_to_one_at_94_five_hour_or_96_weekly(self):
+        opus = "claude/claude-opus-5-5/medium"
+        limits = {"max": {"sessions": 10, "one_session": {"session": 94, "weekly": 96}}}
+        leases = [lease(issue, "max", opus, started=issue) for issue in (1, 2, 3)]
+
+        def pick(**usage):
+            return pick_seat("hard", "backend", "coder", {"hard": [opus]}, [account("max", "claude", **usage)],
+                             leases, now=NOW, limits=limits)
+
+        self.assertEqual(pick(session=93.9, weekly=95.9).route, opus)
+        self.assertEqual(pick(session=94).wait_reasons, (f"{opus}: max: one session at 5-hour 94% >= 94%",))
+        self.assertEqual(pick(weekly=96).wait_reasons, (f"{opus}: max: one session at weekly 96% >= 96%",))
+        _, moves, last = extra_sessions([account("max", "claude", session=10, weekly=98)], leases, limits, NOW)
+        self.assertEqual(([moved.issue for moved, _ in moves], [kept.issue for kept, _ in last]), ([2, 3], [1]))

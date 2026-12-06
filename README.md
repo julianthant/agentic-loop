@@ -259,7 +259,8 @@ keys has no thresholds.
   when either window passes its threshold. Set it on the plans the rule covers, such as Claude Pro,
   Codex Plus and Antigravity accounts. An account with no `sessions` cap, such as Grok, takes
   `one_session = { weekly_above = 94 }`: past that every session but the oldest hands off, and the
-  oldest runs until the account reaches its limit.
+  oldest runs until the account reaches its limit. Claude Max and Codex Pro Lite accounts take
+  `one_session = { session = 94, weekly = 96 }` (a Max account with `sessions = 10`).
 - `capacity = 4` with `weights = { "<model>/<effort>" = 2 }` caps the summed weight of the
   account's live sessions; a route with no weight weighs 1.
 

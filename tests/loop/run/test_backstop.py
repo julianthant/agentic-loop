@@ -26,6 +26,10 @@ class BackstopTest(LoopCase):
         self.check()
         return [flag["reason"] for flag in self.check()["decisions"]]
 
+    def forwarded_requests(self):
+        self.check()
+        return [fields["request"] for name, fields in self.orcas["mac"].calls if name == "send_mail"]
+
     def test_three_fixes_flag_once_and_survive_a_new_commit(self):
         self.start()
         self.fix("a", "normal")
@@ -56,11 +60,13 @@ class BackstopTest(LoopCase):
 
     def test_a_fix_ruling_clears_the_decision_and_the_next_three_fixes_raise_it_again(self):
         self.start()
+        self.orcas["mac"].titles["operator-pane"] = "orchestrator"
         decisions = DecisionsStore(self.accounts.path)
         for sha in "abc":
             self.fix(sha, "normal")
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
         self.assertEqual([item.subject for item in decisions.list_decisions()], ["#1 stuck: 3 FIX rounds"])
+        [first_request] = self.forwarded_requests()
         self.comment("Ruling: address the review findings\nResets: FIX count")
         self.assertEqual(self.flags(), [])
         self.assertEqual(decisions.list_decisions(), [])
@@ -70,14 +76,19 @@ class BackstopTest(LoopCase):
         self.fix("f", "normal")
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
         self.assertEqual([item.subject for item in decisions.list_decisions()], ["#1 stuck: 3 FIX rounds"])
+        [_, next_request] = self.forwarded_requests()
+        self.assertNotEqual(next_request, first_request)
+        self.assertEqual(self.forwarded_requests(), [first_request, next_request])
 
     def test_a_ruling_and_another_round_between_checks_refresh_the_listed_decision(self):
         self.start()
+        self.orcas["mac"].titles["operator-pane"] = "orchestrator"
         decisions = DecisionsStore(self.accounts.path)
         for sha in "abc":
             self.fix(sha, "normal")
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
         [first] = decisions.list_decisions()
+        [first_request] = self.forwarded_requests()
         self.comment("Ruling: address the review findings\nResets: FIX count")
         for sha in "def0":
             self.fix(sha, "normal")
@@ -85,6 +96,9 @@ class BackstopTest(LoopCase):
         [next_round] = decisions.list_decisions()
         self.assertEqual(next_round.subject, "#1 stuck: 4 FIX rounds")
         self.assertGreater(next_round.received_at, first.received_at)
+        [_, next_request] = self.forwarded_requests()
+        self.assertNotEqual(next_request, first_request)
+        self.assertEqual(self.forwarded_requests(), [first_request, next_request])
 
     def test_unrelated_rulings_leave_the_fix_count_and_decision_alone(self):
         self.start()

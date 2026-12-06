@@ -1,4 +1,4 @@
-"""The decision list: mail the loop passed to the orchestrator, kept until its answer reaches the sender."""
+"""The orchestrator's pending decisions."""
 
 import sqlite3
 from contextlib import closing, contextmanager
@@ -10,7 +10,7 @@ from .accounts import AccountsStoreError
 @dataclass(frozen=True)
 class Decision:
     message_id: str
-    kind: str  # question or failed report
+    kind: str
     sender: str
     subject: str
     body: str
@@ -68,6 +68,16 @@ class DecisionsStore:
             connection.executemany("DELETE FROM decisions WHERE message_id = ?", ((key,) for key in existing - pending.keys()))
             connection.executemany("INSERT OR IGNORE INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)", pending.values())
 
+    def sync_pull(self, repository, decision=None):
+        """Keep one open pull decision per project until the pull works."""
+        with self._connect() as connection:
+            where = "WHERE kind = 'pull' AND sender = ?"
+            if decision is None:
+                connection.execute(f"DELETE FROM decisions {where}", (repository,))
+            elif not connection.execute(f"SELECT 1 FROM decisions {where}", (repository,)).fetchone():
+                connection.execute("INSERT INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                   tuple(asdict(decision).values()))
+
     def mark_forwarded(self, message_id, forward_id):
         with self._connect() as connection:
             connection.execute("UPDATE decisions SET forward_id = ? WHERE message_id = ?", (forward_id, message_id))
@@ -76,7 +86,8 @@ class DecisionsStore:
         """Keep the first answer to a forward; return whether one was recorded."""
         with self._connect() as connection:
             return connection.execute(
-                "UPDATE decisions SET answer = ? WHERE forward_id = ? AND answer IS NULL", (answer, forward_id)
+                "UPDATE decisions SET answer = ? WHERE forward_id = ? AND answer IS NULL AND kind != 'pull'",
+                (answer, forward_id),
             ).rowcount == 1
 
     def resolve(self, message_id):

@@ -20,6 +20,7 @@ from fleet.store.accounts import AccountKey, AccountsStore, AccountsStoreError, 
 
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 FIX_LIMIT = 3
+TASK_BRANCHES = ("task/", "feasibility/")
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -146,13 +147,15 @@ def move_tier(repo, number, tier, tiers, owner):
 
 
 def ci_problem(sample, workflows, commit):
-    """Return why no workflow of workflows is green for commit, or None; a branch kind is checked by one of them."""
+    """Return why no workflow is green for commit, or None; workflows[0] checks task branches, the rest the others."""
     if sample.get("stale") or not isinstance(sample.get("data"), dict):
         return "tracking has no fresh workflow runs"
     problems = []
     for workflow in workflows:
+        # pr.yml also runs, thinly, on task/* and feasibility/* heads; it clears only the other branch kinds.
         runs = [row for row in sample["data"].values() if row.get("head_sha") == commit
-                and Path(row.get("path") or "").name == workflow]
+                and Path(row.get("path") or "").name == workflow
+                and (workflow == workflows[0] or not row.get("head_branch", "").startswith(TASK_BRANCHES))]
         if not runs:
             problems.append(f"no {workflow} run for {commit[:7]} yet")
             continue

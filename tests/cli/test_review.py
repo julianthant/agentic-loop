@@ -219,12 +219,20 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual(self.orca.starts, [])
 
     def test_a_pr_workflow_run_clears_a_fix_branch(self):
-        self.tracking.runs[1]["path"] = ".github/workflows/pr.yml"
+        self.tracking.runs[1].update(path=".github/workflows/pr.yml", head_branch="fix/14")
         self.assertEqual(self.invoke("review", SHA)[0], 1)
         self.tracking.project = {"pr_ci_workflow": "pr.yml"}
         code, output = self.invoke("review", SHA)
         self.assertEqual(code, 0)
         self.assertIn("pr.yml", output)
+
+    def test_a_pr_workflow_run_does_not_clear_a_task_branch(self):
+        self.tracking.project = {"pr_ci_workflow": "pr.yml"}
+        self.tracking.runs[1].update(status="in_progress", conclusion=None)
+        self.tracking.runs[2] = {"head_sha": SHA, "path": ".github/workflows/pr.yml", "run_number": 1,
+                                 "head_branch": "task/14", "status": "completed", "conclusion": "success"}
+        self.assertEqual(self.invoke("review", SHA)[0], 1)
+        self.assertEqual(self.orca.starts, [])
 
     def test_only_the_coder_session_starts_its_reviewer(self):
         code, output = self.invoke("review", SHA, dispatch="ctx_other")

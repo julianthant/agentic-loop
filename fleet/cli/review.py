@@ -15,12 +15,15 @@ from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHubError
 from fleet.loop.escalation import trusted
-from fleet.loop.run.actions import Seat, launch_worker
+from fleet.loop.run.actions import Seat, launch_worker, note_worker_refusal, worker_request, worker_start_key
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import ticket_kind
 from fleet.loop.run.seating import seatable
 from fleet.orca import Orca, OrcaError
+from fleet.orca.adapter import retry_id
+from fleet.orca.custody import host_lock
+from fleet.orca.failure import settled_worker_start
 from fleet.store import Lease, LeaseSession
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
@@ -45,7 +48,8 @@ def run(args):
     if not SHA.fullmatch(args.commit):
         return fail("commit must be a full 40-character SHA")
     try:
-        return review(args, owner)
+        with host_lock(f"reviewer-{retry_id(f'{args.repo.casefold()}#{args.issue}')}"):
+            return review(args, owner)
     except (TrackingError, OrcaError, AccountsStoreError, ConfigError, GitHubError, OSError) as error:
         return fail(str(error))
 
@@ -94,9 +98,8 @@ def review(args, owner):
         return fail("no free reviewer route: " + "; ".join(seat.wait_reasons))
 
     seat = Seat(seat.account.host, seat.account.account, seat.route, tier)
-    # A rerun before the new lease is live repeats the key, so Orca replays that start instead of a second one.
     attempt = old["restarts"] + 1 if old else 0
-    started = launch_worker(
+    started = start_reviewer(
         Orca(environment="local", timeout=60), store, machine, seat, run=require_run(store), worktree=str(worktree()),
         brief=brief(repo, number, commit, args.db), title=f"#{number} reviewer",
         request=f"fleet:{repo}#{number}:reviewer:{commit}:{attempt}",
@@ -120,6 +123,22 @@ def review(args, owner):
     model = started.route.split("/")[1]
     print(f"#{number} reviewer · {model} started for {commit[:7]} ({session['dispatch']})")
     return 0
+
+
+def start_reviewer(orca, store, machine, seat, *, request, **launch):
+    issued = worker_request(store, request)
+    saved = store.check_state(worker_start_key(issued))["result"]
+    if (saved and (saved["route"], saved["account"]) != (seat.route, seat.account)
+            and settled_worker_start(orca, retry_id(issued))):
+        note_worker_refusal(store, request)
+    try:
+        return launch_worker(orca, store, machine, seat, request=request, **launch)
+    except OrcaError as error:
+        # Older starts may have reserved the Orca key before Fleet saved the route.
+        if error.code != "request_mismatch" or not settled_worker_start(orca, retry_id(worker_request(store, request))):
+            raise
+        note_worker_refusal(store, request)
+        return launch_worker(orca, store, machine, seat, request=request, **launch)
 
 
 def ci_problem(sample, workflows, commit):

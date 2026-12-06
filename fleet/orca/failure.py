@@ -75,9 +75,36 @@ def worker_start_receipt(orca, agent, command):
             if attempt:
                 error.refused = True
                 raise
-            retry = str(uuid5(UUID(command[request_index]), "codex-discovery-retry"))
+            retry = discovery_retry(command[request_index])
             command = (*command[:request_index], retry, *command[request_index + 1:])
             time.sleep(2)
+
+
+def discovery_retry(request):
+    return str(uuid5(UUID(request), "codex-discovery-retry"))
+
+
+def settled_worker_start(orca, request):
+    """Confirm that a conflicting start and its possible discovery retry left no live worker."""
+    original = orca.call("orchestration", "request-show", "--request", request, "--full")
+    if not dead_start(orca, original):
+        return False
+    receipt = original["receipt"]
+    if receipt.get("state") == "outcome_unknown" and receipt.get("turnStart") == "unobserved":
+        retry = orca.call("orchestration", "request-show", "--request", discovery_retry(request), "--full")
+        return retry.get("state") == "absent" or dead_start(orca, retry)
+    return True
+
+
+def dead_start(orca, status):
+    if (status.get("state"), status.get("method")) != ("completed", "orchestration.workerStart"):
+        return False
+    receipt = status.get("receipt") or {}
+    if dispatch := receipt.get("dispatchId"):
+        info = orca.call("orchestration", "worker-show", "--dispatch", dispatch, "--full")
+        return ((info.get("worker") or {}).get("state") == "stopped"
+                and (info.get("terminalResource") or {}).get("releaseState") == "released")
+    return (receipt.get("state") or receipt.get("status")) == "failed" and not opened_terminals(receipt)
 
 
 def stop_discovery_timeout(orca, error, request):

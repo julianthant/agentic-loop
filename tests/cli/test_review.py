@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 
 from fleet.cli import main
 from fleet.orca import OrcaError
+from fleet.orca.adapter import retry_id
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
 
 REPO = "team/project"
@@ -165,6 +166,7 @@ class CommandCase(unittest.TestCase):
         if role:
             env["FLEET_ROLE"] = role
         with (patch.dict(os.environ, env, clear=True), patch("fleet.cli.track.urlopen", self.tracking),
+              patch("fleet.orca.custody.Path.home", return_value=Path(self.config)),
               patch("fleet.cli.review.check_accounts", self.read_usage),
               patch("fleet.cli.advise.check_accounts", self.read_usage), patch("fleet.cli.promote.check_accounts", self.read_usage),
               patch("fleet.cli.review.Orca", self.orca), patch("fleet.cli.advise.Orca", self.orca),
@@ -239,6 +241,37 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual(len(starts), 2)
         self.assertEqual(self.tracking.lease("reviewer")["session"]["route"], "antigravity/gemini-4-neon-high/-")
         self.assertEqual([row["role"] for row in self.tracking.leases].count("reviewer"), 1)
+
+    def test_a_changed_route_replays_a_reserved_start_until_its_retry_is_stopped(self):
+        self.tracking.lease("coder")["session"]["route"] = "claude/claude-sonnet-5-5/medium"
+        with patch.object(self.tracking, "write", side_effect=ConnectionError("receipt lost")):
+            self.assertEqual(self.invoke("review", SHA)[0], 1)
+        [original] = self.orca.starts
+        self.tracking.accounts[0]["available"] = False
+        self.tracking.accounts.append(
+            self.tracking.accounts[0] | {"key": {"host": "mac", "agent": "antigravity", "account": "ag1"}}
+        )
+        retry_stopped = False
+
+        def inspect(_, command, flag, value, *_rest):
+            if command == "worker-show":
+                stopped = value == "ctx_original" or retry_stopped
+                return {"worker": {"state": "stopped" if stopped else "running"},
+                        "terminalResource": {"releaseState": "released" if stopped else "retained"}}
+            receipt = {"state": "outcome_unknown", "turnStart": "unobserved", "dispatchId": "ctx_original"}
+            if value != retry_id(original["request"]):
+                receipt = {"state": "running", "dispatchId": "ctx_retry"}
+            return {"state": "completed", "method": "orchestration.workerStart", "receipt": receipt}
+
+        with patch.object(self.orca, "call", inspect):
+            with patch.object(self.tracking, "write", side_effect=ConnectionError("receipt lost")):
+                self.assertEqual(self.invoke("review", SHA)[0], 1)
+            self.assertEqual(self.orca.starts[1]["request"], original["request"])
+            retry_stopped = True
+            code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0, output)
+        self.assertNotEqual(self.orca.starts[2]["request"], original["request"])
+        self.assertEqual(self.tracking.lease("reviewer")["session"]["route"], "antigravity/gemini-4-neon-high/-")
 
     def test_a_second_start_is_refused_while_the_first_lease_is_live(self):
         self.assertEqual(self.invoke("review", SHA)[0], 0)

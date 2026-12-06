@@ -8,6 +8,7 @@ from time import time
 
 from .cards import CardScan
 from .details import CARD_FIELD, IssueDetails
+from .lookup import IssueLookup, issue_summary
 from .quota import PollUnavailable, Quota
 from .rest import RepositoryReads
 from .transport import GitHubTransport, Response
@@ -39,17 +40,18 @@ class Sample:
 
 
 class ProjectPoll:
-    def __init__(self, project, transport, quota, now):
+    def __init__(self, project, transport, quota, clock):
         self.reads = RepositoryReads(project, transport, quota)
         self.demand = RepositoryReads(project, transport, quota)
         self.demand_lock = Lock()
+        self.lookup = IssueLookup(RepositoryReads(project, transport, quota), clock, STALE_AFTER)
         self.card_requests = {}
         self.card_revision = 0
         self.details = IssueDetails(project, transport, quota)
         self.card_scan = CardScan(project, transport, quota)
-        self.scan_at = now + CARD_SCAN_INTERVAL
+        self.next_at = clock()
+        self.scan_at = self.next_at + CARD_SCAN_INTERVAL
         self.samples = {source: Sample() for source in (*SOURCES, "issue_details")}
-        self.next_at = now
         self.poll_lock = Lock()
         self.state_lock = Lock()
 
@@ -85,7 +87,7 @@ class Poller:
         self._transport = transport
         self._quota = Quota(clock, hourly_limits, floor)
         self._projects = {
-            project["repository"]: ProjectPoll(project, transport, self._quota, clock())
+            project["repository"]: ProjectPoll(project, transport, self._quota, clock)
             for project in projects
         }
 
@@ -97,6 +99,17 @@ class Poller:
         with project.demand_lock:
             row = project.demand.issue(number)
         return (row, project.details.read(row)) if row is not None else None
+
+    def lookup_issue(self, repository, field, value):
+        project = self._projects[repository]
+        if field == "number":
+            with project.state_lock:
+                sample = project.samples["issues"]
+            now = self._clock()
+            if sample.last_good_at is not None and now - sample.last_good_at < STALE_AFTER:
+                if row := sample.data.get(value):
+                    return [issue_summary(row)]
+        return project.lookup.find(field, value)
 
     def comments(self, repository, number):
         project = self._projects[repository]

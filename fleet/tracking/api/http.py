@@ -19,7 +19,7 @@ from .events import Observer
 from .leases import write_lease
 from .state import APIError
 
-PROJECT_READS = {"issues", "milestones", "pulls", "runs", "heads", "leases"}
+PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases"}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
 
@@ -35,10 +35,12 @@ def parse_target(target):
         query = parse_qs(path.query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
     except ValueError:
         raise APIError(400, "Invalid repo or number query") from None
-    if query.keys() - {"repo", "number"} or any(len(values) != 1 for values in query.values()):
+    route = path.path.removeprefix("/api/")
+    allowed = {"repo", "number", "title", "prefix"} if route == "issue-lookup" else {"repo", "number"}
+    if query.keys() - allowed or any(len(values) != 1 for values in query.values()):
         raise APIError(400, "Invalid repo or number parameter")
-    repo = query.get("repo", [None])[0]
-    return path.path.removeprefix("/api/"), repo, query.get("number", [None])[0]
+    params = {key: values[0] for key, values in query.items()}
+    return route, params.pop("repo", None), params
 
 
 def issue_number(raw):
@@ -129,7 +131,8 @@ def make_server(address, tracking, *, token=None, host_names=()):
                 raise APIError(400, "Expected a JSON object")
             return body
 
-        def write(self, route, repo, raw_number):
+        def write(self, route, repo, params):
+            raw_number = params.get("number")
             if route in CHECK_WRITES:
                 if repo is not None or raw_number is not None:
                     raise APIError(400, "Unexpected repo or number parameter")
@@ -177,13 +180,23 @@ def make_server(address, tracking, *, token=None, host_names=()):
             except (OSError, HTTPException, PollUnavailable, CardWriteError):
                 self.send_json({"error": "Tracking source unavailable"}, 503)
 
-        def read(self, route, repo, raw_number):
+        def read(self, route, repo, params):
+            raw_number = params.get("number")
             if route == "events" and repo is None and raw_number is None:
                 return self.stream()
             if route not in PROJECT_READS | GLOBAL_READS:
                 raise APIError(404, "Unknown route")
             if route in PROJECT_READS and not repo:
                 raise APIError(400, "Expected repo")
+            if route == "issue-lookup":
+                if len(params) != 1:
+                    raise APIError(400, "Expected one issue number, title or prefix")
+                field, value = next(iter(params.items()))
+                if field == "number":
+                    value = issue_number(value)
+                elif not value.strip() or any(ord(char) < 32 for char in value):
+                    raise APIError(400, "Expected a nonempty issue title or prefix")
+                return self.send_json(tracking.lookup_issue(repo, field, value))
             if (route in GLOBAL_READS and repo is not None
                     or raw_number is not None and route not in {"issues", "leases"}):
                 raise APIError(400, "Unexpected repo or number parameter")

@@ -16,23 +16,26 @@ def closed_at(row):
         return None
 
 
-def sweep(root, work_dir, rows, now, *, act=True):
+def sweep(root, work_dir, lookup, now, *, act=True):
     """List evidence folders of closed issues, loose paths, and with act delete the folders closed over GRACE ago.
 
-    Returns closed (every matched closed folder), removed (deleted just now), strays and errors. A folder whose
-    issue is open or not in rows is left alone. shortcut: rows is tracking's recent page, so evidence of an issue
-    older than that page is never matched; add a title lookup to tracking to cover it.
+    Returns closed (every matched closed folder), removed (deleted just now), strays and errors.
+    A folder is left alone unless lookup confirms that every matching issue has closed.
     """
     work = Path(root) / work_dir
     result = {"closed": [], "removed": [], "strays": [], "errors": []}
     if not work_dir or not work.is_dir():
         return result
-    issues = {}
-    for row in rows:
-        if parsed := parse_title(row.get("title")):
-            issues.setdefault(parsed, []).append(row)
     for folder in sorted(work.glob("evidence/*/*/")):
-        matching = issues.get((folder.parent.name, folder.name), [])
+        lane = (folder.parent.name, folder.name)
+        prefix = f"{lane[0]} / {lane[1]}:"
+        if parse_title(prefix) != lane:
+            continue
+        try:
+            matching = lookup(prefix)
+        except OSError as error:
+            result["errors"].append(str(error))
+            continue
         if not matching or any(row.get("state") != "closed" for row in matching):
             continue
         name = str(folder.relative_to(root))

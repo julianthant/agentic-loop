@@ -56,6 +56,9 @@ class RepositoryReads:
         opened = self._rows("issues", state="open", sort="created", direction="asc")
         return {row["number"]: row for row in opened + recent if "pull_request" not in row}
 
+    def issue_history(self):
+        return self._rows("issues", state="all", sort="created", direction="asc")
+
     def issue(self, number):
         row = self._page(f"{self._root}/issues/{number}", demand=True, allow_missing=True)
         if row is None:

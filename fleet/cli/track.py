@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from fleet.cli.lease import _issue_number, _role
+from fleet.loop.decide import HOLD_STATE
 
 TIMEOUT = 10
 
@@ -48,6 +49,10 @@ def run(args):
         return 1
     if args.role == "advisor":
         print("fleet track: an advisor is read-only and writes nothing to the ticket's card or stage", file=sys.stderr)
+        return 1
+    if args.state.casefold() == HOLD_STATE.casefold():
+        print(f"fleet track: {HOLD_STATE} is a hold. To request a decision, keep your current stage and use fleet ask.",
+              file=sys.stderr)
         return 1
     where = {"repo": args.repo, "number": args.issue}
     try:

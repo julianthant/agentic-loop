@@ -20,6 +20,7 @@ Fleet reads two files.
 | `production_branch` | yes | production branch |
 | `hosts.<name>.checkout` | yes, one host at least | checkout path on that host; relative paths start at the host's home |
 | `size_ceilings` | no | project file that lists file size ceilings |
+| `work_dir` | no | task-material folder inside the project, such as `.work`; unset turns off finish cleanup and the loop sweep |
 
 ## config.toml
 

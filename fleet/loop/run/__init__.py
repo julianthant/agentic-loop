@@ -13,6 +13,7 @@ from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
 from fleet.loop.run.jobs import Jobs
+from fleet.loop.work import sweep
 from fleet.store import DecisionsStore, Lease, LeaseSession, StoreError, open_project
 
 INTERVAL = 60
@@ -144,7 +145,17 @@ class Loop:
             state = self._dispatch(project, action, infos[action.issue], lease, seats, accounts, now)
             records.append({"repository": project.repository, "issue": action.issue, "role": action.role,
                             "kind": action.kind, "attempt": action.attempt, "tier": action.tier, "state": state})
+        if project.work_dir:
+            records.append(self._sweep(project, rows, now))
         return records
+
+    def _sweep(self, project, rows, now):
+        """Report strays and delete evidence of long-closed issues; the folder is listed again each check."""
+        removed, strays = sweep(project.root, project.work_dir, rows, now, act=False)
+        key = (project.repository, "sweep", 0, "loop", 0)
+        state = self._submit(key, partial(sweep, project.root, project.work_dir, rows, now)) if removed else "idle"
+        return {"repository": project.repository, "issue": 0, "role": "loop", "kind": "sweep", "attempt": 0,
+                "tier": "-", "state": state, "removed": removed, "strays": strays}
 
     def _dispatch(self, project, action, info, lease, seats, accounts, now):
         key = (project.repository, action.kind, action.issue, action.role, action.attempt)

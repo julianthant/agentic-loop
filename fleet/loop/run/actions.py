@@ -26,6 +26,7 @@ class Project:
     database: Path
     base_branch: str
     hosts: dict  # host name to the checkout path Orca uses on that host
+    work_dir: str | None = None  # the project's task-material folder, relative to root
 
 
 @dataclass(frozen=True)

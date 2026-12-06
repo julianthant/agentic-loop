@@ -14,7 +14,8 @@ from pathlib import Path
 from fleet.cli.cleanup import leftovers, sample
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.cli.watch import FLEET
-from fleet.config.project import ConfigError
+from fleet.config.project import ConfigError, load_project
+from fleet.finish import remove_material
 from fleet.github.client import GitHub, GitHubError
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import retry_id
@@ -48,6 +49,7 @@ def run(args):
         for field, value in CARD:
             api("cards", {"field": field, "value": value}, **where)
         remote = delete_remote(args.repo, branch, (pull.get("head") or {}).get("sha"))
+        remove_work(args.repo, args.issue)
     except (TrackingError, OrcaError, GitHubError, ConfigError) as error:
         return fail(str(error))
     kept = [f"kept {row['path']}: head {row['head'][:7]} is not on GitHub" for row in worktrees if not row["proven"]]
@@ -66,6 +68,16 @@ def run(args):
         return fail(str(error))
     print(body)
     return 1 if kept else 0
+
+
+def remove_work(repo, number):
+    """Remove the ticket's progress folder and evidence, and the feature's spec after its last ticket."""
+    root = Path(os.environ.get("FLEET_PROJECT") or ".")
+    work_dir = load_project(root).get("work_dir") if (root / "fleet.toml").is_file() else None
+    if work_dir:
+        rows = api("issues", repo=repo)["data"]
+        title = next((row.get("title") for row in rows if row.get("number") == number), "")
+        remove_material(root, work_dir, number, title, rows)
 
 
 def delete_remote(repo, branch, merged_head):

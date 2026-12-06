@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from fleet.accounts.usage import hold_for_quota
 from fleet.config.machine import orca_account
 from fleet.loop.run.binding import coordinator
-from fleet.orca.adapter import OrcaError, launch_dispatch, retry_id
+from fleet.orca.adapter import OrcaError, launch_dispatch, launch_operation, retry_id
 from fleet.store import LeaseExists, LeaseSession, open_project
 
 LIMIT_SCREEN = re.compile(r"usage limit|hit your limit|limit reached|quota exceeded|out of credits", re.IGNORECASE)
@@ -169,8 +169,12 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
         account = saved["orca_account"]
     else:
         account = orca_account(machine, seat.account)
+    agent, model, effort = seat.route.split("/")
+    goal_first = agent in machine.get("goal_first", ())
+    # Saved before the launch, so a retry after an unknown outcome replays the same Orca operation.
+    operation = ((saved or {}).get("operation") or launch_operation(issued, int(time() * 1000))) if goal_first else None
     intent = {"run": run, "host": seat.host, "account": seat.account, "route": seat.route,
-              "tier": seat.tier, "orca_account": account}
+              "tier": seat.tier, "orca_account": account, **({"operation": operation} if goal_first else {})}
 
     def reserve():
         # Orca's request key can replay a worker after usage and the picker's preferred account have changed.
@@ -180,15 +184,13 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
         elif any(prior[name] != value for name, value in intent.items()):
             raise OrcaError("this worker request already reserved a different seat; retry the request")
 
-    agent, model, effort = seat.route.split("/")
-    goal_first = agent in machine.get("goal_first", ())
     if goal_first:
         brief = goal_first_brief(brief, launch_dispatch(issued), run)
     try:
         started = orca.start_worker(
             worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
             account=account, run=run, brief=brief, title=f"{title} · {model}", request=issued, before_start=reserve,
-            goal_first=goal_first,
+            goal_first=goal_first, operation=operation,
         )
     except OrcaError as error:
         if error.refused:

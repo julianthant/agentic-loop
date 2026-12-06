@@ -122,7 +122,9 @@ def load_machine(environ=os.environ):
     goal_first = config.get("goal_first", ["grok"])
     agents = {route.split("/")[0] for value in [*tiers.values(), *roles.values()]
               for route in (value if isinstance(value, list) else [value])}
-    if not isinstance(goal_first, list) or not all(isinstance(agent, str) and agent in agents for agent in goal_first):
+    # The default stays valid when no route names Grok; only a list the config writes must name routed agents.
+    if "goal_first" in config and (not isinstance(goal_first, list) or not all(
+            isinstance(agent, str) and agent in agents for agent in goal_first)):
         raise ConfigError(f"{path}: 'goal_first' must list agents that a tier or role route names: {sorted(agents)}")
     paused = config.get("loop", {}).get("paused", False)
     if type(paused) is not bool:

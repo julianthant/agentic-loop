@@ -96,6 +96,10 @@ seat = { sessions = { gemini = 2, claude = 1, gpt = 0 } }
             self.load('goal_first = "grok"\n')
         with self.assertRaisesRegex(ConfigError, "goal_first"):
             self.load('goal_first = ["grock"]\n')
+        no_grok = '[roles]\naudit_workers = ["claude/claude-haiku-5-5/high"]\n'
+        self.assertEqual(self.load(no_grok)["goal_first"], ["grok"])
+        with self.assertRaisesRegex(ConfigError, "goal_first"):
+            self.load('goal_first = ["grok"]\n' + no_grok)
 
     def test_malformed_route_is_refused(self):
         with self.assertRaisesRegex(ConfigError, "'tiers.top'"):

@@ -47,6 +47,15 @@ def launched(dispatch):
     return (dispatch or "").startswith(LAUNCH_PREFIX)
 
 
+def launch_operation(request, now_ms):
+    """Orca's agent launch operation id: the first attempt's epoch milliseconds, then 32 hex digits from the key."""
+    return f"{now_ms:013d}-{uuid5(NAMESPACE_URL, request).hex}"
+
+
+# Outcomes after which a launch may have started an agent: a retry must replay its operation id, never take a new one.
+UNKNOWN_LAUNCH = {None, "agent_session_operation_unknown", "runtime_timeout"}
+
+
 class OrcaError(RuntimeError):
     """An orca command failed, timed out or answered with something other than ok: true."""
 
@@ -193,11 +202,12 @@ class Orca:
             raise OrcaError("Orca account selection did not match the requested account")
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
-                     run=None, account=None, before_start=None, goal_first=False):
+                     run=None, account=None, before_start=None, goal_first=False, operation=None):
         """Orca replays the first start for a repeated request key instead of starting a second worker.
 
         goal_first starts the agent with agent launch, whose first input is brief itself rather than Orca's worker
-        preamble; such a session is outside the Run and its dispatch is launch_dispatch(request).
+        preamble, under operation, the launch_operation the caller saved for request; such a session is outside the
+        Run and its dispatch is launch_dispatch(request).
         """
         if not request:
             raise ValueError("a worker start needs a request key")
@@ -205,6 +215,8 @@ class Orca:
             raise OrcaError("a worker start needs a bound Fleet Run")
         if not account:
             raise OrcaError("a worker start needs an account on this Orca host")
+        if goal_first and not operation:
+            raise ValueError("a goal-first start needs its saved launch operation id")
         target = self.environment if self.environment not in (None, "local") else None
         lock_name = f"account-launch-{retry_id(target)}" if target else "account-launch"
         with host_lock(lock_name) as lock:
@@ -220,7 +232,7 @@ class Orca:
                 if before_start is not None:
                     before_start()
                 if goal_first:
-                    receipt = self._launch(worktree, agent, model, effort, brief, request)
+                    receipt = self._launch(worktree, agent, model, effort, brief, request, operation)
                 else:
                     receipt = self.call(
                         "orchestration", "worker-start", "--spec", brief, "--worktree", f"path:{worktree}",
@@ -237,20 +249,30 @@ class Orca:
         self.rename_tab(terminals[0], title)
         return {"dispatch": receipt["dispatchId"], "terminal": terminals[0]}
 
-    def _launch(self, worktree, agent, model, effort, brief, request):
-        """Shape an agent launch receipt like a worker-start one; the launch's operation id replays a lost reply."""
+    def _launch(self, worktree, agent, model, effort, brief, request, operation):
+        """Shape an agent launch receipt like a worker-start one; the operation id replays a launch already made."""
         try:
             result = self.call("agent", "launch", "--agent", agent, "--worktree", f"path:{worktree}",
                                "--model", model, *(("--effort", effort) if effort else ()), "--surface", "terminal",
-                               "--prompt", brief, "--retry-launch", retry_id(request))
+                               "--prompt", brief, "--retry-launch", operation)
         except OrcaError as error:
-            # Only an unknown outcome may have started an agent; anything else started none.
-            error.refused = error.code != "agent_session_operation_unknown"
+            error.refused = error.code not in UNKNOWN_LAUNCH and error.request is None
             raise
         outcome = result.get("outcome") or {}
         handle = outcome.get("handle") if outcome.get("kind") == "terminal" else None
+        delivered = (result.get("prompt") or {}).get("outcome")
+        if handle and delivered != "handed-to-terminal":
+            # Not refused: the terminal exists, so a retry replays this operation rather than open a second one.
+            raise OrcaError(f"agent launch opened {handle} but its /goal prompt was {delivered or 'not reported'}")
         return {"dispatchId": launch_dispatch(request),
                 "effects": [{"kind": "terminal", "role": "agent", "id": handle}] if handle else []}
+
+    def ask(self, terminal, question, run=None):
+        """Ask the orchestrator. A session outside the Run has no Dispatch for ask, so it mails the loop's Run."""
+        if run:
+            return self.call("orchestration", "send", "--to", f"run:{run}", "--type", "question", "--from", terminal,
+                             "--subject", question[:80], "--body", question)
+        return self.call("orchestration", "ask", "--from", terminal, "--question", question)
 
     def send_text(self, terminal, text):
         return self.call("terminal", "send", "--terminal", terminal, "--text", text, "--enter")

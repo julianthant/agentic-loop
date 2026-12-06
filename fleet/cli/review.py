@@ -139,7 +139,7 @@ def move_tier(repo, number, tier, tiers, owner):
         return 3
     question = (f"#{number}: {FIX_LIMIT} FIX verdicts on the top tier {tier}; "
                 "decide how the ticket continues.")
-    Orca(timeout=10).call("orchestration", "ask", "--from", owner["terminal"], "--question", question)
+    Orca(timeout=10).ask(owner["terminal"], question, os.environ.get("FLEET_RUN"))
     print(f"#{number} has {FIX_LIMIT} FIX verdicts on the top tier {tier}: listed for a decision.")
     return 3
 

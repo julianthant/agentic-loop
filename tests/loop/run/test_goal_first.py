@@ -1,7 +1,23 @@
 from fleet.loop.run import Loop
+from fleet.orca.adapter import OrcaError
+from fleet.orca.fake import FakeOrca
 from fleet.store import LeaseSession, open_project
 
 from .support import MACHINE, REPO, ROUTE, LoopCase
+
+
+class UnknownLaunchOnce(FakeOrca):
+    """Reserves the start as the adapter does, then loses Orca's reply once."""
+
+    lost = False
+
+    def start_worker(self, **fields):
+        if not self.lost:
+            self.lost = True
+            self.record("start_worker", **{k: v for k, v in fields.items() if k != "before_start"})
+            fields["before_start"]()
+            raise OrcaError("agent launch: timed out")
+        return super().start_worker(**fields)
 
 
 class GoalFirstTest(LoopCase):
@@ -24,6 +40,17 @@ class GoalFirstTest(LoopCase):
         self.assertNotIn("<your Dispatch ID>", start["brief"])
         with open_project(self.project.database) as store:
             store.update_lease(1, "coder", dispatch=lease.session.dispatch, terminal=lease.session.terminal)
+
+    def test_the_launch_operation_is_saved_before_the_start_and_reused_after_an_unknown_outcome(self):
+        self.orcas["mac"] = self.loop.orcas["mac"] = UnknownLaunchOnce()
+        self.check()
+        self.assertEqual(self.leases(), [])
+        self.clock.now += 61
+        self.check()
+        first, second = self.starts()
+        self.assertRegex(first["operation"], r"^\d{13}-[0-9a-f]{32}$")
+        self.assertEqual((second["operation"], second["request"]), (first["operation"], first["request"]))
+        self.assertEqual(len(self.leases()), 1)
 
     def test_a_dead_launched_coder_restarts_launched_and_its_terminal_is_closed(self):
         session = LeaseSession("launch-old", "term_old", "mac", "acct-mac", ROUTE, "normal")

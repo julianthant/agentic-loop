@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from fleet.orca import Orca, OrcaError
-from fleet.orca.adapter import launch_dispatch, launched, retry_id
+from fleet.orca.adapter import launch_dispatch, launch_operation, launched
 from tests.orca.support import Runner, ok
 
 
@@ -93,30 +93,50 @@ def grok():
     return ok({"grok": {"activeAccountId": "active"}})
 
 
+def launch(prompt="handed-to-terminal"):
+    return ok({"outcome": {"kind": "terminal", "handle": "t1"}, "prompt": {"outcome": prompt}})
+
+
+OPERATION = launch_operation("k", 1765000000000)
+
+
 class GoalFirstLaunchTest(unittest.TestCase):
     def start(self, runner):
         return Orca(runner).start_worker(
             worktree="/w", agent="grok", model="grok-4.7", effort="xhigh", brief="/goal Do it.", title="t",
-            request="k", run="run_1", account="active", goal_first=True)
+            request="k", run="run_1", account="active", goal_first=True, operation=OPERATION)
+
+    def test_the_operation_id_matches_orcas_retry_launch_format(self):
+        self.assertRegex(OPERATION, r"^\d{13}-[0-9a-f]{32}$")
+        self.assertEqual(OPERATION, launch_operation("k", 1765000000000))
+        self.assertNotEqual(OPERATION[14:], launch_operation("k2", 1765000000000)[14:])
 
     def test_the_brief_is_the_launch_prompt_and_the_dispatch_comes_from_the_request(self):
-        runner = Runner(grok(), ok({"outcome": {"kind": "terminal", "handle": "t1"}}), ok({}))
+        runner = Runner(grok(), launch(), ok({}))
         started = self.start(runner)
-        launch = runner.calls[1]
-        self.assertEqual(launch[1:3], ["agent", "launch"])
-        self.assertEqual(launch[launch.index("--prompt") + 1], "/goal Do it.")
-        self.assertEqual(launch[launch.index("--retry-launch") + 1], retry_id("k"))
-        self.assertEqual(launch[launch.index("--surface") + 1], "terminal")
+        argv = runner.calls[1]
+        self.assertEqual(argv[1:3], ["agent", "launch"])
+        self.assertEqual(argv[argv.index("--prompt") + 1], "/goal Do it.")
+        self.assertEqual(argv[argv.index("--retry-launch") + 1], OPERATION)
+        self.assertEqual(argv[argv.index("--surface") + 1], "terminal")
         self.assertEqual(started, {"dispatch": launch_dispatch("k"), "terminal": "t1"})
         self.assertTrue(launched(started["dispatch"]))
 
-    def test_a_refused_launch_takes_a_new_key_and_an_unknown_one_replays(self):
+    def test_only_a_definite_refusal_takes_a_new_key(self):
         with self.assertRaises(OrcaError) as caught:
             self.start(Runner(grok(), fail("invalid_argument")))
         self.assertTrue(caught.exception.refused)
-        with self.assertRaises(OrcaError) as caught:
-            self.start(Runner(grok(), fail("agent_session_operation_unknown", retrySafe=True, operationId="x")))
-        self.assertFalse(caught.exception.refused)
+        for reply in (fail("agent_session_operation_unknown", retrySafe=True, operationId="x"),
+                      fail("runtime_timeout"), TimeoutError("timed out"), (0, "not json")):
+            with self.subTest(reply=reply), self.assertRaises(OrcaError) as caught:
+                self.start(Runner(grok(), reply))
+            self.assertFalse(caught.exception.refused)
+
+    def test_a_prompt_not_handed_to_the_terminal_is_no_start_and_no_refusal(self):
+        for prompt in ("not-delivered", "unconfirmed", None):
+            with self.subTest(prompt=prompt), self.assertRaisesRegex(OrcaError, "prompt") as caught:
+                self.start(Runner(grok(), launch(prompt)))
+            self.assertFalse(caught.exception.refused)
 
     def test_a_chat_launch_has_no_terminal_to_lease(self):
         with self.assertRaisesRegex(OrcaError, "one agent terminal"):
@@ -128,3 +148,11 @@ class GoalFirstLaunchTest(unittest.TestCase):
         Orca(runner).stop_worker("ctx_1", "t2")
         self.assertEqual([argv[1:5] for argv in runner.calls],
                          [["terminal", "close", "--terminal", "t1"], ["orchestration", "worker-stop", "--dispatch", "ctx_1"]])
+
+    def test_a_session_outside_the_run_asks_by_mailing_the_run(self):
+        runner = Runner(ok({"messageId": "m1"}), ok({"messageId": "m2"}))
+        Orca(runner).ask("t1", "Merge?", "run_1")
+        Orca(runner).ask("t1", "Merge?")
+        self.assertEqual(runner.calls[0][1:9], ["orchestration", "send", "--to", "run:run_1", "--type", "question",
+                                                "--from", "t1"])
+        self.assertEqual(runner.calls[1][1:3], ["orchestration", "ask"])

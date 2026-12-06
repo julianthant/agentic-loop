@@ -239,3 +239,12 @@ class CheckerTest(TestCase):
         row = {row.key: row for row in self.store.list_accounts(now=NOW + 20 * 60)}[IDLE]
         self.assertFalse(row.available)
         self.assertEqual("usage stale: 20m", row.reason)
+
+    def test_the_same_idle_row_replayed_after_its_last_reset_goes_stale(self):
+        row = check_claude(self.store)[IDLE]
+        self.assertTrue(row.available, row.reason)
+        after_reset = NOW + 86400
+        self.assertFalse(row.current(after_reset))
+        row = check_claude(self.store, now=after_reset)[IDLE]
+        self.assertFalse(row.available)
+        self.assertEqual("usage stale: 27h", row.reason)

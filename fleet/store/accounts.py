@@ -46,9 +46,14 @@ class AccountUsage:
     quota_until: float | None
     confirmed_at: float | None = None
 
-    @property
-    def fresh_at(self):
-        return max((at for at in (self.observed_at, self.confirmed_at) if at is not None), default=None)
+    def fresh_at(self, now):
+        current = any(window.resets_at is not None and now < window.resets_at for window in self.windows)
+        confirmed = self.confirmed_at if current else None
+        return max((at for at in (self.observed_at, confirmed) if at is not None), default=None)
+
+    def current(self, now):
+        fresh_at = self.fresh_at(now)
+        return not self.stale and fresh_at is not None and now - fresh_at <= USAGE_MAX_AGE
 
 
 class AccountsStoreError(RuntimeError):
@@ -272,9 +277,9 @@ def _account_usage(row, now):
         AccountKey(row["host"], row["agent"], row["account"]), True, None, windows,
         row["observed_at"], row["checked_at"], bool(row["stale"]), quota_until, row["confirmed_at"],
     )
-    stale = usage.stale or usage.fresh_at is None or now - usage.fresh_at > USAGE_MAX_AGE
+    stale = not usage.current(now)
     if reason is None and stale:
-        reason = stale_reason(usage.fresh_at, now)
+        reason = stale_reason(usage.fresh_at(now), now)
     return replace(usage, available=reason is None, reason=reason, stale=stale)
 
 

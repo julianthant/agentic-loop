@@ -145,8 +145,8 @@ def _availability_blocker(account, route_windows, scoped, now):
         return "quota hold"
     if any(window.exhausted(now) for window in route_windows):
         return "quota exhausted"
-    if account.stale:
-        return stale_reason(account.fresh_at, now)
+    if not account.current(now):
+        return stale_reason(account.fresh_at(now), now)
     if scoped and not route_windows:
         return "usage source unavailable"
     if not account.available:

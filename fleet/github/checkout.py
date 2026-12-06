@@ -21,7 +21,11 @@ def _skip_reason(path, branch, run):
     code, changes = run(path, "status", "--porcelain", "--untracked-files=all")
     if code:
         return f"git status failed: {changes}"
-    return "local changes" if changes else None
+    if changes:
+        return "local changes"
+    # The status scan can be slow: read the branch again, so a switch made during it is not merged over.
+    code, current = run(path, "rev-parse", "--abbrev-ref", "HEAD")
+    return None if not code and current == branch else f"on {current}, not {branch}"
 
 
 def fast_forward(path, branch, run=git):

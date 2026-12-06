@@ -45,6 +45,7 @@ class Loop:
         self.pull = pull
         self._pulls = {}  # repository to the pull outcomes no check has reported yet
         self._pulls_lock = Lock()
+        self._taken = {}  # repository to how many pull outcomes the running check has put in its result
         self.hosts_down = set()
         self._hosts_lock = Lock()
         self.next_check_at = 0
@@ -130,6 +131,9 @@ class Loop:
         if request_id:
             result["request_id"] = request_id
         self.accounts.record_check("loop", result)
+        with self._pulls_lock:
+            for repository, count in self._taken.items():
+                del self._pulls.get(repository, [])[:count]
         return result
 
     def _switch_limited(self, project, rows, leases, seats, accounts, now):
@@ -194,7 +198,8 @@ class Loop:
     def _pull_main(self, project):
         """Fast-forward the project's main checkout in a job; report each skip or failure once."""
         with self._pulls_lock:
-            done = self._pulls.pop(project.repository, [])
+            done = list(self._pulls.get(project.repository, []))
+        self._taken[project.repository] = len(done)  # dropped once the check is saved, so a failed save loses none
 
         def work():
             outcome = self.pull(project.root, project.base_branch)

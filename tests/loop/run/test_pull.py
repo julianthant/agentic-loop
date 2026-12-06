@@ -180,8 +180,9 @@ class LoopPullTest(LoopCase):
         save, saves = self.accounts.record_check, []
 
         def flaky(name, result):
-            saves.append(result)
-            if len(saves) == 2:  # the check that would publish the skip
+            if name == "loop":
+                saves.append(result)
+            if name == "loop" and len(saves) == 2:  # the check that would publish the skip
                 self.jobs.wait(5)  # the next pull's outcome arrives during the failed save
                 raise OSError("disk full")
             return save(name, result)

@@ -5,10 +5,13 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from time import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.cli import main
-from fleet.loop.run.actions import read_claim
+from fleet.loop.decide import Action
+from fleet.loop.run.actions import Seat, claim_text, launch_worker, read_claim, request_key
+from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.fake import FakeOrca
 from fleet.store import open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
@@ -245,6 +248,29 @@ class ControlsTest(unittest.TestCase):
         code, _, err = self.fleet("start", "8", "--host", "elsewhere")
         self.assertEqual(code, 1)
         self.assertIn("elsewhere", err)
+
+    def test_a_host_override_retires_the_old_claim_so_its_paused_start_starts_nothing(self):
+        self.add_remote_host()
+        old = Seat("pc", "acct-pc", SOL, "normal", "0123456789ab")
+        self.tracking.rows[0]["card"]["agent"] = {"text": claim_text(old)}
+        self.assertEqual(self.fleet("start", "7", "--host", "mac")[0], 0)
+        request = request_key(SimpleNamespace(repository=REPO), Action("start", 7, "coder", 0, "normal"), seat=old)
+        with self.assertRaisesRegex(OrcaError, "retired"):
+            launch_worker(FakeOrca(), self.accounts, {"accounts": {}}, old, run="run_fleet", worktree="/w", brief="b",
+                          title="t", request=request)
+        [lease] = self.leases()
+        self.assertEqual(lease.session.host, "mac")
+
+    def test_a_host_override_refuses_while_the_old_claim_holds_a_reserved_request(self):
+        self.add_remote_host()
+        old = Seat("pc", "acct-pc", SOL, "normal", "0123456789ab")
+        self.tracking.rows[0]["card"]["agent"] = {"text": claim_text(old)}
+        request = request_key(SimpleNamespace(repository=REPO), Action("start", 7, "coder", 0, "normal"), seat=old)
+        self.accounts.record_check(f"worker_start:{retry_id(request)}", {"run": "run_fleet", "checked_at": time()})
+        code, _, err = self.fleet("start", "7", "--host", "mac")
+        self.assertEqual(code, 1)
+        self.assertIn("already reserved", err)
+        self.assertEqual(self.orca.workers, [])
 
     def test_restart_leaves_exactly_one_live_coder(self):
         self.fleet("start", "7")

@@ -1,6 +1,7 @@
 """The work behind start, restart and prompt; each step is safe to repeat after a crash."""
 
 import hashlib
+import secrets
 import json
 import re
 import shlex
@@ -166,23 +167,20 @@ def seatable(accounts, machine):
     return [account for account in accounts if not off_loop_host(account.key.host, account.key.agent, machine)]
 
 
-def stale_claim(orca, accounts, machine, project, action, seat, *, wait=True):
-    """A claimed seat a goal-first agent may not take, whose start reserved no Orca request yet: claim again.
+def retire_claim(orca, accounts, project, action, seat, *, wait=True):
+    """Retire seat's claim unless its start reserved an Orca request; return the successor claim token, else None.
 
-    The claim retires under the host's launch lock, which reservations take too, so a start of the old claim that
-    resumes later finds it retired and starts nothing. Without wait, a busy lock returns None: decide later.
+    The retirement is written under the claimed host's launch lock, which every reservation takes too, so a paused
+    start of the old claim that resumes later starts nothing, and every caller replacing the claim gets the same
+    successor token: their starts share one Orca request key. Without wait, a busy lock raises BlockingIOError.
     """
-    if not off_loop_host(seat.host, seat.route.split("/")[0], machine):
-        return False
     key = f"worker_start:{retry_id(worker_request(accounts, request_key(project, action, seat=seat)))}"
-    try:
-        with orca.launch_lock(wait):
-            saved = accounts.check_state(key)["result"]
-            if saved is None:
-                accounts.record_check(key, {"retired": True, "checked_at": time()})
-            return saved is None or bool(saved.get("retired"))
-    except BlockingIOError:
-        return None
+    with orca.launch_lock(wait):
+        saved = accounts.check_state(key)["result"]
+        if saved is None:
+            saved = {"retired": True, "successor": secrets.token_hex(6), "checked_at": time()}
+            accounts.record_check(key, saved)
+        return saved.get("successor")
 
 
 def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title, request):

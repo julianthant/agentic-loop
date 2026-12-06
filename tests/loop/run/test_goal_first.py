@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from time import time
 
 from fleet.loop.decide import Action
-from fleet.loop.run.actions import Seat, claim_text, launch_worker, request_key, seatable, stale_claim
+from fleet.loop.run.actions import Seat, claim_text, launch_worker, request_key, retire_claim, seatable
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.launch import launch_operation
 from fleet.orca.fake import FakeOrca
@@ -138,12 +138,12 @@ class PairedClaimTest(LoopCase):
         old = Seat("pc", "acct-pc", ROUTE, "normal", "0123456789ab")
         action = Action("start", 1, "coder", 0, "normal")
         request = request_key(self.project, action, seat=old)
-        accounts, machine, project = self.accounts, self.loop.machine, self.project
+        accounts, project = self.accounts, self.project
 
         class ReclaimedWhilePaused(FakeOrca):
             def start_worker(self, **fields):
                 # The loop reclaims while this start, made before goal_first was on, waits in ensure_worktree.
-                assert stale_claim(self, accounts, machine, project, action, old) is True
+                assert retire_claim(self, accounts, project, action, old)
                 return super().start_worker(**fields)
 
         orca = ReclaimedWhilePaused()
@@ -154,3 +154,15 @@ class PairedClaimTest(LoopCase):
         with self.assertRaisesRegex(OrcaError, "retired"):
             launch_worker(FakeOrca(), self.accounts, MACHINE, old, run="run_fleet", worktree="/w", brief="/goal x",
                           title="t", request=request)
+
+    def test_every_caller_replacing_a_claim_gets_the_same_successor(self):
+        old = Seat("pc", "acct-pc", ROUTE, "normal", "0123456789ab")
+        action = Action("start", 1, "coder", 0, "normal")
+        first = retire_claim(FakeOrca(), self.accounts, self.project, action, old)
+        self.assertRegex(first, r"^[0-9a-f]{12}$")
+        self.assertEqual(retire_claim(FakeOrca(), self.accounts, self.project, action, old), first)
+        # The loop, deciding next, starts under that same token, so its start and fleet start's share one request.
+        self.tracking.rows[0]["card"]["agent"] = {"text": claim_text(old)}
+        self.check()
+        [start] = [fields for name, fields in self.orcas["mac"].calls if name == "start_worker"]
+        self.assertIn(f"claim-{first}", start["request"])

@@ -145,23 +145,39 @@ class GoalFirstLaunchTest(unittest.TestCase):
                 self.start(Runner(grok(), launch("unconfirmed"), close))
             self.assertFalse(caught.exception.refused)
 
-    def test_an_unverified_close_then_a_stale_handle_keeps_the_operation_while_orca_lists_the_pane(self):
-        live = ok({"terminals": [{"handle": "t9", "recordedPaneKey": "p1", "orphaned": True}], "truncated": False})
-        for listing in (live, ok({"terminals": [], "truncated": True})):
-            with self.subTest(listing=listing), self.assertRaisesRegex(OrcaError, "not confirmed") as caught:
-                self.start(Runner(grok(), launch("unconfirmed"), fail("terminal_handle_stale"), listing))
+    def test_an_unverified_close_then_a_stale_handle_keeps_the_operation_until_orca_proves_it_stopped(self):
+        stale = fail("terminal_handle_stale")
+        covered = {"hostIds": ["local"], "omittedHostIds": []}
+        moved = ok({"terminals": [{"handle": "t9", "recordedPaneKey": "p1"}], "truncated": False, "hostScope": covered})
+        cases = {
+            "pane live under a new handle": (moved, fail("terminal_stop_unverifiable")),
+            "truncated list": (ok({"terminals": [], "truncated": True, "hostScope": covered}),),
+            "host not covered": (ok({"terminals": [], "truncated": False,
+                                     "hostScope": {"hostIds": [], "omittedHostIds": ["local"]}}),),
+            "no host scope": (ok({"terminals": [], "truncated": False}),),
+        }
+        for name, replies in cases.items():
+            with self.subTest(name), self.assertRaisesRegex(OrcaError, "not confirmed") as caught:
+                self.start(Runner(grok(), launch("unconfirmed"), stale, *replies))
             self.assertFalse(caught.exception.refused)
-
-    def test_a_lost_reply_after_a_confirmed_stop_frees_a_new_launch_once_orca_lists_no_terminal(self):
-        with self.assertRaises(OrcaError) as caught:
-            self.start(Runner(grok(), launch("unconfirmed"), TimeoutError("reply lost")))
-        self.assertFalse(caught.exception.refused)
-        runner = Runner(grok(), launch("unconfirmed"), fail("terminal_handle_stale"),
-                        ok({"terminals": [{"handle": "t2", "recordedPaneKey": "other"}], "truncated": False}))
-        with self.assertRaisesRegex(OrcaError, "it is stopped") as caught:
+        unknown_pane = ok({"outcome": {"kind": "terminal", "handle": "t1"}, "prompt": {"outcome": "unconfirmed"}})
+        runner = Runner(grok(), unknown_pane, stale)
+        with self.assertRaisesRegex(OrcaError, "not confirmed"):
             self.start(runner)
-        self.assertTrue(caught.exception.refused)
-        self.assertEqual(runner.calls[3][1:5], ["terminal", "list", "--worktree", "path:/w"])
+        self.assertEqual(len(runner.calls), 3)  # with no pane to look for, it does not list
+
+    def test_a_stop_is_proved_by_a_covered_absence_or_a_close_through_the_new_handle(self):
+        covered = {"hostIds": ["local"], "omittedHostIds": []}
+        absent = ok({"terminals": [{"handle": "t2", "recordedPaneKey": "other"}], "truncated": False,
+                     "hostScope": covered})
+        moved = ok({"terminals": [{"handle": "t9", "recordedPaneKey": "p1"}], "truncated": False, "hostScope": covered})
+        for name, replies in {"verified absence": (absent,), "closed under its new handle": (moved, ok({}))}.items():
+            # The first close's reply was lost after Orca stopped the process; the replay finds the handle stale.
+            runner = Runner(grok(), launch("unconfirmed"), fail("terminal_handle_stale"), *replies)
+            with self.subTest(name), self.assertRaisesRegex(OrcaError, "it is stopped") as caught:
+                self.start(runner)
+            self.assertTrue(caught.exception.refused)
+            self.assertEqual(runner.calls[3][1:5], ["terminal", "list", "--worktree", "path:/w"])
 
     def test_a_chat_launch_has_no_terminal_to_lease(self):
         with self.assertRaisesRegex(OrcaError, "one agent terminal"):

@@ -38,7 +38,8 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
     if handle and delivered != "handed-to-terminal":
         # Orca replays a stored prompt outcome without sending it again, so only a stopped terminal frees a new launch.
         problem = f"agent launch opened {handle} but its /goal prompt was {delivered or 'not reported'}"
-        if not stopped(orca, worktree, handle, outcome.get("paneKey")):
+        host = outcome.get("executionHostId") or ("local" if orca.environment in (None, "local") else None)
+        if not stopped(orca, worktree, handle, outcome.get("paneKey"), host):
             raise OrcaError(f"{problem}; Orca has not confirmed it stopped, so a retry replays it")
         failure = OrcaError(f"{problem}; it is stopped")
         failure.refused = True
@@ -47,11 +48,12 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
             "effects": [{"kind": "terminal", "role": "agent", "id": handle}] if handle else []}
 
 
-def stopped(orca, worktree, handle, pane):
-    """Close the terminal; it is stopped once the close confirms its process, or Orca lists no live terminal for it.
+def stopped(orca, worktree, handle, pane, host):
+    """Close the terminal; it is stopped once a close confirms its process, or Orca's list proves it gone.
 
-    A close can report a process it could not confirm stopped, and a handle can go stale while its process lives on,
-    so a gone handle alone proves nothing: the worktree's live terminals, orphaned ones included, must lack it.
+    A close can report a process it could not confirm stopped, and a handle can go stale while its pane lives on
+    under another, so a gone handle alone proves nothing. Absence counts only for a known pane on a host the list
+    covers; a pane listed under a new handle must be closed through that one.
     """
     try:
         orca.call("terminal", "close", "--terminal", handle)
@@ -59,7 +61,11 @@ def stopped(orca, worktree, handle, pane):
     except OrcaError as error:
         if error.code not in TERMINAL_GONE:
             return False  # live, unverifiable, or no answer
+    if not (pane and host):
+        return False
     listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
-    return not listing.get("truncated") and not any(
-        row.get("handle") == handle or (pane and row.get("recordedPaneKey") == pane)
-        for row in listing.get("terminals") or [])
+    rows = [row for row in listing.get("terminals") or []
+            if row.get("recordedPaneKey") == pane or row.get("handle") == handle]
+    if rows:
+        return all(row.get("handle") != handle and stopped(orca, worktree, row["handle"], None, None) for row in rows)
+    return not listing.get("truncated") and host in ((listing.get("hostScope") or {}).get("hostIds") or ())

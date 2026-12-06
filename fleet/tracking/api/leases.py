@@ -2,7 +2,7 @@
 
 from dataclasses import asdict, fields
 
-from fleet.store import LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project
+from fleet.store import LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, validate_lease_event
 
 from .state import APIError, stable_lease
 
@@ -26,7 +26,7 @@ def lease_arguments(body):
     if not isinstance(action, str) or action not in OPERATIONS or role not in ("coder", "reviewer", "advisor"):
         raise APIError(400, "Expected a lease action and a coder, reviewer or advisor role")
     required = {"action", "role"} | OPERATIONS[action]
-    optional = {"commit"} if action in {"open", "stage"} else set()
+    optional = {"commit"} if action in {"open", "stage"} else {"event"} if action == "update" else set()
     if role in {"reviewer", "advisor"} and action in {"open", "replace"}:
         optional.add("spawned_by")
     if not required <= body.keys() <= required | optional:
@@ -35,6 +35,11 @@ def lease_arguments(body):
         require_text(body[key], key)
     if body.get("commit") is not None:
         require_text(body["commit"], "commit")
+    if "event" in body:
+        try:
+            validate_lease_event(body["event"])
+        except ValueError as error:
+            raise APIError(400, str(error)) from None
     if "spawned_by" in body:
         owner = body["spawned_by"]
         if not isinstance(owner, dict) or owner.keys() != OWNER_FIELDS:
@@ -97,7 +102,7 @@ def apply_lease(store, repo, number, role, action, body):
         return
     owner = {key: body[key] for key in OWNER_FIELDS}
     if action == "update":
-        return store.update_lease(number, role, **owner)
+        return store.update_lease(number, role, **owner, event=body.get("event"))
     with store.owned_lease(number, role, **owner) as commit:
         if action == "prompted":
             store.mark_prompted(number, role)

@@ -1,9 +1,10 @@
+import json
 import os
 import sys
 from argparse import ArgumentTypeError
 from pathlib import Path
 
-from fleet.store import StoreError, open_project
+from fleet.store import StoreError, open_project, validate_lease_event
 
 
 def add_parser(verbs):
@@ -16,6 +17,7 @@ def add_parser(verbs):
     update.add_argument("--db", type=Path, default=db)
     update.add_argument("--issue", type=_issue_number, default=issue, required=issue is None)
     update.add_argument("--role", type=_role, default=role, required=role is None)
+    update.add_argument("--event", type=_event, help="record a worker lifecycle hook event")
 
 
 def update(args):
@@ -24,7 +26,7 @@ def update(args):
         return update_remote(args, owner)
     try:
         with open_project(args.db) as store:
-            store.update_lease(args.issue, args.role, **owner)
+            store.update_lease(args.issue, args.role, **owner, event=args.event)
     except StoreError as error:
         print(error, file=sys.stderr)
         return 1
@@ -39,11 +41,19 @@ def update_remote(args, owner):
         print("fleet lease update: set --db or configure the tracking API and remote session environment", file=sys.stderr)
         return 1
     try:
-        api("leases", {"action": "update", "role": args.role, **owner}, repo=repo, number=args.issue)
+        event = {"event": args.event} if args.event is not None else {}
+        api("leases", {"action": "update", "role": args.role, **owner, **event}, repo=repo, number=args.issue)
     except TrackingError as error:
         print(f"fleet lease update: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _event(value):
+    try:
+        return validate_lease_event(json.loads(value))
+    except ValueError as error:
+        raise ArgumentTypeError(str(error)) from None
 
 
 def _issue_number(value):

@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from fleet.store import LeaseSession, open_project
+from fleet.store import LeaseSession, SessionMismatch, open_project
 
 HARNESS = {"liveness": "live", "activity": "working", "output_at": 1500.0, "observed_at": 1600.0}
 
@@ -21,42 +21,54 @@ class HarnessLeaseTest(unittest.TestCase):
     def lease(self):
         return self.store.list_leases()[0]
 
-    def test_an_observation_is_recorded_and_raises_the_lease_to_its_fresh_time(self):
+    def event(self, kind, **fields):
+        self.store.update_lease(42, "coder", dispatch="start", terminal="pane-one", event={"kind": kind, **fields})
+
+    def test_orca_observations_keep_data_without_moving_the_heartbeat(self):
         self.store.mark_prompted(42, "coder")
-        self.store.record_harness(self.lease(), HARNESS, 1500.0)
+        self.store.record_harness(self.lease(), HARNESS)
         lease = self.lease()
         self.assertEqual(lease.harness, HARNESS)
-        self.assertEqual((lease.updated_at, lease.prompted_at), (1500.0, None))
-
-    def test_an_observation_never_lowers_the_lease_or_clears_an_older_prompt(self):
-        self.now = 2000
-        self.store.update_lease(42, "coder", dispatch="start", terminal="pane-one")
-        self.store.mark_prompted(42, "coder")
-        self.store.record_harness(self.lease(), HARNESS, 1500.0)
-        self.store.record_harness(self.lease(), HARNESS, None)
-        self.assertEqual((self.lease().updated_at, self.lease().prompted_at), (2000, 2000))
+        self.assertEqual((lease.updated_at, lease.prompted_at), (1000, 1000))
+        self.store.record_harness(lease, {**HARNESS, "liveness": "exited", "observed_at": 1400.0})
+        self.assertEqual(self.lease().harness, HARNESS)
 
     def test_an_observation_of_a_replaced_session_is_dropped(self):
         old = self.lease()
         self.store.replace_session(42, "coder", replace(self.session, dispatch="next", terminal="pane-two"))
-        self.store.record_harness(old, HARNESS, 1500.0)
+        self.store.record_harness(old, HARNESS)
         self.assertIsNone(self.lease().harness)
+        with self.assertRaises(SessionMismatch):
+            self.event("prompt")
         self.assertEqual(self.lease().updated_at, 1000)
 
-    def test_interrupts_count_once_per_observed_interrupt_and_a_renewal_resets_the_streak(self):
-        self.store.record_harness(self.lease(), HARNESS, None)
-        seen = self.lease()
-        self.now = 1100
-        self.store.mark_interrupted(seen)
-        self.store.mark_interrupted(seen)
-        self.assertEqual(self.lease().harness, {**HARNESS, "hangs": 1, "interrupted_at": 1100})
+    def test_hooks_keep_tool_deadlines_across_observations_and_a_database_reopen(self):
+        self.event("prompt")
         self.now = 1200
+        self.event("tool-start", id="first", timeout=3600)
+        self.now = 1300
+        self.event("tool-start", id="first", timeout=3600)
+        self.event("tool-start", id="second", timeout=150)
+        self.store.record_harness(self.lease(), HARNESS)
+        with open_project(self.path) as reopened:
+            self.assertEqual(reopened.list_leases()[0].harness["turn"]["tools"], {"first": 4800, "second": 1450})
+        self.event("tool-end", id="second")
+        self.assertEqual(self.lease().harness["turn"]["tools"], {"first": 4800})
+        self.event("tool-end", id="first")
+        self.assertEqual(self.lease().harness["turn"], {"phase": "generating", "at": 1300, "tools": {}})
+        self.event("stop")
+        self.event("tool-end", id="first")
+        self.assertEqual(self.lease().harness["turn"], {"phase": "idle", "at": 1300, "tools": {}})
+
+    def test_interrupt_cannot_mark_a_new_call_from_an_old_snapshot(self):
+        self.event("tool-start", id="first", timeout=60)
+        seen = self.lease()
+        self.event("tool-end", id="first")
+        self.event("tool-start", id="next", timeout=60)
+        self.store.mark_interrupted(seen)
+        self.assertNotIn("interrupted_at", self.lease().harness["turn"])
         self.store.mark_interrupted(self.lease())
-        self.assertEqual(self.lease().harness["hangs"], 2)
-        self.store.record_harness(self.lease(), HARNESS, None)
-        self.assertEqual(self.lease().harness["hangs"], 2)
-        self.store.update_lease(42, "coder", dispatch="start", terminal="pane-one")
-        self.assertNotIn("hangs", self.lease().harness)
+        self.assertEqual(self.lease().harness["turn"]["interrupted_at"], 1000)
 
     def test_every_session_change_forgets_the_old_observation(self):
         transfers = {
@@ -67,7 +79,7 @@ class HarnessLeaseTest(unittest.TestCase):
         }
         for name, transfer in transfers.items():
             with self.subTest(name):
-                self.store.record_harness(self.lease(), HARNESS, None)
+                self.store.record_harness(self.lease(), HARNESS)
                 transfer(self.lease())
                 self.assertIsNone(self.lease().harness)
 

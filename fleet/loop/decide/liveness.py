@@ -1,65 +1,37 @@
 HARNESS_FRESH = 3 * 60
-HUNG_AGE = 5 * 60
-STUCK_HANGS = 2
+GENERATING_CAP = 15 * 60
 DEAD_LIVENESS = frozenset({"exited", "dead"})
-DEAD_TERMINALS = frozenset({"released"})
+DEAD_TERMINALS = frozenset({"exited", "released"})
 
 
-def harness_state(harness, now):
+def harness_state(harness, now, generating_cap=GENERATING_CAP):
     harness = harness or {}
-    observed = harness.get("observed_at")
-    if observed is None or now - observed > HARNESS_FRESH:
-        return None
-    if harness.get("liveness") in DEAD_LIVENESS or harness.get("terminal_state") in DEAD_TERMINALS:
+    observation = harness.get("observed_at")
+    observed = observation is not None and 0 <= now - observation <= HARNESS_FRESH
+    if observed and (harness.get("liveness") in DEAD_LIVENESS or harness.get("terminal_state") in DEAD_TERMINALS):
         return "dead"
-    if harness.get("liveness") != "live":
-        return None
-    if harness.get("waiting"):
-        return "waiting"
-    if harness.get("activity") != "working":
+    turn = harness.get("turn")
+    if turn is None:
+        return "live" if observed and harness.get("liveness") == "live" else None
+    if turn["phase"] == "idle":
         return "idle"
-    active = _active_at(harness)
-    if active is None:
-        return None
-    return "working" if now - active < HUNG_AGE else "hung"
+    if turn["tools"]:
+        return "tool" if all(now < deadline for deadline in turn["tools"].values()) else "hung"
+    start = turn["at"]
+    if observed and start <= (output := harness.get("output_at") or 0) <= now:
+        start = output
+    return "generating" if now - start < generating_cap else "stale"
 
 
-def fresh_at(harness, now):
-    state = harness_state(harness, now)
-    if state == "waiting":
-        return now
-    if state == "working":
-        return min(now, _active_at(harness))
-    if state in ("idle", "hung") and harness.get("progress_at") is not None:
-        return min(now, harness["progress_at"])
-    return None
-
-
-def hang_streak(harness):
-    interrupted = harness.get("interrupted_at")
-    if interrupted is None or (harness.get("progress_at") or 0) > interrupted:
-        return 0
-    return harness.get("hangs", 0)
-
-
-def liveness_action(lease, now, prompt_age, dead_age):
-    state = harness_state(lease.harness, now)
+def liveness_action(lease, now, prompt_age, dead_age, generating_cap=GENERATING_CAP):
+    state = harness_state(lease.harness, now, generating_cap)
     if state == "dead":
         return "restart"
-    if state in ("working", "waiting"):
+    if state in ("generating", "tool"):
         return None
     if state == "hung":
-        harness = lease.harness
-        if hang_streak(harness) >= STUCK_HANGS:
-            return "restart"
-        interrupted = harness.get("interrupted_at")
-        return "interrupt" if interrupted is None or now - interrupted >= HUNG_AGE else None
+        return "interrupt" if lease.harness["turn"].get("interrupted_at") is None else None
     age = now - lease.updated_at
-    if age >= dead_age:
+    if state is None and age >= dead_age:
         return "restart"
-    return "prompt" if age >= prompt_age and lease.prompted_at is None else None
-
-
-def _active_at(harness):
-    times = [at for at in (harness.get("output_at"), harness.get("progress_at")) if at is not None]
-    return max(times) if times else None
+    return "prompt" if lease.prompted_at is None and (state in ("idle", "stale") or age >= prompt_age) else None

@@ -15,7 +15,7 @@ class ArchitectureRulesTest(unittest.TestCase):
 
     def test_process_calls_require_an_adapter(self):
         for source in (
-            "import subprocess as child\nchild.run([])",
+            "import subprocess as child\nchild.run([], timeout=5)",
             "from os import system as shell\nshell('true')",
             "import asyncio\nasyncio.create_subprocess_exec('true')",
         ):
@@ -39,7 +39,8 @@ class ArchitectureRulesTest(unittest.TestCase):
         ):
             with self.subTest(source=source):
                 self.assertEqual([], violations_for(PurePosixPath("fleet/orca/client.py"), source))
-        self.assertEqual([], violations_for(PurePosixPath("tests/helper.py"), "import subprocess\nsubprocess.run([])"))
+        self.assertEqual(["process owner"], violations_for(PurePosixPath("tests/helper.py"),
+                                                          "import subprocess\nsubprocess.run([])"))
 
     def test_file_over_400_lines(self):
         self.assert_violation("file size", "docs/design.md", "rule\n" * 401)

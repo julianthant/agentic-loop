@@ -298,7 +298,7 @@ class Loop:
         if action.kind == "prompt":
             return self._submit(key, partial(actions.prompt, self.orcas[host], project, action, lease))
         if action.kind == "interrupt":
-            return self._submit(key, partial(interrupt, self.orcas[host], project, lease))
+            return self._submit(key, partial(interrupt, self.orcas[host], project, lease, self.clock))
         seat = dispatch_seat(self.accounts, self.machine, project, action, info, claim, accounts, seats, self.orcas,
                              host, now)
         if isinstance(seat, str):

@@ -1,11 +1,12 @@
 import sqlite3
 from contextlib import closing, contextmanager
+from math import isfinite
 from time import time
 
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
 
 from .leases import (
-    BACKSTOP_SCHEMA, CODER_ROUTES_SCHEMA, CREATE_LEASES, SPAWNED_SCHEMA, TEST_SLOTS_SCHEMA, ProjectStore,
+    CREATE_LEASES, SPAWNED_SCHEMA, TEST_SLOTS_SCHEMA, ProjectStore,
     AccountAgentMismatch as AccountAgentMismatch,
     Lease as Lease,
     LeaseExists as LeaseExists,
@@ -16,6 +17,51 @@ from .leases import (
 )
 
 SCHEMA_VERSION = 5
+
+BACKSTOP_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS backstop (
+        issue INTEGER NOT NULL,
+        tier TEXT NOT NULL,
+        state TEXT NOT NULL,
+        PRIMARY KEY (issue, tier)
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS delete_coder_backstop AFTER DELETE ON leases
+    WHEN OLD.role = 'coder'
+    BEGIN
+        DELETE FROM backstop WHERE issue = OLD.issue;
+    END""",
+)
+
+CODER_ROUTES_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS coder_routes (
+        issue INTEGER NOT NULL, route TEXT NOT NULL, PRIMARY KEY (issue, route)
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS record_first_coder_route AFTER INSERT ON leases
+    WHEN NEW.role = 'coder' BEGIN
+        INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route);
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS record_next_coder_route AFTER UPDATE OF route ON leases
+    WHEN NEW.role = 'coder' AND NEW.route != OLD.route BEGIN
+        INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route);
+    END""",
+)
+
+
+def validate_lease_event(event):
+    if not isinstance(event, dict):
+        raise ValueError("Expected a lifecycle event object")
+    kind = event.get("kind")
+    if kind in ("prompt", "stop") and event.keys() == {"kind"}:
+        return event
+    ident = event.get("id")
+    if isinstance(ident, str) and 0 < len(ident) <= 256 and "\x00" not in ident:
+        if kind == "tool-end" and event.keys() == {"kind", "id"}:
+            return event
+        if kind == "tool-start" and event.keys() == {"kind", "id", "timeout"}:
+            timeout = event["timeout"]
+            if type(timeout) in (int, float) and 0 < timeout <= 2**31 and isfinite(timeout):
+                return event
+    raise ValueError("Expected a prompt, stop, or tool lifecycle event with a valid id and start timeout")
 
 
 @contextmanager

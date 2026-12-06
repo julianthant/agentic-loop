@@ -1,14 +1,13 @@
 from functools import partial
 
 from fleet.loop.decide import DEAD_AGE, PROMPT_AGE
-from fleet.loop.decide.liveness import fresh_at, harness_state, liveness_action
+from fleet.loop.decide.liveness import harness_state, liveness_action
 from fleet.orca.adapter import OrcaError
 from fleet.orca.harness import read_harness
 from fleet.orca.launch import launched
 from fleet.store import open_project
 
-ALERT_STATES = frozenset({"dead", "hung"})
-HUNG_PROMPT = ("The loop interrupted your last tool call: it printed nothing for five minutes. Rerun it with a "
+HUNG_PROMPT = ("The loop interrupted your last tool call after its declared deadline. Rerun it with a "
                "timeout, or run a long command through fleet watch -- <command> and end your turn.")
 
 
@@ -24,9 +23,8 @@ def observe(orca, project, lease, accounts, clock):
     harness = read_harness(orca.worker_state(lease.session.dispatch), clock())
     now = harness["observed_at"]
     with open_project(project.database) as store:
-        store.record_harness(lease, harness, fresh_at(harness, now))
-    state = harness_state(harness, now)
-    if state in ALERT_STATES and state != harness_state(lease.harness, now):
+        store.record_harness(lease, harness)
+    if harness_state(harness, now) == "dead" and harness_state(lease.harness, now) != "dead":
         accounts.request_check("loop")
 
 
@@ -34,7 +32,7 @@ def restart_unless_live(orca, project, lease, accounts, clock, restart):
     try:
         observe(orca, project, lease, accounts, clock)
     except OrcaError:
-        return restart()
+        pass
     with open_project(project.database) as store:
         current = next((row for row in store.list_leases() if (row.issue, row.role) == (lease.issue, lease.role)), None)
     if current is None or current.session != lease.session:
@@ -44,8 +42,13 @@ def restart_unless_live(orca, project, lease, accounts, clock, restart):
     return restart()
 
 
-def interrupt(orca, project, lease):
+def interrupt(orca, project, lease, clock):
+    with open_project(project.database) as store:
+        current = next((row for row in store.list_leases()
+                        if (row.issue, row.role, row.session) == (lease.issue, lease.role, lease.session)), None)
+    if current is None or (current.harness or {}).get("turn") != lease.harness["turn"]:
+        return
     orca.interrupt(lease.session.terminal)
     orca.send_text(lease.session.terminal, HUNG_PROMPT)
-    with open_project(project.database) as store:
+    with open_project(project.database, clock=clock) as store:
         store.mark_interrupted(lease)

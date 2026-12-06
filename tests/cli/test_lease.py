@@ -53,6 +53,14 @@ class LeaseCommandTest(unittest.TestCase):
         self.assertEqual(self.invoke([], FLEET_ISSUE="42", FLEET_ROLE="coder"), (0, ""))
         self.assertGreater(self.store.list_leases()[0].updated_at, 1000)
 
+    def test_tool_hook_event_records_its_deadline_on_the_owned_lease(self):
+        self.add_leases()
+        event = {"kind": "tool-start", "id": "long-tool", "timeout": 3600}
+        self.assertEqual(self.invoke(["--event", json.dumps(event)], FLEET_ISSUE="42", FLEET_ROLE="coder"), (0, ""))
+        coder, reviewer = self.store.list_leases()
+        self.assertEqual(coder.harness["turn"]["tools"], {"long-tool": coder.updated_at + 3600})
+        self.assertIsNone(reviewer.harness)
+
     def test_remote_heartbeat_posts_the_owner_without_opening_local_sqlite(self):
         self.add_leases()
         with patch("fleet.cli.track.urlopen") as open_url:

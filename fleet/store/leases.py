@@ -68,35 +68,6 @@ TEST_SLOTS_SCHEMA = (
     END""",
 )
 
-BACKSTOP_SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS backstop (
-        issue INTEGER NOT NULL,
-        tier TEXT NOT NULL,
-        state TEXT NOT NULL,
-        PRIMARY KEY (issue, tier)
-    )""",
-    """CREATE TRIGGER IF NOT EXISTS delete_coder_backstop AFTER DELETE ON leases
-    WHEN OLD.role = 'coder'
-    BEGIN
-        DELETE FROM backstop WHERE issue = OLD.issue;
-    END""",
-)
-
-CODER_ROUTES_SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS coder_routes (
-        issue INTEGER NOT NULL, route TEXT NOT NULL, PRIMARY KEY (issue, route)
-    )""",
-    """CREATE TRIGGER IF NOT EXISTS record_first_coder_route AFTER INSERT ON leases
-    WHEN NEW.role = 'coder' BEGIN
-        INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route);
-    END""",
-    """CREATE TRIGGER IF NOT EXISTS record_next_coder_route AFTER UPDATE OF route ON leases
-    WHEN NEW.role = 'coder' AND NEW.route != OLD.route BEGIN
-        INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route);
-    END""",
-)
-
-
 class StoreError(RuntimeError):
     pass
 
@@ -204,11 +175,15 @@ class ProjectStore:
             if spawned_by is not None:
                 self._record_spawned(issue, session, spawned_by)
 
-    def update_lease(self, issue, role, *, dispatch, terminal):
+    def update_lease(self, issue, role, *, dispatch, terminal, event=None):
+        if event is not None:
+            with self.owned_lease(issue, role, dispatch=dispatch, terminal=terminal):
+                self._record_turn(issue, role, event)
+            return
         with self._connection:
             result = self._connection.execute(
                 """
-                UPDATE leases SET updated_at = ?, prompted_at = NULL, harness = json_remove(harness, '$.hangs')
+                UPDATE leases SET updated_at = ?, prompted_at = NULL
                 WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?
                 """,
                 (self._clock(), issue, role, dispatch, terminal),
@@ -221,19 +196,39 @@ class ProjectStore:
                 raise LeaseNotFound(f"No lease for issue {issue} ({role}).")
             raise SessionMismatch(f"Current session does not own the lease for issue {issue} ({role}).")
 
+    def _record_turn(self, issue, role, event):
+        row = self._connection.execute("SELECT harness FROM leases WHERE issue = ? AND role = ?", (issue, role)).fetchone()
+        previous = json.loads(row["harness"] or "{}").get("turn", {})
+        tools = previous.get("tools", {})
+        kind, now = event["kind"], self._clock()
+        if kind == "tool-start":
+            if event["id"] in tools:
+                return
+            tools[event["id"]] = now + event["timeout"]
+        elif kind == "tool-end":
+            if event["id"] not in tools:
+                return
+            tools.pop(event["id"])
+        else:
+            tools = {}
+        turn = {"phase": "idle" if kind == "stop" else "generating", "at": now, "tools": tools}
+        if tools and "interrupted_at" in previous and kind != "tool-start":
+            turn["interrupted_at"] = previous["interrupted_at"]
+        self._connection.execute("""UPDATE leases SET harness = json_set(COALESCE(harness, '{}'), '$.turn', json(?)),
+                                 updated_at = ?, prompted_at = NULL WHERE issue = ? AND role = ?""",
+                                 (json.dumps(turn), now, issue, role))
+
     def mark_prompted(self, issue, role):
         self._change(issue, role, "prompted_at = COALESCE(prompted_at, ?)", (self._clock(),))
 
-    def record_harness(self, lease, harness, fresh_at):
-        self._owned_write(lease, "harness = json_patch(COALESCE(harness, '{}'), ?), updated_at = MAX(updated_at, ?), "
-                          "prompted_at = CASE WHEN ? > updated_at THEN NULL ELSE prompted_at END",
-                          (json.dumps(harness), fresh_at or 0, fresh_at or 0))
+    def record_harness(self, lease, observation):
+        self._owned_write(lease, "harness = json_patch(COALESCE(harness, '{}'), ?)", (json.dumps(observation),),
+                          " AND COALESCE(json_extract(harness, '$.observed_at'), 0) <= ?", (observation["observed_at"],))
 
     def mark_interrupted(self, lease):
-        self._owned_write(lease, "harness = json_set(COALESCE(harness, '{}'), '$.interrupted_at', ?, "
-                          "'$.hangs', COALESCE(json_extract(harness, '$.hangs'), 0) + 1)", (self._clock(),),
-                          " AND COALESCE(json_extract(harness, '$.interrupted_at'), 0) = ?",
-                          ((lease.harness or {}).get("interrupted_at") or 0,))
+        self._owned_write(lease, "harness = json_set(harness, '$.turn.interrupted_at', ?)", (self._clock(),),
+                          " AND json_extract(harness, '$.turn') = json(?)",
+                          (json.dumps(lease.harness["turn"]),))
 
     def _owned_write(self, lease, assignment, values, condition="", checks=()):
         with self._connection:

@@ -42,7 +42,7 @@ class IssueLookupTest(TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.github = GitHub()
-        self.poller = Poller([{"repository": REPO}], self.github, hourly_limits={"rest": 3})
+        self.poller = Poller([{"repository": REPO, "board": 1}], self.github, hourly_limits={"rest": 3})
         tracking = Tracking({REPO: Project(Path(folder.name) / "project.sqlite3")}, self.poller)
         server = make_server(("127.0.0.1", 0), tracking)
         self.addCleanup(server.server_close)

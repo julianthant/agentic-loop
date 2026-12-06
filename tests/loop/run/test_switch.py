@@ -77,8 +77,7 @@ class JustInTimeTest(LoopCase):
         self.assertEqual(self.leases(), [])
 
     def test_an_account_whose_reading_is_old_is_unavailable_and_names_its_age(self):
-        old = time.time() - 40 * 60
-        self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(old, ())}, now=time.time())
+        self.clock.now += 40 * 60  # no read has refreshed the seeded reading since
         [start] = self.check()["actions"]
         self.assertIn("usage stale: 40m", start["state"])
         self.assertIn(ROUTE, start["state"])

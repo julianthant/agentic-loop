@@ -108,6 +108,7 @@ class ThresholdMoveTests(LoopCase):
         self.usage("acct-plus")
         self.check()
         self.clock.now += 16 * 60
+        self.usage("acct-plus")  # Orca is read again at every check
         self.renew(1)
         [(kind, state)] = self.kinds(self.check(), 2)
         self.assertEqual(kind, "restart")

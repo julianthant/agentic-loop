@@ -8,6 +8,7 @@ from fleet.store.accounts import AccountKey
 
 LEASE_DEAD_AGE = 15 * 60
 WINDOW_NAMES = {"session": "5-hour", "weekly": "weekly"}
+LAST_CALL = {"session": 98, "weekly": 98}  # the kept session writes its handoff before the limit stops it
 
 
 @dataclass(frozen=True)
@@ -118,32 +119,43 @@ def _weight(weights, route):
 
 
 def over_threshold(account, thresholds, now):
-    """The first live usage window at or over its threshold, as text, or None."""
+    """The first live usage window at or over `<window>`, or over `<window>_above`, as text, or None."""
+    thresholds = thresholds or {}
     for window in account.windows:
-        limit = (thresholds or {}).get(window.name)
-        live = window.resets_at is None or now < window.resets_at
-        if limit is not None and live and window.used_percent >= limit:
-            return f"{WINDOW_NAMES.get(window.name, window.name)} {window.used_percent:g}% >= {limit:g}%"
+        if window.resets_at is not None and now >= window.resets_at:
+            continue
+        name, used = WINDOW_NAMES.get(window.name, window.name), window.used_percent
+        at, above = thresholds.get(window.name), thresholds.get(f"{window.name}_above")
+        if at is not None and used >= at:
+            return f"{name} {used:g}% >= {at:g}%"
+        if above is not None and used > above:
+            return f"{name} {used:g}% > {above:g}%"
     return None
 
 
 def extra_sessions(accounts, leases, limits, now):
-    """Accounts over their one-session threshold, and every live lease on them but the oldest, with the reason."""
-    over = {}
+    """Accounts over their one-session threshold; every live lease on them but the oldest, with the reason; and
+    the oldest, with the window, once its account reaches 98% of a window."""
+    over, near = {}, {}
     for account in accounts:
         tripped = over_threshold(account, limits.get(account.key.account, {}).get("one_session"), now)
         if tripped:
-            over.setdefault((account.key.agent, account.key.account), tripped)
+            seat = (account.key.agent, account.key.account)
+            over.setdefault(seat, tripped)
+            if last := over_threshold(account, LAST_CALL, now):
+                near.setdefault(seat, last)
     live = sorted((lease for lease in leases if now - lease.updated_at < LEASE_DEAD_AGE),
                   key=lambda lease: (lease.started_at, lease.issue, lease.role))
-    kept, moves = set(), []
+    kept, moves, last = set(), [], []
     for lease in live:
         seat = (lease.session.route.split("/")[0], lease.session.account)
         if seat in kept:
             moves.append((lease, f"{seat[1]}: one session at {over[seat]}"))
         elif seat in over:
             kept.add(seat)
-    return over, moves
+            if seat in near:
+                last.append((lease, f"{seat[1]}: {near[seat]}"))
+    return over, moves, last
 
 
 def pick_from_stores(

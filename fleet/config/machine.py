@@ -48,11 +48,11 @@ def check_route(path, key, route):
 
 
 def _check_thresholds(path, key, thresholds):
-    """A usage threshold table maps the session (5-hour) or weekly window to a percentage."""
+    """A usage threshold table maps session (5-hour) or weekly, at or above, or with _above, over, to a percentage."""
     if not isinstance(thresholds, dict) or not thresholds or not all(
-            window in ("session", "weekly") and type(limit) in (int, float) and 0 <= limit <= 100
+            window in ("session", "weekly", "session_above", "weekly_above") and type(limit) in (int, float) and 0 <= limit <= 100
             for window, limit in thresholds.items()):
-        raise ConfigError(f"{path}: '{key}' must map session or weekly to a percentage from 0 to 100")
+        raise ConfigError(f"{path}: '{key}' must map session, weekly, session_above or weekly_above to a percentage from 0 to 100")
 
 
 def load_machine(environ=os.environ):

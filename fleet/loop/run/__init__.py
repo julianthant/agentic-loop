@@ -41,6 +41,7 @@ class Loop:
         self._tried_request = 0
         self._in_flight = {}  # job key to the seat its start or restart takes
         self._moves = {}  # dispatch of a session told to hand off to whether a seat was free then
+        self._last_calls = set()  # dispatches of kept sessions told to write their handoff at 98%
 
     def run(self, stop, poll=POLL):
         """Check every INTERVAL seconds, or at once when a force check is pending, until stop is set."""
@@ -82,9 +83,11 @@ class Loop:
         self._in_flight = {key: seat for key, seat in self._in_flight.items() if self.jobs.state(key) != "idle"}
         seats += self._in_flight.values()
         accounts = self.accounts.list_accounts(now=now)
-        over, extra = extra_sessions(accounts, [lease for leases in project_leases.values() for lease in leases],
+        over, extra, last = extra_sessions(accounts, [lease for leases in project_leases.values() for lease in leases],
                                      self.machine["limits"], now)
         moves = {(lease.repository, lease.issue, lease.role): reason for lease, reason in extra}
+        last_calls = {(lease.repository, lease.issue, lease.role): reason for lease, reason in last}
+        self._last_calls &= {lease.session.dispatch for lease, _ in last}
         for dispatch in self._moves.keys() - {lease.session.dispatch for lease, _ in extra}:
             self._moves.pop(dispatch, None)  # in place: a move job may be writing to it
         records = []
@@ -97,7 +100,7 @@ class Loop:
                 self.log(f"fleet loop: {error}")
                 continue
             records += self._check_project(project, rows, project_leases[project.repository], seats, accounts,
-                                           moves, now)
+                                           moves, last_calls, now)
         with self._hosts_lock:
             down = sorted(self.hosts_down)
         result = {"checked_at": now, "next_check_at": self.next_check_at, "actions": records,
@@ -109,7 +112,7 @@ class Loop:
         self.accounts.record_check("loop", result)
         return result
 
-    def _check_project(self, project, rows, leases, seats, accounts, moves, now):
+    def _check_project(self, project, rows, leases, seats, accounts, moves, last_calls, now):
         if self.paused:
             return []
         tickets, infos = {}, {}
@@ -128,6 +131,8 @@ class Loop:
                                 "state": self._submit(key, work)})
             if info and (reason := moves.get((lease.repository, lease.issue, lease.role))):
                 records.append(self._move(project, lease, info, reason, seats, accounts, now))
+            if info and (reason := last_calls.get((lease.repository, lease.issue, lease.role))):
+                records.append(self._last_call(project, lease, reason))
         for action in decide(tickets.values(), leases, now, tuple(self.machine["tiers"])):
             lease = leases_by_key.get((action.issue, action.role))
             state = self._dispatch(project, action, infos[action.issue], lease, seats, accounts, now)
@@ -205,7 +210,26 @@ class Loop:
                 actions.tell_to_hand_off(self.orcas[host], lease, reason)
                 self._moves[dispatch] = free
             self._submit((project.repository, "move", lease.issue, lease.role, dispatch), tell)
+        elif not free:
+            # A resting session is alive but idle, so the loop renews its lease and no dead-session restart takes over.
+            self._submit((project.repository, "rest", lease.issue, lease.role, dispatch),
+                         partial(actions.renew_resting, project, lease, self.clock))
         return {**record, "state": state}
+
+    def _last_call(self, project, lease, reason):
+        """Ask the one session left on an account at 98% of a window to write its handoff, once."""
+        host, dispatch = lease.session.host, lease.session.dispatch
+        state = f"handoff due: {reason}"
+        if host in self._down() or host not in self.orcas:
+            state = "skipped: host down"
+        elif dispatch not in self._last_calls:
+            def tell():
+                actions.tell_to_write_handoff(self.orcas[host], lease, reason)
+                self._last_calls.add(dispatch)
+            self._submit((project.repository, "last call", lease.issue, lease.role, dispatch), tell)
+        return {"repository": project.repository, "issue": lease.issue, "role": lease.role, "kind": "last call",
+                "attempt": lease.restarts, "tier": lease.session.tier, "account": lease.session.account,
+                "state": state}
 
     def _submit(self, key, work):
         return "started" if self.jobs.submit(key, work) else self.jobs.state(key)

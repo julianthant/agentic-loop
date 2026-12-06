@@ -101,6 +101,10 @@ def session_lines(repository, issue, role, database, *, remote_worktree=None, tr
     ]
 
 
+def handoff_path(root, issue, role):
+    return Path(root) / "roadmap" / "tickets" / str(issue) / f"handoff-{role}.md"
+
+
 def worker_brief(project, info, *, restarted, remote_worktree=None, tracking_url=None):
     root = Path(remote_worktree) if remote_worktree else project.root
     progress = root / "roadmap" / "tickets" / str(info.issue) / "progress.md"
@@ -114,7 +118,9 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, tracking_url
         f"Keep your progress in {progress}.",
     ]
     if restarted:
-        lines.append(f"A session before you stopped: read {progress} and continue from its next step.")
+        handoff = handoff_path(root, info.issue, "coder")
+        lines.append(f"A session before you stopped: read {handoff} if it exists, then {progress}, "
+                     "and continue from its next step.")
     return "\n".join(lines)
 
 
@@ -231,3 +237,16 @@ def tell_to_hand_off(orca, lease, reason):
         f"Account over its usage threshold ({reason}); it keeps only its oldest session. Finish your current step, "
         "write a handoff with /handoff, then run fleet handoff --file <that handoff>. If it prints waiting:, do no "
         "more work and end your turn: the loop texts you again when a seat frees."))
+
+
+def renew_resting(project, lease, clock):
+    with open_project(project.database, clock=clock) as store:
+        store.update_lease(lease.issue, lease.role, dispatch=lease.session.dispatch, terminal=lease.session.terminal)
+
+
+def tell_to_write_handoff(orca, lease, reason):
+    # Relative to FLEET_PROJECT, which the brief sets to the root the restart brief reads from on either host.
+    orca.send_text(lease.session.terminal, (
+        f"Account near its limit ({reason}): write your handoff with /handoff to "
+        f"{handoff_path('', lease.issue, lease.role)} in your FLEET_PROJECT folder now, then keep working until the "
+        "limit stops you. The session that restarts the ticket continues from it."))

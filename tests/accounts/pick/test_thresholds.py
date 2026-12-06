@@ -9,7 +9,7 @@ SOL = "codex/gpt-6.2-sol/medium"
 SOL_HIGH = "codex/gpt-6.2-sol/high"
 SONNET = "claude/claude-sonnet-5-5/medium"
 TIERS = {"normal": [SOL, SONNET], "high": [SOL_HIGH]}
-ONE_SESSION = {"one_session": {"session": 85, "weekly": 90}}
+ONE_SESSION = {"one_session": {"session": 85, "weekly_above": 90}}
 
 
 def account(name, agent="codex", *, session=10, weekly=10, reset=None):
@@ -38,9 +38,11 @@ class OneSessionThresholdTests(unittest.TestCase):
         alone = choose([account("plus", session=99)], (), limits)
         self.assertEqual(alone.route, SOL)
 
-    def test_weekly_use_at_90_percent_drops_the_cap_alone(self):
-        result = choose([account("plus", session=5, weekly=90)], [lease(1, "plus")], {"plus": ONE_SESSION})
-        self.assertEqual(result.wait_reasons[0], f"{SOL}: plus: one session at weekly 90% >= 90%")
+    def test_weekly_use_above_90_percent_drops_the_cap_alone_and_90_does_not(self):
+        held, limits = [lease(1, "plus")], {"plus": ONE_SESSION}
+        self.assertEqual(choose([account("plus", session=5, weekly=90)], held, limits).route, SOL)
+        result = choose([account("plus", session=5, weekly=90.5)], held, limits)
+        self.assertEqual(result.wait_reasons[0], f"{SOL}: plus: one session at weekly 90.5% > 90%")
 
     def test_an_account_without_the_key_keeps_its_cap(self):
         result = choose([account("max", session=99, weekly=99)], [lease(1, "max")], {"max": {"sessions": 4}})
@@ -83,17 +85,20 @@ class ExtraSessionTests(unittest.TestCase):
             lease(2, "plus", started=200), lease(1, "plus", started=100), lease(3, "plus", started=300, age=900),
             lease(4, "max", SONNET, started=50), lease(5, "max", SONNET, started=60),
         ]
-        over, moves = extra_sessions(accounts, leases, limits, NOW)
+        over, moves, last = extra_sessions(accounts, leases, limits, NOW)
         self.assertEqual(over, {("codex", "plus"): "5-hour 87% >= 85%"})
         self.assertEqual([(moved.issue, reason) for moved, reason in moves],
                          [(2, "plus: one session at 5-hour 87% >= 85%")])
+        self.assertEqual(last, [])
+        _, _, last = extra_sessions([account("plus", session=98)], leases, limits, NOW)
+        self.assertEqual([(kept.issue, reason) for kept, reason in last], [(1, "plus: 5-hour 98% >= 98%")])
 
     def test_an_uncapped_account_with_a_weekly_rule_keeps_one_session_and_ignores_five_hour_use(self):
         grok = "grok/grok-4.7/high"
-        limits = {"grok": {"one_session": {"weekly": 94}}}
+        limits = {"grok": {"one_session": {"weekly_above": 94}}}
         leases = [lease(1, "grok", grok, started=100), lease(2, "grok", grok, started=200),
                   lease(3, "grok", grok, started=300)]
-        _, moves = extra_sessions([account("grok", "grok", session=99, weekly=94)], leases, limits, NOW)
+        _, moves, _ = extra_sessions([account("grok", "grok", session=99, weekly=94.5)], leases, limits, NOW)
         self.assertEqual([moved.issue for moved, _ in moves], [2, 3])
-        over, moves = extra_sessions([account("grok", "grok", session=99, weekly=93)], leases, limits, NOW)
+        over, moves, _ = extra_sessions([account("grok", "grok", session=99, weekly=94)], leases, limits, NOW)
         self.assertEqual((over, moves), ({}, []))

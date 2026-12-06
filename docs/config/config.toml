@@ -20,5 +20,5 @@ hosts = ["laptop", "desktop"]
 [limits]
 first-codex = { sessions = 4 }
 # Optional usage thresholds; see "Usage thresholds" in the README.
-# first-codex = { sessions = 4, one_session = { session = 85, weekly = 90 }, capacity = 4, weights = { "gpt-6.2-sol/high" = 2 } }
+# first-codex = { sessions = 4, one_session = { session = 85, weekly_above = 90 }, capacity = 4, weights = { "gpt-6.2-sol/high" = 2 } }
 second-claude = { sessions = 3 }

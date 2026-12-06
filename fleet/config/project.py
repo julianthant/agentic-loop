@@ -1,6 +1,7 @@
 """Reads a project's committed fleet.toml."""
 
 import tomllib
+from pathlib import Path
 
 REQUIRED = {
     "repository": str,
@@ -47,4 +48,8 @@ def load_project(root, *, known_hosts=None):
     for key in ("size_ceilings", "pr_ci_workflow"):
         if not isinstance(config.get(key, ""), str):
             raise ConfigError(f"{path}: '{key}' must be a str")
+    work_dir = config.get("work_dir")
+    if work_dir is not None and (not isinstance(work_dir, str) or not work_dir or Path(work_dir).is_absolute()
+                                 or ".." in Path(work_dir).parts):
+        raise ConfigError(f"{path}: 'work_dir' must be a folder inside the project")
     return config

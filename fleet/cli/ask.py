@@ -26,7 +26,7 @@ def run(args):
     if args.issue:
         question = f"#{args.issue}: {question}"
     try:
-        receipt = Orca(timeout=10).call("orchestration", "ask", "--from", args.sender, "--question", question)
+        receipt = Orca(timeout=10).ask(args.sender, question, os.environ.get("FLEET_RUN"))
     except OrcaError as error:
         print(f"fleet ask: {error}", file=sys.stderr)
         return 1

@@ -5,17 +5,19 @@ import hashlib
 import json
 import subprocess
 import zlib
+from functools import partial
 from pathlib import PurePosixPath, PureWindowsPath
 from shlex import join
 from time import monotonic, sleep
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
-from fleet.orca.failure import OrcaError, clean_failed_start, failure_text
+from fleet.orca.failure import TERMINAL_GONE, OrcaError, clean_failed_start, failure_text
+from fleet.orca.launch import launch_agent, launched
+from fleet.orca.layout import tab_terminal
 from fleet.orca.profile import claude_account
 
 PAGE_LIMIT = 100
-TERMINAL_GONE = {"terminal_handle_stale", "terminal_not_found"}
 
 _REMOTE_COMMAND = """import base64, hashlib, json, subprocess, sys, textwrap, zlib
 argv = json.loads(base64.b64decode(sys.argv[2]))
@@ -188,8 +190,9 @@ class Orca:
             raise OrcaError("Orca account selection did not match the requested account")
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
-                     run=None, account=None, before_start=None, reselect=False):
-        """Start or replay a worker under Orca's request key, returning the observed account."""
+                     run=None, account=None, before_start=None, reselect=False,
+                     goal_first=False, operation=None, launch_host=None, note_host=None):
+        """Start or replay a worker and return the account observed under the host lock."""
         if not request:
             raise ValueError("a worker start needs a request key")
         if not run:
@@ -198,16 +201,20 @@ class Orca:
             raise OrcaError("a worker start needs an account on this Orca host")
         target = self.environment if self.environment not in (None, "local") else None
         lock_name = f"account-launch-{retry_id(target)}" if target else "account-launch"
-        started = self._start_on_account(lock_name, agent, account, reselect, before_start, (
-            "orchestration", "worker-start", "--spec", brief, "--worktree", f"path:{worktree}",
-            "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
-            "--retry-request", retry_id(request), "--run", run,
-            *(("--from", self.coordinator) if self.coordinator else ()), "--full",
-        ))
+        if goal_first:
+            start = partial(launch_agent, self, worktree, agent, model, effort, brief, request, operation,
+                            host=launch_host, note_host=note_host)
+        else:
+            command = ("orchestration", "worker-start", "--spec", brief, "--worktree", f"path:{worktree}",
+                       "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
+                       "--retry-request", retry_id(request), "--run", run,
+                       *(("--from", self.coordinator) if self.coordinator else ()), "--full")
+            start = partial(self._worker_start_receipt, agent, command)
+        started = self._start_on_account(lock_name, agent, account, reselect, before_start, start)
         self.rename_tab(started["terminal"], title)
         return started
 
-    def _start_on_account(self, lock_name, agent, account, reselect, before_start, command):
+    def _start_on_account(self, lock_name, agent, account, reselect, before_start, start):
         with host_lock(lock_name) as lock:
             restore_selection(lock, self._select_account)
             previous = self._active_account(agent)
@@ -224,7 +231,7 @@ class Orca:
                         raise
                 if before_start is not None:
                     before_start()
-                receipt = self._worker_start_receipt(agent, command)
+                receipt = start()
                 terminals = [effect.get("id") for effect in receipt.get("effects") or []
                              if effect.get("kind") == "terminal" and effect.get("role") == "agent" and effect.get("id")]
                 if not receipt.get("dispatchId") or len(terminals) != 1:
@@ -252,6 +259,13 @@ class Orca:
             clean_failed_start(self, error, codex=codex)
             raise
 
+    def ask(self, terminal, question, run=None):
+        """Ask the orchestrator. A session outside the Run has no Dispatch for ask, so it mails the loop's Run."""
+        if run:
+            return self.call("orchestration", "send", "--to", f"run:{run}", "--type", "question", "--from", terminal,
+                             "--subject", question[:80], "--body", question)
+        return self.call("orchestration", "ask", "--from", terminal, "--question", question)
+
     def send_text(self, terminal, text):
         return self.call("terminal", "send", "--terminal", terminal, "--text", text, "--enter")
 
@@ -266,6 +280,9 @@ class Orca:
                 return workers
 
     def stop_worker(self, dispatch, *, terminal=None):
+        if launched(dispatch):  # no Dispatch to fence: closing its terminal ends the session
+            self.close_terminal(terminal)
+            return {}
         result = self.call("orchestration", "worker-stop", "--dispatch", dispatch)
         if terminal and result.get("processAction") != "closed_agent_terminal":
             self.close_terminal(terminal)
@@ -321,24 +338,7 @@ class Orca:
         listing = self.call("terminal", "list", "--limit", "1000", "--include-visual-layouts")
         if listing.get("truncated"):
             raise OrcaError("terminal list is truncated")
-        handles = []
-
-        def visit(node, in_tab):
-            if isinstance(node, list):
-                for item in node:
-                    visit(item, in_tab)
-            elif isinstance(node, dict):
-                if in_tab and node.get("type") == "terminal" and node.get("handle"):
-                    handles.append(node["handle"])
-                for key, value in node.items():
-                    if key == "tabs":
-                        for tab in value if isinstance(value, list) else []:
-                            visit(tab.get("panes"), tab.get("title") == title)
-                    elif isinstance(value, (dict, list)):
-                        visit(value, in_tab)
-
-        visit(listing.get("visualLayouts") or [], False)
-        return handles[0] if len(handles) == 1 else None
+        return tab_terminal(listing.get("visualLayouts") or [], title)
 
     def ping(self, timeout=None):
         """Check the runtime and, on a remote host, its account command route."""

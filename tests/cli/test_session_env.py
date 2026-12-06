@@ -5,7 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fleet.cli import main, review
-from fleet.loop.run.actions import Project, worker_brief
+from fleet.loop.run.actions import Project
+from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.inputs import TicketInfo
 
 REPO = "example-org/example-app"

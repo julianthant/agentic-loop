@@ -1,6 +1,7 @@
 """An in-memory Orca with the adapter's methods, for other parts' tests."""
 
 from fleet.orca.adapter import OrcaError
+from fleet.orca.launch import launch_dispatch
 
 
 class FakeOrca:
@@ -36,9 +37,11 @@ class FakeOrca:
                 raise error
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
-                     run=None, account=None, before_start=None, reselect=False):
+                     run=None, account=None, before_start=None, reselect=False,
+                     goal_first=False, operation=None, launch_host=None, note_host=None):
         self.record("start_worker", worktree=worktree, agent=agent, model=model, effort=effort,
-                    brief=brief, title=title, request=request, run=run, account=account,
+                    brief=brief, title=title, request=request, run=run, account=account, goal_first=goal_first,
+                    operation=operation, launch_host=launch_host,
                     **({"reselect": True} if reselect else {}))
         if not request:
             raise ValueError("a worker start needs a request key")
@@ -51,7 +54,8 @@ class FakeOrca:
         if request not in self.starts:
             number = len(self.workers) + 1
             ran_on = self.ran_on.pop(0) if self.ran_on else account
-            started = {"dispatch": f"ctx_{number}", "terminal": f"term_{number}", "account": ran_on}
+            started = {"dispatch": launch_dispatch(request) if goal_first else f"ctx_{number}",
+                       "terminal": f"term_{number}", "account": ran_on}
             self.workers.append({"dispatchId": started["dispatch"], "terminal": started["terminal"],
                                  "run": run, "account": account, "worktree": worktree, "agent": agent, "model": model,
                                  "effort": effort, "state": "ready"})

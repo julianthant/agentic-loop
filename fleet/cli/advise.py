@@ -16,9 +16,10 @@ from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
 from fleet.loop.escalation import NEXT_TIER, escalations, trusted
-from fleet.loop.run.actions import Seat, launch_worker, session_lines, worker_request, worker_start_key
+from fleet.loop.run.actions import Seat, launch_worker, worker_request, worker_start_key
 from fleet.loop.run.advisor import advisor_lock, advisor_paths, read_pending, release_advisor, save_pending
 from fleet.loop.run.binding import require_run
+from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import ticket_kind
 from fleet.orca import Orca, OrcaError
 from fleet.orca.advisor import git, prepare_checkout

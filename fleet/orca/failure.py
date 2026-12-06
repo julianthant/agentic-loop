@@ -1,5 +1,7 @@
 """Orca's own account of a failed command: its words and the terminals it left open."""
 
+TERMINAL_GONE = {"terminal_handle_stale", "terminal_not_found"}
+
 
 class OrcaError(RuntimeError):
     def __init__(self, message, code=None, request=None):

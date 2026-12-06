@@ -15,9 +15,11 @@ from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHubError
 from fleet.loop.escalation import trusted
-from fleet.loop.run.actions import Seat, launch_worker, session_lines
+from fleet.loop.run.actions import Seat, launch_worker
 from fleet.loop.run.binding import require_run
+from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import ticket_kind
+from fleet.loop.run.seating import seatable
 from fleet.orca import Orca, OrcaError
 from fleet.store import Lease, LeaseSession
 from fleet.store.accounts import AccountsStore, AccountsStoreError
@@ -81,7 +83,7 @@ def review(args, owner):
     check_accounts(store, machine)  # the pick uses Orca's usage as of now
     now = time()
     seat = pick_seat(
-        tier, kind, "reviewer", machine["tiers"], store.list_accounts(now=now),
+        tier, kind, "reviewer", machine["tiers"], seatable(store.list_accounts(now=now), machine),
         [lease(row) for p in projects for row in api("leases", repo=p["repository"])], now=now,
         limits=machine["limits"], host=coder["session"]["host"], coder_route=coder["session"]["route"],
     )

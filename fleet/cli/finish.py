@@ -22,6 +22,7 @@ from fleet.github.client import GitHub, GitHubError
 from fleet.loop.run.advisor import advisor_lock, advisor_paths
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import retry_id
+from fleet.orca.launch import launched
 
 CARD = (("status", "Done"), ("stage", None), ("agent", None), ("step", None))
 
@@ -68,11 +69,12 @@ def run(args):
             f"card Done, claim released, lease deleted{remote}. "
             + (" ".join(kept) if kept else f"Worktree and branch {branch} are removed once this session ends."))
     try:
-        orca.call("orchestration", "send", "--type", "worker_done", "--outcome", "succeeded",
-                  "--from", owner["terminal"], "--dispatch-id", owner["dispatch"],
-                  *(("--task-id", args.task_id) if args.task_id else ()),
-                  "--subject", f"#{args.issue} merged", "--body", body,
-                  "--retry-request", retry_id(f"fleet-finish:{args.repo}#{args.issue}:{owner['dispatch']}"))
+        if not launched(owner["dispatch"]):
+            orca.call("orchestration", "send", "--type", "worker_done", "--outcome", "succeeded",
+                      "--from", owner["terminal"], "--dispatch-id", owner["dispatch"],
+                      *(("--task-id", args.task_id) if args.task_id else ()),
+                      "--subject", f"#{args.issue} merged", "--body", body,
+                      "--retry-request", retry_id(f"fleet-finish:{args.repo}#{args.issue}:{owner['dispatch']}"))
         if worktrees and not kept:
             remover(orca, args.repo, branch, owner["terminal"])
         print(body, flush=True)

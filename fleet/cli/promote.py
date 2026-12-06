@@ -9,9 +9,11 @@ from fleet.cli.track import TrackingError, api
 from fleet.config.machine import config_dir, load_machine
 from fleet.github.client import GitHub
 from fleet.loop.escalation import AFTER_ADVICE, escalations, evidence, trusted
-from fleet.loop.run.actions import Seat, launch_worker, session_lines, worker_request, worker_start_key
+from fleet.loop.run.actions import Seat, launch_worker, worker_request, worker_start_key
 from fleet.loop.run.binding import require_run
+from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import read_ticket, ticket_kind
+from fleet.loop.run.seating import seatable
 from fleet.orca import Orca, OrcaError
 from fleet.store.accounts import AccountsStore
 
@@ -68,7 +70,7 @@ def handoff(args, owner, issue, coder, *, locked=False):
         occupied = [lease(row) for p in api("projects") for row in api("leases", repo=p["repository"])
                     if not (p["repository"] == repo and row["issue"] == number and row["role"] == "advisor")]
         pick = pick_seat("hard", ticket_kind(issue.get("body")), "coder", machine["tiers"],
-                         accounts.list_accounts(now=now), occupied, now=now, limits=machine["limits"],
+                         seatable(accounts.list_accounts(now=now), machine), occupied, now=now, limits=machine["limits"],
                          host=coder["session"]["host"])
         if pick.route is None:
             print("waiting: no free hard-tier coder seat; " + "; ".join(pick.wait_reasons))

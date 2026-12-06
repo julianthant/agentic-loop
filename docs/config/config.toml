@@ -1,6 +1,9 @@
 # Example machine config. Keep it at .config/agentic-loop/config.toml in your home
 # directory, or in the folder that FLEET_CONFIG_DIR names. Never commit it.
 
+# Optional. Agents started with orca agent launch so their first input is the brief's /goal line (default ["grok"]).
+# goal_first = ["grok"]
+
 # Optional. Each tier you name replaces that tier's defaults; routes are agent/model/effort.
 [tiers]
 normal = ["codex/gpt-6.2-sol/medium", "claude/claude-sonnet-5-5/medium"]

@@ -19,6 +19,7 @@ from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.binding import coordinator, require_run
 from fleet.loop.run.inputs import TrackingClient, read_ticket, unknown_tier
+from fleet.loop.run.seating import reserved_claim, seatable, unreserved_off_host_claim
 from fleet.orca import Orca
 from fleet.store import open_project
 from fleet.store.accounts import AccountsStore
@@ -75,7 +76,10 @@ def route_arg(value):
 def relay(args):
     """Rerun this command in a plain terminal: Orca lets no agent's terminal act as the loop's, which a start must."""
     # The plain terminal has neither this directory nor this environment, so the checkout and tracking travel as arguments.
-    command = [sys.executable, str(Path(sys.argv[0]).resolve()), *sys.argv[1:],
+    # A verb names in relay_session what the plain terminal cannot see: FLEET_ variables, and files relative to here.
+    session = [part for name, flag in getattr(args, "relay_session", ()) if getattr(args, name) is not None
+               for part in (flag, str(Path(getattr(args, name)).resolve() if name == "file" else getattr(args, name)))]
+    command = [sys.executable, str(Path(sys.argv[0]).resolve()), *sys.argv[1:], *session,
                "--project", str(args.project.resolve()), "--tracking", args.tracking]
     code, output = Orca(environment="local").terminal_output(["sh", "-c", 'exec "$@" 2>&1', "fleet", *command], RELAY_TIMEOUT)
     print(output, end="", file=sys.stdout if code == 0 else sys.stderr)
@@ -134,7 +138,7 @@ def pick(c, tier, kind, *, override=None, replacing=None, hosts=None):
     with open_project(c.project.database) as store:
         # shortcut: counts this project's leases only; read every served project's when one host runs several.
         seats = [lease for lease in store.list_leases() if (lease.issue, lease.role) != replacing]
-    free = [account for account in configured_usage(c.accounts, c.machine, now=now)
+    free = [account for account in seatable(configured_usage(c.accounts, c.machine, now=now), c.machine)
             if account.key.host in (hosts or (c.host,))]
     seat = pick_seat(tier, kind, "coder", c.machine["tiers"], free, seats, now=now, limits=c.machine["limits"],
                      override=override)
@@ -156,15 +160,26 @@ def start(c, number, route=None, host=None):
         raise Waiting(reason)
     # A start needs its own claim token, as the loop's do: the card's claim and Orca's request key carry it.
     # A rerun after a crash reuses the claim on the card, so Orca replays the first worker.
+    action = Action("start", number, "coder", 0, ticket.tier)
     seat = actions.claimed_seat(info.agent, configured_usage(c.accounts, c.machine), ticket.tier, c.machine["limits"])
+    if seat is None and (claim := actions.read_claim(info.agent)) and reserved_claim(c.accounts, c.project, action, claim[0]):
+        raise Refused(f"#{number}'s claimed start reserved an Orca request that may have started it. "
+                      "Restore its seat configuration to replay it.")
     if seat is not None and seat.host not in c.project.hosts:
         raise Refused("this ticket's start is already claimed on a host the project no longer names")
-    if seat is None or host not in (None, seat.host) or (
-            route is not None and route != seat.route and
-            account_route(route, c.machine["limits"].get(seat.account, {})) != seat.route):
+    if seat is not None and unreserved_off_host_claim(c.accounts, c.machine, c.project, action, seat):
+        raise Refused(f"#{number} is claimed on {seat.host}, off the loop host, where a goal-first agent cannot start; "
+                      "the orchestrator clears the card's claim to start it again")
+    override = seat is not None and (host not in (None, seat.host) or (
+        route is not None and route != seat.route and
+        account_route(route, c.machine["limits"].get(seat.account, {})) != seat.route))
+    if override and reserved_claim(c.accounts, c.project, action, seat.claim):
+        raise Refused(f"#{number}'s claimed start on {seat.host} reserved an Orca request that may have started it; "
+                      "rerun fleet start without --host or --route to replay it")
+    if seat is None or override:
         seat = replace(pick(c, ticket.tier, info.kind, override=route, hosts=(host,) if host else tuple(c.project.hosts)),
                        claim=secrets.token_hex(6))
-    actions.start(c.tracking, c.orca(seat.host), c.accounts, c.project, info, seat, Action("start", number, "coder", 0, ticket.tier),
+    actions.start(c.tracking, c.orca(seat.host), c.accounts, c.project, info, seat, action,
                   run=require_run(c.accounts), machine=c.machine)
     lease = coder_lease(c, number)
     return {"issue": number, "route": lease.session.route, "account": lease.session.account, "dispatch": lease.session.dispatch,

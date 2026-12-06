@@ -26,6 +26,11 @@ class AskCommandTest(unittest.TestCase):
         self.assertEqual(runner.calls, [["orca", "orchestration", "ask", "--from", "pane-one",
                                          "--question", "#13: Merge the base?", "--json"]])
 
+    def test_a_launched_session_asks_the_loop_run(self):
+        runner = Runner(ok({"messageId": "msg_1"}))
+        self.assertEqual(self.invoke(runner, "Merge?", FLEET_RUN="run_fleet")[0], 0)
+        self.assertEqual(runner.calls[0][1:5], ["orchestration", "send", "--to", "run:run_fleet"])
+
     def test_an_orca_failure_is_reported(self):
         runner = Runner((1, json.dumps({"ok": False, "error": "no run"})))
         code, _, err = self.invoke(runner, "Anything?")

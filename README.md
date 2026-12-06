@@ -55,6 +55,18 @@ reviewer `fleet review` starts, gives the prefix to run every fleet command unde
 With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dispatch` or
 `--project`; those options still override the variables. Each command returns within seconds.
 
+### Goal-first agents
+
+Fleet uses `orca agent launch --surface terminal` for starts, restarts, handoffs and reviews for
+agents listed in `goal_first` (Grok by default). That sends the brief's opening `/goal` as the first
+input. These sessions run outside Orca's Run and use a `launch-<uuid>` lease identity derived from
+the request key. The brief includes that identity and `FLEET_RUN` in its Fleet command prefix.
+Fleet saves the brief and operation ID before launch. The ID combines the first attempt's epoch
+milliseconds with 32 hex digits from the request key. Retries replay the same launch. If Orca
+fails to hand off the prompt, Fleet requires proof the terminal stopped before trying a new launch.
+`fleet ask` mails the loop's Run, so goal-first seats are available only on the loop host.
+On finish, restart or handoff, Fleet closes the old session by its terminal handle.
+
 - `fleet track --state <state> --step <text>` writes the session's lease stage, then the card's
   Agent state and Step, through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`), which
   writes the card on GitHub and streams it to the page at once. A session that does not own the

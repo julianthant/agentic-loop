@@ -1,5 +1,6 @@
 
-from fleet.loop.run import Loop, actions
+from fleet.loop.run import Loop
+from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.inputs import read_ticket
 from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
@@ -129,5 +130,5 @@ class ThresholdMoveTests(LoopCase):
         self.check()
         self.assertEqual(len([prompt for prompt in self.prompts() if prompt["terminal"] == "term_1"]), 1)
         _, info = read_ticket(row(1, status="In Progress"), MACHINE["tiers"])
-        brief = actions.worker_brief(self.project, info, restarted=True)
+        brief = worker_brief(self.project, info, restarted=True)
         self.assertIn(str(self.project.root / "roadmap" / "tickets" / "1" / "handoff-coder.md"), brief)

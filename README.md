@@ -252,6 +252,9 @@ profile and uses Orca's launch receipt or a post-launch account read for other a
 If verification fails, Fleet stops the worker, records the refusal, and retries once
 after selecting the leased account again. When Orca definitively refuses a start, Fleet
 reports its error and closes any shells the start receipt identifies as newly created.
+Codex starts are serialized per Orca host. Fleet holds the selected account through
+startup and stops a Codex dispatch that is still waiting for readiness when its
+startup budget expires, before restoring the previous selection.
 
 CI is the default for coder checks. To use WSL, set `test_slots` under `[hosts.wsl]`
 in the tracking machine's config. The cap defaults to zero. Before starting WSL checks,

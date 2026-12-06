@@ -40,7 +40,7 @@ class Loop:
         self.next_check_at = 0
         self._tried_request = 0
         self._in_flight = {}  # job key to the seat its start or restart takes
-        self._moves = {}  # dispatch of a session told to hand off to whether a seat was free then
+        self._moves = {}  # dispatch of a session told to hand off to whether a seat was free at the last check
         self._last_calls = set()  # dispatches of kept sessions told to write their handoff at 98%
 
     def run(self, stop, poll=POLL):
@@ -88,8 +88,14 @@ class Loop:
         moves = {(lease.repository, lease.issue, lease.role): reason for lease, reason in extra}
         last_calls = {(lease.repository, lease.issue, lease.role): reason for lease, reason in last}
         self._last_calls &= {lease.session.dispatch for lease, _ in last}
+        live = {lease.session.dispatch: lease for leases in project_leases.values() for lease in leases}
         for dispatch in self._moves.keys() - {lease.session.dispatch for lease, _ in extra}:
-            self._moves.pop(dispatch, None)  # in place: a move job may be writing to it
+            lease = live.get(dispatch)
+            if lease is None:
+                self._moves.pop(dispatch, None)  # in place: a move job may be writing to it
+            elif lease.session.host not in self._down() and lease.session.host in self.orcas:
+                # It no longer has to move but may be resting on the hand-off text; forget it once told.
+                self.jobs.submit(("resume", dispatch), partial(self._resume, self.orcas[lease.session.host], lease))
         records = []
         for project in self.projects:
             if project.repository not in project_leases:
@@ -205,12 +211,18 @@ class Loop:
                              limits=self.machine["limits"], coder_route=coder)
         free = pick.route is not None
         state = f"moving: {reason}" if free else f"resting: {reason}; " + "; ".join(pick.wait_reasons)
-        if dispatch not in self._moves or (free and not self._moves[dispatch]):
+        if dispatch in self._moves and not free:
+            self._moves[dispatch] = False  # so the next free seat texts it again, whatever the last text said
+        elif dispatch not in self._moves or (free and not self._moves[dispatch]):
             def tell():
                 actions.tell_to_hand_off(self.orcas[host], lease, reason)
                 self._moves[dispatch] = free
             self._submit((project.repository, "move", lease.issue, lease.role, dispatch), tell)
         return {**record, "state": state}
+
+    def _resume(self, orca, lease):
+        actions.tell_to_resume(orca, lease)
+        self._moves.pop(lease.session.dispatch, None)
 
     def _last_call(self, project, lease, reason):
         """Ask the one session left on an account at 98% of a window to write its handoff, once."""

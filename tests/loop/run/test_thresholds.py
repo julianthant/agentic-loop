@@ -61,6 +61,25 @@ class ThresholdMoveTests(LoopCase):
         self.assertEqual(self.moves(self.check())[0][1][:7], "moving:")
         self.assertEqual([prompt["terminal"] for prompt in self.prompts()], ["term_2", "term_2"])
 
+    def test_a_resting_session_is_told_once_to_resume_when_its_account_drops_under_the_threshold(self):
+        self.usage("acct-plus")
+        self.check()
+        self.usage("acct-plus", session=50)
+        self.assertEqual(self.moves(self.check()), [])
+        self.check()
+        self.assertEqual([prompt["terminal"] for prompt in self.prompts()], ["term_2", "term_2"])
+        self.assertIn("carry on working", self.prompts()[1]["text"])
+
+    def test_a_session_told_to_move_is_told_again_when_a_seat_frees_after_it_was_taken(self):
+        self.usage("acct-plus", "acct-spare")
+        self.check()
+        self.usage("acct-plus")
+        self.assertEqual(self.moves(self.check())[0][1][:8], "resting:")
+        self.usage("acct-plus", "acct-spare")
+        self.assertEqual(self.moves(self.check())[0][1][:7], "moving:")
+        self.assertEqual([prompt["terminal"] for prompt in self.prompts()], ["term_2", "term_2"])
+        self.assertTrue(all("fleet handoff" in prompt["text"] for prompt in self.prompts()))
+
     def renew(self, issue):
         with open_project(self.project.database, clock=self.clock) as store:
             store.update_lease(issue, "coder", dispatch=f"ctx_{issue}", terminal=f"term_{issue}")

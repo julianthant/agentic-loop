@@ -240,6 +240,11 @@ def tell_to_hand_off(orca, lease, reason):
         "lease prompts with fleet lease update."))
 
 
+def tell_to_resume(orca, lease):
+    orca.send_text(lease.session.terminal, (
+        "Your account no longer has to give up this session: carry on working on your ticket."))
+
+
 def tell_to_write_handoff(orca, lease, reason):
     # Relative to FLEET_PROJECT, which the brief sets to the root the restart brief reads from on either host.
     orca.send_text(lease.session.terminal, (

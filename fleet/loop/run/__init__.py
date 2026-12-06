@@ -207,7 +207,7 @@ class Loop:
                 records.append(self._move(project, lease, info, reason, seats, accounts, now))
             if info and (reason := last_calls.get((lease.repository, lease.issue, lease.role))):
                 records.append(self._last_call(project, lease, reason))
-        for action in decide(tickets.values(), leases, now, tuple(self.machine["tiers"])):
+        for action in decide(tickets.values(), leases, now):
             lease = leases_by_key.get((action.issue, action.role))
             state = self._dispatch(project, action, infos[action.issue], lease, seats, accounts, now)
             records.append({"repository": project.repository, "issue": action.issue, "role": action.role,
@@ -238,8 +238,6 @@ class Loop:
 
     def _dispatch(self, project, action, info, lease, seats, accounts, now):
         key = (project.repository, action.kind, action.issue, action.role, action.attempt)
-        if action.needs_decision:
-            return "needs a decision"
         if action.kind == "start" and (reason := unknown_tier(action.tier, self.machine["tiers"])):
             return f"waiting: {reason}"
         down = self._down()

@@ -175,8 +175,8 @@ no open blocker, no live lease and no over-ceiling file shared with a live ticke
 parent or an untyped issue is never a ticket: the loop does not start it and `fleet start` refuses it. A ticket labelled `later`, or whose card
 Agent state is `Needs you`, is held: the loop never starts it and the roadmap page shows it as Held
 instead of Todo. `fleet start <n>` still starts a held ticket by hand. It prompts a coder whose lease is 10
-minutes old, once, and restarts a coder whose lease is 15 minutes old. The third restart with no
-new commit moves the ticket up a tier; at the top tier the restart is marked for a decision.
+minutes old, once, and restarts a coder whose lease is 15 minutes old. Every restart keeps the
+coder lease's tier.
 Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and
 attempt.
 

@@ -1,0 +1,37 @@
+from .support import LoopCase, row
+
+
+class ReleaseTest(LoopCase):
+    def test_held_and_non_work_coder_leases_are_released_without_prompt_or_restart(self):
+        held, needs_you, feature, untyped = [row(number, status="In Progress") for number in range(1, 5)]
+        held["labels"] = [{"name": "later"}]
+        needs_you["card"]["stage"] = {"name": "Needs you"}
+        feature["type"] = {"name": "Feature"}
+        untyped["type"] = None
+        self.tracking.rows = [held, needs_you, feature, untyped]
+        for number, age in enumerate((60, 11 * 60, 16 * 60, 16 * 60), 1):
+            self.open_lease(issue=number, age=age)
+
+        first = self.check()["actions"]
+        second = self.check()["actions"]
+
+        self.assertEqual(self.leases(), [])
+        self.assertEqual({(action["issue"], action["state"]) for action in first + second
+                          if action["kind"] == "release" and action["state"] == "released: held"},
+                         {(number, "released: held") for number in range(1, 5)})
+        calls = self.orcas["mac"].calls
+        self.assertEqual({fields["terminal"] for name, fields in calls if name == "stop_worker"},
+                         {f"term_old_{number}" for number in range(1, 5)})
+        self.assertFalse(any(name in ("send_text", "start_worker", "read_tail") for name, _ in calls))
+
+    def test_release_retries_a_failed_stop_and_keeps_the_lease_until_it_can_close(self):
+        self.tracking.rows[0]["labels"] = [{"name": "later"}]
+        self.open_lease(age=16 * 60)
+        self.orcas["mac"].fail_next("stop_worker")
+        self.check()
+        self.assertEqual(len(self.leases()), 1)
+        self.assertEqual(self.check()["actions"][0]["state"], "waiting")
+        self.clock.now += 61
+        self.check()
+        self.assertEqual(self.leases(), [])
+        self.assertEqual(self.check()["actions"][0]["state"], "released: held")

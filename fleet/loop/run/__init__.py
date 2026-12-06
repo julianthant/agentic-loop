@@ -45,6 +45,7 @@ class Loop:
         self._hosts_lock = Lock()
         self.next_check_at = 0
         self._tried_request = 0
+        self._sweeps = {}  # repository to its last sweep result, read by the next check's record
         self._in_flight = {}  # job key to the seat its start or restart takes
         self._moves = {}  # dispatch of a session told to hand off to whether a seat was free at the last check
         self._last_calls = set()  # dispatches of kept sessions told to write their handoff at 98%
@@ -215,12 +216,18 @@ class Loop:
         return records
 
     def _sweep(self, project, rows, now):
-        """Report strays and delete evidence of long-closed issues; the folder is listed again each check."""
-        removed, strays = sweep(project.root, project.work_dir, rows, now, act=False)
+        """Scan in a job, delete evidence of long-closed issues, and report what the last scan found."""
         key = (project.repository, "sweep", 0, "loop", 0)
-        state = self._submit(key, partial(sweep, project.root, project.work_dir, rows, now)) if removed else "idle"
+        state = self._submit(key, partial(self._sweep_job, project, rows, now))
         return {"repository": project.repository, "issue": 0, "role": "loop", "kind": "sweep", "attempt": 0,
-                "tier": "-", "state": state, "removed": removed, "strays": strays}
+                "tier": "-", "state": state, **self._sweeps.get(project.repository, {})}
+
+    def _sweep_job(self, project, rows, now):
+        try:
+            result = sweep(project.root, project.work_dir, rows, now)
+        except OSError as error:  # one project's unreadable folder must not stop the others
+            result = {"errors": [str(error)]}
+        self._sweeps[project.repository] = result
 
     def _dispatch(self, project, action, info, lease, seats, accounts, now):
         key = (project.repository, action.kind, action.issue, action.role, action.attempt)

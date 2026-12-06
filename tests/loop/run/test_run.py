@@ -276,6 +276,7 @@ class SweepTest(LoopCase):
             (self.dir / name).parent.mkdir(parents=True, exist_ok=True)
             (self.dir / name).write_text("x")
         self.tracking.rows[:] = [{**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"}]
+        self.check()  # the scan runs as a job; the next check reports what it found
         record = next(r for r in self.check()["actions"] if r["kind"] == "sweep")
         self.assertEqual((record["removed"], record["strays"]), ([".work/evidence/f/l"], [".work/stray.txt"]))
         self.assertFalse((self.dir / ".work/evidence/f/l").exists())

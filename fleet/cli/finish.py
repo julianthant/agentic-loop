@@ -50,7 +50,7 @@ def run(args):
             api("cards", {"field": field, "value": value}, **where)
         remote = delete_remote(args.repo, branch, (pull.get("head") or {}).get("sha"))
         remove_work(args.repo, args.issue)
-    except (TrackingError, OrcaError, GitHubError, ConfigError) as error:
+    except (TrackingError, OrcaError, GitHubError, ConfigError, OSError) as error:
         return fail(str(error))
     kept = [f"kept {row['path']}: head {row['head'][:7]} is not on GitHub" for row in worktrees if not row["proven"]]
     body = (f"Pull request #{pull['number']} merged as {pull.get('merge_commit_sha') or 'a merge commit'}; "
@@ -75,9 +75,11 @@ def remove_work(repo, number):
     root = Path(os.environ.get("FLEET_PROJECT") or ".")
     work_dir = load_project(root).get("work_dir") if (root / "fleet.toml").is_file() else None
     if work_dir:
-        rows = api("issues", repo=repo)["data"]
-        title = next((row.get("title") for row in rows if row.get("number") == number), "")
-        remove_material(root, work_dir, number, title, rows)
+        title = api("issues", repo=repo, number=number)["data"].get("title") or ""
+        sample = api("issues", repo=repo)
+        if sample.get("stale") or not isinstance(sample.get("data"), list):
+            raise TrackingError(f"tracking has no fresh issues for {repo}; rerun fleet finish")
+        remove_material(root, work_dir, number, title, sample["data"])
 
 
 def delete_remote(repo, branch, merged_head):

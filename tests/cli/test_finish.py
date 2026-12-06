@@ -157,13 +157,21 @@ class FinishCommandTest(unittest.TestCase):
         self.assertIn("cleanup --repo team/project --branch task/cli/finish --act --after pane-one", command)
         self.assertIn("removed once this session ends", out)
 
+    def test_a_stale_issue_list_stops_finish_before_any_deletion(self):
+        self.work_dir_finish(stale=True, expect=1)
+
     def test_a_project_with_a_work_dir_loses_the_tickets_material(self):
+        self.work_dir_finish(stale=False, expect=0)
+
+    def work_dir_finish(self, *, stale, expect):
         tracking = FakeTracking(pull())
         original = tracking.__call__
 
         def answer(request, timeout):
             if "/api/issues?" in request.full_url and "number=" not in request.full_url:
-                return reply({"data": [{"number": 15, "state": "open", "title": "cli / finish: x"}], "stale": False})
+                return reply({"data": [{"number": 15, "state": "open", "title": "cli / finish: x"}], "stale": stale})
+            if "/api/issues?" in request.full_url and not request.data:
+                return reply({"data": {"number": 15, "title": "cli / finish: x", "pull_request": pull()}, "stale": False})
             return original(request, timeout)
 
         with tempfile.TemporaryDirectory() as folder:
@@ -174,8 +182,9 @@ class FinishCommandTest(unittest.TestCase):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text("x")
             code, _, err = invoke("finish", answer, FakeOrcaCli(checkout()), FLEET_PROJECT=folder)
-            self.assertEqual((code, err), (0, ""))
-            self.assertEqual(sorted(path.name for path in root.rglob("*") if path.is_file()), ["fleet.toml"])
+            self.assertEqual(code, expect)
+            files = sorted(path.name for path in root.rglob("*") if path.is_file())
+            self.assertEqual(files, ["fleet.toml"] if not expect else ["a.png", "cli.md", "fleet.toml", "progress.md"])
 
     def test_a_rerun_after_a_partial_finish_completes_it(self):
         tracking, orca = FakeTracking(pull(), fail="cards"), FakeOrcaCli(checkout())

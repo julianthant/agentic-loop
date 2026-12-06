@@ -14,6 +14,16 @@ def parse_title(title):
     return match.groups() if match and not {".", ".."} & set(match.groups()) else None
 
 
+def remove_inside(root, path):
+    """Delete a file or folder only when it, with every parent link resolved, is inside root."""
+    if path.is_symlink() or not path.resolve().is_relative_to(Path(root).resolve()):
+        raise OSError(f"refusing to delete {path}: it resolves outside {root}")
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
 def remove_material(root, work_dir, number, title, rows):
     """Delete ticket number's progress folder and evidence, and the feature's spec once no other ticket of it is open.
 
@@ -32,16 +42,14 @@ def remove_material(root, work_dir, number, title, rows):
         if not others:
             targets.append(root / work_dir / "specs" / f"{feature}.md")
     for path in targets:
-        if path.is_dir():
-            shutil.rmtree(path)
-        elif path.is_file():
-            path.unlink()
-        else:
-            continue
-        removed.append(path)
+        if path.exists() or path.is_symlink():
+            remove_inside(root, path)
+            removed.append(path)
     if parsed:
-        try:
-            (root / work_dir / "evidence" / parsed[0]).rmdir()  # only when empty
-        except OSError:
-            pass
+        feature_dir = root / work_dir / "evidence" / parsed[0]
+        if not feature_dir.is_symlink() and feature_dir.resolve().is_relative_to(root.resolve()):
+            try:
+                feature_dir.rmdir()  # only when empty
+            except OSError:
+                pass
     return removed

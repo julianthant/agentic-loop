@@ -60,9 +60,10 @@ class FinishMaterialTest(unittest.TestCase):
                 {"title": "finish / new: x", "state": "closed", "closed_at": recent},
                 {"title": "finish / live: x", "state": "open"}]
         now = 1_800_000_000  # 2027-01-15T08:00:00Z
-        removed, strays = sweep(self.root, ".work", rows, now)
-        self.assertEqual(removed, [".work/evidence/finish/cleanup"])
-        self.assertEqual(strays, [".work/stray.log"])
+        result = sweep(self.root, ".work", rows, now)
+        self.assertEqual(result["removed"], [".work/evidence/finish/cleanup"])
+        self.assertEqual(result["closed"], [".work/evidence/finish/cleanup", ".work/evidence/finish/new"])
+        self.assertEqual(result["strays"], [".work/stray.log"])
         self.assertFalse((self.root / ".work/evidence/finish/cleanup").exists())
         for kept in ("new/b.png", "live/c.png", "unknown/d.png"):
             self.assertTrue((self.root / ".work/evidence/finish" / kept).exists())
@@ -71,6 +72,19 @@ class FinishMaterialTest(unittest.TestCase):
     def test_sweep_without_act_only_reports(self):
         make(self.root, ".work/evidence/finish/cleanup/a.png")
         rows = [{"title": TITLE, "state": "closed", "closed_at": OLD}]
-        removed, _ = sweep(self.root, ".work", rows, NOW, act=False)
-        self.assertEqual(len(removed), 1)
+        result = sweep(self.root, ".work", rows, NOW, act=False)
+        self.assertEqual((len(result["closed"]), result["removed"]), (1, []))
         self.assertTrue((self.root / ".work/evidence/finish/cleanup/a.png").exists())
+
+    def test_symlinked_parents_are_never_followed_out_of_the_project(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        make(outside.name, "cleanup/a.png", "specs/finish.md")
+        (self.root / ".work/evidence").mkdir(parents=True)
+        (self.root / ".work/evidence/finish").symlink_to(outside.name)
+        rows = [{"title": TITLE, "state": "closed", "closed_at": OLD}]
+        result = sweep(self.root, ".work", rows, NOW)
+        self.assertEqual((result["removed"], len(result["errors"])), ([], 1))
+        with self.assertRaises(OSError):
+            remove_material(self.root, ".work", 7, TITLE, [])
+        self.assertTrue((Path(outside.name) / "cleanup/a.png").exists())

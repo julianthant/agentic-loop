@@ -8,6 +8,24 @@ from fleet.config.project import ConfigError
 from fleet.orca.adapter import OrcaError
 from fleet.store.accounts import AccountKey
 
+_SIGN_IN_REFUSAL = re.compile(
+    r"\b(?:sign[ _-]?in required|log[ _-]?in required|please (?:sign|log) in|not logged in|"
+    r"(?:please )?run /login|payment (?:is )?past due|payment required|billing (?:error|issue)|"
+    r"credit balance is too low|authentication (?:failed|required))\b", re.IGNORECASE,
+)
+
+
+def sign_in_refused(text, *, screen=False):
+    if not screen:
+        return bool(_SIGN_IN_REFUSAL.search(text))
+    for line in text.splitlines():
+        line = re.sub(r"\x1b\[[0-9;]*m", "", line).lstrip(" │!✗❌")
+        if _SIGN_IN_REFUSAL.match(line) or (
+            re.match(r"(?:(?:API|fatal) )?error\b", line, re.IGNORECASE) and _SIGN_IN_REFUSAL.search(line)
+        ):
+            return True
+    return False
+
 
 def check_accounts(store, machine, *, read_host=None, now=None):
     """Read Orca now on every configured host and record it as the reading the next pick uses."""

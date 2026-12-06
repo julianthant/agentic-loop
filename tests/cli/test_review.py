@@ -12,7 +12,7 @@ from urllib.error import HTTPError
 
 from fleet.cli import main
 from fleet.orca import OrcaError
-from fleet.store.accounts import AccountsStore
+from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
 
 REPO = "team/project"
 SHA = "a" * 40
@@ -132,11 +132,20 @@ class CommandCase(unittest.TestCase):
         AccountsStore(Path(self.config) / "accounts.sqlite3").record_check(
             "loop_run", {"checked_at": time(), "run": "run_fleet"})
 
+    def read_usage(self, store, machine):
+        """The just-in-time Orca read: what the rows of self.tracking.accounts say Orca shows now."""
+        readings = {}
+        for row in self.tracking.accounts:
+            exhausted = () if row["available"] else (UsageWindow("session", 100, None),)
+            readings[AccountKey(**row["key"])] = UsageReading(time(), (*(UsageWindow(**w) for w in row["windows"]), *exhausted))
+        store.record_pass(readings, now=time())
+
     def invoke(self, *argv, dispatch="ctx_coder", terminal="pane-coder"):
         out, err = io.StringIO(), io.StringIO()
         env = SESSION | {"FLEET_DISPATCH_ID": dispatch, "ORCA_TERMINAL_HANDLE": terminal,
                          "FLEET_CONFIG_DIR": self.config}
         with (patch.dict(os.environ, env, clear=True), patch("fleet.cli.track.urlopen", self.tracking),
+              patch("fleet.cli.review.check_accounts", self.read_usage),
               patch("fleet.cli.review.Orca", self.orca), patch("fleet.cli.verdict.Orca", self.orca),
               redirect_stdout(out), redirect_stderr(err)):
             code = main([*argv, "--repo", REPO, "--issue", "14", *(("--db", "project.sqlite3") if argv[0] == "review" else ())])

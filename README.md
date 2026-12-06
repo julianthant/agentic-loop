@@ -226,7 +226,7 @@ commands in short-lived paired terminals and verifies their receipts. To use non
 for a host's account commands, explicitly set `ssh_alias` on its machine entry.
 `worker-start --on` uses the paired environment and keeps the worker in the coordinator's Run.
 Each ping checks both the runtime and the account route. A claimed start or restart waits for an
-unreachable host to recover. The account check runs every 5 minutes or when requested.
+unreachable host to recover. Each loop check and each seat choice reads Orca's account usage once, just in time.
 
 Remote workers keep progress in their ticket worktree. Their `fleet lease update` posts to
 `/api/leases` using the dispatch and terminal from that session. Set `FLEET_API_TOKEN` and a
@@ -289,8 +289,8 @@ the accounts over the threshold and records a `move` action per session being mo
 API and follows its stream; the project switcher picks the project. Milestone names and order come
 from the API.
 
-- Header: **Check loop** (it names the loop only when the loop is down or paused), **Refresh
-  accounts** (a fresh usage read), the countdown to the next GitHub read and whether the stream
+- Header: **Check loop** (it names the loop only when the loop is down or paused), **Usage**
+  (the reading the last pick used, with its Orca age), the countdown to the next GitHub read and whether the stream
   is live; below it, counts of tickets in flight, needing you,
   blocked, available and held, total tickets and tickets remaining (across all milestones), open issues and strays.
 - **Who** column: the newest lease on two lines, role and short model on top, then account, host,

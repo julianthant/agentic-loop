@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from time import time
 
-from fleet.store.accounts import AccountKey
+from fleet.store.accounts import AccountKey, stale_reason
 
 LEASE_DEAD_AGE = 15 * 60
 WINDOW_NAMES = {"session": "5-hour", "weekly": "weekly"}
@@ -73,6 +73,14 @@ def pick_seat(
     return SeatPick(wait_reasons=tuple(reasons))
 
 
+def account_limit(account, route, now):
+    """Why a lease's account is at its limit for the route's model family (a hold or a 100% window), or None."""
+    if account.quota_until is not None and now < account.quota_until:
+        return "quota hold"
+    windows = _windows_for_family(account.windows, model_family(route))[0]
+    return next((f"{window.name} {window.used_percent:g}%" for window in windows if window.exhausted(now)), None)
+
+
 def model_family(route):
     """Return the normalized model family for a route string."""
     parts = route.split("/")
@@ -123,7 +131,7 @@ def _availability_blocker(account, route_windows, scoped, now):
     if any(window.exhausted(now) for window in route_windows):
         return "quota exhausted"
     if account.stale:
-        return "usage source unavailable"
+        return stale_reason(account.observed_at, now)
     if scoped and not route_windows:
         return "usage source unavailable"
     if not account.available:
@@ -257,7 +265,7 @@ def pick_from_stores(
     tier, kind, role, machine, accounts_store, project_stores, *,
     now=None, host=None, coder_route=None, override=None,
 ):
-    """Read account availability and leases from the supplied stores, then pick a seat."""
+    """Pick a seat from the stores' last usage reading and leases; callers read usage first."""
     now = time() if now is None else now
     return pick_seat(
         tier, kind, role, machine["tiers"], accounts_store.list_accounts(now=now),

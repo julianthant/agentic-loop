@@ -14,7 +14,8 @@ class ThresholdMoveTests(LoopCase):
     def setUp(self):
         super().setUp()
         self.loop = Loop([self.project], self.tracking, self.orcas, self.accounts, {**MACHINE, "limits": LIMITS},
-                         run="run_fleet", clock=self.clock, jobs=self.jobs, log=self.logs.append)
+                         run="run_fleet", clock=self.clock, jobs=self.jobs, log=self.logs.append,
+                         read_usage=self.read_usage)
         self.tracking.rows = [row(1, status="In Progress"), row(2, status="In Progress")]
         self.lease(1, age=300)
         self.lease(2, age=60)

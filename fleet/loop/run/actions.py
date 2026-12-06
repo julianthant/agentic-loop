@@ -1,6 +1,7 @@
 """The work behind start, restart and prompt; each step is safe to repeat after a crash."""
 
 import hashlib
+import json
 import re
 import shlex
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ from urllib.parse import urlsplit
 
 from fleet.accounts.usage import hold_for_quota
 from fleet.config.machine import orca_account
+from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.store import LeaseExists, LeaseSession, open_project
@@ -256,6 +258,36 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
         # The new session has not run lease update yet; without this the next check would restart it again.
         store.update_lease(action.issue, "coder", dispatch=session.dispatch, terminal=session.terminal)
     return session
+
+
+def limit_stopped(orca, lease):
+    """Whether the lease's screen shows the provider's usage-limit stop."""
+    try:
+        return bool(LIMIT_SCREEN.search("\n".join(orca.read_tail(lease.session.terminal, lines=LIMIT_LINES))))
+    except Exception:  # an unreadable screen is not a usage limit
+        return False
+
+
+def pr_mid_merge(repository, branch):
+    """True while the branch's PR has a merge queued, or when gh cannot say; a half-finished merge is never cut."""
+    try:
+        done = gh(["pr", "view", branch, "-R", repository, "--json", "state,autoMergeRequest"], None)
+        view = json.loads(done.stdout)
+    except (GitHubError, ValueError):
+        return True
+    return done.returncode != 0 or (view.get("state") == "OPEN" and bool(view.get("autoMergeRequest")))
+
+
+def record_switch(accounts, project, lease, reason, seat, now, *, local):
+    """Record an account switch on the lease's check record and in the ticket's progress file, before the restart."""
+    accounts.record_check(f"switch:{project.repository}#{lease.issue}", {
+        "checked_at": now, "from": lease.session.account, "reason": reason, "to": seat.account, "route": seat.route})
+    progress = project.root / "roadmap" / "tickets" / str(lease.issue) / "progress.md"
+    # shortcut: a remote host's progress file is not reachable from here; the check record above still names the switch.
+    if local and progress.parent.is_dir():
+        with progress.open("a", encoding="utf-8") as file:
+            file.write(f"\n- Account switch: {lease.session.account} -> {seat.account} ({reason}); "
+                       f"restarted in this worktree on {seat.route}.\n")
 
 
 def prompt(orca, project, action, lease):

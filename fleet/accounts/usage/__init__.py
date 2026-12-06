@@ -1,4 +1,4 @@
-"""Refresh configured accounts and record quota failures."""
+"""Read Orca's account usage just in time and record quota failures."""
 
 import re
 from time import time
@@ -10,7 +10,7 @@ from fleet.store.accounts import AccountKey
 
 
 def check_accounts(store, machine, *, read_host=None, now=None):
-    """Take one snapshot and publish it through the accounts store."""
+    """Read Orca now on every configured host and record it as the reading the next pick uses."""
     now = time() if now is None else now
     configured = _configured_accounts(machine)
     if read_host is None:
@@ -26,20 +26,10 @@ def check_accounts(store, machine, *, read_host=None, now=None):
     }, now=now)
 
 
-def check_if_due(store, machine, *, force=False, read_host=None, now=None):
-    """Run one pass on request or when five minutes have elapsed. Return whether it ran."""
-    now = time() if now is None else now
-    last = store.last_checked_at()
-    if not force and last is not None and now < last + 300:
-        return False
-    check_accounts(store, machine, read_host=read_host, now=now)
-    return True
-
-
 def hold_for_quota(store, key, *, resets_at, now=None):
     """Keep a known account out through a confirmed quota reset, in Unix seconds."""
     now = time() if now is None else now
-    return now < resets_at and store.record_quota_hold(key, resets_at=resets_at)
+    return now < resets_at and store.record_quota_hold(key, resets_at=resets_at, now=now)
 
 
 _HOST = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")

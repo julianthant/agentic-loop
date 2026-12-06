@@ -12,13 +12,18 @@ def git(path, *args):
     return reply.returncode, reply.stdout.strip() or reply.stderr.strip()
 
 
+def _off_branch(path, branch, run):
+    """Why HEAD is not the base branch, or None; the full ref, since a same-named tag changes the short name."""
+    code, head = run(path, "symbolic-ref", "--quiet", "HEAD")
+    if not code and head == f"refs/heads/{branch}":
+        return None
+    return f"on {head.removeprefix('refs/heads/') if not code else 'a detached HEAD'}, not {branch}"
+
+
 def _skip_reason(path, branch, run):
     """Why the checkout must be left alone, or None; ignored paths such as roadmap/ are not listed."""
-    code, current = run(path, "rev-parse", "--abbrev-ref", "HEAD")
-    if code:
-        return f"not a git checkout: {current}"
-    if current != branch:
-        return f"on {current}, not {branch}"
+    if reason := _off_branch(path, branch, run):
+        return reason
     code, changes = run(path, "status", "--porcelain", "--untracked-files=all",
                         "--ignore-submodules=none")
     if code:
@@ -26,8 +31,7 @@ def _skip_reason(path, branch, run):
     if changes:
         return "local changes"
     # The status scan can be slow: read the branch again, so a switch made during it is not merged over.
-    code, current = run(path, "rev-parse", "--abbrev-ref", "HEAD")
-    return None if not code and current == branch else f"on {current}, not {branch}"
+    return _off_branch(path, branch, run)
 
 
 def fast_forward(path, branch, run=git):
@@ -49,7 +53,9 @@ def fast_forward(path, branch, run=git):
         # The fetch can take minutes: look again, so a branch switch or edit made meanwhile is not merged over.
         if reason := _skip_reason(path, branch, run):
             return f"skipped: {reason}"
-        code, out = run(path, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", tracking)
+        # Clear the branch's mergeOptions and name the strategy, so a --squash or -s ours setting cannot apply.
+        code, out = run(path, "-c", f"branch.{branch}.mergeOptions=", "merge", "--ff-only", "--no-squash",
+                        "--no-autostash", "--no-overwrite-ignore", "--strategy=ort", tracking)
         if code:
             return f"failed: merge --ff-only: {out}"
         return "up to date" if out.startswith("Already up to date") else "fast-forwarded"

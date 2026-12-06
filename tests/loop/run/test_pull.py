@@ -19,14 +19,15 @@ class Git:
 
     def __call__(self, path, *args):
         self.calls.append(args)
-        if args[:2] == ("rev-parse", "--show-toplevel"):
+        verb = args[2] if args[0] == "-c" else args[0]
+        if verb == "rev-parse":
             return self.answers["toplevel"]
-        if args[0] == "rev-parse":
-            return self.answers.get("rev-parse", (0, self.head))
-        return self.answers[args[0]]
+        if verb == "symbolic-ref":
+            return (0, f"refs/heads/{self.head}")
+        return self.answers[verb]
 
     def verbs(self):
-        return [call[0] for call in self.calls]
+        return [call[2] if call[0] == "-c" else call[0] for call in self.calls]
 
 
 def commit(path, *args):
@@ -40,7 +41,8 @@ class FastForwardTest(unittest.TestCase):
     def test_a_clean_checkout_on_the_base_fetches_and_fast_forwards(self):
         git = Git()
         self.assertEqual(fast_forward("/p", "main", git), "fast-forwarded")
-        self.assertEqual(git.calls[-1], ("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore",
+        self.assertEqual(git.calls[-1], ("-c", "branch.main.mergeOptions=", "merge", "--ff-only", "--no-squash",
+                                         "--no-autostash", "--no-overwrite-ignore", "--strategy=ort",
                                          "refs/remotes/origin/main"))
         self.assertIn(("fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"), git.calls)
         self.assertIn(("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"), git.calls)
@@ -112,6 +114,50 @@ class FastForwardTest(unittest.TestCase):
             commit(origin, "--allow-empty", "-m", "second")
             self.assertEqual(fast_forward(local, "main"), "fast-forwarded")
             self.assertEqual(git(local, "rev-parse", "HEAD")[1], git(origin, "rev-parse", "HEAD")[1])
+
+    def clone_behind(self, folder):
+        """An origin one commit ahead of its clone; returns both."""
+        origin, local = Path(folder, "origin"), Path(folder, "local")
+        origin.mkdir()
+        self.assertEqual(git(origin, "init", "-q", "-b", "main")[0], 0)
+        commit(origin, "--allow-empty", "-m", "first")
+        self.assertEqual(git(folder, "clone", "-q", str(origin), str(local))[0], 0)
+        (origin / "new.txt").write_text("upstream\n")
+        git(origin, "add", "new.txt")
+        commit(origin, "-m", "second")
+        return origin, local
+
+    def test_a_real_squash_merge_setting_still_fast_forwards(self):
+        with tempfile.TemporaryDirectory() as folder:
+            origin, local = self.clone_behind(folder)
+            git(local, "config", "branch.main.mergeOptions", "--squash")
+            self.assertEqual(fast_forward(local, "main"), "fast-forwarded")
+            self.assertEqual(git(local, "rev-parse", "HEAD")[1], git(origin, "rev-parse", "HEAD")[1])
+            self.assertEqual(git(local, "status", "--porcelain")[1], "")
+
+    def test_a_real_ours_strategy_setting_leaves_a_diverged_checkout_alone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _, local = self.clone_behind(folder)
+            git(local, "config", "branch.main.mergeOptions", "-s ours")
+            git(local, "config", "pull.twohead", "ours")
+            commit(local, "--allow-empty", "-m", "local only")
+            head = git(local, "rev-parse", "HEAD")[1]
+            self.assertTrue(fast_forward(local, "main").startswith("failed: merge --ff-only"))
+            self.assertEqual(git(local, "rev-parse", "HEAD")[1], head)
+            self.assertEqual(git(local, "status", "--porcelain")[1], "")
+
+    def test_a_real_tag_named_like_the_base_does_not_skip_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(git(folder, "init", "-q", "-b", "v1")[0], 0)
+            commit(folder, "--allow-empty", "-m", "first")
+            git(folder, "tag", "v1")
+            self.assertTrue(fast_forward(Path(folder), "v1").startswith("failed: fetch"))
+
+    def test_a_detached_head_is_skipped(self):
+        git = Git()
+        self.assertEqual(fast_forward("/p", "main", lambda path, *args: (1, "") if args[0] == "symbolic-ref"
+                                      else git(path, *args)), "skipped: on a detached HEAD, not main")
+        self.assertNotIn("fetch", git.verbs())
 
     def test_a_real_dirty_submodule_hidden_by_its_ignore_setting_is_skipped(self):
         with tempfile.TemporaryDirectory() as folder:

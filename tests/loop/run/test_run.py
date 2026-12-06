@@ -10,7 +10,7 @@ from fleet.orca.fake import FakeOrca
 from fleet.store import DecisionsStore
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
-from .support import MACHINE, LoopCase, row
+from .support import MACHINE, LoopCase, quiet_pull, row
 
 
 class CrashAfterStart(FakeOrca):
@@ -203,7 +203,8 @@ class HostTest(LoopCase):
 
 class ForceCheckTest(LoopCase):
     def test_a_force_check_runs_before_the_interval(self):
-        loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet", log=self.logs.append)
+        loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet",
+                    log=self.logs.append, pull=quiet_pull)
         stop = threading.Event()
         runner = threading.Thread(target=loop.run, args=(stop,), kwargs={"poll": 0.01})
         runner.start()

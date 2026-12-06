@@ -17,6 +17,10 @@ MACHINE = {"tiers": {"normal": [ROUTE], "hard": ["claude/opus/medium"]}, "limits
 REPO = "example-org/example-app"
 
 
+def quiet_pull(path, branch):
+    return "up to date"
+
+
 class Clock:
     def __init__(self, now):
         self.now = now
@@ -68,7 +72,8 @@ class LoopCase(unittest.TestCase):
         self.jobs = Jobs(clock=self.clock)
         self.addCleanup(self.jobs.wait, 5)  # runs after a test releases its hanging job, before the folder goes
         self.loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE,
-                         run="run_fleet", clock=self.clock, jobs=self.jobs, log=self.logs.append)
+                         run="run_fleet", clock=self.clock, jobs=self.jobs, log=self.logs.append,
+                         pull=quiet_pull)
 
     def check(self, request_id=0):
         result = self.loop.check(request_id)

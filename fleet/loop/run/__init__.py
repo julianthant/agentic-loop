@@ -7,6 +7,7 @@ from time import time
 
 from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
 from fleet.accounts.usage import check_if_due
+from fleet.github.checkout import fast_forward
 from fleet.loop.decide import decide
 from fleet.loop.mail import check_mail
 from fleet.loop.run import actions
@@ -22,7 +23,7 @@ __all__ = ["INTERVAL", "Loop", "Project"]
 
 
 class Loop:
-    def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print):
+    def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print, pull=fast_forward):
         """orcas maps each host name to its Orca adapter; accounts is the machine's AccountsStore."""
         self.local_host = machine["accounts"].get("local_host", "local")
         self.projects = list(projects)
@@ -35,6 +36,8 @@ class Loop:
         self.clock = clock
         self.jobs = jobs or Jobs()
         self.log = log
+        self.pull = pull
+        self._pulls = {}  # repository to what its last main-checkout pull did
         self.hosts_down = set()
         self._hosts_lock = Lock()
         self.next_check_at = 0
@@ -96,7 +99,7 @@ class Loop:
             elif lease.session.host not in self._down() and lease.session.host in self.orcas:
                 # It no longer has to move but may be resting on the hand-off text; forget it once told.
                 self.jobs.submit(("resume", dispatch), partial(self._resume, self.orcas[lease.session.host], lease))
-        records = []
+        records = [record for project in self.projects if (record := self._pull_main(project))]
         for project in self.projects:
             if project.repository not in project_leases:
                 continue
@@ -117,6 +120,16 @@ class Loop:
             result["request_id"] = request_id
         self.accounts.record_check("loop", result)
         return result
+
+    def _pull_main(self, project):
+        """Fast-forward the project's main checkout on this host in a job; report a skip or failure."""
+        def work():
+            self._pulls[project.repository] = self.pull(project.root, project.base_branch)
+        self._submit((project.repository, "pull"), work)
+        state = self._pulls.get(project.repository, "")
+        if not state.startswith(("skipped", "failed")):
+            return None  # only a skip or failure is worth a row; a pull that worked changes nothing to act on
+        return {"repository": project.repository, "issue": 0, "role": "loop", "kind": "pull", "state": state}
 
     def _check_project(self, project, rows, leases, seats, accounts, moves, last_calls, now):
         if self.paused:

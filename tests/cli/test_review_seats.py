@@ -1,7 +1,18 @@
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+from time import time
 from unittest.mock import patch
 
+from fleet.loop.run import Loop, Project
 from fleet.orca import OrcaError
-from tests.cli.test_review import CODER, SHA, CommandCase
+from fleet.store import open_project
+from fleet.store.accounts import AccountsStore
+from fleet.store.leases import CREATE_LEASES
+from fleet.tracking.api import Project as TrackedProject, Tracking
+from tests.cli.test_review import CODER, REPO, SHA, CommandCase
+from tests.loop.run.support import MACHINE, FakeTracking, quiet_pull, row
 
 
 class ReviewerSeatTest(CommandCase):
@@ -36,6 +47,43 @@ class ReviewerSeatTest(CommandCase):
         self.assertEqual(code, 0, output)
         self.assertNotEqual(self.tracking.lease("reviewer")["session"]["dispatch"], first)
 
+    def test_codes_that_do_not_prove_a_stop_keep_a_live_lease(self):
+        self.assertEqual(self.invoke("review", SHA)[0], 0)
+        reviewer = self.tracking.lease("reviewer")
+
+        with patch.object(self.orca, "call", side_effect=OrcaError("runtime unavailable", code="runtime_timeout")):
+            code, output = self.invoke("review", SHA)
+
+        self.assertEqual(code, 1, output)
+        self.assertIn("runtime unavailable", output)
+        self.assertIs(self.tracking.lease("reviewer"), reviewer)
+        self.assertEqual(len(self.orca.starts), 1)
+
+    def test_closed_terminal_leaves_no_lease_when_no_valid_seat_and_retries_later(self):
+        self.assertEqual(self.invoke("review", SHA)[0], 0)
+        previous = self.orca.starts[0]["request"]
+        self.tracking.accounts[1]["available"] = False
+
+        def inspect(group, verb, *_args):
+            if (group, verb) == ("orchestration", "worker-show"):
+                return {"worker": {"state": "ready"}}
+            if (group, verb) == ("terminal", "show"):
+                return {"terminal": {"connected": False}}
+            self.fail(f"Unexpected Orca call {(group, verb)}")
+
+        with patch.object(self.orca, "call", inspect):
+            code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 1, output)
+        self.assertIn("no free reviewer route", output)
+        self.assertIn("same model as the coder", output)
+        self.assertIn("quota exhausted", output)
+        self.assertIsNone(self.tracking.lease("reviewer"))
+
+        self.tracking.accounts[1]["available"] = True
+        code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0, output)
+        self.assertNotEqual(self.orca.starts[-1]["request"], previous)
+
     def test_closed_reviewers_unrecorded_start_does_not_replay_an_orca_request(self):
         with patch.object(self.tracking, "write", side_effect=ConnectionError("receipt lost")):
             code, output = self.invoke("review", SHA)
@@ -69,4 +117,40 @@ class ReviewerSeatTest(CommandCase):
 
         self.assertEqual(code, 0, output)
         self.assertNotEqual(self.orca.starts[-1]["request"], first["request"])
+        self.assertEqual(self.tracking.lease("reviewer")["session"]["route"], "antigravity/gemini-4-neon-high/-")
+
+    def test_loop_upgrades_v3_and_review_uses_the_upgraded_projects_route_history(self):
+        root = Path(self.config)
+        db = root / "project.sqlite3"
+        with closing(sqlite3.connect(db)) as old, old:
+            old.execute(CREATE_LEASES)
+            for column in ("escalations INTEGER NOT NULL DEFAULT 0", "escalation_reason TEXT",
+                           "escalated_at REAL", "tier_started_at REAL"):
+                old.execute(f"ALTER TABLE leases ADD COLUMN {column}")
+            now = time()
+            old.execute("INSERT INTO leases VALUES (14, 'coder', ?, 'Coding', NULL, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, 0, NULL, NULL, NULL)",
+                        (REPO, *CODER.values(), now, now))
+            old.execute("PRAGMA user_version = 3")
+
+        project = Project(REPO, root, db, "main", {"mac": str(root)})
+        loop_tracking = FakeTracking([row(14, status="In Progress")])
+        accounts = AccountsStore(root / "accounts.sqlite3")
+        loop = Loop([project], loop_tracking, {}, accounts, MACHINE, run="run_fleet", paused=True,
+                    read_usage=lambda: None, pull=quiet_pull)
+        self.assertTrue(loop.check()["paused"])
+        loop.jobs.wait(5)
+
+        with open_project(db) as store:
+            coder, = store.list_leases()
+            self.assertEqual(coder.coder_routes, [CODER["route"]])
+            store.replace_session(14, "coder", replace(coder.session, account="cl1", route="claude/claude-sonnet-5-5/medium"))
+        reader = Tracking({REPO: TrackedProject(db)}, None)
+        self.tracking.leases = reader.leases(REPO)
+        self.tracking.accounts.append(self.tracking.accounts[0] | {
+            "key": {"host": "mac", "agent": "antigravity", "account": "ag1"},
+        })
+
+        code, output = self.invoke("review", SHA)
+
+        self.assertEqual(code, 0, output)
         self.assertEqual(self.tracking.lease("reviewer")["session"]["route"], "antigravity/gemini-4-neon-high/-")

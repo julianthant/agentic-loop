@@ -90,9 +90,9 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
 - `fleet review <sha> --db <project database>` (coder; `FLEET_DB` sets the default) starts the ticket's reviewer once task CI is green on that commit:
   the next model of the coder's tier, on the coder's host and worktree, in a tab titled
   `#<n> reviewer · <model>`, with a reviewer lease for the commit. The coder lease records the
-  spawned terminal. A live reviewer lease refuses a
-  second start; a dead one is replaced in the same row. A commit with a verdict, or a UI ticket,
-  starts nothing. Three FIX verdicts can raise a decision for the orchestrator.
+  spawned terminal. A live lease refuses a second start. Fleet releases a stopped reviewer and tries a fresh
+  request immediately. A commit with a verdict, or a UI ticket, starts nothing. Three FIX verdicts can raise
+  a decision for the orchestrator.
 - `fleet escalate <n> --reason "<one line>"` asks the ticket's advisor at the
   current coder head and posts `Escalation <k>: <reason>` on the issue. Normal coders use hard advisors
   and hard coders use top advisors. The advisor uses a different model and has its own lease and detached
@@ -308,8 +308,8 @@ reachable `FLEET_API_URL` in the remote worker environment. The brief uses a non
 ## Seat choice
 
 `fleet.accounts.pick.pick_from_stores` reads account availability and the leases from the supplied
-project stores. A coder takes the first route in tier order with a free seat. A reviewer tries the
-tier routes with a model different from the coder's. UI tickets use the tier's Claude routes and skip
+project stores. A coder takes the first route in tier order with a free seat. Reviewers and advisors skip all
+models recorded on the ticket's coder lease. Migration records the current route of each existing coder. UI tickets use the tier's Claude routes and skip
 review. An explicit route replaces the tier routes and must satisfy the ticket's role and kind.
 
 Within a route, the picker favors the account with the fewest live leases across projects and hosts,
@@ -321,8 +321,8 @@ config, `limits.<account>.sessions` sets the account's cap: a nonnegative intege
 sessions across every model (`0` disables seating on that account), while a table keyed by model
 family (for example `{ gemini = 2, claude = 1 }`) counts live leases and enforces caps per account
 and model family, defaulting any unlisted family to `0`. `limits.<account>.opus_as` can give Claude Opus requests a different
-`model/effort` on that account. The lease carries the effective route and a reviewer must differ
-from the coder's effective model. If every eligible route is blocked, the picker returns one reason
+`model/effort` on that account. The lease and its history carry the effective route after this substitution.
+If every eligible route is blocked, the picker returns one reason
 per route. Seat choice reads the stores and makes no provider calls.
 The account checker removes stored rows for accounts deleted from machine config.
 

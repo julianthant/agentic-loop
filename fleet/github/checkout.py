@@ -2,12 +2,19 @@
 
 import os
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 TIMEOUT = 120
 # Hooks and the fetch and merge settings a user or repository can set, pinned for every fetch and merge.
 PINNED = ("-c", "core.hooksPath=/dev/null", "-c", "merge.verifySignatures=false", "-c", "submodule.recurse=false",
           "-c", "fetch.recurseSubmodules=false")
+
+
+@dataclass(frozen=True)
+class PullResult:
+    state: str
+    behind: bool = False
 
 
 def _credentials():
@@ -38,10 +45,10 @@ def _off_branch(path, branch, run):
 
 
 def _skip_reason(path, branch, run):
-    """Why the checkout must be left alone, or None; ignored paths such as roadmap/ are not listed."""
+    """Why the checkout must be left alone, or None."""
     if reason := _off_branch(path, branch, run):
         return reason
-    code, changes = run(path, "status", "--porcelain", "--untracked-files=all",
+    code, changes = run(path, "status", "--porcelain", "--untracked-files=no",
                         "--ignore-submodules=none")
     if code:
         return f"git status failed: {changes}"
@@ -52,31 +59,37 @@ def _skip_reason(path, branch, run):
 
 
 def fast_forward(path, branch, run=git):
-    """Return what happened as one line; never reset, stash or merge a non-fast-forward."""
+    """Refresh the base and fast-forward when safe, reporting whether a blocked base is behind."""
+    tracking = f"refs/remotes/origin/{branch}"
+
+    def blocked(state):
+        code, _ = run(path, "merge-base", "--is-ancestor", tracking, f"refs/heads/{branch}")
+        return PullResult(state, behind=code == 1)
+
     try:
         # An ignored folder inside another checkout would make git act on that parent checkout.
         code, top = run(path, "rev-parse", "--show-toplevel")
         if code:
-            return f"skipped: not a git checkout: {top}"
+            return PullResult(f"skipped: not a git checkout: {top}")
         if Path(top).resolve() != Path(path).resolve():
-            return f"skipped: {path} is inside the checkout at {top}"
-        if reason := _skip_reason(path, branch, run):
-            return f"skipped: {reason}"
+            return PullResult(f"skipped: {path} is inside the checkout at {top}")
+        reason = _skip_reason(path, branch, run)
         # An explicit refspec with an empty refmap: remote.origin.fetch could leave origin/<branch> stale
         # or force-update another local branch it maps the base to.
-        tracking = f"refs/remotes/origin/{branch}"
         code, out = run(path, *PINNED, "fetch", "--refmap=", "--no-tags", "--no-recurse-submodules", "origin",
                         f"+refs/heads/{branch}:{tracking}")
+        if reason:
+            return blocked(f"skipped: {reason}")
         if code:
-            return f"failed: fetch: {out}"
+            return blocked(f"failed: fetch: {out}")
         # The fetch can take minutes: look again, so a branch switch or edit made meanwhile is not merged over.
         if reason := _skip_reason(path, branch, run):
-            return f"skipped: {reason}"
+            return blocked(f"skipped: {reason}")
         # Clear the branch's mergeOptions and name the strategy, so a --squash or -s ours setting cannot apply.
         code, out = run(path, *PINNED, "-c", f"branch.{branch}.mergeOptions=", "merge", "--ff-only", "--no-squash",
                         "--no-autostash", "--no-overwrite-ignore", "--strategy=ort", tracking)
         if code:
-            return f"failed: merge --ff-only: {out}"
-        return "up to date" if out.startswith("Already up to date") else "fast-forwarded"
+            return blocked(f"failed: merge --ff-only: {out}")
+        return PullResult("up to date" if out.startswith("Already up to date") else "fast-forwarded")
     except (OSError, subprocess.TimeoutExpired) as error:
-        return f"failed: {type(error).__name__}: {error}"
+        return PullResult(f"failed: {type(error).__name__}: {error}")

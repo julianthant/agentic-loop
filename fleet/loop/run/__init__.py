@@ -3,6 +3,7 @@
 from functools import partial
 from threading import Lock
 from time import time
+from uuid import uuid4
 
 from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
 from fleet.accounts.usage import check_accounts, configured_usage
@@ -18,7 +19,7 @@ from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.release import release
 from fleet.loop.run.seating import dispatch_seat, seatable
 from fleet.loop.run.sweeps import check_sweep
-from fleet.store import DecisionsStore, Lease, LeaseSession, StoreError, open_project
+from fleet.store import Decision, DecisionsStore, Lease, LeaseSession, StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
 
 INTERVAL = 60
@@ -47,6 +48,7 @@ class Loop:
         self.log = log
         self.pull = pull
         self._pulls = {}  # repository to the pull outcomes no check has reported yet
+        self._pull_blockers = {}
         self._pulls_lock = Lock()
         self._taken = {}  # repository to how many pull outcomes the running check has put in its result
         self.hosts_down = set()
@@ -212,8 +214,20 @@ class Loop:
 
         def work():
             outcome = self.pull(project.root, project.base_branch)
+            state = outcome.state
             with self._pulls_lock:
-                self._pulls.setdefault(project.repository, []).append(outcome)
+                self._pulls.setdefault(project.repository, []).append(state)
+            repo = project.repository
+            previous = self._pull_blockers.pop(repo, None)
+            decisions = DecisionsStore(self.accounts.path)
+            if state in ("fast-forwarded", "up to date"):
+                decisions.sync_pull(repo)
+            elif outcome.behind:
+                self._pull_blockers[repo] = state
+                if state == previous:
+                    decisions.sync_pull(repo, Decision(str(uuid4()), "pull", repo,
+                                                       f"Main checkout behind origin/{project.base_branch}",
+                                                       state, self.clock()))
         self._submit((project.repository, "pull"), work)
         return [{"repository": project.repository, "issue": 0, "role": "loop", "kind": "pull", "state": state}
                 for state in done if state.startswith(("skipped", "failed"))]

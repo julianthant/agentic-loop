@@ -101,3 +101,24 @@ class LeaseStoreTest(unittest.TestCase):
         self.assertEqual(reviewer.role, "reviewer")
         with self.assertRaises(LeaseNotFound):
             self.store.update_lease(42, "coder", dispatch="start", terminal="pane-one")
+
+    def test_spawned_reviewers_follow_the_coder_lease_and_are_marked_done_on_release(self):
+        self.add_lease()
+        reviewer = LeaseSession("review", "review-pane", "host-two", "seat-two", "route-two", "normal")
+        self.store.open_lease(42, "reviewer", repository="example/project", stage="Reviewing", session=reviewer,
+                              spawned_by={"dispatch": "start", "terminal": "pane-one"})
+        coder, _ = self.store.list_leases()
+        self.assertEqual(coder.spawned, [
+            {"dispatch": "review", "terminal": "review-pane", "host": "host-two", "done": False},
+        ])
+
+        successor = LeaseSession("successor", "next-pane", "host-one", "seat-one", "route-one", "normal")
+        self.store.replace_session(42, "coder", successor)
+        self.store.delete_lease(42, "reviewer")
+        with open_project(self.path) as reopened:
+            coder, = reopened.list_leases()
+        self.assertEqual(coder.session, successor)
+        self.assertEqual(coder.spawned, [
+            {"dispatch": "review", "terminal": "review-pane", "host": "host-two", "done": True},
+            {"dispatch": "start", "terminal": "pane-one", "host": "host-one", "done": True},
+        ])

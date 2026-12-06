@@ -14,6 +14,7 @@ SOL, OPUS = controls.SOL, controls.OPUS
 class HandoffTest(unittest.TestCase):
     setUp = controls.ControlsTest.setUp
     orca_at = controls.ControlsTest.orca_at
+    read_usage = controls.ControlsTest.read_usage
     fleet = controls.ControlsTest.fleet
     leases = controls.ControlsTest.leases
     live_workers = controls.ControlsTest.live_workers
@@ -50,7 +51,7 @@ class HandoffTest(unittest.TestCase):
         self.handoff()
         names = [name for name, _ in self.orca.calls]
         self.assertLess(len(names) - 1 - names[::-1].index("start_worker"), names.index("stop_worker"))
-        self.assertEqual(self.orca.calls[names.index("stop_worker")][1], {"dispatch": "ctx_1"})
+        self.assertEqual(self.orca.calls[names.index("stop_worker")][1], {"dispatch": "ctx_1", "terminal": "term_1"})
 
     def test_a_failed_successor_start_stops_nothing(self):
         before = self.coder()

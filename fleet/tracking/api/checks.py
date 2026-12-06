@@ -1,4 +1,4 @@
-"""Validate reports from the loop and its account checker."""
+"""Validate reports from the loop."""
 
 from math import isfinite
 

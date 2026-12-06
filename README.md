@@ -28,6 +28,8 @@ The [architecture rules and check commands](AGENTS.md) apply to each part. Ruff 
 
 Run `fleet serve PROJECT_ROOT [PROJECT_ROOT ...]` to serve GitHub data and lease state from
 one process. See the [tracking API](fleet/tracking/api/README.md) for setup, routes and the stream.
+For a red workflow run, read its jobs through `/api/jobs` and the first matching log lines
+for a failing job through `/api/job-errors`.
 The service reopens the `fleet loop` tab when the loop stops checking and wakes the orchestrator once
 per red staging or production run; `fleet install` writes its launchd entry. See [install](docs/install.md).
 
@@ -73,7 +75,8 @@ With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dis
   closes this session's tab (`--from`, default `ORCA_TERMINAL_HANDLE`).
 - `fleet review <sha> --db <project database>` (coder; `FLEET_DB` sets the default) starts the ticket's reviewer once task CI is green on that commit:
   the next model of the coder's tier, on the coder's host and worktree, in a tab titled
-  `#<n> reviewer · <model>`, with a reviewer lease for the commit. A live reviewer lease refuses a
+  `#<n> reviewer · <model>`, with a reviewer lease for the commit. The coder lease records the
+  spawned terminal. A live reviewer lease refuses a
   second start; a dead one is replaced in the same row. A commit with a verdict, or a UI ticket,
   starts nothing. After three FIX verdicts on the coder's tier since the last `Ruling:` it starts
   nothing and exits 3: it names the next tier to hand off to, or, when that tier would be `top` (or
@@ -86,19 +89,28 @@ With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dis
   `model_stop` on the Pro rows.
 - `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`
   with a `Tier:` line and the findings on the issue, texts the coder the comment link and deletes
-  the reviewer lease. `fleet verdict DIAGNOSIS --body-file <file>` (the advisor) posts
-  `Diagnosis: advice <k> at <sha>` with the cause, the fix plan and the tests that must fail first,
-  tells the coder to continue from it and deletes only the advisor lease. A rerun posts nothing
-  twice, and a later advice at the same SHA is a new round. A rerun posts and reports nothing twice.
+  the reviewer lease, marking its recorded terminal done. `fleet verdict DIAGNOSIS --body-file <file>`
+  (the advisor) posts `Diagnosis: advice <k> at <sha>` with the cause, the fix plan and the tests that
+  must fail first, tells the coder to continue from it and deletes only the advisor lease. A rerun posts
+  and reports nothing twice, and a later advice at the same SHA is a new round.
+- `fleet close-spawned <n> [--all]` closes the ticket's recorded, done terminals by handle, on
+  each terminal's original host. Only the current coder can run it. `--all` also closes live
+  spawned sessions. The ledger follows the coder lease across session replacements.
 - `fleet finish [--task-id <id>]` ends a ticket after its pull request merges. Until tracking
-  shows the merge it refuses and changes nothing. Then it deletes the session's coder lease,
+  shows the merge it refuses and changes nothing. It closes the coder's recorded terminals,
+  then deletes the session's coder lease,
   sets the card's Status to Done and clears Agent state (the claim), Agent and Step, and sends
-  one `worker_done` report through Orca. Last, it opens a terminal in the main checkout that
-  waits until Orca has closed the session's terminal and removes the worktree and its local
+  one `worker_done` report through Orca. It opens a terminal in the main checkout, then closes
+  its own session terminal. The terminal in the main checkout waits for that close and removes the worktree and its local
   branch. Finish cannot remove them itself: Orca refuses to remove a worktree from a terminal
   inside it. The terminal counts as closed when Orca no longer knows it or shows it as not
-  connected, and the wait gives up after an hour; `fleet cleanup --act` then removes what is left. A rerun completes a partial finish and does not repeat the report. Progress and
-  handoff files under `roadmap/tickets/<n>/` stay in place.
+  connected, and the wait gives up after an hour; `fleet cleanup --act` then removes what is left. A rerun completes a partial finish and does not repeat the report. When the project's
+  `fleet.toml` sets `work_dir`, finish also deletes `roadmap/tickets/<n>/`, the ticket's
+  `<work_dir>/evidence/<feature>/<lane>/` (feature and lane from the title `<feature> / <lane>: ...`) and,
+  once no other ticket of the feature is open, `<work_dir>/specs/<feature>.md`. Unset, it leaves them in place.
+  With `work_dir` set, each loop check also lists evidence folders of closed issues and loose paths in the
+  work folder (all but `operations.md`, `specs`, `evidence`, `handoffs`, `research` and `verify`) in its
+  `sweep` action. It deletes evidence closed more than 24 hours ago and only reports the loose paths The sweep matches only issues in tracking's recent page, so evidence of older closed issues stays.
 - `fleet cleanup [--branch <name>] [--act]` lists the worktrees whose branch has a merged pull
   request, as left by a session that died after its merge; `--act` removes them with their
   local branches. Either command removes a worktree only when its head is the merged pull
@@ -144,8 +156,8 @@ environment, so set those in the shell profile.
   `normal`; a missing line is `normal`. With no `Kind:` line, a line that opens with `UI` makes
   the ticket Kind ui (Claude routes, no reviewer) and `docs` makes it Kind docs. Any other line, such as `research`, starts nowhere: the
   loop and `fleet start` report `waiting: unknown tier '<line>'; the tiers are ...`.
-- `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, stops the
-  old one and raises `restarts`, leaving one live coder. It refuses a ticket with no coder.
+- `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, transfers
+  the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the tier or route on the lease (a route
   also on the card's Agent field), then restarts the coder on it.
 - `fleet plan start --issue <n>` starts a planner on `roles.planner`.
@@ -236,7 +248,7 @@ commands in short-lived paired terminals and verifies their receipts. To use non
 for a host's account commands, explicitly set `ssh_alias` on its machine entry.
 `worker-start --on` uses the paired environment and keeps the worker in the coordinator's Run.
 Each ping checks both the runtime and the account route. A claimed start or restart waits for an
-unreachable host to recover. The account check runs every 5 minutes or when requested.
+unreachable host to recover. Each loop check and each seat choice reads Orca's account usage once, just in time.
 
 Remote workers keep progress in their ticket worktree. Their `fleet lease update` posts to
 `/api/leases` using the dispatch and terminal from that session. Set `FLEET_API_TOKEN` and a
@@ -282,7 +294,7 @@ keys has no thresholds.
 
 A refused seat names the account and the threshold, as in `waiting: <route>: <account>: one
 session at 5-hour 87% >= 85%`. When an account crosses its `one_session` threshold while it runs
-more sessions, each loop check keeps the oldest and texts every other one to finish its step and
+more sessions, each loop check keeps the oldest of each model family whose windows crossed it and texts every other one to finish its step and
 run `fleet handoff`, which starts the successor on the first free route of the lease's tier. With
 no free route the handoff waits: the session stops working, the ticket rests, and the loop texts
 it again once a seat frees. A resting session still answers the 10-minute lease prompt with
@@ -299,8 +311,8 @@ the accounts over the threshold and records a `move` action per session being mo
 API and follows its stream; the project switcher picks the project. Milestone names and order come
 from the API.
 
-- Header: **Check loop** (it names the loop only when the loop is down or paused), **Refresh
-  accounts** (a fresh usage read), the countdown to the next GitHub read and whether the stream
+- Header: **Check loop** (it names the loop only when the loop is down or paused), **Usage**
+  (the reading the last pick used, with its Orca age), the countdown to the next GitHub read and whether the stream
   is live; below it, counts of tickets in flight, needing you,
   blocked, available and held, total tickets and tickets remaining (across all milestones), open issues and strays.
 - **Who** column: the newest lease on two lines, role and short model on top, then account, host,

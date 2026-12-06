@@ -28,6 +28,7 @@ class Project:
     release_workflow: str | None = None
     staging_branch: str | None = None
     production_branch: str | None = None
+    pr_ci_workflow: str | None = None
 
     def describe(self):
         return {key: value for key, value in vars(self).items() if key != "database"}
@@ -40,7 +41,7 @@ class Tracking:
         self.events = Events()
         self.cards = Cards()
         self.lease_locks = {repo: Lock() for repo in self.projects}
-        self._check_locks = {kind: Lock() for kind in ("loop", "accounts")}
+        self._check_locks = {kind: Lock() for kind in ("loop",)}
         self.card_writer = card_writer
         self.accounts = AccountsStore(accounts_database) if accounts_database is not None else None
         self.decisions = DecisionsStore(accounts_database) if accounts_database is not None else None
@@ -122,6 +123,10 @@ class Tracking:
         if route == "issues" and number is not None:
             return self.issue(repo, number)
         self.project(repo)
+        if route == "jobs":
+            return self.poller.jobs(repo, number)
+        if route == "job-errors":
+            return self.poller.job_errors(repo, number)
         sources = self.poller.snapshot(repo)
         if route != "issues":
             return sources[route]
@@ -143,12 +148,11 @@ class Tracking:
 
     def check_state(self, kind):
         if self.accounts is None:
-            return {"request_id": 0, "pending": False, "result": None}
-        state = self.accounts.check_state(kind)
-        if kind == "accounts":
-            state |= {"last_checked_at": self.accounts.last_checked_at(),
-                      "usage": [asdict(row) for row in self.accounts.list_accounts()]}
-        return state
+            return {"last_checked_at": None, "usage": []} if kind == "accounts" else {"request_id": 0, "pending": False, "result": None}
+        if kind == "accounts":  # the last reading a pick took; reading never triggers a read
+            return {"last_checked_at": self.accounts.last_checked_at(),
+                    "usage": [asdict(row) for row in self.accounts.list_accounts()]}
+        return self.accounts.check_state(kind)
 
     def decision_list(self):
         return [] if self.decisions is None else [asdict(row) for row in self.decisions.list_decisions()]

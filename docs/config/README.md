@@ -15,11 +15,13 @@ Fleet reads two files.
 | `board` | yes | GitHub Project number |
 | `base_branch` | yes | branch that task PRs target |
 | `task_ci_workflow` | yes | workflow that checks task branches |
+| `pr_ci_workflow` | no | workflow that checks `fix/*`, `chore/*` and `hotfix/*` branches; `fleet review` accepts it as well as `task_ci_workflow` |
 | `release_workflow` | yes | workflow that releases |
 | `staging_branch` | yes | staging branch |
 | `production_branch` | yes | production branch |
 | `hosts.<name>.checkout` | yes, one host at least | checkout path on that host; relative paths start at the host's home |
 | `size_ceilings` | no | project file that lists file size ceilings |
+| `work_dir` | no | task-material folder inside the project, such as `.work`; unset turns off finish cleanup and the loop sweep |
 
 ## config.toml
 
@@ -44,8 +46,11 @@ coder keeps its tier. Fable stays on Max accounts through `model_stop` on the Pr
 
 ### Account usage
 
-`fleet accounts check` refreshes the configured accounts once and records them in
-`accounts.sqlite3` in the machine configuration directory. Account reports stay in that database.
+Fleet reads `orca account list` on every configured host at each seat choice (`fleet start`,
+`restart`, `reroute`, `review`, `plan`, `handoff` and each loop check) and picks from that reading;
+there is no periodic checker. The last reading is kept in `accounts.sqlite3` in the machine
+configuration directory, where the Usage popover shows it. A reading older than 15 minutes, or a
+failed read, makes the account unavailable as `usage stale: <age>`.
 
 Set `accounts.local_host` to the name used for the current host in account lists. It defaults
 to `local`. Other names in each account's `hosts` list are SSH aliases. Remote reads require
@@ -80,7 +85,7 @@ Each `limits.<account>` table configures seating limits for that account key:
   `weekly`, applying at or above the percentage, or `session_above` / `weekly_above`, applying
   strictly above it. `stop = { session = 95 }` starts no new session; `model_stop =
   { "<model>" = { weekly = 90 } }` treats that model as unavailable; `one_session` keeps one live
-  session on the account, across every model family, and the loop texts the others to hand off.
+  session per model family on the account (a family's own windows decide), and the loop texts that family's others to hand off.
   Per plan: Claude Pro, Codex Plus and Antigravity `{ session = 85, weekly_above = 90 }`; Grok
   `{ weekly_above = 94 }`; Claude Max (`sessions = 10`) and Codex Pro Lite
   `{ session = 94, weekly = 96 }`.

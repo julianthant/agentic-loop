@@ -1,9 +1,9 @@
 """fleet finish: after the PR merges, end the ticket and remove what its coder used.
 
 It refuses, changing nothing, until tracking shows the ticket's pull request merged. Then it deletes
-this session's lease row, sets the card Done and clears its Agent state (the claim), Agent and Step,
-sends the one final report, and opens a terminal in the main checkout that removes the worktree and
-branch once Orca has released this session's terminal. Every step is safe to repeat.
+this session's lease row after closing its spawned terminals, sets the card Done and clears its
+Agent state (the claim), Agent and Step, and sends the one final report. A terminal in the main
+checkout removes the worktree and branch after this session's terminal closes.
 """
 
 import os
@@ -12,9 +12,11 @@ import sys
 from pathlib import Path
 
 from fleet.cli.cleanup import leftovers, sample
+from fleet.cli.close_spawned import close_spawned
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.cli.watch import FLEET
-from fleet.config.project import ConfigError
+from fleet.config.project import ConfigError, load_project
+from fleet.finish import remove_material
 from fleet.github.client import GitHub, GitHubError
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import retry_id
@@ -36,19 +38,22 @@ def run(args):
     where = {"repo": args.repo, "number": args.issue}
     orca = Orca(timeout=60)
     try:
-        pull = api("issues", **where)["data"].get("pull_request") or {}
+        issue = api("issues", **where)["data"]
+        pull = issue.get("pull_request") or {}
         if not (pull.get("merged_at") or pull.get("state") == "MERGED"):
             return fail(f"#{args.issue} has no merged pull request; nothing changed")
         branch = (pull.get("head") or {}).get("ref")
         if not branch:
             return fail(f"tracking has no details of pull request #{pull.get('number')} yet; nothing changed")
         worktrees = leftovers(orca, args.repo, branch)
+        close_spawned(orca, issue.get("leases", ()), owner, include_live=True, allow_missing=True)
         # The lease delete proves this session owns the ticket before its card changes.
         api("leases", {"action": "delete", "role": "coder", **owner}, **where)
         for field, value in CARD:
             api("cards", {"field": field, "value": value}, **where)
         remote = delete_remote(args.repo, branch, (pull.get("head") or {}).get("sha"))
-    except (TrackingError, OrcaError, GitHubError, ConfigError) as error:
+        remove_work(args.repo, args.issue)
+    except (TrackingError, OrcaError, GitHubError, ConfigError, OSError) as error:
         return fail(str(error))
     kept = [f"kept {row['path']}: head {row['head'][:7]} is not on GitHub" for row in worktrees if not row["proven"]]
     body = (f"Pull request #{pull['number']} merged as {pull.get('merge_commit_sha') or 'a merge commit'}; "
@@ -62,10 +67,23 @@ def run(args):
                   "--retry-request", retry_id(f"fleet-finish:{args.repo}#{args.issue}:{owner['dispatch']}"))
         if worktrees and not kept:
             remover(orca, args.repo, branch, owner["terminal"])
+        print(body, flush=True)
+        orca.close_terminal(owner["terminal"])
     except OrcaError as error:
         return fail(str(error))
-    print(body)
     return 1 if kept else 0
+
+
+def remove_work(repo, number):
+    """Remove the ticket's progress folder and evidence, and the feature's spec after its last ticket."""
+    root = Path(os.environ.get("FLEET_PROJECT") or ".")
+    work_dir = load_project(root).get("work_dir") if (root / "fleet.toml").is_file() else None
+    if work_dir:
+        title = api("issues", repo=repo, number=number)["data"].get("title") or ""
+        sample = api("issues", repo=repo)
+        if sample.get("stale") or not isinstance(sample.get("data"), list):
+            raise TrackingError(f"tracking has no fresh issues for {repo}; rerun fleet finish")
+        remove_material(root, work_dir, number, title, sample["data"])
 
 
 def delete_remote(repo, branch, merged_head):

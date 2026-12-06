@@ -7,7 +7,8 @@ from dataclasses import asdict
 from time import time
 
 from fleet.accounts.pick import LEASE_DEAD_AGE, pick_seat
-from fleet.cli.review import accounts, lease, trusted, worktree
+from fleet.accounts.usage import check_accounts
+from fleet.cli.review import lease, trusted, worktree
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
@@ -54,9 +55,12 @@ def advise(args, owner):
     commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     projects = api("projects")
     top = "top"
+    store = AccountsStore(config_dir() / "accounts.sqlite3")
+    check_accounts(store, machine)  # the pick uses Orca's usage as of now
+    now = time()
     seat = pick_seat(
-        top, ticket_kind(issue.get("body")), "reviewer", machine["tiers"], accounts(api("accounts").get("usage") or []),
-        [lease(row) for p in projects for row in api("leases", repo=p["repository"])], now=time(),
+        top, ticket_kind(issue.get("body")), "reviewer", machine["tiers"], store.list_accounts(now=now),
+        [lease(row) for p in projects for row in api("leases", repo=p["repository"])], now=now,
         limits=machine["limits"], host=coder["session"]["host"], coder_route=coder["session"]["route"],
     )
     if seat.route is None and not seat.wait_reasons:
@@ -65,7 +69,6 @@ def advise(args, owner):
         return fail("no free advisor route: " + "; ".join(seat.wait_reasons))
     seat = Seat(seat.account.host, seat.account.account, seat.route, top)
     attempt = old["restarts"] + 1 if old else 0
-    store = AccountsStore(config_dir() / "accounts.sqlite3")
     started = launch_worker(
         Orca(environment="local", timeout=60), store, machine, seat, run=require_run(store), worktree=str(worktree()),
         brief=brief(repo, number, commit, args.db, args.reason, advice), title=f"#{number} advisor",

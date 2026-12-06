@@ -11,9 +11,9 @@ export type LoopState = Omit<Check, 'result'> & { result: LoopResult | null }
 export type Window = { name: string; used_percent: number; resets_at: number | null }
 export type Usage = {
   key: { host: string; agent: string; account: string }; available: boolean; reason: string | null
-  windows: Window[]; quota_until: number | null
+  windows: Window[]; observed_at: number | null; quota_until: number | null
 }
-export type AccountsState = Check & { last_checked_at: number | null; usage: Usage[] }
+export type AccountsState = { last_checked_at: number | null; usage: Usage[] }
 export type Run = { id: number; name: string; head_branch: string; status: string; conclusion: string | null; event: string; html_url?: string; created_at: string }
 export type ProjectInfo = { repository: string; staging_branch?: string | null; production_branch?: string | null }
 // One mail item the loop forwarded to the orchestrator: a question or a failed final report.

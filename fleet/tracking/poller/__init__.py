@@ -1,11 +1,13 @@
 """Per-project scheduling and snapshots for GitHub reads."""
 
+from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from http.client import HTTPException
 from threading import Lock, Thread
 from time import time
 
+from .cards import CardScan
 from .details import CARD_FIELD, IssueDetails
 from .quota import PollUnavailable, Quota
 from .rest import RepositoryReads
@@ -15,8 +17,10 @@ __all__ = ["GitHubTransport", "Poller", "Response"]
 
 INTERVAL = 3
 SLOW_INTERVAL = 12
+CARD_SCAN_INTERVAL = 30
 STALE_AFTER = 30
 SOURCES = ("issues", "pulls", "heads", "runs", "milestones")
+READ_ERRORS = (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError)
 
 
 @dataclass(frozen=True)
@@ -41,9 +45,13 @@ class ProjectPoll:
         self.reads = RepositoryReads(project, transport, quota)
         self.demand = RepositoryReads(project, transport, quota)
         self.demand_lock = Lock()
+        self.job_samples = OrderedDict()
+        self.log_samples = OrderedDict()
         self.card_requests = {}
         self.card_revision = 0
         self.details = IssueDetails(project, transport, quota)
+        self.card_scan = CardScan(project, transport, quota)
+        self.scan_at = now + CARD_SCAN_INTERVAL
         self.samples = {source: Sample() for source in (*SOURCES, "issue_details")}
         self.next_at = now
         self.poll_lock = Lock()
@@ -57,6 +65,12 @@ class ProjectPoll:
     def publish(self, **samples):
         with self.state_lock:
             self.samples.update(samples)
+
+    def invalidate_card(self, number):
+        with self.state_lock:
+            self.card_revision += 1
+            self.card_requests[number] = self.card_revision
+            return self.card_revision
 
     def scheduled_at(self):
         with self.state_lock:
@@ -93,17 +107,38 @@ class Poller:
         with project.demand_lock:
             return project.demand.comments(number)
 
+    def jobs(self, repository, run_id):
+        project = self._projects[repository]
+        return self._job_sample(project, project.job_samples, run_id, project.demand.jobs)
+
+    def job_errors(self, repository, job_id):
+        project = self._projects[repository]
+        return self._job_sample(project, project.log_samples, job_id, project.demand.job_errors, once=True)
+
+    def _job_sample(self, project, samples, number, read, *, once=False):
+        with project.demand_lock:
+            before = samples.get(number, Sample())
+            if once and before.last_good_at is not None:
+                samples.move_to_end(number)
+                return before.snapshot(self._clock())
+            try:
+                sample = Sample(read(number), self._clock())
+            except READ_ERRORS as error:
+                message = str(error) if isinstance(error, PollUnavailable) else type(error).__name__
+                return replace(before, error=message).snapshot(self._clock())
+            samples[number] = sample
+            samples.move_to_end(number)
+            if len(samples) > 128:
+                samples.popitem(last=False)
+            return sample.snapshot(self._clock())
+
     def card_field(self, item, field):
         return self._quota.request("graphql", lambda: self._transport.graphql(
             CARD_FIELD, {"item": item, "field": field}
         ))
 
     def invalidate_card(self, repository, number):
-        project = self._projects[repository]
-        with project.state_lock:
-            project.card_revision += 1
-            project.card_requests[number] = project.card_revision
-            return project.card_revision
+        return self._projects[repository].invalidate_card(number)
 
     def status(self):
         budgets = self._quota.status()
@@ -143,6 +178,10 @@ class Poller:
                 project.publish(**{source: self._read(project, source)})
             detail_sample = project.samples["issue_details"]
             if issues.last_good_at is not None:
+                if start >= project.scan_at:
+                    project.scan_at = start + CARD_SCAN_INTERVAL
+                    for number in project.card_scan.changed():
+                        project.invalidate_card(number)
                 with project.state_lock:
                     requested = dict(project.card_requests)
                 data, error = project.details.refresh(issues.data, requested)
@@ -169,7 +208,7 @@ class Poller:
     def _read(self, project, source):
         try:
             data = getattr(project.reads, source)()
-        except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError) as error:
+        except READ_ERRORS as error:
             before = project.samples[source]
             message = str(error) if isinstance(error, PollUnavailable) else type(error).__name__
             return Sample(before.data, before.last_good_at, message)

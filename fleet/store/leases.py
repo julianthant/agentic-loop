@@ -1,6 +1,6 @@
 import sqlite3
 from contextlib import closing, contextmanager
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, field
 from time import time
 
 
@@ -25,6 +25,29 @@ CREATE TABLE leases (
     PRIMARY KEY (issue, role)
 )
 """
+
+SPAWNED_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS spawned (
+        issue INTEGER NOT NULL,
+        dispatch TEXT NOT NULL,
+        terminal TEXT NOT NULL,
+        host TEXT NOT NULL,
+        done INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (issue, dispatch)
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS lease_handover AFTER UPDATE OF dispatch ON leases
+    WHEN OLD.dispatch != NEW.dispatch
+    BEGIN
+        INSERT OR IGNORE INTO spawned (issue, dispatch, terminal, host, done)
+        SELECT OLD.issue, OLD.dispatch, OLD.terminal, OLD.host, 1 WHERE OLD.role = 'coder';
+        UPDATE spawned SET done = 1 WHERE issue = OLD.issue AND dispatch = OLD.dispatch;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS lease_release AFTER DELETE ON leases
+    BEGIN
+        UPDATE spawned SET done = 1 WHERE issue = OLD.issue AND dispatch = OLD.dispatch;
+        DELETE FROM spawned WHERE issue = OLD.issue AND OLD.role = 'coder';
+    END""",
+)
 
 
 class StoreError(RuntimeError):
@@ -66,6 +89,7 @@ class Lease:
     updated_at: float
     prompted_at: float | None
     age_seconds: float
+    spawned: list[dict] = field(default_factory=list)
 
 
 @contextmanager
@@ -89,6 +113,8 @@ def open_project(path, *, clock=time):
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 elif version != SCHEMA_VERSION:
                     raise StoreError(f"Unsupported project database schema version {version}.")
+                for statement in SPAWNED_SCHEMA:
+                    connection.execute(statement)
             yield ProjectStore(connection, clock)
     except sqlite3.Error as error:
         raise StoreError(f"Project database error: {error}") from error
@@ -113,7 +139,7 @@ class ProjectStore:
                 raise SessionMismatch(f"Current session does not own the lease for issue {issue} ({role}).")
             yield row["commit"]
 
-    def open_lease(self, issue, role, *, repository, stage, session, commit=None):
+    def open_lease(self, issue, role, *, repository, stage, session, commit=None, spawned_by=None):
         now = self._clock()
         with self._connection:
             result = self._connection.execute(
@@ -128,6 +154,8 @@ class ProjectStore:
             )
             if not result.rowcount:
                 raise LeaseExists(f"Lease already exists for issue {issue} ({role}).")
+            if spawned_by is not None:
+                self._record_spawned(issue, session, spawned_by)
 
     def update_lease(self, issue, role, *, dispatch, terminal):
         with self._connection:
@@ -149,11 +177,28 @@ class ProjectStore:
     def mark_prompted(self, issue, role):
         self._change(issue, role, "prompted_at = COALESCE(prompted_at, ?)", (self._clock(),))
 
-    def replace_session(self, issue, role, session):
-        self._change(
-            issue, role, "dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?",
-            astuple(session),
+    def replace_session(self, issue, role, session, *, spawned_by=None):
+        with self._connection:
+            if spawned_by is not None:
+                self._record_spawned(issue, session, spawned_by)
+            self._change(
+                issue, role, "dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?",
+                astuple(session),
+            )
+
+    def _record_spawned(self, issue, session, owner):
+        # This write is in the same transaction as the spawned lease's open or replacement.
+        self._connection.execute(
+            """INSERT INTO spawned (issue, dispatch, terminal, host)
+            SELECT issue, ?, ?, ? FROM leases WHERE issue = ? AND role = 'coder' AND dispatch = ? AND terminal = ?
+            ON CONFLICT(issue, dispatch) DO NOTHING""",
+            (session.dispatch, session.terminal, session.host, issue, owner["dispatch"], owner["terminal"]),
         )
+        coder = self._connection.execute(
+            "SELECT dispatch, terminal FROM leases WHERE issue = ? AND role = 'coder'", (issue,),
+        ).fetchone()
+        if coder is None or tuple(coder) != (owner["dispatch"], owner["terminal"]):
+            raise SessionMismatch(f"Current session does not own the coder lease for issue {issue}.")
 
     def set_stage(self, issue, role, stage, commit):
         self._change(issue, role, 'stage = ?, "commit" = ?', (stage, commit))
@@ -171,8 +216,14 @@ class ProjectStore:
 
     def list_leases(self):
         rows = self._connection.execute("SELECT * FROM leases ORDER BY issue, role").fetchall()
+        spawned = {}
+        for row in self._connection.execute("SELECT * FROM spawned ORDER BY rowid"):
+            issue, dispatch, terminal, host, done = row
+            spawned.setdefault(issue, []).append(
+                {"dispatch": dispatch, "terminal": terminal, "host": host, "done": bool(done)}
+            )
         now = self._clock()
-        return [_lease(row, now) for row in rows]
+        return [_lease(row, now, spawned.get(row["issue"], []) if row["role"] == "coder" else []) for row in rows]
 
     def _change(self, issue, role, assignment, values):
         with self._connection:
@@ -183,9 +234,9 @@ class ProjectStore:
                 raise LeaseNotFound(f"No lease for issue {issue} ({role}).")
 
 
-def _lease(row, now):
+def _lease(row, now, spawned):
     fields = dict(row)
     session = LeaseSession(**{
         name: fields.pop(name) for name in ("dispatch", "terminal", "host", "account", "route", "tier")
     })
-    return Lease(**fields, session=session, age_seconds=max(0, now - fields["updated_at"]))
+    return Lease(**fields, session=session, age_seconds=max(0, now - fields["updated_at"]), spawned=spawned)

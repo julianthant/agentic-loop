@@ -2,7 +2,7 @@
 
 Run `fleet serve PROJECT_ROOT [PROJECT_ROOT ...]`. Each root needs a `fleet.toml` and an
 ignored `roadmap/` directory. The service uses `roadmap/project.sqlite3` for that project's
-leases and the machine's `accounts.sqlite3` for account readings, force-check requests and
+leases and the machine's `accounts.sqlite3` for account readings (the last one a pick took), loop check requests and
 results. Set `GH_TOKEN` or `GITHUB_TOKEN` with read access to the configured repositories
 and Projects boards and write access to their card fields.
 
@@ -24,14 +24,22 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/milestones?repo=…` | Milestone sample keyed by number |
 | `/api/pulls?repo=…` | Pull request sample keyed by number |
 | `/api/runs?repo=…` | Workflow run sample keyed by ID |
+| `/api/jobs?repo=…&number=…` | Job list sample for the run ID's current attempt, with each job's status, conclusion and ID |
+| `/api/job-errors?repo=…&number=…` | Job log sample with up to 40 matching lines in log order, with ANSI escapes removed. Pass the job ID. |
 | `/api/heads?repo=…` | Branch head sample keyed by branch name |
 | `/api/leases?repo=…` | Lease rows with session (dispatch, terminal, host, account, route, tier), stage, age and restart count. Optionally filter by `number` |
 | `/api/status` | GitHub budgets, next poll time by project and source ages, staleness and errors |
 | `/api/loop` | Loop check request and latest result |
-| `/api/accounts` | Account check request and latest result, account usage and last checker pass |
+| `/api/accounts` | The last usage reading a pick took: per-account windows, Orca `observed_at`, Fleet's verdict and `last_checked_at` |
 | `/api/events` | Server-sent change events |
 
 Poll samples contain `data`, `last_good_at`, `age_seconds`, `stale` and `error`.
+After a GitHub jobs API server error, the jobs route retries with smaller pages and then
+uses the commit's latest Actions check runs for that workflow run if the retry fails.
+The fallback supplies job IDs and conclusions, with empty step lists. Successful log
+samples are cached by job ID in memory, up to 128 per repository, and age from the initial
+fetch. Use these authenticated routes to read CI errors within the shared REST budget.
+
 The issue list covers all open records and up to 100 recently updated records. A numbered
 read can retrieve an issue outside the list. A linked open pull request takes precedence
 when several are linked. Each issue carries GitHub's `type` object (`{"name": "Task"}`), or `null`
@@ -47,11 +55,10 @@ or force-check conflicts return 409.
 | --- | --- |
 | `/api/cards?repo=…&number=…` | `{"field":"stage","value":"Coding"}` sets a field and returns the updated card. Fields are `status`, `stage`, `step`, `agent` and `area`. Use `null` to clear a field. |
 | `/api/leases?repo=…&number=…` | A lease action, documented below. Returns the affected lease or `null` after deletion. |
-| `/api/loop/check`, `/api/accounts/check` | `{}` requests a check. Returns 202 with a durable `request_id`, `pending` and latest `result`. A repeat while pending returns the same request. |
+| `/api/loop/check` | `{}` requests a check. Returns 202 with a durable `request_id`, `pending` and latest `result`. A repeat while pending returns the same request. |
 | `/api/loop/result` | `checked_at`, `next_check_at`, `actions` (objects) and `hosts_down` (strings), plus `request_id` for a forced check. Returns the updated request and result. |
-| `/api/accounts/result` | `checked_at` and `request_id` for a forced check. Returns the updated request and result. |
 
-The loop and account checker can consume pending requests from the read routes, the stream
+The loop can consume pending requests from the read routes, the stream
 or the shared account store. A result acknowledges only the request it carries.
 
 Lease requests take `action` and `role` (`coder`, `reviewer` or `advisor`). The `open` action
@@ -70,7 +77,7 @@ Each subsequent event has a resource name and JSON with `repository` and `data`.
 The `card` event also includes `number`. Its payload is the updated card, available
 immediately after GitHub confirms the write. The next successful post-write card read
 supersedes the local projection. Lease and forced-check changes made through the API
-also publish immediately, via `leases`, `loop_check` and `accounts_check`.
+also publish immediately, via `leases` and `loop_check`.
 
 The service emits changed issue lists, leases, milestones, pull requests, runs, heads,
 loop and account state, and status as it observes them. Use the numbered issue route

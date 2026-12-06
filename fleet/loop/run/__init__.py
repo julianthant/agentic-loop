@@ -5,15 +5,17 @@ from functools import partial
 from threading import Lock
 from time import time
 
-from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
-from fleet.accounts.usage import check_if_due
-from fleet.loop.decide import decide
+from fleet.accounts.pick import SeatPick, account_limit, extra_sessions, pick_seat
+from fleet.accounts.usage import check_accounts, hold_for_quota
+from fleet.loop.decide import DEAD_AGE, Action, decide
 from fleet.loop.mail import check_mail
 from fleet.loop.run import actions
-from fleet.loop.run.actions import Project, Seat
+from fleet.loop.run.actions import QUOTA_HOLD, Project, Seat
 from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
 from fleet.loop.run.jobs import Jobs
+from fleet.loop.work import sweep
 from fleet.store import DecisionsStore, Lease, LeaseSession, StoreError, open_project
+from fleet.store.accounts import AccountKey
 
 INTERVAL = 60
 POLL = 1
@@ -22,8 +24,12 @@ __all__ = ["INTERVAL", "Loop", "Project"]
 
 
 class Loop:
-    def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print):
-        """orcas maps each host name to its Orca adapter; accounts is the machine's AccountsStore."""
+    def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print,
+                 read_usage=None):
+        """orcas maps each host name to its Orca adapter; accounts is the machine's AccountsStore.
+
+        read_usage reads Orca's account usage into accounts once, at the start of every check."""
+        self.read_usage = read_usage or partial(check_accounts, accounts, machine)
         self.local_host = machine["accounts"].get("local_host", "local")
         self.projects = list(projects)
         self.tracking = tracking
@@ -39,6 +45,8 @@ class Loop:
         self._hosts_lock = Lock()
         self.next_check_at = 0
         self._tried_request = 0
+        self._sweeps = {}  # repository to the sweep results no check has reported yet
+        self._sweeps_lock = Lock()
         self._in_flight = {}  # job key to the seat its start or restart takes
         self._moves = {}  # dispatch of a session told to hand off to whether a seat was free at the last check
         self._last_calls = set()  # dispatches of kept sessions told to write their handoff at 98%
@@ -53,9 +61,6 @@ class Loop:
                 if pending and pending != self._tried_request or self.clock() >= self.next_check_at:
                     self._tried_request = pending or self._tried_request
                     self.check(pending)
-                accounts = self.accounts.check_state("accounts")
-                if accounts["pending"]:
-                    self.jobs.submit(("accounts",), partial(self._accounts_job, accounts))
             except Exception as error:  # the loop outlives any one check
                 self.log(f"fleet loop: check failed: {type(error).__name__}: {error}")
                 self.next_check_at = self.clock() + INTERVAL
@@ -67,7 +72,7 @@ class Loop:
         self.next_check_at = now + INTERVAL
         for host, orca in self.orcas.items():
             self.jobs.submit(("ping", host), partial(self._ping, host, orca))
-        self._check_accounts()
+        self.read_usage()  # just in time: every pick in this check uses this one reading
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), partial(check_mail, self.orcas[self.local_host],
                                                 DecisionsStore(self.accounts.path), self.log))
@@ -96,15 +101,19 @@ class Loop:
             elif lease.session.host not in self._down() and lease.session.host in self.orcas:
                 # It no longer has to move but may be resting on the hand-off text; forget it once told.
                 self.jobs.submit(("resume", dispatch), partial(self._resume, self.orcas[lease.session.host], lease))
-        records = []
+        records, prepared = [], []
         for project in self.projects:
             if project.repository not in project_leases:
                 continue
             try:
-                rows = self.tracking.issues(project.repository)
+                prepared.append((project, self.tracking.issues(project.repository)))
             except TrackingError as error:
                 self.log(f"fleet loop: {error}")
-                continue
+        # Workers stopped by a limit move first, so none waits behind new work for a seat.
+        for project, rows in prepared:
+            records += self._switch_limited(project, rows, project_leases[project.repository], seats, accounts, now)
+        accounts = self.accounts.list_accounts(now=now)  # a limit seen on a screen is now held
+        for project, rows in prepared:
             records += self._check_project(project, rows, project_leases[project.repository], seats, accounts,
                                            moves, last_calls, now)
         with self._hosts_lock:
@@ -117,6 +126,65 @@ class Loop:
             result["request_id"] = request_id
         self.accounts.record_check("loop", result)
         return result
+
+    def _switch_limited(self, project, rows, leases, seats, accounts, now):
+        """Restart each live coder whose account is at its limit, or whose screen shows the limit stop, elsewhere."""
+        if self.paused:
+            return []
+        entries = {}
+        for row in rows:
+            ticket, info = read_ticket(row, self.machine["tiers"])
+            entries[ticket.issue] = (ticket, info)
+        records = []
+        for lease in leases:
+            ticket, info = entries.get(lease.issue, (None, None))
+            session = lease.session
+            if (lease.role != "coder" or ticket is None or not ticket.open or now - lease.updated_at >= DEAD_AGE
+                    or session.host in self._down() or session.host not in self.orcas or session.host not in project.hosts):
+                continue
+            account = next((a for a in accounts if a.key == AccountKey(session.host, session.route.split("/")[0],
+                                                                         session.account)), None)
+            reason = account and account_limit(account, session.route, now)
+            if not reason and actions.limit_stopped(self.orcas[session.host], lease):
+                reason = "usage-limit stop on the session"
+                if account:
+                    hold_for_quota(self.accounts, account.key, resets_at=now + QUOTA_HOLD, now=now)
+                    account = next(a for a in self.accounts.list_accounts(now=now) if a.key == account.key)
+                    accounts = [account if a.key == account.key else a for a in accounts]
+            if reason:
+                records.append(self._switch(project, lease, info, reason, seats, accounts, now))
+        return records
+
+    def _switch(self, project, lease, info, reason, seats, accounts, now):
+        session = lease.session
+        action = Action("restart", lease.issue, "coder", lease.restarts + 1, session.tier)
+        key = (project.repository, "restart", lease.issue, "coder", action.attempt)
+        record = {"repository": project.repository, "issue": lease.issue, "role": "coder", "kind": "switch",
+                  "attempt": action.attempt, "tier": session.tier, "account": session.account}
+        if (state := self.jobs.state(key)) != "idle":
+            return {**record, "state": state}
+        if lease.stage == "Merging" and actions.pr_mid_merge(project.repository, info.branch):
+            return {**record, "state": "waiting: mid-merge"}
+        others = [seat for seat in seats if seat is not lease]
+        # The worktree lives on the lease's host, so the new seat is on it too.
+        pick = pick_seat(session.tier, info.kind, "coder", self.machine["tiers"],
+                         [a for a in accounts if a.key.host == session.host], others, now=now,
+                         limits=self.machine["limits"])
+        if pick.route is None:
+            return {**record, "state": f"waiting: {reason}; " + "; ".join(pick.wait_reasons)}
+        seat = Seat(session.host, pick.account.account, pick.route, session.tier)
+        held = Lease(lease.issue, "coder", project.repository, "Coding", None,
+                     LeaseSession("pending", "pending", seat.host, seat.account, seat.route, seat.tier),
+                     0, now, now, None, 0)
+        seats[:] = [*others, held]
+        self._in_flight[key] = held
+
+        def switch():
+            actions.record_switch(self.accounts, project, lease, reason, seat, now, local=session.host == self.local_host)
+            actions.restart(self.orcas[session.host], self.orcas[session.host], self.accounts, project, info, seat,
+                            action, lease, run=self.run_id, machine=self.machine,
+                            tracking_url=self.tracking.url if session.host != self.local_host else None)
+        return {**record, "state": self._submit(key, switch) + f": {reason}, to {seat.account}"}
 
     def _check_project(self, project, rows, leases, seats, accounts, moves, last_calls, now):
         if self.paused:
@@ -144,7 +212,29 @@ class Loop:
             state = self._dispatch(project, action, infos[action.issue], lease, seats, accounts, now)
             records.append({"repository": project.repository, "issue": action.issue, "role": action.role,
                             "kind": action.kind, "attempt": action.attempt, "tier": action.tier, "state": state})
+        if project.work_dir:
+            records.append(self._sweep(project, rows, now))
         return records
+
+    def _sweep(self, project, rows, now):
+        """Scan in a job, delete evidence of long-closed issues, and report what the last scan found."""
+        key = (project.repository, "sweep", 0, "loop", 0)
+        state = self._submit(key, partial(self._sweep_job, project, rows, now))
+        with self._sweeps_lock:
+            done = self._sweeps.pop(project.repository, [])  # every finished scan is reported once
+        last = {"closed": [], "strays": [], **done[-1]} if done else {}
+        for name in ("removed", "errors"):
+            last[name] = [item for result in done for item in result.get(name, [])]
+        return {"repository": project.repository, "issue": 0, "role": "loop", "kind": "sweep", "attempt": 0,
+                "tier": "-", "state": state, **last}
+
+    def _sweep_job(self, project, rows, now):
+        try:
+            result = sweep(project.root, project.work_dir, rows, now)
+        except OSError as error:  # one project's unreadable folder must not stop the others
+            result = {"errors": [str(error)]}
+        with self._sweeps_lock:
+            self._sweeps.setdefault(project.repository, []).append(result)
 
     def _dispatch(self, project, action, info, lease, seats, accounts, now):
         key = (project.repository, action.kind, action.issue, action.role, action.attempt)
@@ -260,12 +350,3 @@ class Loop:
             self.hosts_down.discard(host)
         if back:
             self.log(f"fleet loop: host {host} answers again")
-
-    def _check_accounts(self):
-        request = self.accounts.check_state("accounts")
-        self.jobs.submit(("accounts",), partial(self._accounts_job, request))
-
-    def _accounts_job(self, request):
-        check_if_due(self.accounts, self.machine, force=request["pending"])
-        if request["pending"]:
-            self.accounts.record_check("accounts", {"checked_at": time(), "request_id": request["request_id"]})

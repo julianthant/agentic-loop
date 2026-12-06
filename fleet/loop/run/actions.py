@@ -247,17 +247,16 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
                     raise RuntimeError("the chosen account just reached its limit; the retry picks another")
     session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, lease=lease),
                            run=run, machine=machine, tracking_url=tracking_url)
-    # A rerun after a crash may already have recorded the new session.
-    if old_orca is not None and old.dispatch != session.dispatch:
-        try:
-            old_orca.stop_worker(old.dispatch)
-        except Exception:  # the dead session may already be gone
-            pass
     with open_project(project.database) as store:
         store.replace_session(action.issue, "coder", session)
         store.raise_restarts(action.issue, "coder", previously=action.attempt - 1)
         # The new session has not run lease update yet; without this the next check would restart it again.
         store.update_lease(action.issue, "coder", dispatch=session.dispatch, terminal=session.terminal)
+    if old_orca is not None and old.dispatch != session.dispatch:
+        try:
+            old_orca.stop_worker(old.dispatch, terminal=old.terminal)
+        except OrcaError:
+            pass  # The replacement lease retains the old terminal for close-spawned.
     return session
 
 

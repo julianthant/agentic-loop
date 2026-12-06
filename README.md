@@ -73,19 +73,24 @@ With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dis
   closes this session's tab (`--from`, default `ORCA_TERMINAL_HANDLE`).
 - `fleet review <sha> --db <project database>` (coder; `FLEET_DB` sets the default) starts the ticket's reviewer once task CI is green on that commit:
   the next model of the coder's tier, on the coder's host and worktree, in a tab titled
-  `#<n> reviewer · <model>`, with a reviewer lease for the commit. A live reviewer lease refuses a
+  `#<n> reviewer · <model>`, with a reviewer lease for the commit. The coder lease records the
+  spawned terminal. A live reviewer lease refuses a
   second start; a dead one is replaced in the same row. A commit with a verdict, or a UI ticket,
   starts nothing. After three FIX verdicts on the coder's tier since the last `Ruling:` it starts
   nothing and exits 3: it names the next tier to hand off to, or at the top tier asks the
   orchestrator for a decision.
 - `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`
   with a `Tier:` line and the findings on the issue, texts the coder the comment link and deletes
-  the reviewer lease. A rerun posts and reports nothing twice.
+  the reviewer lease, marking its recorded terminal done. A rerun posts and reports nothing twice.
+- `fleet close-spawned <n> [--all]` closes the ticket's recorded, done terminals by handle, on
+  each terminal's original host. Only the current coder can run it. `--all` also closes live
+  spawned sessions. The ledger follows the coder lease across session replacements.
 - `fleet finish [--task-id <id>]` ends a ticket after its pull request merges. Until tracking
-  shows the merge it refuses and changes nothing. Then it deletes the session's coder lease,
+  shows the merge it refuses and changes nothing. It closes the coder's recorded terminals,
+  then deletes the session's coder lease,
   sets the card's Status to Done and clears Agent state (the claim), Agent and Step, and sends
-  one `worker_done` report through Orca. Last, it opens a terminal in the main checkout that
-  waits until Orca has closed the session's terminal and removes the worktree and its local
+  one `worker_done` report through Orca. It opens a terminal in the main checkout, then closes
+  its own session terminal. The terminal in the main checkout waits for that close and removes the worktree and its local
   branch. Finish cannot remove them itself: Orca refuses to remove a worktree from a terminal
   inside it. The terminal counts as closed when Orca no longer knows it or shows it as not
   connected, and the wait gives up after an hour; `fleet cleanup --act` then removes what is left. A rerun completes a partial finish and does not repeat the report. When the project's
@@ -140,8 +145,8 @@ environment, so set those in the shell profile.
   `normal`; a missing line is `normal`. With no `Kind:` line, a line that opens with `UI` makes
   the ticket Kind ui (Claude routes, no reviewer) and `docs` makes it Kind docs. Any other line, such as `research`, starts nowhere: the
   loop and `fleet start` report `waiting: unknown tier '<line>'; the tiers are ...`.
-- `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, stops the
-  old one and raises `restarts`, leaving one live coder. It refuses a ticket with no coder.
+- `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, transfers
+  the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the tier or route on the lease (a route
   also on the card's Agent field), then restarts the coder on it.
 - `fleet plan start --issue <n>` starts a planner on `roles.planner`.

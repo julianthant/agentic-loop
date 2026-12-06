@@ -11,23 +11,31 @@ def git(path, *args):
     return reply.returncode, reply.stdout.strip() or reply.stderr.strip()
 
 
+def _skip_reason(path, branch, run):
+    """Why the checkout must be left alone, or None; ignored paths such as roadmap/ are not listed."""
+    code, current = run(path, "rev-parse", "--abbrev-ref", "HEAD")
+    if code:
+        return f"not a git checkout: {current}"
+    if current != branch:
+        return f"on {current}, not {branch}"
+    code, changes = run(path, "status", "--porcelain", "--untracked-files=all")
+    if code:
+        return f"git status failed: {changes}"
+    return "local changes" if changes else None
+
+
 def fast_forward(path, branch, run=git):
     """Return what happened as one line; never reset, stash or merge a non-fast-forward."""
     try:
-        code, current = run(path, "rev-parse", "--abbrev-ref", "HEAD")
-        if code:
-            return f"skipped: not a git checkout: {current}"
-        if current != branch:
-            return f"skipped: on {current}, not {branch}"
-        code, changes = run(path, "status", "--porcelain")  # ignored paths such as roadmap/ are not listed
-        if code:
-            return f"skipped: git status failed: {changes}"
-        if changes:
-            return "skipped: local changes"
+        if reason := _skip_reason(path, branch, run):
+            return f"skipped: {reason}"
         code, out = run(path, "fetch", "origin", branch)
         if code:
             return f"failed: fetch: {out}"
-        code, out = run(path, "merge", "--ff-only", f"origin/{branch}")
+        # The fetch can take minutes: look again, so a branch switch or edit made meanwhile is not merged over.
+        if reason := _skip_reason(path, branch, run):
+            return f"skipped: {reason}"
+        code, out = run(path, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", f"origin/{branch}")
         if code:
             return f"failed: merge --ff-only: {out}"
         return "up to date" if out.startswith("Already up to date") else "fast-forwarded"

@@ -1,3 +1,4 @@
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,7 +26,35 @@ class FastForwardTest(unittest.TestCase):
     def test_a_clean_checkout_on_the_base_fetches_and_fast_forwards(self):
         git = Git()
         self.assertEqual(fast_forward("/p", "main", git), "fast-forwarded")
-        self.assertEqual(git.calls[-2:], [("fetch", "origin", "main"), ("merge", "--ff-only", "origin/main")])
+        self.assertEqual(git.calls[-1], ("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "origin/main"))
+        self.assertIn(("status", "--porcelain", "--untracked-files=all"), git.calls)
+
+    def test_a_branch_switch_during_the_fetch_stops_the_merge(self):
+        git = Git()
+        heads = iter([(0, "main"), (0, "task/x")])
+        git.answers["rev-parse"] = None
+        call = git.__call__
+
+        def switching(path, *args):
+            if args[0] == "rev-parse":
+                git.calls.append(args)
+                return next(heads)
+            return call(path, *args)
+        self.assertEqual(fast_forward("/p", "main", switching), "skipped: on task/x, not main")
+        self.assertNotIn("merge", [c[0] for c in git.calls])
+
+    def test_an_edit_made_during_the_fetch_stops_the_merge(self):
+        git = Git()
+        states = iter([(0, ""), (0, "?? new.txt")])
+        git.answers["status"] = None
+        call = git.__call__
+
+        def editing(path, *args):
+            if args[0] == "status":
+                return next(states)
+            return call(path, *args)
+        self.assertEqual(fast_forward("/p", "main", editing), "skipped: local changes")
+        self.assertNotIn("merge", [c[0] for c in git.calls])
 
     def test_up_to_date_is_reported_as_such(self):
         self.assertEqual(fast_forward("/p", "main", Git(merge=(0, "Already up to date."))), "up to date")
@@ -50,6 +79,28 @@ class FastForwardTest(unittest.TestCase):
     def test_a_real_missing_directory_is_skipped_not_raised(self):
         with tempfile.TemporaryDirectory() as folder:
             self.assertTrue(fast_forward(Path(folder), "main").startswith("skipped: not a git checkout"))
+
+
+class RealGitTest(unittest.TestCase):
+    def test_an_ignored_local_file_the_base_tracks_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def git(where, *args):
+                subprocess.run(["git", "-C", str(where), "-c", "user.name=t", "-c", "user.email=t@example.test",
+                                *args], check=True, capture_output=True)
+            git(root, "init", "-q", "-b", "main", "origin")
+            origin, clone = root / "origin", root / "clone"
+            (origin / ".gitignore").write_text("notes.txt\n")
+            git(origin, "add", ".gitignore")
+            git(origin, "commit", "-qm", "first")
+            git(root, "clone", "-q", str(origin), str(clone))
+            (clone / "notes.txt").write_text("mine")
+            (origin / "notes.txt").write_text("theirs")
+            git(origin, "add", "-f", "notes.txt")
+            git(origin, "commit", "-qm", "track it")
+            self.assertTrue(fast_forward(clone, "main").startswith("failed: merge --ff-only"))
+            self.assertEqual((clone / "notes.txt").read_text(), "mine")
 
 
 class LoopPullTest(LoopCase):
@@ -82,3 +133,21 @@ class LoopPullTest(LoopCase):
 
     def test_a_pull_that_worked_adds_no_action(self):
         self.assertEqual(self.pulls(self.loop_with(quiet_pull)), [])
+
+    def test_a_skip_a_check_has_not_reported_survives_a_later_success(self):
+        outcomes = iter(["skipped: local changes", "fast-forwarded"])
+        loop = self.loop_with(lambda *_: next(outcomes))
+        loop.check()
+        self.jobs.wait(5)
+        loop.check()  # reports the skip and starts the second pull
+        self.jobs.wait(5)
+        [action] = [a for a in loop.check()["actions"] if a["kind"] == "pull"] or [None]
+        self.assertIsNone(action)  # the skip was reported by the second check, not lost and not repeated
+
+    def test_a_skip_is_reported_by_the_check_after_it_finishes_even_when_a_success_follows(self):
+        outcomes = iter(["skipped: local changes", "fast-forwarded"])
+        loop = self.loop_with(lambda *_: next(outcomes))
+        loop.check()
+        self.jobs.wait(5)
+        reported = [a["state"] for a in loop.check()["actions"] if a["kind"] == "pull"]
+        self.assertEqual(reported, ["skipped: local changes"])

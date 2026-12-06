@@ -43,7 +43,8 @@ class Loop:
         self.jobs = jobs or Jobs()
         self.log = log
         self.pull = pull
-        self._pulls = {}  # repository to what its last main-checkout pull did
+        self._pulls = {}  # repository to the pull outcomes no check has reported yet
+        self._pulls_lock = Lock()
         self.hosts_down = set()
         self._hosts_lock = Lock()
         self.next_check_at = 0
@@ -104,7 +105,7 @@ class Loop:
             elif lease.session.host not in self._down() and lease.session.host in self.orcas:
                 # It no longer has to move but may be resting on the hand-off text; forget it once told.
                 self.jobs.submit(("resume", dispatch), partial(self._resume, self.orcas[lease.session.host], lease))
-        records = [record for project in self.projects if (record := self._pull_main(project))]
+        records = [record for project in self.projects for record in self._pull_main(project)]
         prepared = []
         for project in self.projects:
             if project.repository not in project_leases:
@@ -191,14 +192,17 @@ class Loop:
         return {**record, "state": self._submit(key, switch) + f": {reason}, to {seat.account}"}
 
     def _pull_main(self, project):
-        """Fast-forward the project's main checkout on this host in a job; report a skip or failure."""
+        """Fast-forward the project's main checkout in a job; report each skip or failure once."""
+        with self._pulls_lock:
+            done = self._pulls.pop(project.repository, [])
+
         def work():
-            self._pulls[project.repository] = self.pull(project.root, project.base_branch)
+            outcome = self.pull(project.root, project.base_branch)
+            with self._pulls_lock:
+                self._pulls.setdefault(project.repository, []).append(outcome)
         self._submit((project.repository, "pull"), work)
-        state = self._pulls.get(project.repository, "")
-        if not state.startswith(("skipped", "failed")):
-            return None  # only a skip or failure is worth a row; a pull that worked changes nothing to act on
-        return {"repository": project.repository, "issue": 0, "role": "loop", "kind": "pull", "state": state}
+        return [{"repository": project.repository, "issue": 0, "role": "loop", "kind": "pull", "state": state}
+                for state in done if state.startswith(("skipped", "failed"))]
 
     def _check_project(self, project, rows, leases, seats, accounts, moves, last_calls, now):
         if self.paused:

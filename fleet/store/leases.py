@@ -146,6 +146,7 @@ class Lease:
     escalated_at: float | None = None
     tier_started_at: float | None = None
     coder_routes: list[str] = field(default_factory=list)
+    harness: dict | None = None
 
     @property
     def coder_models(self):
@@ -173,7 +174,6 @@ class ProjectStore:
 
     @contextmanager
     def owned_lease(self, issue, role, *, dispatch, terminal):
-        """Require the current session in the same transaction as its write."""
         with self._connection:
             self._connection.execute("BEGIN IMMEDIATE")
             row = self._connection.execute(
@@ -208,7 +208,7 @@ class ProjectStore:
         with self._connection:
             result = self._connection.execute(
                 """
-                UPDATE leases SET updated_at = ?, prompted_at = NULL
+                UPDATE leases SET updated_at = ?, prompted_at = NULL, harness = json_remove(harness, '$.hangs')
                 WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?
                 """,
                 (self._clock(), issue, role, dispatch, terminal),
@@ -224,13 +224,30 @@ class ProjectStore:
     def mark_prompted(self, issue, role):
         self._change(issue, role, "prompted_at = COALESCE(prompted_at, ?)", (self._clock(),))
 
+    def record_harness(self, lease, harness, fresh_at):
+        self._owned_write(lease, "harness = json_patch(COALESCE(harness, '{}'), ?), updated_at = MAX(updated_at, ?), "
+                          "prompted_at = CASE WHEN ? > updated_at THEN NULL ELSE prompted_at END",
+                          (json.dumps(harness), fresh_at or 0, fresh_at or 0))
+
+    def mark_interrupted(self, lease):
+        self._owned_write(lease, "harness = json_set(COALESCE(harness, '{}'), '$.interrupted_at', ?, "
+                          "'$.hangs', COALESCE(json_extract(harness, '$.hangs'), 0) + 1)", (self._clock(),),
+                          " AND COALESCE(json_extract(harness, '$.interrupted_at'), 0) = ?",
+                          ((lease.harness or {}).get("interrupted_at") or 0,))
+
+    def _owned_write(self, lease, assignment, values, condition="", checks=()):
+        with self._connection:
+            self._connection.execute(
+                f"UPDATE leases SET {assignment} WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?{condition}",
+                (*values, lease.issue, lease.role, lease.session.dispatch, lease.session.terminal, *checks))
+
     def replace_session(self, issue, role, session, *, spawned_by=None):
         self._validate_account(session)
         with self._connection:
             if spawned_by is not None:
                 self._record_spawned(issue, session, spawned_by)
             self._change(
-                issue, role, "dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?, "
+                issue, role, "dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?, harness = NULL, "
                 "tier_started_at = CASE WHEN tier != ? THEN ? ELSE tier_started_at END",
                 (*astuple(session), session.tier, self._clock()),
             )
@@ -247,7 +264,7 @@ class ProjectStore:
         now = self._clock()
         result = self._connection.execute(
             """UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?,
-                   stage = 'Coding', tier_started_at = ?, updated_at = ?, prompted_at = NULL
+                   stage = 'Coding', tier_started_at = ?, updated_at = ?, prompted_at = NULL, harness = NULL
                WHERE issue = ? AND role = 'coder' AND tier = 'normal' AND host = ? AND escalations < ?""",
             (*astuple(session), now, now, issue, session.host, number),
         )
@@ -273,12 +290,11 @@ class ProjectStore:
             )
 
     def restart_session(self, lease, session):
-        """Transfer a lease only while the worker being replaced still owns it."""
         self._validate_account(session)
         with self._connection:
             result = self._connection.execute(
                 """UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?,
-                       restarts = restarts + 1, updated_at = ?, prompted_at = NULL
+                       restarts = restarts + 1, updated_at = ?, prompted_at = NULL, harness = NULL
                    WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ? AND restarts = ?""",
                 (*astuple(session), self._clock(), lease.issue, lease.role, lease.session.dispatch,
                  lease.session.terminal, lease.restarts),
@@ -286,7 +302,6 @@ class ProjectStore:
             return result.rowcount == 1
 
     def _record_spawned(self, issue, session, owner):
-        # This write is in the same transaction as the spawned lease's open or replacement.
         self._connection.execute(
             """INSERT INTO spawned (issue, dispatch, terminal, host)
             SELECT issue, ?, ?, ? FROM leases WHERE issue = ? AND role = 'coder' AND dispatch = ? AND terminal = ?
@@ -303,11 +318,7 @@ class ProjectStore:
         self._change(issue, role, 'stage = ?, "commit" = ?', (stage, commit))
 
     def raise_restarts(self, issue, role, *, previously):
-        """Advance the observed restart count once, even if the caller retries."""
-        self._change(
-            issue, role, "restarts = CASE WHEN restarts = ? THEN restarts + 1 ELSE restarts END",
-            (previously,),
-        )
+        self._change(issue, role, "restarts = CASE WHEN restarts = ? THEN restarts + 1 ELSE restarts END", (previously,))
 
     def delete_lease(self, issue, role, *, session=None):
         match = "issue = ? AND role = ?"
@@ -376,10 +387,10 @@ class ProjectStore:
             if not result.rowcount:
                 raise LeaseNotFound(f"No lease for issue {issue} ({role}).")
 
-
     def _lease(self, row, now, spawned):
         fields = dict(row)
         fields["coder_routes"] = json.loads(fields["coder_routes"])
+        fields["harness"] = json.loads(fields["harness"]) if fields["harness"] else None
         if self._account_mismatch(fields["account"], fields["route"]):
             fields["account"] = ""
         session = LeaseSession(**{

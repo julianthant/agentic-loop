@@ -44,7 +44,7 @@ class FastForwardTest(unittest.TestCase):
         self.assertEqual(git.calls[-1], ("-c", "branch.main.mergeOptions=", "merge", "--ff-only", "--no-squash",
                                          "--no-autostash", "--no-overwrite-ignore", "--strategy=ort",
                                          "refs/remotes/origin/main"))
-        self.assertIn(("fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"), git.calls)
+        self.assertIn(("fetch", "--refmap=", "origin", "+refs/heads/main:refs/remotes/origin/main"), git.calls)
         self.assertIn(("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"), git.calls)
 
     def test_a_branch_switch_during_the_fetch_stops_the_merge(self):
@@ -126,6 +126,19 @@ class FastForwardTest(unittest.TestCase):
         git(origin, "add", "new.txt")
         commit(origin, "-m", "second")
         return origin, local
+
+    def test_a_real_fetch_mapping_onto_a_local_branch_leaves_that_branch_alone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            origin, local = self.clone_behind(folder)
+            git(local, "branch", "saved-work")
+            commit(local, "--allow-empty", "-m", "unpushed")  # main moves on, so saved-work diverges from origin
+            git(local, "branch", "-f", "saved-work", "HEAD")
+            git(local, "reset", "-q", "--hard", "HEAD~1")
+            saved = git(local, "rev-parse", "saved-work")[1]
+            git(local, "config", "--add", "remote.origin.fetch", "+refs/heads/main:refs/heads/saved-work")
+            self.assertEqual(fast_forward(local, "main"), "fast-forwarded")
+            self.assertEqual(git(local, "rev-parse", "saved-work")[1], saved)
+            self.assertEqual(git(local, "rev-parse", "HEAD")[1], git(origin, "rev-parse", "HEAD")[1])
 
     def test_a_real_squash_merge_setting_still_fast_forwards(self):
         with tempfile.TemporaryDirectory() as folder:

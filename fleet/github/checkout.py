@@ -45,9 +45,10 @@ def fast_forward(path, branch, run=git):
             return f"skipped: {path} is inside the checkout at {top}"
         if reason := _skip_reason(path, branch, run):
             return f"skipped: {reason}"
-        # An explicit refspec: a narrow remote.origin.fetch would otherwise leave origin/<branch> stale.
+        # An explicit refspec with an empty refmap: remote.origin.fetch could leave origin/<branch> stale
+        # or force-update another local branch it maps the base to.
         tracking = f"refs/remotes/origin/{branch}"
-        code, out = run(path, "fetch", "origin", f"+refs/heads/{branch}:{tracking}")
+        code, out = run(path, "fetch", "--refmap=", "origin", f"+refs/heads/{branch}:{tracking}")
         if code:
             return f"failed: fetch: {out}"
         # The fetch can take minutes: look again, so a branch switch or edit made meanwhile is not merged over.

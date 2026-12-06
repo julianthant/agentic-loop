@@ -102,38 +102,12 @@ class DecideTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertActions(coding, [row], expected)
 
-    def test_third_restart_without_new_commit_moves_up_a_tier(self):
+    def test_restarts_never_change_the_tier(self):
         dead = 15 * MINUTE
-        cases = {
-            "second restart stays": (
-                ticket(head="abc"), lease(age=dead, restarts=1, commit="abc"),
-                Action("restart", 1, "coder", 2, "normal"),
-            ),
-            "third restart, same commit": (
-                ticket(head="abc"), lease(age=dead, restarts=2, commit="abc"),
-                Action("restart", 1, "coder", 3, "hard"),
-            ),
-            "third restart, no commit yet": (
-                ticket(), lease(age=dead, restarts=2), Action("restart", 1, "coder", 3, "hard"),
-            ),
-            "third restart, new commit": (
-                ticket(head="def"), lease(age=dead, restarts=2, commit="abc"),
-                Action("restart", 1, "coder", 3, "normal"),
-            ),
-            "hard moves to top": (
-                ticket(), lease(age=dead, restarts=2, tier="hard"), Action("restart", 1, "coder", 3, "top"),
-            ),
-            "top is listed for a decision and still restarted": (
-                ticket(), lease(age=dead, restarts=2, tier="top"),
-                Action("restart", 1, "coder", 3, "top", needs_decision=True),
-            ),
-            "sixth restart moves again": (
-                ticket(), lease(age=dead, restarts=5, tier="hard"), Action("restart", 1, "coder", 6, "top"),
-            ),
-        }
-        for name, (row_ticket, row, expected) in cases.items():
-            with self.subTest(name):
-                self.assertActions([row_ticket], [row], [expected])
+        for tier in ("normal", "hard", "top"):
+            with self.subTest(tier):
+                self.assertActions([ticket(head="abc")], [lease(age=dead, restarts=5, commit="abc", tier=tier)],
+                                   [Action("restart", 1, "coder", 6, tier)])
 
     def test_closed_ticket_lease_gets_no_action(self):
         self.assertActions([ticket(open=False)], [lease(age=20 * MINUTE)], [])

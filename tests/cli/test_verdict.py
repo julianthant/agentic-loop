@@ -50,6 +50,20 @@ class VerdictCommandTest(CommandCase):
         self.assertIn("already delivered", output)
         self.assertEqual((len(self.github.posted), len(self.orca.sent)), (1, 1))
 
+    def test_a_diagnosis_posts_the_diagnosis_comment_and_tells_the_coder(self):
+        self.tracking.lease("reviewer")["stage"] = "Diagnosing"
+        self.assertEqual(self.deliver("DIAGNOSIS")[0], 0)
+        [(_, _, body)] = self.github.posted
+        self.assertTrue(body.startswith(f"Diagnosis: {SHA}\nTier: normal"))
+        self.assertIn("hard-tier coder", self.orca.sent[0][1])
+        self.assertIsNone(self.tracking.lease("reviewer"))
+
+    def test_the_stage_decides_whether_the_lease_takes_a_verdict_or_a_diagnosis(self):
+        self.assertEqual(self.deliver("DIAGNOSIS")[0], 1)
+        self.tracking.lease("reviewer")["stage"] = "Diagnosing"
+        self.assertEqual(self.deliver("FIX")[0], 1)
+        self.assertEqual(self.github.posted, [])
+
     def test_a_failed_report_keeps_the_row_and_a_rerun_does_not_post_again(self):
         self.orca = FakeOrca(fail_send=True)
         self.assertEqual(self.deliver("PUSH")[0], 1)

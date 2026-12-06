@@ -31,6 +31,10 @@ Every table is optional. Missing tiers and roles take these defaults.
 | hard | Sol 6.2 xhigh, Opus 5.5 medium, Neon xhigh |
 | top | Fable 5.2 medium, Astra 6.2 medium |
 
+The top tier never codes: after three FIX verdicts on hard, `fleet review` starts a read-only diagnosis
+session on a top route (a model other than the coder's), and a hard coder writes the fix. Fable stays on
+Max accounts through `model_stop` on the Pro rows.
+
 | Role | Default |
 | --- | --- |
 | planner | Fable 5.2 medium |

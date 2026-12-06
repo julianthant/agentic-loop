@@ -266,6 +266,25 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual(ask[:4], ("orchestration", "ask", "--from", "pane-coder"))
         self.assertIn("decision", output)
 
+    def test_a_third_fix_on_hard_starts_a_top_diagnosis_not_a_coder(self):
+        self.tracking.leases[0]["session"]["tier"] = "hard"
+        self.tracking.comments += [verdict("FIX", tier="hard")] * 3
+        code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0, output)
+        [start] = self.orca.starts
+        self.assertEqual((start["model"], start["title"]), ("claude-fable-5-2", "#14 diagnosis · claude-fable-5-2"))
+        self.assertIn("fleet verdict DIAGNOSIS", start["brief"])
+        self.assertIn("Edit and commit nothing", start["brief"])
+        row = self.tracking.lease("reviewer")
+        self.assertEqual((row["stage"], row["session"]["tier"]), ("Diagnosing", "top"))
+        self.assertIsNone(next((r for r in self.tracking.leases if r["role"] == "coder" and r["session"]["tier"] == "top"), None))
+
+    def test_a_diagnosis_resets_the_fix_count(self):
+        self.tracking.leases[0]["session"]["tier"] = "hard"
+        self.tracking.comments += [verdict("FIX", tier="hard")] * 3 + [comment(f"Diagnosis: {SHA}\n\ncause")]
+        self.assertEqual(self.invoke("review", SHA)[0], 0)
+        self.assertEqual(self.tracking.lease("reviewer")["stage"], "Reviewing")
+
 
 if __name__ == "__main__":
     unittest.main()

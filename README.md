@@ -75,12 +75,18 @@ With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dis
   the next model of the coder's tier, on the coder's host and worktree, in a tab titled
   `#<n> reviewer · <model>`, with a reviewer lease for the commit. A live reviewer lease refuses a
   second start; a dead one is replaced in the same row. A commit with a verdict, or a UI ticket,
-  starts nothing. After three FIX verdicts on the coder's tier since the last `Ruling:` it starts
-  nothing and exits 3: it names the next tier to hand off to, or at the top tier asks the
-  orchestrator for a decision.
+  starts nothing. After three FIX verdicts on the coder's tier since the last `Ruling:` or
+  `Diagnosis:` on a tier below the one under the top (`normal`), it starts nothing and exits 3 naming the
+  next tier. On the tier under the top (`hard`) it starts a diagnosis session on the top tier
+  instead, in a tab titled `#<n> diagnosis · <model>`, as a reviewer-role lease at stage
+  `Diagnosing`. The diagnosis session edits and commits nothing; the hard coder keeps coding. At the
+  top tier it asks the orchestrator for a decision.
 - `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`
   with a `Tier:` line and the findings on the issue, texts the coder the comment link and deletes
-  the reviewer lease. A rerun posts and reports nothing twice.
+  the reviewer lease. `fleet verdict DIAGNOSIS --body-file <file>` (the diagnosis session; the
+  lease stage must be `Diagnosing`) posts `Diagnosis: <sha>` with the cause, the fix plan and the
+  tests that must fail first, and tells the hard coder to continue from it. The comment resets the
+  FIX count to 0, like a `Ruling:`. A rerun posts and reports nothing twice.
 - `fleet finish [--task-id <id>]` ends a ticket after its pull request merges. Until tracking
   shows the merge it refuses and changes nothing. Then it deletes the session's coder lease,
   sets the card's Status to Done and clears Agent state (the claim), Agent and Step, and sends
@@ -163,8 +169,9 @@ no open blocker, no live lease and no over-ceiling file shared with a live ticke
 parent or an untyped issue is never a ticket: the loop does not start it and `fleet start` refuses it. A ticket labelled `later`, or whose card
 Agent state is `Needs you`, is held: the loop never starts it and the roadmap page shows it as Held
 instead of Todo. `fleet start <n>` still starts a held ticket by hand. It prompts a coder whose lease is 10
-minutes old, once, and restarts a coder whose lease is 15 minutes old. The third restart with no
-new commit moves the ticket up a tier; at the top tier the restart is marked for a decision.
+minutes old, once, and restarts a coder whose lease is 15 minutes old. A restart keeps the
+lease's tier: restarts never move a ticket up. Only three FIX verdicts on hard do, and then the top tier
+diagnoses (see `fleet review`) and a hard coder writes the fix; no top-tier coder lease is created.
 Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and
 attempt.
 

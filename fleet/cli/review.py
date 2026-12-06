@@ -55,9 +55,14 @@ def review(args, owner):
     tier = coder["session"]["tier"]
     machine = load_machine()
     comments = trusted(issue.get("comments") or [])
+    diagnosing = False
     if fix_count(comments, tier) >= FIX_LIMIT:
-        return move_tier(repo, number, tier, machine["tiers"], owner)
-    verdict = next((c["body"].splitlines()[0] for c in comments
+        order = list(machine["tiers"])
+        if tier not in order or order.index(tier) + 2 != len(order):
+            return move_tier(repo, number, tier, machine["tiers"], owner)
+        # The tier below the top does not hand its ticket up: the top tier diagnoses and the coder keeps coding.
+        tier, diagnosing = order[-1], True
+    verdict = None if diagnosing else next((c["body"].splitlines()[0] for c in comments
                     if re.match(rf"REVIEW VERDICT: (PUSH|FIX) {commit}\s*$", c["body"].splitlines()[0])), None)
     if verdict:
         print(f"{commit[:7]} already has a verdict: {verdict}")
@@ -88,29 +93,31 @@ def review(args, owner):
     seat = Seat(seat.account.host, seat.account.account, seat.route, tier)
     # A rerun before the new lease is live repeats the key, so Orca replays that start instead of a second one.
     attempt = old["restarts"] + 1 if old else 0
+    stage = "Diagnosing" if diagnosing else "Reviewing"
+    role = "diagnosis" if diagnosing else "reviewer"
     store = AccountsStore(config_dir() / "accounts.sqlite3")
     started = launch_worker(
         Orca(environment="local", timeout=60), store, machine, seat, run=require_run(store), worktree=str(worktree()),
-        brief=brief(repo, number, commit, args.db), title=f"#{number} reviewer",
-        request=f"fleet:{repo}#{number}:reviewer:{commit}:{attempt}",
+        brief=(diagnosis_brief if diagnosing else brief)(repo, number, commit, args.db),
+        title=f"#{number} {role}", request=f"fleet:{repo}#{number}:{role}:{commit}:{attempt}",
     )
     session = asdict(started)
     where = {"repo": repo, "number": number}
     if old is None:
-        api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
+        api("leases", {"action": "open", "role": "reviewer", "stage": stage, "commit": commit,
                        "session": session}, **where)
     else:
         mine = {key: session[key] for key in owner}
         if {key: old["session"][key] for key in owner} != mine:
             api("leases", {"action": "replace", "role": "reviewer",
                            **{key: old["session"][key] for key in owner}, "session": session}, **where)
-        api("leases", {"action": "stage", "role": "reviewer", "stage": "Reviewing", "commit": commit, **mine},
+        api("leases", {"action": "stage", "role": "reviewer", "stage": stage, "commit": commit, **mine},
             **where)
         # The new session has not run lease update yet; without this it would look dead at once.
         api("leases", {"action": "update", "role": "reviewer", **mine}, **where)
         api("leases", {"action": "restart", "role": "reviewer", "previously": old["restarts"], **mine}, **where)
     model = started.route.split("/")[1]
-    print(f"#{number} reviewer · {model} started for {commit[:7]} ({session['dispatch']})")
+    print(f"#{number} {role} · {model} started for {commit[:7]} ({session['dispatch']})")
     return 0
 
 
@@ -123,7 +130,7 @@ def fix_count(comments, tier):
     count = 0
     for comment in comments:
         lines = comment["body"].splitlines()
-        if lines[0].startswith("Ruling:"):
+        if lines[0].startswith(("Ruling:", "Diagnosis:")):
             count = 0
         elif lines[0].startswith("REVIEW VERDICT: FIX") and lines[1:2] == [f"Tier: {tier}"]:
             count += 1
@@ -183,6 +190,21 @@ def brief(repo, number, commit, db):
         *session_lines(repo, number, "reviewer", db),
         "Finish with one command, which posts the verdict, tells the coder and ends your lease: "
         "fleet verdict PUSH|FIX --body-file <findings file>",
+    ])
+
+
+def diagnosis_brief(repo, number, commit, db):
+    return "\n".join([
+        f"/goal Diagnose {repo}#{number} at {commit} and post the diagnosis.",
+        "Role: load the reviewer skill, but diagnose instead of reviewing.",
+        f"You are the diagnosis session for {repo}#{number} at commit {commit}, in its coder's worktree. "
+        "Edit and commit nothing: the hard-tier coder writes every fix.",
+        "Read the ticket, its REVIEW VERDICT: FIX comments and "
+        f"{Path('roadmap/tickets') / str(number)}/handoff-coder.md, then find the root cause.",
+        *session_lines(repo, number, "reviewer", db),
+        "Write the cause, the fix plan and the tests that must fail first, then finish with one command, "
+        "which posts a comment that starts `Diagnosis:`, tells the coder and ends your lease: "
+        "fleet verdict DIAGNOSIS --body-file <findings file>",
     ])
 
 

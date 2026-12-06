@@ -13,6 +13,7 @@ from fleet.cli import main
 from fleet.github.client import GitHubError
 from fleet.orca import Orca
 from fleet.orca.adapter import retry_id
+from tests.cli.test_review import lease_row
 
 REPO = "team/project"
 SESSION = {"FLEET_REPO": REPO, "FLEET_ISSUE": "15", "FLEET_DISPATCH_ID": "ctx_one",
@@ -228,8 +229,9 @@ class FinishCommandTest(unittest.TestCase):
 
     def test_finish_retries_advisor_cleanup_before_releasing_the_coder(self):
         tracking, orca = FakeTracking(pull()), FakeOrcaCli(refuse_stop=True)
-        tracking.advisor = {"role": "advisor", "stage": "Advising", "commit": HEAD,
-                            "session": {"dispatch": "ctx_advisor", "terminal": "pane-advisor", "host": "host-one"}}
+        advisor = {"dispatch": "ctx_advisor", "terminal": "pane-advisor", "host": "host-one",
+                   "account": "test-account", "route": "claude/opus/medium", "tier": "hard"}
+        tracking.advisor = lease_row("advisor", advisor, commit=HEAD) | {"stage": "Advising", "age_seconds": 0}
         code, _, err = self.finish(tracking, orca)
         self.assertEqual(code, 1)
         self.assertIn("runtime_unavailable", err)

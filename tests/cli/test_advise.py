@@ -3,9 +3,11 @@ import unittest
 from contextlib import chdir, redirect_stderr
 from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from fleet.cli import main
+from fleet.cli.release import release_ticket
 from fleet.orca import OrcaError
 from fleet.orca.advisor import git
 from fleet.store import LeaseSession, open_project
@@ -154,6 +156,35 @@ class AdviseCommandTest(AdviseCase):
         self.assertIsNone(self.tracking.lease("advisor"))
         self.assertEqual(self.orca.stopped, ["ctx_reviewer1"])
         self.assertIsNotNone(self.tracking.lease("coder"))
+
+    def test_manual_ticket_release_tears_down_advisor_and_allows_advice_at_a_new_head(self):
+        self.assertEqual(self.ask()[0], 0)
+        db = self.root / "project.sqlite3"
+        with open_project(db) as store:
+            for row in self.tracking.leases:
+                store.open_lease(14, row["role"], repository=row["repository"], stage=row["stage"],
+                                 session=LeaseSession(**row["session"]))
+        pending = self.checkout.with_name("advisor-start.json")
+        pending.write_text('{"commit": "old"}', encoding="utf-8")
+        tracker = Mock()
+        tracker.issues.return_value = [{"number": 14, "state": "open", "title": "ticket"}]
+        controls = SimpleNamespace(project=SimpleNamespace(repository=self.tracking.leases[0]["repository"], database=db),
+                                   tracking=tracker, machine={"tiers": {}}, orca=self.orca)
+        with patch("fleet.cli.release.GitHub", self.github):
+            self.assertEqual(release_ticket(controls, 14, "Hold this ticket")["released"], ["advisor", "coder"])
+        self.assertFalse(self.checkout.exists())
+        self.assertFalse(pending.exists())
+        self.assertEqual(self.orca.stopped, ["ctx_reviewer1", "ctx_coder"])
+        with open_project(db) as store:
+            self.assertEqual(store.list_leases(), [])
+
+        self.tracking.leases.remove(self.tracking.lease("advisor"))
+        git(self.coder, "commit", "--allow-empty", "-qm", "New coder head")
+        self.head = git(self.coder, "rev-parse", "HEAD")
+        code, output = self.ask()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(git(self.checkout, "rev-parse", "HEAD"), self.head)
+        self.assertEqual(len(self.orca.starts), 2)
 
     def test_advisor_release_keeps_its_handle_until_orca_confirms_stop(self):
         self.assertEqual(self.ask()[0], 0)

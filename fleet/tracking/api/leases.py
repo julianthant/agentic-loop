@@ -25,12 +25,20 @@ def lease_arguments(body):
         raise APIError(400, "Expected a lease action and a coder or reviewer role")
     required = {"action", "role"} | OPERATIONS[action]
     optional = {"commit"} if action in {"open", "stage"} else set()
+    if role == "reviewer" and action in {"open", "replace"}:
+        optional.add("spawned_by")
     if not required <= body.keys() <= required | optional:
         raise APIError(400, "Unexpected or missing lease fields")
     for key in required & (OWNER_FIELDS | {"stage"}):
         require_text(body[key], key)
     if body.get("commit") is not None:
         require_text(body["commit"], "commit")
+    if "spawned_by" in body:
+        owner = body["spawned_by"]
+        if not isinstance(owner, dict) or owner.keys() != OWNER_FIELDS:
+            raise APIError(400, "Expected the coder session's dispatch and terminal")
+        for key, value in owner.items():
+            require_text(value, key)
     if "session" in body:
         data = body["session"]
         if not isinstance(data, dict) or data.keys() != SESSION_FIELDS:
@@ -73,7 +81,7 @@ def apply_lease(store, repo, number, role, action, body):
     if action == "open":
         try:
             store.open_lease(number, role, repository=repo, stage=body["stage"],
-                             session=body["session"], commit=body.get("commit"))
+                             session=body["session"], commit=body.get("commit"), spawned_by=body.get("spawned_by"))
         except LeaseExists:
             if not any(lease.issue == number and lease.role == role and lease.session == body["session"]
                        for lease in store.list_leases()):
@@ -88,7 +96,7 @@ def apply_lease(store, repo, number, role, action, body):
         elif action == "stage":
             store.set_stage(number, role, body["stage"], body.get("commit", commit))
         elif action == "replace":
-            store.replace_session(number, role, body["session"])
+            store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"))
         elif action == "restart":
             store.raise_restarts(number, role, previously=body["previously"])
         else:

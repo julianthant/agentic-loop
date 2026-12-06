@@ -13,6 +13,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
 
 PAGE_LIMIT = 100
+TERMINAL_GONE = {"terminal_handle_stale", "terminal_not_found"}
 
 _REMOTE_COMMAND = """import base64, hashlib, json, subprocess, sys, textwrap, zlib
 argv = json.loads(base64.b64decode(sys.argv[2]))
@@ -231,8 +232,18 @@ class Orca:
             if not cursor:
                 return workers
 
-    def stop_worker(self, dispatch):
-        return self.call("orchestration", "worker-stop", "--dispatch", dispatch)
+    def stop_worker(self, dispatch, *, terminal=None):
+        result = self.call("orchestration", "worker-stop", "--dispatch", dispatch)
+        if terminal and result.get("processAction") != "closed_agent_terminal":
+            self.close_terminal(terminal)
+        return result
+
+    def close_terminal(self, terminal):
+        try:
+            self.call("terminal", "close", "--terminal", terminal)
+        except OrcaError as error:
+            if error.code not in TERMINAL_GONE:
+                raise
 
     def rename_tab(self, terminal, title):
         return self.call("terminal", "rename", "--terminal", terminal, "--title", title)

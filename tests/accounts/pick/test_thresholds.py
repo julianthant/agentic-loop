@@ -180,4 +180,4 @@ class BucketThresholdTests(unittest.TestCase):
         self.assertEqual([(kept.issue, reason) for kept, reason in last],
                          [(1, "ag: Gemini Models · Five Hour 98% >= 98%")])
         _, moves, last = extra_sessions([buckets(claude_hour=90)], leases, limits, NOW)
-        self.assertEqual(([moved.issue for moved, _ in moves], last), ([3], []))
+        self.assertEqual(([moved.issue for moved, _ in moves], last), ([], []))

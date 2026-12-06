@@ -7,6 +7,7 @@ from time import time
 
 from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
 from fleet.accounts.usage import check_accounts
+from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork
 from fleet.loop.mail import check_mail
 from fleet.loop.run import actions
@@ -26,7 +27,7 @@ __all__ = ["INTERVAL", "Loop", "Project"]
 
 class Loop:
     def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print,
-                 read_usage=None):
+                 read_usage=None, pull=fast_forward):
         """orcas maps each host name to its Orca adapter; accounts is the machine's AccountsStore.
 
         read_usage reads Orca's account usage into accounts once, at the start of every check."""
@@ -42,6 +43,10 @@ class Loop:
         self.clock = clock
         self.jobs = jobs or Jobs()
         self.log = log
+        self.pull = pull
+        self._pulls = {}  # repository to the pull outcomes no check has reported yet
+        self._pulls_lock = Lock()
+        self._taken = {}  # repository to how many pull outcomes the running check has put in its result
         self.hosts_down = set()
         self._hosts_lock = Lock()
         self.next_check_at = 0
@@ -106,6 +111,8 @@ class Loop:
                 self.jobs.submit(("resume", dispatch), partial(self._resume, self.orcas[lease.session.host], lease))
         with self._results_lock:
             records, self._released = self._released, []
+        for project in self.projects:
+            records.extend(self._pull_main(project))
         prepared = []
         for project in self.projects:
             if project.repository not in project_leases:
@@ -133,6 +140,9 @@ class Loop:
         if request_id:
             result["request_id"] = request_id
         self.accounts.record_check("loop", result)
+        with self._pulls_lock:
+            for repository, count in self._taken.items():
+                del self._pulls.get(repository, [])[:count]
         return result
 
     def _switch_limited(self, project, rows, leases, seats, accounts, now):
@@ -188,6 +198,20 @@ class Loop:
                             action, lease, run=self.run_id, machine=self.machine,
                             tracking_url=self.tracking.url if session.host != self.local_host else None)
         return {**record, "state": self._submit(key, switch) + f": {reason}, to {seat.account}"}
+
+    def _pull_main(self, project):
+        """Fast-forward the project's main checkout in a job; report each skip or failure once."""
+        with self._pulls_lock:
+            done = list(self._pulls.get(project.repository, []))
+        self._taken[project.repository] = len(done)  # dropped once the check is saved, so a failed save loses none
+
+        def work():
+            outcome = self.pull(project.root, project.base_branch)
+            with self._pulls_lock:
+                self._pulls.setdefault(project.repository, []).append(outcome)
+        self._submit((project.repository, "pull"), work)
+        return [{"repository": project.repository, "issue": 0, "role": "loop", "kind": "pull", "state": state}
+                for state in done if state.startswith(("skipped", "failed"))]
 
     def _check_project(self, project, rows, leases, seats, accounts, switching, moves, last_calls, now):
         if self.paused:

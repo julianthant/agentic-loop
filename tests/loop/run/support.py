@@ -39,6 +39,7 @@ class FakeTracking:
         self.lookup_rows = []
         self.cards = []
         self.branch_heads = {}
+        self.pull_requests = {}
         self.workflow_runs = {}
 
     def issues(self, repo):
@@ -49,6 +50,9 @@ class FakeTracking:
 
     def heads(self, repo):
         return self.branch_heads
+
+    def pulls(self, repo):
+        return self.pull_requests
 
     def runs(self, repo):
         return self.workflow_runs

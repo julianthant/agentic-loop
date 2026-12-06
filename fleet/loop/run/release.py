@@ -2,6 +2,7 @@
 
 from fleet.loop.run.advisor import release_advisor
 from fleet.orca import OrcaError
+from fleet.orca.adapter import TERMINAL_GONE
 from fleet.store import open_project
 
 
@@ -36,7 +37,7 @@ def stop_lease(orca, db, lease):
     try:
         orca.stop_worker(session.dispatch, terminal=session.terminal)
     except OrcaError as error:
-        if error.code != "dispatch_inactive":
+        if error.code not in TERMINAL_GONE | {"dispatch_not_found", "dispatch_inactive"}:
             raise
         orca.close_terminal(session.terminal)
     return delete_lease(db, lease)

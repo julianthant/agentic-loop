@@ -6,6 +6,23 @@ from pathlib import Path
 
 NAME = r"[\w.-]+"
 TITLE = re.compile(rf"^({NAME}) / ({NAME}):")
+CARD = (("status", "Done"), ("stage", None), ("agent", None), ("step", None))
+
+
+def merged(pull):
+    return bool(pull.get("merged_at") or pull.get("state") == "MERGED")
+
+
+def finish_card_changes(card=None):
+    for field, value in CARD:
+        current = (card or {}).get(field) or {}
+        if card is None or current.get("text" if field in ("agent", "step") else "name") != value:
+            yield field, value
+
+
+def finish_card(write, card=None):
+    for field, value in finish_card_changes(card):
+        write(field, value)
 
 
 def parse_title(title):

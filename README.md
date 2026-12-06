@@ -214,8 +214,8 @@ the loop prompts a coder whose lease is 10 minutes old, once, and restarts a cod
 The decision list flags three FIX verdicts, three hours without a pushed branch commit, or two
 failed rounds after advice on hard. Each condition gets one item per tier. New commits, coder
 escalations and trusted `Ruling:` comments clear active flags.
-Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and
-attempt.
+Closed tickets release any remaining leases. When a linked PR merged, the loop also sets the card Done,
+clears its agent fields, and uses the cleanup proof to remove published worktrees and report any it keeps.
 
 ## Loop
 
@@ -257,8 +257,8 @@ automatic actions.
   same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry
   the lease's start time and attempt. The replacement waits for a seat on the existing lease's host.
 - Prompt: send the session one line asking it to run `fleet lease update`.
-- Release: close the held or non-work ticket's recorded coder session and delete its lease. The
-  next check reports `released: held` once the release completes. The ticket's worktree stays on disk.
+- Release: close a held or non-work ticket's coder session and delete its lease. The next check reports
+  `released: held`. A ticket closed without a merge also keeps its task worktree and branch.
 
 On the coordinating machine, Fleet holds a separate lock for each target host while it selects
 the chosen Orca account, verifies the active account, starts the worker, and restores the previous

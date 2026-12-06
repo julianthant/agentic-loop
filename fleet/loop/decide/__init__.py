@@ -41,6 +41,10 @@ class Action:
 
 def decide(tickets, leases, now):
     """Return the actions for one loop check; now is Unix seconds."""
+    tickets = list(tickets)
+    closed = {ticket.issue for ticket in tickets if not ticket.open}
+    actions = [_release_action(lease) for role in ("advisor", "reviewer", "coder")
+               for lease in leases if lease.issue in closed and lease.role == role]
     open_tickets = {ticket.issue: ticket for ticket in tickets if ticket.open}
     leases = [lease for lease in leases if lease.issue in open_tickets]
     live = {lease.issue for lease in leases if now - lease.updated_at < DEAD_AGE}
@@ -50,7 +54,7 @@ def decide(tickets, leases, now):
     advisors_to_release = [lease for lease in leases
                            if lease.role == "advisor" and held_or_nonwork(open_tickets[lease.issue])]
     closing_advisors = {lease.issue for lease in advisors_to_release}
-    actions = [_release_action(lease) for lease in advisors_to_release]
+    actions += [_release_action(lease) for lease in advisors_to_release]
     actions += [action for lease in coders if lease.issue not in closing_advisors
                 if (action := _coder_action(open_tickets[lease.issue], lease, now))]
     taken = live | {lease.issue for lease in coders}

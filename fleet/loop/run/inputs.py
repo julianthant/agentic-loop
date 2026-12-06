@@ -32,6 +32,9 @@ class TrackingClient:
     def heads(self, repo):
         return self._sample(repo, "heads", dict)
 
+    def pulls(self, repo):
+        return self._sample(repo, "pulls", dict)
+
     def runs(self, repo):
         return self._sample(repo, "runs", dict)
 

@@ -17,15 +17,12 @@ from fleet.cli.close_spawned import close_spawned
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.cli.watch import FLEET
 from fleet.config.project import ConfigError, load_project
-from fleet.finish import remove_material
+from fleet.finish import finish_card, merged, remove_material
 from fleet.github.client import GitHub, GitHubError
 from fleet.loop.run.advisor import advisor_lock, advisor_paths
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import retry_id
 from fleet.orca.launch import launched
-
-CARD = (("status", "Done"), ("stage", None), ("agent", None), ("step", None))
-
 
 def add_parser(verbs):
     parser = verbs.add_parser("finish", help="end a merged ticket: card Done, lease deleted, report, worktree removed")
@@ -43,7 +40,7 @@ def run(args):
     try:
         issue = api("issues", **where)["data"]
         pull = issue.get("pull_request") or {}
-        if not (pull.get("merged_at") or pull.get("state") == "MERGED"):
+        if not merged(pull):
             return fail(f"#{args.issue} has no merged pull request; nothing changed")
         branch = (pull.get("head") or {}).get("ref")
         if not branch:
@@ -58,8 +55,7 @@ def run(args):
             release(orca, advisor, db, where)
             # The lease delete proves this session owns the ticket before its card changes.
             api("leases", {"action": "delete", "role": "coder", **owner}, **where)
-        for field, value in CARD:
-            api("cards", {"field": field, "value": value}, **where)
+        finish_card(lambda field, value: api("cards", {"field": field, "value": value}, **where))
         remote = delete_remote(args.repo, branch, (pull.get("head") or {}).get("sha"))
         remove_work(args.repo, args.issue)
     except (TrackingError, OrcaError, GitHubError, ConfigError, OSError, ValueError) as error:

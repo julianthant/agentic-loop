@@ -13,6 +13,7 @@ from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import check_backstop, publish_backstop
+from fleet.loop.run.closed import check_closed
 from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.release import release
@@ -55,6 +56,7 @@ class Loop:
         self._tried_request = 0
         self._sweeps = {}  # repository to the sweep results no check has reported yet
         self._released = []
+        self._closed_pending = set()
         self._results_lock = Lock()
         self._in_flight = {}  # job key to the seat its start or restart takes
         self._moves = {}  # dispatch of a session told to hand off to whether a seat was free at the last check
@@ -235,7 +237,7 @@ class Loop:
         records = []
         for lease in leases:
             info = infos.get(lease.issue)
-            if lease.issue in switching or info and held_or_nonwork(tickets[lease.issue]):
+            if lease.issue in switching or info and (not tickets[lease.issue].open or held_or_nonwork(tickets[lease.issue])):
                 continue
             if lease.role == "coder" and info and tickets[lease.issue].open and info.status == "Todo":
                 key = (project.repository, "card", lease.issue, "coder", lease.restarts)
@@ -247,8 +249,12 @@ class Loop:
                 records.append(self._move(project, lease, info, reason, seats, accounts, now))
             if info and (reason := last_calls.get((lease.repository, lease.issue, lease.role))):
                 records.append(self._last_call(project, lease, reason))
-        for action in decide(tickets.values(), leases, now):
-            if action.issue in switching:
+        planned = decide(tickets.values(), leases, now)
+        closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
+                                        self.orcas, self._closed_pending, self.log)
+        records += outcomes
+        for action in planned:
+            if action.issue in switching or action.issue in closed:
                 continue
             lease = leases_by_key.get((action.issue, action.role))
             state = self._dispatch(project, action, infos[action.issue], lease, seats, accounts, now)

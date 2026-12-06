@@ -189,10 +189,17 @@ OPERATION = launch_operation("k", 1765000000000)
 
 
 class GoalFirstLaunchTest(unittest.TestCase):
-    def start(self, runner, **launch_host):
+    def start(self, runner, *, account="active", **launch_options):
         return Orca(runner).start_worker(
             worktree="/w", agent="grok", model="grok-4.7", effort="xhigh", brief="/goal Do it.", title="t",
-            request="k", run="run_1", account="active", goal_first=True, operation=OPERATION, **launch_host)
+            request="k", run="run_1", account=account, goal_first=True, operation=OPERATION, **launch_options)
+
+    def test_system_account_without_a_listing_launches_without_selection(self):
+        runner = Runner(active(), launch(), ok({}))
+        self.assertEqual(self.start(runner, account="system", reselect=True),
+                         {"dispatch": launch_dispatch("k"), "terminal": "t1", "account": "system"})
+        self.assertEqual([argv[1:3] for argv in runner.calls],
+                         [["account", "list"], ["agent", "launch"], ["terminal", "rename"]])
 
     def test_the_operation_id_matches_orcas_retry_launch_format(self):
         self.assertRegex(OPERATION, r"^\d{13}-[0-9a-f]{32}$")

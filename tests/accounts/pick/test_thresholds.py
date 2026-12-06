@@ -160,6 +160,15 @@ class BucketThresholdTests(unittest.TestCase):
                          (f"{AG_SONNET}: ag: capacity 2 used",))
         self.assertEqual(self.pick(AG_SONNET, buckets(), [], **rule).route, AG_SONNET)
 
+    def test_each_family_over_its_bucket_keeps_its_own_oldest_session(self):
+        limits = {"ag": {**self.SESSIONS, "one_session": {"session": 85}}}
+        leases = [lease(1, "ag", AG_SONNET, started=100), lease(2, "ag", GEMINI, started=200),
+                  lease(3, "ag", GEMINI, started=300), lease(4, "ag", AG_SONNET, started=400)]
+        _, moves, _ = extra_sessions([buckets(gemini_hour=90, claude_hour=90)], leases, limits, NOW)
+        self.assertEqual(sorted(moved.issue for moved, _ in moves), [3, 4])
+        _, moves, _ = extra_sessions([buckets(gemini_hour=90)], leases, limits, NOW)
+        self.assertEqual([moved.issue for moved, _ in moves], [3])
+
     def test_only_sessions_of_the_family_over_its_bucket_move_and_the_oldest_gets_the_last_call(self):
         limits = {"ag": {**self.SESSIONS, "one_session": {"session": 85}}}
         leases = [lease(1, "ag", GEMINI, started=100), lease(2, "ag", GEMINI, started=200),

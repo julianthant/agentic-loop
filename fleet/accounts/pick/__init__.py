@@ -171,7 +171,8 @@ def _pick_account(route, accounts, sessions, family_sessions, limits, now, coder
         if tripped := over_threshold(account, rule.get("model_stop", {}).get(model), now, family):
             blockers.append(f"{key.account}: {model} stopped at {tripped}")
             continue
-        if count and (tripped := over_threshold(account, rule.get("one_session"), now, family)):
+        if family_sessions[agent, key.account, family] and (
+                tripped := over_threshold(account, rule.get("one_session"), now, family)):
             blockers.append(f"{key.account}: one session at {tripped}")
             continue
         count, cap = _session_limit(rule, agent, key.account, family, sessions, family_sessions)
@@ -244,9 +245,9 @@ def extra_sessions(accounts, leases, limits, now):
             continue
         family = model_family(lease.session.route)
         tripped = over_threshold(by_seat[seat], limits.get(seat[1], {}).get("one_session"), now, family)
-        if seat not in kept:
-            kept.add(seat)
-            if tripped and (near := over_threshold(by_seat[seat], LAST_CALL, now, family)):
+        if tripped and (seat, family) not in kept:
+            kept.add((seat, family))
+            if near := over_threshold(by_seat[seat], LAST_CALL, now, family):
                 last.append((lease, f"{seat[1]}: {near}"))
         elif tripped:
             moves.append((lease, f"{seat[1]}: one session at {tripped}"))

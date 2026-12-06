@@ -213,13 +213,13 @@ class Loop:
             records.append({"repository": project.repository, "issue": action.issue, "role": action.role,
                             "kind": action.kind, "attempt": action.attempt, "tier": action.tier, "state": state})
         if project.work_dir:
-            records.append(self._sweep(project, rows, now))
+            records.append(self._sweep(project, now))
         return records
 
-    def _sweep(self, project, rows, now):
+    def _sweep(self, project, now):
         """Scan in a job, delete evidence of long-closed issues, and report what the last scan found."""
         key = (project.repository, "sweep", 0, "loop", 0)
-        state = self._submit(key, partial(self._sweep_job, project, rows, now))
+        state = self._submit(key, partial(self._sweep_job, project, now))
         with self._sweeps_lock:
             done = self._sweeps.pop(project.repository, [])  # every finished scan is reported once
         last = {"closed": [], "strays": [], **done[-1]} if done else {}
@@ -228,9 +228,15 @@ class Loop:
         return {"repository": project.repository, "issue": 0, "role": "loop", "kind": "sweep", "attempt": 0,
                 "tier": "-", "state": state, **last}
 
-    def _sweep_job(self, project, rows, now):
+    def _sweep_job(self, project, now):
+        def lookup(prefix):
+            try:
+                return self.tracking.issues_by_prefix(project.repository, prefix)
+            except TrackingError as error:
+                raise OSError(str(error)) from error
+
         try:
-            result = sweep(project.root, project.work_dir, rows, now)
+            result = sweep(project.root, project.work_dir, lookup, now)
         except OSError as error:  # one project's unreadable folder must not stop the others
             result = {"errors": [str(error)]}
         with self._sweeps_lock:

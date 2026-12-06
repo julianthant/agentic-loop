@@ -51,6 +51,10 @@ class LivenessDecisionTest(unittest.TestCase):
     def actions(self, *leases):
         return decide([ticket(card="In progress")], list(leases), NOW)
 
+    def test_orca_activity_cannot_keep_a_silent_worker_fresh(self):
+        self.assertEqual(self.actions(leased(40 * MINUTE, observed())),
+                         [Action("prompt", 1, "coder", 0, "normal")])
+
     def test_a_live_worker_in_a_long_tool_call_is_never_restarted_for_lease_age(self):
         self.assertEqual(self.actions(leased(40 * MINUTE, observed(output_ago=20))), [])
 

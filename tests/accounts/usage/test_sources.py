@@ -47,3 +47,138 @@ class OrcaUsageTest(TestCase):
         self.assertEqual(runner.calls[0], ["orca", "account", "list", "--json"])
         for argv in runner.calls[1:]:
             self.assertEqual(argv[-3:], ["--environment", "Paired Build", "--json"])
+
+    def test_reads_antigravity_buckets_and_per_account_list_without_switching(self):
+        buckets_a = [
+            {"name": "Gemini Models · Weekly", "group": "Gemini Models", "usedPercent": 0, "resetsAt": 90000},
+            {"name": "Gemini Models · Five Hour", "group": "Gemini Models", "usedPercent": 15, "resetsAt": 50000},
+            {"name": "Claude and GPT models · Weekly", "group": "Claude and GPT models",
+             "usedPercent": 93, "resetsAt": 70000},
+            {"name": "Claude and GPT models · Five Hour", "group": "Claude and GPT models",
+             "usedPercent": 0, "resetsAt": 0},
+        ]
+        buckets_b = [
+            {"name": "Gemini Models · Weekly", "group": "Gemini Models", "usedPercent": 20, "resetsAt": 91000},
+            {"name": "Claude and GPT models · Weekly", "group": "Claude and GPT models",
+             "usedPercent": 100, "resetsAt": 71000},
+        ]
+        data = {
+            "antigravity": {
+                "activeAccountId": None,
+                "selectedAccountId": "acct-a",
+                "accounts": [{"id": "acct-a"}, {"id": "acct-b"}, {"id": "acct-c"}],
+            },
+            "rateLimits": {
+                "antigravity": {
+                    "status": "ok",
+                    "updatedAt": 20000,
+                    "session": {"usedPercent": 0, "resetsAt": 50000},
+                    "weekly": {"usedPercent": 93, "resetsAt": 70000},
+                    "buckets": buckets_a,
+                    "usageMetadata": {"account": {"id": None, "email": None}},
+                },
+                "antigravityAccounts": [
+                    {
+                        "accountId": "acct-a",
+                        "active": False,
+                        "selected": True,
+                        "rateLimits": {
+                            "status": "ok", "updatedAt": 10000,
+                            "buckets": [{"name": "Gemini Models · Weekly", "usedPercent": 99, "resetsAt": 90000}],
+                        },
+                    },
+                    {
+                        "accountId": "acct-b",
+                        "active": False,
+                        "rateLimits": {"status": "ok", "updatedAt": 18000, "buckets": buckets_b},
+                    },
+                    {
+                        "accountId": "acct-c",
+                        "active": False,
+                        "rateLimits": None,
+                    },
+                ],
+            },
+        }
+        runner = PairedRunner(ok(data))
+        machine = {"accounts": {"local_host": "this-machine"}}
+        readings = OrcaUsage(machine, runner=runner)("this-machine")
+        self.assertEqual(readings, {
+            ("antigravity", "acct-a"): UsageReading(20, (
+                UsageWindow("Gemini Models · Weekly", 0, 90),
+                UsageWindow("Gemini Models · Five Hour", 15, 50),
+                UsageWindow("Claude and GPT models · Weekly", 93, 70),
+                UsageWindow("Claude and GPT models · Five Hour", 0, None),
+            )),
+            ("antigravity", "acct-b"): UsageReading(18, (
+                UsageWindow("Gemini Models · Weekly", 20, 91),
+                UsageWindow("Claude and GPT models · Weekly", 100, 71),
+            )),
+        })
+        self.assertEqual(runner.commands, [["orca", "account", "list", "--json"]])
+
+    def test_attributes_unattributed_antigravity_reading_from_current_selected_or_account_list(self):
+        reading_row = {
+            "status": "ok", "updatedAt": 12000,
+            "buckets": [{"name": "Gemini Models · Weekly", "usedPercent": 5, "resetsAt": 60000}],
+            "usageMetadata": {"account": {"id": None, "email": None}},
+        }
+        cases = (
+            ("current_subject", {
+                "antigravity": {
+                    "activeAccountId": None,
+                    "selectedAccountId": "acct-b",
+                    "currentAccount": {"subject": "sub-a", "identityKnown": True},
+                    "accounts": [{"id": "acct-a", "subject": "sub-a"}, {"id": "acct-b", "subject": "sub-b"}],
+                },
+                "rateLimits": {"antigravity": reading_row},
+            }, "acct-a"),
+            ("current_unknown_falls_back_to_selected", {
+                "antigravity": {
+                    "activeAccountId": None,
+                    "selectedAccountId": "acct-b",
+                    "currentAccount": {"subject": "sub-a", "identityKnown": False},
+                    "accounts": [{"id": "acct-a", "subject": "sub-a"}, {"id": "acct-b", "subject": "sub-b"}],
+                },
+                "rateLimits": {"antigravity": reading_row},
+            }, "acct-b"),
+            ("current_email", {
+                "antigravity": {
+                    "activeAccountId": None,
+                    "currentAccount": {"email": "User@Test"},
+                    "accounts": [{"id": "acct-a", "email": "user@test"}],
+                },
+                "rateLimits": {"antigravity": reading_row},
+            }, "acct-a"),
+            ("list_selected_flag", {
+                "antigravity": {"activeAccountId": None},
+                "rateLimits": {
+                    "antigravity": reading_row,
+                    "antigravityAccounts": [
+                        {"accountId": "acct-a", "active": False, "selected": True, "rateLimits": None},
+                        {"accountId": "acct-b", "active": False, "rateLimits": None},
+                    ],
+                },
+            }, "acct-a"),
+        )
+        machine = {"accounts": {"local_host": "this-machine"}}
+        for label, data, expected_id in cases:
+            with self.subTest(case=label):
+                readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
+                self.assertEqual(list(readings), [("antigravity", expected_id)])
+
+    def test_malformed_bucket_discards_the_reading(self):
+        data = {
+            "antigravity": {"activeAccountId": "acct-a"},
+            "rateLimits": {
+                "antigravity": {
+                    "status": "ok", "updatedAt": 12000,
+                    "buckets": [
+                        {"name": "Gemini Models · Weekly", "usedPercent": 5, "resetsAt": 60000},
+                        {"name": "Claude and GPT models · Weekly", "usedPercent": "bad", "resetsAt": 60000},
+                    ],
+                },
+            },
+        }
+        machine = {"accounts": {"local_host": "this-machine"}}
+        self.assertEqual({}, OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine"))

@@ -167,6 +167,177 @@ class PickSeatTests(unittest.TestCase):
         )
         self.assertEqual(result.wait_reasons, (f"{SOL}: no configured account",))
 
+    def test_per_model_family_caps_count_and_limit_each_family_separately(self):
+        gemini_high = "antigravity/gemini-4-neon-high/-"
+        gemini_xhigh = "antigravity/gemini-4-neon-xhigh/-"
+        ag_claude = "antigravity/claude-sonnet-5-5/-"
+        ag_claude_opus = "antigravity/claude-opus-5-5/-"
+        ag_gpt = "antigravity/gpt-oss-120b/-"
+        windows = (
+            UsageWindow("Gemini Models · Weekly", 10, NOW + 500),
+            UsageWindow("Gemini Models · Five Hour", 5, NOW + 100),
+            UsageWindow("Claude and GPT models · Weekly", 20, NOW + 500),
+            UsageWindow("Claude and GPT models · Five Hour", 0, None),
+        )
+        seat_account = AccountUsage(
+            AccountKey("host", "antigravity", "ag-1"), True, None, windows, NOW, NOW, False, None,
+        )
+        limits = {"ag-1": {"sessions": {"gemini": 2, "claude": 1}}}
+
+        def choose(route, leases=()):
+            return pick_seat(
+                "custom", "backend", "coder", {"custom": [route]}, [seat_account], leases,
+                now=NOW, limits=limits,
+            )
+
+        g1 = choose(gemini_high)
+        g2 = choose(gemini_xhigh, leases=[lease(1, g1)])
+        self.assertEqual((g1.account, g2.account), (seat_account.key, seat_account.key))
+        g3 = choose(gemini_high, leases=[lease(1, g1), lease(2, g2)])
+        self.assertIsNone(g3.account)
+        self.assertEqual(g3.wait_reasons, (f"{gemini_high}: no free sessions",))
+
+        c1 = choose(ag_claude, leases=[lease(1, g1), lease(2, g2)])
+        self.assertEqual((c1.account, c1.route), (seat_account.key, ag_claude))
+        c2 = choose(ag_claude_opus, leases=[lease(1, g1), lease(2, g2), lease(3, c1)])
+        self.assertIsNone(c2.account)
+        self.assertEqual(c2.wait_reasons, (f"{ag_claude_opus}: no free sessions",))
+
+        # Gemini still has room when only Claude is at its cap, and an unlisted family is uncapped.
+        self.assertEqual(choose(gemini_high, leases=[lease(3, c1)]).account, seat_account.key)
+        self.assertEqual(choose(ag_gpt, leases=[lease(1, g1), lease(2, g2), lease(3, c1)]).account, seat_account.key)
+
+        zero_claude = {"ag-1": {"sessions": {"Gemini": 2, "Claude": 0}}}
+        self.assertEqual(
+            pick_seat("custom", "backend", "coder", {"custom": [ag_claude]}, [seat_account], (),
+                      now=NOW, limits=zero_claude).wait_reasons,
+            (f"{ag_claude}: no free sessions",),
+        )
+        self.assertEqual(
+            pick_seat("custom", "backend", "coder", {"custom": [gemini_high]}, [seat_account], (),
+                      now=NOW, limits=zero_claude).account,
+            seat_account.key,
+        )
+
+    def test_bucket_availability_and_usage_judge_only_the_routes_model_family(self):
+        gemini = "antigravity/gemini-4-neon-high/-"
+        ag_claude = "antigravity/claude-sonnet-5-5/-"
+        ag_gpt = "antigravity/gpt-oss-120b/-"
+        claude_exhausted = AccountUsage(
+            AccountKey("host", "antigravity", "ag-1"), False, "quota exhausted",
+            (
+                UsageWindow("Gemini Models · Weekly", 0, NOW + 500),
+                UsageWindow("Gemini Models · Five Hour", 5, NOW + 100),
+                UsageWindow("Claude and GPT models · Weekly", 100, NOW + 500),
+                UsageWindow("Claude and GPT models · Five Hour", 0, None),
+            ),
+            NOW, NOW, False, None,
+        )
+        gemini_exhausted = AccountUsage(
+            AccountKey("host", "antigravity", "ag-2"), False, "quota exhausted",
+            (
+                UsageWindow("Gemini Models · Weekly", 100, NOW + 500),
+                UsageWindow("Claude and GPT models · Weekly", 30, NOW + 500),
+            ),
+            NOW, NOW, False, None,
+        )
+
+        self.assertEqual(
+            pick_seat("custom", "backend", "coder", {"custom": [gemini]}, [claude_exhausted], (), now=NOW).account,
+            claude_exhausted.key,
+        )
+        self.assertEqual(
+            pick_seat("custom", "backend", "coder", {"custom": [ag_claude]}, [claude_exhausted], (),
+                      now=NOW).wait_reasons,
+            (f"{ag_claude}: quota exhausted",),
+        )
+        self.assertEqual(
+            pick_seat("custom", "backend", "coder", {"custom": [ag_gpt]}, [claude_exhausted], (),
+                      now=NOW).wait_reasons,
+            (f"{ag_gpt}: quota exhausted",),
+        )
+        self.assertEqual(
+            pick_seat("custom", "backend", "coder", {"custom": [ag_claude]}, [gemini_exhausted], (), now=NOW).account,
+            gemini_exhausted.key,
+        )
+        self.assertEqual(
+            pick_seat("custom", "backend", "coder", {"custom": [gemini]}, [gemini_exhausted], (),
+                      now=NOW).wait_reasons,
+            (f"{gemini}: quota exhausted",),
+        )
+
+        # Tie-breaking compares only the active windows of the route's model family.
+        low_gemini_high_claude = AccountUsage(
+            AccountKey("host", "antigravity", "ag-a"), True, None,
+            (
+                UsageWindow("Gemini Models · Weekly", 10, NOW + 500),
+                UsageWindow("Claude and GPT models · Weekly", 93, NOW + 500),
+            ),
+            NOW, NOW, False, None,
+        )
+        high_gemini_low_claude = AccountUsage(
+            AccountKey("host", "antigravity", "ag-b"), True, None,
+            (
+                UsageWindow("Gemini Models · Weekly", 40, NOW + 500),
+                UsageWindow("Claude and GPT models · Weekly", 20, NOW + 500),
+            ),
+            NOW, NOW, False, None,
+        )
+        pair = [high_gemini_low_claude, low_gemini_high_claude]
+        self.assertEqual(
+            pick_seat("custom", "backend", "coder", {"custom": [gemini]}, pair, (), now=NOW).account,
+            low_gemini_high_claude.key,
+        )
+        self.assertEqual(
+            pick_seat("custom", "backend", "coder", {"custom": [ag_claude]}, pair, (), now=NOW).account,
+            high_gemini_low_claude.key,
+        )
+
+    def test_missing_family_bucket_stale_reading_and_quota_hold_block_routes(self):
+        gemini = "antigravity/gemini-4-neon-high/-"
+        ag_claude = "antigravity/claude-sonnet-5-5/-"
+        gemini_only = AccountUsage(
+            AccountKey("host", "antigravity", "ag-1"), True, None,
+            (UsageWindow("Gemini Models · Weekly", 10, NOW + 500),), NOW, NOW, False, None,
+        )
+        self.assertEqual(
+            pick_seat("custom", "backend", "coder", {"custom": [gemini]}, [gemini_only], (), now=NOW).account,
+            gemini_only.key,
+        )
+        self.assertEqual(
+            pick_seat("custom", "backend", "coder", {"custom": [ag_claude]}, [gemini_only], (),
+                      now=NOW).wait_reasons,
+            (f"{ag_claude}: usage source unavailable",),
+        )
+
+        stale_and_claude_exhausted = AccountUsage(
+            AccountKey("host", "antigravity", "ag-2"), False, "quota exhausted",
+            (
+                UsageWindow("Gemini Models · Weekly", 0, NOW + 500),
+                UsageWindow("Claude and GPT models · Weekly", 100, NOW + 500),
+            ),
+            NOW, NOW, True, None,
+        )
+        self.assertEqual(
+            pick_seat("custom", "backend", "coder", {"custom": [gemini]}, [stale_and_claude_exhausted], (),
+                      now=NOW).wait_reasons,
+            (f"{gemini}: usage source unavailable",),
+        )
+        self.assertEqual(
+            pick_seat("custom", "backend", "coder", {"custom": [ag_claude]}, [stale_and_claude_exhausted], (),
+                      now=NOW).wait_reasons,
+            (f"{ag_claude}: quota exhausted",),
+        )
+
+        held = AccountUsage(
+            AccountKey("host", "antigravity", "ag-3"), False, "quota hold",
+            (UsageWindow("Gemini Models · Weekly", 0, NOW + 500),), NOW, NOW, False, NOW + 100,
+        )
+        self.assertEqual(
+            pick_seat("custom", "backend", "coder", {"custom": [gemini]}, [held], (), now=NOW).wait_reasons,
+            (f"{gemini}: quota hold",),
+        )
+
 
 class ReaderTests(unittest.TestCase):
     def test_reads_account_holds_and_leases_from_all_projects(self):
@@ -200,3 +371,24 @@ class ReaderTests(unittest.TestCase):
                 accounts.record_quota_hold(alternative, resets_at=NOW + 100)
                 self.assertEqual(choose().wait_reasons,
                                  (f"{SOL}: no free sessions", f"{SONNET}: quota hold"))
+
+    def test_reads_bucketed_antigravity_store_rows_per_family(self):
+        gemini = "antigravity/gemini-4-neon-high/-"
+        ag_claude = "antigravity/claude-sonnet-5-5/-"
+        machine = {
+            "tiers": {"normal": [ag_claude, gemini]},
+            "limits": {"ag-1": {"sessions": {"gemini": 2, "claude": 1}}},
+        }
+        key = AccountKey("target", "antigravity", "ag-1")
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            accounts = AccountsStore(root / "accounts.db")
+            accounts.record_pass({key: UsageReading(NOW, (
+                UsageWindow("Gemini Models · Weekly", 0, NOW + 500),
+                UsageWindow("Claude and GPT models · Weekly", 100, NOW + 500),
+            ))}, now=NOW)
+            with open_project(root / "project.db", clock=lambda: NOW) as project:
+                picked = pick_from_stores(
+                    "normal", "backend", "coder", machine, accounts, (project,), now=NOW, host="target",
+                )
+                self.assertEqual((picked.route, picked.account), (gemini, key))

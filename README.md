@@ -37,15 +37,15 @@ per red staging or production run; `fleet install` writes its launchd entry. See
 
 ## Lease heartbeat
 
-Run `fleet lease update` from a Fleet session to refresh its lease in the project database.
-It reads `FLEET_DB` (the database path), `FLEET_ISSUE`, `FLEET_ROLE` and `FLEET_DISPATCH_ID`;
-Orca supplies `ORCA_TERMINAL_HANDLE`. Use `--db`, `--issue`,
-or `--role` to select the database or row explicitly. The row must exist and its
-dispatch and terminal must match the running session.
-
-Only `fleet lease update`, run by the session, moves a lease's update time, with one exception:
-when the loop restarts a dead coder it refreshes the lease for the new session, so the next check
-does not find the lease still dead and restart the new session again.
+Run `fleet lease update` from a Fleet session to refresh its lease. It reads `FLEET_DB`, `FLEET_ISSUE`, `FLEET_ROLE`,
+`FLEET_DISPATCH_ID` and Orca's `ORCA_TERMINAL_HANDLE`; `--db`, `--issue` or `--role` override them. The session must own the row.
+Lease freshness comes from Orca's worker state; `fleet lease update` is an extra signal. Each loop check stores
+`orca orchestration worker-show --full` for every leased Dispatch on the lease's `harness` field (shown on the page).
+Output or a progress note in the last 5 minutes from a live, working worker, a progress note from an idle one, or a
+wait on a human moves the lease's update time. With an observation under 3 minutes old, a dead worker (exited, or
+terminal released) restarts on the check its observation requests; one working with no output for 5 minutes gets
+Escape and a prompt to rerun with a timeout, and a third hang in a row without a renewal or progress note restarts it.
+Others follow the age rules in Loop decisions, reread before a restart. Every Orca, tracking, GitHub and git call times out.
 
 ## Session commands
 
@@ -209,8 +209,8 @@ no over-ceiling file shared with a live ticket. Both the loop and `fleet start` 
 The `later` label and the `Needs you` Agent state hold a ticket. The orchestrator sets `Needs you` via
 `fleet release` or the tracking card API. The loop skips held tickets and the roadmap shows them as Held.
 The active loop releases the advisor and then the coder on held or non-work issues. Otherwise, it
-prompts a coder whose lease is 10 minutes old, once, and restarts a coder whose lease is
-15 minutes old. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
+acts on each coder's harness state (see Lease heartbeat), or else prompts a coder whose lease is 10 minutes old,
+once, and restarts it at 15 minutes. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
 The decision list flags three FIX verdicts, three hours without a pushed branch commit, or two failed rounds after advice on hard.
 Each condition gets one item per tier. New commits, coder escalations and trusted `Ruling:` comments reset the no-commit and after-advice flags.
 The FIX flag survives pushes and escalations. A trusted `Ruling:` comment with exactly `Resets: FIX count` on line two clears it and restarts the count.
@@ -256,7 +256,7 @@ automatic actions.
   message (choosing another account if the replacement seat was on it), start a fresh coder in the
   same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry
   the lease's start time and attempt. The replacement waits for a seat on the existing lease's host.
-- Prompt: send the session one line asking it to run `fleet lease update`.
+- Prompt: send the session one line asking it to run `fleet lease update`. Interrupt: send Escape and a rerun prompt.
 - Release: close a held or non-work ticket's coder session and delete its lease. The next check reports
   `released: held`. A ticket closed without a merge also keeps its task worktree and branch.
 

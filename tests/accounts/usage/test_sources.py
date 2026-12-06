@@ -43,7 +43,7 @@ class OrcaUsageTest(TestCase):
         }
         self.assertEqual(expected, read_host("this-machine"))
         self.assertEqual(expected, read_host("build-host"))
-        self.assertEqual(runner.commands, [["orca", "account", "list", "--json"]])
+        self.assertEqual(runner.calls, [["orca", "account", "list", "--json"]])
         self.assertEqual(runner.calls[0], ["orca", "account", "list", "--json"])
         for argv in runner.calls[1:]:
             self.assertEqual(argv[-3:], ["--environment", "Paired Build", "--json"])
@@ -115,7 +115,7 @@ class OrcaUsageTest(TestCase):
                 UsageWindow("Claude and GPT models · Weekly", 100, 71),
             )),
         })
-        self.assertEqual(runner.commands, [["orca", "account", "list", "--json"]])
+        self.assertEqual(runner.calls, [["orca", "account", "list", "--json"]])
 
     def test_attributes_unattributed_antigravity_reading_from_current_selected_or_account_list(self):
         reading_row = {

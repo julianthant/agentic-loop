@@ -17,9 +17,25 @@ def fail(code, **data):
     return 1, json.dumps({"ok": False, "error": {"code": code, "data": data}})
 
 
+def unobserved_start(dispatch="failed-dispatch", terminal="failed-pane"):
+    return 1, json.dumps({"ok": True, "result": {
+        "state": "outcome_unknown", "stage": "turn_start_unobserved", "turnStart": "unobserved",
+        "lastError": "codex's turn start was not observed", "dispatchId": dispatch,
+        "effects": [{"kind": "terminal", "action": "created", "role": "agent", "id": terminal}],
+    }})
+
+
+DISCOVERY_SCREEN = ok({"terminal": {"tail": [
+    "Error: account/read failed: workspace routing discovery timed out (code -32603)", "$",
+]}})
+STOPPED = {"dispatchId": "failed-dispatch", "state": "stopped", "processAction": "closed_agent_terminal"}
+
+
 class WorkerStartRefusalTest(unittest.TestCase):
-    def start(self, runner):
-        Orca(runner).start_worker(
+    def start(self, runner, **target):
+        home = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(Path, "home", return_value=Path(home)))
+        return Orca(runner, **target).start_worker(
             worktree="/w", agent="codex", model="sol", effort=None, brief="b", title="t",
             request="k", run="run_1", account="active")
 
@@ -70,6 +86,52 @@ class WorkerStartRefusalTest(unittest.TestCase):
         runner = Runner(active(), (1, json.dumps({"ok": False}), "provider sign-in failed\n"))
         with self.assertRaisesRegex(OrcaError, "provider sign-in failed"):
             self.start(runner)
+
+    def test_codex_discovery_timeout_closes_the_shell_before_retrying(self):
+        runner = Runner(active(), unobserved_start(), DISCOVERY_SCREEN, ok(STOPPED),
+                        ok(READY | {"accountId": "active"}), ok({}))
+        with patch("time.sleep") as backoff:
+            self.assertEqual(self.start(runner)["terminal"], "worker-pane")
+        self.assertEqual([argv[2] for argv in runner.calls],
+                         ["list", "worker-start", "read", "worker-stop", "worker-start", "rename"])
+        self.assertEqual(runner.calls[2][4], "failed-pane")
+        self.assertEqual(runner.calls[3][4], "failed-dispatch")
+        first, second = runner.calls[1], runner.calls[4]
+        request_index = first.index("--retry-request") + 1
+        self.assertNotEqual(first[request_index], second[request_index])
+        self.assertEqual(first[:request_index] + first[request_index + 1:],
+                         second[:request_index] + second[request_index + 1:])
+        backoff.assert_called_once_with(2)
+
+    def test_other_unobserved_turns_and_unconfirmed_stops_fail_without_retry(self):
+        other_error = ok({"terminal": {"tail": ["Error: account/read failed: unauthorized (code -32603)"]}})
+        for replies in [(other_error,), (DISCOVERY_SCREEN, ok(STOPPED | {"state": "stopping"}))]:
+            with self.subTest(replies=replies):
+                runner = Runner(active(), unobserved_start(), *replies)
+                with self.assertRaisesRegex(OrcaError, "turn start was not observed") as caught:
+                    self.start(runner)
+                self.assertFalse(caught.exception.refused)
+                self.assertEqual(sum(argv[2] == "worker-start" for argv in runner.calls), 1)
+
+    def test_a_second_discovery_timeout_is_stopped_without_a_third_start(self):
+        runner = Runner(active(), unobserved_start(), DISCOVERY_SCREEN, ok(STOPPED),
+                        unobserved_start("second-dispatch", "second-pane"), DISCOVERY_SCREEN,
+                        ok(STOPPED | {"dispatchId": "second-dispatch"}))
+        with patch("time.sleep"), self.assertRaisesRegex(OrcaError, "turn start was not observed"):
+            self.start(runner)
+        self.assertEqual([argv[4] for argv in runner.calls if argv[2] == "worker-stop"],
+                         ["failed-dispatch", "second-dispatch"])
+        self.assertEqual(sum(argv[2] == "worker-start" for argv in runner.calls), 2)
+
+    def test_a_paired_start_replays_the_retry_using_the_run_hosts_stop_receipt(self):
+        stop_record = ok({"state": "completed", "method": "orchestration.workerStop", "receipt": STOPPED})
+        runner = Runner(active(), unobserved_start(), fail("terminal_handle_stale"), stop_record,
+                        ok(READY | {"accountId": "active"}), ok({}))
+        with patch("time.sleep"):
+            self.assertEqual(self.start(runner, environment="paired", ssh_alias="paired-ssh")["terminal"], "worker-pane")
+        self.assertEqual([(argv[2], argv[-2]) for argv in runner.calls[1:]],
+                         [("worker-start", "local"), ("read", "paired"), ("request-show", "local"),
+                          ("worker-start", "local"), ("rename", "paired")])
 
     def test_unknown_outcome_does_not_close_a_potentially_live_worker(self):
         receipt = {"status": "outcome_unknown",

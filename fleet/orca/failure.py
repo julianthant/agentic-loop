@@ -1,6 +1,10 @@
 """Orca's own account of a failed command: its words and the terminals it left open."""
 
+import time
+from uuid import UUID, uuid5
+
 TERMINAL_GONE = {"terminal_handle_stale", "terminal_not_found"}
+CODEX_DISCOVERY_TIMEOUT = "account/read failed: workspace routing discovery timed out (code -32603)"
 
 
 class OrcaError(RuntimeError):
@@ -52,3 +56,53 @@ def clean_failed_start(orca, error, *, codex):
                 orca.close_terminal(terminal)
     except (OrcaError, OSError) as cleanup:
         raise OrcaError(f"{error}; could not close the failed launch shell: {cleanup}") from error
+
+
+def worker_start_receipt(orca, agent, command):
+    codex = agent == "codex"
+    timeout = orca.timeout
+    if codex:
+        command += ("--timeout-ms", str(max(1, int(timeout * 1000))))
+        timeout += 30
+    request_index = command.index("--retry-request") + 1
+    for attempt in range(2):
+        try:
+            return orca.call(*command, timeout=timeout)
+        except OrcaError as error:
+            if not (codex and stop_discovery_timeout(orca, error, UUID(command[request_index]))):
+                clean_failed_start(orca, error, codex=codex)
+                raise
+            if attempt:
+                error.refused = True
+                raise
+            retry = str(uuid5(UUID(command[request_index]), "codex-discovery-retry"))
+            command = (*command[:request_index], retry, *command[request_index + 1:])
+            time.sleep(2)
+
+
+def stop_discovery_timeout(orca, error, request):
+    receipt = error.receipt
+    if receipt.get("state") != "outcome_unknown" or receipt.get("turnStart") != "unobserved":
+        return False
+    dispatch = receipt.get("dispatchId")
+    terminals = opened_terminals({"effects": [
+        effect for effect in receipt.get("effects") or [] if isinstance(effect, dict) and effect.get("role") == "agent"
+    ]})
+    if not dispatch or len(terminals) != 1:
+        return False
+    stop_key = str(uuid5(request, "codex-discovery-stop"))
+    try:
+        tail = orca.read_tail(terminals[0])
+    except OrcaError as read_error:
+        if read_error.code not in TERMINAL_GONE:
+            return False
+        status = orca.call("orchestration", "request-show", "--request", stop_key, "--full")
+        if status.get("state") != "completed" or status.get("method") != "orchestration.workerStop":
+            return False
+        stop = status.get("receipt") or {}
+    else:
+        if CODEX_DISCOVERY_TIMEOUT not in "\n".join(tail):
+            return False
+        stop = orca.call("orchestration", "worker-stop", "--dispatch", dispatch, "--retry-request", stop_key, "--full")
+    return (stop.get("dispatchId") == dispatch and stop.get("state") == "stopped"
+            and stop.get("processAction") == "closed_agent_terminal")

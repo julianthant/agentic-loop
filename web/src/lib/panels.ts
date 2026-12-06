@@ -70,3 +70,16 @@ export const thresholds = (result: LoopResult | null | undefined) =>
   (result?.over_threshold ?? []).map((over) => ({
     ...over, moves: result!.actions.filter((a) => a.kind === 'move' && a.account === over.account),
   }))
+
+// Per-account usage is its fullest window; an agent shows its least-used available account and that account's next reset.
+export const usedOf = (u: Usage) => Math.max(0, ...u.windows.map((w) => w.used_percent))
+export function byAgent(usage: Usage[], now: number) {
+  const agents = new Map<string, Usage[]>()
+  for (const u of usage) agents.set(u.key.agent, [...(agents.get(u.key.agent) ?? []), u])
+  return [...agents].map(([agent, accounts]) => {
+    const sorted = [...accounts].sort((a, b) => usedOf(a) - usedOf(b))
+    const best = sorted.find((u) => u.available) ?? sorted[0]
+    const resets = best.windows.map((w) => w.resets_at).filter((t): t is number => t != null && t > now)
+    return { agent, accounts: sorted, used: usedOf(best), reset: resets.length ? Math.min(...resets) : null }
+  }).sort((a, b) => b.used - a.used)
+}

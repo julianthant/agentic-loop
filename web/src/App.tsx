@@ -5,7 +5,8 @@ import { Heading, Mark, Panel, Tabs, cn } from './components/ui.tsx'
 import { remaining, strays, type Row } from './lib/model.ts'
 import { build, type Model } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
-import { AccountsButton, CiPanel, LoopButton, ThresholdPanel, nextRead } from './panels.tsx'
+import { AccountsButton, CiPanel, LoopButton, nextRead } from './panels.tsx'
+import { UsageButton } from './usage.tsx'
 
 const link = (row: Row) => (row.html_url ? <a className="hover:underline" href={row.html_url}>#{row.number}</a> : <>#{row.number}</>)
 
@@ -86,6 +87,7 @@ export default function App() {
               <span aria-hidden className={cn('size-2 rounded-full', live ? 'bg-done' : 'border border-you')} />{live ? 'Live' : 'Reconnecting…'}
             </span>
             <LoopButton loop={store.loop} error={errors.loop} now={now} onCheck={() => void check('loop')} />
+            <UsageButton accounts={store.accounts} loop={store.loop} now={now} />
             <AccountsButton accounts={store.accounts} error={errors.accounts} onCheck={() => void check('accounts')} />
           </div>
         </div>
@@ -97,7 +99,6 @@ export default function App() {
       {repo && (
         <>
           <CiPanel runs={store.runs[repo]} info={info[repo]} error={errors.runs} />
-          <ThresholdPanel loop={store.loop} />
           {lost.length > 0 && (
             <section aria-labelledby="h-strays" className="rounded-xl border border-you/50 bg-you-bg/30 p-4">
               <h2 id="h-strays" className="mb-1.5 inline-flex items-center gap-2 text-sm font-semibold"><TriangleAlert aria-hidden className="size-4 text-you" />Strays · {lost.length} open issues the loop cannot see (no card or no milestone)</h2>

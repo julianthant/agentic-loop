@@ -84,7 +84,7 @@ class Loop:
         self.read_usage()  # just in time: every pick in this check uses this one reading
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), partial(check_mail, self.orcas[self.local_host],
-                                                DecisionsStore(self.accounts.path), self.log, on_sign_in=self._sign_in_mail))
+                                                DecisionsStore(self.accounts.path), self.log))
         project_leases = {}
         for project in self.projects:
             try:
@@ -358,9 +358,6 @@ class Loop:
 
     def _submit(self, key, work):
         return "started" if self.jobs.submit(key, work) else self.jobs.state(key)
-
-    def _sign_in_mail(self, dispatch):
-        self.accounts.record_check(f"sign_in:{dispatch}", {"checked_at": self.clock()})
 
     def _down(self):
         with self._hosts_lock:

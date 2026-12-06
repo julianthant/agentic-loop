@@ -1,4 +1,5 @@
 import time
+from json import dumps
 from unittest.mock import patch
 
 from fleet.store import open_project
@@ -40,6 +41,51 @@ class SwitchTest(LoopCase):
         [lease] = self.leases()
         self.assertEqual(lease.session.account, "acct-mac-2")
 
+    def test_sign_in_or_billing_refusals_switch_a_new_coder_and_hold_the_seat(self):
+        self.tracking.rows = [row(1, status="In Progress")]
+        self.usage()
+        self.open_lease(age=60)
+        orca = self.orcas["mac"]
+        orca.screens["term_old_1"] = ["API Error: Payment past due. Update your payment method."]
+        [record] = self.check()["actions"]
+        self.assertEqual(record["kind"], "switch")
+        self.assertIn("sign-in required", record["state"])
+        self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
+
+        key = AccountKey("mac", "codex", "acct-mac")
+        alternate = AccountKey("mac", "codex", "acct-mac-2")
+        when = self.clock.now
+        self.accounts.record_pass({key: None, alternate: UsageReading(when + 1, ())}, now=when + 1)
+        self.assertEqual(self.accounts.list_accounts(now=when + 1)[0].reason, "sign-in required")
+        self.accounts.record_pass({key: UsageReading(when, ()), alternate: UsageReading(when + 1, ())}, now=when + 1)
+        self.assertEqual(self.accounts.list_accounts(now=when + 1)[0].reason, "sign-in required")
+        self.accounts.record_pass({key: UsageReading(when + 2, ()), alternate: UsageReading(when + 1, ())}, now=when + 2)
+        self.assertTrue(self.accounts.list_accounts(now=when + 2)[0].available)
+
+    def test_orca_escalation_uses_the_failed_dispatch_even_without_screen_output(self):
+        self.tracking.rows = [row(1, status="In Progress")]
+        self.usage()
+        self.open_lease(age=60)
+        self.orcas["mac"].inbox = [{"id": "refusal", "type": "escalation", "subject": "Agent stopped",
+                                    "body": "Sign-in required", "payload": dumps({"dispatchId": "ctx_old_1"})}]
+        self.check()
+        self.check()
+        self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
+        self.assertEqual(self.accounts.list_accounts(now=self.clock.now)[0].reason, "sign-in required")
+
+    def test_a_definite_sign_in_refusal_retries_the_claim_on_another_account(self):
+        self.usage()
+        orca = self.orcas["mac"]
+        orca.fail_next("start_worker", code="sign_in_required")
+        self.check()
+        self.assertEqual(self.leases(), [])
+        self.assertIsNone(self.tracking.rows[0]["card"]["agent"])
+        self.clock.now += 61
+        self.check()
+        self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
+        self.assertEqual([fields["account"] for name, fields in orca.calls if name == "start_worker"],
+                         ["acct-mac", "acct-mac-2"])
+
     def test_a_rate_limited_lease_takes_the_one_free_seat_before_a_new_ticket(self):
         self.tracking.rows = [row(1, status="In Progress"), row(2)]
         self.loop.machine = MACHINE | {"limits": {"acct-mac-2": {"sessions": 1}}}
@@ -54,8 +100,7 @@ class SwitchTest(LoopCase):
         self.tracking.rows = [row(1, status="In Progress")]
         self.usage(**{"acct-mac": FULL})
         self.open_lease(age=60)
-        with patch("fleet.loop.run.actions.pr_mid_merge", return_value=True), \
-                patch("fleet.loop.run.actions.limit_stopped", return_value=False):
+        with patch("fleet.loop.run.actions.pr_mid_merge", return_value=True):
             with open_project(self.project.database) as store:
                 store.set_stage(1, "coder", "Merging", None)
             [record] = self.check()["actions"]

@@ -9,16 +9,22 @@ from pathlib import Path
 from time import time
 from urllib.parse import urlsplit
 
-from fleet.accounts.usage import hold_for_quota
+from fleet.accounts.pick import account_limit
+from fleet.accounts.usage import hold_for_quota, sign_in_refused
 from fleet.config.machine import orca_account
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.store import LeaseExists, LeaseSession, open_project
+from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey
 
 LIMIT_SCREEN = re.compile(r"usage limit|hit your limit|limit reached|quota exceeded|out of credits", re.IGNORECASE)
 LIMIT_LINES = 15
 QUOTA_HOLD = 60 * 60
+
+
+class SignInRefused(OrcaError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -171,6 +177,8 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
         # Orca's request key can replay a worker after usage and the picker's preferred account have changed.
         prior = accounts.check_state(key)["result"]
         if prior is None:
+            if any(row.key == account_key(seat) and row.reason == SIGN_IN_REQUIRED for row in accounts.list_accounts()):
+                raise SignInRefused(SIGN_IN_REQUIRED)
             accounts.record_check(key, intent | {"checked_at": time()})
         elif any(prior[name] != value for name, value in intent.items()):
             raise OrcaError("this worker request already reserved a different seat; retry the request")
@@ -184,6 +192,9 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
     except OrcaError as error:
         if error.refused:
             note_worker_refusal(accounts, request)
+            if sign_in_refused(str(error)) or sign_in_refused((error.code or "").replace("_", " ")):
+                accounts.record_sign_in_hold(account_key(seat))
+                raise SignInRefused(SIGN_IN_REQUIRED) from error
         raise
     return LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route, seat.tier)
 
@@ -207,8 +218,12 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
     tracking.write_card(project.repository, action.issue, "stage", "Coding")
     remote = seat.host != machine["accounts"].get("local_host", "local")
-    session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, seat=seat),
-                           run=run, machine=machine, tracking_url=tracking.url if remote else None)
+    try:
+        session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, seat=seat),
+                               run=run, machine=machine, tracking_url=tracking.url if remote else None)
+    except SignInRefused:
+        tracking.write_card(project.repository, action.issue, "agent", None)
+        raise
     with open_project(project.database) as store:
         try:
             store.open_lease(action.issue, "coder", repository=project.repository, stage="Coding",
@@ -230,13 +245,12 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
     old_orca is None when the dead session's host is down: its screen cannot be read nor its worker stopped.
     """
     old = lease.session
-    screen = ""
-    if old_orca is not None:
-        try:
-            screen = "\n".join(old_orca.read_tail(old.terminal, lines=LIMIT_LINES))
-        except Exception:  # an unreadable screen is not a usage limit
-            pass
-    if LIMIT_SCREEN.search(screen):
+    stopped = screen_stop(old_orca, lease) if old_orca is not None else None
+    if stopped == SIGN_IN_REQUIRED:
+        accounts.record_sign_in_hold(account_key(old), now=now())
+        if account_key(seat) == account_key(old):
+            raise SignInRefused(SIGN_IN_REQUIRED)
+    elif stopped:
         for account in accounts.list_accounts():
             if (account.key.host, account.key.agent, account.key.account) == (
                     old.host, old.route.split("/")[0], old.account):
@@ -248,10 +262,13 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
     session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, lease=lease),
                            run=run, machine=machine, tracking_url=tracking_url)
     with open_project(project.database) as store:
-        store.replace_session(action.issue, "coder", session)
-        store.raise_restarts(action.issue, "coder", previously=action.attempt - 1)
-        # The new session has not run lease update yet; without this the next check would restart it again.
-        store.update_lease(action.issue, "coder", dispatch=session.dispatch, terminal=session.terminal)
+        transferred = store.restart_session(lease, session)
+        already_accepted = not transferred and any(
+            row.issue == lease.issue and row.role == lease.role and row.session == session for row in store.list_leases()
+        )
+    if not transferred and not already_accepted:
+        orca.stop_worker(session.dispatch, terminal=session.terminal)
+        raise RuntimeError("the lease changed before the restart could finish")
     if old_orca is not None and old.dispatch != session.dispatch:
         try:
             old_orca.stop_worker(old.dispatch, terminal=old.terminal)
@@ -260,12 +277,34 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
     return session
 
 
-def limit_stopped(orca, lease):
-    """Whether the lease's screen shows the provider's usage-limit stop."""
+def screen_stop(orca, lease):
+    """Read the lease's last provider error, if the screen is available."""
     try:
-        return bool(LIMIT_SCREEN.search("\n".join(orca.read_tail(lease.session.terminal, lines=LIMIT_LINES))))
-    except Exception:  # an unreadable screen is not a usage limit
-        return False
+        screen = "\n".join(orca.read_tail(lease.session.terminal, lines=LIMIT_LINES))
+    except Exception:  # an unreadable screen supplies no provider error
+        return None
+    if sign_in_refused(screen, screen=True):
+        return SIGN_IN_REQUIRED
+    return "usage-limit stop on the session" if LIMIT_SCREEN.search(screen) else None
+
+
+def account_key(session):
+    return AccountKey(session.host, session.route.split("/")[0], session.account)
+
+
+def switch_reason(orca, store, lease, account, now, *, dead):
+    reason = account and account_limit(account, lease.session.route, now)
+    dispatch = lease.session.dispatch
+    if store.check_state(f"sign_in:{dispatch}")["result"]:
+        stopped = SIGN_IN_REQUIRED
+    else:
+        stopped = screen_stop(orca, lease) if not reason and not dead else None
+    if stopped == SIGN_IN_REQUIRED:
+        store.record_sign_in_hold(account_key(lease.session), now=now)
+        return stopped
+    if stopped and account:
+        hold_for_quota(store, account.key, resets_at=now + QUOTA_HOLD, now=now)
+    return (reason or stopped) if not dead or reason == SIGN_IN_REQUIRED else None
 
 
 def pr_mid_merge(repository, branch):
@@ -294,6 +333,18 @@ def prompt(orca, project, action, lease):
     orca.send_text(lease.session.terminal, "Your lease is ten minutes old: run fleet lease update now.")
     with open_project(project.database) as store:
         store.mark_prompted(action.issue, action.role)
+
+
+def release(orca, project, lease):
+    session = lease.session
+    try:
+        orca.stop_worker(session.dispatch, terminal=session.terminal)
+    except OrcaError as error:
+        if error.code != "dispatch_inactive":
+            raise
+        orca.close_terminal(session.terminal)
+    with open_project(project.database) as store:
+        return store.delete_lease(lease.issue, lease.role, session=session)
 
 
 def tell_to_hand_off(orca, lease, reason):

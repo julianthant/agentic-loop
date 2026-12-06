@@ -144,7 +144,7 @@ host or, for `fleet start`, any project host, reads tickets from the tracking AP
 `http://127.0.0.1:8790`) and prints a JSON receipt. With no free seat it prints `waiting:` with one
 reason per route and exits 75; run it again later.
 
-`fleet start`, `fleet restart` and `fleet reroute` act as the loop's terminal, and Orca lets no
+`fleet start`, `fleet restart`, `fleet reroute` and `fleet release` act as the loop's terminal, and Orca lets no
 agent's terminal act as another. Run from an agent's terminal, such as the orchestrator's, each
 one reruns itself in a plain terminal that Fleet opens through Orca and closes again, and prints
 that run's output and exit code. The rerun gets the checkout and tracking URL as arguments and
@@ -166,6 +166,8 @@ environment, so set those in the shell profile.
   the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the tier or route on the lease (a route
   also on the card's Agent field), then restarts the coder on it.
+- `fleet release <n> --reason <text>` posts the reason on the issue, sets the card's Agent state
+  to `Needs you`, and releases the coder and reviewer leases after closing their recorded sessions.
 - `fleet plan start --issue <n>` starts a planner on `roles.planner`.
 - `fleet audit start` starts one lead on `roles.audit_lead` whose brief names the
   `roles.audit_workers` routes.
@@ -189,10 +191,9 @@ none of them. It starts a ready ticket: open, issue type Task or Bug, card in To
 no open blocker, no live lease and no over-ceiling file shared with a live ticket. A Feature
 parent or an untyped issue is never a ticket: the loop does not start it and `fleet start` refuses it. A ticket labelled `later`, or whose card
 Agent state is `Needs you`, is held: the loop never starts it and the roadmap page shows it as Held
-instead of Todo. `fleet start <n>` still starts a held ticket by hand. It prompts a coder whose lease is 10
-minutes old, once, and restarts a coder whose lease is 15 minutes old. Every restart keeps the
-coder lease's tier. The top tier only advises (`fleet advise`): no coder starts or reroutes onto it,
-so no top-tier coder lease exists.
+instead of Todo. On an active loop, a held or non-work issue releases its coder lease. Otherwise,
+the loop prompts a coder whose lease is 10 minutes old, once, and restarts a coder whose lease is
+15 minutes old. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
 Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and
 attempt.
 
@@ -211,7 +212,7 @@ after 1, 2, 4 and 8 minutes, then every 15 minutes.
 Set `[loop]` with `paused = true` in the machine config for a paused bring-up, including tabs
 reopened by the supervisor. A manually opened loop can also use `--paused`. The roadmap shows
 **Paused** while checks continue. The loop keeps reading, storing and forwarding worker mail while
-ticket starts, restarts and prompts are paused.
+ticket starts, restarts, prompts and automatic releases are paused.
 Run `fleet start <n>` to launch a canary by hand. Restart the loop without pause to resume
 automatic actions.
 
@@ -231,6 +232,8 @@ automatic actions.
   same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry
   the lease's start time and attempt. The replacement waits for a seat on the existing lease's host.
 - Prompt: send the session one line asking it to run `fleet lease update`.
+- Release: close the held or non-work ticket's recorded coder session and delete its lease. The
+  next check reports `released: held` once the release completes. The ticket's worktree stays on disk.
 
 On the coordinating machine, Fleet holds a separate lock for each target host while it selects
 the chosen Orca account, verifies the active account, starts the worker, and restores the previous
@@ -310,6 +313,10 @@ allow. No session is stopped mid-step. When the kept session's account reaches
 and keep working; a restart brief names that file before the progress file. The loop check lists
 the accounts over the threshold and records a `move` action per session being moved (`moving:` or
 `resting:`) and a `last call` action for a kept session at 98%.
+
+A provider sign-in or billing refusal in the session or an Orca escalation holds its account with
+the reason `sign-in required`. Fleet retries the ticket on another available account. A successful
+usage reading whose observation is newer than the hold clears it.
 
 ## Page
 

@@ -203,9 +203,11 @@ class PickSeatTests(unittest.TestCase):
         self.assertIsNone(c2.account)
         self.assertEqual(c2.wait_reasons, (f"{ag_claude_opus}: no free sessions",))
 
-        # Gemini still has room when only Claude is at its cap, and an unlisted family is uncapped.
+        # Gemini still has room when only Claude is at its cap; an unlisted family defaults to 0 sessions.
         self.assertEqual(choose(gemini_high, leases=[lease(3, c1)]).account, seat_account.key)
-        self.assertEqual(choose(ag_gpt, leases=[lease(1, g1), lease(2, g2), lease(3, c1)]).account, seat_account.key)
+        unlisted = choose(ag_gpt, leases=())
+        self.assertIsNone(unlisted.account)
+        self.assertEqual(unlisted.wait_reasons, (f"{ag_gpt}: no free sessions",))
 
         zero_claude = {"ag-1": {"sessions": {"Gemini": 2, "Claude": 0}}}
         self.assertEqual(

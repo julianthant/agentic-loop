@@ -134,7 +134,7 @@ def _availability_blocker(account, route_windows, scoped, now):
 def _session_limit(rule, agent, account_name, family, sessions, family_sessions):
     limit = rule.get("sessions")
     if isinstance(limit, dict):
-        cap = next((cap for name, cap in limit.items() if name.casefold() == family), None)
+        cap = next((cap for name, cap in limit.items() if name.casefold() == family), 0)
         return family_sessions[agent, account_name, family], cap
     return sessions[agent, account_name], limit
 

@@ -69,7 +69,8 @@ Each `limits.<account>` table configures seating limits for that account key:
 - `sessions`: a nonnegative integer caps total live sessions on the account across every model
   (`0` disables seating); a non-empty table of nonnegative integers keyed by model family
   (such as `{ gemini = 2, claude = 1 }`) caps live sessions per model family so one account can
-  run workers from separate model families side by side.
+  run workers from separate model families side by side (any model family not listed in the table
+  defaults to `0`).
 - `opus_as`: optional `model/effort` string that rewrites Claude Opus requests on that account.
 
 ## Roadmap folder

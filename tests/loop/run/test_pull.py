@@ -1,8 +1,10 @@
+import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
-from fleet.github.checkout import fast_forward, git
+from fleet.github.checkout import PINNED, fast_forward, git
 from fleet.loop.run import Loop
 
 from .support import MACHINE, LoopCase, quiet_pull
@@ -19,7 +21,7 @@ class Git:
 
     def __call__(self, path, *args):
         self.calls.append(args)
-        verb = args[2] if args[0] == "-c" else args[0]
+        verb = next(arg for arg, before in zip(args, ("",) + args) if before != "-c" and arg != "-c")
         if verb == "rev-parse":
             return self.answers["toplevel"]
         if verb == "symbolic-ref":
@@ -27,7 +29,8 @@ class Git:
         return self.answers[verb]
 
     def verbs(self):
-        return [call[2] if call[0] == "-c" else call[0] for call in self.calls]
+        return [next(arg for arg, before in zip(call, ("",) + call) if before != "-c" and arg != "-c")
+                for call in self.calls]
 
 
 def commit(path, *args):
@@ -41,10 +44,11 @@ class FastForwardTest(unittest.TestCase):
     def test_a_clean_checkout_on_the_base_fetches_and_fast_forwards(self):
         git = Git()
         self.assertEqual(fast_forward("/p", "main", git), "fast-forwarded")
-        self.assertEqual(git.calls[-1], ("-c", "branch.main.mergeOptions=", "merge", "--ff-only", "--no-squash",
+        self.assertEqual(git.calls[-1], (*PINNED, "-c", "branch.main.mergeOptions=", "merge", "--ff-only", "--no-squash",
                                          "--no-autostash", "--no-overwrite-ignore", "--strategy=ort",
                                          "refs/remotes/origin/main"))
-        self.assertIn(("fetch", "--refmap=", "origin", "+refs/heads/main:refs/remotes/origin/main"), git.calls)
+        self.assertIn((*PINNED, "fetch", "--refmap=", "--no-tags", "--no-recurse-submodules", "origin",
+                       "+refs/heads/main:refs/remotes/origin/main"), git.calls)
         self.assertIn(("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"), git.calls)
 
     def test_a_branch_switch_during_the_fetch_stops_the_merge(self):
@@ -139,6 +143,31 @@ class FastForwardTest(unittest.TestCase):
             self.assertEqual(fast_forward(local, "main"), "fast-forwarded")
             self.assertEqual(git(local, "rev-parse", "saved-work")[1], saved)
             self.assertEqual(git(local, "rev-parse", "HEAD")[1], git(origin, "rev-parse", "HEAD")[1])
+
+    def test_a_real_checkout_under_hostile_config_fast_forwards_and_touches_nothing_else(self):
+        with tempfile.TemporaryDirectory() as folder:
+            origin, local = self.clone_behind(folder)
+            hooks = Path(folder, "hooks")
+            hooks.mkdir()
+            for hook in ("reference-transaction", "post-merge", "pre-merge-commit"):
+                (hooks / hook).write_text("#!/bin/sh\nexit 1\n")
+                (hooks / hook).chmod(0o755)
+            hostile = Path(folder, "global.gitconfig")
+            hostile.write_text(f"[core]\n\thooksPath = {hooks}\n[merge]\n\tff = false\n[pull]\n\ttwohead = ours\n"
+                               "[status]\n\tshowUntrackedFiles = no\n")
+            commit(local, "--allow-empty", "-m", "unpushed")
+            git(local, "branch", "saved-work", "HEAD")
+            git(local, "reset", "-q", "--hard", "HEAD~1")
+            git(local, "tag", "main", "HEAD")  # a tag named like the base branch
+            for key, value in (("remote.origin.fetch", "+refs/heads/main:refs/heads/saved-work"),
+                               ("branch.main.mergeOptions", "--squash -s ours"), ("core.hooksPath", str(hooks))):
+                git(local, "config", "--add", key, value)
+            saved = git(local, "rev-parse", "refs/heads/saved-work")[1]
+            with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(hostile)}):
+                self.assertEqual(fast_forward(local, "main"), "fast-forwarded")
+            self.assertEqual(git(local, "rev-parse", "refs/heads/main")[1], git(origin, "rev-parse", "HEAD")[1])
+            self.assertEqual(git(local, "rev-parse", "refs/heads/saved-work")[1], saved)
+            self.assertEqual(git(local, "status", "--porcelain")[1], "")
 
     def test_a_real_squash_merge_setting_still_fast_forwards(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -1,14 +1,22 @@
 """Fast-forwards a project's main checkout to the latest base branch."""
 
+import os
 import subprocess
 from pathlib import Path
 
 TIMEOUT = 120
+# Hooks and the fetch and merge settings a user or repository can set, pinned for every fetch and merge.
+PINNED = ("-c", "core.hooksPath=/dev/null", "-c", "merge.verifySignatures=false", "-c", "submodule.recurse=false",
+          "-c", "fetch.recurseSubmodules=false")
 
 
 def git(path, *args):
+    """Run git in path; system and global config are ignored, except by fetch, which needs their credentials."""
+    env = {**os.environ, "LC_ALL": "C"}
+    if "fetch" not in args:
+        env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     reply = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True,
-                           timeout=TIMEOUT, check=False)
+                           timeout=TIMEOUT, check=False, env=env)
     return reply.returncode, reply.stdout.strip() or reply.stderr.strip()
 
 
@@ -48,14 +56,15 @@ def fast_forward(path, branch, run=git):
         # An explicit refspec with an empty refmap: remote.origin.fetch could leave origin/<branch> stale
         # or force-update another local branch it maps the base to.
         tracking = f"refs/remotes/origin/{branch}"
-        code, out = run(path, "fetch", "--refmap=", "origin", f"+refs/heads/{branch}:{tracking}")
+        code, out = run(path, *PINNED, "fetch", "--refmap=", "--no-tags", "--no-recurse-submodules", "origin",
+                        f"+refs/heads/{branch}:{tracking}")
         if code:
             return f"failed: fetch: {out}"
         # The fetch can take minutes: look again, so a branch switch or edit made meanwhile is not merged over.
         if reason := _skip_reason(path, branch, run):
             return f"skipped: {reason}"
         # Clear the branch's mergeOptions and name the strategy, so a --squash or -s ours setting cannot apply.
-        code, out = run(path, "-c", f"branch.{branch}.mergeOptions=", "merge", "--ff-only", "--no-squash",
+        code, out = run(path, *PINNED, "-c", f"branch.{branch}.mergeOptions=", "merge", "--ff-only", "--no-squash",
                         "--no-autostash", "--no-overwrite-ignore", "--strategy=ort", tracking)
         if code:
             return f"failed: merge --ff-only: {out}"

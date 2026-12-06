@@ -7,7 +7,7 @@ staging_branch = "main"
 production_branch = "main"
 
 [hosts.mac]
-checkout = "Projects/agentic-loop"
+checkout = "agentic-loop"
 
 [hosts.wsl]
 checkout = "Projects/agentic-loop"

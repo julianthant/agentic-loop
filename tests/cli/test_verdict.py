@@ -50,30 +50,40 @@ class VerdictCommandTest(CommandCase):
         self.assertIn("already delivered", output)
         self.assertEqual((len(self.github.posted), len(self.orca.sent)), (1, 1))
 
-    def advisor(self, advice=1):
-        self.tracking.leases.append(lease_row("advisor", REVIEWER | {"tier": "top"}, commit=SHA) | {"stage": f"Advising {advice}"})
+    def advisor(self):
+        self.tracking.leases.append(lease_row("advisor", REVIEWER | {"tier": "top"}, commit=SHA) | {"stage": "Advising"})
 
-    def test_a_diagnosis_posts_the_advice_and_releases_only_the_advisor_lease(self):
+    def ask(self, *reasons):
+        self.tracking.comments += [comment(f"Escalation {i}: {reason}") for i, reason in enumerate(reasons, 1)]
+
+    def test_a_diagnosis_answers_the_escalation_and_keeps_the_advisor_lease(self):
         self.advisor()
+        self.ask("stuck")
         self.assertEqual(self.deliver("DIAGNOSIS")[0], 0)
         [(_, _, body)] = self.github.posted
-        self.assertTrue(body.startswith(f"Diagnosis: advice 1 at {SHA}\nTier: top"))
-        self.assertIn("with this diagnosis as your brief", self.orca.sent[0][1])
-        self.assertIsNone(self.tracking.lease("advisor"))
+        self.assertTrue(body.startswith("Diagnosis: round 1\nTier: top"))
+        self.assertIn("ask the same advisor again", self.orca.sent[0][1])
+        self.assertIsNotNone(self.tracking.lease("advisor"))
         self.assertIsNotNone(self.tracking.lease("reviewer"))
         self.assertIsNotNone(self.tracking.lease("coder"))
 
-    def test_a_second_advice_at_the_same_sha_posts_fresh_advice(self):
+    def test_a_rerun_posts_once_and_a_follow_up_is_a_new_round(self):
         self.advisor()
+        self.ask("stuck")
         self.deliver("DIAGNOSIS")
-        self.advisor(2)
+        self.deliver("DIAGNOSIS")
+        self.ask("stuck")  # the coder's second Escalation comment
+        self.tracking.comments[-1] = comment("Escalation 2: again")
         self.deliver("DIAGNOSIS")
         self.assertEqual([body.splitlines()[0] for _, _, body in self.github.posted],
-                         [f"Diagnosis: advice 1 at {SHA}", f"Diagnosis: advice 2 at {SHA}"])
+                         ["Diagnosis: round 1", "Diagnosis: round 2"])
+        self.assertEqual(len(self.orca.sent), 3)
 
-    def test_a_diagnosis_needs_an_advisor_lease(self):
+    def test_a_diagnosis_needs_an_advisor_lease_and_an_escalation(self):
         code, output = self.deliver("DIAGNOSIS")
         self.assertIn("no advisor lease", output)
+        self.advisor()
+        self.assertEqual(self.deliver("DIAGNOSIS")[0], 1)
         self.assertEqual(self.github.posted, [])
 
     def test_a_failed_report_keeps_the_row_and_a_rerun_does_not_post_again(self):

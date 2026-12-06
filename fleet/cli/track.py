@@ -46,6 +46,9 @@ def run(args):
     if not all(owner.values()):
         print("fleet track: FLEET_DISPATCH_ID and ORCA_TERMINAL_HANDLE must name this session", file=sys.stderr)
         return 1
+    if args.role == "advisor":
+        print("fleet track: an advisor is read-only and writes nothing to the ticket's card or stage", file=sys.stderr)
+        return 1
     where = {"repo": args.repo, "number": args.issue}
     try:
         # The lease write proves this session owns the ticket before its card changes.

@@ -49,6 +49,7 @@ def run(args):
         close_spawned(orca, issue.get("leases", ()), owner, include_live=True, allow_missing=True)
         # The lease delete proves this session owns the ticket before its card changes.
         api("leases", {"action": "delete", "role": "coder", **owner}, **where)
+        release_advisor(orca, issue, where)
         for field, value in CARD:
             api("cards", {"field": field, "value": value}, **where)
         remote = delete_remote(args.repo, branch, (pull.get("head") or {}).get("sha"))
@@ -84,6 +85,19 @@ def remove_work(repo, number):
         if sample.get("stale") or not isinstance(sample.get("data"), list):
             raise TrackingError(f"tracking has no fresh issues for {repo}; rerun fleet finish")
         remove_material(root, work_dir, number, title, sample["data"])
+
+
+def release_advisor(orca, issue, where):
+    """End the ticket's advisor, which stays on its lease until the coder is done with it."""
+    advisor = next((row for row in issue.get("leases") or [] if row["role"] == "advisor"), None)
+    if advisor:
+        session = advisor["session"]
+        api("leases", {"action": "delete", "role": "advisor", "dispatch": session["dispatch"],
+                       "terminal": session["terminal"]}, **where)
+        try:
+            orca.stop_worker(session["dispatch"], terminal=session["terminal"])
+        except OrcaError:  # the advisor may already be gone
+            pass
 
 
 def delete_remote(repo, branch, merged_head):

@@ -45,19 +45,26 @@ def deliver(repo, number, verdict, findings, owner):
         return 0
     if {key: mine["session"][key] for key in owner} != owner:
         return fail(f"this session does not hold the {role} lease for #{number}")
-    if not mine["commit"]:
-        return fail(f"the {role} lease for #{number} names no commit")
-    # The advice number in the heading keeps two escalations at one SHA apart, and a rerun of the same one idempotent.
-    heading = (f"Diagnosis: advice {mine['stage'].split()[-1]} at {mine['commit']}" if diagnosis
-               else f"REVIEW VERDICT: {verdict} {mine['commit']}")
+    comments = trusted(issue.get("comments") or [])
+    if diagnosis:
+        # Round k answers the coder's k-th Escalation, so a rerun of one answer posts once and a follow-up is a new round.
+        asked = sum(1 for c in comments if c["body"].startswith("Escalation "))
+        if not asked:
+            return fail(f"#{number} has no Escalation comment to answer")
+        heading = f"Diagnosis: round {asked}"
+    elif not mine["commit"]:
+        return fail(f"the reviewer lease for #{number} names no commit")
+    else:
+        heading = f"REVIEW VERDICT: {verdict} {mine['commit']}"
     # The tier line is the review result fleet review counts FIX verdicts by.
-    posted = next((c for c in trusted(issue.get("comments") or [])
-                   if c["body"].splitlines()[0].strip() == heading), None)
+    posted = next((c for c in comments if c["body"].splitlines()[0].strip() == heading), None)
     url = posted.get("html_url") if posted else GitHub().comment(repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}")
     if coder := leases.get("coder"):
-        Orca(timeout=10).send_text(coder["session"]["terminal"], f"{heading} for #{number}: {url}"
-                                   + (" Continue on your tier from your progress file, with this diagnosis as your brief."
-                                      if diagnosis else ""))
+        note = " Continue from your progress file with this diagnosis; ask the same advisor again with fleet advise." if diagnosis else ""
+        Orca(timeout=10).send_text(coder["session"]["terminal"], f"{heading} for #{number}: {url}{note}")
+    if diagnosis:
+        print(url)  # the advisor keeps its lease for the coder's follow-ups until fleet advise --done or fleet finish
+        return 0
     # Deleting last keeps the row so a failed report is retried; a crash between the two repeats the report.
     api("leases", {"action": "delete", "role": role, **owner}, repo=repo, number=number)
     print(url)

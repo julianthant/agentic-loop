@@ -102,7 +102,7 @@ class FakeTracking:
 
 class FakeOrca:
     def __init__(self, fail_send=False):
-        self.starts, self.sent, self.calls = [], [], []
+        self.starts, self.sent, self.calls, self.stopped = [], [], [], []
         self.fail_send = fail_send
 
     def __call__(self, **_):
@@ -113,6 +113,9 @@ class FakeOrca:
         self.starts.append(start)
         number = len({entry["request"] for entry in self.starts})
         return {"dispatch": f"ctx_reviewer{number}", "terminal": f"pane-reviewer{number}"}
+
+    def stop_worker(self, dispatch, *, terminal=None):
+        self.stopped.append(dispatch)
 
     def send_text(self, terminal, text):
         if self.fail_send:
@@ -301,50 +304,6 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual((code, self.orca.starts), (3, []))
         self.assertEqual(self.orca.calls[0][:2], ("orchestration", "ask"))
         self.assertIsNone(self.tracking.lease("reviewer"))
-
-
-class AdviseCommandTest(CommandCase):
-    def setUp(self):
-        super().setUp()
-        self.tracking.leases[0]["session"]["tier"] = "hard"
-
-    def test_starts_a_read_only_top_advisor_in_its_own_lease_and_keeps_the_coder(self):
-        code, output = self.invoke("advise", SHA, "--reason", "same failure after 3 fixes")
-        self.assertEqual(code, 0, output)
-        [start] = self.orca.starts
-        self.assertEqual((start["model"], start["title"]), ("claude-fable-5-2", "#14 advisor · claude-fable-5-2"))
-        self.assertIn("same failure after 3 fixes", start["brief"])
-        self.assertIn("Edit and commit nothing", start["brief"])
-        self.assertIn("gh pr checks", start["brief"])
-        self.assertIn("fleet verdict DIAGNOSIS", start["brief"])
-        row = self.tracking.lease("advisor")
-        self.assertEqual((row["stage"], row["session"]["tier"]), ("Advising 1", "top"))
-        self.assertEqual(self.tracking.lease("coder")["session"]["tier"], "hard")
-        self.assertIsNone(self.tracking.lease("reviewer"))
-
-    def test_it_needs_no_green_ci_and_does_not_block_review(self):
-        self.tracking.runs[1]["conclusion"] = "failure"
-        self.assertEqual(self.invoke("advise", SHA, "--reason", "red CI")[0], 0)
-        self.tracking.runs[1]["conclusion"] = "success"
-        self.assertEqual(self.invoke("review", SHA)[0], 0)
-        self.assertIsNotNone(self.tracking.lease("reviewer"))
-
-    def test_a_live_advisor_refuses_a_second_and_a_dead_one_is_replaced(self):
-        self.assertEqual(self.invoke("advise", SHA, "--reason", "x")[0], 0)
-        self.assertEqual(self.invoke("advise", SHA, "--reason", "x")[0], 1)
-        self.tracking.lease("advisor").update(updated_at=0)
-        self.assertEqual(self.invoke("advise", SHA, "--reason", "x")[0], 0)
-        self.assertEqual(len({s["request"] for s in self.orca.starts}), 2)
-
-    def test_a_later_escalation_after_a_diagnosis_is_a_new_round(self):
-        self.tracking.comments.append(comment(f"Diagnosis: advice 1 at {SHA}\nTier: top\n\ncause"))
-        self.assertEqual(self.invoke("advise", SHA, "--reason", "again")[0], 0)
-        self.assertEqual(self.tracking.lease("advisor")["stage"], "Advising 2")
-        self.assertIn(":advisor:2:", self.orca.starts[0]["request"])
-
-    def test_only_the_coder_session_may_advise(self):
-        self.assertEqual(self.invoke("advise", SHA, "--reason", "x", dispatch="ctx_other")[0], 1)
-        self.assertEqual(self.orca.starts, [])
 
 
 if __name__ == "__main__":

@@ -81,18 +81,22 @@ With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dis
   starts nothing. After three FIX verdicts on the coder's tier since the last `Ruling:` it starts
   nothing and exits 3: it names the next tier to hand off to, or, when that tier would be `top` (or
   at `top`), asks the orchestrator for a decision. The top tier never takes a coder.
-- `fleet advise <sha> --reason "<one line>" --db <project database>` (coder; `<sha>` is its current head) starts the ticket's advisor on the top tier: a
-  read-only session on a model other than the coder's, in a tab titled `#<n> advisor · <model>`,
-  with its own `advisor` lease at stage `Advising <k>`, where k counts the `Diagnosis:` comments plus
-  one. The coder keeps its lease, worktree and tier and needs no green CI to ask. A live advisor
-  refuses a second; a dead one is replaced in the same row. Fable stays on Max accounts through
-  `model_stop` on the Pro rows.
+- `fleet advise <sha> --reason "<one line>" --db <project database>` (a hard-tier coder; `<sha>` is its
+  current head) asks the ticket's advisor. It posts `Escalation <k>: <reason>` on the issue. With no
+  advisor it starts one on the top tier: a read-only session on a model other than the coder's, in a
+  tab titled `#<n> advisor · <model>`, with its own `advisor` lease. With no free top seat it prints
+  `waiting:` and exits 75; run it again at the next lease renewal. A live advisor is not restarted: it
+  gets the follow-up as a message and answers with a new round. A dead advisor is replaced in the same
+  row and reads the Escalation and Diagnosis history from the issue. The coder keeps its lease,
+  worktree and tier and needs no green CI to ask. `fleet advise --done` releases the advisor, and
+  `fleet finish` does too. An advisor writes nothing to the card or stage (`fleet track` refuses it).
+  Fable stays on Max accounts through `model_stop` on the Pro rows.
 - `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`
   with a `Tier:` line and the findings on the issue, texts the coder the comment link and deletes
-  the reviewer lease, marking its recorded terminal done. `fleet verdict DIAGNOSIS --body-file <file>`
-  (the advisor) posts `Diagnosis: advice <k> at <sha>` with the cause, the fix plan and the tests that
-  must fail first, tells the coder to continue from it and deletes only the advisor lease. A rerun posts
-  and reports nothing twice, and a later advice at the same SHA is a new round.
+  the reviewer lease, marking its recorded terminal done. `fleet verdict DIAGNOSIS --body-file <file>` (the advisor) posts
+  `Diagnosis: round <k>`, where k counts the coder's Escalation comments, with the cause, the fix plan
+  and the tests that must fail first, and tells the coder. The advisor keeps its lease. A rerun posts
+  nothing twice, and a follow-up is a new round.
 - `fleet close-spawned <n> [--all]` closes the ticket's recorded, done terminals by handle, on
   each terminal's original host. Only the current coder can run it. `--all` also closes live
   spawned sessions. The ledger follows the coder lease across session replacements.

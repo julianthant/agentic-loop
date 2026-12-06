@@ -203,7 +203,7 @@ class Loop:
                 records.append({"repository": project.repository, "issue": lease.issue, "role": "coder",
                                 "kind": "card", "attempt": lease.restarts, "tier": lease.session.tier,
                                 "state": self._submit(key, work)})
-            if info and (reason := moves.get((lease.repository, lease.issue, lease.role))):
+            if info and lease.role != "advisor" and (reason := moves.get((lease.repository, lease.issue, lease.role))):
                 records.append(self._move(project, lease, info, reason, seats, accounts, now))
             if info and (reason := last_calls.get((lease.repository, lease.issue, lease.role))):
                 records.append(self._last_call(project, lease, reason))
@@ -291,11 +291,10 @@ class Loop:
                   if (seat.repository, seat.issue, seat.role) != (lease.repository, lease.issue, lease.role)]
         coder = next((seat.session.route for seat in others
                       if (seat.repository, seat.issue, seat.role) == (lease.repository, lease.issue, "coder")), None)
-        role = "coder" if lease.role == "coder" else "reviewer"  # an advisor takes a reviewer's seat
-        if role == "reviewer" and coder is None:
+        if lease.role == "reviewer" and coder is None:
             pick = SeatPick(wait_reasons=("no coder lease",))
         else:
-            pick = pick_seat(lease.session.tier, info.kind, role, self.machine["tiers"],
+            pick = pick_seat(lease.session.tier, info.kind, lease.role, self.machine["tiers"],
                              [account for account in accounts if account.key.host == host], others, now=now,
                              limits=self.machine["limits"], coder_route=coder)
         free = pick.route is not None

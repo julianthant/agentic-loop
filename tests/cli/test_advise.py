@@ -110,7 +110,7 @@ class AdviseCommandTest(AdviseCase):
         self.tracking.heads["task/14"] = "c" * 40
         coder["restarts"] = 5
         with patch("fleet.cli.promote.GitHub", self.github), chdir(self.coder):
-            code, output = self.invoke("review", SHA)
+            code, output = self.invoke("review", "c" * 40)
         self.assertEqual(code, 0, output)
         self.assertEqual((coder["session"]["tier"], coder["escalations"], coder["restarts"]), ("hard", 2, 5))
         self.assertIn("full Diagnosis history", self.orca.starts[-1]["brief"])
@@ -151,6 +151,25 @@ class AdviseCommandTest(AdviseCase):
             2: run | {"head_sha": "b" * 40, "conclusion": "failure"},
             3: run | {"head_sha": "c" * 40, "conclusion": "failure", "run_number": 2},
         })
+        with patch("fleet.cli.promote.GitHub", self.github), chdir(self.coder):
+            code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0, output)
+        self.assertEqual((coder["session"]["tier"], coder["escalations"]), ("normal", 1))
+        self.assertEqual(self.tracking.lease("reviewer")["commit"], SHA)
+
+    def test_lagging_branch_head_does_not_trigger_handoff_on_a_new_green_commit(self):
+        coder = self.tracking.lease("coder")
+        coder["session"]["tier"] = "normal"
+        at = datetime.fromtimestamp(coder["started_at"] + 1, timezone.utc).isoformat()
+        self.assertEqual(self.ask()[0], 0)
+        self.tracking.comments.extend([
+            comment("Diagnosis: round 1\nTier: hard\n\nCause") | {"created_at": at},
+            verdict("FIX", "b" * 40) | {"created_at": at},
+        ])
+        self.tracking.heads["task/14"] = "c" * 40
+        self.tracking.runs[2] = self.tracking.runs[1] | {
+            "head_sha": "c" * 40, "head_branch": "task/14", "conclusion": "failure", "created_at": at,
+        }
         with patch("fleet.cli.promote.GitHub", self.github), chdir(self.coder):
             code, output = self.invoke("review", SHA)
         self.assertEqual(code, 0, output)

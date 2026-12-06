@@ -129,19 +129,21 @@ class HandoffTest(unittest.TestCase):
         reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
         self.assertEqual(reviewer.session.route, SOL)
 
-    def test_reviewer_handoff_refuses_only_the_latest_coder_model(self):
+    def test_reviewer_handoff_waits_when_only_the_latest_coder_model_is_free(self):
         coder = self.coder()
         with open_project(self.database) as store:
             store.replace_session(7, "coder", replace(coder.session, account="acct-claude", route=OPUS))
-            store.replace_session(7, "coder", coder.session)
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+        hold_for_quota(self.accounts_store(), AccountKey("mac", "codex", "acct-codex"), resets_at=time() + 3600)
 
-        code, _, err = self.handoff("reviewer", "ctx_r")
+        code, out, err = self.handoff("reviewer", "ctx_r")
 
-        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((code, out), (75, ""))
+        self.assertIn("same model as the coder", err)
+        self.assertNotIn("stop_worker", [name for name, _ in self.orca.calls])
         reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
-        self.assertEqual(reviewer.session.route, OPUS)
+        self.assertEqual(reviewer.session.dispatch, "ctx_r")
 
     def test_a_session_that_does_not_hold_the_lease_is_refused(self):
         self.coder()

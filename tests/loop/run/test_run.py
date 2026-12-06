@@ -280,4 +280,5 @@ class SweepTest(LoopCase):
         record = next(r for r in self.check()["actions"] if r["kind"] == "sweep")
         self.assertEqual((record["removed"], record["strays"]), ([".work/evidence/f/l"], [".work/stray.txt"]))
         self.assertFalse((self.dir / ".work/evidence/f/l").exists())
+        self.assertEqual(next(r for r in self.check()["actions"] if r["kind"] == "sweep")["removed"], [])
         self.assertTrue((self.dir / ".work/stray.txt").exists())

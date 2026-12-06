@@ -76,6 +76,17 @@ class FinishMaterialTest(unittest.TestCase):
         self.assertEqual((len(result["closed"]), result["removed"]), (1, []))
         self.assertTrue((self.root / ".work/evidence/finish/cleanup/a.png").exists())
 
+    def test_links_inside_the_project_do_not_redirect_a_deletion_either(self):
+        make(self.root, ".work/evidence/other/cleanup/a.png", ".work/real-specs/finish.md")
+        (self.root / ".work/evidence/finish").symlink_to(self.root / ".work/evidence/other")
+        (self.root / ".work/specs").symlink_to(self.root / ".work/real-specs")
+        rows = [{"title": TITLE, "state": "closed", "closed_at": OLD}]
+        self.assertEqual(len(sweep(self.root, ".work", rows, NOW)["errors"]), 1)
+        with self.assertRaises(OSError):
+            remove_material(self.root, ".work", 7, TITLE, [])
+        self.assertTrue((self.root / ".work/evidence/other/cleanup/a.png").exists())
+        self.assertTrue((self.root / ".work/real-specs/finish.md").exists())
+
     def test_symlinked_parents_are_never_followed_out_of_the_project(self):
         outside = tempfile.TemporaryDirectory()
         self.addCleanup(outside.cleanup)

@@ -218,9 +218,10 @@ class Loop:
     def _sweep(self, project, rows, now):
         """Scan in a job, delete evidence of long-closed issues, and report what the last scan found."""
         key = (project.repository, "sweep", 0, "loop", 0)
+        last = self._sweeps.get(project.repository, {})  # read before the next job can replace it
         state = self._submit(key, partial(self._sweep_job, project, rows, now))
         return {"repository": project.repository, "issue": 0, "role": "loop", "kind": "sweep", "attempt": 0,
-                "tier": "-", "state": state, **self._sweeps.get(project.repository, {})}
+                "tier": "-", "state": state, **last}
 
     def _sweep_job(self, project, rows, now):
         try:

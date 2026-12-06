@@ -14,10 +14,18 @@ def parse_title(title):
     return match.groups() if match and not {".", ".."} & set(match.groups()) else None
 
 
+def linked(root, path):
+    """True when path, or a folder between root and it, is a link that sends it somewhere else."""
+    try:
+        return path.resolve() != Path(root).resolve() / path.relative_to(root)
+    except ValueError:
+        return True
+
+
 def remove_inside(root, path):
-    """Delete a file or folder only when it, with every parent link resolved, is inside root."""
-    if path.is_symlink() or not path.resolve().is_relative_to(Path(root).resolve()):
-        raise OSError(f"refusing to delete {path}: it resolves outside {root}")
+    """Delete a file or folder only when no link on its way from root redirects it."""
+    if linked(root, path):
+        raise OSError(f"refusing to delete {path}: a link redirects it")
     if path.is_dir():
         shutil.rmtree(path)
     else:
@@ -47,7 +55,7 @@ def remove_material(root, work_dir, number, title, rows):
             removed.append(path)
     if parsed:
         feature_dir = root / work_dir / "evidence" / parsed[0]
-        if not feature_dir.is_symlink() and feature_dir.resolve().is_relative_to(root.resolve()):
+        if not linked(root, feature_dir):
             try:
                 feature_dir.rmdir()  # only when empty
             except OSError:

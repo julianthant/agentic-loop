@@ -245,7 +245,8 @@ class PollerTest(unittest.TestCase):
             query = f'repo:sample/first milestone:"Cut" type:Task,Bug is:issue state:{state}'
             self.github.replies["/search/issues?" + urlencode({"q": query, "per_page": 1})] = (
                 lambda etag, state=state: Response(200, {}, {"total_count": totals[state]}))
-        searches = lambda: [p for p, _ in self.github.rest_calls if p.startswith("/search/")]
+        def searches():
+            return [p for p, _ in self.github.rest_calls if p.startswith("/search/")]
         self.poller.poll()
         self.assertEqual(len(searches()), 2)
         self.assertEqual(self.poller.snapshot(PROJECT["repository"])["milestones"]["data"][3]["tickets"], totals)

@@ -146,9 +146,11 @@ environment, so set those in the shell profile.
   tickets and tickets out of date with the code.
 
 Orca accepts a worker start in the loop's Run only from the Run's coordinator terminal. The loop
-records its tab's terminal on every start, and each control names that terminal in its worker
-start, so the controls work from any terminal on the host, such as the orchestrator's. Restart
-the loop once after upgrading so the terminal is recorded.
+records its tab's terminal on every start, and each control names the terminal recorded at the
+moment of that worker start, so a replaced loop tab is the one the next restart or reroute uses.
+The controls work from any terminal on the host, such as the orchestrator's. Restart the loop
+once after upgrading so the terminal is recorded. A start Orca refused, with no worker created,
+is retried under a new request. A start whose outcome is unknown still joins the same request.
 
 Planner, audit and ticket-check sessions hold no lease and start in the project checkout. A repeated
 planner start for the same issue, or audit or ticket check on the same UTC day, finds the first one.

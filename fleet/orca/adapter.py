@@ -42,6 +42,7 @@ class OrcaError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.request = request  # Orca's id for a request it says is safe to retry: its outcome is unknown
+        self.refused = False  # worker-start failed and created no worker; the next attempt needs a new key
 
 
 def run_command(argv, timeout):
@@ -113,7 +114,11 @@ class Orca:
             reason = error.get("code") if isinstance(error, dict) else None
             detail = error.get("data") if isinstance(error, dict) else None
             retry = detail.get("requestId") if isinstance(detail, dict) and detail.get("retrySafe") else None
-            raise OrcaError(f"{' '.join(args[:2])} failed (exit {code}): {error}", reason, retry)
+            failure = OrcaError(f"{' '.join(args[:2])} failed (exit {code}): {error}", reason, retry)
+            # A worker-start Orca answered, with no join id, created no worker. A timeout has no code path here.
+            if retry is None and args[:2] == ("orchestration", "worker-start"):
+                failure.refused = True
+            raise failure
         return data.get("result") or {}
 
     def terminal_output(self, argv, timeout):

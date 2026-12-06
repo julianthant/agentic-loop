@@ -180,8 +180,8 @@ environment, so set those in the shell profile.
   loop and `fleet start` report `waiting: unknown tier '<line>'; the tiers are ...`.
 - `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, transfers
   the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
-- `fleet reroute <n> --tier <t>` or `--route <r>` records the tier or route on the lease (a route
-  also on the card's Agent field), then restarts the coder on it.
+- `fleet reroute <n> --tier <t>` or `--route <r>` records the change on the lease and any new route on the card, then restarts the coder.
+  Changing agents clears the roadmap account until seated. The store rejects a configured account paired with a route for another agent.
 - `fleet release <n> --reason <text>` posts the reason on the issue, sets the card's Agent state
   to `Needs you`, and releases its advisor, coder and reviewer sessions. Advisor release removes
   the detached checkout before releasing its lease.

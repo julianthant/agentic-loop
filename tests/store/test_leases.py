@@ -4,7 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from fleet.store import LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project
+from fleet.store import AccountAgentMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project
 
 
 class LeaseStoreTest(unittest.TestCase):
@@ -34,9 +34,19 @@ class LeaseStoreTest(unittest.TestCase):
             "promote": lambda: self.store.promote_coder(42, replace(mismatch, tier="hard"), 1, "reason"),
         }
         for operation, write in attempts.items():
-            with self.subTest(operation=operation), self.assertRaisesRegex(SessionMismatch, "account.*route"):
+            with self.subTest(operation=operation), self.assertRaisesRegex(AccountAgentMismatch, "account.*route"):
                 write()
         self.assertEqual(self.store.list_leases(), [lease])
+
+    def test_reads_hide_a_legacy_mismatched_account(self):
+        config = self.path.parent / "config.toml"
+        self.enterContext(patch.dict("os.environ", {"FLEET_CONFIG_DIR": str(config.parent)}))
+        self.session = replace(self.session, route="claude/model/medium")
+        self.add_lease()
+        config.write_text('[accounts.seat-one]\nagent = "codex"\nhosts = ["host-one"]\n', encoding="utf-8")
+        with open_project(self.path) as reopened:
+            lease, = reopened.list_leases()
+        self.assertEqual(lease.session, replace(self.session, account=""))
 
     def test_open_persists_fields_and_allows_one_lease_per_role(self):
         self.add_lease()

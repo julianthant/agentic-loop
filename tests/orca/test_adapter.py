@@ -207,6 +207,15 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(Orca(runner).stop_worker("ctx_1"), {"processAction": "closed_agent_terminal"})
         self.assertEqual(runner.calls, [["orca", "orchestration", "worker-stop", "--dispatch", "ctx_1", "--json"]])
 
+    def test_close_terminal_uses_the_recorded_host_and_tolerates_an_already_closed_terminal(self):
+        runner = Runner(ok({}), (1, json.dumps({"ok": False, "error": {"code": "terminal_handle_stale"}})))
+        orca = Orca(runner, environment="paired")
+        orca.close_terminal("term_1")
+        orca.close_terminal("term_1")
+        self.assertEqual(runner.calls, [
+            ["orca", "terminal", "close", "--terminal", "term_1", "--environment", "paired", "--json"],
+        ] * 2)
+
     def test_rename_tab(self):
         runner = Runner(ok({}))
         Orca(runner).rename_tab("term_1", "fleet loop")

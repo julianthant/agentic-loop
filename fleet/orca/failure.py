@@ -81,6 +81,32 @@ def discovery_retry(request):
     return str(uuid5(UUID(request), "codex-discovery-retry"))
 
 
+def worker_settled(orca, dispatch, *, terminal=None):
+    if dispatch:
+        try:
+            info = orca.call("orchestration", "worker-show", "--dispatch", dispatch, "--full")
+        except OrcaError as error:
+            if error.code in {"dispatch_not_found", "dispatch_inactive"}:
+                return True
+            raise
+        worker, resource = info.get("worker") or {}, info.get("terminalResource") or {}
+        if worker.get("state") in {"stopped", "lost"} or resource.get("releaseState") == "released":
+            return True
+        connected = (info.get("terminal") or {}).get("connected")
+        if isinstance(connected, bool):
+            return not connected
+        terminal = resource.get("terminalHandle") or worker.get("agentTerminalHandle") or terminal
+    if not terminal:
+        return False
+    try:
+        result = orca.call("terminal", "show", "--terminal", terminal)
+    except OrcaError as error:
+        if error.code in TERMINAL_GONE:
+            return True
+        raise
+    return (result.get("terminal") or {}).get("connected") is False
+
+
 def settled_worker_start(orca, request):
     original = orca.call("orchestration", "request-show", "--request", request, "--full")
     if not dead_start(orca, original):
@@ -97,9 +123,7 @@ def dead_start(orca, status):
         return False
     receipt = status.get("receipt") or {}
     if dispatch := receipt.get("dispatchId"):
-        info = orca.call("orchestration", "worker-show", "--dispatch", dispatch, "--full")
-        return ((info.get("worker") or {}).get("state") == "stopped"
-                and (info.get("terminalResource") or {}).get("releaseState") == "released")
+        return worker_settled(orca, dispatch)
     return (receipt.get("state") or receipt.get("status")) == "failed" and not opened_terminals(receipt)
 
 

@@ -55,25 +55,26 @@ def ticket(c, number, role, dispatch, handoff):
     path = c.project.root / "roadmap" / "tickets" / str(number) / f"handoff-{role}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(handoff, encoding="utf-8")
-    coder_route = None
+    excluded_models = set()
     spawned_by = None
     if role == "reviewer":
         if "coder" not in leases:
             raise Refused(f"#{number} has no coder lease, so a reviewer has no model to differ from")
         coder = leases["coder"]
-        coder_route = coder.session.route
+        excluded_models = coder.coder_models
         if any(entry["dispatch"] == dispatch for entry in coder.spawned):
             spawned_by = {"dispatch": coder.session.dispatch, "terminal": coder.session.terminal}
-    seat = successor_seat(c, lease, info.kind, coder_route)
+    seat = successor_seat(c, lease, info.kind, excluded_models)
     run = require_run(c.accounts)
     old = lease.session
     worktree = c.orca().ensure_worktree(repo=c.project.hosts[seat.host], branch=info.branch,
                                         base=c.project.base_branch)
     # Keyed by the old session, so a rerun of this handoff finds the first successor.
-    session = launch_worker(
+    start = review.start_reviewer if role == "reviewer" else launch_worker
+    session = start(
         c.orca(), c.accounts, c.machine, seat, run=run, worktree=worktree,
         brief=successor_brief(c.project, info, lease, path), title=f"#{number} {role}",
-        request=f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}",
+        request=f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}", excluded_models=excluded_models,
     )
     with open_project(c.project.database) as store:
         store.replace_session(number, role, session, spawned_by=spawned_by)
@@ -86,8 +87,8 @@ def ticket(c, number, role, dispatch, handoff):
             "dispatch": session.dispatch, "terminal": session.terminal, "handoff": str(path)}
 
 
-def successor_seat(c, lease, kind, coder_route):
-    """The tier's first free route; this session's own seat counts as free, a reviewer avoids the coder's model."""
+def successor_seat(c, lease, kind, excluded_models):
+    """The tier's first free route, with the departing session's seat available."""
     check_accounts(c.accounts, c.machine)  # the pick uses Orca's usage as of now
     now = time()
     with open_project(c.project.database) as store:
@@ -95,7 +96,7 @@ def successor_seat(c, lease, kind, coder_route):
     free = [account for account in seatable(c.accounts.list_accounts(now=now), c.machine) if account.key.host == c.host]
     tier = lease.session.tier
     seat = pick_seat(tier, kind, lease.role, c.machine["tiers"], free, seats, now=now,
-                     limits=c.machine["limits"], coder_route=coder_route)
+                     limits=c.machine["limits"], excluded_models=excluded_models)
     if seat.route is None:
         reasons = "; ".join(seat.wait_reasons) or "no route"
         raise Waiting(f"no successor seat ({reasons}); this session keeps running, run fleet handoff again later")

@@ -28,7 +28,7 @@ class SeatPick:
 
 def pick_seat(
     tier, kind, role, tiers, accounts, leases, *, now, limits=None,
-    host=None, coder_route=None, override=None,
+    host=None, coder_route=None, override=None, excluded_models=(),
 ):
     """Return a seat, a wait with reasons, or an empty result for UI review."""
     if role not in {"coder", "reviewer", "advisor"}:
@@ -36,11 +36,12 @@ def pick_seat(
     ui = kind.casefold() == "ui"
     if ui and role == "reviewer":
         return SeatPick()
-    coder_model = None
+    blocked_models = set(excluded_models)
     if role in {"reviewer", "advisor"}:
-        if coder_route is None:
+        if coder_route is None and not blocked_models:
             raise ValueError("Reviewer or advisor seat choice requires the coder route")
-        coder_model = coder_route.split("/")[1]
+        if coder_route is not None:
+            blocked_models.add(coder_route.split("/")[1])
 
     if role == "coder" and tier == "top":
         return SeatPick(wait_reasons=("the top tier only advises: no coder starts on it",))
@@ -67,7 +68,7 @@ def pick_seat(
             reasons.append(f"{route}: UI requires a Claude route")
             continue
         seat, effective, blockers = _pick_account(
-            route, candidates, sessions, family_sessions, limits, now, coder_model,
+            route, candidates, sessions, family_sessions, limits, now, blocked_models,
         )
         if seat is not None:
             return SeatPick(effective, seat)
@@ -166,7 +167,7 @@ def _session_limit(rule, agent, account_name, family, sessions, family_sessions)
     return len(sessions[agent, account_name]), limit
 
 
-def _pick_account(route, accounts, sessions, family_sessions, limits, now, coder_model):
+def _pick_account(route, accounts, sessions, family_sessions, limits, now, blocked_models):
     agent = route.split("/")[0]
     free = []
     blockers = []
@@ -176,7 +177,7 @@ def _pick_account(route, accounts, sessions, family_sessions, limits, now, coder
             continue
         rule = limits.get(key.account, {})
         effective = account_route(route, rule)
-        if effective.split("/")[1] == coder_model:
+        if effective.split("/")[1] in blocked_models:
             blockers.append("same model as the coder")
             continue
         family = model_family(effective)

@@ -23,7 +23,8 @@ from fleet.loop.run.seating import seatable
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
-from fleet.orca.failure import settled_worker_start
+from fleet.orca.failure import settled_worker_start, worker_settled
+from fleet.orca.launch import launched
 from fleet.store import Lease, LeaseSession
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
@@ -78,18 +79,32 @@ def review(args, owner):
     if problem := ci_problem(api("runs", repo=repo), workflows, commit):
         return fail(problem)
 
-    old = leases.get("reviewer")
-    if old and old["age_seconds"] < LEASE_DEAD_AGE:
-        return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
     kind = ticket_kind(issue.get("body"))
     machine = load_machine()
     store = AccountsStore(config_dir() / "accounts.sqlite3")
+    orca = Orca(environment="local", timeout=60)
+    where = {"repo": repo, "number": number}
+    retirement_key = f"reviewer_retired:{repo.casefold()}#{number}"
+    retired = store.check_state(retirement_key)["result"] or {}
+    old = leases.get("reviewer")
+    if old:
+        dispatch, terminal = (old["session"][name] for name in ("dispatch", "terminal"))
+        if worker_settled(orca, None if launched(dispatch) else dispatch, terminal=terminal):
+            # Keep the new request key after deleting the lease, even if the next seat pick has to wait.
+            if retired.get("dispatch") != dispatch:
+                retired = {"checked_at": max(time(), retired.get("checked_at", 0) + 1), "dispatch": dispatch}
+                store.record_check(retirement_key, retired)
+            api("leases", {"action": "delete", "role": "reviewer", "dispatch": dispatch, "terminal": terminal}, **where)
+            old = None
+        elif old["age_seconds"] < LEASE_DEAD_AGE:
+            return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
+    excluded_models = lease(coder).coder_models
     check_accounts(store, machine)  # the pick uses Orca's usage as of now
     now = time()
     seat = pick_seat(
         tier, kind, "reviewer", machine["tiers"], seatable(store.list_accounts(now=now), machine),
         [lease(row) for p in projects for row in api("leases", repo=p["repository"])], now=now,
-        limits=machine["limits"], host=coder["session"]["host"], coder_route=coder["session"]["route"],
+        limits=machine["limits"], host=coder["session"]["host"], excluded_models=excluded_models,
     )
     if seat.route is None and not seat.wait_reasons:
         print(f"#{number} is a UI ticket: it has no reviewer; green task CI clears it")
@@ -99,13 +114,13 @@ def review(args, owner):
 
     seat = Seat(seat.account.host, seat.account.account, seat.route, tier)
     attempt = old["restarts"] + 1 if old else 0
+    epoch = f":after:{retired['dispatch']}" if retired else ""
     started = start_reviewer(
-        Orca(environment="local", timeout=60), store, machine, seat, run=require_run(store), worktree=str(worktree()),
+        orca, store, machine, seat, run=require_run(store), worktree=str(worktree()), excluded_models=excluded_models,
         brief=brief(repo, number, commit, args.db), title=f"#{number} reviewer",
-        request=f"fleet:{repo}#{number}:reviewer:{commit}:{attempt}",
+        request=f"fleet:{repo}#{number}:reviewer:{commit}:{attempt}{epoch}",
     )
     session = asdict(started)
-    where = {"repo": repo, "number": number}
     if old is None:
         api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
                        "session": session, "spawned_by": owner}, **where)
@@ -128,8 +143,7 @@ def review(args, owner):
 def start_reviewer(orca, store, machine, seat, *, request, **launch):
     issued = worker_request(store, request)
     saved = store.check_state(worker_start_key(issued))["result"]
-    if (saved and (saved["route"], saved["account"]) != (seat.route, seat.account)
-            and settled_worker_start(orca, retry_id(issued))):
+    if saved and settled_worker_start(orca, retry_id(issued)):
         note_worker_refusal(store, request)
     try:
         return launch_worker(orca, store, machine, seat, request=request, **launch)

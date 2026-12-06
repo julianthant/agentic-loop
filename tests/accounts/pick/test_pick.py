@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from fleet.accounts.pick import pick_from_stores, pick_seat
 from fleet.config.machine import DEFAULT_TIERS
 from fleet.store.accounts import AccountKey, AccountsStore, AccountUsage, UsageReading, UsageWindow
-from fleet.store.leases import Lease, LeaseSession, open_project
+from fleet.store import Lease, LeaseSession, open_project
 
 NOW = 1_000
 

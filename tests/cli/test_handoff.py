@@ -116,6 +116,20 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(self.starts()[-1]["title"], "#7 reviewer · opus")
         self.assertIn("reviewer skill", self.starts()[-1]["brief"])
 
+    def test_reviewer_handoff_refuses_every_model_that_coded_the_ticket(self):
+        coder = self.coder()
+        with open_project(self.database) as store:
+            store.replace_session(7, "coder", replace(coder.session, account="acct-claude", route=OPUS))
+            store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
+                             session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+
+        code, _, err = self.handoff("reviewer", "ctx_r")
+
+        self.assertEqual(code, 75, err)
+        self.assertIn(f"{SOL}: same model as the coder", err)
+        self.assertIn(f"{OPUS}: same model as the coder", err)
+        self.assertEqual(len(self.starts()), 1)
+
     def test_a_session_that_does_not_hold_the_lease_is_refused(self):
         self.coder()
         code, _, err = self.handoff(dispatch="ctx_other")

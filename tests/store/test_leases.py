@@ -83,6 +83,25 @@ class LeaseStoreTest(unittest.TestCase):
             store.open_lease(7, "advisor", repository="r", stage="Advising 1", session=self.session)
             self.assertEqual([lease.role for lease in store.list_leases()], ["advisor", "coder"])
 
+    def test_coder_routes_survive_every_lease_transfer_and_release(self):
+        self.session = replace(self.session, route="codex/first/medium")
+        self.add_lease()
+        rerouted = replace(self.session, route="claude/second/medium")
+        self.store.replace_session(42, "coder", rerouted)
+        coder, = self.store.list_leases()
+        restarted = replace(rerouted, dispatch="restart", route="claude/third/medium")
+        self.assertTrue(self.store.restart_session(coder, restarted))
+        self.assertFalse(self.store.restart_session(coder, replace(restarted, route="claude/rejected/medium")))
+        self.store.promote_coder(42, replace(restarted, route="codex/fourth/high", tier="hard"), 1, "reason")
+        self.store.delete_lease(42, "coder")
+
+        with open_project(self.path) as store:
+            store.open_lease(42, "coder", repository="example/project", stage="coding",
+                             session=replace(self.session, route="codex/fifth/high"))
+            coder, = store.list_leases()
+        self.assertCountEqual(coder.coder_routes, ["codex/first/medium", "claude/second/medium",
+                                                  "claude/third/medium", "codex/fourth/high", "codex/fifth/high"])
+
     def test_heartbeat_refreshes_its_own_lease_and_clears_prompt(self):
         self.add_lease()
         self.add_lease("reviewer")

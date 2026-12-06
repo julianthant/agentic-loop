@@ -162,7 +162,7 @@ class LeaseTest(LoopCase):
         self.assertEqual([account.reason for account in self.accounts.list_accounts()], ["quota hold", None])
         self.clock.now += 61
         self.check()
-        self.assertIn(("stop_worker", {"dispatch": "ctx_old_1"}), orca.calls)
+        self.assertIn(("stop_worker", {"dispatch": "ctx_old_1", "terminal": "term_old_1"}), orca.calls)
         [lease] = self.leases()
         self.assertEqual((lease.restarts, lease.session.dispatch), (1, "ctx_1"))
         self.assertLess(lease.age_seconds, 60)

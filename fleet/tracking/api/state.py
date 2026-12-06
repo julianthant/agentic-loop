@@ -134,6 +134,10 @@ class Tracking:
         if route == "issues" and number is not None:
             return self.issue(repo, number)
         self.project(repo)
+        if route == "jobs":
+            return self.poller.jobs(repo, number)
+        if route == "job-errors":
+            return self.poller.job_errors(repo, number)
         sources = self.poller.snapshot(repo)
         if route != "issues":
             return sources[route]

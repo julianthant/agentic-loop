@@ -27,6 +27,8 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/milestones?repo=…` | Milestone sample keyed by number |
 | `/api/pulls?repo=…` | Pull request sample keyed by number |
 | `/api/runs?repo=…` | Workflow run sample keyed by ID |
+| `/api/jobs?repo=…&number=…` | Job list sample for the run ID's current attempt, with each job's status, conclusion and ID |
+| `/api/job-errors?repo=…&number=…` | Job log sample with up to 40 matching lines in log order, with ANSI escapes removed. Pass the job ID. |
 | `/api/heads?repo=…` | Branch head sample keyed by branch name |
 | `/api/leases?repo=…` | Lease rows with session (dispatch, terminal, host, account, route, tier), stage, age and restart count. Optionally filter by `number` |
 | `/api/status` | GitHub budgets, next poll time by project and source ages, staleness and errors |
@@ -35,6 +37,12 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/events` | Server-sent change events |
 
 Poll samples contain `data`, `last_good_at`, `age_seconds`, `stale` and `error`.
+After a GitHub jobs API server error, the jobs route retries with smaller pages and then
+uses the commit's latest Actions check runs for that workflow run if the retry fails.
+The fallback supplies job IDs and conclusions, with empty step lists. Successful log
+samples are cached by job ID in memory, up to 128 per repository, and age from the initial
+fetch. Use these authenticated routes to read CI errors within the shared REST budget.
+
 The issue list covers all open records and up to 100 recently updated records. A numbered
 read can retrieve an issue outside the list. A linked open pull request takes precedence
 when several are linked. Each issue carries GitHub's `type` object (`{"name": "Task"}`), or `null`

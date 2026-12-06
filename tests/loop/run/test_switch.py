@@ -26,7 +26,7 @@ class SwitchTest(LoopCase):
         orca = self.orcas["mac"]
         [start] = [call for name, call in orca.calls if name == "start_worker"]
         self.assertEqual(start["worktree"], orca.worktrees["task/a"])
-        self.assertIn(("stop_worker", {"dispatch": "ctx_old_1"}), orca.calls)
+        self.assertIn(("stop_worker", {"dispatch": "ctx_old_1", "terminal": "term_old_1"}), orca.calls)
         switched = self.accounts.check_state("switch:example-org/example-app#1")["result"]
         self.assertEqual((switched["from"], switched["to"]), ("acct-mac", "acct-mac-2"))
         self.assertIn("100%", switched["reason"])

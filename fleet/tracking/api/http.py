@@ -19,7 +19,8 @@ from .events import Observer
 from .leases import write_lease
 from .state import APIError
 
-PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases"}
+JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID"}
+PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", *JOB_READS}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
 
@@ -43,11 +44,11 @@ def parse_target(target):
     return route, params.pop("repo", None), params
 
 
-def issue_number(raw):
+def issue_number(raw, label="Issue number"):
     if type(raw) is int:
         raw = str(raw)
     if not isinstance(raw, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", raw) or int(raw) >= 2**63:
-        raise APIError(400, "Issue number must be a positive integer")
+        raise APIError(400, f"{label} must be a positive integer")
     return int(raw)
 
 
@@ -198,9 +199,10 @@ def make_server(address, tracking, *, token=None, host_names=()):
                     raise APIError(400, "Expected a nonempty issue title or prefix")
                 return self.send_json(tracking.lookup_issue(repo, field, value))
             if (route in GLOBAL_READS and repo is not None
-                    or raw_number is not None and route not in {"issues", "leases"}):
+                    or raw_number is not None and route not in {"issues", "leases", *JOB_READS}):
                 raise APIError(400, "Unexpected repo or number parameter")
-            number = issue_number(raw_number) if raw_number is not None else None
+            label = JOB_READS.get(route)
+            number = issue_number(raw_number, label or "Issue number") if raw_number is not None or label else None
             self.send_json(tracking.read(route, repo, number))
 
     return Server(address, Handler)

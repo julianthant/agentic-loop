@@ -53,10 +53,14 @@ def ticket(c, number, role, dispatch, handoff):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(handoff, encoding="utf-8")
     coder_route = None
+    spawned_by = None
     if role == "reviewer":
         if "coder" not in leases:
             raise Refused(f"#{number} has no coder lease, so a reviewer has no model to differ from")
-        coder_route = leases["coder"].session.route
+        coder = leases["coder"]
+        coder_route = coder.session.route
+        if any(entry["dispatch"] == dispatch for entry in coder.spawned):
+            spawned_by = {"dispatch": coder.session.dispatch, "terminal": coder.session.terminal}
     seat = successor_seat(c, lease, info.kind, coder_route)
     run = require_run(c.accounts)
     old = lease.session
@@ -69,11 +73,12 @@ def ticket(c, number, role, dispatch, handoff):
         request=f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}",
     )
     with open_project(c.project.database) as store:
-        store.replace_session(number, role, session)  # keeps started at, restarts and stage
+        store.replace_session(number, role, session, spawned_by=spawned_by)
         store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)
     if role == "coder":
         c.tracking.write_card(c.project.repository, number, "agent", session.route)
-    c.orca(old.host).stop_worker(old.dispatch)
+    if old.dispatch != session.dispatch:
+        c.orca(old.host).stop_worker(old.dispatch, terminal=old.terminal)
     return {"issue": number, "role": role, "route": session.route, "account": session.account,
             "dispatch": session.dispatch, "terminal": session.terminal, "handoff": str(path)}
 

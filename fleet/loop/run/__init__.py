@@ -45,7 +45,8 @@ class Loop:
         self._hosts_lock = Lock()
         self.next_check_at = 0
         self._tried_request = 0
-        self._sweeps = {}  # repository to its last sweep result, read by the next check's record
+        self._sweeps = {}  # repository to the sweep results no check has reported yet
+        self._sweeps_lock = Lock()
         self._in_flight = {}  # job key to the seat its start or restart takes
         self._moves = {}  # dispatch of a session told to hand off to whether a seat was free at the last check
         self._last_calls = set()  # dispatches of kept sessions told to write their handoff at 98%
@@ -218,8 +219,12 @@ class Loop:
     def _sweep(self, project, rows, now):
         """Scan in a job, delete evidence of long-closed issues, and report what the last scan found."""
         key = (project.repository, "sweep", 0, "loop", 0)
-        last = self._sweeps.get(project.repository, {})  # read before the next job can replace it
         state = self._submit(key, partial(self._sweep_job, project, rows, now))
+        with self._sweeps_lock:
+            done = self._sweeps.pop(project.repository, [])  # every finished scan is reported once
+        last = {"closed": [], "strays": [], **done[-1]} if done else {}
+        for name in ("removed", "errors"):
+            last[name] = [item for result in done for item in result.get(name, [])]
         return {"repository": project.repository, "issue": 0, "role": "loop", "kind": "sweep", "attempt": 0,
                 "tier": "-", "state": state, **last}
 
@@ -228,7 +233,8 @@ class Loop:
             result = sweep(project.root, project.work_dir, rows, now)
         except OSError as error:  # one project's unreadable folder must not stop the others
             result = {"errors": [str(error)]}
-        self._sweeps[project.repository] = result
+        with self._sweeps_lock:
+            self._sweeps.setdefault(project.repository, []).append(result)
 
     def _dispatch(self, project, action, info, lease, seats, accounts, now):
         key = (project.repository, action.kind, action.issue, action.role, action.attempt)

@@ -253,6 +253,31 @@ class ReviewCommandTest(CommandCase):
         self.assertIn("moves to tier hard", output)
         self.assertEqual(self.orca.calls, [])
 
+    def red(self, count, branch="task/x/y"):
+        for number in range(2, 2 + count):
+            self.tracking.runs[number] = {"head_sha": f"{number:x}" * 40, "path": ".github/workflows/ci.yml",
+                                          "head_branch": branch, "status": "completed", "conclusion": "failure",
+                                          "created_at": f"2026-12-0{number}T00:00:00Z"}
+        self.tracking.body += "\nBranch: `task/x/y`"
+
+    def test_red_task_ci_counts_as_failed_fix_rounds(self):
+        self.red(1)
+        self.tracking.comments += [verdict("FIX")]
+        self.assertEqual(self.invoke("review", SHA)[0], 0)
+        self.tracking.leases.remove(self.tracking.lease("reviewer"))
+        self.red(2)
+        code, output = self.invoke("review", SHA)
+        self.assertEqual((code, len(self.orca.starts)), (3, 1))
+        self.assertIn("moves to tier hard", output)
+
+    def test_red_runs_before_a_ruling_or_on_other_branches_do_not_count(self):
+        self.red(3, branch="task/other/y")
+        self.assertEqual(self.invoke("review", SHA)[0], 0)
+        self.tracking.leases.remove(self.tracking.lease("reviewer"))
+        self.red(3)
+        self.tracking.comments.append(comment("Ruling: keep going") | {"created_at": "2026-12-09T00:00:00Z"})
+        self.assertEqual(self.invoke("review", SHA)[0], 0)
+
     def test_a_ruling_restarts_the_fix_count(self):
         self.tracking.comments += [verdict("FIX")] * 3 + [comment("Ruling: keep going")]
         self.assertEqual(self.invoke("review", SHA)[0], 0)

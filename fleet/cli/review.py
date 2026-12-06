@@ -55,7 +55,9 @@ def review(args, owner):
     tier = coder["session"]["tier"]
     machine = load_machine()
     comments = trusted(issue.get("comments") or [])
-    if fix_count(comments, tier) >= FIX_LIMIT:
+    branch = re.search(r"^Branch: `([^`]+)`", issue.get("body") or "", re.M)
+    red = failed_heads(comments, api("runs", repo=repo), project_workflow(repo), branch and branch[1])
+    if fix_count(comments, tier) + red >= FIX_LIMIT:
         return move_tier(repo, number, tier, machine["tiers"], owner)
     verdict = next((c["body"].splitlines()[0] for c in comments
                     if re.match(rf"REVIEW VERDICT: (PUSH|FIX) {commit}\s*$", c["body"].splitlines()[0])), None)
@@ -130,17 +132,31 @@ def fix_count(comments, tier):
     return count
 
 
+def project_workflow(repo):
+    return next((p["task_ci_workflow"] for p in api("projects") if p["repository"] == repo), None)
+
+
+def failed_heads(comments, sample, workflow, branch):
+    """Heads of the ticket's branch whose task CI failed since the last ruling: failed rounds with no verdict."""
+    if sample.get("stale") or not isinstance(sample.get("data"), dict) or not (workflow and branch):
+        return 0
+    ruled = max((c.get("created_at") or "" for c in comments if c["body"].startswith("Ruling:")), default="")
+    return len({row["head_sha"] for row in sample["data"].values()
+                if row.get("head_branch") == branch and Path(row.get("path") or "").name == workflow
+                and row.get("conclusion") == "failure" and (row.get("created_at") or "") > ruled})
+
+
 def move_tier(repo, number, tier, tiers, owner):
     order = list(tiers)
     if tier in order and order.index(tier) + 1 < len(order):
         following = order[order.index(tier) + 1]
-        print(f"#{number} has {FIX_LIMIT} FIX verdicts on tier {tier}: it moves to tier {following}. "
+        print(f"#{number} has {FIX_LIMIT} failed fix rounds on tier {tier}: it moves to tier {following}. "
               f"Hand off to a {following} route ({', '.join(tiers[following])}); start no reviewer.")
         return 3
-    question = (f"#{number}: {FIX_LIMIT} FIX verdicts on the top tier {tier}; "
+    question = (f"#{number}: {FIX_LIMIT} failed fix rounds on the top tier {tier}; "
                 "decide how the ticket continues.")
     Orca(timeout=10).call("orchestration", "ask", "--from", owner["terminal"], "--question", question)
-    print(f"#{number} has {FIX_LIMIT} FIX verdicts on the top tier {tier}: listed for a decision.")
+    print(f"#{number} has {FIX_LIMIT} failed fix rounds on the top tier {tier}: listed for a decision.")
     return 3
 
 

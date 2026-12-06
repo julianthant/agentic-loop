@@ -75,7 +75,7 @@ With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dis
   the next model of the coder's tier, on the coder's host and worktree, in a tab titled
   `#<n> reviewer · <model>`, with a reviewer lease for the commit. A live reviewer lease refuses a
   second start; a dead one is replaced in the same row. A commit with a verdict, or a UI ticket,
-  starts nothing. After three FIX verdicts on the coder's tier since the last `Ruling:` it starts
+  starts nothing. After three failed fix rounds (FIX verdicts, or heads with red task CI) on the coder's tier since the last `Ruling:` it starts
   nothing and exits 3: it names the next tier to hand off to, or at the top tier asks the
   orchestrator for a decision.
 - `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`
@@ -163,8 +163,9 @@ no open blocker, no live lease and no over-ceiling file shared with a live ticke
 parent or an untyped issue is never a ticket: the loop does not start it and `fleet start` refuses it. A ticket labelled `later`, or whose card
 Agent state is `Needs you`, is held: the loop never starts it and the roadmap page shows it as Held
 instead of Todo. `fleet start <n>` still starts a held ticket by hand. It prompts a coder whose lease is 10
-minutes old, once, and restarts a coder whose lease is 15 minutes old. The third restart with no
-new commit moves the ticket up a tier; at the top tier the restart is marked for a decision.
+minutes old, once, and restarts a coder whose lease is 15 minutes old. A restart keeps the
+lease's tier whatever the restart count; only failed fix rounds (FIX verdicts plus heads with red task CI
+on the ticket's branch, since the last `Ruling:`) move a ticket up a tier, counted by `fleet review`.
 Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and
 attempt.
 

@@ -220,7 +220,6 @@ class ReviewCommandTest(CommandCase):
             if first_route != route:
                 raise OrcaError("request_mismatch", code="request_mismatch")
             if route[0] == "claude":
-                # A legacy start reserved the Orca request before Fleet kept launch intents.
                 raise OrcaError("reviewer start failed")
             return real_start(before_start=before_start, **start)
 

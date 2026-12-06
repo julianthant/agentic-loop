@@ -134,7 +134,6 @@ def start_reviewer(orca, store, machine, seat, *, request, **launch):
     try:
         return launch_worker(orca, store, machine, seat, request=request, **launch)
     except OrcaError as error:
-        # Older starts may have reserved the Orca key before Fleet saved the route.
         if error.code != "request_mismatch" or not settled_worker_start(orca, retry_id(worker_request(store, request))):
             raise
         note_worker_refusal(store, request)
@@ -142,7 +141,6 @@ def start_reviewer(orca, store, machine, seat, *, request, **launch):
 
 
 def ci_problem(sample, workflows, commit):
-    """Return why no workflow is green for commit, or None; workflows[0] checks task branches, the rest the others."""
     if sample.get("stale") or not isinstance(sample.get("data"), dict):
         return "tracking has no fresh workflow runs"
     problems = []

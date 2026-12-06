@@ -1,5 +1,3 @@
-"""Orca's own account of a failed command: its words and the terminals it left open."""
-
 import time
 from uuid import UUID, uuid5
 
@@ -34,7 +32,6 @@ def failure_text(data, stderr):
 
 
 def opened_terminals(data):
-    """The terminals a failed start's receipt says it opened, so the caller can close them."""
     data = data if isinstance(data, dict) else {}
     found = []
     for item in [*(data.get("effects") or []), *(data.get("residualResources") or [])]:
@@ -85,7 +82,6 @@ def discovery_retry(request):
 
 
 def settled_worker_start(orca, request):
-    """Confirm that a conflicting start and its possible discovery retry left no live worker."""
     original = orca.call("orchestration", "request-show", "--request", request, "--full")
     if not dead_start(orca, original):
         return False

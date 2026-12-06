@@ -249,7 +249,7 @@ class ReviewCommandTest(CommandCase):
         [original] = self.orca.starts
         self.tracking.accounts[0]["available"] = False
         self.tracking.accounts.append(
-            self.tracking.accounts[0] | {"key": {"host": "mac", "agent": "antigravity", "account": "ag1"}}
+            self.tracking.accounts[1] | {"key": {"host": "mac", "agent": "antigravity", "account": "ag1"}}
         )
         retry_stopped = False
 
@@ -265,7 +265,9 @@ class ReviewCommandTest(CommandCase):
 
         with patch.object(self.orca, "call", inspect):
             with patch.object(self.tracking, "write", side_effect=ConnectionError("receipt lost")):
-                self.assertEqual(self.invoke("review", SHA)[0], 1)
+                code, output = self.invoke("review", SHA)
+                self.assertEqual(code, 1, output)
+                self.assertIn("receipt lost", output)
             self.assertEqual(self.orca.starts[1]["request"], original["request"])
             retry_stopped = True
             code, output = self.invoke("review", SHA)

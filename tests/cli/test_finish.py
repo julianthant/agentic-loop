@@ -36,6 +36,7 @@ class FakeTracking:
         self.lease = True
         self.card = {"status": "In Progress", "stage": "Merging", "agent": "codex/sol/medium", "step": "Merging"}
         self.writes = []
+        self.spawned = []
 
     def __call__(self, request, timeout):
         route = request.full_url.split("/api/")[1].split("?")[0]
@@ -50,7 +51,11 @@ class FakeTracking:
             else:
                 self.card[body["field"]] = body["value"]
             return reply(None)
-        data = {"issues": {"number": 15, "pull_request": self.pull},
+        leases = [{"role": "coder", "session": {"host": "host-one", "dispatch": "ctx_one", "terminal": "pane-one"},
+                   "spawned": self.spawned}] if self.lease else []
+        if route == "leases":
+            return reply(leases)
+        data = {"issues": {"number": 15, "pull_request": self.pull, "leases": leases},
                 "pulls": {"40": self.pull} if self.pull.get("head") else {}, "heads": self.heads}[route]
         return reply({"data": data, "stale": False})
 
@@ -123,7 +128,7 @@ def invoke(module, tracking, orca, *args, github=None, **env):
           patch("fleet.cli.finish.GitHub", lambda: github or FakeGitHub()),
           patch(f"fleet.cli.{module}.Orca", lambda timeout: Orca(orca, timeout=timeout)),
           redirect_stdout(out), redirect_stderr(err)):
-        code = main([module, *args])
+        code = main([module.replace("_", "-"), *args])
     return code, out.getvalue(), err.getvalue()
 
 
@@ -145,7 +150,8 @@ class FinishCommandTest(unittest.TestCase):
         self.assertEqual(tracking.writes[0], ("leases", {"action": "delete", "role": "coder",
                                                          "dispatch": "ctx_one", "terminal": "pane-one"}))
         self.assertEqual(tracking.card, {"status": "Done", "stage": None, "agent": None, "step": None})
-        self.assertEqual(orca.verbs(), ["worktree list", "orchestration send", "worktree list", "terminal create"])
+        self.assertEqual(orca.verbs(),
+                         ["worktree list", "orchestration send", "worktree list", "terminal create", "terminal close"])
         send = orca.calls[1]
         for flag, value in (("--type", "worker_done"), ("--outcome", "succeeded"), ("--dispatch-id", "ctx_one"),
                             ("--task-id", "task_one"), ("--retry-request", retry_id(f"fleet-finish:{REPO}#15:ctx_one"))):
@@ -162,9 +168,39 @@ class FinishCommandTest(unittest.TestCase):
         code, out, err = invoke("finish", tracking, orca, FLEET_DISPATCH_ID="launch-one")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(tracking.writes[0][1]["dispatch"], "launch-one")
-        self.assertEqual(orca.verbs(), ["worktree list", "worktree list", "terminal create", "terminal close"])
+        self.assertNotIn("orchestration send", orca.verbs())
+        self.assertEqual(orca.verbs()[-1], "terminal close")
         self.assertEqual(orca.calls[-1][orca.calls[-1].index("--terminal") + 1], "pane-one")
         self.assertIn("removed once this session ends", out)
+
+    def test_a_stale_issue_list_stops_finish_before_any_deletion(self):
+        self.work_dir_finish(stale=True, expect=1)
+
+    def test_a_project_with_a_work_dir_loses_the_tickets_material(self):
+        self.work_dir_finish(stale=False, expect=0)
+
+    def work_dir_finish(self, *, stale, expect):
+        tracking = FakeTracking(pull())
+        original = tracking.__call__
+
+        def answer(request, timeout):
+            if "/api/issues?" in request.full_url and "number=" not in request.full_url:
+                return reply({"data": [{"number": 15, "state": "open", "title": "cli / finish: x"}], "stale": stale})
+            if "/api/issues?" in request.full_url and not request.data:
+                return reply({"data": {"number": 15, "title": "cli / finish: x", "pull_request": pull()}, "stale": False})
+            return original(request, timeout)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            text = (Path(__file__).resolve().parents[2] / "fleet.toml").read_text()
+            (root / "fleet.toml").write_text('work_dir = ".work"\n' + text)
+            for name in ("roadmap/tickets/15/progress.md", ".work/evidence/cli/finish/a.png", ".work/specs/cli.md"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text("x")
+            code, _, err = invoke("finish", answer, FakeOrcaCli(checkout()), FLEET_PROJECT=folder)
+            self.assertEqual(code, expect)
+            files = sorted(path.name for path in root.rglob("*") if path.is_file())
+            self.assertEqual(files, ["fleet.toml"] if not expect else ["a.png", "cli.md", "fleet.toml", "progress.md"])
 
     def test_a_rerun_after_a_partial_finish_completes_it(self):
         tracking, orca = FakeTracking(pull(), fail="cards"), FakeOrcaCli(checkout())
@@ -174,7 +210,31 @@ class FinishCommandTest(unittest.TestCase):
         self.assertEqual(tracking.card, {"status": "Done", "stage": None, "agent": None, "step": None})
         self.assertFalse(tracking.lease)
         self.assertEqual(orca.verbs().count("orchestration send"), 1)
-        self.assertEqual(orca.verbs()[-1], "terminal create")
+        self.assertEqual(orca.verbs()[-2:], ["terminal create", "terminal close"])
+
+    def test_finish_closes_live_and_done_spawned_terminals_before_reporting_and_closing_its_own(self):
+        tracking, orca = FakeTracking(pull()), FakeOrcaCli()
+        tracking.spawned = [
+            {"host": "host-one", "terminal": "pane-done", "done": True},
+            {"host": "host-one", "terminal": "pane-live", "done": False},
+        ]
+        self.assertEqual(self.finish(tracking, orca)[0], 0)
+        self.assertEqual(orca.verbs(),
+                         ["worktree list", "terminal close", "terminal close", "orchestration send", "terminal close"])
+        closed = [argv[4] for argv in orca.calls if argv[1:3] == ["terminal", "close"]]
+        self.assertEqual(closed, ["pane-done", "pane-live", "pane-one"])
+
+    def test_close_spawned_uses_the_coders_recorded_terminals_and_checks_ownership(self):
+        tracking, orca = FakeTracking(), FakeOrcaCli()
+        tracking.spawned = [
+            {"host": "host-one", "terminal": "pane-done", "done": True},
+            {"host": "host-one", "terminal": "pane-live", "done": False},
+        ]
+        self.assertEqual(invoke("close_spawned", tracking, orca, "15", FLEET_DISPATCH_ID="ctx_other")[0], 1)
+        self.assertEqual(orca.calls, [])
+        self.assertEqual(invoke("close_spawned", tracking, orca, "15")[0], 0)
+        self.assertEqual(invoke("close_spawned", tracking, orca, "15", "--all")[0], 0)
+        self.assertEqual([argv[4] for argv in orca.calls], ["pane-done", "pane-done", "pane-live"])
 
     def test_the_remote_task_branch_is_deleted_only_while_it_holds_the_merged_head(self):
         github = FakeGitHub()

@@ -28,6 +28,8 @@ The [architecture rules and check commands](AGENTS.md) apply to each part. Ruff 
 
 Run `fleet serve PROJECT_ROOT [PROJECT_ROOT ...]` to serve GitHub data and lease state from
 one process. See the [tracking API](fleet/tracking/api/README.md) for setup, routes and the stream.
+For a red workflow run, read its jobs through `/api/jobs` and the first matching log lines
+for a failing job through `/api/job-errors`.
 The service reopens the `fleet loop` tab when the loop stops checking and wakes the orchestrator once
 per red staging or production run; `fleet install` writes its launchd entry. See [install](docs/install.md).
 
@@ -89,23 +91,33 @@ of stopping a Dispatch.
   closes this session's tab (`--from`, default `ORCA_TERMINAL_HANDLE`).
 - `fleet review <sha> --db <project database>` (coder; `FLEET_DB` sets the default) starts the ticket's reviewer once task CI is green on that commit:
   the next model of the coder's tier, on the coder's host and worktree, in a tab titled
-  `#<n> reviewer · <model>`, with a reviewer lease for the commit. A live reviewer lease refuses a
+  `#<n> reviewer · <model>`, with a reviewer lease for the commit. The coder lease records the
+  spawned terminal. A live reviewer lease refuses a
   second start; a dead one is replaced in the same row. A commit with a verdict, or a UI ticket,
   starts nothing. After three FIX verdicts on the coder's tier since the last `Ruling:` it starts
   nothing and exits 3: it names the next tier to hand off to, or at the top tier asks the
   orchestrator for a decision.
 - `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`
   with a `Tier:` line and the findings on the issue, texts the coder the comment link and deletes
-  the reviewer lease. A rerun posts and reports nothing twice.
+  the reviewer lease, marking its recorded terminal done. A rerun posts and reports nothing twice.
+- `fleet close-spawned <n> [--all]` closes the ticket's recorded, done terminals by handle, on
+  each terminal's original host. Only the current coder can run it. `--all` also closes live
+  spawned sessions. The ledger follows the coder lease across session replacements.
 - `fleet finish [--task-id <id>]` ends a ticket after its pull request merges. Until tracking
-  shows the merge it refuses and changes nothing. Then it deletes the session's coder lease,
+  shows the merge it refuses and changes nothing. It closes the coder's recorded terminals,
+  then deletes the session's coder lease,
   sets the card's Status to Done and clears Agent state (the claim), Agent and Step, and sends
-  one `worker_done` report through Orca. Last, it opens a terminal in the main checkout that
-  waits until Orca has closed the session's terminal and removes the worktree and its local
+  one `worker_done` report through Orca. It opens a terminal in the main checkout, then closes
+  its own session terminal. The terminal in the main checkout waits for that close and removes the worktree and its local
   branch. Finish cannot remove them itself: Orca refuses to remove a worktree from a terminal
   inside it. The terminal counts as closed when Orca no longer knows it or shows it as not
-  connected, and the wait gives up after an hour; `fleet cleanup --act` then removes what is left. A rerun completes a partial finish and does not repeat the report. Progress and
-  handoff files under `roadmap/tickets/<n>/` stay in place.
+  connected, and the wait gives up after an hour; `fleet cleanup --act` then removes what is left. A rerun completes a partial finish and does not repeat the report. When the project's
+  `fleet.toml` sets `work_dir`, finish also deletes `roadmap/tickets/<n>/`, the ticket's
+  `<work_dir>/evidence/<feature>/<lane>/` (feature and lane from the title `<feature> / <lane>: ...`) and,
+  once no other ticket of the feature is open, `<work_dir>/specs/<feature>.md`. Unset, it leaves them in place.
+  With `work_dir` set, each loop check also lists evidence folders of closed issues and loose paths in the
+  work folder (all but `operations.md`, `specs`, `evidence`, `handoffs`, `research` and `verify`) in its
+  `sweep` action. It deletes evidence closed more than 24 hours ago and only reports the loose paths The sweep matches only issues in tracking's recent page, so evidence of older closed issues stays.
 - `fleet cleanup [--branch <name>] [--act]` lists the worktrees whose branch has a merged pull
   request, as left by a session that died after its merge; `--act` removes them with their
   local branches. Either command removes a worktree only when its head is the merged pull
@@ -151,8 +163,8 @@ environment, so set those in the shell profile.
   `normal`; a missing line is `normal`. With no `Kind:` line, a line that opens with `UI` makes
   the ticket Kind ui (Claude routes, no reviewer) and `docs` makes it Kind docs. Any other line, such as `research`, starts nowhere: the
   loop and `fleet start` report `waiting: unknown tier '<line>'; the tiers are ...`.
-- `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, stops the
-  old one and raises `restarts`, leaving one live coder. It refuses a ticket with no coder.
+- `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, transfers
+  the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the tier or route on the lease (a route
   also on the card's Agent field), then restarts the coder on it.
 - `fleet plan start --issue <n>` starts a planner on `roles.planner`.
@@ -179,8 +191,8 @@ no open blocker, no live lease and no over-ceiling file shared with a live ticke
 parent or an untyped issue is never a ticket: the loop does not start it and `fleet start` refuses it. A ticket labelled `later`, or whose card
 Agent state is `Needs you`, is held: the loop never starts it and the roadmap page shows it as Held
 instead of Todo. `fleet start <n>` still starts a held ticket by hand. It prompts a coder whose lease is 10
-minutes old, once, and restarts a coder whose lease is 15 minutes old. The third restart with no
-new commit moves the ticket up a tier; at the top tier the restart is marked for a decision.
+minutes old, once, and restarts a coder whose lease is 15 minutes old. Every restart keeps the
+coder lease's tier.
 Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and
 attempt.
 

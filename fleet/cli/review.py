@@ -102,12 +102,13 @@ def review(args, owner):
     where = {"repo": repo, "number": number}
     if old is None:
         api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
-                       "session": session}, **where)
+                       "session": session, "spawned_by": owner}, **where)
     else:
         mine = {key: session[key] for key in owner}
         if {key: old["session"][key] for key in owner} != mine:
             api("leases", {"action": "replace", "role": "reviewer",
-                           **{key: old["session"][key] for key in owner}, "session": session}, **where)
+                           **{key: old["session"][key] for key in owner}, "session": session, "spawned_by": owner},
+                **where)
         api("leases", {"action": "stage", "role": "reviewer", "stage": "Reviewing", "commit": commit, **mine},
             **where)
         # The new session has not run lease update yet; without this it would look dead at once.

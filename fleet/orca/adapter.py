@@ -242,22 +242,14 @@ class Orca:
             # Orca replays a stored prompt outcome without sending it again, so only a closed terminal frees a new launch.
             problem = f"agent launch opened {handle} but its /goal prompt was {delivered or 'not reported'}"
             try:
-                self.call("terminal", "close", "--terminal", handle)
+                self.close_terminal(handle)  # a handle Orca forgot, after a close whose reply was lost, counts as closed
             except OrcaError as error:
-                if not self.terminal_gone(handle):  # a lost close reply, or a replay of a closed one, leaves it gone
-                    raise OrcaError(f"{problem}; closing it failed, so a retry replays it: {error}") from error
+                raise OrcaError(f"{problem}; closing it failed, so a retry replays it: {error}") from error
             failure = OrcaError(f"{problem}; it is closed")
             failure.refused = True
             raise failure
         return {"dispatchId": launch_dispatch(request),
                 "effects": [{"kind": "terminal", "role": "agent", "id": handle}] if handle else []}
-
-    def terminal_gone(self, terminal):
-        """Orca keeps a closed terminal's record, which says it is no longer connected, or forgets the handle."""
-        try:
-            return self.call("terminal", "show", "--terminal", terminal).get("terminal", {}).get("connected") is False
-        except OrcaError as error:
-            return error.code in TERMINAL_GONE
 
     def ask(self, terminal, question, run=None):
         """Ask the orchestrator. A session outside the Run has no Dispatch for ask, so it mails the loop's Run."""
@@ -279,10 +271,21 @@ class Orca:
             if not cursor:
                 return workers
 
-    def stop_worker(self, dispatch, terminal=None):
+    def stop_worker(self, dispatch, *, terminal=None):
         if launched(dispatch):  # no Dispatch to fence: closing its terminal ends the session
-            return self.call("terminal", "close", "--terminal", terminal)
-        return self.call("orchestration", "worker-stop", "--dispatch", dispatch)
+            self.close_terminal(terminal)
+            return {}
+        result = self.call("orchestration", "worker-stop", "--dispatch", dispatch)
+        if terminal and result.get("processAction") != "closed_agent_terminal":
+            self.close_terminal(terminal)
+        return result
+
+    def close_terminal(self, terminal):
+        try:
+            self.call("terminal", "close", "--terminal", terminal)
+        except OrcaError as error:
+            if error.code not in TERMINAL_GONE:
+                raise
 
     def rename_tab(self, terminal, title):
         return self.call("terminal", "rename", "--terminal", terminal, "--title", title)

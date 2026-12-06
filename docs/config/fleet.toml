@@ -9,6 +9,9 @@ production_branch = "main"
 # Optional: a file in the project that lists per-file size ceilings.
 size_ceilings = "ceilings.json"
 
+# Optional: the project's task-material folder. Unset, fleet finish and the loop leave it alone.
+work_dir = ".work"
+
 # One table per host. A relative checkout is relative to that host's home directory.
 [hosts.laptop]
 checkout = "Projects/example-app"

@@ -11,7 +11,6 @@ from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import TERMINAL_GONE
 
-GONE = TERMINAL_GONE
 WAIT_SECONDS, POLL_SECONDS = 3600, 10
 sleep, clock = time.sleep, time.monotonic
 
@@ -59,7 +58,7 @@ def released(orca, terminal):
             if orca.call("terminal", "show", "--terminal", terminal).get("terminal", {}).get("connected") is False:
                 return True
         except OrcaError as error:
-            if error.code in GONE:
+            if error.code in TERMINAL_GONE:
                 return True
         sleep(POLL_SECONDS)
     return False

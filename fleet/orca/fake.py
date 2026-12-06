@@ -67,12 +67,18 @@ class FakeOrca:
         self.record("list_workers", run=run)
         return [dict(worker) for worker in self.workers if worker["run"] == run]
 
-    def stop_worker(self, dispatch, terminal=None):
-        self.record("stop_worker", dispatch=dispatch, terminal=terminal)
+    def stop_worker(self, dispatch, *, terminal=None):
+        self.record("stop_worker", dispatch=dispatch, **({"terminal": terminal} if terminal else {}))
         for worker in self.workers:
             if worker["dispatchId"] == dispatch:
                 worker["state"] = "stopped"
         return {}
+
+    def close_terminal(self, terminal):
+        self.record("close_terminal", terminal=terminal)
+        for worker in self.workers:
+            if worker["terminal"] == terminal:
+                worker["state"] = "stopped"
 
     def rename_tab(self, terminal, title):
         self.record("rename_tab", terminal=terminal, title=title)

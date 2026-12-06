@@ -35,7 +35,7 @@ def projects_at(roots, machine):
         hosts = {name: str(root) if name == local_host else host["checkout"]
                  for name, host in config["hosts"].items()}
         projects.append(Project(config["repository"], root, create_roadmap(root) / "project.sqlite3",
-                                config["base_branch"], hosts))
+                                config["base_branch"], hosts, config.get("work_dir")))
     return projects
 
 

@@ -32,11 +32,11 @@ class FakeTracking:
 
 
 class TrackCommandTest(unittest.TestCase):
-    def invoke(self, tracking, *args, **env):
+    def invoke(self, tracking, *args, state="CI running", **env):
         err = io.StringIO()
         with (patch.dict(os.environ, SESSION | env, clear=True), patch("fleet.cli.track.urlopen", tracking),
               redirect_stderr(err)):
-            code = main(["track", "--state", "CI running", "--step", "Waiting for CI on abc1234", *args])
+            code = main(["track", "--state", state, "--step", "Waiting for CI on abc1234", *args])
         return code, err.getvalue()
 
     def test_writes_lease_stage_then_card_stage_and_step(self):
@@ -55,6 +55,18 @@ class TrackCommandTest(unittest.TestCase):
         self.assertEqual(self.invoke(tracking, "--repo", "team/other", "--issue", "7", "--role", "reviewer")[0], 0)
         self.assertTrue(all("repo=team%2Fother&number=7" in url for _, url, _ in tracking.requests))
         self.assertEqual(tracking.requests[0][2]["role"], "reviewer")
+
+    def test_coders_and_reviewers_cannot_track_the_hold_state(self):
+        for role in ("coder", "reviewer"):
+            for state in ("Needs you", "nEeDs YoU"):
+                with self.subTest(role=role, state=state):
+                    tracking = FakeTracking()
+                    code, err = self.invoke(tracking, state=state, FLEET_ROLE=role)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(tracking.requests, [])
+                    self.assertIn("keep your current stage", err)
+                    self.assertIn("fleet ask", err)
+                    self.assertEqual(len(err.splitlines()), 1)
 
     def test_a_session_that_does_not_own_the_lease_leaves_the_card_alone(self):
         tracking = FakeTracking(refuse="leases")

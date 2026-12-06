@@ -278,6 +278,12 @@ class ReviewCommandTest(CommandCase):
         self.tracking.comments.append(comment("Ruling: keep going") | {"created_at": "2026-12-09T00:00:00Z"})
         self.assertEqual(self.invoke("review", SHA)[0], 0)
 
+    def test_a_ticket_moved_on_red_heads_starts_its_new_tier_clean(self):
+        self.red(3)
+        self.assertEqual(self.invoke("review", SHA)[0], 3)
+        self.tracking.leases[0]["session"]["tier"] = "hard"
+        self.assertEqual(self.invoke("review", SHA)[0], 0)
+
     def test_a_ruling_restarts_the_fix_count(self):
         self.tracking.comments += [verdict("FIX")] * 3 + [comment("Ruling: keep going")]
         self.assertEqual(self.invoke("review", SHA)[0], 0)

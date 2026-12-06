@@ -56,19 +56,20 @@ def review(args, owner):
     machine = load_machine()
     comments = trusted(issue.get("comments") or [])
     branch = re.search(r"^Branch: `([^`]+)`", issue.get("body") or "", re.M)
-    red = failed_heads(comments, api("runs", repo=repo), project_workflow(repo), branch and branch[1])
-    if fix_count(comments, tier) + red >= FIX_LIMIT:
+    projects = api("projects")
+    runs = api("runs", repo=repo)
+    workflow = next((p["task_ci_workflow"] for p in projects if p["repository"] == repo), None)
+    if failed_rounds(comments, runs, workflow, branch and branch[1], list(machine["tiers"]), tier) >= FIX_LIMIT:
         return move_tier(repo, number, tier, machine["tiers"], owner)
     verdict = next((c["body"].splitlines()[0] for c in comments
                     if re.match(rf"REVIEW VERDICT: (PUSH|FIX) {commit}\s*$", c["body"].splitlines()[0])), None)
     if verdict:
         print(f"{commit[:7]} already has a verdict: {verdict}")
         return 0
-    projects = api("projects")
     project = next((p for p in projects if p["repository"] == repo), None)
     if project is None:
         return fail(f"tracking does not serve {repo}")
-    if problem := ci_problem(api("runs", repo=repo), project["task_ci_workflow"], commit):
+    if problem := ci_problem(runs, project["task_ci_workflow"], commit):
         return fail(problem)
 
     old = leases.get("reviewer")
@@ -120,30 +121,31 @@ def trusted(comments):
     return [c for c in comments if c.get("author_association") in TRUSTED and (c.get("body") or "").strip()]
 
 
-def fix_count(comments, tier):
-    """FIX verdicts recorded on this tier since the last ruling."""
-    count = 0
-    for comment in comments:
-        lines = comment["body"].splitlines()
+def failed_rounds(comments, sample, workflow, branch, order, tier):
+    """Failed fix rounds on tier since the last ruling: FIX verdicts tagged tier, and red task CI heads of the branch.
+
+    A red head belongs to the tier the ticket was on when it ran; a tier moves up once it holds FIX_LIMIT rounds.
+    shortcut: a tier changed by hand is not seen, so red heads before it count on the tier the count implies.
+    """
+    ruled, events = "", []
+    for c in comments:
+        lines = c["body"].splitlines()
         if lines[0].startswith("Ruling:"):
-            count = 0
-        elif lines[0].startswith("REVIEW VERDICT: FIX") and lines[1:2] == [f"Tier: {tier}"]:
-            count += 1
-    return count
-
-
-def project_workflow(repo):
-    return next((p["task_ci_workflow"] for p in api("projects") if p["repository"] == repo), None)
-
-
-def failed_heads(comments, sample, workflow, branch):
-    """Heads of the ticket's branch whose task CI failed since the last ruling: failed rounds with no verdict."""
-    if sample.get("stale") or not isinstance(sample.get("data"), dict) or not (workflow and branch):
-        return 0
-    ruled = max((c.get("created_at") or "" for c in comments if c["body"].startswith("Ruling:")), default="")
-    return len({row["head_sha"] for row in sample["data"].values()
-                if row.get("head_branch") == branch and Path(row.get("path") or "").name == workflow
-                and row.get("conclusion") == "failure" and (row.get("created_at") or "") > ruled})
+            ruled, events = c.get("created_at") or "", []
+        elif lines[0].startswith("REVIEW VERDICT: FIX") and lines[1:2] and lines[1].startswith("Tier: "):
+            events.append((c.get("created_at") or "", lines[1].removeprefix("Tier: ")))
+    if not sample.get("stale") and isinstance(sample.get("data"), dict) and workflow and branch:
+        heads = {row["head_sha"]: row.get("created_at") or "" for row in sample["data"].values()
+                 if row.get("head_branch") == branch and Path(row.get("path") or "").name == workflow
+                 and row.get("conclusion") == "failure" and (row.get("created_at") or "") > ruled}
+        events += [(at, "red") for at in heads.values()]
+    counts, current = {}, order[0]
+    for _, tag in sorted(events, key=lambda event: event[0]):
+        round_tier = current if tag == "red" else tag
+        counts[round_tier] = counts.get(round_tier, 0) + 1
+        if round_tier == current and counts[round_tier] >= FIX_LIMIT and order.index(current) + 1 < len(order):
+            current = order[order.index(current) + 1]
+    return counts.get(tier, 0)
 
 
 def move_tier(repo, number, tier, tiers, owner):

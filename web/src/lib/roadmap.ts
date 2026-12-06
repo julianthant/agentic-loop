@@ -69,6 +69,13 @@ export function tally(list: Row[]): Tally {
   return t
 }
 
+// Tickets in the project: every milestone's total plus the served tickets that sit in none.
+export const projectTotals = (views: { closed: number; total: number }[], stray: Row[]) => {
+  const total = views.reduce((n, v) => n + v.total, 0) + stray.length
+  const done = views.reduce((n, v) => n + v.closed, 0) + stray.filter((t) => !isOpen(t)).length
+  return { total, remaining: total - done }
+}
+
 export type Cell = { done: number; open: Row[] }
 export type GridRow = { feature: Row | null; number: number; cells: Map<number, Cell>; left: number; you: boolean; run: boolean; held: boolean }
 export type FeatureState = { kind: Kind | 'done'; tickets: Row[]; done: number; running: number; waits: Row[]; frees: Row[] }
@@ -133,11 +140,13 @@ export function build(rows: Row[], milestones: Milestone[], repo: string) {
     }).sort((a, b) => rank(a.s.kind) - rank(b.s.kind) || a.f.number - b.f.number)
     const gate = new Map<number, Row>() // open blockers that live in another milestone
     for (const row of list.filter(isOpen)) for (const b of blockers(row)) if (msOf(b) !== ms.number) gate.set(b.number, b)
-    // Counts cover the milestone's tickets only, from the served rows: Features and other issues are left out.
+    // Totals are the milestone's Task and Bug counts from tracking, complete however old; without them they come from the served rows.
+    // Per-state segments always come from the open rows, which are all served.
     const mine = list.filter((row) => !isFeature(row))
     const open = mine.filter(isOpen)
+    const closed = ms.tickets ? ms.tickets.closed : mine.length - open.length
     return {
-      milestone: ms, closed: mine.length - open.length, total: mine.length, open: tally(mine), features: feats,
+      milestone: ms, closed, total: ms.tickets ? ms.tickets.open + ms.tickets.closed : mine.length, open: tally(mine), features: feats,
       // Open tickets by state for the Tickets view; tickets with no Feature for the end of the Features view.
       tickets: KINDS.map((kind) => ({ kind, rows: open.filter((t) => kindOf(t) === kind).sort((a, b) => holds(b.number) - holds(a.number) || byNumber(a, b)) })).filter((g) => g.rows.length),
       loose: open.filter((t) => !find(t.parent)).sort(byNumber),
@@ -167,7 +176,7 @@ export function build(rows: Row[], milestones: Milestone[], repo: string) {
 
   return {
     by, kids, find, msOf, holds, unblocks, blockers, featureState, waveOf,
-    overall: tally(tickets), milestones: views, grid, maxWave, graph, now, sections,
+    overall: tally(tickets), project: projectTotals(views, tickets.filter((t) => !milestones.some((ms) => ms.number === msOf(t)))), milestones: views, grid, maxWave, graph, now, sections,
     ready: of('ready').sort((a, b) => holds(b.number) - holds(a.number) || byNumber(a, b)),
     blocked: of('blk').sort((a, b) => blockers(a).length - blockers(b).length || holds(b.number) - holds(a.number) || byNumber(a, b)),
     held: of('held').sort(byNumber),

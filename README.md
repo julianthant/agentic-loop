@@ -262,7 +262,7 @@ from the API.
 - Header: **Check loop** (it names the loop only when the loop is down or paused), **Refresh
   accounts** (a fresh usage read), the countdown to the next GitHub read and whether the stream
   is live; below it, counts of tickets in flight, needing you,
-  blocked, available and held, tickets remaining, open issues and strays.
+  blocked, available and held, total tickets and tickets remaining (across all milestones), open issues and strays.
 - **Who** column: the newest lease on two lines, role and short model on top, then account, host,
   lease age and restarts; the full route is the tooltip and an age past 10 minutes turns amber.
 - **Strays**: open issues with no card or no milestone, which the loop cannot see.
@@ -274,7 +274,7 @@ from the API.
   in front of a ticket; open tickets without a Feature share the last row, and Features whose open
   tickets are all held fold behind a button. Each square and Feature opens its details. A dropdown
   limits the graph to one milestone.
-- **Milestones**: closed of total tickets (Features and other issues are not counted) and open work by state, then two views: **Tickets** lists the
+- **Milestones**: closed of total tickets (Tasks and Bugs only, from tracking's per-milestone counts, so old closed tickets still count) and open work by state, then two views: **Tickets** lists the
   open tickets by state (available, with how many each unblocks; blocked, with what each waits on)
   and **Features** groups them under their Feature. Below: blockers that sit in other milestones.
 

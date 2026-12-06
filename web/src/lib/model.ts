@@ -11,7 +11,7 @@ export type Row = {
   parent: Ref | null; sub_issues: Ref[]; card: Card; leases: Lease[]; labels?: { name: string }[]
   type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string
 }
-export type Milestone = { number: number; title: string; open_issues: number; closed_issues: number }
+export type Milestone = { number: number; title: string; open_issues: number; closed_issues: number; tickets?: { open: number; closed: number } }
 export type Store = {
   issues: Record<string, Row[]>; milestones: Record<string, Milestone[]>; runs: Record<string, Run[]>
   loop: LoopState | null; accounts: AccountsState | null; status: Status | null; decisions: Mail[] | null

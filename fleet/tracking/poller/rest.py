@@ -9,10 +9,12 @@ from .quota import PollUnavailable
 class RepositoryReads:
     def __init__(self, project, transport, quota):
         self._root = "/repos/" + "/".join(quote(part, safe="") for part in project["repository"].split("/"))
+        self._repository = project["repository"]
         self._transport = transport
         self._quota = quota
         self._pages = {}
         self._demand_pages = OrderedDict()
+        self._tickets = {}
         self._release_workflow = project.get("release_workflow")
         self._release_branches = tuple(dict.fromkeys(
             project[key] for key in ("staging_branch", "production_branch") if project.get(key)
@@ -82,4 +84,31 @@ class RepositoryReads:
         return {row["id"]: row for row in rows}
 
     def milestones(self):
-        return {row["number"]: row for row in self._rows("milestones", state="all")}
+        rows = {row["number"]: row for row in self._rows("milestones", state="all")}
+        for row in rows.values():
+            if "title" in row:
+                counts = self._ticket_counts(row)
+                if counts:
+                    row["tickets"] = counts
+        return rows
+
+    def _ticket_counts(self, row):
+        # Task and Bug issues only, from search totals. shortcut: recounted when GitHub's own counters or
+        # the milestone change, so retyping an issue alone shows up at the next such change.
+        key = tuple(row.get(name) for name in ("title", "open_issues", "closed_issues", "updated_at"))
+        cached = self._tickets.get(row["number"])
+        if cached and cached[0] == key:
+            return cached[1]
+        counts = {}
+        try:
+            for state in ("open", "closed"):
+                title = str(row["title"]).replace('"', '\\"')
+                query = f'repo:{self._repository} milestone:"{title}" type:Task,Bug is:issue state:{state}'
+                data = self._page(f"/search/issues?{urlencode({'q': query, 'per_page': 1})}")
+                if not isinstance(data, dict) or type(data.get("total_count")) is not int:
+                    return None
+                counts[state] = data["total_count"]
+        except PollUnavailable:
+            return None  # the rest of the milestone still serves; the next read retries
+        self._tickets[row["number"]] = key, counts
+        return counts

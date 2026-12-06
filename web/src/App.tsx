@@ -23,7 +23,8 @@ function Counts({ m, open, lost }: { m: Model; open: number; lost: number }) {
       {stat(<Mark kind="blk" />, m.blocked.length, 'blocked')}
       {stat(<Mark kind="ready" />, m.ready.length, 'available')}
       {stat(<Mark kind="held" />, m.held.length, 'held')}
-      {stat(<Mark kind="done" />, m.overall.remaining, 'remaining')}
+      {stat(null, m.project.total, 'tickets')}
+      {stat(<Mark kind="done" />, m.project.remaining, 'remaining')}
       {stat(null, open, 'open issues')}
       {stat(null, lost, 'strays', true)}
     </ul>

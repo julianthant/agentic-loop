@@ -207,6 +207,39 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual([start["account"] for start in self.orca.starts], ["cl1", "cl1"])
         self.assertEqual(self.tracking.lease("reviewer")["session"]["account"], "cl1")
 
+    def test_a_failed_legacy_start_can_retry_on_another_route_for_the_same_head(self):
+        starts = {}
+        real_start = self.orca.start_worker
+
+        def start_on_route(*, before_start, **start):
+            request = start["request"]
+            route = (start["agent"], start["model"], start["effort"])
+            first_route = starts.setdefault(request, route)
+            if first_route != route:
+                raise OrcaError("request_mismatch", code="request_mismatch")
+            if route[0] == "claude":
+                # A legacy start reserved the Orca request before Fleet kept launch intents.
+                raise OrcaError("reviewer start failed")
+            return real_start(before_start=before_start, **start)
+
+        def request_show(*args, **_):
+            self.assertEqual(args[:3], ("orchestration", "request-show", "--request"))
+            return {"state": "completed", "method": "orchestration.workerStart", "receipt": {"state": "failed"}}
+
+        with (patch.object(self.orca, "start_worker", start_on_route),
+              patch.object(self.orca, "call", request_show)):
+            self.assertEqual(self.invoke("review", SHA)[0], 1)
+            self.assertIsNone(self.tracking.lease("reviewer"))
+            self.tracking.accounts[1]["available"] = False
+            self.tracking.accounts.append(
+                self.tracking.accounts[0] | {"key": {"host": "mac", "agent": "antigravity", "account": "ag1"}}
+            )
+            code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len(starts), 2)
+        self.assertEqual(self.tracking.lease("reviewer")["session"]["route"], "antigravity/gemini-4-neon-high/-")
+        self.assertEqual([row["role"] for row in self.tracking.leases].count("reviewer"), 1)
+
     def test_a_second_start_is_refused_while_the_first_lease_is_live(self):
         self.assertEqual(self.invoke("review", SHA)[0], 0)
         code, output = self.invoke("review", SHA)

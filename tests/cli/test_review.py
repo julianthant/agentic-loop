@@ -137,9 +137,9 @@ class CommandCase(unittest.TestCase):
         env = SESSION | {"FLEET_DISPATCH_ID": dispatch, "ORCA_TERMINAL_HANDLE": terminal,
                          "FLEET_CONFIG_DIR": self.config}
         with (patch.dict(os.environ, env, clear=True), patch("fleet.cli.track.urlopen", self.tracking),
-              patch("fleet.cli.review.Orca", self.orca), patch("fleet.cli.verdict.Orca", self.orca),
+              patch("fleet.cli.review.Orca", self.orca), patch("fleet.cli.advise.Orca", self.orca), patch("fleet.cli.verdict.Orca", self.orca),
               redirect_stdout(out), redirect_stderr(err)):
-            code = main([*argv, "--repo", REPO, "--issue", "14", *(("--db", "project.sqlite3") if argv[0] == "review" else ())])
+            code = main([*argv, "--repo", REPO, "--issue", "14", *(("--db", "project.sqlite3") if argv[0] in ("review", "advise") else ())])
         return code, out.getvalue() + err.getvalue()
 
 
@@ -266,24 +266,57 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual(ask[:4], ("orchestration", "ask", "--from", "pane-coder"))
         self.assertIn("decision", output)
 
-    def test_a_third_fix_on_hard_starts_a_top_diagnosis_not_a_coder(self):
+    def test_a_third_fix_on_hard_starts_nothing_and_asks_for_a_decision(self):
         self.tracking.leases[0]["session"]["tier"] = "hard"
         self.tracking.comments += [verdict("FIX", tier="hard")] * 3
         code, output = self.invoke("review", SHA)
+        self.assertEqual((code, self.orca.starts), (3, []))
+        self.assertEqual(self.orca.calls[0][:2], ("orchestration", "ask"))
+        self.assertIsNone(self.tracking.lease("reviewer"))
+
+
+class AdviseCommandTest(CommandCase):
+    def setUp(self):
+        super().setUp()
+        self.tracking.leases[0]["session"]["tier"] = "hard"
+
+    def test_starts_a_read_only_top_advisor_in_its_own_lease_and_keeps_the_coder(self):
+        code, output = self.invoke("advise", "--reason", "same failure after 3 fixes")
         self.assertEqual(code, 0, output)
         [start] = self.orca.starts
-        self.assertEqual((start["model"], start["title"]), ("claude-fable-5-2", "#14 diagnosis · claude-fable-5-2"))
-        self.assertIn("fleet verdict DIAGNOSIS", start["brief"])
+        self.assertEqual((start["model"], start["title"]), ("claude-fable-5-2", "#14 advisor · claude-fable-5-2"))
+        self.assertIn("same failure after 3 fixes", start["brief"])
         self.assertIn("Edit and commit nothing", start["brief"])
-        row = self.tracking.lease("reviewer")
-        self.assertEqual((row["stage"], row["session"]["tier"]), ("Diagnosing", "top"))
-        self.assertIsNone(next((r for r in self.tracking.leases if r["role"] == "coder" and r["session"]["tier"] == "top"), None))
+        self.assertIn("gh pr checks", start["brief"])
+        self.assertIn("fleet verdict DIAGNOSIS", start["brief"])
+        row = self.tracking.lease("advisor")
+        self.assertEqual((row["stage"], row["session"]["tier"]), ("Advising 1", "top"))
+        self.assertEqual(self.tracking.lease("coder")["session"]["tier"], "hard")
+        self.assertIsNone(self.tracking.lease("reviewer"))
 
-    def test_a_diagnosis_resets_the_fix_count(self):
-        self.tracking.leases[0]["session"]["tier"] = "hard"
-        self.tracking.comments += [verdict("FIX", tier="hard")] * 3 + [comment(f"Diagnosis: {SHA}\n\ncause")]
+    def test_it_needs_no_green_ci_and_does_not_block_review(self):
+        self.tracking.runs[1]["conclusion"] = "failure"
+        self.assertEqual(self.invoke("advise", "--reason", "red CI")[0], 0)
+        self.tracking.runs[1]["conclusion"] = "success"
         self.assertEqual(self.invoke("review", SHA)[0], 0)
-        self.assertEqual(self.tracking.lease("reviewer")["stage"], "Reviewing")
+        self.assertIsNotNone(self.tracking.lease("reviewer"))
+
+    def test_a_live_advisor_refuses_a_second_and_a_dead_one_is_replaced(self):
+        self.assertEqual(self.invoke("advise", "--reason", "x")[0], 0)
+        self.assertEqual(self.invoke("advise", "--reason", "x")[0], 1)
+        self.tracking.lease("advisor").update(updated_at=0)
+        self.assertEqual(self.invoke("advise", "--reason", "x")[0], 0)
+        self.assertEqual(len({s["request"] for s in self.orca.starts}), 2)
+
+    def test_a_later_escalation_after_a_diagnosis_is_a_new_round(self):
+        self.tracking.comments.append(comment(f"Diagnosis: advice 1 at {SHA}\nTier: top\n\ncause"))
+        self.assertEqual(self.invoke("advise", "--reason", "again")[0], 0)
+        self.assertEqual(self.tracking.lease("advisor")["stage"], "Advising 2")
+        self.assertIn(":advisor:2:", self.orca.starts[0]["request"])
+
+    def test_only_the_coder_session_may_advise(self):
+        self.assertEqual(self.invoke("advise", "--reason", "x", dispatch="ctx_other")[0], 1)
+        self.assertEqual(self.orca.starts, [])
 
 
 if __name__ == "__main__":

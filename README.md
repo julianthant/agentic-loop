@@ -75,18 +75,21 @@ With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dis
   the next model of the coder's tier, on the coder's host and worktree, in a tab titled
   `#<n> reviewer · <model>`, with a reviewer lease for the commit. A live reviewer lease refuses a
   second start; a dead one is replaced in the same row. A commit with a verdict, or a UI ticket,
-  starts nothing. After three FIX verdicts on the coder's tier since the last `Ruling:` or
-  `Diagnosis:` on a tier below the one under the top (`normal`), it starts nothing and exits 3 naming the
-  next tier. On the tier under the top (`hard`) it starts a diagnosis session on the top tier
-  instead, in a tab titled `#<n> diagnosis · <model>`, as a reviewer-role lease at stage
-  `Diagnosing`. The diagnosis session edits and commits nothing; the hard coder keeps coding. At the
-  top tier it asks the orchestrator for a decision.
+  starts nothing. After three FIX verdicts on the coder's tier since the last `Ruling:` it starts
+  nothing and exits 3: it names the next tier to hand off to, or, when that tier would be `top` (or
+  at `top`), asks the orchestrator for a decision. The top tier never takes a coder.
+- `fleet advise --reason "<one line>"` (coder) starts the ticket's advisor on the top tier: a
+  read-only session on a model other than the coder's, in a tab titled `#<n> advisor · <model>`,
+  with its own `advisor` lease at stage `Advising <k>`, where k counts the `Diagnosis:` comments plus
+  one. The coder keeps its lease, worktree and tier and needs no green CI to ask. A live advisor
+  refuses a second; a dead one is replaced in the same row. Fable stays on Max accounts through
+  `model_stop` on the Pro rows.
 - `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`
   with a `Tier:` line and the findings on the issue, texts the coder the comment link and deletes
-  the reviewer lease. `fleet verdict DIAGNOSIS --body-file <file>` (the diagnosis session; the
-  lease stage must be `Diagnosing`) posts `Diagnosis: <sha>` with the cause, the fix plan and the
-  tests that must fail first, and tells the hard coder to continue from it. The comment resets the
-  FIX count to 0, like a `Ruling:`. A rerun posts and reports nothing twice.
+  the reviewer lease. `fleet verdict DIAGNOSIS --body-file <file>` (the advisor) posts
+  `Diagnosis: advice <k> at <sha>` with the cause, the fix plan and the tests that must fail first,
+  tells the coder to continue from it and deletes only the advisor lease. A rerun posts nothing
+  twice, and a later advice at the same SHA is a new round. A rerun posts and reports nothing twice.
 - `fleet finish [--task-id <id>]` ends a ticket after its pull request merges. Until tracking
   shows the merge it refuses and changes nothing. Then it deletes the session's coder lease,
   sets the card's Status to Done and clears Agent state (the claim), Agent and Step, and sends
@@ -170,8 +173,8 @@ parent or an untyped issue is never a ticket: the loop does not start it and `fl
 Agent state is `Needs you`, is held: the loop never starts it and the roadmap page shows it as Held
 instead of Todo. `fleet start <n>` still starts a held ticket by hand. It prompts a coder whose lease is 10
 minutes old, once, and restarts a coder whose lease is 15 minutes old. A restart keeps the
-lease's tier: restarts never move a ticket up. Only three FIX verdicts on hard do, and then the top tier
-diagnoses (see `fleet review`) and a hard coder writes the fix; no top-tier coder lease is created.
+lease's tier: restarts never move a ticket up. The top tier only advises (`fleet advise`):
+no coder starts or reroutes onto it, so no top-tier coder lease exists.
 Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and
 attempt.
 

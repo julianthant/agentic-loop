@@ -37,6 +37,18 @@ class LeaseStoreTest(unittest.TestCase):
         )
         self.assertEqual((reviewer.role, reviewer.age_seconds), ("reviewer", 15))
 
+    def test_a_version_one_database_gains_the_advisor_role_and_keeps_its_leases(self):
+        import sqlite3
+        old = Path(self.enterContext(tempfile.TemporaryDirectory())) / "old.sqlite3"
+        with sqlite3.connect(old) as db:
+            from fleet.store.leases import CREATE_LEASES
+            db.execute(CREATE_LEASES.replace(", 'advisor'", ""))
+            db.execute("INSERT INTO leases VALUES (7, 'coder', 'r', 'Coding', NULL, 'd', 't', 'h', 'a', 'x/y/z', 'hard', 0, 1, 1, NULL)")
+            db.execute("PRAGMA user_version = 1")
+        with open_project(old) as store:
+            store.open_lease(7, "advisor", repository="r", stage="Advising 1", session=self.session)
+            self.assertEqual([lease.role for lease in store.list_leases()], ["advisor", "coder"])
+
     def test_heartbeat_refreshes_its_own_lease_and_clears_prompt(self):
         self.add_lease()
         self.add_lease("reviewer")

@@ -4,11 +4,11 @@ from dataclasses import astuple, dataclass
 from time import time
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 CREATE_LEASES = """
 CREATE TABLE leases (
     issue INTEGER NOT NULL CHECK (issue > 0),
-    role TEXT NOT NULL CHECK (role IN ('coder', 'reviewer')),
+    role TEXT NOT NULL CHECK (role IN ('coder', 'reviewer', 'advisor')),
     repository TEXT NOT NULL,
     stage TEXT NOT NULL,
     "commit" TEXT,
@@ -79,6 +79,13 @@ def open_project(path, *, clock=time):
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
                 if version == 0:
                     connection.execute(CREATE_LEASES)
+                    connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                elif version == 1:
+                    # Version 2 adds the advisor role; SQLite cannot alter a CHECK, so the table is rebuilt.
+                    connection.execute("ALTER TABLE leases RENAME TO leases_v1")
+                    connection.execute(CREATE_LEASES)
+                    connection.execute("INSERT INTO leases SELECT * FROM leases_v1")
+                    connection.execute("DROP TABLE leases_v1")
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 elif version != SCHEMA_VERSION:
                     raise StoreError(f"Unsupported project database schema version {version}.")

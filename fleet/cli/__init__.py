@@ -40,8 +40,9 @@ def main(argv=None):
 
     handoff.add_parser(verbs)
 
-    from fleet.cli import review, verdict
+    from fleet.cli import advise, review, verdict
 
+    advise.add_parser(verbs)
     review.add_parser(verbs)
     verdict.add_parser(verbs)
     from fleet.cli import cleanup, finish
@@ -56,7 +57,7 @@ def main(argv=None):
         return args.run_install(args)
     if hasattr(args, "run_control"):
         return args.run_control(args)
-    if args.verb in ("review", "verdict"):
+    if args.verb in ("advise", "review", "verdict"):
         return getattr(args, f"run_{args.verb}")(args)
     if args.verb in ("track", "watch", "ask", "finish", "cleanup"):
         return getattr(args, f"run_{args.verb}")(args)

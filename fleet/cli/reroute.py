@@ -20,6 +20,10 @@ def add_parser(verbs):
 def reroute(c, number, *, tier=None, route=None):
     if tier is not None and tier not in c.machine["tiers"]:
         raise Refused(f"no tier {tier!r}; the tiers are {', '.join(c.machine['tiers'])}")
+    tiers = c.machine["tiers"]
+    others = {r for name, routes in tiers.items() if name != "top" for r in routes}
+    if tier == "top" or (route is not None and route in tiers.get("top", ()) and route not in others):
+        raise Refused("the top tier only advises; start an advisor with fleet advise")
     lease = coder_lease(c, number)
     if lease is None:
         raise Refused(f"#{number} has no coder; use fleet start --route")

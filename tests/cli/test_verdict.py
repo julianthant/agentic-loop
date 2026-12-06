@@ -50,18 +50,30 @@ class VerdictCommandTest(CommandCase):
         self.assertIn("already delivered", output)
         self.assertEqual((len(self.github.posted), len(self.orca.sent)), (1, 1))
 
-    def test_a_diagnosis_posts_the_diagnosis_comment_and_tells_the_coder(self):
-        self.tracking.lease("reviewer")["stage"] = "Diagnosing"
+    def advisor(self, advice=1):
+        self.tracking.leases.append(lease_row("advisor", REVIEWER | {"tier": "top"}, commit=SHA) | {"stage": f"Advising {advice}"})
+
+    def test_a_diagnosis_posts_the_advice_and_releases_only_the_advisor_lease(self):
+        self.advisor()
         self.assertEqual(self.deliver("DIAGNOSIS")[0], 0)
         [(_, _, body)] = self.github.posted
-        self.assertTrue(body.startswith(f"Diagnosis: {SHA}\nTier: normal"))
-        self.assertIn("hard-tier coder", self.orca.sent[0][1])
-        self.assertIsNone(self.tracking.lease("reviewer"))
+        self.assertTrue(body.startswith(f"Diagnosis: advice 1 at {SHA}\nTier: top"))
+        self.assertIn("with this diagnosis as your brief", self.orca.sent[0][1])
+        self.assertIsNone(self.tracking.lease("advisor"))
+        self.assertIsNotNone(self.tracking.lease("reviewer"))
+        self.assertIsNotNone(self.tracking.lease("coder"))
 
-    def test_the_stage_decides_whether_the_lease_takes_a_verdict_or_a_diagnosis(self):
-        self.assertEqual(self.deliver("DIAGNOSIS")[0], 1)
-        self.tracking.lease("reviewer")["stage"] = "Diagnosing"
-        self.assertEqual(self.deliver("FIX")[0], 1)
+    def test_a_second_advice_at_the_same_sha_posts_fresh_advice(self):
+        self.advisor()
+        self.deliver("DIAGNOSIS")
+        self.advisor(2)
+        self.deliver("DIAGNOSIS")
+        self.assertEqual([body.splitlines()[0] for _, _, body in self.github.posted],
+                         [f"Diagnosis: advice 1 at {SHA}", f"Diagnosis: advice 2 at {SHA}"])
+
+    def test_a_diagnosis_needs_an_advisor_lease(self):
+        code, output = self.deliver("DIAGNOSIS")
+        self.assertIn("no advisor lease", output)
         self.assertEqual(self.github.posted, [])
 
     def test_a_failed_report_keeps_the_row_and_a_rerun_does_not_post_again(self):

@@ -37,30 +37,29 @@ def run(args):
 def deliver(repo, number, verdict, findings, owner):
     issue = api("issues", repo=repo, number=number)["data"]
     leases = {row["role"]: row for row in issue.get("leases") or []}
-    mine = leases.get("reviewer")
+    diagnosis = verdict == "DIAGNOSIS"
+    role = "advisor" if diagnosis else "reviewer"
+    mine = leases.get(role)
     if mine is None:
-        print(f"#{number} has no reviewer lease: its verdict was already delivered")
+        print(f"#{number} has no {role} lease: its {'diagnosis' if diagnosis else 'verdict'} was already delivered")
         return 0
     if {key: mine["session"][key] for key in owner} != owner:
-        return fail(f"this session does not hold the reviewer lease for #{number}")
+        return fail(f"this session does not hold the {role} lease for #{number}")
     if not mine["commit"]:
-        return fail(f"the reviewer lease for #{number} names no commit")
-    diagnosis = verdict == "DIAGNOSIS"
-    if diagnosis != (mine["stage"] == "Diagnosing"):
-        return fail(f"the reviewer lease for #{number} is at stage {mine['stage']}: it takes "
-                    + ("only DIAGNOSIS" if mine["stage"] == "Diagnosing" else "PUSH or FIX"))
-    # fleet review counts FIX verdicts since the last Ruling or Diagnosis, so this heading resets the count.
-    heading = f"Diagnosis: {mine['commit']}" if diagnosis else f"REVIEW VERDICT: {verdict} {mine['commit']}"
+        return fail(f"the {role} lease for #{number} names no commit")
+    # The advice number in the heading keeps two escalations at one SHA apart, and a rerun of the same one idempotent.
+    heading = (f"Diagnosis: advice {mine['stage'].split()[-1]} at {mine['commit']}" if diagnosis
+               else f"REVIEW VERDICT: {verdict} {mine['commit']}")
     # The tier line is the review result fleet review counts FIX verdicts by.
     posted = next((c for c in trusted(issue.get("comments") or [])
                    if c["body"].splitlines()[0].strip() == heading), None)
     url = posted.get("html_url") if posted else GitHub().comment(repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}")
     if coder := leases.get("coder"):
         Orca(timeout=10).send_text(coder["session"]["terminal"], f"{heading} for #{number}: {url}"
-                                                                 + (" Continue as the hard-tier coder from your progress file, with this diagnosis as your brief."
-                                                                    if diagnosis else ""))
+                                   + (" Continue on your tier from your progress file, with this diagnosis as your brief."
+                                      if diagnosis else ""))
     # Deleting last keeps the row so a failed report is retried; a crash between the two repeats the report.
-    api("leases", {"action": "delete", "role": "reviewer", **owner}, repo=repo, number=number)
+    api("leases", {"action": "delete", "role": role, **owner}, repo=repo, number=number)
     print(url)
     return 0
 

@@ -201,10 +201,11 @@ class Loop:
                   if (seat.repository, seat.issue, seat.role) != (lease.repository, lease.issue, lease.role)]
         coder = next((seat.session.route for seat in others
                       if (seat.repository, seat.issue, seat.role) == (lease.repository, lease.issue, "coder")), None)
-        if lease.role == "reviewer" and coder is None:
+        role = "coder" if lease.role == "coder" else "reviewer"  # an advisor takes a reviewer's seat
+        if role == "reviewer" and coder is None:
             pick = SeatPick(wait_reasons=("no coder lease",))
         else:
-            pick = pick_seat(lease.session.tier, info.kind, lease.role, self.machine["tiers"],
+            pick = pick_seat(lease.session.tier, info.kind, role, self.machine["tiers"],
                              [account for account in accounts if account.key.host == host], others, now=now,
                              limits=self.machine["limits"], coder_route=coder)
         free = pick.route is not None

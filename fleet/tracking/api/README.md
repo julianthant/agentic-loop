@@ -54,7 +54,7 @@ or force-check conflicts return 409.
 The loop and account checker can consume pending requests from the read routes, the stream
 or the shared account store. A result acknowledges only the request it carries.
 
-Lease requests take `action` and `role` (`coder` or `reviewer`). The `open` action
+Lease requests take `action` and `role` (`coder`, `reviewer` or `advisor`). The `open` action
 takes `stage`, optional `commit`, and a `session` object with `dispatch`, `terminal`,
 `host`, `account`, `route` and `tier`. Other actions take the current `dispatch` and
 `terminal`. Use `update` for heartbeat, `prompted` to mark a prompt, `stage` to update

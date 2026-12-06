@@ -42,6 +42,8 @@ def pick_seat(
             raise ValueError("Reviewer seat choice requires the coder route")
         coder_model = coder_route.split("/")[1]
 
+    if role == "coder" and tier == "top":
+        return SeatPick(wait_reasons=("the top tier only advises: no coder starts on it",))
     routes = (override,) if override is not None else tiers.get(tier, ())
     if ui and override is None:
         routes = tuple(route for route in routes if route.startswith("claude/"))

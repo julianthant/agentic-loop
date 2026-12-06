@@ -208,15 +208,20 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
             if any(row.key == account_key(seat) and row.reason == SIGN_IN_REQUIRED for row in accounts.list_accounts()):
                 raise SignInRefused(SIGN_IN_REQUIRED)
             accounts.record_check(key, intent | {"checked_at": time()})
-        elif {name: value for name, value in prior.items() if name != "checked_at"} != intent:
+        elif {name: value for name, value in prior.items() if name not in ("checked_at", "execution_host")} != intent:
             # Another caller won the reservation, perhaps with the other way of starting; the retry replays it.
             raise OrcaError("this worker request already reserved a different seat or way of starting; retry it")
+
+    def note_host(host):
+        prior = accounts.check_state(key)["result"]
+        accounts.record_check(key, prior | {"execution_host": host, "checked_at": max(time(), prior["checked_at"]) + 1})
 
     try:
         started = orca.start_worker(
             worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
             account=account, run=run, brief=brief, title=f"{title} · {model}", request=issued, before_start=reserve,
             goal_first=goal_first, operation=operation,
+            launch_host=(saved or {}).get("execution_host"), note_host=note_host,
         )
     except OrcaError as error:
         if error.refused:

@@ -23,8 +23,11 @@ def launch_operation(request, now_ms):
     return f"{now_ms:013d}-{uuid5(NAMESPACE_URL, request).hex}"
 
 
-def launch_agent(orca, worktree, agent, model, effort, brief, request, operation):
-    """Start agent with agent launch and shape the receipt like worker-start's; operation replays a launch made."""
+def launch_agent(orca, worktree, agent, model, effort, brief, request, operation, host=None, note_host=None):
+    """Start agent with agent launch and shape the receipt like worker-start's; operation replays a launch made.
+
+    host is the launch's execution host saved by an earlier attempt; note_host saves one found before a close.
+    """
     try:
         result = orca.call("agent", "launch", "--agent", agent, "--worktree", f"path:{worktree}",
                            "--model", model, *(("--effort", effort) if effort else ()), "--surface", "terminal",
@@ -38,14 +41,28 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
     if handle and delivered != "handed-to-terminal":
         # Orca replays a stored prompt outcome without sending it again, so only a stopped terminal frees a new launch.
         problem = f"agent launch opened {handle} but its /goal prompt was {delivered or 'not reported'}"
-        # Absence proves a stop only on the launch's own execution host, which the receipt must name.
-        if not stopped(orca, worktree, handle, outcome.get("paneKey"), outcome.get("executionHostId")):
+        # Absence proves a stop only on the launch's own execution host. Orca's receipt may not name it, so it is
+        # read from the live terminal and saved before the close, for a replay that finds the terminal gone.
+        host = outcome.get("executionHostId") or host or listed_host(orca, worktree, handle)
+        if host and note_host is not None:
+            note_host(host)
+        if not stopped(orca, worktree, handle, outcome.get("paneKey"), host):
             raise OrcaError(f"{problem}; Orca has not confirmed it stopped, so a retry replays it")
         failure = OrcaError(f"{problem}; it is stopped")
         failure.refused = True
         raise failure
     return {"dispatchId": launch_dispatch(request),
             "effects": [{"kind": "terminal", "role": "agent", "id": handle}] if handle else []}
+
+
+def listed_host(orca, worktree, handle):
+    """The execution host Orca's terminal list gives for handle, or None when it cannot say."""
+    try:
+        listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
+    except OrcaError:
+        return None
+    hosts = {row.get("executionHostId") for row in listing.get("terminals") or [] if row.get("handle") == handle}
+    return hosts.pop() if len(hosts) == 1 else None
 
 
 def stopped(orca, worktree, handle, pane, host):

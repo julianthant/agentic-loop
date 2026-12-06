@@ -11,15 +11,19 @@ def seatable(accounts, machine):
     return [account for account in accounts if not off_loop_host(account.key.host, account.key.agent, machine)]
 
 
+def reserved_claim(accounts, project, action, seat):
+    """The claimed start reserved its Orca request: Orca may have started it, so only a replay of it may run."""
+    key = f"worker_start:{retry_id(worker_request(accounts, request_key(project, action, seat=seat)))}"
+    return accounts.check_state(key)["result"] is not None
+
+
 def unreserved_off_host_claim(accounts, machine, project, action, seat):
     """A claimed seat a goal-first agent may not take, whose start reserved no Orca request: a decision, not a start.
 
     Replacing the claim automatically could race a paused start of it, so the orchestrator clears the claim instead.
     """
-    if not off_loop_host(seat.host, seat.route.split("/")[0], machine):
-        return False
-    key = f"worker_start:{retry_id(worker_request(accounts, request_key(project, action, seat=seat)))}"
-    return accounts.check_state(key)["result"] is None
+    return off_loop_host(seat.host, seat.route.split("/")[0], machine) and \
+        not reserved_claim(accounts, project, action, seat)
 
 
 def dispatch_seat(store, machine, project, action, info, claim, accounts, seats, hosts, host, now):

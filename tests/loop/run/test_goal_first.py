@@ -28,6 +28,21 @@ class UnknownLaunchOnce(FakeOrca):
         return super().start_worker(**fields)
 
 
+class LostCloseOnce(FakeOrca):
+    """Reserves the launch, notes the host its terminal ran on, then loses the reply to the close once."""
+
+    lost = False
+
+    def start_worker(self, **fields):
+        if not self.lost:
+            self.lost = True
+            self.record("start_worker", **{k: v for k, v in fields.items() if k not in ("before_start", "note_host")})
+            fields["before_start"]()
+            fields["note_host"]("local")
+            raise OrcaError("agent launch opened t1 but its /goal prompt was unconfirmed; Orca has not confirmed it")
+        return super().start_worker(**fields)
+
+
 class RacingReservation(FakeOrca):
     """Another caller reserves the same request with the other way of starting just before this one does."""
 
@@ -81,6 +96,16 @@ class GoalFirstTest(LoopCase):
         first, second = self.starts()
         self.assertTrue(second["goal_first"])
         self.assertEqual((second["brief"], second["operation"]), (first["brief"], first["operation"]))
+
+    def test_the_launch_host_found_before_a_close_is_saved_and_given_to_the_replay(self):
+        self.orcas["mac"] = self.loop.orcas["mac"] = LostCloseOnce()
+        self.check()
+        self.clock.now += 61
+        self.check()
+        first, second = self.starts()
+        self.assertEqual((first["launch_host"], second["launch_host"]), (None, "local"))
+        self.assertEqual((second["operation"], second["request"]), (first["operation"], first["request"]))
+        self.assertEqual(len(self.leases()), 1)
 
     def test_a_caller_that_lost_the_reservation_to_the_other_way_of_starting_starts_nothing(self):
         request = f"fleet:{REPO}#1:coder:claim-tok"

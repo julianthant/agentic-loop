@@ -36,10 +36,11 @@ class FakeOrca:
                 raise error
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
-                     run=None, account=None, before_start=None, goal_first=False, operation=None):
+                     run=None, account=None, before_start=None, goal_first=False, operation=None,
+                     launch_host=None, note_host=None):
         self.record("start_worker", worktree=worktree, agent=agent, model=model, effort=effort,
                     brief=brief, title=title, request=request, run=run, account=account, goal_first=goal_first,
-                    operation=operation)
+                    operation=operation, launch_host=launch_host)
         if not request:
             raise ValueError("a worker start needs a request key")
         if not run:

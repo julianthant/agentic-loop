@@ -19,7 +19,7 @@ from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.binding import coordinator, require_run
 from fleet.loop.run.inputs import TrackingClient, read_ticket, unknown_tier
-from fleet.loop.run.seating import seatable, unreserved_off_host_claim
+from fleet.loop.run.seating import reserved_claim, seatable, unreserved_off_host_claim
 from fleet.orca import Orca
 from fleet.store import open_project
 from fleet.store.accounts import AccountsStore
@@ -167,9 +167,13 @@ def start(c, number, route=None, host=None):
     if seat is not None and unreserved_off_host_claim(c.accounts, c.machine, c.project, action, seat):
         raise Refused(f"#{number} is claimed on {seat.host}, off the loop host, where a goal-first agent cannot start; "
                       "the orchestrator clears the card's claim to start it again")
-    if seat is None or host not in (None, seat.host) or (
-            route is not None and route != seat.route and
-            account_route(route, c.machine["limits"].get(seat.account, {})) != seat.route):
+    override = seat is not None and (host not in (None, seat.host) or (
+        route is not None and route != seat.route and
+        account_route(route, c.machine["limits"].get(seat.account, {})) != seat.route))
+    if override and reserved_claim(c.accounts, c.project, action, seat):
+        raise Refused(f"#{number}'s claimed start on {seat.host} reserved an Orca request that may have started it; "
+                      "rerun fleet start without --host or --route to replay it")
+    if seat is None or override:
         seat = replace(pick(c, ticket.tier, info.kind, override=route, hosts=(host,) if host else tuple(c.project.hosts)),
                        claim=secrets.token_hex(6))
     actions.start(c.tracking, c.orca(seat.host), c.accounts, c.project, info, seat, action,

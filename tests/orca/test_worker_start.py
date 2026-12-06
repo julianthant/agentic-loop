@@ -102,10 +102,10 @@ OPERATION = launch_operation("k", 1765000000000)
 
 
 class GoalFirstLaunchTest(unittest.TestCase):
-    def start(self, runner):
+    def start(self, runner, **launch_host):
         return Orca(runner).start_worker(
             worktree="/w", agent="grok", model="grok-4.7", effort="xhigh", brief="/goal Do it.", title="t",
-            request="k", run="run_1", account="active", goal_first=True, operation=OPERATION)
+            request="k", run="run_1", account="active", goal_first=True, operation=OPERATION, **launch_host)
 
     def test_the_operation_id_matches_orcas_retry_launch_format(self):
         self.assertRegex(OPERATION, r"^\d{13}-[0-9a-f]{32}$")
@@ -136,14 +136,14 @@ class GoalFirstLaunchTest(unittest.TestCase):
 
     def test_a_prompt_not_handed_to_the_terminal_frees_a_new_launch_only_once_its_process_is_stopped(self):
         for prompt in ("not-delivered", "unconfirmed", None):
-            runner = Runner(grok(), launch(prompt), ok({}))
+            runner = Runner(grok(), launch(prompt, host="local"), ok({}))
             with self.subTest(prompt=prompt), self.assertRaisesRegex(OrcaError, "it is stopped") as caught:
                 self.start(runner)
             self.assertTrue(caught.exception.refused)
             self.assertEqual(runner.calls[2][1:5], ["terminal", "close", "--terminal", "t1"])
         for close in (fail("terminal_stop_unverifiable"), fail("terminal_stop_live"), TimeoutError("timed out")):
             with self.subTest(close=close), self.assertRaisesRegex(OrcaError, "not confirmed") as caught:
-                self.start(Runner(grok(), launch("unconfirmed"), close))
+                self.start(Runner(grok(), launch("unconfirmed", host="local"), close))
             self.assertFalse(caught.exception.refused)
 
     def test_an_unverified_close_then_a_stale_handle_keeps_the_operation_until_orca_proves_it_stopped(self):
@@ -161,16 +161,18 @@ class GoalFirstLaunchTest(unittest.TestCase):
             with self.subTest(name), self.assertRaisesRegex(OrcaError, "not confirmed") as caught:
                 self.start(Runner(grok(), launch("unconfirmed", host="local"), stale, *replies))
             self.assertFalse(caught.exception.refused)
-        # Orca's launch receipt may name no execution host; a list covering local alone then proves nothing.
+        # Orca's launch receipt may name no execution host; when its terminal row names none either, a list covering
+        # local alone proves nothing.
         absent = ok({"terminals": [], "truncated": False, "hostScope": covered})
+        hostless = ok({"terminals": [{"handle": "t1", "recordedPaneKey": "p1"}], "truncated": False, "hostScope": covered})
         with self.assertRaisesRegex(OrcaError, "not confirmed") as caught:
-            self.start(Runner(grok(), launch("unconfirmed"), stale, absent))
+            self.start(Runner(grok(), launch("unconfirmed"), hostless, stale, absent))
         self.assertFalse(caught.exception.refused)
         unknown_pane = ok({"outcome": {"kind": "terminal", "handle": "t1"}, "prompt": {"outcome": "unconfirmed"}})
-        runner = Runner(grok(), unknown_pane, stale)
+        runner = Runner(grok(), unknown_pane, absent, stale)
         with self.assertRaisesRegex(OrcaError, "not confirmed"):
             self.start(runner)
-        self.assertEqual(len(runner.calls), 3)  # with no pane to look for, it does not list
+        self.assertEqual(len(runner.calls), 4)  # with no pane to look for, it lists only for the host
 
     def test_a_stop_is_proved_by_a_covered_absence_or_a_close_through_the_new_handle(self):
         covered = {"hostIds": ["local"], "omittedHostIds": []}
@@ -178,13 +180,39 @@ class GoalFirstLaunchTest(unittest.TestCase):
                      "hostScope": covered})
         moved = ok({"terminals": [{"handle": "t9", "recordedPaneKey": "p1"}], "truncated": False, "hostScope": covered})
         for name, receipt, replies in (("verified absence", launch("unconfirmed", host="local"), (absent,)),
-                                       ("closed under its new handle", launch("unconfirmed"), (moved, ok({})))):
+                                       ("closed under its new handle", launch("unconfirmed", host="local"),
+                                        (moved, ok({})))):
             # The first close's reply was lost after Orca stopped the process; the replay finds the handle stale.
             runner = Runner(grok(), receipt, fail("terminal_handle_stale"), *replies)
             with self.subTest(name), self.assertRaisesRegex(OrcaError, "it is stopped") as caught:
                 self.start(runner)
             self.assertTrue(caught.exception.refused)
             self.assertEqual(runner.calls[3][1:5], ["terminal", "list", "--worktree", "path:/w"])
+
+    def test_a_hostless_launch_saves_its_host_before_the_close_so_a_replay_can_prove_the_stop(self):
+        # Orca 1.4.291's launch receipt names no execution host; the live terminal's row does.
+        covered = {"hostIds": ["local"], "omittedHostIds": []}
+        live = ok({"terminals": [{"handle": "t1", "recordedPaneKey": "p1", "executionHostId": "local"}],
+                   "truncated": False, "hostScope": covered})
+        saved = []
+        runner = Runner(grok(), launch("unconfirmed"), live, TimeoutError("timed out"))
+        with self.assertRaisesRegex(OrcaError, "not confirmed") as caught:
+            self.start(runner, note_host=saved.append)
+        self.assertFalse(caught.exception.refused)
+        self.assertEqual(saved, ["local"])
+        self.assertEqual([argv[1:3] for argv in runner.calls[2:]], [["terminal", "list"], ["terminal", "close"]])
+        # The replay gets the same hostless receipt and a gone handle: absence on the saved host proves the stop.
+        absent = ok({"terminals": [], "truncated": False, "hostScope": covered})
+        runner = Runner(grok(), launch("unconfirmed"), fail("terminal_handle_stale"), absent)
+        with self.assertRaisesRegex(OrcaError, "it is stopped") as caught:
+            self.start(runner, launch_host="local")
+        self.assertTrue(caught.exception.refused)
+        self.assertEqual(len(runner.calls), 4)
+        # Without the saved host the same replay keeps the operation.
+        runner = Runner(grok(), launch("unconfirmed"), absent, fail("terminal_handle_stale"), absent)
+        with self.assertRaisesRegex(OrcaError, "not confirmed") as caught:
+            self.start(runner)
+        self.assertFalse(caught.exception.refused)
 
     def test_a_chat_launch_has_no_terminal_to_lease(self):
         with self.assertRaisesRegex(OrcaError, "one agent terminal"):

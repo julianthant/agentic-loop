@@ -173,10 +173,12 @@ class Orca:
             raise OrcaError("Orca account selection did not match the requested account")
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
-                     run=None, account=None, before_start=None, goal_first=False, operation=None):
+                     run=None, account=None, before_start=None, goal_first=False, operation=None,
+                     launch_host=None, note_host=None):
         """Orca replays the first start for a repeated request key instead of starting a second worker.
 
-        goal_first uses agent launch under the saved operation id, so brief, not Orca's preamble, is the first input.
+        goal_first uses agent launch under the saved operation id, so brief, not Orca's preamble, is the first input;
+        launch_host and note_host carry its execution host between attempts.
         """
         if not request:
             raise ValueError("a worker start needs a request key")
@@ -199,7 +201,8 @@ class Orca:
                 if before_start is not None:
                     before_start()
                 if goal_first:
-                    receipt = launch_agent(self, worktree, agent, model, effort, brief, request, operation)
+                    receipt = launch_agent(self, worktree, agent, model, effort, brief, request, operation,
+                                           host=launch_host, note_host=note_host)
                 else:
                     receipt = self.call(
                         "orchestration", "worker-start", "--spec", brief, "--worktree", f"path:{worktree}",

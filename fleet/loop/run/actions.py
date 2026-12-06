@@ -1,7 +1,6 @@
 """The work behind start, restart and prompt; each step is safe to repeat after a crash."""
 
 import hashlib
-import secrets
 import json
 import re
 import shlex
@@ -167,20 +166,15 @@ def seatable(accounts, machine):
     return [account for account in accounts if not off_loop_host(account.key.host, account.key.agent, machine)]
 
 
-def retire_claim(orca, accounts, project, action, seat, *, wait=True):
-    """Retire seat's claim unless its start reserved an Orca request; return the successor claim token, else None.
+def unreserved_off_host_claim(accounts, machine, project, action, seat):
+    """A claimed seat a goal-first agent may not take, whose start reserved no Orca request: a decision, not a start.
 
-    The retirement is written under the claimed host's launch lock, which every reservation takes too, so a paused
-    start of the old claim that resumes later starts nothing, and every caller replacing the claim gets the same
-    successor token: their starts share one Orca request key. Without wait, a busy lock raises BlockingIOError.
+    Replacing the claim automatically could race a paused start of it, so the orchestrator clears the claim instead.
     """
+    if not off_loop_host(seat.host, seat.route.split("/")[0], machine):
+        return False
     key = f"worker_start:{retry_id(worker_request(accounts, request_key(project, action, seat=seat)))}"
-    with orca.launch_lock(wait):
-        saved = accounts.check_state(key)["result"]
-        if saved is None:
-            saved = {"retired": True, "successor": secrets.token_hex(6), "checked_at": time()}
-            accounts.record_check(key, saved)
-        return saved.get("successor")
+    return accounts.check_state(key)["result"] is None
 
 
 def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title, request):
@@ -191,8 +185,6 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
     issued = worker_request(accounts, request)
     key = f"worker_start:{retry_id(issued)}"
     saved = accounts.check_state(key)["result"]
-    if saved and saved.get("retired"):
-        raise OrcaError("this start's claim was retired for a new one; it starts nothing")
     if saved:
         if (saved["run"], saved["host"]) != (run, seat.host):
             raise OrcaError("this worker request belongs to a different Run or host")

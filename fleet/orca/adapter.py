@@ -172,11 +172,6 @@ class Orca:
         if self._active_account(agent) != account:
             raise OrcaError("Orca account selection did not match the requested account")
 
-    def launch_lock(self, wait=True):
-        """Serializes this Orca host's starts, and the reservations they make, across processes."""
-        target = self.environment if self.environment not in (None, "local") else None
-        return host_lock(f"account-launch-{retry_id(target)}" if target else "account-launch", wait)
-
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
                      run=None, account=None, before_start=None, goal_first=False, operation=None):
         """Orca replays the first start for a repeated request key instead of starting a second worker.
@@ -189,7 +184,9 @@ class Orca:
             raise OrcaError("a worker start needs a bound Fleet Run")
         if not account:
             raise OrcaError("a worker start needs an account on this Orca host")
-        with self.launch_lock() as lock:
+        target = self.environment if self.environment not in (None, "local") else None
+        lock_name = f"account-launch-{retry_id(target)}" if target else "account-launch"
+        with host_lock(lock_name) as lock:
             restore_selection(lock, self._select_account)
             previous = self._active_account(agent)
             if not previous:

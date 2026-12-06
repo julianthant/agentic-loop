@@ -254,14 +254,8 @@ class Loop:
         seat = actions.claimed_seat(info.agent, accounts, action.tier) if claim else None
         if claim and seat is None:
             return "needs a decision: the claimed account is no longer configured"
-        successor = None
-        if seat is not None and actions.off_loop_host(seat.host, seat.route.split("/")[0], self.machine):
-            try:  # the check never waits behind a launch; a busy lock decides at the next check
-                successor = actions.retire_claim(self.orcas[seat.host], self.accounts, project, action, seat, wait=False)
-            except BlockingIOError:
-                return "waiting: a start holds the claimed host's launch lock"
-            if successor:
-                seat, host = None, None  # claim again, on any host the new seat may take
+        if seat is not None and actions.unreserved_off_host_claim(self.accounts, self.machine, project, action, seat):
+            return f"needs a decision: the claim is on {seat.host}, off the loop host, where a goal-first agent cannot start"
         if seat is None:
             free = [account for account in actions.seatable(accounts, self.machine)
                     if account.key.host in project.hosts and account.key.host in self.orcas]
@@ -269,7 +263,7 @@ class Loop:
                              limits=self.machine["limits"], host=host)
             if pick.route is None:
                 return "waiting: " + "; ".join(pick.wait_reasons)
-            token = (successor or secrets.token_hex(6)) if action.kind == "start" else ""
+            token = secrets.token_hex(6) if action.kind == "start" else ""
             seat = Seat(pick.account.host, pick.account.account, pick.route, action.tier, token)
         if seat.host in down:
             return "waiting: host down"

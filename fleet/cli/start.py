@@ -163,22 +163,14 @@ def start(c, number, route=None, host=None):
     seat = actions.claimed_seat(info.agent, c.accounts.list_accounts(), ticket.tier)
     if seat is not None and seat.host not in c.project.hosts:
         raise Refused("this ticket's start is already claimed on a host the project no longer names")
-    claim = secrets.token_hex(6)
-    if seat is not None:
-        overridden = host not in (None, seat.host) or (
+    if seat is not None and actions.unreserved_off_host_claim(c.accounts, c.machine, c.project, action, seat):
+        raise Refused(f"#{number} is claimed on {seat.host}, off the loop host, where a goal-first agent cannot start; "
+                      "the orchestrator clears the card's claim to start it again")
+    if seat is None or host not in (None, seat.host) or (
             route is not None and route != seat.route and
-            account_route(route, c.machine["limits"].get(seat.account, {})) != seat.route)
-        if overridden or actions.off_loop_host(seat.host, seat.route.split("/")[0], c.machine):
-            # Retired under the launch lock, so a paused start of the old claim starts nothing, and the loop
-            # replacing the same claim shares this successor token.
-            successor = actions.retire_claim(c.orca(seat.host), c.accounts, c.project, action, seat)
-            if successor is None and overridden:
-                raise Refused(f"#{number}'s claimed start already reserved its Orca request; "
-                              "run fleet start without --host or --route to finish it")
-            seat, claim = (None, successor) if successor else (seat, claim)
-    if seat is None:
+            account_route(route, c.machine["limits"].get(seat.account, {})) != seat.route):
         seat = replace(pick(c, ticket.tier, info.kind, override=route, hosts=(host,) if host else tuple(c.project.hosts)),
-                       claim=claim)
+                       claim=secrets.token_hex(6))
     actions.start(c.tracking, c.orca(seat.host), c.accounts, c.project, info, seat, action,
                   run=require_run(c.accounts), machine=c.machine)
     lease = coder_lease(c, number)

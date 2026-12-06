@@ -1,7 +1,5 @@
 """An in-memory Orca with the adapter's methods, for other parts' tests."""
 
-from contextlib import nullcontext
-
 from fleet.orca.adapter import OrcaError
 from fleet.orca.launch import launch_dispatch
 
@@ -36,9 +34,6 @@ class FakeOrca:
                 if method == "start_worker" and request is None:
                     error.refused = True
                 raise error
-
-    def launch_lock(self, wait=True):
-        return nullcontext()
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
                      run=None, account=None, before_start=None, goal_first=False, operation=None):

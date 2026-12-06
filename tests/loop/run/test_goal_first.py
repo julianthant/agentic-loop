@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from time import time
 
 from fleet.loop.decide import Action
-from fleet.loop.run.actions import Seat, claim_text, launch_worker, request_key, retire_claim, seatable
+from fleet.loop.run.actions import Seat, claim_text, launch_worker, request_key, seatable
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.launch import launch_operation
 from fleet.orca.fake import FakeOrca
@@ -124,45 +124,22 @@ class PairedClaimTest(LoopCase):
         super().setUp()
         self.loop.machine = {**MACHINE, "goal_first": ["codex"]}
 
-    def test_a_claim_on_a_paired_host_with_no_reserved_start_is_claimed_again_on_the_loop_host(self):
+    def test_a_claim_on_a_paired_host_with_no_reserved_start_needs_a_decision(self):
         # Claimed while goal_first was off; the start stopped before it reserved an Orca request.
         claim = claim_text(Seat("pc", "acct-pc", ROUTE, "normal", "0123456789ab"))
         self.tracking.rows[0]["card"]["agent"] = {"text": claim}
-        self.check()
-        self.assertEqual([fields for name, fields in self.orcas["pc"].calls if name == "start_worker"], [])
-        [lease] = self.leases()
-        self.assertEqual(lease.session.host, "mac")
-        self.assertTrue(lease.session.dispatch.startswith("launch-"))
+        [record] = self.check()["actions"]
+        self.assertIn("needs a decision", record["state"])
+        self.assertEqual([name for orca in self.orcas.values() for name, _ in orca.calls if name == "start_worker"], [])
+        self.assertEqual(self.leases(), [])
 
-    def test_a_paused_start_of_the_old_claim_that_resumes_after_the_reclaim_starts_nothing(self):
+    def test_a_claim_on_a_paired_host_whose_start_reserved_its_request_is_replayed_as_reserved(self):
         old = Seat("pc", "acct-pc", ROUTE, "normal", "0123456789ab")
-        action = Action("start", 1, "coder", 0, "normal")
-        request = request_key(self.project, action, seat=old)
-        accounts, project = self.accounts, self.project
-
-        class ReclaimedWhilePaused(FakeOrca):
-            def start_worker(self, **fields):
-                # The loop reclaims while this start, made before goal_first was on, waits in ensure_worktree.
-                assert retire_claim(self, accounts, project, action, old)
-                return super().start_worker(**fields)
-
-        orca = ReclaimedWhilePaused()
-        with self.assertRaisesRegex(OrcaError, "way of starting"):
-            launch_worker(orca, self.accounts, MACHINE, old, run="run_fleet", worktree="/w", brief="/goal x",
-                          title="t", request=request)
-        self.assertEqual(orca.workers, [])
-        with self.assertRaisesRegex(OrcaError, "retired"):
-            launch_worker(FakeOrca(), self.accounts, MACHINE, old, run="run_fleet", worktree="/w", brief="/goal x",
-                          title="t", request=request)
-
-    def test_every_caller_replacing_a_claim_gets_the_same_successor(self):
-        old = Seat("pc", "acct-pc", ROUTE, "normal", "0123456789ab")
-        action = Action("start", 1, "coder", 0, "normal")
-        first = retire_claim(FakeOrca(), self.accounts, self.project, action, old)
-        self.assertRegex(first, r"^[0-9a-f]{12}$")
-        self.assertEqual(retire_claim(FakeOrca(), self.accounts, self.project, action, old), first)
-        # The loop, deciding next, starts under that same token, so its start and fleet start's share one request.
         self.tracking.rows[0]["card"]["agent"] = {"text": claim_text(old)}
+        request = request_key(self.project, Action("start", 1, "coder", 0, "normal"), seat=old)
+        self.accounts.record_check(f"worker_start:{retry_id(request)}", {
+            "run": "run_fleet", "host": "pc", "account": "acct-pc", "route": ROUTE, "tier": "normal",
+            "orca_account": "acct-pc", "checked_at": time()})
         self.check()
-        [start] = [fields for name, fields in self.orcas["mac"].calls if name == "start_worker"]
-        self.assertIn(f"claim-{first}", start["request"])
+        [start] = [fields for name, fields in self.orcas["pc"].calls if name == "start_worker"]
+        self.assertEqual((start["request"], start["goal_first"]), (request, False))

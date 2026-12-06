@@ -38,8 +38,8 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
     if handle and delivered != "handed-to-terminal":
         # Orca replays a stored prompt outcome without sending it again, so only a stopped terminal frees a new launch.
         problem = f"agent launch opened {handle} but its /goal prompt was {delivered or 'not reported'}"
-        host = outcome.get("executionHostId") or ("local" if orca.environment in (None, "local") else None)
-        if not stopped(orca, worktree, handle, outcome.get("paneKey"), host):
+        # Absence proves a stop only on the launch's own execution host, which the receipt must name.
+        if not stopped(orca, worktree, handle, outcome.get("paneKey"), outcome.get("executionHostId")):
             raise OrcaError(f"{problem}; Orca has not confirmed it stopped, so a retry replays it")
         failure = OrcaError(f"{problem}; it is stopped")
         failure.refused = True
@@ -61,11 +61,11 @@ def stopped(orca, worktree, handle, pane, host):
     except OrcaError as error:
         if error.code not in TERMINAL_GONE:
             return False  # live, unverifiable, or no answer
-    if not (pane and host):
+    if not pane:
         return False
     listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
     rows = [row for row in listing.get("terminals") or []
             if row.get("recordedPaneKey") == pane or row.get("handle") == handle]
     if rows:
         return all(row.get("handle") != handle and stopped(orca, worktree, row["handle"], None, None) for row in rows)
-    return not listing.get("truncated") and host in ((listing.get("hostScope") or {}).get("hostIds") or ())
+    return bool(host) and not listing.get("truncated") and host in ((listing.get("hostScope") or {}).get("hostIds") or ())

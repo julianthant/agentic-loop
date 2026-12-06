@@ -93,8 +93,9 @@ def grok():
     return ok({"grok": {"activeAccountId": "active"}})
 
 
-def launch(prompt="handed-to-terminal"):
-    return ok({"outcome": {"kind": "terminal", "handle": "t1", "paneKey": "p1"}, "prompt": {"outcome": prompt}})
+def launch(prompt="handed-to-terminal", host=None):
+    outcome = {"kind": "terminal", "handle": "t1", "paneKey": "p1", **({"executionHostId": host} if host else {})}
+    return ok({"outcome": outcome, "prompt": {"outcome": prompt}})
 
 
 OPERATION = launch_operation("k", 1765000000000)
@@ -158,8 +159,13 @@ class GoalFirstLaunchTest(unittest.TestCase):
         }
         for name, replies in cases.items():
             with self.subTest(name), self.assertRaisesRegex(OrcaError, "not confirmed") as caught:
-                self.start(Runner(grok(), launch("unconfirmed"), stale, *replies))
+                self.start(Runner(grok(), launch("unconfirmed", host="local"), stale, *replies))
             self.assertFalse(caught.exception.refused)
+        # Orca's launch receipt may name no execution host; a list covering local alone then proves nothing.
+        absent = ok({"terminals": [], "truncated": False, "hostScope": covered})
+        with self.assertRaisesRegex(OrcaError, "not confirmed") as caught:
+            self.start(Runner(grok(), launch("unconfirmed"), stale, absent))
+        self.assertFalse(caught.exception.refused)
         unknown_pane = ok({"outcome": {"kind": "terminal", "handle": "t1"}, "prompt": {"outcome": "unconfirmed"}})
         runner = Runner(grok(), unknown_pane, stale)
         with self.assertRaisesRegex(OrcaError, "not confirmed"):
@@ -171,9 +177,10 @@ class GoalFirstLaunchTest(unittest.TestCase):
         absent = ok({"terminals": [{"handle": "t2", "recordedPaneKey": "other"}], "truncated": False,
                      "hostScope": covered})
         moved = ok({"terminals": [{"handle": "t9", "recordedPaneKey": "p1"}], "truncated": False, "hostScope": covered})
-        for name, replies in {"verified absence": (absent,), "closed under its new handle": (moved, ok({}))}.items():
+        for name, receipt, replies in (("verified absence", launch("unconfirmed", host="local"), (absent,)),
+                                       ("closed under its new handle", launch("unconfirmed"), (moved, ok({})))):
             # The first close's reply was lost after Orca stopped the process; the replay finds the handle stale.
-            runner = Runner(grok(), launch("unconfirmed"), fail("terminal_handle_stale"), *replies)
+            runner = Runner(grok(), receipt, fail("terminal_handle_stale"), *replies)
             with self.subTest(name), self.assertRaisesRegex(OrcaError, "it is stopped") as caught:
                 self.start(runner)
             self.assertTrue(caught.exception.refused)

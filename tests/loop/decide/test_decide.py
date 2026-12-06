@@ -72,7 +72,7 @@ class DecideTest(unittest.TestCase):
             "closed ticket's leftover claim blocks nothing": (
                 [ticket(ceiling_files={"a.py"}), ticket(2, open=False, card="Done", ceiling_files={"a.py"})],
                 [lease(2), lease(2, role="reviewer")],
-                start,
+                [Action("release", 2, "reviewer", 0, "normal"), Action("release", 2, "coder", 0, "normal"), *start],
             ),
         }
         for name, (tickets, leases, expected) in cases.items():
@@ -112,8 +112,12 @@ class DecideTest(unittest.TestCase):
                 row = lease(age=dead, restarts=restarts, commit=commit, tier=tier)
                 self.assertActions([ticket(head=head)], [row], [Action("restart", 1, "coder", restarts + 1, tier)])
 
-    def test_closed_ticket_lease_gets_no_action(self):
-        self.assertActions([ticket(open=False)], [lease(age=20 * MINUTE)], [])
+    def test_closed_ticket_releases_all_leases_before_its_coder(self):
+        roles = ("advisor", "reviewer", "coder")
+        self.assertActions(
+            [ticket(open=False)], [lease(role=role, age=20 * MINUTE) for role in reversed(roles)],
+            [Action("release", 1, role, 0, "normal") for role in roles],
+        )
         self.assertActions([], [lease(age=20 * MINUTE)], [])
 
     def test_action_key(self):

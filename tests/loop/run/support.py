@@ -1,10 +1,9 @@
-"""A temporary project store, account store, fake tracking and a settable clock for loop tests."""
-
 import tempfile
 import unittest
 from pathlib import Path
 from time import time
 
+from fleet.github.checkout import PullResult
 from fleet.loop.run import Loop, Project
 from fleet.loop.run.jobs import Jobs
 from fleet.orca.fake import FakeOrca
@@ -20,7 +19,7 @@ REPO = "example-org/example-app"
 
 
 def quiet_pull(path, branch):
-    return "up to date"
+    return PullResult("up to date")
 
 
 class Clock:
@@ -39,6 +38,7 @@ class FakeTracking:
         self.lookup_rows = []
         self.cards = []
         self.branch_heads = {}
+        self.pull_requests = {}
         self.workflow_runs = {}
 
     def issues(self, repo):
@@ -49,6 +49,9 @@ class FakeTracking:
 
     def heads(self, repo):
         return self.branch_heads
+
+    def pulls(self, repo):
+        return self.pull_requests
 
     def runs(self, repo):
         return self.workflow_runs
@@ -91,13 +94,12 @@ class LoopCase(unittest.TestCase):
         self.clock = Clock(time())
         self.logs = []
         self.jobs = Jobs(clock=self.clock)
-        self.addCleanup(self.jobs.wait, 5)  # runs after a test releases its hanging job, before the folder goes
+        self.addCleanup(self.jobs.wait, 5)
         self.loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE,
                          run="run_fleet", clock=self.clock, jobs=self.jobs, log=self.logs.append,
                          read_usage=self.read_usage, pull=quiet_pull)
 
     def read_usage(self):
-        """Stands in for the just-in-time Orca read; the seeded store is what Orca shows now."""
         self.reads += 1
 
     def check(self, request_id=0):

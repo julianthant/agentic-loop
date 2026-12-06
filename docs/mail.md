@@ -16,6 +16,11 @@ answer has been relayed, or when the sender's Dispatch has ended and Orca refuse
 The same endpoint includes stuck tickets from the loop's latest check. Resolve those by posting a trusted
 `Ruling:` on the issue. A coder escalation or a new pushed commit also clears the flag.
 
+When the checkout is behind and hits the same pull blocker twice in a row, the loop forwards one pull
+decision for the project to the orchestrator. The loop ignores replies to that item and clears it after
+a successful pull. If a fetch fails, the loop uses the last fetched base ref to tell whether the local
+base is behind.
+
 ## Live check (2026-12-05)
 
 Question: when the loop's tab owns the Run and re-sends a worker's question to the orchestrator's

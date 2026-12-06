@@ -214,8 +214,8 @@ the loop prompts a coder whose lease is 10 minutes old, once, and restarts a cod
 The decision list flags three FIX verdicts, three hours without a pushed branch commit, or two failed rounds after advice on hard.
 Each condition gets one item per tier. New commits, coder escalations and trusted `Ruling:` comments reset the no-commit and after-advice flags.
 The FIX flag survives pushes and escalations. A trusted `Ruling:` comment with exactly `Resets: FIX count` on line two clears it and restarts the count.
-Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and
-attempt.
+Closed tickets release any remaining leases. When a linked PR merged, the loop also sets the card Done,
+clears its agent fields, and uses the cleanup proof to remove published worktrees and report any it keeps.
 
 ## Loop
 
@@ -229,10 +229,10 @@ Each action runs as a background job keyed by project, kind, issue, role and att
 or repeated action is not started twice and a slow one never delays a check. A failed job retries
 after 1, 2, 4 and 8 minutes, then every 15 minutes.
 
-Each check also fetches `origin/<base_branch>` and runs `git merge --ff-only` in each project's main
-checkout on this host, as a background job. It skips a checkout that is not on the base branch or has
-local changes (ignored paths such as `roadmap/` do not count), never resets, stashes or merges
-otherwise, and lists a skip or failure as a `pull` action. A failed pull never blocks the check.
+Each check fetches the remote base and fast-forwards the main checkout in a background job.
+An off-base branch or tracked edits skip the merge. Git refuses updates that would overwrite untracked files.
+Skips and failures appear as `pull` actions. If the base is behind, the same blocker twice in a row opens
+one decision for the orchestrator, which clears when the pull succeeds.
 
 Set `[loop]` with `paused = true` in the machine config for a paused bring-up, including tabs
 reopened by the supervisor. A manually opened loop can also use `--paused`. The roadmap shows
@@ -257,8 +257,8 @@ automatic actions.
   same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry
   the lease's start time and attempt. The replacement waits for a seat on the existing lease's host.
 - Prompt: send the session one line asking it to run `fleet lease update`.
-- Release: close the held or non-work ticket's recorded coder session and delete its lease. The
-  next check reports `released: held` once the release completes. The ticket's worktree stays on disk.
+- Release: close a held or non-work ticket's coder session and delete its lease. The next check reports
+  `released: held`. A ticket closed without a merge also keeps its task worktree and branch.
 
 On the coordinating machine, Fleet holds a separate lock for each target host while it selects
 the chosen Orca account, verifies the active account, starts the worker, and restores the previous

@@ -1,8 +1,7 @@
-"""Runs the fleet loop: a check every minute or on request, each action as a background job."""
-
 from functools import partial
 from threading import Lock
 from time import time
+from uuid import uuid4
 
 from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
 from fleet.accounts.usage import check_accounts, configured_usage
@@ -13,12 +12,13 @@ from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import check_backstop, publish_backstop
+from fleet.loop.run.closed import check_closed
 from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.release import release
 from fleet.loop.run.seating import dispatch_seat, seatable
 from fleet.loop.run.sweeps import check_sweep
-from fleet.store import DecisionsStore, Lease, LeaseSession, StoreError, open_project
+from fleet.store import Decision, DecisionsStore, Lease, LeaseSession, StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
 
 INTERVAL = 60
@@ -30,9 +30,6 @@ __all__ = ["INTERVAL", "Loop", "Project"]
 class Loop:
     def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print,
                  read_usage=None, pull=fast_forward):
-        """orcas maps each host name to its Orca adapter; accounts is the machine's AccountsStore.
-
-        read_usage reads Orca's account usage into accounts once, at the start of every check."""
         self.read_usage = read_usage or partial(check_accounts, accounts, machine)
         self.local_host = machine["accounts"].get("local_host", "local")
         self.projects = list(projects)
@@ -46,42 +43,41 @@ class Loop:
         self.jobs = jobs or Jobs()
         self.log = log
         self.pull = pull
-        self._pulls = {}  # repository to the pull outcomes no check has reported yet
+        self._pulls = {}
+        self._pull_blockers = {}
         self._pulls_lock = Lock()
-        self._taken = {}  # repository to how many pull outcomes the running check has put in its result
+        self._taken = {}
         self.hosts_down = set()
         self._hosts_lock = Lock()
         self.next_check_at = 0
         self._tried_request = 0
-        self._sweeps = {}  # repository to the sweep results no check has reported yet
+        self._sweeps = {}
         self._released = []
+        self._closed_pending = {}
         self._results_lock = Lock()
-        self._in_flight = {}  # job key to the seat its start or restart takes
-        self._moves = {}  # dispatch of a session told to hand off to whether a seat was free at the last check
-        self._last_calls = set()  # dispatches of kept sessions told to write their handoff at 98%
+        self._in_flight = {}
+        self._moves = {}
+        self._last_calls = set()
 
     def run(self, stop, poll=POLL):
-        """Check every INTERVAL seconds, or at once when a force check is pending, until stop is set."""
         while not stop.is_set():
             try:
                 request = self.accounts.check_state("loop")
                 pending = request["request_id"] if request["pending"] else 0
-                # A forced check runs once at once; if it fails, the next timed check answers it.
                 if pending and pending != self._tried_request or self.clock() >= self.next_check_at:
                     self._tried_request = pending or self._tried_request
                     self.check(pending)
-            except Exception as error:  # the loop outlives any one check
+            except Exception as error:
                 self.log(f"fleet loop: check failed: {type(error).__name__}: {error}")
                 self.next_check_at = self.clock() + INTERVAL
             stop.wait(poll)
 
     def check(self, request_id=0):
-        """Read, decide and hand each action to a job; record the check for the page and return it."""
         now = self.clock()
         self.next_check_at = now + INTERVAL
         for host, orca in self.orcas.items():
             self.jobs.submit(("ping", host), partial(self._ping, host, orca))
-        self.read_usage()  # just in time: every pick in this check uses this one reading
+        self.read_usage()
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), partial(check_mail, self.orcas[self.local_host],
                                                 DecisionsStore(self.accounts.path), self.log))
@@ -94,7 +90,6 @@ class Loop:
             except StoreError as error:
                 self.log(f"fleet loop: {project.repository}: {error}")
         seats = [lease for leases in project_leases.values() for lease in leases]
-        # A start or restart still running holds its seat although its lease may not exist yet.
         self._in_flight = {key: seat for key, seat in self._in_flight.items() if self.jobs.state(key) != "idle"}
         seats += self._in_flight.values()
         accounts = configured_usage(self.accounts, self.machine, now=now)
@@ -107,9 +102,8 @@ class Loop:
         for dispatch in self._moves.keys() - {lease.session.dispatch for lease, _ in extra}:
             lease = live.get(dispatch)
             if lease is None:
-                self._moves.pop(dispatch, None)  # in place: a move job may be writing to it
+                self._moves.pop(dispatch, None)
             elif lease.session.host not in self._down() and lease.session.host in self.orcas:
-                # It no longer has to move but may be resting on the hand-off text; forget it once told.
                 self.jobs.submit(("resume", dispatch), partial(self._resume, self.orcas[lease.session.host], lease))
         with self._results_lock:
             records, self._released = self._released, []
@@ -123,13 +117,12 @@ class Loop:
                 prepared.append((project, self.tracking.issues(project.repository)))
             except TrackingError as error:
                 self.log(f"fleet loop: {error}")
-        # Workers stopped by a limit move first, so none waits behind new work for a seat.
         switching = {}
         for project, rows in prepared:
             switches = self._switch_limited(project, rows, project_leases[project.repository], seats, accounts, now)
             switching[project.repository] = {record["issue"] for record in switches}
             records += switches
-        accounts = configured_usage(self.accounts, self.machine, now=now)  # a limit seen on a screen is now held
+        accounts = configured_usage(self.accounts, self.machine, now=now)
         decisions = []
         for project, rows in prepared:
             work, flags = self._check_project(project, rows, project_leases[project.repository], seats, accounts,
@@ -151,7 +144,6 @@ class Loop:
         return result
 
     def _switch_limited(self, project, rows, leases, seats, accounts, now):
-        """Restart each live coder whose account is at its limit, or whose screen shows the limit stop, elsewhere."""
         if self.paused:
             return []
         entries = {}
@@ -184,7 +176,6 @@ class Loop:
         if lease.stage == "Merging" and actions.pr_mid_merge(project.repository, info.branch):
             return {**record, "state": "waiting: mid-merge"}
         others = [seat for seat in seats if seat is not lease]
-        # The worktree lives on the lease's host, so the new seat is on it too.
         free = [a for a in seatable(accounts, self.machine) if a.key.host == session.host]
         pick = pick_seat(session.tier, info.kind, "coder", self.machine["tiers"], free, others, now=now,
                          limits=self.machine["limits"])
@@ -205,15 +196,26 @@ class Loop:
         return {**record, "state": self._submit(key, switch) + f": {reason}, to {seat.account}"}
 
     def _pull_main(self, project):
-        """Fast-forward the project's main checkout in a job; report each skip or failure once."""
         with self._pulls_lock:
             done = list(self._pulls.get(project.repository, []))
-        self._taken[project.repository] = len(done)  # dropped once the check is saved, so a failed save loses none
+        self._taken[project.repository] = len(done)
 
         def work():
             outcome = self.pull(project.root, project.base_branch)
+            state = outcome.state
             with self._pulls_lock:
-                self._pulls.setdefault(project.repository, []).append(outcome)
+                self._pulls.setdefault(project.repository, []).append(state)
+            repo = project.repository
+            previous = self._pull_blockers.pop(repo, None)
+            decisions = DecisionsStore(self.accounts.path)
+            if state in ("fast-forwarded", "up to date"):
+                decisions.sync_pull(repo)
+            elif outcome.behind:
+                self._pull_blockers[repo] = state
+                if state == previous:
+                    decisions.sync_pull(repo, Decision(str(uuid4()), "pull", repo,
+                                                       f"Main checkout behind origin/{project.base_branch}",
+                                                       state, self.clock()))
         self._submit((project.repository, "pull"), work)
         return [{"repository": project.repository, "issue": 0, "role": "loop", "kind": "pull", "state": state}
                 for state in done if state.startswith(("skipped", "failed"))]
@@ -235,7 +237,7 @@ class Loop:
         records = []
         for lease in leases:
             info = infos.get(lease.issue)
-            if lease.issue in switching or info and held_or_nonwork(tickets[lease.issue]):
+            if lease.issue in switching or info and (not tickets[lease.issue].open or held_or_nonwork(tickets[lease.issue])):
                 continue
             if lease.role == "coder" and info and tickets[lease.issue].open and info.status == "Todo":
                 key = (project.repository, "card", lease.issue, "coder", lease.restarts)
@@ -247,8 +249,12 @@ class Loop:
                 records.append(self._move(project, lease, info, reason, seats, accounts, now))
             if info and (reason := last_calls.get((lease.repository, lease.issue, lease.role))):
                 records.append(self._last_call(project, lease, reason))
-        for action in decide(tickets.values(), leases, now):
-            if action.issue in switching:
+        planned = decide(tickets.values(), leases, now)
+        closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
+                                        self.orcas, self._down, self._closed_pending, self.log)
+        records += outcomes
+        for action in planned:
+            if action.issue in switching or action.issue in closed:
                 continue
             lease = leases_by_key.get((action.issue, action.role))
             state = self._dispatch(project, action, infos[action.issue], lease, seats, accounts, now)
@@ -293,8 +299,6 @@ class Loop:
             return seat
         if seat.host in down:
             return "waiting: host down"
-        # Count the seat at once so a second ticket in this check, or the next check while the job runs,
-        # does not take it too.
         held = Lease(action.issue, "coder", project.repository, "Coding", None,
                      LeaseSession("pending", "pending", seat.host, seat.account, seat.route, seat.tier),
                      0, now, now, None, 0)
@@ -309,7 +313,6 @@ class Loop:
                                          tracking_url=self.tracking.url if host != self.local_host else None))
 
     def _move(self, project, lease, info, reason, seats, accounts, now):
-        """Tell a session on an account over its threshold to hand off; again once a seat frees after it rested."""
         record = {"repository": project.repository, "issue": lease.issue, "role": lease.role, "kind": "move",
                   "attempt": lease.restarts, "tier": lease.session.tier, "account": lease.session.account}
         host, dispatch = lease.session.host, lease.session.dispatch
@@ -329,7 +332,7 @@ class Loop:
         free = pick.route is not None
         state = f"moving: {reason}" if free else f"resting: {reason}; " + "; ".join(pick.wait_reasons)
         if dispatch in self._moves and not free:
-            self._moves[dispatch] = False  # so the next free seat texts it again, whatever the last text said
+            self._moves[dispatch] = False
         elif dispatch not in self._moves or (free and not self._moves[dispatch]):
             def tell():
                 actions.tell_to_hand_off(self.orcas[host], lease, reason)
@@ -342,7 +345,6 @@ class Loop:
         self._moves.pop(lease.session.dispatch, None)
 
     def _last_call(self, project, lease, reason):
-        """Ask the one session left on an account at 98% of a window to write its handoff, once."""
         host, dispatch = lease.session.host, lease.session.dispatch
         state = f"handoff due: {reason}"
         if host in self._down() or host not in self.orcas:
@@ -372,7 +374,7 @@ class Loop:
                 self.hosts_down.add(host)
             if newly:
                 self.log(f"fleet loop: host {host} does not answer; skipping it")
-            return  # no retry backoff: the next check pings again, so a recovered host is used at once
+            return
         with self._hosts_lock:
             back = host in self.hosts_down
             self.hosts_down.discard(host)

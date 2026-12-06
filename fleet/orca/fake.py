@@ -10,7 +10,7 @@ class FakeOrca:
         self.titles = {}
         self.screens = {}
         self.starts = {}
-        self.failures = set()
+        self.failures = []  # queued (method, code, request) refusals, consumed once each
         self.worktrees = {}
         self.down = False
         self.terminal_replies = []  # (exit code, output) for each terminal_output, in order
@@ -18,16 +18,21 @@ class FakeOrca:
         self.sent = {}  # request key to the message id of its first send or reply
         self.reads = {}  # request key to the batch its first read took
 
-    def fail_next(self, method):
-        self.failures.add(method)
+    def fail_next(self, method, *, code=None, request=None):
+        """Queue one failure. A request id is an unknown outcome Orca says is safe to join."""
+        self.failures.append((method, code, request))
 
     def record(self, method, **fields):
         self.calls.append((method, fields))
         if self.down:
             raise OrcaError(f"{method} failed: host did not answer")
-        if method in self.failures:
-            self.failures.discard(method)
-            raise OrcaError(f"{method} failed")
+        for index, (name, code, request) in enumerate(self.failures):
+            if name == method:
+                del self.failures[index]
+                error = OrcaError(f"{method} failed", code, request)
+                if method == "start_worker" and request is None:
+                    error.refused = True
+                raise error
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
                      run=None, account=None, before_start=None):

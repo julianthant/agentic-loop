@@ -8,12 +8,20 @@ class ReviewerSeatTest(CommandCase):
     def test_reviewer_skips_every_model_from_the_coders_route_history(self):
         coder = self.tracking.lease("coder")
         coder["session"]["route"] = "claude/claude-sonnet-5-5/medium"
-        coder["coder_routes"] = [CODER["route"], coder["session"]["route"]]
+        read = self.tracking.read
+
+        def with_history(route):
+            response = read(route)
+            if route == "issues":
+                response["data"]["leases"][0]["coder_routes"] = [CODER["route"], coder["session"]["route"]]
+            return response
+
         self.tracking.accounts.append(self.tracking.accounts[0] | {
             "key": {"host": "mac", "agent": "antigravity", "account": "ag1"},
         })
 
-        code, output = self.invoke("review", SHA)
+        with patch.object(self.tracking, "read", with_history):
+            code, output = self.invoke("review", SHA)
 
         self.assertEqual(code, 0, output)
         self.assertEqual([start["model"] for start in self.orca.starts], ["gemini-4-neon-high"])
@@ -51,7 +59,7 @@ class ReviewerSeatTest(CommandCase):
                 return {"state": "completed", "method": "orchestration.workerStart",
                         "receipt": {"state": "running", "dispatchId": "ctx_reviewer1"}}
             if (group, verb) == ("orchestration", "worker-show"):
-                return {"worker": {"state": "running", "terminalHandle": "pane-reviewer1"}}
+                return {"worker": {"state": "ready", "agentTerminalHandle": "pane-reviewer1"}}
             if (group, verb) == ("terminal", "show"):
                 return {"terminal": {"connected": False}}
             self.fail(f"Unexpected Orca call {(group, verb)}")

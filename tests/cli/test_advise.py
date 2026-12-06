@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from tests.cli.test_review import SHA, CommandCase, comment, lease_row
+from tests.cli.test_review import SHA, CommandCase, comment
 from tests.cli.test_verdict import FakeGitHub
 
 

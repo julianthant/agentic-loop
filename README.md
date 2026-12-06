@@ -266,8 +266,9 @@ selection. A mismatch refuses the start. Fleet records the seat before sending t
 so a retry uses the account and route of the original attempt. Starts, restarts, reviewers and
 ticket handoffs share this custody path.
 Set `orca_id` on a machine account when its config key differs from Orca's account ID.
-Fleet verifies the account before opening a worker's lease. It reads Claude's running
+Fleet verifies managed accounts before opening a worker's lease. It reads Claude's running
 profile and uses Orca's launch receipt or a post-launch account read for other agents.
+When Orca lists no accounts for an agent configured with `orca_id = "system"`, Fleet launches with no selection change and records the system account.
 If verification fails, Fleet stops the worker, records the refusal, and retries once
 after selecting the leased account again. When Orca definitively refuses a start, Fleet
 reports its error and closes any shells the start receipt identifies as newly created.

@@ -282,16 +282,11 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual((code, self.orca.starts), (0, []))
         self.assertIn("no reviewer", output)
 
-    def test_the_tier_moves_at_the_third_fix_and_not_before(self):
-        self.tracking.comments += [verdict("FIX"), verdict("FIX"), verdict("FIX", tier="hard"),
-                                   verdict("FIX", association="NONE")]
-        self.assertEqual(self.invoke("review", SHA)[0], 0)
-        self.assertEqual(len(self.orca.starts), 1)
-        self.tracking.leases.remove(self.tracking.lease("reviewer"))
-        self.tracking.comments.append(verdict("FIX"))
+    def test_three_fixes_without_advice_do_not_interrupt_review(self):
+        self.tracking.comments += [verdict("FIX", char * 40) for char in "bcd"]
         code, output = self.invoke("review", SHA)
-        self.assertEqual((code, len(self.orca.starts)), (3, 1))
-        self.assertIn("moves to tier hard", output)
+        self.assertEqual((code, len(self.orca.starts)), (0, 1), output)
+        self.assertEqual(self.tracking.lease("coder")["session"]["tier"], "normal")
         self.assertEqual(self.orca.calls, [])
 
     def test_a_ruling_restarts_the_fix_count(self):

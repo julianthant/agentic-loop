@@ -157,8 +157,8 @@ class GoalFirstLaunchTest(unittest.TestCase):
 
     def test_a_launched_session_stops_by_closing_its_terminal(self):
         runner = Runner(ok({}), ok({}))
-        Orca(runner).stop_worker(launch_dispatch("k"), "t1")
-        Orca(runner).stop_worker("ctx_1", "t2")
+        Orca(runner).stop_worker(launch_dispatch("k"), terminal="t1")
+        Orca(runner).stop_worker("ctx_1")
         self.assertEqual([argv[1:5] for argv in runner.calls],
                          [["terminal", "close", "--terminal", "t1"], ["orchestration", "worker-stop", "--dispatch", "ctx_1"]])
 

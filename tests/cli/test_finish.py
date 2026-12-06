@@ -29,8 +29,9 @@ def pull(merged=True, sha=HEAD):
 class FakeTracking:
     """Answers tracking API requests in place of urlopen, keeping one lease and one card."""
 
-    def __init__(self, pull=None, heads=None, fail=None):
+    def __init__(self, pull=None, heads=None, fail=None, dispatch="ctx_one"):
         self.pull = pull or {}
+        self.dispatch = dispatch
         self.heads = heads or {}
         self.fail = fail
         self.lease = True
@@ -51,7 +52,7 @@ class FakeTracking:
             else:
                 self.card[body["field"]] = body["value"]
             return reply(None)
-        leases = [{"role": "coder", "session": {"host": "host-one", "dispatch": "ctx_one", "terminal": "pane-one"},
+        leases = [{"role": "coder", "session": {"host": "host-one", "dispatch": self.dispatch, "terminal": "pane-one"},
                    "spawned": self.spawned}] if self.lease else []
         if route == "leases":
             return reply(leases)
@@ -164,7 +165,7 @@ class FinishCommandTest(unittest.TestCase):
         self.assertIn("removed once this session ends", out)
 
     def test_a_launched_session_sends_no_report_and_closes_its_own_terminal_last(self):
-        tracking, orca = FakeTracking(pull()), FakeOrcaCli(checkout())
+        tracking, orca = FakeTracking(pull(), dispatch="launch-one"), FakeOrcaCli(checkout())
         code, out, err = invoke("finish", tracking, orca, FLEET_DISPATCH_ID="launch-one")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(tracking.writes[0][1]["dispatch"], "launch-one")

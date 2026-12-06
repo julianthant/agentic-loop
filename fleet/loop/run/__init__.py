@@ -254,7 +254,7 @@ class Loop:
         seat = actions.claimed_seat(info.agent, accounts, action.tier) if claim else None
         if claim and seat is None:
             return "needs a decision: the claimed account is no longer configured"
-        if seat is not None and actions.stale_claim(accounts, self.machine, project, action, seat):
+        if seat is not None and actions.stale_claim(self.accounts, self.machine, project, action, seat):
             seat, host = None, None  # claim again, on any host the new seat may take
         if seat is None:
             free = [account for account in actions.seatable(accounts, self.machine)

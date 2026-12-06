@@ -20,7 +20,7 @@ from .leases import write_lease
 from .state import APIError
 
 JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID"}
-PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", *JOB_READS}
+PROJECT_READS = {"issues", "milestones", "pulls", "runs", "heads", "leases", *JOB_READS}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
 

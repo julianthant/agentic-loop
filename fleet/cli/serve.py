@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from threading import Event, Thread
 
-from fleet.config.machine import config_dir
+from fleet.config.machine import WSL_HOST, config_dir, load_machine
 from fleet.config.project import ConfigError, load_project
 from fleet.config.roadmap import create_roadmap
 from fleet.github.cards import CardWriter
@@ -52,11 +52,13 @@ def serve(args):
         token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
         transport = GitHubTransport(token)
         projects, configs = projects_at(args.roots)
+        machine = load_machine()
         directory = config_dir()
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         poller = Poller(configs, transport)
         tracking = Tracking(projects, poller, card_writer=CardWriter(poller.card_field, transport.graphql),
-                            accounts_database=directory / "accounts.sqlite3")
+                            accounts_database=directory / "accounts.sqlite3",
+                            test_slot_cap=machine["hosts"].get(WSL_HOST, {}).get("test_slots", 0))
         with make_server((args.bind, args.port), tracking, token=os.environ.get("FLEET_API_TOKEN"),
                          host_names=args.host_name) as server:
             stop = Event()

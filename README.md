@@ -231,6 +231,13 @@ so a retry uses the account and route of the original attempt. Starts, restarts,
 ticket handoffs share this custody path.
 Set `orca_id` on a machine account when its config key differs from Orca's account ID.
 
+CI is the default for coder checks. To use WSL, set `test_slots` under `[hosts.wsl]`
+in the tracking machine's config. The cap defaults to zero. Before starting WSL checks,
+run `fleet test-slot take --host wsl` from the coder session. If it prints `waiting:`
+and exits 75, run the checks in CI. Run `fleet test-slot release` after the checks stop.
+Fleet also clears a reservation when its coder lease expires, finishes, or transfers to
+another session. The roadmap lists each holder's issue and reservation age.
+
 In machine config, map each remote project or account host key to its saved Orca environment
 name. For example, project `[hosts.build]` and account `hosts = ["build"]` use this machine entry:
 

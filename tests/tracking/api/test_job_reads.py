@@ -78,6 +78,22 @@ class JobReadsTest(TestCase):
         self.assertEqual(job["html_url"], JOB_URL)
         self.assertEqual(self.rest.call_args.args[0], f"{ROOT}/commits/{SHA}/check-runs?per_page=100&page=1&filter=latest")
 
+    def test_non_server_error_preserves_previous_job_sample_without_fallback(self):
+        run = Response(200, {}, {"id": 71, "run_attempt": 2})
+        self.rest.side_effect = [run, Response(200, {}, {"jobs": [FAILED_JOB]}), run, Response(403, {}, None)]
+        path = f"/api/jobs?repo={REPO}&number=71"
+        self.assertEqual(self.request(path)[1]["data"], [FAILED_JOB])
+        self.now += 31
+
+        status, sample = self.request(path)
+
+        self.assertEqual(status, 200)
+        self.assertEqual(sample["data"], [FAILED_JOB])
+        self.assertTrue(sample["stale"])
+        self.assertEqual(sample["age_seconds"], 31)
+        self.assertIn("HTTP 403", sample["error"])
+        self.assertEqual(self.rest.call_count, 4)
+
     def test_job_errors_filter_follow_signed_download_and_cache(self):
         download_url = "https://fixture.blob.core.windows.net/logs/job?signature=fixture"
         redirect = BytesIO()
@@ -104,3 +120,20 @@ class JobReadsTest(TestCase):
         self.assertEqual(api.full_url, f"https://api.github.com{ROOT}/actions/jobs/85/logs")
         self.assertEqual(signed.full_url, download_url)
         self.assertIsNone(signed.get_header("Authorization"))
+
+    def test_job_errors_respect_github_rate_limit(self):
+        rejected = BytesIO(b'{"message":"rate limit exceeded"}')
+        rejected.code = 429
+        rejected.headers = Message()
+        rejected.headers["Retry-After"] = "60"
+        self.opener.open.return_value = rejected
+
+        first = self.request(f"/api/job-errors?repo={REPO}&number=85")[1]
+        second = self.request(f"/api/job-errors?repo={REPO}&number=86")[1]
+
+        self.assertIsNone(first["data"])
+        self.assertTrue(first["stale"])
+        self.assertIn("HTTP 429", first["error"])
+        self.assertTrue(second["stale"])
+        self.assertIn("budget reached", second["error"])
+        self.opener.open.assert_called_once()

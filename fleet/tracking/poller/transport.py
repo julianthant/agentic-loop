@@ -91,7 +91,8 @@ class GitHubTransport:
 
     def _request(self, path, headers, body=None):
         request = Request("https://api.github.com" + path, body, self._headers | headers)
-        with self._open(request) as response:
+        response = self._open(request)
+        with response:
             status, headers = response.code, dict(response.headers.items())
             data = None if status == 304 else json_data(response.read())
         return Response(status, headers, data)

@@ -71,8 +71,9 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB):
         except Exception as error:  # one message's failure never loses the rest of the batch
             stored = stored and not isinstance(error, AccountsStoreError)  # a store failure replays the batch
             log(f"fleet loop: mail {message.get('id')}: {type(error).__name__}: {error}")
-    if stored:
-        store.close_read(request)
+    if not stored:
+        return  # the batch replays next check; relaying now would act on a half-stored batch
+    store.close_read(request)
     orchestrator = None
     for decision in store.list_decisions():
         try:

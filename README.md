@@ -167,6 +167,9 @@ minutes old, once, and restarts a coder whose lease is 15 minutes old. A restart
 lease's tier whatever the restart count; only failed fix rounds (FIX verdicts plus heads with red
 task CI on the ticket's branch, since the last `Ruling:`) move a ticket up a tier, counted by
 `fleet review`.
+`fleet reroute` to another tier posts a `Tier moved:` comment that starts the red-head count over, a
+head that failed CI and later got a FIX counts once, and `fleet watch ci` tells the coder to run
+`fleet review` on a red head.
 Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and
 attempt.
 

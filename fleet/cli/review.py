@@ -61,7 +61,7 @@ def review(args, owner):
     projects = api("projects")
     runs = api("runs", repo=repo)
     workflow = next((p["task_ci_workflow"] for p in projects if p["repository"] == repo), None)
-    if failed_rounds(comments, runs, workflow, branch and branch[1], list(machine["tiers"]), tier) >= FIX_LIMIT:
+    if failed_rounds(comments, runs, workflow, branch and branch[1], tier) >= FIX_LIMIT:
         return move_tier(repo, number, tier, machine["tiers"], owner)
     verdict = next((c["body"].splitlines()[0] for c in comments
                     if re.match(rf"REVIEW VERDICT: (PUSH|FIX) {commit}\s*$", c["body"].splitlines()[0])), None)
@@ -125,31 +125,26 @@ def trusted(comments):
     return [c for c in comments if c.get("author_association") in TRUSTED and (c.get("body") or "").strip()]
 
 
-def failed_rounds(comments, sample, workflow, branch, order, tier):
-    """Failed fix rounds on tier since the last ruling: FIX verdicts tagged tier, and red task CI heads of the branch.
+def failed_rounds(comments, sample, workflow, branch, tier):
+    """Heads that failed a fix round on tier: FIX verdicts tagged tier, and red task CI heads of the branch.
 
-    A red head belongs to the tier the ticket was on when it ran; a tier moves up once it holds FIX_LIMIT rounds.
-    shortcut: a tier changed by hand is not seen, so red heads before it count on the tier the count implies.
+    A ruling or a `Tier moved:` comment starts red heads over; one head counts once whatever failed it.
     """
-    ruled, events = "", []
+    ruled, tier_start, heads = "", "", set()
     for c in comments:
         lines = c["body"].splitlines()
+        at = c.get("created_at") or ""
         if lines[0].startswith("Ruling:"):
-            ruled, events = c.get("created_at") or "", []
-        elif lines[0].startswith("REVIEW VERDICT: FIX") and lines[1:2] and lines[1].startswith("Tier: "):
-            events.append((c.get("created_at") or "", lines[1].removeprefix("Tier: ")))
+            ruled, tier_start, heads = at, "", set()
+        elif lines[0].startswith("Tier moved:"):
+            tier_start = at
+        elif lines[0].startswith("REVIEW VERDICT: FIX") and lines[1:2] == [f"Tier: {tier}"]:
+            heads.add(lines[0].split()[-1])
     if not sample.get("stale") and isinstance(sample.get("data"), dict) and workflow and branch:
-        heads = {row["head_sha"]: row.get("created_at") or "" for row in sample["data"].values()
-                 if row.get("head_branch") == branch and Path(row.get("path") or "").name == workflow
-                 and row.get("conclusion") == "failure" and (row.get("created_at") or "") > ruled}
-        events += [(at, "red") for at in heads.values()]
-    counts, current = {}, order[0]
-    for _, tag in sorted(events, key=lambda event: event[0]):
-        round_tier = current if tag == "red" else tag
-        counts[round_tier] = counts.get(round_tier, 0) + 1
-        if round_tier == current and counts[round_tier] >= FIX_LIMIT and order.index(current) + 1 < len(order):
-            current = order[order.index(current) + 1]
-    return counts.get(tier, 0)
+        heads |= {row["head_sha"] for row in sample["data"].values()
+                  if row.get("head_branch") == branch and Path(row.get("path") or "").name == workflow
+                  and row.get("conclusion") == "failure" and (row.get("created_at") or "") > max(ruled, tier_start)}
+    return len(heads)
 
 
 def move_tier(repo, number, tier, tiers, owner):

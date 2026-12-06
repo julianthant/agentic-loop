@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fleet reads Orca's account usage at every seat choice and loop check; the 5-minute checker, `fleet accounts check`, the Refresh button and `/api/accounts/check` are gone.
+- The loop restarts a live coder whose account is at its limit on a free account, before it starts new tickets.
+
 ## 0.1.0
 
 - Added the seven Fleet parts and the `fleet status` and `fleet --version` commands.

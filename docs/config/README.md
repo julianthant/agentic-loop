@@ -41,8 +41,11 @@ Every table is optional. Missing tiers and roles take these defaults.
 
 ### Account usage
 
-`fleet accounts check` refreshes the configured accounts once and records them in
-`accounts.sqlite3` in the machine configuration directory. Account reports stay in that database.
+Fleet reads `orca account list` on every configured host at each seat choice (`fleet start`,
+`restart`, `reroute`, `review`, `plan`, `handoff` and each loop check) and picks from that reading;
+there is no periodic checker. The last reading is kept in `accounts.sqlite3` in the machine
+configuration directory, where the Usage popover shows it. A reading older than 15 minutes, or a
+failed read, makes the account unavailable as `usage stale: <age>`.
 
 Set `accounts.local_host` to the name used for the current host in account lists. It defaults
 to `local`. Other names in each account's `hosts` list are SSH aliases. Remote reads require

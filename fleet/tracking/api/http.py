@@ -21,7 +21,7 @@ from .state import APIError
 
 PROJECT_READS = {"issues", "milestones", "pulls", "runs", "heads", "leases"}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions"}
-CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop", "accounts") for action in ("check", "result")}
+CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
 
 
 def parse_target(target):

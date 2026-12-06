@@ -8,6 +8,7 @@ from pathlib import Path
 from time import time
 
 from fleet.accounts.pick import LEASE_DEAD_AGE, pick_seat
+from fleet.accounts.usage import check_accounts
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
@@ -16,7 +17,7 @@ from fleet.loop.run.binding import require_run
 from fleet.loop.run.inputs import ticket_kind
 from fleet.orca import Orca, OrcaError
 from fleet.store import Lease, LeaseSession
-from fleet.store.accounts import AccountKey, AccountsStore, AccountsStoreError, AccountUsage, UsageWindow
+from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 FIX_LIMIT = 3
@@ -75,9 +76,11 @@ def review(args, owner):
     if old and old["age_seconds"] < LEASE_DEAD_AGE:
         return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
     kind = ticket_kind(issue.get("body"))
+    store = AccountsStore(config_dir() / "accounts.sqlite3")
+    check_accounts(store, machine)  # the pick uses Orca's usage as of now
     now = time()
     seat = pick_seat(
-        tier, kind, "reviewer", machine["tiers"], accounts(api("accounts").get("usage") or []),
+        tier, kind, "reviewer", machine["tiers"], store.list_accounts(now=now),
         [lease(row) for p in projects for row in api("leases", repo=p["repository"])], now=now,
         limits=machine["limits"], host=coder["session"]["host"], coder_route=coder["session"]["route"],
     )
@@ -90,7 +93,6 @@ def review(args, owner):
     seat = Seat(seat.account.host, seat.account.account, seat.route, tier)
     # A rerun before the new lease is live repeats the key, so Orca replays that start instead of a second one.
     attempt = old["restarts"] + 1 if old else 0
-    store = AccountsStore(config_dir() / "accounts.sqlite3")
     started = launch_worker(
         Orca(environment="local", timeout=60), store, machine, seat, run=require_run(store), worktree=str(worktree()),
         brief=brief(repo, number, commit, args.db), title=f"#{number} reviewer",
@@ -168,12 +170,6 @@ def ci_problem(sample, workflows, commit):
             print(f"{commit[:7]} is green on {workflow}")
             return None
     return "; ".join(problems)
-
-
-def accounts(rows):
-    return [AccountUsage(**{**row, "key": AccountKey(**row["key"]),
-                            "windows": tuple(UsageWindow(**window) for window in row["windows"])})
-            for row in rows]
 
 
 def lease(row):

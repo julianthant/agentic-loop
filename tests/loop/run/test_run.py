@@ -203,7 +203,8 @@ class HostTest(LoopCase):
 
 class ForceCheckTest(LoopCase):
     def test_a_force_check_runs_before_the_interval(self):
-        loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet", log=self.logs.append)
+        loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet", log=self.logs.append,
+                    read_usage=self.read_usage)
         stop = threading.Event()
         runner = threading.Thread(target=loop.run, args=(stop,), kwargs={"poll": 0.01})
         runner.start()

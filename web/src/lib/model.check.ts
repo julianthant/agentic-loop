@@ -49,12 +49,11 @@ assert.equal(loopHealth(null, 0).up, false)
 assert.equal(loopHealth({ request_id: 0, pending: false, result: null }, 5).why, 'No check has run yet')
 
 // An account's reset is its latest blocking time still ahead; frames for loop and accounts checks merge.
-const U = (o: Partial<Usage>): Usage => ({ key: { host: 'h', agent: 'a', account: 'x' }, available: true, reason: null, windows: [], quota_until: null, ...o })
+const U = (o: Partial<Usage>): Usage => ({ key: { host: 'h', agent: 'a', account: 'x' }, available: true, reason: null, windows: [], observed_at: null, quota_until: null, ...o })
 assert.equal(resetOf(U({ windows: [{ name: '5h', used_percent: 100, resets_at: 500 }, { name: '7d', used_percent: 50, resets_at: 900 }] }), 100), 500)
 assert.equal(resetOf(U({ quota_until: 50 }), 100), null)
-let c = apply(emptyStore, 'accounts', null, { request_id: 1, pending: false, result: null, last_checked_at: 10, usage: [U({})] })
-c = apply(c, 'accounts_check', null, { request_id: 2, pending: true, result: null })
-assert.deepEqual([c.accounts?.pending, c.accounts?.usage.length, c.accounts?.last_checked_at], [true, 1, 10])
+const c = apply(emptyStore, 'accounts', null, { last_checked_at: 10, usage: [U({})] })
+assert.deepEqual([c.accounts?.usage.length, c.accounts?.last_checked_at], [1, 10])
 assert.equal(apply(emptyStore, 'loop_check', null, res(5, true)).loop?.result?.paused, true)
 assert.equal(apply(emptyStore, 'loop_check', null, res(5)).loop?.result?.checked_at, 5)
 

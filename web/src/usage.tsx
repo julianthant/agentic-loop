@@ -21,7 +21,7 @@ function Account({ u, loop, now }: { u: Usage; loop: LoopState | null; now: numb
   return (
     <li className="grid grid-cols-[minmax(0,1fr)] gap-1 rounded-lg px-2 py-1.5">
       <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate font-medium">{u.key.account}</span>
+        <span className="min-w-0 flex-1 truncate font-medium">{u.key.account}<span className="ml-2 text-xs font-normal text-muted-foreground">Orca {ago(u.observed_at, now)}</span></span>
         {held && <span title={held} aria-label={held} className="text-you"><Lock aria-hidden className="size-3.5" /></span>}
         <Bar used={used} hot={hot} /><b className={cn('w-10 text-right tabular-nums', hot && 'text-blk')}>{Math.round(used)}%</b>
       </div>
@@ -44,7 +44,7 @@ function Body({ accounts, loop, now }: { accounts: AccountsState; loop: LoopStat
   const [open, setOpen] = useState<string | null>(null)
   const agents = byAgent(accounts.usage, now)
   const picked = agents.find((a) => a.agent === open)
-  const updated = <span className="ml-auto text-xs text-muted-foreground">Updated {ago(accounts.last_checked_at, now)}</span>
+  const updated = <span className="ml-auto text-xs text-muted-foreground">Read {ago(accounts.last_checked_at, now)}</span>
   if (picked) {
     return (
       <>

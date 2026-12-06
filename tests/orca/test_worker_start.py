@@ -17,6 +17,20 @@ def fail(code, **data):
     return 1, json.dumps({"ok": False, "error": {"code": code, "data": data}})
 
 
+def unobserved_start(dispatch="failed-dispatch", terminal="failed-pane"):
+    return 1, json.dumps({"ok": True, "result": {
+        "state": "outcome_unknown", "stage": "turn_start_unobserved", "turnStart": "unobserved",
+        "lastError": "codex's turn start was not observed", "dispatchId": dispatch,
+        "effects": [{"kind": "terminal", "action": "created", "role": "agent", "id": terminal}],
+    }})
+
+
+DISCOVERY_SCREEN = ok({"terminal": {"tail": [
+    "Error: account/read failed: workspace routing discovery timed out (code -32603)", "$",
+]}})
+STOPPED = {"dispatchId": "failed-dispatch", "state": "stopped", "processAction": "closed_agent_terminal"}
+
+
 class WorkerStartRefusalTest(unittest.TestCase):
     def start(self, runner):
         home = self.enterContext(TemporaryDirectory())
@@ -74,21 +88,8 @@ class WorkerStartRefusalTest(unittest.TestCase):
             self.start(runner)
 
     def test_codex_discovery_timeout_closes_the_shell_before_retrying(self):
-        receipt = {
-            "state": "outcome_unknown",
-            "stage": "turn_start_unobserved",
-            "turnStart": "unobserved",
-            "lastError": "codex's turn start was not observed",
-            "dispatchId": "failed-dispatch",
-            "effects": [{"kind": "terminal", "action": "created", "role": "agent", "id": "failed-pane"}],
-        }
-        error = 1, json.dumps({"ok": True, "result": receipt})
-        screen = ok({"terminal": {"tail": [
-            "Error: account/read failed: workspace routing discovery timed out (code -32603)",
-            "$",
-        ]}})
-        stopped = ok({"dispatchId": "failed-dispatch", "state": "stopped", "processAction": "closed_agent_terminal"})
-        runner = Runner(active(), error, screen, stopped, ok(READY | {"accountId": "active"}), ok({}))
+        runner = Runner(active(), unobserved_start(), DISCOVERY_SCREEN, ok(STOPPED),
+                        ok(READY | {"accountId": "active"}), ok({}))
         with patch("time.sleep") as backoff:
             self.assertEqual(self.start(runner)["terminal"], "worker-pane")
         self.assertEqual([argv[2] for argv in runner.calls],
@@ -100,7 +101,37 @@ class WorkerStartRefusalTest(unittest.TestCase):
         self.assertNotEqual(first[request_index], second[request_index])
         self.assertEqual(first[:request_index] + first[request_index + 1:],
                          second[:request_index] + second[request_index + 1:])
-        backoff.assert_called_once()
+        backoff.assert_called_once_with(2)
+
+    def test_other_unobserved_turns_and_unconfirmed_stops_fail_without_retry(self):
+        other_error = ok({"terminal": {"tail": ["Error: account/read failed: unauthorized (code -32603)"]}})
+        for replies in [(other_error,), (DISCOVERY_SCREEN, ok(STOPPED | {"state": "stopping"}))]:
+            with self.subTest(replies=replies):
+                runner = Runner(active(), unobserved_start(), *replies)
+                with self.assertRaisesRegex(OrcaError, "turn start was not observed") as caught:
+                    self.start(runner)
+                self.assertFalse(caught.exception.refused)
+                self.assertEqual(sum(argv[2] == "worker-start" for argv in runner.calls), 1)
+
+    def test_a_second_discovery_timeout_is_stopped_without_a_third_start(self):
+        runner = Runner(active(), unobserved_start(), DISCOVERY_SCREEN, ok(STOPPED),
+                        unobserved_start("second-dispatch", "second-pane"), DISCOVERY_SCREEN,
+                        ok(STOPPED | {"dispatchId": "second-dispatch"}))
+        with patch("time.sleep"), self.assertRaisesRegex(OrcaError, "turn start was not observed"):
+            self.start(runner)
+        self.assertEqual([argv[4] for argv in runner.calls if argv[2] == "worker-stop"],
+                         ["failed-dispatch", "second-dispatch"])
+        self.assertEqual(sum(argv[2] == "worker-start" for argv in runner.calls), 2)
+
+    def test_a_replayed_start_joins_the_retry_after_the_recorded_stop(self):
+        lost_terminal = fail("terminal_handle_stale")
+        stop_record = ok({"state": "completed", "method": "orchestration.workerStop", "receipt": STOPPED})
+        runner = Runner(active(), unobserved_start(), lost_terminal, stop_record,
+                        ok(READY | {"accountId": "active"}), ok({}))
+        with patch("time.sleep"):
+            self.assertEqual(self.start(runner)["terminal"], "worker-pane")
+        self.assertEqual([argv[2] for argv in runner.calls],
+                         ["list", "worker-start", "read", "request-show", "worker-start", "rename"])
 
     def test_unknown_outcome_does_not_close_a_potentially_live_worker(self):
         receipt = {"status": "outcome_unknown",

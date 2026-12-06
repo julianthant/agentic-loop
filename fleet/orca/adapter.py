@@ -12,7 +12,7 @@ from time import monotonic, sleep
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
-from fleet.orca.failure import TERMINAL_GONE, OrcaError, clean_failed_start, failure_text
+from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_start_receipt
 from fleet.orca.launch import launch_agent, launched
 from fleet.orca.layout import tab_terminal
 from fleet.orca.profile import claude_account
@@ -86,7 +86,7 @@ class Orca:
             if remote and args[:2] == ("orchestration", "worker-start"):
                 argv += ["--on", environment]
                 environment = "local"
-            elif remote and args[:2] == ("orchestration", "worker-stop"):
+            elif remote and args[0] == "orchestration" and args[1] in {"worker-stop", "request-show"}:
                 environment = "local"
             argv += ["--environment", environment]
         argv.append("--json")
@@ -210,7 +210,7 @@ class Orca:
                        "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
                        "--retry-request", retry_id(request), "--run", run,
                        *(("--from", self.coordinator) if self.coordinator else ()), "--full")
-            start = partial(self._worker_start_receipt, agent, command)
+            start = partial(worker_start_receipt, self, agent, command)
         started = self._start_on_account(lock_name, agent, account, reselect, before_start, start)
         self.rename_tab(started["terminal"], title)
         return started
@@ -252,17 +252,6 @@ class Orca:
                 return {"dispatch": receipt["dispatchId"], "terminal": terminal, "account": observed}
             finally:
                 restore_selection(lock, self._select_account)
-
-    def _worker_start_receipt(self, agent, command):
-        codex = agent == "codex"
-        if codex:
-            # Leave time for Orca to report whether it is still waiting for sign-in.
-            command += ("--timeout-ms", str(max(1, int(self.timeout * 1000))))
-        try:
-            return self.call(*command, timeout=self.timeout + 30 if codex else self.timeout)
-        except OrcaError as error:
-            clean_failed_start(self, error, codex=codex)
-            raise
 
     def ask(self, terminal, question, run=None):
         """Ask the orchestrator. A session outside the Run has no Dispatch for ask, so it mails the loop's Run."""

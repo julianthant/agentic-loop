@@ -11,23 +11,30 @@ class OrcaUsage:
         self.runner = runner
 
     def __call__(self, host):
-        result = Orca(runner=self.runner, timeout=20, **orca_target(self.machine, host)).call("account", "list")
-        limits = _object(_object(result).get("rateLimits"))
+        result = _object(
+            Orca(runner=self.runner, timeout=20, **orca_target(self.machine, host)).call("account", "list")
+        )
+        limits = _object(result.get("rateLimits"))
         readings = {}
-        for agent, row in limits.items():
-            if agent.startswith("inactive"):
+        for key, value in limits.items():
+            if _accounts_list_agent(key) is not None:
                 continue
-            account = _object(result.get(agent)).get("activeAccountId") or "system"
-            reading = _reading(row)
-            if isinstance(account, str) and reading is not None:
-                readings[agent, account] = reading
+            reading = _reading(value)
+            if reading is None:
+                continue
+            account = _resolve_account(result, limits, key, value)
+            if account:
+                _store_reading(readings, key, account, reading)
 
-            others = limits.get(f"inactive{agent[0:1].upper()}{agent[1:]}Accounts")
-            for entry in others if isinstance(others, list) else ():
+        for key, value in limits.items():
+            agent = _accounts_list_agent(key)
+            if agent is None or not isinstance(value, list):
+                continue
+            for entry in value:
                 account = _object(entry).get("accountId")
                 reading = _reading(_object(entry).get("rateLimits"))
                 if isinstance(account, str) and account and reading is not None:
-                    readings.setdefault((agent, account), reading)
+                    _store_reading(readings, agent, account, reading)
         return readings
 
 
@@ -35,8 +42,89 @@ def _object(value):
     return value if isinstance(value, dict) else {}
 
 
+def _nonempty(value):
+    return value if isinstance(value, str) and value else None
+
+
 def _number(value):
     return type(value) in (int, float) and 0 <= value < float("inf")
+
+
+def _accounts_list_agent(key):
+    if not isinstance(key, str) or not key.endswith("Accounts"):
+        return None
+    name = key.removesuffix("Accounts")
+    if name.startswith("inactive") and len(name) > len("inactive"):
+        name = name.removeprefix("inactive")
+        name = name[0].lower() + name[1:]
+    return name or None
+
+
+def _store_reading(readings, agent, account, reading):
+    existing = readings.get((agent, account))
+    if existing is None or reading.observed_at > existing.observed_at:
+        readings[agent, account] = reading
+
+
+def _match_account(provider, *, subject=None, email=None):
+    accounts = provider.get("accounts")
+    if not isinstance(accounts, list):
+        return None
+    if _nonempty(subject):
+        matches = [
+            account_id for item in accounts
+            if _object(item).get("subject") == subject
+            and (account_id := _nonempty(_object(item).get("id")))
+        ]
+        if len(matches) == 1:
+            return matches[0]
+    if _nonempty(email):
+        target = email.casefold()
+        matches = [
+            account_id for item in accounts
+            if isinstance(_object(item).get("email"), str)
+            and _object(item).get("email").casefold() == target
+            and (account_id := _nonempty(_object(item).get("id")))
+        ]
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+def _selected_from_list(entries):
+    if not isinstance(entries, list):
+        return None
+    for flag in ("active", "selected"):
+        matches = [
+            account_id for entry in entries
+            if _object(entry).get(flag) is True
+            and (account_id := _nonempty(_object(entry).get("accountId")))
+        ]
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+def _resolve_account(result, limits, agent, row):
+    provider = _object(result.get(agent))
+    meta = _object(_object(row).get("usageMetadata"))
+    reading_account = _object(meta.get("readingAccount"))
+    meta_account = _object(meta.get("account"))
+    current = _object(provider.get("currentAccount"))
+    current_match = (
+        _match_account(provider, subject=current.get("subject"), email=current.get("email"))
+        if current.get("identityKnown") is not False else None
+    )
+    return (
+        _nonempty(reading_account.get("accountId"))
+        or _nonempty(meta_account.get("id"))
+        or _match_account(provider, email=meta_account.get("email"))
+        or _nonempty(provider.get("activeAccountId"))
+        or current_match
+        or _nonempty(provider.get("selectedAccountId"))
+        or _selected_from_list(limits.get(f"{agent}Accounts"))
+        or "system"
+    )
 
 
 def _reading(raw):
@@ -44,6 +132,14 @@ def _reading(raw):
     updated = row.get("updatedAt")
     if row.get("status") != "ok" or not _number(updated) or not updated:
         return None
+    buckets = row.get("buckets")
+    windows = _bucket_windows(buckets) if isinstance(buckets, list) and buckets else _top_windows(row)
+    if windows:
+        return UsageReading(updated / 1000, tuple(windows))
+    return None
+
+
+def _top_windows(row):
     windows = []
     for name in ("session", "weekly"):
         raw_window = row.get(name)
@@ -55,6 +151,33 @@ def _reading(raw):
         if not _number(used) or (reset is not None and not _number(reset)):
             return None
         windows.append(UsageWindow(name, used, reset / 1000 if reset else None))
-    if windows:
-        return UsageReading(updated / 1000, tuple(windows))
+    return windows
+
+
+def _bucket_name(bucket):
+    name = bucket.get("name")
+    group = bucket.get("group")
+    if isinstance(name, str) and name.strip():
+        name = name.strip()
+        if isinstance(group, str) and group.strip() and group.strip().casefold() not in name.casefold():
+            return f"{group.strip()} · {name}"
+        return name
+    if isinstance(group, str) and group.strip():
+        window_name = bucket.get("windowName")
+        if isinstance(window_name, str) and window_name.strip():
+            return f"{group.strip()} · {window_name.strip()}"
+        return group.strip()
     return None
+
+
+def _bucket_windows(buckets):
+    windows = []
+    for raw_bucket in buckets:
+        bucket = _object(raw_bucket)
+        name = _bucket_name(bucket)
+        used = bucket.get("usedPercent")
+        reset = bucket.get("resetsAt")
+        if not name or not _number(used) or (reset is not None and not _number(reset)):
+            return None
+        windows.append(UsageWindow(name, used, reset / 1000 if reset else None))
+    return windows

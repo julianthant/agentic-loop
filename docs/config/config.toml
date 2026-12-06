@@ -17,6 +17,11 @@ hosts = ["laptop"]
 agent = "claude"
 hosts = ["laptop", "desktop"]
 
+[accounts.third-antigravity]
+agent = "antigravity"
+hosts = ["laptop"]
+
 [limits]
 first-codex = { sessions = 4 }
 second-claude = { sessions = 3 }
+third-antigravity = { sessions = { gemini = 2, claude = 1 } }

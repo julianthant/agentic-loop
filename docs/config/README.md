@@ -52,9 +52,26 @@ the table key. Set `orca_id` to use a different login ID. Use `system` for usage
 host's unmanaged provider login. The checker reads active and inactive managed accounts
 through Orca and never changes the selected account.
 
+When Orca reports per-model-group `buckets` for a provider (such as Antigravity's Gemini and
+Claude/GPT buckets), the checker records each bucket window instead of the top-level summary
+windows so exhaustion in one bucket does not hide capacity in another. When a provider's active
+reading has no explicit account ID, the checker attributes it to the active or selected managed
+account exposed by Orca before falling back to `system`.
+
 A failed reading leaves the last usage windows and reset times visible, marks them stale,
 and withholds that account from new work. A quota hold remains active across successful
 readings until its reset time.
+
+### Limits
+
+Each `limits.<account>` table configures seating limits for that account key:
+
+- `sessions`: a nonnegative integer caps total live sessions on the account across every model
+  (`0` disables seating); a non-empty table of nonnegative integers keyed by model family
+  (such as `{ gemini = 2, claude = 1 }`) caps live sessions per model family so one account can
+  run workers from separate model families side by side (any model family not listed in the table
+  defaults to `0`).
+- `opus_as`: optional `model/effort` string that rewrites Claude Opus requests on that account.
 
 ## Roadmap folder
 

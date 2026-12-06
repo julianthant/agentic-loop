@@ -47,6 +47,25 @@ def check_route(path, key, route):
         raise ConfigError(f"{path}: '{key}' needs routes written agent/model/effort, got {route!r}")
 
 
+def _check_sessions(path, key, value):
+    if type(value) is int and value >= 0:
+        return
+    if (
+        isinstance(value, dict)
+        and value
+        and all(
+            isinstance(family, str) and family.strip() and family == family.strip()
+            and type(cap) is int and cap >= 0
+            for family, cap in value.items()
+        )
+        and len({family.casefold() for family in value}) == len(value)
+    ):
+        return
+    raise ConfigError(
+        f"{path}: '{key}' must be a nonnegative integer or a non-empty table of model-family caps"
+    )
+
+
 def load_machine(environ=os.environ):
     """Return tiers and roles with the spec defaults, plus accounts and limits, from config.toml."""
     path = config_dir(environ) / "config.toml"
@@ -69,8 +88,8 @@ def load_machine(environ=os.environ):
         key = f"limits.{name}"
         if not isinstance(rule, dict):
             raise ConfigError(f"{path}: '{key}' must be a table")
-        if "sessions" in rule and (type(rule["sessions"]) is not int or rule["sessions"] < 0):
-            raise ConfigError(f"{path}: '{key}.sessions' must be a nonnegative integer")
+        if "sessions" in rule:
+            _check_sessions(path, f"{key}.sessions", rule["sessions"])
         if "opus_as" in rule:
             override = rule["opus_as"]
             if not isinstance(override, str):

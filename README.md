@@ -241,12 +241,17 @@ tier routes with a model different from the coder's. UI tickets use the tier's C
 review. An explicit route replaces the tier routes and must satisfy the ticket's role and kind.
 
 Within a route, the picker favors the account with the fewest live leases across projects and hosts,
-then the most usage left in its tightest active window. Leases expire for seat counting after 15
-minutes. In the machine config, `limits.<account>.sessions` sets the account's cap. Use `0` to
-disable seating on that account. `limits.<account>.opus_as` can give Claude Opus requests a
-different `model/effort` on that account. The lease carries the effective route and a reviewer
-must differ from the coder's effective model. If every eligible route is blocked, the picker
-returns one reason per route. Seat choice reads the stores and makes no provider calls.
+then the most usage left in its tightest active window. When an account's usage windows are grouped
+by model family (such as Antigravity's Gemini and Claude/GPT buckets), availability and usage are
+evaluated only against the windows covering the route's model family, so exhaustion in one bucket
+does not block routes in another. Leases expire for seat counting after 15 minutes. In the machine
+config, `limits.<account>.sessions` sets the account's cap: a nonnegative integer caps total live
+sessions across every model (`0` disables seating on that account), while a table keyed by model
+family (for example `{ gemini = 2, claude = 1 }`) counts live leases and enforces caps per account
+and model family, defaulting any unlisted family to `0`. `limits.<account>.opus_as` can give Claude Opus requests a different
+`model/effort` on that account. The lease carries the effective route and a reviewer must differ
+from the coder's effective model. If every eligible route is blocked, the picker returns one reason
+per route. Seat choice reads the stores and makes no provider calls.
 
 ## Page
 

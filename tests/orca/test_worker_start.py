@@ -39,12 +39,12 @@ class WorkerStartRefusalTest(unittest.TestCase):
             worktree="/w", agent="codex", model="sol", effort=None, brief="b", title="t",
             request="k", run="run_1", account="active")
 
-    def test_a_refused_worker_start_is_not_safe_to_join(self):
-        with self.assertRaises(OrcaError) as caught:
-            self.start(Runner(active(), fail("consumer_fenced")))
-        self.assertTrue(caught.exception.refused)
-        self.assertIsNone(caught.exception.request)
-        self.assertEqual(caught.exception.code, "consumer_fenced")
+    def test_a_worker_start_conflict_is_not_a_refusal(self):
+        for code, refused in (("consumer_fenced", True), ("request_mismatch", False)):
+            with self.assertRaises(OrcaError) as caught:
+                self.start(Runner(active(), fail(code)))
+            self.assertIs(caught.exception.refused, refused)
+            self.assertEqual((caught.exception.request, caught.exception.code), (None, code))
 
     def test_an_unknown_worker_start_names_the_request_to_join(self):
         with self.assertRaises(OrcaError) as caught:

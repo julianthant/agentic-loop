@@ -121,7 +121,7 @@ class Orca:
             failure = OrcaError(f"{' '.join(args[:2])} failed (exit {code}): {failure_text(receipt, stderr)}",
                                 reason, retry)
             failure.receipt = receipt
-            if args[:2] == ("orchestration", "worker-start") and retry is None:
+            if args[:2] == ("orchestration", "worker-start") and retry is None and reason != "request_mismatch":
                 status = receipt.get("status") or receipt.get("state")
                 failure.refused = status == "failed" or (
                     status is None and (envelope.get("ok") is False or receipt.get("failedStage"))

@@ -11,10 +11,10 @@ from time import monotonic, sleep
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
-from fleet.orca.launch import UNKNOWN_LAUNCH, launch_dispatch, launched
+from fleet.orca.errors import TERMINAL_GONE, OrcaError
+from fleet.orca.launch import launch_agent, launched
 
 PAGE_LIMIT = 100
-TERMINAL_GONE = {"terminal_handle_stale", "terminal_not_found"}
 
 _REMOTE_COMMAND = """import base64, hashlib, json, subprocess, sys, textwrap, zlib
 argv = json.loads(base64.b64decode(sys.argv[2]))
@@ -35,16 +35,6 @@ print(nonce + ' END', code, hashlib.sha256(data).hexdigest())
 def retry_id(key):
     """Orca takes only a UUID as a retry request; a UUID made from the key replays the first request."""
     return str(uuid5(NAMESPACE_URL, key))
-
-
-class OrcaError(RuntimeError):
-    """An orca command failed, timed out or answered with something other than ok: true."""
-
-    def __init__(self, message, code=None, request=None):
-        super().__init__(message)
-        self.code = code
-        self.request = request  # Orca's id for a request it says is safe to retry: its outcome is unknown
-        self.refused = False  # worker-start failed and created no worker; the next attempt needs a new key
 
 
 def run_command(argv, timeout):
@@ -182,6 +172,11 @@ class Orca:
         if self._active_account(agent) != account:
             raise OrcaError("Orca account selection did not match the requested account")
 
+    def launch_lock(self, wait=True):
+        """Serializes this Orca host's starts, and the reservations they make, across processes."""
+        target = self.environment if self.environment not in (None, "local") else None
+        return host_lock(f"account-launch-{retry_id(target)}" if target else "account-launch", wait)
+
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
                      run=None, account=None, before_start=None, goal_first=False, operation=None):
         """Orca replays the first start for a repeated request key instead of starting a second worker.
@@ -194,9 +189,7 @@ class Orca:
             raise OrcaError("a worker start needs a bound Fleet Run")
         if not account:
             raise OrcaError("a worker start needs an account on this Orca host")
-        target = self.environment if self.environment not in (None, "local") else None
-        lock_name = f"account-launch-{retry_id(target)}" if target else "account-launch"
-        with host_lock(lock_name) as lock:
+        with self.launch_lock() as lock:
             restore_selection(lock, self._select_account)
             previous = self._active_account(agent)
             if not previous:
@@ -209,7 +202,7 @@ class Orca:
                 if before_start is not None:
                     before_start()
                 if goal_first:
-                    receipt = self._launch(worktree, agent, model, effort, brief, request, operation)
+                    receipt = launch_agent(self, worktree, agent, model, effort, brief, request, operation)
                 else:
                     receipt = self.call(
                         "orchestration", "worker-start", "--spec", brief, "--worktree", f"path:{worktree}",
@@ -225,31 +218,6 @@ class Orca:
             raise OrcaError("worker-start receipt lacks a dispatch or its one agent terminal")
         self.rename_tab(terminals[0], title)
         return {"dispatch": receipt["dispatchId"], "terminal": terminals[0]}
-
-    def _launch(self, worktree, agent, model, effort, brief, request, operation):
-        """Shape an agent launch receipt like a worker-start one; the operation id replays a launch already made."""
-        try:
-            result = self.call("agent", "launch", "--agent", agent, "--worktree", f"path:{worktree}",
-                               "--model", model, *(("--effort", effort) if effort else ()), "--surface", "terminal",
-                               "--prompt", brief, "--retry-launch", operation)
-        except OrcaError as error:
-            error.refused = error.code not in UNKNOWN_LAUNCH and error.request is None
-            raise
-        outcome = result.get("outcome") or {}
-        handle = outcome.get("handle") if outcome.get("kind") == "terminal" else None
-        delivered = (result.get("prompt") or {}).get("outcome")
-        if handle and delivered != "handed-to-terminal":
-            # Orca replays a stored prompt outcome without sending it again, so only a closed terminal frees a new launch.
-            problem = f"agent launch opened {handle} but its /goal prompt was {delivered or 'not reported'}"
-            try:
-                self.close_terminal(handle)  # a handle Orca forgot, after a close whose reply was lost, counts as closed
-            except OrcaError as error:
-                raise OrcaError(f"{problem}; closing it failed, so a retry replays it: {error}") from error
-            failure = OrcaError(f"{problem}; it is closed")
-            failure.refused = True
-            raise failure
-        return {"dispatchId": launch_dispatch(request),
-                "effects": [{"kind": "terminal", "role": "agent", "id": handle}] if handle else []}
 
     def ask(self, terminal, question, run=None):
         """Ask the orchestrator. A session outside the Run has no Dispatch for ask, so it mails the loop's Run."""

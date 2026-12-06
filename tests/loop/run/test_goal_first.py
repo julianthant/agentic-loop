@@ -2,7 +2,8 @@ from types import SimpleNamespace
 
 from time import time
 
-from fleet.loop.run.actions import Seat, claim_text, launch_worker, seatable
+from fleet.loop.decide import Action
+from fleet.loop.run.actions import Seat, claim_text, launch_worker, request_key, seatable, stale_claim
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.launch import launch_operation
 from fleet.orca.fake import FakeOrca
@@ -132,3 +133,24 @@ class PairedClaimTest(LoopCase):
         [lease] = self.leases()
         self.assertEqual(lease.session.host, "mac")
         self.assertTrue(lease.session.dispatch.startswith("launch-"))
+
+    def test_a_paused_start_of_the_old_claim_that_resumes_after_the_reclaim_starts_nothing(self):
+        old = Seat("pc", "acct-pc", ROUTE, "normal", "0123456789ab")
+        action = Action("start", 1, "coder", 0, "normal")
+        request = request_key(self.project, action, seat=old)
+        accounts, machine, project = self.accounts, self.loop.machine, self.project
+
+        class ReclaimedWhilePaused(FakeOrca):
+            def start_worker(self, **fields):
+                # The loop reclaims while this start, made before goal_first was on, waits in ensure_worktree.
+                assert stale_claim(self, accounts, machine, project, action, old) is True
+                return super().start_worker(**fields)
+
+        orca = ReclaimedWhilePaused()
+        with self.assertRaisesRegex(OrcaError, "way of starting"):
+            launch_worker(orca, self.accounts, MACHINE, old, run="run_fleet", worktree="/w", brief="/goal x",
+                          title="t", request=request)
+        self.assertEqual(orca.workers, [])
+        with self.assertRaisesRegex(OrcaError, "retired"):
+            launch_worker(FakeOrca(), self.accounts, MACHINE, old, run="run_fleet", worktree="/w", brief="/goal x",
+                          title="t", request=request)

@@ -2,6 +2,8 @@
 
 from uuid import NAMESPACE_URL, uuid5
 
+from fleet.orca.errors import TERMINAL_GONE, OrcaError
+
 LAUNCH_PREFIX = "launch-"
 # Outcomes after which a launch may have started an agent: a retry must replay its operation id, never take a new one.
 UNKNOWN_LAUNCH = {None, "agent_session_operation_unknown", "agent_session_operation_conflict", "runtime_timeout"}
@@ -19,3 +21,45 @@ def launched(dispatch):
 def launch_operation(request, now_ms):
     """Orca's agent launch operation id: the first attempt's epoch milliseconds, then 32 hex digits from the key."""
     return f"{now_ms:013d}-{uuid5(NAMESPACE_URL, request).hex}"
+
+
+def launch_agent(orca, worktree, agent, model, effort, brief, request, operation):
+    """Start agent with agent launch and shape the receipt like worker-start's; operation replays a launch made."""
+    try:
+        result = orca.call("agent", "launch", "--agent", agent, "--worktree", f"path:{worktree}",
+                           "--model", model, *(("--effort", effort) if effort else ()), "--surface", "terminal",
+                           "--prompt", brief, "--retry-launch", operation)
+    except OrcaError as error:
+        error.refused = error.code not in UNKNOWN_LAUNCH and error.request is None
+        raise
+    outcome = result.get("outcome") or {}
+    handle = outcome.get("handle") if outcome.get("kind") == "terminal" else None
+    delivered = (result.get("prompt") or {}).get("outcome")
+    if handle and delivered != "handed-to-terminal":
+        # Orca replays a stored prompt outcome without sending it again, so only a stopped terminal frees a new launch.
+        problem = f"agent launch opened {handle} but its /goal prompt was {delivered or 'not reported'}"
+        if not stopped(orca, worktree, handle, outcome.get("paneKey")):
+            raise OrcaError(f"{problem}; Orca has not confirmed it stopped, so a retry replays it")
+        failure = OrcaError(f"{problem}; it is stopped")
+        failure.refused = True
+        raise failure
+    return {"dispatchId": launch_dispatch(request),
+            "effects": [{"kind": "terminal", "role": "agent", "id": handle}] if handle else []}
+
+
+def stopped(orca, worktree, handle, pane):
+    """Close the terminal; it is stopped once the close confirms its process, or Orca lists no live terminal for it.
+
+    A close can report a process it could not confirm stopped, and a handle can go stale while its process lives on,
+    so a gone handle alone proves nothing: the worktree's live terminals, orphaned ones included, must lack it.
+    """
+    try:
+        orca.call("terminal", "close", "--terminal", handle)
+        return True
+    except OrcaError as error:
+        if error.code not in TERMINAL_GONE:
+            return False  # live, unverifiable, or no answer
+    listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
+    return not listing.get("truncated") and not any(
+        row.get("handle") == handle or (pane and row.get("recordedPaneKey") == pane)
+        for row in listing.get("terminals") or [])

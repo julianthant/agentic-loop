@@ -75,9 +75,9 @@ def route_arg(value):
 def relay(args):
     """Rerun this command in a plain terminal: Orca lets no agent's terminal act as the loop's, which a start must."""
     # The plain terminal has neither this directory nor this environment, so the checkout and tracking travel as arguments.
-    # A verb that read its session from FLEET_ variables names them in relay_session, so they travel as options.
+    # A verb names in relay_session what the plain terminal cannot see: FLEET_ variables, and files relative to here.
     session = [part for name, flag in getattr(args, "relay_session", ()) if getattr(args, name) is not None
-               for part in (flag, str(getattr(args, name)))]
+               for part in (flag, str(Path(getattr(args, name)).resolve() if name == "file" else getattr(args, name)))]
     command = [sys.executable, str(Path(sys.argv[0]).resolve()), *sys.argv[1:], *session,
                "--project", str(args.project.resolve()), "--tracking", args.tracking]
     code, output = Orca(environment="local").terminal_output(["sh", "-c", 'exec "$@" 2>&1', "fleet", *command], RELAY_TIMEOUT)
@@ -164,7 +164,7 @@ def start(c, number, route=None, host=None):
     if seat is not None and seat.host not in c.project.hosts:
         raise Refused("this ticket's start is already claimed on a host the project no longer names")
     if seat is None or host not in (None, seat.host) or (
-            actions.stale_claim(c.accounts, c.machine, c.project, action, seat)) or (
+            actions.stale_claim(c.orca(seat.host), c.accounts, c.machine, c.project, action, seat)) or (
             route is not None and route != seat.route and
             account_route(route, c.machine["limits"].get(seat.account, {})) != seat.route):
         seat = replace(pick(c, ticket.tier, info.kind, override=route, hosts=(host,) if host else tuple(c.project.hosts)),

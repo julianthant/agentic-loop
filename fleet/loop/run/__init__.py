@@ -254,8 +254,14 @@ class Loop:
         seat = actions.claimed_seat(info.agent, accounts, action.tier) if claim else None
         if claim and seat is None:
             return "needs a decision: the claimed account is no longer configured"
-        if seat is not None and actions.stale_claim(self.accounts, self.machine, project, action, seat):
-            seat, host = None, None  # claim again, on any host the new seat may take
+        if seat is not None:
+            # The check never waits behind a launch; a busy lock decides at the next check.
+            stale = actions.stale_claim(self.orcas[seat.host], self.accounts, self.machine, project, action, seat,
+                                        wait=False)
+            if stale is None:
+                return "waiting: a start holds the claimed host's launch lock"
+            if stale:
+                seat, host = None, None  # claim again, on any host the new seat may take
         if seat is None:
             free = [account for account in actions.seatable(accounts, self.machine)
                     if account.key.host in project.hosts and account.key.host in self.orcas]

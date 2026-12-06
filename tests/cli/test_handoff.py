@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from dataclasses import replace
 from time import time
@@ -52,15 +53,22 @@ class HandoffTest(unittest.TestCase):
         config.write_text('goal_first = ["codex"]\n' + config.read_text(encoding="utf-8"), encoding="utf-8")
         before = self.coder()
         self.assertTrue(before.session.dispatch.startswith("launch-"))
-        path = self.root.parent / "handoff.md"
-        path.write_text("next: push the fix\n", encoding="utf-8")
+        worker = self.root.parent / "worker-worktree"
+        worker.mkdir()
+        (worker / "handoff.md").write_text("next: push the fix\n", encoding="utf-8")
         session = {"FLEET_ISSUE": "7", "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": before.session.dispatch,
                    "ORCA_TERMINAL_HANDLE": before.session.terminal, "ORCA_AGENT_LAUNCH_TOKEN": "token"}
         self.orca.terminal_replies = [(0, "{}\n")]
-        with patch.dict("os.environ", session), patch("sys.argv", ["bin/fleet", "handoff", "--file", str(path)]):
-            self.assertEqual(self.fleet("handoff", "--file", str(path))[0], 0)
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(worker)  # the worker names its handoff relative to its own worktree
+        with patch.dict("os.environ", session), patch("sys.argv", ["bin/fleet", "handoff", "--file", "handoff.md"]):
+            self.assertEqual(self.fleet("handoff", "--file", "handoff.md")[0], 0)
         relayed = next(fields["argv"] for name, fields in self.orca.calls if name == "terminal_output")
-        # The plain terminal has none of the session variables, so the relayed options alone must name the session.
+        self.assertEqual(relayed[relayed.index("--file", relayed.index("--file") + 1) + 1],
+                         str((worker / "handoff.md").resolve()))
+        # The plain terminal runs in another checkout with none of the session variables.
+        os.chdir(self.root)
         code, out, err = self.fleet(*relayed[relayed.index("handoff"):])
         self.assertEqual((code, err), (0, ""))
         [lease] = self.leases()

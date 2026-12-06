@@ -66,7 +66,14 @@ class DecisionsStore:
                 "SELECT message_id FROM decisions WHERE kind = 'stuck' AND sender = ?", (repository,)
             )}
             connection.executemany("DELETE FROM decisions WHERE message_id = ?", ((key,) for key in existing - pending.keys()))
-            connection.executemany("INSERT OR IGNORE INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)", pending.values())
+            connection.executemany(
+                """INSERT INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT (message_id) DO UPDATE SET
+                       subject = excluded.subject, received_at = excluded.received_at
+                   WHERE decisions.kind = 'stuck' AND decisions.sender = excluded.sender
+                       AND (decisions.received_at != excluded.received_at OR decisions.subject != excluded.subject)""",
+                pending.values(),
+            )
 
     def mark_forwarded(self, message_id, forward_id):
         with self._connect() as connection:

@@ -38,7 +38,20 @@ class BackstopTest(LoopCase):
         self.assertEqual(self.leases()[0].session, self.session)
         self.tracking.branch_heads["task/a"] = "d" * 40
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
+        self.assertEqual([item.subject for item in DecisionsStore(self.accounts.path).list_decisions()],
+                         ["#1 stuck: 3 FIX rounds"])
         self.fix("d", "normal")
+        self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
+
+    def test_a_push_and_advice_request_before_the_next_check_do_not_hide_the_third_fix(self):
+        self.start()
+        self.fix("a", "normal")
+        self.fix("b", "normal")
+        self.assertEqual(self.flags(), [])
+        self.fix("c", "normal")
+        self.tracking.branch_heads["task/a"] = "d" * 40
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.record_escalation(1, 1, "need advice")
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
 
     def test_a_fix_ruling_clears_the_decision_and_the_next_three_fixes_raise_it_again(self):
@@ -57,6 +70,21 @@ class BackstopTest(LoopCase):
         self.fix("f", "normal")
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
         self.assertEqual([item.subject for item in decisions.list_decisions()], ["#1 stuck: 3 FIX rounds"])
+
+    def test_a_ruling_and_another_round_between_checks_refresh_the_listed_decision(self):
+        self.start()
+        decisions = DecisionsStore(self.accounts.path)
+        for sha in "abc":
+            self.fix(sha, "normal")
+        self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
+        [first] = decisions.list_decisions()
+        self.comment("Ruling: address the review findings\nResets: FIX count")
+        for sha in "def0":
+            self.fix(sha, "normal")
+        self.assertEqual(self.flags(), ["stuck: 4 FIX rounds"])
+        [next_round] = decisions.list_decisions()
+        self.assertEqual(next_round.subject, "#1 stuck: 4 FIX rounds")
+        self.assertGreater(next_round.received_at, first.received_at)
 
     def test_unrelated_rulings_leave_the_fix_count_and_decision_alone(self):
         self.start()
@@ -79,7 +107,7 @@ class BackstopTest(LoopCase):
         self.tracking.branch_heads["task/a"] = "b" * 40
         self.assertEqual(self.flags(), [])
         self.clock.now += 3 * 3600
-        self.assertEqual(self.flags(), [])
+        self.assertEqual(self.flags(), ["stuck: no commit for 3h"])
         self.assertEqual(self.leases()[0].restarts, 0)
 
     def test_hard_coder_stays_on_hard_and_flags_two_post_diagnosis_fixes(self):
@@ -97,6 +125,8 @@ class BackstopTest(LoopCase):
         self.assertEqual(self.flags().count("stuck after advice: 2 rounds"), 1)
         self.assertEqual(self.leases()[0].session, self.session)
         self.comment("Ruling: narrow the test")
+        self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
+        self.comment("Ruling: address the review findings\nResets: FIX count")
         self.assertEqual(self.flags(), [])
 
     def test_a_green_branch_head_clears_earlier_red_ci_for_the_hard_backstop(self):

@@ -119,6 +119,27 @@ class AdviseCommandTest(AdviseCase):
         self.assertIsNone(self.tracking.lease("reviewer"))
         self.assertIn("ctx_coder", self.orca.stopped)
 
+    def test_fix_ruling_ends_the_post_diagnosis_promotion_count(self):
+        coder = self.tracking.lease("coder")
+        coder["session"]["tier"] = "normal"
+        self.assertEqual(self.ask()[0], 0)
+        history = [
+            comment("Diagnosis: round 1\nTier: hard\n\nCause"),
+            verdict("FIX", "b" * 40),
+            verdict("FIX", "c" * 40),
+            comment("Ruling: address the review findings\nResets: FIX count"),
+            verdict("FIX", "d" * 40),
+            verdict("FIX", "e" * 40),
+        ]
+        self.tracking.comments.extend(
+            row | {"created_at": datetime.fromtimestamp(coder["started_at"] + offset, timezone.utc).isoformat()}
+            for offset, row in enumerate(history, start=1)
+        )
+        code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(coder["session"]["tier"], "normal")
+        self.assertEqual(self.tracking.lease("reviewer")["commit"], SHA)
+
     def test_review_counts_retried_ci_and_fix_for_the_same_head_once(self):
         coder = self.tracking.lease("coder")
         coder["session"]["tier"] = "normal"

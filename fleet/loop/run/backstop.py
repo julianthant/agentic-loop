@@ -30,8 +30,9 @@ def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log):
              "condition": condition, **flag}
             for row in active
             for state in [store.backstop(row.issue, row.session.tier)]
-            if state and state.get("escalations") == row.escalations
-            for condition, flag in state["flags"].items() if flag
+            if state
+            for condition, flag in state["flags"].items()
+            if flag and (condition == "fix" or state.get("escalations") == row.escalations)
         ]
 
 
@@ -55,22 +56,26 @@ def refresh(project, tracking, infos, leases, now, log):
 def decide_backstop(previous, lease, head, comments, runs, branch, workflow, now):
     since = lease.tier_started_at or lease.started_at
     tier = lease.session.tier
-    ruling, fixes, failed = evidence(comments, runs, tier=tier, since=since, branch=branch, head=head, workflow=workflow)
+    (ruling, fix_ruling), fixes, failed = evidence(
+        comments, runs, tier=tier, since=since, branch=branch, head=head, workflow=workflow,
+    )
     prior_head = previous.get("head")
     head_changed = bool(previous) and head is not None and head != prior_head
     head_at = now if head_changed else previous.get("head_at", since)
     escalation = lease.escalated_at or 0
     reset = max(ruling, escalation, head_at, since)
-    flags = dict(previous.get("flags", {}))
+    flags = {condition: flag for condition, flag in previous.get("flags", {}).items() if flag}
     if reset > previous.get("reset", 0):
-        flags = dict.fromkeys(flags)
-    recent_fixes = {sha: at for sha, at in fixes.items() if at >= int(escalation)}
-    state = {"head": head or prior_head, "head_at": head_at, "reset": reset, "flags": flags,
+        flags.pop("no-commit", None)
+        flags.pop("after-advice", None)
+    if fix_ruling != previous.get("fix_ruling", 0):
+        flags.pop("fix", None)
+    state = {"head": head or prior_head, "head_at": head_at, "reset": reset, "fix_ruling": fix_ruling, "flags": flags,
              "escalations": lease.escalations}
     if now - reset >= STUCK_SECONDS:
         flags.setdefault("no-commit", {"reason": f"stuck: no commit for {int((now - reset) // 3600)}h", "at": now})
-    if len(recent_fixes) >= FIX_LIMIT and (head in recent_fixes or max(recent_fixes.values()) >= int(reset)):
-        flags.setdefault("fix", {"reason": f"stuck: {len(recent_fixes)} FIX rounds", "at": now})
+    if len(fixes) >= FIX_LIMIT:
+        flags.setdefault("fix", {"reason": f"stuck: {len(fixes)} FIX rounds", "at": now})
     if (tier == "hard" and len(failed) >= AFTER_ADVICE
             and (head in failed or max(failed.values()) >= int(reset))):
         flags.setdefault("after-advice", {"reason": f"stuck after advice: {len(failed)} rounds", "at": now})

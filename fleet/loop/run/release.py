@@ -1,12 +1,9 @@
-"""Release a held lease while its recorded session and checkout can still be found."""
-
 from fleet.loop.run.advisor import release_advisor
-from fleet.orca import OrcaError
+from fleet.orca.advisor import stop_advisor
 from fleet.store import open_project
 
 
 def release(orca, project, lease):
-    """Release a lease under the ticket's advisor lock."""
     if lease.role == "reviewer":
         return stop_lease(orca, project.database, lease)
     number = lease.issue
@@ -33,12 +30,7 @@ def mark_releasing(db, lease):
 
 def stop_lease(orca, db, lease):
     session = lease.session
-    try:
-        orca.stop_worker(session.dispatch, terminal=session.terminal)
-    except OrcaError as error:
-        if error.code != "dispatch_inactive":
-            raise
-        orca.close_terminal(session.terminal)
+    stop_advisor(orca, session.dispatch, session.terminal)
     return delete_lease(db, lease)
 
 

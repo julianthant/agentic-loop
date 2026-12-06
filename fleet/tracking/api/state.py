@@ -28,6 +28,7 @@ class Project:
     release_workflow: str | None = None
     staging_branch: str | None = None
     production_branch: str | None = None
+    pr_ci_workflow: str | None = None
 
     def describe(self):
         return {key: value for key, value in vars(self).items() if key != "database"}

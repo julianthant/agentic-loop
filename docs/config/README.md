@@ -15,6 +15,7 @@ Fleet reads two files.
 | `board` | yes | GitHub Project number |
 | `base_branch` | yes | branch that task PRs target |
 | `task_ci_workflow` | yes | workflow that checks task branches |
+| `pr_ci_workflow` | no | workflow that checks `fix/*`, `chore/*` and `hotfix/*` branches; `fleet review` accepts it as well as `task_ci_workflow` |
 | `release_workflow` | yes | workflow that releases |
 | `staging_branch` | yes | staging branch |
 | `production_branch` | yes | production branch |

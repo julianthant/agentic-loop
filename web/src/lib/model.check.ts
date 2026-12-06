@@ -1,6 +1,6 @@
 // Self-check for the model: node src/lib/model.check.ts
 import assert from 'node:assert/strict'
-import { ago, decisions, thresholds, loopHealth, mailDecisions, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
+import { ago, byAgent, decisions, thresholds, loopHealth, mailDecisions, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
 import { apply, emptyStore, remaining, stageOf, strays, ticketOf, type Row } from './model.ts'
 import './roadmap.check.ts'
 
@@ -87,3 +87,9 @@ const check = { checked_at: 1, next_check_at: 2, hosts_down: [], over_threshold:
   actions: [moving, { ...moving, issue: 8, account: 'plusplus', state: 'moving: plusplus: one session at weekly 91% >= 90%' }, { ...moving, issue: 9, kind: 'prompt', state: 'started' }] }
 assert.deepEqual(thresholds(check).map((t) => [t.account, t.moves.map((m) => m.issue)]), [['plus', [7]]])
 assert.deepEqual(thresholds(null), [])
+
+// Agents sort by used share; an agent shows its least-used available account.
+const Acct = (agent: string, account: string, available: boolean, used: number, resets_at: number | null = null) =>
+  U({ key: { host: 'h', agent, account }, available, windows: [{ name: '5h', used_percent: used, resets_at }] })
+assert.deepEqual(byAgent([Acct('codex', 'a', true, 20), Acct('claude', 'b', false, 5), Acct('claude', 'c', true, 90, 500), Acct('claude', 'd', true, 60, 300)], 100)
+  .map((g) => [g.agent, g.used, g.reset]), [['claude', 60, 300], ['codex', 20, null]])

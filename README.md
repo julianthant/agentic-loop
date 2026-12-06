@@ -356,8 +356,8 @@ and keep working; a restart brief names that file before the progress file. The 
 the accounts over the threshold and records a `move` action per session being moved (`moving:` or
 `resting:`) and a `last call` action for a kept session at 98%.
 
-A provider sign-in or billing refusal in the session or an Orca escalation holds its account with
-the reason `sign-in required`. Fleet retries the ticket on another available account. A successful
+A provider sign-in or billing refusal on the session's screen or during its launch holds its account
+with the reason `sign-in required`. Fleet retries the ticket on another available account. A successful
 usage reading whose observation is newer than the hold clears it.
 For a sign-in failure during launch, the successful reading must be observed after a
 30-minute cooldown.

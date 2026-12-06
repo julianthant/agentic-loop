@@ -9,8 +9,9 @@ import time
 
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.orca import Orca, OrcaError
+from fleet.orca.adapter import TERMINAL_GONE
 
-GONE = {"terminal_handle_stale", "terminal_not_found"}
+GONE = TERMINAL_GONE
 WAIT_SECONDS, POLL_SECONDS = 3600, 10
 sleep, clock = time.sleep, time.monotonic
 

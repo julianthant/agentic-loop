@@ -26,6 +26,8 @@ def add_parser(verbs):
                         help="this session's Dispatch ID (default: FLEET_DISPATCH_ID)")
     parser.add_argument("--from", dest="terminal", default=os.environ.get("ORCA_TERMINAL_HANDLE") or None,
                         help="this session's terminal (default: ORCA_TERMINAL_HANDLE)")
+    parser.set_defaults(relay_session=(("issue", "--issue"), ("role", "--role"), ("dispatch", "--dispatch"),
+                                       ("terminal", "--from")))
     add_common(parser, run)
 
 

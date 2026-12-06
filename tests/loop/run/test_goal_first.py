@@ -1,7 +1,10 @@
 from types import SimpleNamespace
 
-from fleet.loop.run.actions import seatable
-from fleet.orca.adapter import OrcaError
+from time import time
+
+from fleet.loop.run.actions import Seat, claim_text, launch_worker, seatable
+from fleet.orca.adapter import OrcaError, retry_id
+from fleet.orca.launch import launch_operation
 from fleet.orca.fake import FakeOrca
 from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey
@@ -20,6 +23,18 @@ class UnknownLaunchOnce(FakeOrca):
             self.record("start_worker", **{k: v for k, v in fields.items() if k != "before_start"})
             fields["before_start"]()
             raise OrcaError("agent launch: timed out")
+        return super().start_worker(**fields)
+
+
+class RacingReservation(FakeOrca):
+    """Another caller reserves the same request with the other way of starting just before this one does."""
+
+    def __init__(self, accounts, key, winner):
+        super().__init__()
+        self.accounts, self.key, self.winner = accounts, key, winner
+
+    def start_worker(self, **fields):
+        self.accounts.record_check(self.key, self.winner | {"checked_at": time()})
         return super().start_worker(**fields)
 
 
@@ -65,6 +80,16 @@ class GoalFirstTest(LoopCase):
         self.assertTrue(second["goal_first"])
         self.assertEqual((second["brief"], second["operation"]), (first["brief"], first["operation"]))
 
+    def test_a_caller_that_lost_the_reservation_to_the_other_way_of_starting_starts_nothing(self):
+        request = f"fleet:{REPO}#1:coder:claim-tok"
+        winner = {"run": "run_fleet", "host": "mac", "account": "acct-mac", "route": ROUTE, "tier": "normal",
+                  "orca_account": "acct-mac", "operation": launch_operation(request, 1765000000000), "brief": "/goal x"}
+        orca = RacingReservation(self.accounts, f"worker_start:{retry_id(request)}", winner)
+        with self.assertRaisesRegex(OrcaError, "way of starting"):
+            launch_worker(orca, self.accounts, MACHINE, Seat("mac", "acct-mac", ROUTE, "normal"), run="run_fleet",
+                          worktree="/w", brief="/goal x", title="t", request=request)
+        self.assertEqual(orca.workers, [])
+
     def test_goal_first_agents_take_seats_only_on_the_loop_host(self):
         machine = {**MACHINE, "goal_first": ["grok"]}
         accounts = [SimpleNamespace(key=AccountKey(host, agent, "a")) for host in ("mac", "pc") for agent in ("grok", "codex")]
@@ -89,3 +114,21 @@ class GoalFirstTest(LoopCase):
         [start] = self.starts()
         self.assertFalse(start["goal_first"])
         self.assertEqual(self.leases()[0].session.dispatch, "ctx_1")
+
+
+class PairedClaimTest(LoopCase):
+    hosts = ("mac", "pc")
+
+    def setUp(self):
+        super().setUp()
+        self.loop.machine = {**MACHINE, "goal_first": ["codex"]}
+
+    def test_a_claim_on_a_paired_host_with_no_reserved_start_is_claimed_again_on_the_loop_host(self):
+        # Claimed while goal_first was off; the start stopped before it reserved an Orca request.
+        claim = claim_text(Seat("pc", "acct-pc", ROUTE, "normal", "0123456789ab"))
+        self.tracking.rows[0]["card"]["agent"] = {"text": claim}
+        self.check()
+        self.assertEqual([fields for name, fields in self.orcas["pc"].calls if name == "start_worker"], [])
+        [lease] = self.leases()
+        self.assertEqual(lease.session.host, "mac")
+        self.assertTrue(lease.session.dispatch.startswith("launch-"))

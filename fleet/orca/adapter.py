@@ -14,6 +14,7 @@ from fleet.orca.custody import host_lock, remember_selection, restore_selection
 from fleet.orca.launch import UNKNOWN_LAUNCH, launch_dispatch, launched
 
 PAGE_LIMIT = 100
+TERMINAL_GONE = {"terminal_handle_stale", "terminal_not_found"}
 
 _REMOTE_COMMAND = """import base64, hashlib, json, subprocess, sys, textwrap, zlib
 argv = json.loads(base64.b64decode(sys.argv[2]))
@@ -243,12 +244,20 @@ class Orca:
             try:
                 self.call("terminal", "close", "--terminal", handle)
             except OrcaError as error:
-                raise OrcaError(f"{problem}; closing it failed, so a retry replays it: {error}") from error
+                if not self.terminal_gone(handle):  # a lost close reply, or a replay of a closed one, leaves it gone
+                    raise OrcaError(f"{problem}; closing it failed, so a retry replays it: {error}") from error
             failure = OrcaError(f"{problem}; it is closed")
             failure.refused = True
             raise failure
         return {"dispatchId": launch_dispatch(request),
                 "effects": [{"kind": "terminal", "role": "agent", "id": handle}] if handle else []}
+
+    def terminal_gone(self, terminal):
+        """Orca keeps a closed terminal's record, which says it is no longer connected, or forgets the handle."""
+        try:
+            return self.call("terminal", "show", "--terminal", terminal).get("terminal", {}).get("connected") is False
+        except OrcaError as error:
+            return error.code in TERMINAL_GONE
 
     def ask(self, terminal, question, run=None):
         """Ask the orchestrator. A session outside the Run has no Dispatch for ask, so it mails the loop's Run."""

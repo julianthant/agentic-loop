@@ -156,11 +156,21 @@ def goal_first_brief(brief, dispatch, run):
         "\nOrca gives this session no Dispatch: ask with fleet ask and send no orca orchestration mail.")
 
 
+def off_loop_host(host, agent, machine):
+    """A goal-first agent off the loop host could not mail its questions to the loop's Run, which lives there."""
+    return agent in machine.get("goal_first", ()) and host != machine["accounts"].get("local_host", "local")
+
+
 def seatable(accounts, machine):
-    """Seats a start may take: goal-first agents only on the loop host, whose Run their questions are mailed to."""
-    local = machine["accounts"].get("local_host", "local")
-    return [account for account in accounts
-            if account.key.host == local or account.key.agent not in machine.get("goal_first", ())]
+    return [account for account in accounts if not off_loop_host(account.key.host, account.key.agent, machine)]
+
+
+def stale_claim(accounts, machine, project, action, seat):
+    """A claimed seat a goal-first agent may not take, whose start reserved no Orca request yet: claim again."""
+    if not off_loop_host(seat.host, seat.route.split("/")[0], machine):
+        return False
+    request = worker_request(accounts, request_key(project, action, seat=seat))
+    return accounts.check_state(f"worker_start:{retry_id(request)}")["result"] is None
 
 
 def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title, request):
@@ -184,6 +194,8 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
         goal_first, operation, brief = "operation" in saved, saved.get("operation"), saved.get("brief", brief)
     else:
         goal_first = agent in machine.get("goal_first", ())
+        if goal_first and off_loop_host(seat.host, agent, machine):
+            raise OrcaError(f"{agent} starts with /goal only on the loop host, not on {seat.host}")
         operation = launch_operation(issued, int(time() * 1000)) if goal_first else None
         if goal_first:
             brief = goal_first_brief(brief, launch_dispatch(issued), run)
@@ -195,8 +207,9 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
         prior = accounts.check_state(key)["result"]
         if prior is None:
             accounts.record_check(key, intent | {"checked_at": time()})
-        elif any(prior[name] != value for name, value in intent.items()):
-            raise OrcaError("this worker request already reserved a different seat; retry the request")
+        elif {name: value for name, value in prior.items() if name != "checked_at"} != intent:
+            # Another caller won the reservation, perhaps with the other way of starting; the retry replays it.
+            raise OrcaError("this worker request already reserved a different seat or way of starting; retry it")
 
     try:
         started = orca.start_worker(

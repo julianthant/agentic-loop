@@ -75,7 +75,10 @@ def route_arg(value):
 def relay(args):
     """Rerun this command in a plain terminal: Orca lets no agent's terminal act as the loop's, which a start must."""
     # The plain terminal has neither this directory nor this environment, so the checkout and tracking travel as arguments.
-    command = [sys.executable, str(Path(sys.argv[0]).resolve()), *sys.argv[1:],
+    # A verb that read its session from FLEET_ variables names them in relay_session, so they travel as options.
+    session = [part for name, flag in getattr(args, "relay_session", ()) if getattr(args, name) is not None
+               for part in (flag, str(getattr(args, name)))]
+    command = [sys.executable, str(Path(sys.argv[0]).resolve()), *sys.argv[1:], *session,
                "--project", str(args.project.resolve()), "--tracking", args.tracking]
     code, output = Orca(environment="local").terminal_output(["sh", "-c", 'exec "$@" 2>&1', "fleet", *command], RELAY_TIMEOUT)
     print(output, end="", file=sys.stdout if code == 0 else sys.stderr)
@@ -156,15 +159,17 @@ def start(c, number, route=None, host=None):
         raise Waiting(reason)
     # A start needs its own claim token, as the loop's do: the card's claim and Orca's request key carry it.
     # A rerun after a crash reuses the claim on the card, so Orca replays the first worker.
+    action = Action("start", number, "coder", 0, ticket.tier)
     seat = actions.claimed_seat(info.agent, c.accounts.list_accounts(), ticket.tier)
     if seat is not None and seat.host not in c.project.hosts:
         raise Refused("this ticket's start is already claimed on a host the project no longer names")
     if seat is None or host not in (None, seat.host) or (
+            actions.stale_claim(c.accounts, c.machine, c.project, action, seat)) or (
             route is not None and route != seat.route and
             account_route(route, c.machine["limits"].get(seat.account, {})) != seat.route):
         seat = replace(pick(c, ticket.tier, info.kind, override=route, hosts=(host,) if host else tuple(c.project.hosts)),
                        claim=secrets.token_hex(6))
-    actions.start(c.tracking, c.orca(seat.host), c.accounts, c.project, info, seat, Action("start", number, "coder", 0, ticket.tier),
+    actions.start(c.tracking, c.orca(seat.host), c.accounts, c.project, info, seat, action,
                   run=require_run(c.accounts), machine=c.machine)
     lease = coder_lease(c, number)
     return {"issue": number, "route": lease.session.route, "account": lease.session.account, "dispatch": lease.session.dispatch,

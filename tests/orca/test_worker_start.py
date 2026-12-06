@@ -140,9 +140,19 @@ class GoalFirstLaunchTest(unittest.TestCase):
                 self.start(runner)
             self.assertTrue(caught.exception.refused)
             self.assertEqual(runner.calls[2][1:5], ["terminal", "close", "--terminal", "t1"])
+        live = ok({"terminal": {"connected": True}})
         with self.assertRaisesRegex(OrcaError, "closing it failed") as caught:
-            self.start(Runner(grok(), launch("unconfirmed"), fail("terminal_handle_stale")))
+            self.start(Runner(grok(), launch("unconfirmed"), fail("runtime_timeout"), live))
         self.assertFalse(caught.exception.refused)
+
+    def test_a_replayed_launch_whose_terminal_is_already_gone_frees_a_new_launch(self):
+        # Orca closed it earlier but the close reply was lost: the replay's close and show find the handle stale.
+        for show in (fail("terminal_handle_stale"), ok({"terminal": {"connected": False}})):
+            runner = Runner(grok(), launch("unconfirmed"), fail("terminal_handle_stale"), show)
+            with self.subTest(show=show), self.assertRaisesRegex(OrcaError, "it is closed") as caught:
+                self.start(runner)
+            self.assertTrue(caught.exception.refused)
+            self.assertEqual(runner.calls[3][1:5], ["terminal", "show", "--terminal", "t1"])
 
     def test_a_chat_launch_has_no_terminal_to_lease(self):
         with self.assertRaisesRegex(OrcaError, "one agent terminal"):

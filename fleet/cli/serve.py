@@ -42,7 +42,7 @@ def projects_at(roots):
         projects[repo] = Project(
             create_roadmap(root) / "project.sqlite3", config["board"], config["base_branch"],
             config["task_ci_workflow"], config["release_workflow"], config["staging_branch"],
-            config["production_branch"],
+            config["production_branch"], config.get("pr_ci_workflow"),
         )
     return projects, configs
 

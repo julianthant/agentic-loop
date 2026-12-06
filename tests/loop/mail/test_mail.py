@@ -136,6 +136,16 @@ class MailTest(TestCase):
         self.check()
         self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m1", "m2"])
 
+    def test_a_failed_store_write_skips_the_relay_pass(self):
+        self.check(message("m1", "question"))
+        forward_id = self.store.list_decisions()[0].forward_id
+        add = self.store.add
+        self.store.add = lambda decision: (_ for _ in ()).throw(AccountsStoreError("database is locked"))
+        self.check(message("a1", "status", thread=forward_id, body="Yes"), message("m2", "question"))
+        self.assertEqual(self.calls("reply"), [])
+        self.assertEqual(len(self.store.list_decisions()), 1)
+        self.store.add = add
+
     def test_an_answer_for_a_finished_sender_leaves_the_list(self):
         self.check(message("m1", "question"))
         forward_id = self.store.list_decisions()[0].forward_id

@@ -5,7 +5,7 @@ import { Heading, Mark, Panel, Tabs, cn } from './components/ui.tsx'
 import { remaining, strays, type Row } from './lib/model.ts'
 import { build, type Model } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
-import { AccountsButton, CiPanel, LoopButton, nextRead } from './panels.tsx'
+import { CiPanel, LoopButton, nextRead } from './panels.tsx'
 import { UsageButton } from './usage.tsx'
 
 const link = (row: Row) => (row.html_url ? <a className="hover:underline" href={row.html_url}>#{row.number}</a> : <>#{row.number}</>)
@@ -88,7 +88,6 @@ export default function App() {
             </span>
             <LoopButton loop={store.loop} error={errors.loop} now={now} onCheck={() => void check('loop')} />
             <UsageButton accounts={store.accounts} loop={store.loop} now={now} />
-            <AccountsButton accounts={store.accounts} error={errors.accounts} onCheck={() => void check('accounts')} />
           </div>
         </div>
         {m && <Counts m={m} open={remaining(rows ?? [])} lost={lost.length} />}

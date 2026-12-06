@@ -323,7 +323,7 @@ class PickSeatTests(unittest.TestCase):
         self.assertEqual(
             pick_seat("custom", "backend", "coder", {"custom": [gemini]}, [stale_and_claude_exhausted], (),
                       now=NOW).wait_reasons,
-            (f"{gemini}: usage source unavailable",),
+            (f"{gemini}: usage stale: 0m",),
         )
         self.assertEqual(
             pick_seat("custom", "backend", "coder", {"custom": [ag_claude]}, [stale_and_claude_exhausted], (),

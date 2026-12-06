@@ -89,7 +89,7 @@ assert.deepEqual(thresholds(check).map((t) => [t.account, t.moves.map((m) => m.i
 assert.deepEqual(thresholds(null), [])
 
 // Agents sort by used share; an agent shows its least-used available account.
-const A = (agent: string, account: string, available: boolean, used: number, resets_at: number | null = null) =>
+const Acct = (agent: string, account: string, available: boolean, used: number, resets_at: number | null = null) =>
   U({ key: { host: 'h', agent, account }, available, windows: [{ name: '5h', used_percent: used, resets_at }] })
-assert.deepEqual(byAgent([A('codex', 'a', true, 20), A('claude', 'b', false, 5), A('claude', 'c', true, 90, 500), A('claude', 'd', true, 60, 300)], 100)
+assert.deepEqual(byAgent([Acct('codex', 'a', true, 20), Acct('claude', 'b', false, 5), Acct('claude', 'c', true, 90, 500), Acct('claude', 'd', true, 60, 300)], 100)
   .map((g) => [g.agent, g.used, g.reset]), [['claude', 60, 300], ['codex', 20, null]])

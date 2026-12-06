@@ -10,6 +10,7 @@ import json
 from time import time
 from uuid import uuid4
 
+from fleet.accounts.usage import sign_in_refused
 from fleet.orca import OrcaError
 from fleet.store import Decision
 from fleet.store.accounts import AccountsStoreError
@@ -49,7 +50,7 @@ def sort_mail(message, forward_ids):
     return "drop"
 
 
-def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB):
+def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, on_sign_in=None):
     """Read one batch, record it, then do every forward and relay the store still owes."""
     # Orca marks a batch handled when it is read; the read key stays open until the batch is
     # stored, so a crash in between replays the same batch on the next check.
@@ -66,6 +67,10 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB):
                                    message.get("body") or "", now()))
             elif pile == "answer":
                 store.record_answer(message["thread_id"], message.get("body") or "")
+            elif (on_sign_in and message.get("type") == "escalation"
+                  and isinstance(dispatch := _payload(message).get("dispatchId"), str) and dispatch
+                  and sign_in_refused(f"{message.get('subject', '')}\n{message.get('body', '')}")):
+                on_sign_in(dispatch)
             else:
                 log(f"fleet loop: mail {message.get('id')} ({message.get('type')} from {_sender(message)}): dropped")
         except Exception as error:  # one message's failure never loses the rest of the batch

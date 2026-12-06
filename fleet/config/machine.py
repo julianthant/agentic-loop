@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fleet.config.project import ConfigError, read_toml
 
+WSL_HOST = "wsl"
 CONFIG_DIR_VARIABLE = "FLEET_CONFIG_DIR"
 
 # A route is "agent/model/effort" (Antigravity effort is "-"); tiers run in order and so do the routes inside a tier.
@@ -131,7 +132,7 @@ def load_machine(environ=os.environ):
         raise ConfigError(f"{path}: 'loop.paused' must be a boolean")
     accounts = config.get("accounts", {})
     local_host = accounts.get("local_host", "local")
-    if not isinstance(local_host, str) or not local_host.strip():
+    if not isinstance(local_host, str) or not local_host.strip() or local_host == WSL_HOST:
         raise ConfigError(f"{path}: 'accounts.local_host' must name the local host")
     hosts = config.get("hosts", {})
     environments = {"local"}
@@ -139,6 +140,11 @@ def load_machine(environ=os.environ):
         key = f"hosts.{name}"
         if name == local_host:
             raise ConfigError(f"{path}: '{key}' is the local host and cannot have a remote mapping")
+        if name == WSL_HOST:
+            cap = target.get("test_slots", 0) if isinstance(target, dict) else None
+            if type(cap) is not int or cap < 0:
+                raise ConfigError(f"{path}: '{key}.test_slots' must be a nonnegative integer")
+            continue
         environment = target.get("environment") if isinstance(target, dict) else None
         if (not isinstance(environment, str) or not environment.isprintable() or environment != environment.strip()
                 or environment.casefold() in environments):
@@ -147,6 +153,15 @@ def load_machine(environ=os.environ):
         alias = target.get("ssh_alias")
         if alias is not None and (not isinstance(alias, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", alias)):
             raise ConfigError(f"{path}: '{key}.ssh_alias' must be an SSH host alias")
+    accounts = accounts.copy()
+    for name, account in tuple(accounts.items()):
+        account_hosts = account.get("hosts") if isinstance(account, dict) else None
+        if isinstance(account_hosts, list) and WSL_HOST in account_hosts:
+            shared_hosts = [host for host in account_hosts if host != WSL_HOST]
+            if shared_hosts:
+                accounts[name] = {**account, "hosts": shared_hosts}
+            else:
+                del accounts[name]
     return {
         "tiers": tiers,
         "roles": roles,
@@ -161,6 +176,8 @@ def load_machine(environ=os.environ):
 def orca_target(machine, host):
     if host == machine["accounts"].get("local_host", "local"):
         return {"environment": "local"}
+    if host == WSL_HOST:
+        raise ConfigError("WSL is a test host")
     target = machine.get("hosts", {}).get(host)
     if target is None:
         raise ConfigError(f"unknown host {host!r}; configure hosts.{host}.environment in machine config")

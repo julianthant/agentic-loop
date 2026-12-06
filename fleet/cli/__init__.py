@@ -1,9 +1,12 @@
 """Owns the fleet command and its verbs."""
 
+import os
+import sys
 from argparse import ArgumentParser
 from pathlib import Path
 
 from fleet.cli import lease
+from fleet.orca.advisor import ADVISOR_MARKER
 
 
 def main(argv=None):
@@ -27,20 +30,21 @@ def main(argv=None):
     from fleet.cli import ticket
 
     ticket.add_parser(verbs)
-    from fleet.cli import ask, track, watch
+    from fleet.cli import ask, test_slot, track, watch
 
-    for verb in (track, watch, ask):
+    for verb in (track, watch, ask, test_slot):
         verb.add_parser(verbs)
-    from fleet.cli import audit, plan, reroute, restart, start, ticket_check
+    from fleet.cli import audit, plan, release, reroute, restart, start, ticket_check
 
-    for verb in (start, restart, reroute, plan, audit, ticket_check):
+    for verb in (start, restart, reroute, release, plan, audit, ticket_check):
         verb.add_parser(verbs)
     from fleet.cli import handoff
 
     handoff.add_parser(verbs)
 
-    from fleet.cli import review, verdict
+    from fleet.cli import advise, review, verdict
 
+    advise.add_parser(verbs)
     review.add_parser(verbs)
     verdict.add_parser(verbs)
     from fleet.cli import cleanup, close_spawned, finish
@@ -51,14 +55,25 @@ def main(argv=None):
 
     install.add_parser(verbs)
     args = parser.parse_args(argv)
+    cwd = Path.cwd()
+    if os.environ.get("FLEET_ROLE") == "advisor" or any(
+        (path / ADVISOR_MARKER).is_file() for path in (cwd, *cwd.parents)
+    ):
+        heartbeat = args.verb == "lease" and args.role == "advisor"
+        diagnosis = args.verb == "verdict" and args.verdict == "DIAGNOSIS"
+        if not (heartbeat or diagnosis):
+            print("fleet: an advisor is read-only. Use fleet lease update or fleet verdict DIAGNOSIS.", file=sys.stderr)
+            return 1
     if hasattr(args, "run_install"):
         return args.run_install(args)
     if hasattr(args, "run_control"):
         return args.run_control(args)
-    if args.verb in ("review", "verdict"):
+    if args.verb in ("advise", "review", "verdict"):
         return getattr(args, f"run_{args.verb}")(args)
     if args.verb in ("track", "watch", "ask", "finish", "cleanup"):
         return getattr(args, f"run_{args.verb}")(args)
+    if args.verb == "test-slot":
+        return args.run_test_slot(args)
     if args.verb == "close-spawned":
         return args.run_close_spawned(args)
     if args.verb == "serve":

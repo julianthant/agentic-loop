@@ -112,6 +112,22 @@ seat = { sessions = { gemini = 2, claude = 1, gpt = 0 } }
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "hosts.build.environment"):
                 self.load("[hosts.build]\n" + invalid)
 
+    def test_wsl_config_without_orca_environment_and_without_coding_accounts(self):
+        config = self.load("""
+            [hosts.wsl]
+            test_slots = 2
+            [accounts.wsl-only]
+            hosts = ["wsl"]
+            [accounts.shared]
+            hosts = ["local", "wsl"]
+        """)
+        self.assertEqual(config["hosts"]["wsl"]["test_slots"], 2)
+        self.assertNotIn("wsl-only", config["accounts"])
+        self.assertEqual(config["accounts"]["shared"]["hosts"], ["local"])
+        for invalid in ("-1", "true", '"2"'):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "hosts.wsl.test_slots"):
+                self.load(f"[hosts.wsl]\ntest_slots = {invalid}")
+
     def test_folder_defaults_to_home_config(self):
         from fleet.config.machine import config_dir
 

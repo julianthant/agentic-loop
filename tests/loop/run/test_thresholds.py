@@ -4,7 +4,7 @@ from fleet.loop.run.inputs import read_ticket
 from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
-from .support import MACHINE, REPO, ROUTE, LoopCase, row
+from .support import MACHINE, REPO, ROUTE, LoopCase, quiet_pull, row
 
 LIMITS = {"acct-plus": {"one_session": {"session": 85, "weekly_above": 90}}}
 
@@ -14,7 +14,7 @@ class ThresholdMoveTests(LoopCase):
         super().setUp()
         self.loop = Loop([self.project], self.tracking, self.orcas, self.accounts, {**MACHINE, "limits": LIMITS},
                          run="run_fleet", clock=self.clock, jobs=self.jobs, log=self.logs.append,
-                         read_usage=self.read_usage)
+                         read_usage=self.read_usage, pull=quiet_pull)
         self.tracking.rows = [row(1, status="In Progress"), row(2, status="In Progress")]
         self.lease(1, age=300)
         self.lease(2, age=60)

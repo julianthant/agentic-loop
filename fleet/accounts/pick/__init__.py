@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from time import time
 
-from fleet.store.accounts import AccountKey, stale_reason
+from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey, stale_reason
 
 LEASE_DEAD_AGE = 15 * 60
 WINDOW_NAMES = {"session": "5-hour", "weekly": "weekly"}
@@ -31,17 +31,19 @@ def pick_seat(
     host=None, coder_route=None, override=None,
 ):
     """Return a seat, a wait with reasons, or an empty result for UI review."""
-    if role not in {"coder", "reviewer"}:
-        raise ValueError("Seat role must be coder or reviewer")
+    if role not in {"coder", "reviewer", "advisor"}:
+        raise ValueError("Seat role must be coder, reviewer or advisor")
     ui = kind.casefold() == "ui"
     if ui and role == "reviewer":
         return SeatPick()
     coder_model = None
-    if role == "reviewer":
+    if role in {"reviewer", "advisor"}:
         if coder_route is None:
-            raise ValueError("Reviewer seat choice requires the coder route")
+            raise ValueError("Reviewer or advisor seat choice requires the coder route")
         coder_model = coder_route.split("/")[1]
 
+    if role == "coder" and tier == "top":
+        return SeatPick(wait_reasons=("the top tier only advises: no coder starts on it",))
     routes = (override,) if override is not None else tiers.get(tier, ())
     if ui and override is None:
         routes = tuple(route for route in routes if route.startswith("claude/"))
@@ -75,6 +77,8 @@ def pick_seat(
 
 def account_limit(account, route, now):
     """Why a lease's account is at its limit for the route's model family (a hold or a 100% window), or None."""
+    if account.reason == SIGN_IN_REQUIRED:
+        return SIGN_IN_REQUIRED
     if account.quota_until is not None and now < account.quota_until:
         return "quota hold"
     windows = _windows_for_family(account.windows, model_family(route))[0]
@@ -126,6 +130,8 @@ def _windows_for_family(windows, family):
 
 
 def _availability_blocker(account, route_windows, scoped, now):
+    if account.reason == SIGN_IN_REQUIRED:
+        return SIGN_IN_REQUIRED
     if account.quota_until is not None and now < account.quota_until:
         return "quota hold"
     if any(window.exhausted(now) for window in route_windows):

@@ -17,6 +17,10 @@ MACHINE = {"tiers": {"normal": [ROUTE], "hard": ["claude/opus/medium"]}, "limits
 REPO = "example-org/example-app"
 
 
+def quiet_pull(path, branch):
+    return "up to date"
+
+
 class Clock:
     def __init__(self, now):
         self.now = now
@@ -30,10 +34,14 @@ class FakeTracking:
 
     def __init__(self, rows):
         self.rows = rows
+        self.lookup_rows = []
         self.cards = []
 
     def issues(self, repo):
         return self.rows
+
+    def issues_by_prefix(self, repo, prefix):
+        return [row for row in self.rows + self.lookup_rows if row["title"].startswith(prefix)]
 
     def write_card(self, repo, number, field, value):
         self.cards.append((number, field, value))
@@ -70,7 +78,7 @@ class LoopCase(unittest.TestCase):
         self.addCleanup(self.jobs.wait, 5)  # runs after a test releases its hanging job, before the folder goes
         self.loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE,
                          run="run_fleet", clock=self.clock, jobs=self.jobs, log=self.logs.append,
-                         read_usage=self.read_usage)
+                         read_usage=self.read_usage, pull=quiet_pull)
 
     def read_usage(self):
         """Stands in for the just-in-time Orca read; the seeded store is what Orca shows now."""

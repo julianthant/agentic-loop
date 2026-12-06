@@ -7,6 +7,7 @@ from dataclasses import astuple, dataclass
 from time import time
 
 USAGE_MAX_AGE = 15 * 60  # an Orca reading older than this is treated as a failed read
+SIGN_IN_REQUIRED = "sign-in required"
 
 
 @dataclass(frozen=True)
@@ -68,11 +69,17 @@ class AccountsStore:
                         stale INTEGER NOT NULL DEFAULT 1,
                         quota_until REAL,
                         quota_held_at REAL,
+                        sign_in_held_at REAL,
                         PRIMARY KEY (host, agent, account)
                     )
                 """)
-                if "quota_held_at" not in {row[1] for row in connection.execute("PRAGMA table_info(accounts)")}:
-                    connection.execute("ALTER TABLE accounts ADD COLUMN quota_held_at REAL")
+                columns = _columns(connection)
+                additions = {"quota_held_at", "sign_in_held_at"} - columns
+                if additions:
+                    connection.execute("BEGIN IMMEDIATE")
+                    for column in sorted(additions - _columns(connection)):
+                        connection.execute(f"ALTER TABLE accounts ADD COLUMN {column} REAL")
+                    connection.commit()
                 connection.execute("""
                     CREATE TABLE IF NOT EXISTS account_check (
                         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -176,6 +183,19 @@ class AccountsStore:
             rows = connection.execute("SELECT * FROM accounts ORDER BY host, agent, account").fetchall()
         return [_account_usage(row, now) for row in rows]
 
+    def record_sign_in_hold(self, key, *, now=None):
+        now = time() if now is None else now
+        with self._connect() as connection:
+            connection.execute(
+                """UPDATE accounts SET sign_in_held_at = MAX(COALESCE(sign_in_held_at, ?), ?)
+                   WHERE (host, agent, account) = (?, ?, ?)""",
+                (now, now, *astuple(key)),
+            )
+
+
+def _columns(connection):
+    return {row[1] for row in connection.execute("PRAGMA table_info(accounts)")}
+
 
 def _last_checked_at(connection):
     row = connection.execute("SELECT checked_at FROM account_check WHERE singleton = 1").fetchone()
@@ -195,12 +215,13 @@ def _record_reading(connection, key, reading, now):
     if reading is not None:
         connection.execute(
             """
-            UPDATE accounts SET observed_at = ?, windows = ?, stale = 0
+            UPDATE accounts SET observed_at = ?, windows = ?, stale = 0,
+                sign_in_held_at = CASE WHEN sign_in_held_at < ? THEN NULL ELSE sign_in_held_at END
             WHERE (host, agent, account) = (?, ?, ?) AND (observed_at IS NULL OR observed_at <= ?)
             """,
             (
                 reading.observed_at, json.dumps([astuple(window) for window in reading.windows]),
-                *identity, reading.observed_at,
+                reading.observed_at, *identity, reading.observed_at,
             ),
         )
         if not any(window.exhausted(now) for window in reading.windows):
@@ -218,7 +239,9 @@ def _account_usage(row, now):
     windows = tuple(UsageWindow(*window) for window in json.loads(row["windows"]))
     quota_until = row["quota_until"]
     reason = None
-    if quota_until is not None and now < quota_until:
+    if row["sign_in_held_at"] is not None:
+        reason = SIGN_IN_REQUIRED
+    elif quota_until is not None and now < quota_until:
         reason = "quota hold"
     elif any(window.exhausted(now) for window in windows):
         reason = "quota exhausted"

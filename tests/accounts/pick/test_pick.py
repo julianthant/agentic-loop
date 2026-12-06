@@ -39,6 +39,8 @@ class PickSeatTests(unittest.TestCase):
                 ("reviewer", "UI", claude, None),
             )
             for role, kind, coder_route, expected in cases:
+                if tier == "top" and role == "coder":
+                    continue  # the top tier only advises: test_no_coder_starts_on_the_top_tier
                 with self.subTest(tier=tier, role=role, kind=kind):
                     result = pick_seat(
                         tier, kind, role, DEFAULT_TIERS, accounts, (), now=NOW,

@@ -4,11 +4,11 @@ from dataclasses import astuple, dataclass, field
 from time import time
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 CREATE_LEASES = """
 CREATE TABLE leases (
     issue INTEGER NOT NULL CHECK (issue > 0),
-    role TEXT NOT NULL CHECK (role IN ('coder', 'reviewer')),
+    role TEXT NOT NULL CHECK (role IN ('coder', 'reviewer', 'advisor')),
     repository TEXT NOT NULL,
     stage TEXT NOT NULL,
     "commit" TEXT,
@@ -46,6 +46,24 @@ SPAWNED_SCHEMA = (
     BEGIN
         UPDATE spawned SET done = 1 WHERE issue = OLD.issue AND dispatch = OLD.dispatch;
         DELETE FROM spawned WHERE issue = OLD.issue AND OLD.role = 'coder';
+    END""",
+)
+
+
+TEST_SLOTS_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS test_slots (
+        issue INTEGER PRIMARY KEY,
+        taken_at REAL NOT NULL
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS delete_coder_test_slot AFTER DELETE ON leases
+    WHEN OLD.role = 'coder'
+    BEGIN
+        DELETE FROM test_slots WHERE issue = OLD.issue;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS replace_coder_test_slot AFTER UPDATE OF dispatch, terminal ON leases
+    WHEN OLD.role = 'coder' AND (OLD.dispatch != NEW.dispatch OR OLD.terminal != NEW.terminal)
+    BEGIN
+        DELETE FROM test_slots WHERE issue = OLD.issue;
     END""",
 )
 
@@ -104,9 +122,16 @@ def open_project(path, *, clock=time):
                 if version == 0:
                     connection.execute(CREATE_LEASES)
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                elif version == 1:
+                    # Version 2 adds the advisor role; SQLite cannot alter a CHECK, so the table is rebuilt.
+                    connection.execute("ALTER TABLE leases RENAME TO leases_v1")
+                    connection.execute(CREATE_LEASES)
+                    connection.execute("INSERT INTO leases SELECT * FROM leases_v1")
+                    connection.execute("DROP TABLE leases_v1")
+                    connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 elif version != SCHEMA_VERSION:
                     raise StoreError(f"Unsupported project database schema version {version}.")
-                for statement in SPAWNED_SCHEMA:
+                for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA):
                     connection.execute(statement)
             yield ProjectStore(connection, clock)
     except sqlite3.Error as error:
@@ -179,6 +204,18 @@ class ProjectStore:
                 astuple(session),
             )
 
+    def restart_session(self, lease, session):
+        """Transfer a lease only while the worker being replaced still owns it."""
+        with self._connection:
+            result = self._connection.execute(
+                """UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?,
+                       restarts = restarts + 1, updated_at = ?, prompted_at = NULL
+                   WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ? AND restarts = ?""",
+                (*astuple(session), self._clock(), lease.issue, lease.role, lease.session.dispatch,
+                 lease.session.terminal, lease.restarts),
+            )
+            return result.rowcount == 1
+
     def _record_spawned(self, issue, session, owner):
         # This write is in the same transaction as the spawned lease's open or replacement.
         self._connection.execute(
@@ -203,9 +240,47 @@ class ProjectStore:
             (previously,),
         )
 
-    def delete_lease(self, issue, role):
+    def delete_lease(self, issue, role, *, session=None):
+        match = "issue = ? AND role = ?"
+        values = (issue, role)
+        if session is not None:
+            match += " AND dispatch = ? AND terminal = ?"
+            values += (session.dispatch, session.terminal)
         with self._connection:
-            self._connection.execute("DELETE FROM leases WHERE issue = ? AND role = ?", (issue, role))
+            return self._connection.execute(f"DELETE FROM leases WHERE {match}", values).rowcount == 1
+
+    def expire_test_slots(self, cutoff):
+        with self._connection:
+            self._connection.execute(
+                """DELETE FROM test_slots WHERE issue IN (
+                    SELECT issue FROM leases WHERE role = 'coder' AND updated_at <= ?
+                )""",
+                (cutoff,),
+            )
+
+    def list_test_slots(self):
+        return [dict(row) for row in self._connection.execute(
+            """SELECT repository, leases.issue, taken_at FROM test_slots
+            JOIN leases ON leases.issue = test_slots.issue AND role = 'coder'
+            ORDER BY taken_at, leases.issue"""
+        )]
+
+    def change_test_slot(self, issue, *, action, owner, capacity, cutoff):
+        with self.owned_lease(issue, "coder", **owner):
+            if action == "release":
+                self._connection.execute("DELETE FROM test_slots WHERE issue = ?", (issue,))
+                return True
+            lease = self._connection.execute(
+                "SELECT updated_at FROM leases WHERE issue = ? AND role = 'coder'", (issue,)
+            ).fetchone()
+            if lease["updated_at"] <= cutoff:
+                raise SessionMismatch("The coder lease has expired.")
+            existing = self._connection.execute("SELECT 1 FROM test_slots WHERE issue = ?", (issue,)).fetchone()
+            if capacity:
+                self._connection.execute(
+                    "INSERT OR IGNORE INTO test_slots (issue, taken_at) VALUES (?, ?)", (issue, self._clock())
+                )
+            return capacity or existing is not None
 
     def list_leases(self):
         rows = self._connection.execute("SELECT * FROM leases ORDER BY issue, role").fetchall()

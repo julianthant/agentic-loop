@@ -137,7 +137,8 @@ def fix_count(comments, tier):
 
 def move_tier(repo, number, tier, tiers, owner):
     order = list(tiers)
-    if tier in order and order.index(tier) + 1 < len(order):
+    # The top tier only advises (fleet advise), so a coder is never handed up to it.
+    if tier in order and order.index(tier) + 1 < len(order) and order[order.index(tier) + 1] != "top":
         following = order[order.index(tier) + 1]
         print(f"#{number} has {FIX_LIMIT} FIX verdicts on tier {tier}: it moves to tier {following}. "
               f"Hand off to a {following} route ({', '.join(tiers[following])}); start no reviewer.")

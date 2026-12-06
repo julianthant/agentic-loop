@@ -10,7 +10,7 @@ from fleet.orca.fake import FakeOrca
 from fleet.store import DecisionsStore
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
-from .support import MACHINE, REPO, LoopCase, row
+from .support import MACHINE, REPO, LoopCase, quiet_pull, row
 
 
 class CrashAfterStart(FakeOrca):
@@ -116,6 +116,13 @@ class StartTest(LoopCase):
         self.assertTrue(result["actions"][0]["state"].startswith("waiting: "))
         self.assertEqual(self.orcas["mac"].workers, [])
 
+    def test_a_top_tier_ticket_never_starts_a_coder(self):
+        self.loop.machine = MACHINE | {"tiers": {**MACHINE["tiers"], "top": ["claude/opus/medium"]}}
+        self.tracking.rows = [row(body="Tier: top")]
+        [action] = self.check()["actions"]
+        self.assertEqual(action["state"], "waiting: the top tier only advises: no coder starts on it")
+        self.assertEqual((self.orcas["mac"].workers, self.tracking.cards), ([], []))
+
     def test_an_unknown_tier_waits_and_names_the_tiers(self):
         self.tracking.rows = [row(body="Tier: operator live run")]
         [action] = self.check()["actions"]
@@ -204,7 +211,7 @@ class HostTest(LoopCase):
 class ForceCheckTest(LoopCase):
     def test_a_force_check_runs_before_the_interval(self):
         loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet", log=self.logs.append,
-                    read_usage=self.read_usage)
+                    read_usage=self.read_usage, pull=quiet_pull)
         stop = threading.Event()
         runner = threading.Thread(target=loop.run, args=(stop,), kwargs={"poll": 0.01})
         runner.start()
@@ -275,7 +282,9 @@ class SweepTest(LoopCase):
         for name in (".work/evidence/f/l/a.png", ".work/stray.txt"):
             (self.dir / name).parent.mkdir(parents=True, exist_ok=True)
             (self.dir / name).write_text("x")
-        self.tracking.rows[:] = [{**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"}]
+        self.tracking.lookup_rows = [
+            {**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"},
+        ]
         self.check()  # the scan runs as a job; the next check reports what it found
         record = next(r for r in self.check()["actions"] if r["kind"] == "sweep")
         self.assertEqual((record["removed"], record["strays"]), ([".work/evidence/f/l"], [".work/stray.txt"]))
@@ -286,8 +295,10 @@ class SweepTest(LoopCase):
     def test_a_removal_is_reported_even_when_a_later_scan_finishes_before_the_check_reads(self):
         project = Project(REPO, self.dir, self.project.database, "main", {"mac": "/checkouts/mac"}, ".work")
         (self.dir / ".work/evidence/f/l").mkdir(parents=True)
-        rows = [{**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"}]
-        self.loop._sweep_job(project, rows, 1_800_000_000)
-        self.loop._sweep_job(project, rows, 1_800_000_000)  # the empty second scan must not hide the first
-        record = self.loop._sweep(project, rows, 1_800_000_000)
+        self.tracking.lookup_rows = [
+            {**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"},
+        ]
+        self.loop._sweep_job(project, 1_800_000_000)
+        self.loop._sweep_job(project, 1_800_000_000)  # the empty second scan must not hide the first
+        record = self.loop._sweep(project, 1_800_000_000)
         self.assertEqual(record["removed"], [".work/evidence/f/l"])

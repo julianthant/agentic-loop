@@ -102,7 +102,8 @@ class FakeTracking:
 
 class FakeOrca:
     def __init__(self, fail_send=False):
-        self.starts, self.sent, self.calls = [], [], []
+        self.starts, self.sent, self.calls, self.stopped = [], [], [], []
+        self.mail = {}
         self.fail_send = fail_send
 
     def __call__(self, **_):
@@ -114,10 +115,19 @@ class FakeOrca:
         number = len({entry["request"] for entry in self.starts})
         return {"dispatch": f"ctx_reviewer{number}", "terminal": f"pane-reviewer{number}"}
 
+    def stop_worker(self, dispatch, *, terminal=None):
+        self.stopped.append(dispatch)
+
     def send_text(self, terminal, text):
         if self.fail_send:
             raise OrcaError("terminal gone")
         self.sent.append((terminal, text))
+
+    def send_mail(self, *, request, **message):
+        if self.fail_send:
+            raise OrcaError("terminal gone")
+        self.mail.setdefault(request, message)
+        return request
 
     def call(self, *args, **_):
         self.calls.append(args)
@@ -145,15 +155,20 @@ class CommandCase(unittest.TestCase):
             readings[AccountKey(**row["key"])] = UsageReading(time(), (*(UsageWindow(**w) for w in row["windows"]), *exhausted))
         store.record_pass(readings, now=time())
 
-    def invoke(self, *argv, dispatch="ctx_coder", terminal="pane-coder"):
+    def invoke(self, *argv, dispatch="ctx_coder", terminal="pane-coder", role=None):
         out, err = io.StringIO(), io.StringIO()
         env = SESSION | {"FLEET_DISPATCH_ID": dispatch, "ORCA_TERMINAL_HANDLE": terminal,
                          "FLEET_CONFIG_DIR": self.config}
+        if role:
+            env["FLEET_ROLE"] = role
         with (patch.dict(os.environ, env, clear=True), patch("fleet.cli.track.urlopen", self.tracking),
               patch("fleet.cli.review.check_accounts", self.read_usage),
-              patch("fleet.cli.review.Orca", self.orca), patch("fleet.cli.verdict.Orca", self.orca),
+              patch("fleet.cli.advise.check_accounts", self.read_usage),
+              patch("fleet.cli.review.Orca", self.orca), patch("fleet.cli.advise.Orca", self.orca),
+              patch("fleet.cli.verdict.Orca", self.orca),
               redirect_stdout(out), redirect_stderr(err)):
-            code = main([*argv, "--repo", REPO, "--issue", "14", *(("--db", "project.sqlite3") if argv[0] == "review" else ())])
+            db = str(Path(self.config) / "project.sqlite3")
+            code = main([*argv, "--repo", REPO, "--issue", "14", *(("--db", db) if argv[0] in ("review", "advise") else ())])
         return code, out.getvalue() + err.getvalue()
 
 
@@ -166,7 +181,7 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual(start["title"], "#14 reviewer · claude-sonnet-5-5")
         self.assertEqual((start["run"], start["account"]), ("run_fleet", "cl1"))
         self.assertIn("fleet verdict PUSH|FIX", start["brief"])
-        self.assertIn(f"FLEET_ISSUE=14 FLEET_ROLE=reviewer FLEET_DB={Path('project.sqlite3').absolute()}", start["brief"])
+        self.assertIn(f"FLEET_ISSUE=14 FLEET_ROLE=reviewer FLEET_DB={Path(self.config) / 'project.sqlite3'}", start["brief"])
         self.assertIn("fleet lease update`", start["brief"])
         row = self.tracking.lease("reviewer")
         self.assertEqual((row["commit"], row["stage"]), (SHA, "Reviewing"))
@@ -295,6 +310,14 @@ class ReviewCommandTest(CommandCase):
         [ask] = self.orca.calls
         self.assertEqual(ask, ("ask", "pane-coder", None))
         self.assertIn("decision", output)
+
+    def test_a_third_fix_on_hard_starts_nothing_and_asks_for_a_decision(self):
+        self.tracking.leases[0]["session"]["tier"] = "hard"
+        self.tracking.comments += [verdict("FIX", tier="hard")] * 3
+        code, output = self.invoke("review", SHA)
+        self.assertEqual((code, self.orca.starts), (3, []))
+        self.assertEqual(self.orca.calls[0][:2], ("orchestration", "ask"))
+        self.assertIsNone(self.tracking.lease("reviewer"))
 
 
 if __name__ == "__main__":

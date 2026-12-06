@@ -5,6 +5,7 @@ import { Heading, Mark, Panel, Tabs, cn } from './components/ui.tsx'
 import { remaining, strays, type Row } from './lib/model.ts'
 import { build, type Model } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
+import { span } from './lib/panels.ts'
 import { CiPanel, LoopButton, nextRead } from './panels.tsx'
 import { UsageButton } from './usage.tsx'
 
@@ -95,6 +96,20 @@ export default function App() {
       {error && <p role="alert" className="rounded-xl border border-you/50 bg-you-bg/30 p-4 text-sm">Could not load the roadmap. {error}</p>}
       {!repo && !error && <p role="status" className="text-sm text-muted-foreground">Loading the roadmap…</p>}
       {repo && !m && <p role={errors.issues ? 'alert' : 'status'} className="text-sm text-muted-foreground">{errors.issues ? `Could not load issues. ${errors.issues}` : 'Loading issues…'}</p>}
+      <Panel id="h-test-slots" title="WSL test slots" meta={store.testSlots ? `${store.testSlots.holders.length} / ${store.testSlots.capacity} in use` : undefined}>
+        {errors['test-slots'] ? <p role="alert" className="text-sm text-you">Could not load WSL test slots.</p>
+          : !store.testSlots ? <p role="status" className="text-sm text-muted-foreground">Loading test slots…</p>
+          : store.testSlots.holders.length > 0 ? (
+            <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+              {store.testSlots.holders.map((slot) => (
+                <li key={`${slot.repository}#${slot.issue}`}>
+                  <a className="hover:underline" href={`https://github.com/${slot.repository}/issues/${slot.issue}`}>{slot.repository}#{slot.issue}</a>
+                  <span className="ml-2 tabular-nums text-muted-foreground">{span(now - slot.taken_at)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="text-sm text-muted-foreground">{store.testSlots.capacity ? 'No slots in use.' : 'WSL testing is disabled.'}</p>}
+      </Panel>
       {repo && (
         <>
           <CiPanel runs={store.runs[repo]} info={info[repo]} error={errors.runs} />

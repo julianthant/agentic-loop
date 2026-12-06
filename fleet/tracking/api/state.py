@@ -5,6 +5,7 @@ from pathlib import Path
 from threading import Lock
 from time import time
 
+from fleet.config.machine import WSL_HOST
 from fleet.github.cards import CARD_FIELDS, CardFieldError
 from fleet.store import DecisionsStore, StoreError, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
@@ -35,11 +36,13 @@ class Project:
 
 
 class Tracking:
-    def __init__(self, projects, poller, *, card_writer=None, accounts_database=None):
+    def __init__(self, projects, poller, *, card_writer=None, accounts_database=None, test_slot_cap=0):
         self.projects = dict(projects)
         self.poller = poller
         self.events = Events()
         self.cards = Cards()
+        self.test_slot_cap = test_slot_cap
+        self.test_slot_lock = Lock()
         self.lease_locks = {repo: Lock() for repo in self.projects}
         self._check_locks = {kind: Lock() for kind in ("loop",)}
         self.card_writer = card_writer
@@ -74,6 +77,17 @@ class Tracking:
         if comments:
             data["comments"] = self.poller.comments(repo, number)
         return sample | {"data": data}
+
+    def lookup_issue(self, repo, field, value):
+        self.project(repo)
+        rows = self.poller.lookup_issue(repo, field, value)
+        if field == "prefix":
+            return rows
+        if not rows:
+            raise APIError(404, "Unknown issue")
+        if len(rows) != 1:
+            raise APIError(409, "Multiple issues have that exact title")
+        return rows[0]
 
     def issue_row(self, repo, number, row, details, leases, pulls, *, tracked=True):
         cards = [card for card in details.get("cards", []) if not card.get("isArchived")]
@@ -112,6 +126,8 @@ class Tracking:
             return [{"repository": name} | project.describe() for name, project in self.projects.items()]
         if route in {"accounts", "loop"}:
             return self.check_state(route)
+        if route == "test-slots":
+            return self.test_slots()
         if route == "status":
             return self.status()
         if route == "decisions":
@@ -146,12 +162,21 @@ class Tracking:
             for number, row in sample["data"].items()
         ]}
 
+    def test_slots(self, *, expire_before=None):
+        holders = []
+        for project in self.projects.values():
+            with open_project(project.database) as store:
+                if expire_before is not None:
+                    store.expire_test_slots(expire_before)
+                holders.extend(store.list_test_slots())
+        return {"capacity": self.test_slot_cap, "holders": holders}
+
     def check_state(self, kind):
         if self.accounts is None:
             return {"last_checked_at": None, "usage": []} if kind == "accounts" else {"request_id": 0, "pending": False, "result": None}
         if kind == "accounts":  # the last reading a pick took; reading never triggers a read
             return {"last_checked_at": self.accounts.last_checked_at(),
-                    "usage": [asdict(row) for row in self.accounts.list_accounts()]}
+                    "usage": [asdict(row) for row in self.accounts.list_accounts() if row.key.host != WSL_HOST]}
         return self.accounts.check_state(kind)
 
     def decision_list(self):
@@ -193,6 +218,10 @@ class Tracking:
             yield ("checks_health", None), {"error": "Check store unavailable"}
         else:
             yield ("checks_health", None), {"error": None}
+        try:
+            yield ("test-slots", None), self.test_slots()
+        except StoreError:
+            pass
         yield ("status", None), self.status(include_age=False, snapshots=snapshots)
 
     def status(self, *, include_age=True, snapshots=None):

@@ -17,6 +17,10 @@ def make(root, *paths):
         target.write_text("x")
 
 
+def lookup(rows):
+    return lambda prefix: [row for row in rows if row["title"].startswith(prefix)]
+
+
 class FinishMaterialTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -60,7 +64,7 @@ class FinishMaterialTest(unittest.TestCase):
                 {"title": "finish / new: x", "state": "closed", "closed_at": recent},
                 {"title": "finish / live: x", "state": "open"}]
         now = 1_800_000_000  # 2027-01-15T08:00:00Z
-        result = sweep(self.root, ".work", rows, now)
+        result = sweep(self.root, ".work", lookup(rows), now)
         self.assertEqual(result["removed"], [".work/evidence/finish/cleanup"])
         self.assertEqual(result["closed"], [".work/evidence/finish/cleanup", ".work/evidence/finish/new"])
         self.assertEqual(result["strays"], [".work/stray.log"])
@@ -72,16 +76,31 @@ class FinishMaterialTest(unittest.TestCase):
     def test_sweep_without_act_only_reports(self):
         make(self.root, ".work/evidence/finish/cleanup/a.png")
         rows = [{"title": TITLE, "state": "closed", "closed_at": OLD}]
-        result = sweep(self.root, ".work", rows, NOW, act=False)
+        result = sweep(self.root, ".work", lookup(rows), NOW, act=False)
         self.assertEqual((len(result["closed"]), result["removed"]), (1, []))
         self.assertTrue((self.root / ".work/evidence/finish/cleanup/a.png").exists())
+
+    def test_sweep_keeps_evidence_when_any_match_is_open_or_tracking_is_unavailable(self):
+        make(self.root, ".work/evidence/finish/cleanup/a.png", ".work/evidence/finish/unknown/b.png")
+
+        def matches(prefix):
+            if prefix == "finish / unknown:":
+                raise OSError("tracking lookup unavailable")
+            return [{"title": TITLE, "state": "closed", "closed_at": OLD},
+                    {"title": "finish / cleanup: follow-up", "state": "open"}]
+
+        result = sweep(self.root, ".work", matches, NOW)
+        self.assertEqual((result["closed"], result["removed"], result["errors"]),
+                         ([], [], ["tracking lookup unavailable"]))
+        self.assertTrue((self.root / ".work/evidence/finish/cleanup/a.png").exists())
+        self.assertTrue((self.root / ".work/evidence/finish/unknown/b.png").exists())
 
     def test_links_inside_the_project_do_not_redirect_a_deletion_either(self):
         make(self.root, ".work/evidence/other/cleanup/a.png", ".work/real-specs/finish.md")
         (self.root / ".work/evidence/finish").symlink_to(self.root / ".work/evidence/other")
         (self.root / ".work/specs").symlink_to(self.root / ".work/real-specs")
         rows = [{"title": TITLE, "state": "closed", "closed_at": OLD}]
-        self.assertEqual(len(sweep(self.root, ".work", rows, NOW)["errors"]), 1)
+        self.assertEqual(len(sweep(self.root, ".work", lookup(rows), NOW)["errors"]), 1)
         with self.assertRaises(OSError):
             remove_material(self.root, ".work", 7, TITLE, [])
         self.assertTrue((self.root / ".work/evidence/other/cleanup/a.png").exists())
@@ -94,7 +113,7 @@ class FinishMaterialTest(unittest.TestCase):
         (self.root / ".work/evidence").mkdir(parents=True)
         (self.root / ".work/evidence/finish").symlink_to(outside.name)
         rows = [{"title": TITLE, "state": "closed", "closed_at": OLD}]
-        result = sweep(self.root, ".work", rows, NOW)
+        result = sweep(self.root, ".work", lookup(rows), NOW)
         self.assertEqual((result["removed"], len(result["errors"])), ([], 1))
         with self.assertRaises(OSError):
             remove_material(self.root, ".work", 7, TITLE, [])

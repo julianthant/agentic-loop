@@ -10,6 +10,7 @@ from fleet.config.machine import DEFAULT_TIERS
 from fleet.loop.decide import Ticket
 
 TIMEOUT = 5
+LOOKUP_TIMEOUT = 30
 
 
 class TrackingError(RuntimeError):
@@ -28,10 +29,18 @@ class TrackingClient:
             raise TrackingError(f"tracking has no fresh issues for {repo}")
         return sample["data"]
 
+    def issues_by_prefix(self, repo, prefix):
+        rows = self._send("GET", "issue-lookup", {"repo": repo, "prefix": prefix}, timeout=LOOKUP_TIMEOUT)
+        if (not isinstance(rows, list)
+                or any(not isinstance(row, dict) or not isinstance(row.get("title"), str)
+                       or not row["title"].startswith(prefix) for row in rows)):
+            raise TrackingError(f"tracking returned invalid issue matches for {repo}")
+        return rows
+
     def write_card(self, repo, number, field, value):
         return self._send("POST", "cards", {"repo": repo, "number": number}, {"field": field, "value": value})
 
-    def _send(self, method, route, query, body=None):
+    def _send(self, method, route, query, body=None, *, timeout=TIMEOUT):
         request = Request(f"{self.url}/api/{route}?{urlencode(query)}", method=method,
                           data=None if body is None else json.dumps(body).encode())
         if body is not None:
@@ -39,7 +48,7 @@ class TrackingClient:
         if self.token:
             request.add_header("Authorization", f"Bearer {self.token}")
         try:
-            with self.opener(request, timeout=TIMEOUT) as reply:
+            with self.opener(request, timeout=timeout) as reply:
                 return json.loads(reply.read())
         except (OSError, ValueError) as error:
             raise TrackingError(f"tracking {method} {route}: {error}") from error
@@ -89,7 +98,9 @@ def ticket_kind(body):
 
 
 def unknown_tier(tier, tiers):
-    """Why a ticket on tier cannot start, or None when the tier is configured."""
+    """Why a ticket on tier cannot start, or None when the tier is configured and takes a coder."""
+    if tier == "top":
+        return "the top tier only advises: no coder starts on it"
     return None if tier in tiers else f"unknown tier {tier!r}; the tiers are {', '.join(tiers)}"
 
 

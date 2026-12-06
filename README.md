@@ -28,6 +28,8 @@ The [architecture rules and check commands](AGENTS.md) apply to each part. Ruff 
 
 Run `fleet serve PROJECT_ROOT [PROJECT_ROOT ...]` to serve GitHub data and lease state from
 one process. See the [tracking API](fleet/tracking/api/README.md) for setup, routes and the stream.
+Use `/api/issue-lookup` to read issue state by number or exact title, including issues outside the
+recent list.
 For a red workflow run, read its jobs through `/api/jobs` and the first matching log lines
 for a failing job through `/api/job-errors`.
 The service reopens the `fleet loop` tab when the loop stops checking and wakes the orchestrator once
@@ -95,11 +97,22 @@ of stopping a Dispatch.
   spawned terminal. A live reviewer lease refuses a
   second start; a dead one is replaced in the same row. A commit with a verdict, or a UI ticket,
   starts nothing. After three FIX verdicts on the coder's tier since the last `Ruling:` it starts
-  nothing and exits 3: it names the next tier to hand off to, or at the top tier asks the
-  orchestrator for a decision.
+  nothing and exits 3: it names the next tier to hand off to, or, when that tier would be `top` (or
+  at `top`), asks the orchestrator for a decision. The top tier never takes a coder.
+- `fleet advise <sha> --reason "<one line>" --db <project database>` asks the ticket's advisor at the
+  current coder head and posts `Escalation <k>: <reason>` on the issue. Normal coders use hard advisors
+  and hard coders use top advisors. The advisor uses a different model and has its own lease and detached
+  checkout under the ticket folder. The coder keeps its lease, worktree and tier and can ask during red CI.
+  With no free seat, the command prints `waiting:` and exits 75. Retry at the next lease renewal. A live
+  advisor gets follow-ups by mail and a replacement reads the issue's Escalation and Diagnosis history.
+  Advisors can run `fleet lease update` and `fleet verdict DIAGNOSIS`. `fleet advise --done` and
+  `fleet finish` close the advisor session and remove its checkout before releasing its lease.
+  Fable stays on Max accounts through `model_stop` on the Pro rows.
 - `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`
   with a `Tier:` line and the findings on the issue, texts the coder the comment link and deletes
-  the reviewer lease, marking its recorded terminal done. A rerun posts and reports nothing twice.
+  the reviewer lease, marking its recorded terminal done. `fleet verdict DIAGNOSIS --round <k> --body-file <file>`
+  posts `Diagnosis: round <k>` with the cause, fix plan and tests that must fail first. The advisor uses
+  the round from its request. Fleet tells the coder once per round and keeps the advisor lease for follow-ups.
 - `fleet close-spawned <n> [--all]` closes the ticket's recorded, done terminals by handle, on
   each terminal's original host. Only the current coder can run it. `--all` also closes live
   spawned sessions. The ledger follows the coder lease across session replacements.
@@ -117,7 +130,9 @@ of stopping a Dispatch.
   once no other ticket of the feature is open, `<work_dir>/specs/<feature>.md`. Unset, it leaves them in place.
   With `work_dir` set, each loop check also lists evidence folders of closed issues and loose paths in the
   work folder (all but `operations.md`, `specs`, `evidence`, `handoffs`, `research` and `verify`) in its
-  `sweep` action. It deletes evidence closed more than 24 hours ago and only reports the loose paths The sweep matches only issues in tracking's recent page, so evidence of older closed issues stays.
+  `sweep` action. The sweep uses tracking's title-prefix lookup, including issues outside the recent page.
+  It deletes an evidence folder only when every matching issue closed more than 24 hours ago.
+  Loose paths are reported.
 - `fleet cleanup [--branch <name>] [--act]` lists the worktrees whose branch has a merged pull
   request, as left by a session that died after its merge; `--act` removes them with their
   local branches. Either command removes a worktree only when its head is the merged pull
@@ -145,7 +160,7 @@ host or, for `fleet start`, any project host, reads tickets from the tracking AP
 `http://127.0.0.1:8790`) and prints a JSON receipt. With no free seat it prints `waiting:` with one
 reason per route and exits 75; run it again later.
 
-`fleet start`, `fleet restart` and `fleet reroute` act as the loop's terminal, and Orca lets no
+`fleet start`, `fleet restart`, `fleet reroute` and `fleet release` act as the loop's terminal, and Orca lets no
 agent's terminal act as another. Run from an agent's terminal, such as the orchestrator's, each
 one reruns itself in a plain terminal that Fleet opens through Orca and closes again, and prints
 that run's output and exit code. The rerun gets the checkout and tracking URL as arguments and
@@ -167,6 +182,9 @@ environment, so set those in the shell profile.
   the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the tier or route on the lease (a route
   also on the card's Agent field), then restarts the coder on it.
+- `fleet release <n> --reason <text>` posts the reason on the issue, sets the card's Agent state
+  to `Needs you`, and releases its advisor, coder and reviewer sessions. Advisor release removes
+  the detached checkout before releasing its lease.
 - `fleet plan start --issue <n>` starts a planner on `roles.planner`.
 - `fleet audit start` starts one lead on `roles.audit_lead` whose brief names the
   `roles.audit_workers` routes.
@@ -190,9 +208,9 @@ none of them. It starts a ready ticket: open, issue type Task or Bug, card in To
 no open blocker, no live lease and no over-ceiling file shared with a live ticket. A Feature
 parent or an untyped issue is never a ticket: the loop does not start it and `fleet start` refuses it. A ticket labelled `later`, or whose card
 Agent state is `Needs you`, is held: the loop never starts it and the roadmap page shows it as Held
-instead of Todo. `fleet start <n>` still starts a held ticket by hand. It prompts a coder whose lease is 10
-minutes old, once, and restarts a coder whose lease is 15 minutes old. Every restart keeps the
-coder lease's tier.
+instead of Todo. On an active loop, a held or non-work issue releases its advisor and then its coder. Otherwise,
+the loop prompts a coder whose lease is 10 minutes old, once, and restarts a coder whose lease is
+15 minutes old. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
 Reviewer rows and leases of closed tickets get no action. Each action's key is its issue, role and
 attempt.
 
@@ -208,10 +226,15 @@ Each action runs as a background job keyed by project, kind, issue, role and att
 or repeated action is not started twice and a slow one never delays a check. A failed job retries
 after 1, 2, 4 and 8 minutes, then every 15 minutes.
 
+Each check also fetches `origin/<base_branch>` and runs `git merge --ff-only` in each project's main
+checkout on this host, as a background job. It skips a checkout that is not on the base branch or has
+local changes (ignored paths such as `roadmap/` do not count), never resets, stashes or merges
+otherwise, and lists a skip or failure as a `pull` action. A failed pull never blocks the check.
+
 Set `[loop]` with `paused = true` in the machine config for a paused bring-up, including tabs
 reopened by the supervisor. A manually opened loop can also use `--paused`. The roadmap shows
 **Paused** while checks continue. The loop keeps reading, storing and forwarding worker mail while
-ticket starts, restarts and prompts are paused.
+ticket starts, restarts, prompts and automatic releases are paused.
 Run `fleet start <n>` to launch a canary by hand. Restart the loop without pause to resume
 automatic actions.
 
@@ -231,6 +254,8 @@ automatic actions.
   same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry
   the lease's start time and attempt. The replacement waits for a seat on the existing lease's host.
 - Prompt: send the session one line asking it to run `fleet lease update`.
+- Release: close the held or non-work ticket's recorded coder session and delete its lease. The
+  next check reports `released: held` once the release completes. The ticket's worktree stays on disk.
 
 On the coordinating machine, Fleet holds a separate lock for each target host while it selects
 the chosen Orca account, verifies the active account, starts the worker, and restores the previous
@@ -238,6 +263,13 @@ selection. A mismatch refuses the start. Fleet records the seat before sending t
 so a retry uses the account and route of the original attempt. Starts, restarts, reviewers and
 ticket handoffs share this custody path.
 Set `orca_id` on a machine account when its config key differs from Orca's account ID.
+
+CI is the default for coder checks. To use WSL, set `test_slots` under `[hosts.wsl]`
+in the tracking machine's config. The cap defaults to zero. Before starting WSL checks,
+run `fleet test-slot take --host wsl` from the coder session. If it prints `waiting:`
+and exits 75, run the checks in CI. Run `fleet test-slot release` after the checks stop.
+Fleet also clears a reservation when its coder lease expires, finishes, or transfers to
+another session. The roadmap lists each holder's issue and reservation age.
 
 In machine config, map each remote project or account host key to its saved Orca environment
 name. For example, project `[hosts.build]` and account `hosts = ["build"]` use this machine entry:
@@ -310,6 +342,10 @@ allow. No session is stopped mid-step. When the kept session's account reaches
 and keep working; a restart brief names that file before the progress file. The loop check lists
 the accounts over the threshold and records a `move` action per session being moved (`moving:` or
 `resting:`) and a `last call` action for a kept session at 98%.
+
+A provider sign-in or billing refusal in the session or an Orca escalation holds its account with
+the reason `sign-in required`. Fleet retries the ticket on another available account. A successful
+usage reading whose observation is newer than the hold clears it.
 
 ## Page
 

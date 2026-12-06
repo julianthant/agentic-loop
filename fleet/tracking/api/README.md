@@ -21,6 +21,9 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/projects` | Configured repositories, board numbers, workflow names and branch names |
 | `/api/issues?repo=…` | Issue sample with bodies, issue `type`, card, GitHub issue links, leases and linked pull request |
 | `/api/issues?repo=…&number=…` | One issue sample with up to 1,000 comments fetched on demand |
+| `/api/issue-lookup?repo=…&number=…` | Issue number, title, state and closure timestamp |
+| `/api/issue-lookup?repo=…&title=…` | Same fields for an exact, case-sensitive title |
+| `/api/issue-lookup?repo=…&prefix=…` | An array with those fields for every title starting with the prefix |
 | `/api/milestones?repo=…` | Milestone sample keyed by number |
 | `/api/pulls?repo=…` | Pull request sample keyed by number |
 | `/api/runs?repo=…` | Workflow run sample keyed by ID |
@@ -45,6 +48,12 @@ read can retrieve an issue outside the list. A linked open pull request takes pr
 when several are linked. Each issue carries GitHub's `type` object (`{"name": "Task"}`), or `null`
 for an untyped issue; the loop starts only Task and Bug issues. Timestamps use Unix seconds.
 
+Issue lookup includes issues beyond the recent list. A numbered miss reads the issue
+directly. Title and prefix lookups share a cache populated from the repository's
+issue pages. Lookup entries are reused for up to 30 seconds. Missing numbers and
+titles return 404, duplicate exact titles return 409, and a failed or rate-limited
+read returns 503. `closed_at` is GitHub's ISO 8601 closure timestamp or null.
+
 ## Write routes
 
 Send a JSON object with content type `application/json`. Errors have an `error` message.
@@ -61,13 +70,15 @@ or force-check conflicts return 409.
 The loop can consume pending requests from the read routes, the stream
 or the shared account store. A result acknowledges only the request it carries.
 
-Lease requests take `action` and `role` (`coder` or `reviewer`). The `open` action
+Lease requests take `action` and `role` (`coder`, `reviewer` or `advisor`). The `open` action
 takes `stage`, optional `commit`, and a `session` object with `dispatch`, `terminal`,
 `host`, `account`, `route` and `tier`. Other actions take the current `dispatch` and
 `terminal`. Use `update` for heartbeat, `prompted` to mark a prompt, `stage` to update
 stage and optional commit, `replace` with a new `session`, `restart` with the
 `previously` observed restart count, and `delete` to remove the row. Only the heartbeat
 advances the update timestamp on an existing lease.
+Reviewer and advisor `open` and `replace` requests can give the owning coder's `dispatch`
+and `terminal` in `spawned_by` to record the worker on the coder's spawned-terminal ledger.
 
 ## Change stream
 

@@ -21,11 +21,11 @@ OPERATIONS = {
 
 def lease_arguments(body):
     action, role = body.get("action"), body.get("role")
-    if not isinstance(action, str) or action not in OPERATIONS or role not in ("coder", "reviewer"):
-        raise APIError(400, "Expected a lease action and a coder or reviewer role")
+    if not isinstance(action, str) or action not in OPERATIONS or role not in ("coder", "reviewer", "advisor"):
+        raise APIError(400, "Expected a lease action and a coder, reviewer or advisor role")
     required = {"action", "role"} | OPERATIONS[action]
     optional = {"commit"} if action in {"open", "stage"} else set()
-    if role == "reviewer" and action in {"open", "replace"}:
+    if role in {"reviewer", "advisor"} and action in {"open", "replace"}:
         optional.add("spawned_by")
     if not required <= body.keys() <= required | optional:
         raise APIError(400, "Unexpected or missing lease fields")

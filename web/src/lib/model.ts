@@ -12,13 +12,16 @@ export type Row = {
   type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string
 }
 export type Milestone = { number: number; title: string; open_issues: number; closed_issues: number; tickets?: { open: number; closed: number } }
+export type TestSlots = {
+  capacity: number; holders: { repository: string; issue: number; taken_at: number }[]
+}
 export type Store = {
   issues: Record<string, Row[]>; milestones: Record<string, Milestone[]>; runs: Record<string, Run[]>
-  loop: LoopState | null; accounts: AccountsState | null; status: Status | null; decisions: Mail[] | null
+  loop: LoopState | null; accounts: AccountsState | null; status: Status | null; decisions: Mail[] | null; testSlots: TestSlots | null
 }
 export type Ticket = { row: Row; stage: string; step: string | null; lease: { role: string; age: number; restarts: number } | null }
 
-export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, loop: null, accounts: null, status: null, decisions: null }
+export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, loop: null, accounts: null, status: null, decisions: null, testSlots: null }
 const byNumber = (a: { number: number }, b: { number: number }) => a.number - b.number
 const toList = (data: unknown): Milestone[] => Object.values((data ?? {}) as Record<string, Milestone>).sort(byNumber)
 
@@ -30,6 +33,7 @@ export function apply(store: Store, name: string, repo: string | null, data: unk
   if (name === 'accounts' && data) return { ...store, accounts: data as AccountsState }
   if (name === 'runs' && repo && data) return { ...store, runs: { ...store.runs, [repo]: Object.values(data as Record<string, Run>) } }
   if (name === 'status' && data) return { ...store, status: data as Status }
+  if (name === 'test-slots' && data) return { ...store, testSlots: data as TestSlots }
   if (name === 'decisions' && Array.isArray(data)) return { ...store, decisions: data as Mail[] }
   if (name === 'card' && repo && store.issues[repo]) {
     const rows = store.issues[repo].map((row) => (row.number === number ? { ...row, card: data as Card } : row))

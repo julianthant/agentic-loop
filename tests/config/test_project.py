@@ -44,10 +44,10 @@ class ProjectConfigTest(unittest.TestCase):
             self.load(EXAMPLE.replace("board = 1", 'board = "1"'))
 
     def test_work_dir_must_stay_inside_the_project(self):
-        self.assertEqual(self.load('work_dir = ".work"\n' + EXAMPLE)["work_dir"], ".work")
+        self.assertEqual(self.load(EXAMPLE)["work_dir"], ".work")
         for bad in ('"/abs"', '"../up"', "1", '""'):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "'work_dir'"):
-                self.load(f"work_dir = {bad}\n" + EXAMPLE)
+                self.load(EXAMPLE.replace('work_dir = ".work"', f"work_dir = {bad}"))
 
     def test_missing_file_is_refused(self):
         with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(ConfigError, "missing"):

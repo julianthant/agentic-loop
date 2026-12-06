@@ -44,8 +44,7 @@ class WorkerStartRefusalTest(unittest.TestCase):
             with self.assertRaises(OrcaError) as caught:
                 self.start(Runner(active(), fail(code)))
             self.assertIs(caught.exception.refused, refused)
-            self.assertIsNone(caught.exception.request)
-            self.assertEqual(caught.exception.code, code)
+            self.assertEqual((caught.exception.request, caught.exception.code), (None, code))
 
     def test_an_unknown_worker_start_names_the_request_to_join(self):
         with self.assertRaises(OrcaError) as caught:

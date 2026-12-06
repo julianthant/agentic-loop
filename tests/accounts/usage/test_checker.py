@@ -3,7 +3,49 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from fleet.accounts.usage import check_accounts, hold_for_quota
+from fleet.accounts.usage.sources import OrcaUsage
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
+from tests.orca.support import PairedRunner, ok
+
+NOW = 50000
+CLAUDE = {"accounts": {
+    "local_host": "local",
+    "claude-active": {"agent": "claude", "hosts": ["local"], "orca_id": "active"},
+    "claude-idle": {"agent": "claude", "hosts": ["local"], "orca_id": "idle"},
+}}
+ACTIVE = AccountKey("local", "claude", "claude-active")
+IDLE = AccountKey("local", "claude", "claude-idle")
+
+
+def claude_list(idle_failure="stale-token", idle_used=40):
+    return {
+        "claude": {"activeAccountId": "active"},
+        "rateLimits": {
+            "claude": {
+                "provider": "claude", "status": "ok", "updatedAt": (NOW - 5) * 1000,
+                "session": {"usedPercent": 74, "resetsAt": (NOW + 3600) * 1000},
+                "usageMetadata": {"readingAccount": {"accountId": "active"}},
+            },
+            "inactiveClaudeAccounts": [
+                {"accountId": "active", "rateLimits": {"provider": "claude", "status": "ok",
+                                                       "updatedAt": (NOW - 5) * 1000,
+                                                       "session": {"usedPercent": 74, "resetsAt": None}}},
+                {"accountId": "idle", "rateLimits": {
+                    "provider": "claude", "status": "error", "updatedAt": (NOW - 3 * 3600) * 1000,
+                    "error": "Claude usage updates the next time Claude runs.",
+                    "session": {"usedPercent": 0, "resetsAt": None},
+                    "weekly": {"usedPercent": idle_used, "resetsAt": (NOW + 86400) * 1000},
+                    "usageMetadata": {"failureKind": idle_failure},
+                }},
+            ],
+        },
+    }
+
+
+def check_claude(store, now=NOW, **kwargs):
+    reader = OrcaUsage(CLAUDE, runner=PairedRunner(ok(claude_list(**kwargs))))
+    check_accounts(store, CLAUDE, read_host=reader, now=now)
+    return {row.key: row for row in store.list_accounts(now=now)}
 
 
 class CheckerTest(TestCase):
@@ -127,3 +169,34 @@ class CheckerTest(TestCase):
         self.assertEqual("sign-in required", self.store.list_accounts(now=49)[0].reason)
         read(51)
         self.assertTrue(self.store.list_accounts(now=51)[0].available)
+
+    def test_idle_claude_account_stays_fresh_beside_the_active_one(self):
+        rows = check_claude(self.store)
+        self.assertEqual({ACTIVE, IDLE}, set(rows))
+        for row in rows.values():
+            self.assertTrue(row.available, row.reason)
+            self.assertFalse(row.stale)
+        self.assertEqual(NOW, rows[IDLE].observed_at)
+        self.assertEqual(40, rows[IDLE].windows[1].used_percent)
+        rows = check_claude(self.store, now=NOW + 30 * 60)
+        self.assertTrue(rows[IDLE].available, rows[IDLE].reason)
+
+    def test_failed_claude_read_still_marks_the_account_unavailable_with_its_reason(self):
+        rows = check_claude(self.store, idle_failure="network")
+        self.assertTrue(rows[ACTIVE].available)
+        self.assertFalse(rows[IDLE].available)
+        self.assertEqual("usage stale: never read", rows[IDLE].reason)
+
+    def test_idle_reading_never_clears_a_sign_in_hold(self):
+        check_claude(self.store)
+        self.store.record_sign_in_hold(IDLE, now=NOW + 1)
+        rows = check_claude(self.store, now=NOW + 60)
+        self.assertEqual("sign-in required", rows[IDLE].reason)
+
+    def test_idle_reading_never_clears_an_active_quota_hold(self):
+        check_claude(self.store)
+        hold_for_quota(self.store, IDLE, resets_at=NOW + 7200, now=NOW + 1)
+        rows = check_claude(self.store, now=NOW + 60)
+        self.assertEqual("quota hold", rows[IDLE].reason)
+        rows = check_claude(self.store, now=NOW + 7200)
+        self.assertTrue(rows[IDLE].available, rows[IDLE].reason)

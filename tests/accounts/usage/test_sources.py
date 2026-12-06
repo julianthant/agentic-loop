@@ -1,6 +1,6 @@
 from unittest import TestCase
 
-from fleet.accounts.usage.sources import OrcaUsage
+from fleet.accounts.usage.sources import IdleReading, OrcaUsage
 from fleet.store.accounts import UsageReading, UsageWindow
 from tests.orca.support import PairedRunner, ok
 
@@ -182,3 +182,35 @@ class OrcaUsageTest(TestCase):
         }
         machine = {"accounts": {"local_host": "this-machine"}}
         self.assertEqual({}, OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine"))
+
+    def test_idle_claude_account_keeps_its_last_windows_and_other_errors_fail(self):
+        def idle(failure_kind, provider="claude"):
+            return {
+                "provider": provider, "status": "error", "updatedAt": 15000,
+                "error": "Claude usage updates the next time Claude runs.",
+                "weekly": {"usedPercent": 40, "resetsAt": 99000},
+                "usageMetadata": {"failureKind": failure_kind},
+            }
+
+        data = {
+            "claude": {"activeAccountId": "active"},
+            "rateLimits": {
+                "claude": {
+                    "provider": "claude", "status": "ok", "updatedAt": 20000,
+                    "session": {"usedPercent": 74, "resetsAt": 49000},
+                },
+                "inactiveClaudeAccounts": [
+                    {"accountId": "idle", "rateLimits": idle("stale-token")},
+                    {"accountId": "broken", "rateLimits": idle("network")},
+                    {"accountId": "empty", "rateLimits": {**idle("stale-token"), "weekly": None}},
+                ],
+                "inactiveCodexAccounts": [
+                    {"accountId": "codex-idle", "rateLimits": idle("stale-token", provider="codex")},
+                ],
+            },
+        }
+        machine = {"accounts": {"local_host": "this-machine"}}
+        readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
+        self.assertEqual({("claude", "active"), ("claude", "idle")}, set(readings))
+        self.assertNotIsInstance(readings["claude", "active"], IdleReading)
+        self.assertEqual(IdleReading(15, (UsageWindow("weekly", 40, 99),)), readings["claude", "idle"])

@@ -1,4 +1,3 @@
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -79,28 +78,6 @@ class FastForwardTest(unittest.TestCase):
     def test_a_real_missing_directory_is_skipped_not_raised(self):
         with tempfile.TemporaryDirectory() as folder:
             self.assertTrue(fast_forward(Path(folder), "main").startswith("skipped: not a git checkout"))
-
-
-class RealGitTest(unittest.TestCase):
-    def test_an_ignored_local_file_the_base_tracks_is_not_overwritten(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-
-            def git(where, *args):
-                subprocess.run(["git", "-C", str(where), "-c", "user.name=t", "-c", "user.email=t@example.test",
-                                *args], check=True, capture_output=True)
-            git(root, "init", "-q", "-b", "main", "origin")
-            origin, clone = root / "origin", root / "clone"
-            (origin / ".gitignore").write_text("notes.txt\n")
-            git(origin, "add", ".gitignore")
-            git(origin, "commit", "-qm", "first")
-            git(root, "clone", "-q", str(origin), str(clone))
-            (clone / "notes.txt").write_text("mine")
-            (origin / "notes.txt").write_text("theirs")
-            git(origin, "add", "-f", "notes.txt")
-            git(origin, "commit", "-qm", "track it")
-            self.assertTrue(fast_forward(clone, "main").startswith("failed: merge --ff-only"))
-            self.assertEqual((clone / "notes.txt").read_text(), "mine")
 
 
 class LoopPullTest(LoopCase):

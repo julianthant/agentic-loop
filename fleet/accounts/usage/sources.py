@@ -1,15 +1,8 @@
 """Read Orca's account usage snapshot on the host that owns it."""
 
-from dataclasses import dataclass
-
 from fleet.config.machine import orca_target
 from fleet.orca.adapter import Orca, run_command
 from fleet.store.accounts import UsageReading, UsageWindow
-
-
-@dataclass(frozen=True)
-class IdleReading(UsageReading):
-    """Orca's last Claude reading for an account whose token expired because Claude has not run since."""
 
 
 class OrcaUsage:
@@ -74,7 +67,7 @@ def _store_reading(readings, agent, account, reading):
 
 
 def _rank(reading):
-    return 0 if isinstance(reading, IdleReading) else 1
+    return 0 if reading.idle else 1
 
 
 def _match_account(provider, *, subject=None, email=None):
@@ -147,7 +140,7 @@ def _reading(raw):
     buckets = row.get("buckets")
     windows = _bucket_windows(buckets) if isinstance(buckets, list) and buckets else _top_windows(row)
     if windows:
-        return (IdleReading if idle else UsageReading)(updated / 1000, tuple(windows))
+        return UsageReading(updated / 1000, tuple(windows), idle=idle)
     return None
 
 

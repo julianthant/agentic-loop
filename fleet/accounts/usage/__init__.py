@@ -3,10 +3,10 @@
 import re
 from time import time
 
-from fleet.accounts.usage.sources import IdleReading, OrcaUsage
+from fleet.accounts.usage.sources import OrcaUsage
 from fleet.config.project import ConfigError
 from fleet.orca.adapter import OrcaError
-from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey, UsageReading
+from fleet.store.accounts import AccountKey
 
 _SIGN_IN_REFUSAL = re.compile(
     r"\b(?:sign[ _-]?in required|log[ _-]?in required|please (?:sign|log) in|not logged in|"
@@ -40,20 +40,9 @@ def check_accounts(store, machine, *, read_host=None, now=None):
             readings[host] = read_host(host)
         except (OSError, UnicodeError, OrcaError):
             readings[host] = {}
-    held = {
-        row.key for row in store.list_accounts(now=now)
-        if row.reason == SIGN_IN_REQUIRED or (row.quota_until is not None and now < row.quota_until)
-    }
     store.record_pass({
-        key: _confirmed(readings[key.host].get((key.agent, orca_id)), key in held, now)
-        for key, orca_id in configured.items()
+        key: readings[key.host].get((key.agent, orca_id)) for key, orca_id in configured.items()
     }, now=now)
-
-
-def _confirmed(reading, held, now):
-    if not isinstance(reading, IdleReading):
-        return reading
-    return None if held else UsageReading(now, reading.windows)
 
 
 def configured_usage(store, machine, *, now=None):

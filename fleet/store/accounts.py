@@ -3,10 +3,10 @@
 import json
 import sqlite3
 from contextlib import closing, contextmanager
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, replace
 from time import time
 
-USAGE_MAX_AGE = 15 * 60  # an Orca reading older than this is treated as a failed read
+USAGE_MAX_AGE = 15 * 60
 SIGN_IN_REQUIRED = "sign-in required"
 
 
@@ -31,6 +31,7 @@ class UsageWindow:
 class UsageReading:
     observed_at: float
     windows: tuple[UsageWindow, ...]
+    idle: bool = False
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,11 @@ class AccountUsage:
     checked_at: float
     stale: bool
     quota_until: float | None
+    confirmed_at: float | None = None
+
+    @property
+    def fresh_at(self):
+        return max((at for at in (self.observed_at, self.confirmed_at) if at is not None), default=None)
 
 
 class AccountsStoreError(RuntimeError):
@@ -70,11 +76,12 @@ class AccountsStore:
                         quota_until REAL,
                         quota_held_at REAL,
                         sign_in_held_at REAL,
+                        confirmed_at REAL,
                         PRIMARY KEY (host, agent, account)
                     )
                 """)
                 columns = _columns(connection)
-                additions = {"quota_held_at", "sign_in_held_at"} - columns
+                additions = {"quota_held_at", "sign_in_held_at", "confirmed_at"} - columns
                 if additions:
                     connection.execute("BEGIN IMMEDIATE")
                     for column in sorted(additions - _columns(connection)):
@@ -213,7 +220,9 @@ def _record_reading(connection, key, reading, now):
         """,
         (*identity, now),
     )
-    if reading is not None:
+    if reading is not None and reading.idle:
+        _confirm_idle(connection, key, reading, now)
+    elif reading is not None:
         connection.execute(
             """
             UPDATE accounts SET observed_at = ?, windows = ?, stale = 0,
@@ -226,7 +235,6 @@ def _record_reading(connection, key, reading, now):
             ),
         )
         if not any(window.exhausted(now) for window in reading.windows):
-            # A quota hold ends when a reading taken after it shows the window has reset, not at a guessed time.
             connection.execute(
                 """
                 UPDATE accounts SET quota_until = NULL, quota_held_at = NULL
@@ -234,6 +242,20 @@ def _record_reading(connection, key, reading, now):
                 """,
                 (*identity, reading.observed_at),
             )
+
+
+def _confirm_idle(connection, key, reading, now):
+    windows = json.dumps([astuple(window) for window in reading.windows])
+    connection.execute(
+        """
+        UPDATE accounts SET confirmed_at = ?, stale = 0,
+            windows = CASE WHEN observed_at IS NULL OR observed_at <= ? THEN ? ELSE windows END,
+            observed_at = CASE WHEN observed_at IS NULL OR observed_at <= ? THEN ? ELSE observed_at END
+        WHERE (host, agent, account) = (?, ?, ?)
+            AND sign_in_held_at IS NULL AND (quota_until IS NULL OR quota_until <= ?)
+        """,
+        (now, reading.observed_at, windows, reading.observed_at, reading.observed_at, *astuple(key), now),
+    )
 
 
 def _account_usage(row, now):
@@ -246,13 +268,14 @@ def _account_usage(row, now):
         reason = "quota hold"
     elif any(window.exhausted(now) for window in windows):
         reason = "quota exhausted"
-    stale = bool(row["stale"]) or row["observed_at"] is None or now - row["observed_at"] > USAGE_MAX_AGE
-    if reason is None and stale:
-        reason = stale_reason(row["observed_at"], now)
-    return AccountUsage(
-        AccountKey(row["host"], row["agent"], row["account"]), reason is None, reason, windows,
-        row["observed_at"], row["checked_at"], stale, quota_until,
+    usage = AccountUsage(
+        AccountKey(row["host"], row["agent"], row["account"]), True, None, windows,
+        row["observed_at"], row["checked_at"], bool(row["stale"]), quota_until, row["confirmed_at"],
     )
+    stale = usage.stale or usage.fresh_at is None or now - usage.fresh_at > USAGE_MAX_AGE
+    if reason is None and stale:
+        reason = stale_reason(usage.fresh_at, now)
+    return replace(usage, available=reason is None, reason=reason, stale=stale)
 
 
 def stale_reason(observed_at, now):

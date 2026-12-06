@@ -176,7 +176,8 @@ class CheckerTest(TestCase):
         for row in rows.values():
             self.assertTrue(row.available, row.reason)
             self.assertFalse(row.stale)
-        self.assertEqual(NOW, rows[IDLE].observed_at)
+        self.assertEqual(NOW - 3 * 3600, rows[IDLE].observed_at)
+        self.assertEqual(NOW, rows[IDLE].confirmed_at)
         self.assertEqual(40, rows[IDLE].windows[1].used_percent)
         rows = check_claude(self.store, now=NOW + 30 * 60)
         self.assertTrue(rows[IDLE].available, rows[IDLE].reason)
@@ -200,3 +201,41 @@ class CheckerTest(TestCase):
         self.assertEqual("quota hold", rows[IDLE].reason)
         rows = check_claude(self.store, now=NOW + 7200)
         self.assertTrue(rows[IDLE].available, rows[IDLE].reason)
+
+    def test_a_real_reading_older_than_the_last_idle_check_still_applies(self):
+        check_claude(self.store)
+        reading = UsageReading(NOW - 60, (UsageWindow("weekly", 55, NOW + 86400),))
+        check_accounts(self.store, CLAUDE, read_host=lambda host: {("claude", "idle"): reading}, now=NOW + 30)
+        row = {row.key: row for row in self.store.list_accounts(now=NOW + 30)}[IDLE]
+        self.assertTrue(row.available, row.reason)
+        self.assertEqual(NOW - 60, row.observed_at)
+        self.assertEqual(reading.windows, row.windows)
+
+    def test_an_older_idle_snapshot_keeps_newer_real_windows(self):
+        real = UsageReading(NOW - 60, (UsageWindow("weekly", 55, NOW + 86400),))
+        check_accounts(self.store, CLAUDE, read_host=lambda host: {("claude", "idle"): real}, now=NOW - 30)
+        rows = check_claude(self.store)
+        self.assertTrue(rows[IDLE].available, rows[IDLE].reason)
+        self.assertEqual(NOW - 60, rows[IDLE].observed_at)
+        self.assertEqual(real.windows, rows[IDLE].windows)
+
+    def test_a_hold_recorded_during_the_read_survives_the_idle_reading(self):
+        check_claude(self.store)
+        reader = OrcaUsage(CLAUDE, runner=PairedRunner(ok(claude_list())))
+
+        def read(host):
+            self.store.record_sign_in_hold(IDLE, now=NOW + 10)
+            hold_for_quota(self.store, IDLE, resets_at=NOW + 7200, now=NOW + 10)
+            return reader(host)
+
+        check_accounts(self.store, CLAUDE, read_host=read, now=NOW + 60)
+        row = {row.key: row for row in self.store.list_accounts(now=NOW + 60)}[IDLE]
+        self.assertEqual("sign-in required", row.reason)
+        self.assertEqual(NOW + 7200, row.quota_until)
+
+    def test_failed_read_after_an_idle_confirmation_names_the_confirmation_age(self):
+        check_claude(self.store)
+        check_accounts(self.store, CLAUDE, read_host=lambda host: {}, now=NOW + 20 * 60)
+        row = {row.key: row for row in self.store.list_accounts(now=NOW + 20 * 60)}[IDLE]
+        self.assertFalse(row.available)
+        self.assertEqual("usage stale: 20m", row.reason)

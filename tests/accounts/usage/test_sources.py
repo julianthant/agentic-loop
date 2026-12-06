@@ -1,6 +1,6 @@
 from unittest import TestCase
 
-from fleet.accounts.usage.sources import IdleReading, OrcaUsage
+from fleet.accounts.usage.sources import OrcaUsage
 from fleet.store.accounts import UsageReading, UsageWindow
 from tests.orca.support import PairedRunner, ok
 
@@ -212,8 +212,8 @@ class OrcaUsageTest(TestCase):
         machine = {"accounts": {"local_host": "this-machine"}}
         readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
         self.assertEqual({("claude", "active"), ("claude", "idle")}, set(readings))
-        self.assertNotIsInstance(readings["claude", "active"], IdleReading)
-        self.assertEqual(IdleReading(15, (UsageWindow("weekly", 40, 99),)), readings["claude", "idle"])
+        self.assertFalse(readings["claude", "active"].idle)
+        self.assertEqual(UsageReading(15, (UsageWindow("weekly", 40, 99),), idle=True), readings["claude", "idle"])
 
     def test_real_claude_reading_wins_over_an_idle_one_for_the_same_account(self):
         def row(status, updated, used):
@@ -235,4 +235,3 @@ class OrcaUsageTest(TestCase):
                 }}
                 reading = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")["claude", "acct"]
                 self.assertEqual(UsageReading(15, (UsageWindow("weekly", 10, 99),)), reading)
-                self.assertNotIsInstance(reading, IdleReading)

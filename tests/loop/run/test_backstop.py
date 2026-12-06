@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from fleet.store import LeaseSession, open_project
+from fleet.store import DecisionsStore, LeaseSession, open_project
 from tests.loop.run.support import LoopCase, REPO, ROUTE, row
 
 
@@ -26,7 +26,7 @@ class BackstopTest(LoopCase):
         self.check()
         return [flag["reason"] for flag in self.check()["decisions"]]
 
-    def test_three_fixes_flag_once_and_a_new_commit_clears_the_flag(self):
+    def test_three_fixes_flag_once_and_survive_a_new_commit(self):
         self.start()
         self.fix("a", "normal")
         self.fix("b", "normal")
@@ -37,9 +37,38 @@ class BackstopTest(LoopCase):
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
         self.assertEqual(self.leases()[0].session, self.session)
         self.tracking.branch_heads["task/a"] = "d" * 40
-        self.assertEqual(self.flags(), [])
+        self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
         self.fix("d", "normal")
+        self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
+
+    def test_a_fix_ruling_clears_the_decision_and_the_next_three_fixes_raise_it_again(self):
+        self.start()
+        decisions = DecisionsStore(self.accounts.path)
+        for sha in "abc":
+            self.fix(sha, "normal")
+        self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
+        self.assertEqual([item.subject for item in decisions.list_decisions()], ["#1 stuck: 3 FIX rounds"])
+        self.comment("Ruling: address the review findings\nResets: FIX count")
         self.assertEqual(self.flags(), [])
+        self.assertEqual(decisions.list_decisions(), [])
+        for sha in "de":
+            self.fix(sha, "normal")
+        self.assertEqual(self.flags(), [])
+        self.fix("f", "normal")
+        self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
+        self.assertEqual([item.subject for item in decisions.list_decisions()], ["#1 stuck: 3 FIX rounds"])
+
+    def test_unrelated_rulings_leave_the_fix_count_and_decision_alone(self):
+        self.start()
+        self.fix("a", "normal")
+        self.comment("Ruling: use the task workflow")
+        self.fix("b", "normal")
+        self.comment("Ruling: keep custody\nScope only\nResets: FIX count")
+        self.fix("c", "normal")
+        self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
+        self.comment("Ruling: keep current scope\nResets: FIX count ")
+        self.comment("Ruling: reset\nResets: FIX count", author="NONE")
+        self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
 
     def test_three_hours_without_commit_flag_once_and_clear_on_commit(self):
         self.start()

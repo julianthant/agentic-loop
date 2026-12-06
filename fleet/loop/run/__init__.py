@@ -13,6 +13,7 @@ from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
+from fleet.loop.run.harness import interrupt, observations, restart_unless_live
 from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.release import release
@@ -89,6 +90,9 @@ class Loop:
                     project_leases[project.repository] = store.list_leases()
             except StoreError as error:
                 self.log(f"fleet loop: {project.repository}: {error}")
+            for key, work in observations(project, project_leases.get(project.repository, ()), self.orcas,
+                                          self._down(), self.accounts, self.clock):
+                self.jobs.submit(key, work)
         seats = [lease for leases in project_leases.values() for lease in leases]
         self._in_flight = {key: seat for key, seat in self._in_flight.items() if self.jobs.state(key) != "idle"}
         seats += self._in_flight.values()
@@ -293,6 +297,8 @@ class Loop:
             return self._submit(key, partial(self._release, project, lease))
         if action.kind == "prompt":
             return self._submit(key, partial(actions.prompt, self.orcas[host], project, action, lease))
+        if action.kind == "interrupt":
+            return self._submit(key, partial(interrupt, self.orcas[host], project, lease))
         seat = dispatch_seat(self.accounts, self.machine, project, action, info, claim, accounts, seats, self.orcas,
                              host, now)
         if isinstance(seat, str):
@@ -308,9 +314,11 @@ class Loop:
         if action.kind == "start":
             return self._submit(key, partial(actions.start, self.tracking, orca, self.accounts, project, info, seat, action,
                                              run=self.run_id, machine=self.machine))
-        return self._submit(key, partial(actions.restart, orca, self.orcas[host], self.accounts, project, info, seat,
-                                         action, lease, run=self.run_id, machine=self.machine,
-                                         tracking_url=self.tracking.url if host != self.local_host else None))
+        work = partial(actions.restart, orca, self.orcas[host], self.accounts, project, info, seat, action, lease,
+                       run=self.run_id, machine=self.machine,
+                       tracking_url=self.tracking.url if host != self.local_host else None)
+        return self._submit(key, partial(restart_unless_live, self.orcas[host], project, lease, self.accounts,
+                                         self.clock, work))
 
     def _move(self, project, lease, info, reason, seats, accounts, now):
         record = {"repository": project.repository, "issue": lease.issue, "role": lease.role, "kind": "move",

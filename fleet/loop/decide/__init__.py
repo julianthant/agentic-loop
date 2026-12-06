@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from fleet.loop.decide.liveness import liveness_action
+
 PROMPT_AGE = 10 * 60
 DEAD_AGE = 15 * 60
 HOLD_LABEL = "later"
@@ -76,15 +78,12 @@ def held_or_nonwork(ticket):
 
 
 def _coder_action(ticket, lease, now):
-    age = now - lease.updated_at
-    tier = lease.session.tier
     if held_or_nonwork(ticket):
         return _release_action(lease)
-    if age < DEAD_AGE:
-        if age >= PROMPT_AGE and lease.prompted_at is None:
-            return Action("prompt", lease.issue, lease.role, lease.restarts, tier)
+    kind = liveness_action(lease, now, PROMPT_AGE, DEAD_AGE)
+    if kind is None:
         return None
-    return Action("restart", lease.issue, lease.role, lease.restarts + 1, tier)
+    return Action(kind, lease.issue, lease.role, lease.restarts + (kind == "restart"), lease.session.tier)
 
 
 def _release_action(lease):

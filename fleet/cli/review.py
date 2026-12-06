@@ -66,7 +66,8 @@ def review(args, owner):
     project = next((p for p in projects if p["repository"] == repo), None)
     if project is None:
         return fail(f"tracking does not serve {repo}")
-    if problem := ci_problem(api("runs", repo=repo), project["task_ci_workflow"], commit):
+    workflows = [w for w in (project["task_ci_workflow"], project.get("pr_ci_workflow")) if w]
+    if problem := ci_problem(api("runs", repo=repo), workflows, commit):
         return fail(problem)
 
     old = leases.get("reviewer")
@@ -144,20 +145,26 @@ def move_tier(repo, number, tier, tiers, owner):
     return 3
 
 
-def ci_problem(sample, workflow, commit):
-    """Return why task CI is not green for commit, or None."""
+def ci_problem(sample, workflows, commit):
+    """Return why no workflow of workflows is green for commit, or None; a branch kind is checked by one of them."""
     if sample.get("stale") or not isinstance(sample.get("data"), dict):
         return "tracking has no fresh workflow runs"
-    runs = [row for row in sample["data"].values() if row.get("head_sha") == commit
-            and Path(row.get("path") or "").name == workflow]
-    if not runs:
-        return f"no {workflow} run for {commit[:7]} yet"
-    latest = max(runs, key=lambda row: (row.get("run_number") or 0, row.get("run_attempt") or 0))
-    if latest.get("status") != "completed":
-        return f"task CI for {commit[:7]} is still {latest.get('status')}"
-    if latest.get("conclusion") != "success":
-        return f"task CI for {commit[:7]} is {latest.get('conclusion')}: {latest.get('html_url')}"
-    return None
+    problems = []
+    for workflow in workflows:
+        runs = [row for row in sample["data"].values() if row.get("head_sha") == commit
+                and Path(row.get("path") or "").name == workflow]
+        if not runs:
+            problems.append(f"no {workflow} run for {commit[:7]} yet")
+            continue
+        latest = max(runs, key=lambda row: (row.get("run_number") or 0, row.get("run_attempt") or 0))
+        if latest.get("status") != "completed":
+            problems.append(f"{workflow} for {commit[:7]} is still {latest.get('status')}")
+        elif latest.get("conclusion") != "success":
+            problems.append(f"{workflow} for {commit[:7]} is {latest.get('conclusion')}: {latest.get('html_url')}")
+        else:
+            print(f"{commit[:7]} is green on {workflow}")
+            return None
+    return "; ".join(problems)
 
 
 def accounts(rows):

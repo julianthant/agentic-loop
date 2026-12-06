@@ -49,6 +49,7 @@ class FakeTracking:
                           "reason": None, "windows": [], "observed_at": 1.0, "checked_at": 1.0, "stale": False,
                           "quota_until": None} for agent in ("codex", "claude")]
         self.writes = []
+        self.project = {}
 
     def __call__(self, request, timeout):
         route = request.full_url.split("/api/")[1].split("?")[0]
@@ -69,7 +70,7 @@ class FakeTracking:
         return {
             "issues": lambda: {"stale": False, "data": {"number": 14, "body": self.body, "leases": rows,
                                                         "comments": self.comments}},
-            "projects": lambda: [{"repository": REPO, "task_ci_workflow": "ci.yml"}],
+            "projects": lambda: [{"repository": REPO, "task_ci_workflow": "ci.yml"} | self.project],
             "runs": lambda: {"stale": False, "data": {str(key): run for key, run in self.runs.items()}},
             "accounts": lambda: {"usage": self.accounts},
             "leases": lambda: rows,
@@ -212,10 +213,18 @@ class ReviewCommandTest(CommandCase):
             self.tracking.runs[1].update(status=status, conclusion=conclusion)
             code, output = self.invoke("review", SHA)
             self.assertEqual(code, 1)
-            self.assertIn("task CI", output)
+            self.assertIn("ci.yml", output)
         self.tracking.runs.clear()
         self.assertEqual(self.invoke("review", SHA)[0], 1)
         self.assertEqual(self.orca.starts, [])
+
+    def test_a_pr_workflow_run_clears_a_fix_branch(self):
+        self.tracking.runs[1]["path"] = ".github/workflows/pr.yml"
+        self.assertEqual(self.invoke("review", SHA)[0], 1)
+        self.tracking.project = {"pr_ci_workflow": "pr.yml"}
+        code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0)
+        self.assertIn("pr.yml", output)
 
     def test_only_the_coder_session_starts_its_reviewer(self):
         code, output = self.invoke("review", SHA, dispatch="ctx_other")

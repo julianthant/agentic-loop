@@ -44,6 +44,7 @@ def load_project(root, *, known_hosts=None):
             raise ConfigError(f"{path}: missing required key 'hosts.{name}.checkout'")
         if known_hosts is not None and name not in known_hosts:
             raise ConfigError(f"{path}: unknown host {name!r}; configure hosts.{name}.environment in machine config")
-    if not isinstance(config.get("size_ceilings", ""), str):
-        raise ConfigError(f"{path}: 'size_ceilings' must be a str")
+    for key in ("size_ceilings", "pr_ci_workflow"):
+        if not isinstance(config.get(key, ""), str):
+            raise ConfigError(f"{path}: '{key}' must be a str")
     return config

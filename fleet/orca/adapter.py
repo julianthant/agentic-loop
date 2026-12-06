@@ -205,9 +205,7 @@ class Orca:
                      run=None, account=None, before_start=None, goal_first=False, operation=None):
         """Orca replays the first start for a repeated request key instead of starting a second worker.
 
-        goal_first starts the agent with agent launch, whose first input is brief itself rather than Orca's worker
-        preamble, under operation, the launch_operation the caller saved for request; such a session is outside the
-        Run and its dispatch is launch_dispatch(request).
+        goal_first uses agent launch under the saved operation id, so brief, not Orca's preamble, is the first input.
         """
         if not request:
             raise ValueError("a worker start needs a request key")
@@ -215,8 +213,6 @@ class Orca:
             raise OrcaError("a worker start needs a bound Fleet Run")
         if not account:
             raise OrcaError("a worker start needs an account on this Orca host")
-        if goal_first and not operation:
-            raise ValueError("a goal-first start needs its saved launch operation id")
         target = self.environment if self.environment not in (None, "local") else None
         lock_name = f"account-launch-{retry_id(target)}" if target else "account-launch"
         with host_lock(lock_name) as lock:
@@ -261,8 +257,7 @@ class Orca:
         outcome = result.get("outcome") or {}
         handle = outcome.get("handle") if outcome.get("kind") == "terminal" else None
         delivered = (result.get("prompt") or {}).get("outcome")
-        if handle and delivered != "handed-to-terminal":
-            # Not refused: the terminal exists, so a retry replays this operation rather than open a second one.
+        if handle and delivered != "handed-to-terminal":  # not refused: a retry replays this launch's terminal
             raise OrcaError(f"agent launch opened {handle} but its /goal prompt was {delivered or 'not reported'}")
         return {"dispatchId": launch_dispatch(request),
                 "effects": [{"kind": "terminal", "role": "agent", "id": handle}] if handle else []}

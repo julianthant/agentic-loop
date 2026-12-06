@@ -143,13 +143,17 @@ class FastForwardTest(unittest.TestCase):
 
     def test_a_real_untracked_file_the_update_would_overwrite_is_kept(self):
         with tempfile.TemporaryDirectory() as folder:
-            _, local = self.clone_behind(folder)
+            origin, local = self.clone_behind(folder)
             untracked = local / "new.txt"
             untracked.write_text("local only\n")
             head = git(local, "rev-parse", "HEAD")[1]
             result = fast_forward(local, "main")
             self.assertTrue(result.state.startswith("failed: merge --ff-only"))
+            self.assertIn("new.txt", result.state)
+            self.assertIn("would be overwritten", result.state)
             self.assertTrue(result.behind)
+            commit(origin, "--allow-empty", "-m", "third")
+            self.assertEqual(fast_forward(local, "main"), result)
             self.assertEqual(untracked.read_text(), "local only\n")
             self.assertEqual(git(local, "rev-parse", "HEAD")[1], head)
 

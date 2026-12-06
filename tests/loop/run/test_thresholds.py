@@ -1,4 +1,3 @@
-from time import time
 
 from fleet.loop.run import Loop, actions
 from fleet.loop.run.inputs import read_ticket
@@ -21,8 +20,8 @@ class ThresholdMoveTests(LoopCase):
         self.lease(2, age=60)
 
     def usage(self, *names, session=87):
-        reading = UsageReading(time(), (UsageWindow("session", session, None), UsageWindow("weekly", 10, None)))
-        self.accounts.record_pass({AccountKey("mac", "codex", name): reading for name in names}, now=time())
+        reading = UsageReading(self.clock.now, (UsageWindow("session", session, None), UsageWindow("weekly", 10, None)))
+        self.accounts.record_pass({AccountKey("mac", "codex", name): reading for name in names}, now=self.clock.now)
 
     def lease(self, issue, *, age):
         session = LeaseSession(f"ctx_{issue}", f"term_{issue}", "mac", "acct-plus", ROUTE, "normal")

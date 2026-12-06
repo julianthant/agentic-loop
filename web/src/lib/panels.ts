@@ -1,8 +1,11 @@
 // Data-to-view functions for the loop, accounts, decisions and red-CI panels.
 import type { Row } from './model.ts'
 
-export type LoopAction = { repository: string; issue: number; role: string; kind: string; state: string; tier?: string }
-export type LoopResult = { checked_at: number; next_check_at: number; actions: LoopAction[]; hosts_down: string[]; paused?: boolean }
+export type LoopAction = { repository: string; issue: number; role: string; kind: string; state: string; tier?: string; account?: string }
+export type OverThreshold = { agent: string; account: string; reason: string }
+export type LoopResult = {
+  checked_at: number; next_check_at: number; actions: LoopAction[]; hosts_down: string[]; paused?: boolean; over_threshold?: OverThreshold[]
+}
 export type Check = { request_id: number; pending: boolean; result: { checked_at: number } | null }
 export type LoopState = Omit<Check, 'result'> & { result: LoopResult | null }
 export type Window = { name: string; used_percent: number; resets_at: number | null }
@@ -61,3 +64,9 @@ export const decisions = (rows: Row[]) =>
   rows.filter((r) => r.state === 'open' && (r.card?.stage?.name === 'Needs you')).map((row) => ({ row, step: row.card?.step?.text ?? null }))
 // Forwarded mail waits on a decision until the orchestrator answers it; the loop then relays the answer.
 export const mailDecisions = (mail: Mail[] | null) => (mail ?? []).filter((m) => m.answer == null)
+
+// Accounts over their one-session threshold, each with the sessions the loop is moving off it.
+export const thresholds = (result: LoopResult | null | undefined) =>
+  (result?.over_threshold ?? []).map((over) => ({
+    ...over, moves: result!.actions.filter((a) => a.kind === 'move' && a.account === over.account),
+  }))

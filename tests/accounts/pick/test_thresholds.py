@@ -1,0 +1,89 @@
+import unittest
+
+from fleet.accounts.pick import extra_sessions, pick_seat
+from fleet.store.accounts import AccountKey, AccountUsage, UsageWindow
+from fleet.store.leases import Lease, LeaseSession
+
+NOW = 1_000
+SOL = "codex/gpt-6.2-sol/medium"
+SOL_HIGH = "codex/gpt-6.2-sol/high"
+SONNET = "claude/claude-sonnet-5-5/medium"
+TIERS = {"normal": [SOL, SONNET], "high": [SOL_HIGH]}
+ONE_SESSION = {"one_session": {"session": 85, "weekly": 90}}
+
+
+def account(name, agent="codex", *, session=10, weekly=10, reset=None):
+    windows = (UsageWindow("session", session, reset), UsageWindow("weekly", weekly, None))
+    return AccountUsage(AccountKey("host", agent, name), True, None, windows, NOW, NOW, False, None)
+
+
+def lease(issue, account_name, route=SOL, *, started=0, role="coder", age=0):
+    session = LeaseSession(f"ctx_{issue}_{role}", f"term_{issue}_{role}", "host", account_name, route, "normal")
+    return Lease(issue, role, "owner/repo", "coding", None, session, 0, started, NOW - age, None, age)
+
+
+def choose(accounts, leases=(), limits=None, tier="normal"):
+    return pick_seat(tier, "backend", "coder", TIERS, accounts, leases, now=NOW, limits=limits)
+
+
+class OneSessionThresholdTests(unittest.TestCase):
+    def test_the_cap_drops_to_one_at_85_percent_five_hour_use(self):
+        limits = {"plus": ONE_SESSION}
+        held = [lease(1, "plus")]
+        below = choose([account("plus", session=84)], held, limits)
+        self.assertEqual(below.account, AccountKey("host", "codex", "plus"))
+        at = choose([account("plus", session=85)], held, limits)
+        self.assertIsNone(at.route)
+        self.assertEqual(at.wait_reasons[0], f"{SOL}: plus: one session at 5-hour 85% >= 85%")
+        alone = choose([account("plus", session=99)], (), limits)
+        self.assertEqual(alone.route, SOL)
+
+    def test_weekly_use_at_90_percent_drops_the_cap_alone(self):
+        result = choose([account("plus", session=5, weekly=90)], [lease(1, "plus")], {"plus": ONE_SESSION})
+        self.assertEqual(result.wait_reasons[0], f"{SOL}: plus: one session at weekly 90% >= 90%")
+
+    def test_an_account_without_the_key_keeps_its_cap(self):
+        result = choose([account("max", session=99, weekly=99)], [lease(1, "max")], {"max": {"sessions": 4}})
+        self.assertEqual(result.route, SOL)
+
+    def test_a_reset_window_no_longer_counts(self):
+        result = choose([account("plus", session=95, reset=NOW)], [lease(1, "plus")], {"plus": ONE_SESSION})
+        self.assertEqual(result.route, SOL)
+
+
+class StopAndWeightTests(unittest.TestCase):
+    def test_a_stop_threshold_refuses_new_starts_and_names_the_account(self):
+        limits = {"plus": {"stop": {"session": 95}}}
+        result = choose([account("plus", session=96)], (), limits)
+        self.assertEqual(result.wait_reasons[0], f"{SOL}: plus: stopped at 5-hour 96% >= 95%")
+
+    def test_a_model_that_drops_to_a_lesser_model_is_unavailable_for_its_routes(self):
+        limits = {"plus": {"model_stop": {"gpt-6.2-sol": {"weekly": 90}}}}
+        accounts = [account("plus", weekly=91), account("pro", "claude")]
+        result = choose(accounts, (), limits)
+        self.assertEqual(result.route, SONNET)
+        waiting = choose(accounts[:1], (), limits)
+        self.assertEqual(waiting.wait_reasons[0], f"{SOL}: plus: gpt-6.2-sol stopped at weekly 91% >= 90%")
+
+    def test_weighted_capacity_counts_each_held_route_by_its_weight(self):
+        limits = {"plus": {"capacity": 4, "weights": {"gpt-6.2-sol/high": 2}}}
+        accounts = [account("plus")]
+        self.assertEqual(choose(accounts, [lease(1, "plus", SOL_HIGH), lease(2, "plus")], limits).route, SOL)
+        full = choose(accounts, [lease(1, "plus", SOL_HIGH), lease(2, "plus", SOL_HIGH)], limits, tier="high")
+        self.assertEqual(full.wait_reasons, (f"{SOL_HIGH}: plus: capacity 4 used",))
+        self.assertEqual(choose(accounts, [lease(1, "plus", SOL_HIGH), lease(2, "plus")], limits, "high").route,
+                         None)
+
+
+class ExtraSessionTests(unittest.TestCase):
+    def test_all_but_the_oldest_live_session_move_off_an_account_over_its_threshold(self):
+        limits = {"plus": ONE_SESSION, "max": {}}
+        accounts = [account("plus", session=87), account("max", "claude", session=99)]
+        leases = [
+            lease(2, "plus", started=200), lease(1, "plus", started=100), lease(3, "plus", started=300, age=900),
+            lease(4, "max", SONNET, started=50), lease(5, "max", SONNET, started=60),
+        ]
+        over, moves = extra_sessions(accounts, leases, limits, NOW)
+        self.assertEqual(over, {("codex", "plus"): "5-hour 87% >= 85%"})
+        self.assertEqual([(moved.issue, reason) for moved, reason in moves],
+                         [(2, "plus: one session at 5-hour 87% >= 85%")])

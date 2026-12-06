@@ -1,12 +1,13 @@
 """Choose seats from account and lease snapshots without probing a provider."""
 
-from collections import Counter
+from collections import defaultdict
 from dataclasses import dataclass
 from time import time
 
 from fleet.store.accounts import AccountKey
 
 LEASE_DEAD_AGE = 15 * 60
+WINDOW_NAMES = {"session": "5-hour", "weekly": "weekly"}
 
 
 @dataclass(frozen=True)
@@ -39,10 +40,10 @@ def pick_seat(
         reason = "tier has no Claude route" if ui and tier in tiers else "tier has no configured routes"
         return SeatPick(wait_reasons=(reason,))
 
-    sessions = Counter(
-        (lease.session.route.split("/")[0], lease.session.account)
-        for lease in leases if now - lease.updated_at < LEASE_DEAD_AGE
-    )
+    sessions = defaultdict(list)  # the routes each (agent, account) runs
+    for lease in leases:
+        if now - lease.updated_at < LEASE_DEAD_AGE:
+            sessions[lease.session.route.split("/")[0], lease.session.account].append(lease.session.route)
     candidates = [account for account in accounts if host is None or account.key.host == host]
     limits = limits or {}
     reasons = []
@@ -80,10 +81,25 @@ def _pick_account(route, accounts, sessions, limits, now, coder_model):
         if not account.available:
             blockers.append(account.reason or "account unavailable")
             continue
-        count = sessions[agent, key.account]
+        held = sessions[agent, key.account]
+        count = len(held)
+        model = effective.split("/")[1]
+        if tripped := over_threshold(account, rule.get("stop"), now):
+            blockers.append(f"{key.account}: stopped at {tripped}")
+            continue
+        if tripped := over_threshold(account, rule.get("model_stop", {}).get(model), now):
+            blockers.append(f"{key.account}: {model} stopped at {tripped}")
+            continue
+        if count and (tripped := over_threshold(account, rule.get("one_session"), now)):
+            blockers.append(f"{key.account}: one session at {tripped}")
+            continue
         cap = rule.get("sessions")
         if cap is not None and count >= cap:
             blockers.append("no free sessions")
+            continue
+        weights = rule.get("weights", {})
+        if "capacity" in rule and sum(_weight(weights, r) for r in (*held, effective)) > rule["capacity"]:
+            blockers.append(f"{key.account}: capacity {rule['capacity']} used")
             continue
         used = max(
             (window.used_percent for window in account.windows
@@ -95,6 +111,39 @@ def _pick_account(route, accounts, sessions, limits, now, coder_model):
         _, _, seat, effective = min(free, key=lambda candidate: candidate[:2])
         return seat, effective, ""
     return None, None, ", ".join(dict.fromkeys(blockers)) or "no configured account"
+
+
+def _weight(weights, route):
+    return weights.get(route.split("/", 1)[1], 1)
+
+
+def over_threshold(account, thresholds, now):
+    """The first live usage window at or over its threshold, as text, or None."""
+    for window in account.windows:
+        limit = (thresholds or {}).get(window.name)
+        live = window.resets_at is None or now < window.resets_at
+        if limit is not None and live and window.used_percent >= limit:
+            return f"{WINDOW_NAMES.get(window.name, window.name)} {window.used_percent:g}% >= {limit:g}%"
+    return None
+
+
+def extra_sessions(accounts, leases, limits, now):
+    """Accounts over their one-session threshold, and every live lease on them but the oldest, with the reason."""
+    over = {}
+    for account in accounts:
+        tripped = over_threshold(account, limits.get(account.key.account, {}).get("one_session"), now)
+        if tripped:
+            over.setdefault((account.key.agent, account.key.account), tripped)
+    live = sorted((lease for lease in leases if now - lease.updated_at < LEASE_DEAD_AGE),
+                  key=lambda lease: (lease.started_at, lease.issue, lease.role))
+    kept, moves = set(), []
+    for lease in live:
+        seat = (lease.session.route.split("/")[0], lease.session.account)
+        if seat in kept:
+            moves.append((lease, f"{seat[1]}: one session at {over[seat]}"))
+        elif seat in over:
+            kept.add(seat)
+    return over, moves
 
 
 def pick_from_stores(

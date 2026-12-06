@@ -47,6 +47,14 @@ def check_route(path, key, route):
         raise ConfigError(f"{path}: '{key}' needs routes written agent/model/effort, got {route!r}")
 
 
+def _check_thresholds(path, key, thresholds):
+    """A usage threshold table maps the session (5-hour) or weekly window to a percentage."""
+    if not isinstance(thresholds, dict) or not thresholds or not all(
+            window in ("session", "weekly") and type(limit) in (int, float) and 0 <= limit <= 100
+            for window, limit in thresholds.items()):
+        raise ConfigError(f"{path}: '{key}' must map session or weekly to a percentage from 0 to 100")
+
+
 def load_machine(environ=os.environ):
     """Return tiers and roles with the spec defaults, plus accounts and limits, from config.toml."""
     path = config_dir(environ) / "config.toml"
@@ -76,6 +84,21 @@ def load_machine(environ=os.environ):
             if not isinstance(override, str):
                 raise ConfigError(f"{path}: '{key}.opus_as' must be a model/effort string")
             check_route(path, f"{key}.opus_as", f"claude/{override}")
+        for name in ("stop", "one_session"):
+            if name in rule:
+                _check_thresholds(path, f"{key}.{name}", rule[name])
+        models = rule.get("model_stop", {})
+        if not isinstance(models, dict):
+            raise ConfigError(f"{path}: '{key}.model_stop' must be a table of models")
+        for model, thresholds in models.items():
+            _check_thresholds(path, f"{key}.model_stop.{model}", thresholds)
+        if "capacity" in rule and (type(rule["capacity"]) is not int or rule["capacity"] < 1):
+            raise ConfigError(f"{path}: '{key}.capacity' must be a positive integer")
+        weights = rule.get("weights", {})
+        if not isinstance(weights, dict) or not all(
+                len(route.split("/")) == 2 and "" not in route.split("/") and type(weight) is int and weight > 0
+                for route, weight in weights.items()):
+            raise ConfigError(f"{path}: '{key}.weights' must map model/effort to a positive integer")
     paused = config.get("loop", {}).get("paused", False)
     if type(paused) is not bool:
         raise ConfigError(f"{path}: 'loop.paused' must be a boolean")

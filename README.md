@@ -246,6 +246,27 @@ different `model/effort` on that account. The lease carries the effective route 
 must differ from the coder's effective model. If every eligible route is blocked, the picker
 returns one reason per route. Seat choice reads the stores and makes no provider calls.
 
+Usage thresholds read the checker's last reading of each window, `session` (the 5-hour window)
+and `weekly`, given as percentages; a threshold applies at or above its value until the window
+resets. An account without these keys has no thresholds.
+
+- `stop = { session = 95, weekly = 100 }` starts no new session on the account.
+- `model_stop = { "<model>" = { weekly = 90 } }` treats that model as unavailable on the account,
+  for a model the provider drops to a lesser one past that use.
+- `one_session = { session = 85, weekly = 90 }` drops the account's cap to one live session when
+  either window reaches its value. Set it on the plans the rule covers, such as Claude Pro, Codex
+  Plus and Antigravity accounts.
+- `capacity = 4` with `weights = { "<model>/<effort>" = 2 }` caps the summed weight of the
+  account's live sessions; a route with no weight weighs 1.
+
+A refused seat names the account and the threshold, as in `waiting: <route>: <account>: one
+session at 5-hour 87% >= 85%`. When an account crosses its `one_session` threshold while it runs
+more sessions, each loop check keeps the oldest and texts every other one to finish its step and
+run `fleet handoff`, which starts the successor on the first free route of the lease's tier. With
+no free route the handoff waits: the session stops working, the ticket rests, and the loop texts
+it again once a seat frees. No session is stopped mid-step. The loop check lists the accounts
+over the threshold and records a `move` action per session being moved, `moving:` or `resting:`.
+
 ## Page
 
 `web/` is the roadmap page for every project the tracking service serves. It reads the tracking
@@ -260,6 +281,8 @@ from the API.
   lease age and restarts; the full route is the tooltip and an age past 10 minutes turns amber.
 - **Strays**: open issues with no card or no milestone, which the loop cannot see.
 - Red staging or production CI until a green run follows.
+- Accounts over their `one_session` usage threshold, from the last loop check, with each session
+  being moved off them and whether it is moving or resting until a seat frees.
 - **Now**: tickets with work on them by milestone, with the Code → Task CI → Review → Merge track
   built from the card stage, the lease and the linked PR, the step, and the lease's role, route,
   account (the machine config's key), host, age and restarts.

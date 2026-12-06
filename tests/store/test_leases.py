@@ -46,6 +46,7 @@ class LeaseStoreTest(unittest.TestCase):
             db.execute(CREATE_LEASES.replace(", 'advisor'", ""))
             db.execute("INSERT INTO leases VALUES (7, 'coder', 'r', 'Coding', NULL, 'd', 't', 'h', 'a', 'x/y/z', 'hard', 0, 1, 1, NULL)")
             db.execute("PRAGMA user_version = 1")
+            db.commit()
         with open_project(old) as store:
             store.open_lease(7, "advisor", repository="r", stage="Advising 1", session=self.session)
             self.assertEqual([lease.role for lease in store.list_leases()], ["advisor", "coder"])

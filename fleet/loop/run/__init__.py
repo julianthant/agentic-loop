@@ -1,6 +1,5 @@
 """Runs the fleet loop: a check every minute or on request, each action as a background job."""
 
-import secrets
 from functools import partial
 from threading import Lock
 from time import time
@@ -16,6 +15,7 @@ from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.release import release
+from fleet.loop.run.seating import dispatch_seat, seatable
 from fleet.loop.work import sweep
 from fleet.store import DecisionsStore, Lease, LeaseSession, StoreError, open_project
 
@@ -180,7 +180,7 @@ class Loop:
             return {**record, "state": "waiting: mid-merge"}
         others = [seat for seat in seats if seat is not lease]
         # The worktree lives on the lease's host, so the new seat is on it too.
-        free = [a for a in actions.seatable(accounts, self.machine) if a.key.host == session.host]
+        free = [a for a in seatable(accounts, self.machine) if a.key.host == session.host]
         pick = pick_seat(session.tier, info.kind, "coder", self.machine["tiers"], free, others, now=now,
                          limits=self.machine["limits"])
         if pick.route is None:
@@ -302,20 +302,10 @@ class Loop:
             return self._submit(key, partial(self._release, project, lease))
         if action.kind == "prompt":
             return self._submit(key, partial(actions.prompt, self.orcas[host], project, action, lease))
-        seat = actions.claimed_seat(info.agent, accounts, action.tier) if claim else None
-        if claim and seat is None:
-            return "needs a decision: the claimed account is no longer configured"
-        if seat is not None and actions.unreserved_off_host_claim(self.accounts, self.machine, project, action, seat):
-            return f"needs a decision: the claim is on {seat.host}, off the loop host, where a goal-first agent cannot start"
-        if seat is None:
-            free = [account for account in actions.seatable(accounts, self.machine)
-                    if account.key.host in project.hosts and account.key.host in self.orcas]
-            pick = pick_seat(action.tier, info.kind, "coder", self.machine["tiers"], free, seats, now=now,
-                             limits=self.machine["limits"], host=host)
-            if pick.route is None:
-                return "waiting: " + "; ".join(pick.wait_reasons)
-            token = secrets.token_hex(6) if action.kind == "start" else ""
-            seat = Seat(pick.account.host, pick.account.account, pick.route, action.tier, token)
+        seat = dispatch_seat(self.accounts, self.machine, project, action, info, claim, accounts, seats, self.orcas,
+                             host, now)
+        if isinstance(seat, str):
+            return seat
         if seat.host in down:
             return "waiting: host down"
         # Count the seat at once so a second ticket in this check, or the next check while the job runs,

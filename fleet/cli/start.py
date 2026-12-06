@@ -19,6 +19,7 @@ from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.binding import coordinator, require_run
 from fleet.loop.run.inputs import TrackingClient, read_ticket, unknown_tier
+from fleet.loop.run.seating import seatable, unreserved_off_host_claim
 from fleet.orca import Orca
 from fleet.store import open_project
 from fleet.store.accounts import AccountsStore
@@ -137,7 +138,7 @@ def pick(c, tier, kind, *, override=None, replacing=None, hosts=None):
     with open_project(c.project.database) as store:
         # shortcut: counts this project's leases only; read every served project's when one host runs several.
         seats = [lease for lease in store.list_leases() if (lease.issue, lease.role) != replacing]
-    free = [account for account in actions.seatable(c.accounts.list_accounts(now=now), c.machine)
+    free = [account for account in seatable(c.accounts.list_accounts(now=now), c.machine)
             if account.key.host in (hosts or (c.host,))]
     seat = pick_seat(tier, kind, "coder", c.machine["tiers"], free, seats, now=now, limits=c.machine["limits"],
                      override=override)
@@ -163,7 +164,7 @@ def start(c, number, route=None, host=None):
     seat = actions.claimed_seat(info.agent, c.accounts.list_accounts(), ticket.tier)
     if seat is not None and seat.host not in c.project.hosts:
         raise Refused("this ticket's start is already claimed on a host the project no longer names")
-    if seat is not None and actions.unreserved_off_host_claim(c.accounts, c.machine, c.project, action, seat):
+    if seat is not None and unreserved_off_host_claim(c.accounts, c.machine, c.project, action, seat):
         raise Refused(f"#{number} is claimed on {seat.host}, off the loop host, where a goal-first agent cannot start; "
                       "the orchestrator clears the card's claim to start it again")
     if seat is None or host not in (None, seat.host) or (

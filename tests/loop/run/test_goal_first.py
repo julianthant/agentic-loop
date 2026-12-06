@@ -3,7 +3,8 @@ from types import SimpleNamespace
 from time import time
 
 from fleet.loop.decide import Action
-from fleet.loop.run.actions import Seat, claim_text, launch_worker, request_key, seatable
+from fleet.loop.run.actions import Seat, claim_text, launch_worker, request_key
+from fleet.loop.run.seating import seatable
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.launch import launch_operation
 from fleet.orca.fake import FakeOrca

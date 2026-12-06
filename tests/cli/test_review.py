@@ -309,7 +309,7 @@ class AdviseCommandTest(CommandCase):
         self.tracking.leases[0]["session"]["tier"] = "hard"
 
     def test_starts_a_read_only_top_advisor_in_its_own_lease_and_keeps_the_coder(self):
-        code, output = self.invoke("advise", "--reason", "same failure after 3 fixes")
+        code, output = self.invoke("advise", SHA, "--reason", "same failure after 3 fixes")
         self.assertEqual(code, 0, output)
         [start] = self.orca.starts
         self.assertEqual((start["model"], start["title"]), ("claude-fable-5-2", "#14 advisor · claude-fable-5-2"))
@@ -324,26 +324,26 @@ class AdviseCommandTest(CommandCase):
 
     def test_it_needs_no_green_ci_and_does_not_block_review(self):
         self.tracking.runs[1]["conclusion"] = "failure"
-        self.assertEqual(self.invoke("advise", "--reason", "red CI")[0], 0)
+        self.assertEqual(self.invoke("advise", SHA, "--reason", "red CI")[0], 0)
         self.tracking.runs[1]["conclusion"] = "success"
         self.assertEqual(self.invoke("review", SHA)[0], 0)
         self.assertIsNotNone(self.tracking.lease("reviewer"))
 
     def test_a_live_advisor_refuses_a_second_and_a_dead_one_is_replaced(self):
-        self.assertEqual(self.invoke("advise", "--reason", "x")[0], 0)
-        self.assertEqual(self.invoke("advise", "--reason", "x")[0], 1)
+        self.assertEqual(self.invoke("advise", SHA, "--reason", "x")[0], 0)
+        self.assertEqual(self.invoke("advise", SHA, "--reason", "x")[0], 1)
         self.tracking.lease("advisor").update(updated_at=0)
-        self.assertEqual(self.invoke("advise", "--reason", "x")[0], 0)
+        self.assertEqual(self.invoke("advise", SHA, "--reason", "x")[0], 0)
         self.assertEqual(len({s["request"] for s in self.orca.starts}), 2)
 
     def test_a_later_escalation_after_a_diagnosis_is_a_new_round(self):
         self.tracking.comments.append(comment(f"Diagnosis: advice 1 at {SHA}\nTier: top\n\ncause"))
-        self.assertEqual(self.invoke("advise", "--reason", "again")[0], 0)
+        self.assertEqual(self.invoke("advise", SHA, "--reason", "again")[0], 0)
         self.assertEqual(self.tracking.lease("advisor")["stage"], "Advising 2")
         self.assertIn(":advisor:2:", self.orca.starts[0]["request"])
 
     def test_only_the_coder_session_may_advise(self):
-        self.assertEqual(self.invoke("advise", "--reason", "x", dispatch="ctx_other")[0], 1)
+        self.assertEqual(self.invoke("advise", SHA, "--reason", "x", dispatch="ctx_other")[0], 1)
         self.assertEqual(self.orca.starts, [])
 
 

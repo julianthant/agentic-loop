@@ -81,7 +81,7 @@ With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dis
   starts nothing. After three FIX verdicts on the coder's tier since the last `Ruling:` it starts
   nothing and exits 3: it names the next tier to hand off to, or, when that tier would be `top` (or
   at `top`), asks the orchestrator for a decision. The top tier never takes a coder.
-- `fleet advise --reason "<one line>"` (coder) starts the ticket's advisor on the top tier: a
+- `fleet advise <sha> --reason "<one line>" --db <project database>` (coder; `<sha>` is its current head) starts the ticket's advisor on the top tier: a
   read-only session on a model other than the coder's, in a tab titled `#<n> advisor · <model>`,
   with its own `advisor` lease at stage `Advising <k>`, where k counts the `Diagnosis:` comments plus
   one. The coder keeps its lease, worktree and tier and needs no green CI to ask. A live advisor

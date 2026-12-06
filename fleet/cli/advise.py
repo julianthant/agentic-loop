@@ -1,14 +1,13 @@
 """fleet advise: the coder starts one read-only top-tier advisor for its ticket and keeps coding."""
 
 import os
-import subprocess
 import sys
 from dataclasses import asdict
 from time import time
 
 from fleet.accounts.pick import LEASE_DEAD_AGE, pick_seat
 from fleet.accounts.usage import check_accounts
-from fleet.cli.review import lease, trusted, worktree
+from fleet.cli.review import SHA, lease, trusted, worktree
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
@@ -21,6 +20,7 @@ from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 def add_parser(verbs):
     parser = verbs.add_parser("advise", help="start this ticket's top-tier advisor; the coder keeps its lease")
+    parser.add_argument("commit", help="the full SHA of the coder's current head")
     parser.add_argument("--reason", required=True, help="one line: what the coder tried and why it is stuck")
     db = os.environ.get("FLEET_DB") or None
     parser.add_argument("--db", default=db, required=db is None,
@@ -35,12 +35,15 @@ def run(args):
         return fail("FLEET_DISPATCH_ID and ORCA_TERMINAL_HANDLE must name this session")
     try:
         return advise(args, owner)
-    except (TrackingError, OrcaError, AccountsStoreError, ConfigError, OSError, subprocess.CalledProcessError) as error:
+    except (TrackingError, OrcaError, AccountsStoreError, ConfigError, OSError) as error:
         return fail(str(error))
 
 
 def advise(args, owner):
     repo, number = args.repo, args.issue
+    if not SHA.fullmatch(args.commit):
+        return fail("commit must be a full 40-character SHA")
+    commit = args.commit
     issue = api("issues", repo=repo, number=number)["data"]
     leases = {row["role"]: row for row in issue.get("leases") or []}
     coder = leases.get("coder")
@@ -52,7 +55,6 @@ def advise(args, owner):
     machine = load_machine()
     # The advice number counts the Diagnosis comments, so a second escalation at the same SHA is a new round.
     advice = 1 + sum(1 for c in trusted(issue.get("comments") or []) if c["body"].startswith("Diagnosis:"))
-    commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     projects = api("projects")
     top = "top"
     store = AccountsStore(config_dir() / "accounts.sqlite3")

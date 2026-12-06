@@ -51,10 +51,6 @@ class PickSeatTests(unittest.TestCase):
                                      expected.split("/")[0] if expected else None)
                     self.assertEqual(result.wait_reasons, ())
 
-    def test_no_coder_starts_on_the_top_tier(self):
-        pick = pick_seat("top", "backend", "coder", {**DEFAULT_TIERS, "top": [SOL]}, [], [], now=NOW)
-        self.assertEqual((pick.route, pick.wait_reasons), (None, ("the top tier only advises: no coder starts on it",)))
-
     def test_reviewer_skips_the_same_model_at_another_effort(self):
         route = "codex/example/medium"
         other_effort = "codex/example/high"

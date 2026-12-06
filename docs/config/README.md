@@ -76,7 +76,7 @@ Each `limits.<account>` table configures seating limits for that account key:
   `weekly`, applying at or above the percentage, or `session_above` / `weekly_above`, applying
   strictly above it. `stop = { session = 95 }` starts no new session; `model_stop =
   { "<model>" = { weekly = 90 } }` treats that model as unavailable; `one_session` keeps one live
-  session on the account, across every model family, and the loop texts the others to hand off.
+  session per model family on the account (a family's own windows decide), and the loop texts that family's others to hand off.
   Per plan: Claude Pro, Codex Plus and Antigravity `{ session = 85, weekly_above = 90 }`; Grok
   `{ weekly_above = 94 }`; Claude Max (`sessions = 10`) and Codex Pro Lite
   `{ session = 94, weekly = 96 }`.

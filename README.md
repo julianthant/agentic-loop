@@ -272,7 +272,7 @@ keys has no thresholds.
 
 A refused seat names the account and the threshold, as in `waiting: <route>: <account>: one
 session at 5-hour 87% >= 85%`. When an account crosses its `one_session` threshold while it runs
-more sessions, each loop check keeps the oldest and texts every other one to finish its step and
+more sessions, each loop check keeps the oldest of each model family whose windows crossed it and texts every other one to finish its step and
 run `fleet handoff`, which starts the successor on the first free route of the lease's tier. With
 no free route the handoff waits: the session stops working, the ticket rests, and the loop texts
 it again once a seat frees. A resting session still answers the 10-minute lease prompt with

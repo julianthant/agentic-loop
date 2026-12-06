@@ -55,7 +55,7 @@ class FastForwardTest(unittest.TestCase):
 class LoopPullTest(LoopCase):
     def loop_with(self, pull):
         return Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet",
-                    clock=self.clock, jobs=self.jobs, log=self.logs.append, pull=pull)
+                    clock=self.clock, jobs=self.jobs, log=self.logs.append, read_usage=self.read_usage, pull=pull)
 
     def pulls(self, loop):
         loop.check()

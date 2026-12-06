@@ -65,7 +65,7 @@ def _line(body, name):
 def _branch(body):
     """Take the backticked name or the first word, so a line that goes on to `. PR into main.` reads as its branch."""
     match = re.match(r"`([^`]+)`|[^\s`]+", _line(body, "Branch") or "")
-    return (match.group(1) or match.group()).strip() if match else None
+    return (match.group(1) or match.group().rstrip(".,;:")).strip() if match else None
 
 
 # Tier lines written before Fleet named its tiers give an area, then a difficulty: `backend, not multi-step`.

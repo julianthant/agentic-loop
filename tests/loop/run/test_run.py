@@ -3,14 +3,14 @@ import time
 import unittest
 
 from fleet.loop.decide import decide
-from fleet.loop.run import INTERVAL, Loop
+from fleet.loop.run import INTERVAL, Loop, Project
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.jobs import Jobs, retry_delay
 from fleet.orca.fake import FakeOrca
 from fleet.store import DecisionsStore
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
-from .support import MACHINE, LoopCase, quiet_pull, row
+from .support import MACHINE, REPO, LoopCase, quiet_pull, row
 
 
 class CrashAfterStart(FakeOrca):
@@ -162,7 +162,7 @@ class LeaseTest(LoopCase):
         self.assertEqual([account.reason for account in self.accounts.list_accounts()], ["quota hold", None])
         self.clock.now += 61
         self.check()
-        self.assertIn(("stop_worker", {"dispatch": "ctx_old_1"}), orca.calls)
+        self.assertIn(("stop_worker", {"dispatch": "ctx_old_1", "terminal": "term_old_1"}), orca.calls)
         [lease] = self.leases()
         self.assertEqual((lease.restarts, lease.session.dispatch), (1, "ctx_1"))
         self.assertLess(lease.age_seconds, 60)
@@ -203,8 +203,8 @@ class HostTest(LoopCase):
 
 class ForceCheckTest(LoopCase):
     def test_a_force_check_runs_before_the_interval(self):
-        loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet",
-                    log=self.logs.append, pull=quiet_pull)
+        loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet", log=self.logs.append,
+                    read_usage=self.read_usage, pull=quiet_pull)
         stop = threading.Event()
         runner = threading.Thread(target=loop.run, args=(stop,), kwargs={"poll": 0.01})
         runner.start()
@@ -249,7 +249,8 @@ class PartsTest(unittest.TestCase):
 
     def test_the_branch_line_gives_the_branch_and_drops_the_rest(self):
         for line, branch in (("Branch: `task/x`. PR into main.", "task/x"), ("Branch: task/x", "task/x"),
-                             ("Branch: `task/loop/a-b`", "task/loop/a-b"), ("branch:  task/x PR into main", "task/x")):
+                             ("Branch: `task/loop/a-b`", "task/loop/a-b"), ("branch:  task/x PR into main", "task/x"),
+                             ("Branch: task/x. PR into main.", "task/x")):
             with self.subTest(line=line):
                 self.assertEqual(read_ticket(row(body=f"Tier: normal\n{line}\nKind: backend"))[1].branch, branch)
 
@@ -265,3 +266,28 @@ class PartsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SweepTest(LoopCase):
+    def test_a_check_reports_strays_and_deletes_old_closed_evidence(self):
+        project = Project(REPO, self.dir, self.project.database, "main", {"mac": "/checkouts/mac"}, ".work")
+        self.loop.projects = [project]
+        for name in (".work/evidence/f/l/a.png", ".work/stray.txt"):
+            (self.dir / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.dir / name).write_text("x")
+        self.tracking.rows[:] = [{**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"}]
+        self.check()  # the scan runs as a job; the next check reports what it found
+        record = next(r for r in self.check()["actions"] if r["kind"] == "sweep")
+        self.assertEqual((record["removed"], record["strays"]), ([".work/evidence/f/l"], [".work/stray.txt"]))
+        self.assertFalse((self.dir / ".work/evidence/f/l").exists())
+        self.assertEqual(next(r for r in self.check()["actions"] if r["kind"] == "sweep")["removed"], [])
+        self.assertTrue((self.dir / ".work/stray.txt").exists())
+
+    def test_a_removal_is_reported_even_when_a_later_scan_finishes_before_the_check_reads(self):
+        project = Project(REPO, self.dir, self.project.database, "main", {"mac": "/checkouts/mac"}, ".work")
+        (self.dir / ".work/evidence/f/l").mkdir(parents=True)
+        rows = [{**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"}]
+        self.loop._sweep_job(project, rows, 1_800_000_000)
+        self.loop._sweep_job(project, rows, 1_800_000_000)  # the empty second scan must not hide the first
+        record = self.loop._sweep(project, rows, 1_800_000_000)
+        self.assertEqual(record["removed"], [".work/evidence/f/l"])

@@ -12,7 +12,7 @@ from urllib.error import HTTPError
 
 from fleet.cli import main
 from fleet.orca import OrcaError
-from fleet.store.accounts import AccountsStore
+from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
 
 REPO = "team/project"
 SHA = "a" * 40
@@ -49,6 +49,7 @@ class FakeTracking:
                           "reason": None, "windows": [], "observed_at": 1.0, "checked_at": 1.0, "stale": False,
                           "quota_until": None} for agent in ("codex", "claude")]
         self.writes = []
+        self.project = {}
 
     def __call__(self, request, timeout):
         route = request.full_url.split("/api/")[1].split("?")[0]
@@ -69,7 +70,7 @@ class FakeTracking:
         return {
             "issues": lambda: {"stale": False, "data": {"number": 14, "body": self.body, "leases": rows,
                                                         "comments": self.comments}},
-            "projects": lambda: [{"repository": REPO, "task_ci_workflow": "ci.yml"}],
+            "projects": lambda: [{"repository": REPO, "task_ci_workflow": "ci.yml"} | self.project],
             "runs": lambda: {"stale": False, "data": {str(key): run for key, run in self.runs.items()}},
             "accounts": lambda: {"usage": self.accounts},
             "leases": lambda: rows,
@@ -132,11 +133,20 @@ class CommandCase(unittest.TestCase):
         AccountsStore(Path(self.config) / "accounts.sqlite3").record_check(
             "loop_run", {"checked_at": time(), "run": "run_fleet"})
 
+    def read_usage(self, store, machine):
+        """The just-in-time Orca read: what the rows of self.tracking.accounts say Orca shows now."""
+        readings = {}
+        for row in self.tracking.accounts:
+            exhausted = () if row["available"] else (UsageWindow("session", 100, None),)
+            readings[AccountKey(**row["key"])] = UsageReading(time(), (*(UsageWindow(**w) for w in row["windows"]), *exhausted))
+        store.record_pass(readings, now=time())
+
     def invoke(self, *argv, dispatch="ctx_coder", terminal="pane-coder"):
         out, err = io.StringIO(), io.StringIO()
         env = SESSION | {"FLEET_DISPATCH_ID": dispatch, "ORCA_TERMINAL_HANDLE": terminal,
                          "FLEET_CONFIG_DIR": self.config}
         with (patch.dict(os.environ, env, clear=True), patch("fleet.cli.track.urlopen", self.tracking),
+              patch("fleet.cli.review.check_accounts", self.read_usage),
               patch("fleet.cli.review.Orca", self.orca), patch("fleet.cli.verdict.Orca", self.orca),
               redirect_stdout(out), redirect_stderr(err)):
             code = main([*argv, "--repo", REPO, "--issue", "14", *(("--db", "project.sqlite3") if argv[0] == "review" else ())])
@@ -212,8 +222,24 @@ class ReviewCommandTest(CommandCase):
             self.tracking.runs[1].update(status=status, conclusion=conclusion)
             code, output = self.invoke("review", SHA)
             self.assertEqual(code, 1)
-            self.assertIn("task CI", output)
+            self.assertIn("ci.yml", output)
         self.tracking.runs.clear()
+        self.assertEqual(self.invoke("review", SHA)[0], 1)
+        self.assertEqual(self.orca.starts, [])
+
+    def test_a_pr_workflow_run_clears_a_fix_branch(self):
+        self.tracking.runs[1].update(path=".github/workflows/pr.yml", head_branch="fix/14")
+        self.assertEqual(self.invoke("review", SHA)[0], 1)
+        self.tracking.project = {"pr_ci_workflow": "pr.yml"}
+        code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0)
+        self.assertIn("pr.yml", output)
+
+    def test_a_pr_workflow_run_does_not_clear_a_task_branch(self):
+        self.tracking.project = {"pr_ci_workflow": "pr.yml"}
+        self.tracking.runs[1].update(status="in_progress", conclusion=None)
+        self.tracking.runs[2] = {"head_sha": SHA, "path": ".github/workflows/pr.yml", "run_number": 1,
+                                 "head_branch": "task/14", "status": "completed", "conclusion": "success"}
         self.assertEqual(self.invoke("review", SHA)[0], 1)
         self.assertEqual(self.orca.starts, [])
 

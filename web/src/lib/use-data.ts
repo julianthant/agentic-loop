@@ -5,7 +5,7 @@ import type { ProjectInfo } from './panels.ts'
 export type Feed = {
   projects: string[]; info: Record<string, ProjectInfo>; store: Store; live: boolean
   error: string | null; errors: Record<string, string>
-  check: (kind: 'loop' | 'accounts') => Promise<void>
+  check: (kind: 'loop') => Promise<void>
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -55,7 +55,7 @@ export function useFeed(): Feed {
     stream.onopen = () => setFeed((last) => ({ ...last, live: true }))
     stream.onerror = () => setFeed((last) => ({ ...last, live: false }))
     stream.addEventListener('reset', () => void load())
-    for (const name of ['issues', 'milestones', 'card', 'runs', 'loop', 'accounts', 'loop_check', 'accounts_check', 'status', 'decisions']) {
+    for (const name of ['issues', 'milestones', 'card', 'runs', 'loop', 'accounts', 'loop_check', 'status', 'decisions']) {
       stream.addEventListener(name, (event) => {
         const frame = JSON.parse((event as MessageEvent<string>).data) as { repository: string | null; number?: number; data: unknown }
         patch(name, frame.repository, frame.data, frame.number)
@@ -67,7 +67,7 @@ export function useFeed(): Feed {
     }
   }, [])
   // The reply is the pending request; the stream then delivers the finished check.
-  const check = useCallback(async (kind: 'loop' | 'accounts') => {
+  const check = useCallback(async (kind: 'loop') => {
     try {
       const reply = await fetch(`/api/${kind}/check`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
       const body = (await reply.json()) as { error?: string }

@@ -6,6 +6,7 @@ from http.client import HTTPException
 from threading import Lock, Thread
 from time import time
 
+from .cards import CardScan
 from .details import CARD_FIELD, IssueDetails
 from .quota import PollUnavailable, Quota
 from .rest import RepositoryReads
@@ -15,6 +16,7 @@ __all__ = ["GitHubTransport", "Poller", "Response"]
 
 INTERVAL = 3
 SLOW_INTERVAL = 12
+CARD_SCAN_INTERVAL = 30
 STALE_AFTER = 30
 SOURCES = ("issues", "pulls", "heads", "runs", "milestones")
 
@@ -44,6 +46,8 @@ class ProjectPoll:
         self.card_requests = {}
         self.card_revision = 0
         self.details = IssueDetails(project, transport, quota)
+        self.card_scan = CardScan(project, transport, quota)
+        self.scan_at = now + CARD_SCAN_INTERVAL
         self.samples = {source: Sample() for source in (*SOURCES, "issue_details")}
         self.next_at = now
         self.poll_lock = Lock()
@@ -57,6 +61,12 @@ class ProjectPoll:
     def publish(self, **samples):
         with self.state_lock:
             self.samples.update(samples)
+
+    def invalidate_card(self, number):
+        with self.state_lock:
+            self.card_revision += 1
+            self.card_requests[number] = self.card_revision
+            return self.card_revision
 
     def scheduled_at(self):
         with self.state_lock:
@@ -99,11 +109,7 @@ class Poller:
         ))
 
     def invalidate_card(self, repository, number):
-        project = self._projects[repository]
-        with project.state_lock:
-            project.card_revision += 1
-            project.card_requests[number] = project.card_revision
-            return project.card_revision
+        return self._projects[repository].invalidate_card(number)
 
     def status(self):
         budgets = self._quota.status()
@@ -143,6 +149,10 @@ class Poller:
                 project.publish(**{source: self._read(project, source)})
             detail_sample = project.samples["issue_details"]
             if issues.last_good_at is not None:
+                if start >= project.scan_at:
+                    project.scan_at = start + CARD_SCAN_INTERVAL
+                    for number in project.card_scan.changed():
+                        project.invalidate_card(number)
                 with project.state_lock:
                     requested = dict(project.card_requests)
                 data, error = project.details.refresh(issues.data, requested)

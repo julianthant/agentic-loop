@@ -6,6 +6,7 @@ from pathlib import Path
 from time import time
 
 from fleet.accounts.pick import pick_seat
+from fleet.accounts.usage import check_accounts
 from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
@@ -52,10 +53,14 @@ def ticket(c, number, role, dispatch, handoff):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(handoff, encoding="utf-8")
     coder_route = None
+    spawned_by = None
     if role == "reviewer":
         if "coder" not in leases:
             raise Refused(f"#{number} has no coder lease, so a reviewer has no model to differ from")
-        coder_route = leases["coder"].session.route
+        coder = leases["coder"]
+        coder_route = coder.session.route
+        if any(entry["dispatch"] == dispatch for entry in coder.spawned):
+            spawned_by = {"dispatch": coder.session.dispatch, "terminal": coder.session.terminal}
     seat = successor_seat(c, lease, info.kind, coder_route)
     run = require_run(c.accounts)
     old = lease.session
@@ -68,17 +73,19 @@ def ticket(c, number, role, dispatch, handoff):
         request=f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}",
     )
     with open_project(c.project.database) as store:
-        store.replace_session(number, role, session)  # keeps started at, restarts and stage
+        store.replace_session(number, role, session, spawned_by=spawned_by)
         store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)
     if role == "coder":
         c.tracking.write_card(c.project.repository, number, "agent", session.route)
-    c.orca(old.host).stop_worker(old.dispatch)
+    if old.dispatch != session.dispatch:
+        c.orca(old.host).stop_worker(old.dispatch, terminal=old.terminal)
     return {"issue": number, "role": role, "route": session.route, "account": session.account,
             "dispatch": session.dispatch, "terminal": session.terminal, "handoff": str(path)}
 
 
 def successor_seat(c, lease, kind, coder_route):
     """The tier's first free route; this session's own seat counts as free, a reviewer avoids the coder's model."""
+    check_accounts(c.accounts, c.machine)  # the pick uses Orca's usage as of now
     now = time()
     with open_project(c.project.database) as store:
         seats = [other for other in store.list_leases() if (other.issue, other.role) != (lease.issue, lease.role)]

@@ -1,10 +1,12 @@
-"""SQLite account readings and quota holds shared by the checker and picker."""
+"""SQLite account readings and quota holds: the last reading each pick took, shared by the picker and the page."""
 
 import json
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import astuple, dataclass
 from time import time
+
+USAGE_MAX_AGE = 15 * 60  # an Orca reading older than this is treated as a failed read
 
 
 @dataclass(frozen=True)
@@ -65,9 +67,12 @@ class AccountsStore:
                         checked_at REAL NOT NULL,
                         stale INTEGER NOT NULL DEFAULT 1,
                         quota_until REAL,
+                        quota_held_at REAL,
                         PRIMARY KEY (host, agent, account)
                     )
                 """)
+                if "quota_held_at" not in {row[1] for row in connection.execute("PRAGMA table_info(accounts)")}:
+                    connection.execute("ALTER TABLE accounts ADD COLUMN quota_held_at REAL")
                 connection.execute("""
                     CREATE TABLE IF NOT EXISTS account_check (
                         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -152,20 +157,20 @@ class AccountsStore:
                 _record_reading(connection, key, reading, now)
             connection.execute("INSERT OR REPLACE INTO account_check VALUES (1, ?)", (now,))
 
-    def record_quota_hold(self, key, *, resets_at):
+    def record_quota_hold(self, key, *, resets_at, now=None):
         """Extend a configured account's hold and report whether the account exists."""
         with self._connect() as connection:
             updated = connection.execute(
                 """
-                UPDATE accounts SET quota_until = MAX(COALESCE(quota_until, ?), ?)
+                UPDATE accounts SET quota_until = MAX(COALESCE(quota_until, ?), ?), quota_held_at = ?
                 WHERE (host, agent, account) = (?, ?, ?)
                 """,
-                (resets_at, resets_at, *astuple(key)),
+                (resets_at, resets_at, time() if now is None else now, *astuple(key)),
             )
             return updated.rowcount == 1
 
     def list_accounts(self, *, now=None):
-        """Return configured accounts with availability evaluated at the supplied Unix time."""
+        """Return the last reading's accounts with availability evaluated at the supplied Unix time."""
         now = time() if now is None else now
         with self._connect() as connection:
             rows = connection.execute("SELECT * FROM accounts ORDER BY host, agent, account").fetchall()
@@ -198,6 +203,15 @@ def _record_reading(connection, key, reading, now):
                 *identity, reading.observed_at,
             ),
         )
+        if not any(window.exhausted(now) for window in reading.windows):
+            # A quota hold ends when a reading taken after it shows the window has reset, not at a guessed time.
+            connection.execute(
+                """
+                UPDATE accounts SET quota_until = NULL, quota_held_at = NULL
+                WHERE (host, agent, account) = (?, ?, ?) AND quota_held_at IS NOT NULL AND quota_held_at < ?
+                """,
+                (*identity, reading.observed_at),
+            )
 
 
 def _account_usage(row, now):
@@ -208,9 +222,18 @@ def _account_usage(row, now):
         reason = "quota hold"
     elif any(window.exhausted(now) for window in windows):
         reason = "quota exhausted"
-    elif row["stale"]:
-        reason = "usage source unavailable"
+    stale = bool(row["stale"]) or row["observed_at"] is None or now - row["observed_at"] > USAGE_MAX_AGE
+    if reason is None and stale:
+        reason = stale_reason(row["observed_at"], now)
     return AccountUsage(
         AccountKey(row["host"], row["agent"], row["account"]), reason is None, reason, windows,
-        row["observed_at"], row["checked_at"], bool(row["stale"]), quota_until,
+        row["observed_at"], row["checked_at"], stale, quota_until,
     )
+
+
+def stale_reason(observed_at, now):
+    """Why an account with no fresh Orca reading is unavailable, naming how old its last reading is."""
+    if observed_at is None:
+        return "usage stale: never read"
+    minutes = max(0, int((now - observed_at) // 60))
+    return f"usage stale: {minutes}m" if minutes < 120 else f"usage stale: {minutes // 60}h"

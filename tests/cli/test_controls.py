@@ -11,7 +11,7 @@ from fleet.cli import main
 from fleet.loop.run.actions import read_claim
 from fleet.orca.fake import FakeOrca
 from fleet.store import open_project
-from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
+from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
 from tests.loop.run.support import FakeTracking, row
 
 REPO = "example-org/example-app"
@@ -68,6 +68,15 @@ class ControlsTest(unittest.TestCase):
         self.orcas, self.targets = {"local": self.orca}, []
         self.enterContext(patch("fleet.cli.start.Orca", self.orca_at))
         self.enterContext(patch("fleet.cli.start.TrackingClient", lambda url, token: self.tracking))
+        self.reads = []
+        self.enterContext(patch("fleet.cli.start.check_accounts", self.read_usage))
+        self.enterContext(patch("fleet.cli.handoff.check_accounts", self.read_usage))
+
+    def read_usage(self, store, machine):
+        """Stands in for the just-in-time Orca read: records what Orca shows now, if a test set it."""
+        self.reads.append(time())
+        if getattr(self, "orca_shows", None):
+            store.record_pass({key: UsageReading(time(), windows) for key, windows in self.orca_shows.items()}, now=time())
 
     def orca_at(self, **target):
         self.targets.append(target)
@@ -178,6 +187,16 @@ class ControlsTest(unittest.TestCase):
         self.assertEqual([lease.issue for lease in self.leases()], [7])
         self.assertEqual(len(self.orca.workers), 1)
         self.assertNotIn(8, [card[0] for card in self.tracking.cards])
+
+    def test_a_start_picks_from_a_reading_taken_at_pick_time(self):
+        codex, claude = AccountKey("mac", "codex", "acct-codex"), AccountKey("mac", "claude", "acct-claude")
+        self.accounts.record_pass({codex: UsageReading(time(), (UsageWindow("session", 10, None),)),
+                                   claude: UsageReading(time(), ())}, now=time())  # the cached view: codex is free
+        self.orca_shows = {codex: (UsageWindow("session", 100, time() + 600),), claude: ()}
+        code, _, err = self.fleet("start", "7")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual([lease.session.account for lease in self.leases()], ["acct-claude"])
 
     def test_start_refuses_a_ticket_that_has_a_coder(self):
         self.fleet("start", "7")

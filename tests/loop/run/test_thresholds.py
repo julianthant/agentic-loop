@@ -1,4 +1,3 @@
-from time import time
 
 from fleet.loop.run import Loop, actions
 from fleet.loop.run.inputs import read_ticket
@@ -15,14 +14,14 @@ class ThresholdMoveTests(LoopCase):
         super().setUp()
         self.loop = Loop([self.project], self.tracking, self.orcas, self.accounts, {**MACHINE, "limits": LIMITS},
                          run="run_fleet", clock=self.clock, jobs=self.jobs, log=self.logs.append,
-                         pull=quiet_pull)
+                         read_usage=self.read_usage, pull=quiet_pull)
         self.tracking.rows = [row(1, status="In Progress"), row(2, status="In Progress")]
         self.lease(1, age=300)
         self.lease(2, age=60)
 
     def usage(self, *names, session=87):
-        reading = UsageReading(time(), (UsageWindow("session", session, None), UsageWindow("weekly", 10, None)))
-        self.accounts.record_pass({AccountKey("mac", "codex", name): reading for name in names}, now=time())
+        reading = UsageReading(self.clock.now, (UsageWindow("session", session, None), UsageWindow("weekly", 10, None)))
+        self.accounts.record_pass({AccountKey("mac", "codex", name): reading for name in names}, now=self.clock.now)
 
     def lease(self, issue, *, age):
         session = LeaseSession(f"ctx_{issue}", f"term_{issue}", "mac", "acct-plus", ROUTE, "normal")
@@ -108,6 +107,7 @@ class ThresholdMoveTests(LoopCase):
         self.usage("acct-plus")
         self.check()
         self.clock.now += 16 * 60
+        self.usage("acct-plus")  # Orca is read again at every check
         self.renew(1)
         [(kind, state)] = self.kinds(self.check(), 2)
         self.assertEqual(kind, "restart")

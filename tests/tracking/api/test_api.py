@@ -155,8 +155,25 @@ class TrackingHTTPTest(TestCase):
         self.assertEqual(self.request(url, role | {"action": "delete"} | owner), (200, None))
         self.assertEqual(self.request(url), (200, []))
 
+    def test_spawned_reviewer_is_recorded_only_for_the_current_coder_and_release_marks_it_done(self):
+        url = "/api/leases?repo=team/project&number=7"
+        coder = {key: f"coder-{key}" for key in ("dispatch", "terminal", "host", "account", "route", "tier")}
+        owner = {key: coder[key] for key in ("dispatch", "terminal")}
+        reviewer = coder | {"dispatch": "review-dispatch", "terminal": "review-terminal"}
+        self.assertEqual(self.request(url, {"action": "open", "role": "coder", "stage": "Coding", "session": coder})[0],
+                         200)
+        start = {"action": "open", "role": "reviewer", "stage": "Reviewing", "session": reviewer}
+        self.assertEqual(self.request(url, start | {"spawned_by": owner | {"terminal": "other"}})[0], 409)
+        self.assertEqual(self.request(url, start | {"spawned_by": owner})[0], 200)
+        spawned = {key: reviewer[key] for key in ("dispatch", "terminal", "host")}
+        self.assertEqual(self.request(url)[1][0]["spawned"], [spawned | {"done": False}])
+        release = {"action": "delete", "role": "reviewer", "dispatch": reviewer["dispatch"],
+                   "terminal": reviewer["terminal"]}
+        self.assertEqual(self.request(url, release), (200, None))
+        self.assertEqual(self.request(url)[1][0]["spawned"], [spawned | {"done": True}])
+
     def test_force_checks_are_coalesced_and_results_only_acknowledge_their_request(self):
-        for kind in ("loop", "accounts"):
+        for kind in ("loop",):
             with self.subTest(kind=kind):
                 force = f"/api/{kind}/check"
                 result = f"/api/{kind}/result"

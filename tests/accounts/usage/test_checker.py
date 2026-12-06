@@ -2,7 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from fleet.accounts.usage import check_accounts, check_if_due, hold_for_quota
+from fleet.accounts.usage import check_accounts, hold_for_quota
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
 
 
@@ -44,7 +44,7 @@ class CheckerTest(TestCase):
         check_accounts(self.store, self.config, read_host=read, now=30)
         remote, local = self.store.list_accounts(now=30)
         self.assertFalse(local.available)
-        self.assertEqual("usage source unavailable", local.reason)
+        self.assertEqual("usage stale: 0m", local.reason)
         self.assertTrue(local.stale)
         self.assertEqual(reading.windows, local.windows)
         self.assertEqual(10, local.observed_at)
@@ -65,18 +65,27 @@ class CheckerTest(TestCase):
         self.assertTrue(self.store.list_accounts(now=60)[0].available)
         self.assertFalse(hold_for_quota(self.store, self.key, resets_at=60, now=60))
 
-    def test_check_if_due_runs_initial_periodic_and_forced_passes(self):
-        def read(host):
-            calls.append(host)
-            return {}
+    def test_hold_ends_when_a_later_reading_shows_the_window_reset(self):
+        def read(used, observed=30, reset=500):
+            return lambda host: {("codex", "example"): UsageReading(observed, (UsageWindow("session", used, reset),))}
 
-        calls = []
-        self.assertTrue(check_if_due(self.store, self.config, read_host=read, now=10))
-        self.assertFalse(check_if_due(self.store, self.config, read_host=read, now=309))
-        self.assertTrue(check_if_due(self.store, self.config, read_host=read, now=310))
-        self.assertTrue(check_if_due(self.store, self.config, read_host=read, now=311, force=True))
-        self.assertFalse(check_if_due(self.store, self.config, read_host=read, now=312))
-        self.assertEqual(["local", "local", "local"], calls)
+        check_accounts(self.store, self.config, read_host=read(10), now=20)
+        hold_for_quota(self.store, self.key, resets_at=3600, now=25)
+        check_accounts(self.store, self.config, read_host=read(100), now=31)
+        self.assertEqual("quota hold", self.store.list_accounts(now=32)[0].reason)
+        check_accounts(self.store, self.config, read_host=read(5, 40, 900), now=41)
+        row, = self.store.list_accounts(now=42)
+        self.assertTrue(row.available)
+        self.assertIsNone(row.quota_until)
+
+    def test_an_old_reading_names_its_age_and_is_never_free(self):
+        def read(host):
+            return {("codex", "example"): UsageReading(10, (UsageWindow("session", 1, None),))}
+
+        check_accounts(self.store, self.config, read_host=read, now=20)
+        row, = self.store.list_accounts(now=10 + 20 * 60)
+        self.assertFalse(row.available)
+        self.assertEqual("usage stale: 20m", row.reason)
 
     def test_slow_pass_cannot_restore_an_account_removed_by_a_newer_pass(self):
         def read(host):

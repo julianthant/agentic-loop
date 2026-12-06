@@ -13,6 +13,8 @@ batch and sorts each message by type:
 The list lives in the `decisions` table of the accounts database and is served at
 `GET /api/decisions` and as the `decisions` event on the tracking stream. An item leaves when its
 answer has been relayed, or when the sender's Dispatch has ended and Orca refuses the reply.
+The same endpoint includes stuck tickets from the loop's latest check. Resolve those by posting a trusted
+`Ruling:` on the issue. A coder escalation or a new pushed commit also clears the flag.
 
 ## Live check (2026-12-05)
 

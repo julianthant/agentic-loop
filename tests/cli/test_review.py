@@ -43,6 +43,7 @@ class FakeTracking:
         self.leases = [lease_row("coder", CODER)]
         self.comments = []
         self.body = "Kind: backend\nTier: normal"
+        self.heads = {"task/14": SHA}
         self.runs = {1: {"head_sha": SHA, "path": ".github/workflows/ci.yml", "run_number": 1,
                          "status": "completed", "conclusion": "success", "html_url": "https://github.test/r/1"}}
         self.accounts = [{"key": {"host": "mac", "agent": agent, "account": f"{agent[:2]}1"}, "available": True,
@@ -57,7 +58,7 @@ class FakeTracking:
             body = json.loads(request.data)
             self.writes.append(body)
             try:
-                reply = self.write(body)
+                reply = None if route == "cards" else self.write(body)
             except PermissionError as error:
                 raise HTTPError(request.full_url, 409, "Conflict", Message(),
                                 io.BytesIO(json.dumps({"error": str(error)}).encode())) from None
@@ -72,6 +73,7 @@ class FakeTracking:
                                                         "comments": self.comments}},
             "projects": lambda: [{"repository": REPO, "task_ci_workflow": "ci.yml"} | self.project],
             "runs": lambda: {"stale": False, "data": {str(key): run for key, run in self.runs.items()}},
+            "heads": lambda: {"stale": False, "data": self.heads},
             "accounts": lambda: {"usage": self.accounts},
             "leases": lambda: rows,
         }[route]()
@@ -92,6 +94,11 @@ class FakeTracking:
             row["updated_at"] = time()
         elif action == "restart":
             row["restarts"] += row["restarts"] == body["previously"]
+        elif action in {"escalate", "promote"}:
+            if row.get("escalations", 0) < body["number"]:
+                row.update(escalations=body["number"], escalation_reason=body["reason"])
+            if action == "promote":
+                row.update(session=body["session"], tier_started_at=time())
         elif action == "delete":
             self.leases.remove(row)
         return None
@@ -159,12 +166,13 @@ class CommandCase(unittest.TestCase):
             env["FLEET_ROLE"] = role
         with (patch.dict(os.environ, env, clear=True), patch("fleet.cli.track.urlopen", self.tracking),
               patch("fleet.cli.review.check_accounts", self.read_usage),
-              patch("fleet.cli.advise.check_accounts", self.read_usage),
+              patch("fleet.cli.advise.check_accounts", self.read_usage), patch("fleet.cli.promote.check_accounts", self.read_usage),
               patch("fleet.cli.review.Orca", self.orca), patch("fleet.cli.advise.Orca", self.orca),
-              patch("fleet.cli.verdict.Orca", self.orca),
+              patch("fleet.cli.verdict.Orca", self.orca), patch("fleet.cli.promote.Orca", self.orca),
               redirect_stdout(out), redirect_stderr(err)):
             db = str(Path(self.config) / "project.sqlite3")
-            code = main([*argv, "--repo", REPO, "--issue", "14", *(("--db", db) if argv[0] in ("review", "advise") else ())])
+            issue = () if argv[0] == "escalate" else ("--issue", "14")
+            code = main([*argv, "--repo", REPO, *issue, *(("--db", db) if argv[0] in ("review", "advise", "escalate") else ())])
         return code, out.getvalue() + err.getvalue()
 
 
@@ -282,38 +290,24 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual((code, self.orca.starts), (0, []))
         self.assertIn("no reviewer", output)
 
-    def test_the_tier_moves_at_the_third_fix_and_not_before(self):
-        self.tracking.comments += [verdict("FIX"), verdict("FIX"), verdict("FIX", tier="hard"),
-                                   verdict("FIX", association="NONE")]
-        self.assertEqual(self.invoke("review", SHA)[0], 0)
-        self.assertEqual(len(self.orca.starts), 1)
-        self.tracking.leases.remove(self.tracking.lease("reviewer"))
-        self.tracking.comments.append(verdict("FIX"))
+    def test_three_fixes_without_advice_do_not_interrupt_review(self):
+        self.tracking.comments += [verdict("FIX", char * 40) for char in "bcd"]
         code, output = self.invoke("review", SHA)
-        self.assertEqual((code, len(self.orca.starts)), (3, 1))
-        self.assertIn("moves to tier hard", output)
+        self.assertEqual((code, len(self.orca.starts)), (0, 1), output)
+        self.assertEqual(self.tracking.lease("coder")["session"]["tier"], "normal")
         self.assertEqual(self.orca.calls, [])
 
     def test_a_ruling_restarts_the_fix_count(self):
         self.tracking.comments += [verdict("FIX")] * 3 + [comment("Ruling: keep going")]
         self.assertEqual(self.invoke("review", SHA)[0], 0)
 
-    def test_a_third_fix_at_the_top_tier_is_listed_for_a_decision(self):
-        self.tracking.leases[0]["session"]["tier"] = "top"
-        self.tracking.comments += [verdict("FIX", tier="top")] * 3
-        code, output = self.invoke("review", SHA)
-        self.assertEqual((code, self.orca.starts), (3, []))
-        [ask] = self.orca.calls
-        self.assertEqual(ask[:4], ("orchestration", "ask", "--from", "pane-coder"))
-        self.assertIn("decision", output)
-
-    def test_a_third_fix_on_hard_starts_nothing_and_asks_for_a_decision(self):
+    def test_three_hard_fixes_do_not_ask_or_interrupt_review(self):
         self.tracking.leases[0]["session"]["tier"] = "hard"
-        self.tracking.comments += [verdict("FIX", tier="hard")] * 3
+        self.tracking.comments += [verdict("FIX", char * 40, tier="hard") for char in "bcd"]
         code, output = self.invoke("review", SHA)
-        self.assertEqual((code, self.orca.starts), (3, []))
-        self.assertEqual(self.orca.calls[0][:2], ("orchestration", "ask"))
-        self.assertIsNone(self.tracking.lease("reviewer"))
+        self.assertEqual((code, len(self.orca.starts)), (0, 1), output)
+        self.assertEqual(self.orca.calls, [])
+        self.assertEqual(self.tracking.lease("coder")["session"]["tier"], "hard")
 
 
 if __name__ == "__main__":

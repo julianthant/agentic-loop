@@ -1,6 +1,7 @@
 import os
 import unittest
 from contextlib import chdir, redirect_stderr
+from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from fleet.cli.release import release_ticket
 from fleet.orca import OrcaError
 from fleet.orca.advisor import git
 from fleet.store import LeaseSession, open_project
-from tests.cli.test_review import SHA, CommandCase, comment
+from tests.cli.test_review import SHA, CommandCase, comment, verdict
 from tests.cli.test_verdict import FakeGitHub
 
 
@@ -81,10 +82,99 @@ class AdviseCommandTest(AdviseCase):
 
     def test_normal_coder_gets_a_hard_advisor_without_changing_tier(self):
         self.tracking.leases[0]["session"]["tier"] = "normal"
-        code, output = self.ask()
+        with patch("fleet.cli.advise.GitHub", self.github), chdir(self.coder):
+            code, output = self.invoke("escalate", "14", "--reason", "same failure after several fixes")
         self.assertEqual(code, 0, output)
         self.assertEqual(self.tracking.lease("advisor")["session"]["tier"], "hard")
-        self.assertEqual(self.tracking.lease("coder")["session"]["tier"], "normal")
+        coder = self.tracking.lease("coder")
+        self.assertNotEqual(self.tracking.lease("advisor")["session"]["route"].split("/")[1], coder["session"]["route"].split("/")[1])
+        self.assertEqual((coder["session"]["tier"], coder["escalations"], coder["restarts"]), ("normal", 1, 0))
+        self.assertEqual(coder["escalation_reason"], "same failure after several fixes")
+        self.assertEqual(self.invoke("escalate", "14", "--done")[0], 0)
+
+    def test_review_hands_normal_off_after_one_fix_and_one_red_head_following_advice(self):
+        coder = self.tracking.lease("coder")
+        coder["session"]["tier"] = "normal"
+        start = int(coder["started_at"])
+        self.assertEqual(self.ask("stuck")[0], 0)
+        self.tracking.comments.extend([
+            comment("Diagnosis: round 1\nTier: hard\n\nFix the cause")
+            | {"created_at": datetime.fromtimestamp(start + 1, timezone.utc).isoformat()},
+            verdict("FIX", "b" * 40)
+            | {"created_at": datetime.fromtimestamp(start + 2, timezone.utc).isoformat()},
+        ])
+        self.tracking.runs[2] = self.tracking.runs[1] | {
+            "head_sha": "c" * 40, "head_branch": "task/14", "conclusion": "failure",
+            "created_at": datetime.fromtimestamp(start + 3, timezone.utc).isoformat(),
+        }
+        self.tracking.heads["task/14"] = "c" * 40
+        coder["restarts"] = 5
+        with patch("fleet.cli.promote.GitHub", self.github), chdir(self.coder):
+            code, output = self.invoke("review", "c" * 40)
+        self.assertEqual(code, 0, output)
+        self.assertEqual((coder["session"]["tier"], coder["escalations"], coder["restarts"]), ("hard", 2, 5))
+        self.assertIn("full Diagnosis history", self.orca.starts[-1]["brief"])
+        self.assertEqual(self.orca.starts[-1]["worktree"], str(self.coder))
+        self.assertIsNone(self.tracking.lease("advisor"))
+        self.assertIsNone(self.tracking.lease("reviewer"))
+        self.assertIn("ctx_coder", self.orca.stopped)
+
+    def test_review_counts_retried_ci_and_fix_for_the_same_head_once(self):
+        coder = self.tracking.lease("coder")
+        coder["session"]["tier"] = "normal"
+        now = datetime.fromtimestamp(coder["started_at"] + 1, timezone.utc).isoformat()
+        self.assertEqual(self.ask()[0], 0)
+        self.tracking.comments.extend([
+            comment("Diagnosis: round 1\nTier: hard\n\nCause") | {"created_at": now},
+            verdict("FIX", "b" * 40) | {"created_at": now},
+        ])
+        red = self.tracking.runs[1] | {"head_sha": "b" * 40, "head_branch": "task/14",
+                                      "conclusion": "failure", "created_at": now}
+        self.tracking.heads["task/14"] = "b" * 40
+        self.tracking.runs.update({2: red, 3: red | {"run_attempt": 2}, 4: red | {
+            "head_sha": "c" * 40, "head_branch": "task/other",
+        }})
+        code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0, output)
+        self.assertEqual((coder["session"]["tier"], coder["escalations"]), ("normal", 1))
+        self.assertIsNotNone(self.tracking.lease("reviewer"))
+
+    def test_green_head_supersedes_red_ci_on_earlier_heads_before_review(self):
+        coder = self.tracking.lease("coder")
+        coder["session"]["tier"] = "normal"
+        now = datetime.fromtimestamp(coder["started_at"] + 1, timezone.utc).isoformat()
+        self.assertEqual(self.ask()[0], 0)
+        self.tracking.comments.append(comment("Diagnosis: round 1\nTier: hard\n\nCause") | {"created_at": now})
+        run = self.tracking.runs[1] | {"head_branch": "task/14", "created_at": now}
+        self.tracking.runs.update({
+            1: run | {"run_number": 3},
+            2: run | {"head_sha": "b" * 40, "conclusion": "failure"},
+            3: run | {"head_sha": "c" * 40, "conclusion": "failure", "run_number": 2},
+        })
+        with patch("fleet.cli.promote.GitHub", self.github), chdir(self.coder):
+            code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0, output)
+        self.assertEqual((coder["session"]["tier"], coder["escalations"]), ("normal", 1))
+        self.assertEqual(self.tracking.lease("reviewer")["commit"], SHA)
+
+    def test_lagging_branch_head_does_not_trigger_handoff_on_a_new_green_commit(self):
+        coder = self.tracking.lease("coder")
+        coder["session"]["tier"] = "normal"
+        at = datetime.fromtimestamp(coder["started_at"] + 1, timezone.utc).isoformat()
+        self.assertEqual(self.ask()[0], 0)
+        self.tracking.comments.extend([
+            comment("Diagnosis: round 1\nTier: hard\n\nCause") | {"created_at": at},
+            verdict("FIX", "b" * 40) | {"created_at": at},
+        ])
+        self.tracking.heads["task/14"] = "c" * 40
+        self.tracking.runs[2] = self.tracking.runs[1] | {
+            "head_sha": "c" * 40, "head_branch": "task/14", "conclusion": "failure", "created_at": at,
+        }
+        with patch("fleet.cli.promote.GitHub", self.github), chdir(self.coder):
+            code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0, output)
+        self.assertEqual((coder["session"]["tier"], coder["escalations"]), ("normal", 1))
+        self.assertEqual(self.tracking.lease("reviewer")["commit"], SHA)
 
     def test_top_coder_cannot_start_an_advisor(self):
         self.tracking.leases[0]["session"]["tier"] = "top"
@@ -120,6 +210,7 @@ class AdviseCommandTest(AdviseCase):
         self.tracking.lease("advisor")["updated_at"] = 0
         self.ask("same")
         self.assertEqual(len(self.github.posted), 1)
+        self.assertEqual(self.tracking.lease("coder")["escalations"], 1)
 
     def test_a_dead_advisor_is_replaced_from_the_history(self):
         self.ask("first")

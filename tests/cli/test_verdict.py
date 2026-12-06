@@ -64,7 +64,7 @@ class VerdictCommandTest(CommandCase):
         [(_, _, body)] = self.github.posted
         self.assertTrue(body.startswith("Diagnosis: round 1\nTier: top"))
         [message] = self.orca.mail.values()
-        self.assertIn("ask the same advisor again", message["body"])
+        self.assertIn("fleet escalate 14 --reason", message["body"])
         self.assertIsNotNone(self.tracking.lease("advisor"))
         self.assertIsNotNone(self.tracking.lease("reviewer"))
         self.assertIsNotNone(self.tracking.lease("coder"))

@@ -6,6 +6,7 @@ from fleet.loop.decide import decide
 from fleet.loop.run import INTERVAL, Loop, Project
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.jobs import Jobs, retry_delay
+from fleet.loop.run.sweeps import check_sweep, run_sweep
 from fleet.orca.fake import FakeOrca
 from fleet.store import DecisionsStore
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
@@ -328,7 +329,8 @@ class SweepTest(LoopCase):
         self.tracking.lookup_rows = [
             {**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"},
         ]
-        self.loop._sweep_job(project, 1_800_000_000)
-        self.loop._sweep_job(project, 1_800_000_000)  # the empty second scan must not hide the first
-        record = self.loop._sweep(project, 1_800_000_000)
+        for _ in range(2):  # the empty second scan must not hide the first
+            run_sweep(project, self.tracking, self.loop._sweeps, self.loop._results_lock, 1_800_000_000)
+        record = check_sweep(project, self.tracking, self.loop._submit, self.loop._sweeps,
+                             self.loop._results_lock, 1_800_000_000)
         self.assertEqual(record["removed"], [".work/evidence/f/l"])

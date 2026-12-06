@@ -91,7 +91,7 @@ assert.deepEqual([a.tickets.map((g) => [g.kind, g.rows.map((t) => t.number)]), a
 const lone = build([T(1), T(2, { parent: ref(99) })], [M(1, 'A')], REPO).milestones[0]
 assert.deepEqual(lone.loose.map((t) => t.number), [1, 2], 'a ticket whose Feature is outside the feed is listed with no Feature')
 assert.deepEqual(a.gates, [])
-assert.deepEqual([a.closed, a.total, a.open.remaining], [130, 132, 1], 'GitHub counts head the card; open tallies come from rows')
+assert.deepEqual([a.closed, a.total, a.open.remaining], [1, 2, 1], 'card counts are the milestone\'s tickets from rows, not GitHub counters or Features')
 assert.equal(sm.msOf(sm.by.get(5)!), null, 'an issue with no milestone takes none from its Feature')
 
 // A project with no Features, no milestones or no rows still builds.

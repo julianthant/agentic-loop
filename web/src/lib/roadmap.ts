@@ -133,10 +133,11 @@ export function build(rows: Row[], milestones: Milestone[], repo: string) {
     }).sort((a, b) => rank(a.s.kind) - rank(b.s.kind) || a.f.number - b.f.number)
     const gate = new Map<number, Row>() // open blockers that live in another milestone
     for (const row of list.filter(isOpen)) for (const b of blockers(row)) if (msOf(b) !== ms.number) gate.set(b.number, b)
-    // Closed and total are GitHub's own milestone counts, so a milestone over the feed's window still adds up.
-    const open = list.filter((row) => isOpen(row) && !isFeature(row))
+    // Counts cover the milestone's tickets only, from the served rows: Features and other issues are left out.
+    const mine = list.filter((row) => !isFeature(row))
+    const open = mine.filter(isOpen)
     return {
-      milestone: ms, closed: ms.closed_issues, total: ms.open_issues + ms.closed_issues, open: tally(list), features: feats,
+      milestone: ms, closed: mine.length - open.length, total: mine.length, open: tally(mine), features: feats,
       // Open tickets by state for the Tickets view; tickets with no Feature for the end of the Features view.
       tickets: KINDS.map((kind) => ({ kind, rows: open.filter((t) => kindOf(t) === kind).sort((a, b) => holds(b.number) - holds(a.number) || byNumber(a, b)) })).filter((g) => g.rows.length),
       loose: open.filter((t) => !find(t.parent)).sort(byNumber),

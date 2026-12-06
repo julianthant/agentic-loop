@@ -214,3 +214,25 @@ class OrcaUsageTest(TestCase):
         self.assertEqual({("claude", "active"), ("claude", "idle")}, set(readings))
         self.assertNotIsInstance(readings["claude", "active"], IdleReading)
         self.assertEqual(IdleReading(15, (UsageWindow("weekly", 40, 99),)), readings["claude", "idle"])
+
+    def test_real_claude_reading_wins_over_an_idle_one_for_the_same_account(self):
+        def row(status, updated, used):
+            return {
+                "provider": "claude", "status": status, "updatedAt": updated,
+                "weekly": {"usedPercent": used, "resetsAt": 99000},
+                "usageMetadata": {"failureKind": "stale-token", "readingAccount": {"accountId": "acct"}},
+            }
+
+        machine = {"accounts": {"local_host": "this-machine"}}
+        for label, top, listed in (
+            ("same time", row("ok", 15000, 10), row("error", 15000, 40)),
+            ("idle newer", row("ok", 15000, 10), row("error", 16000, 40)),
+            ("idle first", row("error", 16000, 40), row("ok", 15000, 10)),
+        ):
+            with self.subTest(case=label):
+                data = {"claude": {}, "rateLimits": {
+                    "claude": top, "inactiveClaudeAccounts": [{"accountId": "acct", "rateLimits": listed}],
+                }}
+                reading = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")["claude", "acct"]
+                self.assertEqual(UsageReading(15, (UsageWindow("weekly", 10, 99),)), reading)
+                self.assertNotIsInstance(reading, IdleReading)

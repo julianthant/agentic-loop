@@ -69,8 +69,12 @@ def _accounts_list_agent(key):
 
 def _store_reading(readings, agent, account, reading):
     existing = readings.get((agent, account))
-    if existing is None or reading.observed_at > existing.observed_at:
+    if existing is None or (_rank(reading), reading.observed_at) > (_rank(existing), existing.observed_at):
         readings[agent, account] = reading
+
+
+def _rank(reading):
+    return 0 if isinstance(reading, IdleReading) else 1
 
 
 def _match_account(provider, *, subject=None, email=None):

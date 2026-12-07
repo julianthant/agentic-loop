@@ -316,6 +316,17 @@ class ReviewCommandTest(CommandCase):
         self.assertLess(time() - row["updated_at"], 60)
         self.assertEqual([r["role"] for r in self.tracking.leases].count("reviewer"), 1)
 
+    def test_a_settled_reviewer_keeps_its_row_and_questions_until_replaced(self):
+        self.assertEqual(self.invoke("review", SHA)[0], 0)
+        self.orca.stopped.append("ctx_reviewer1")
+        del self.tracking.writes[:]
+        code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0, output)
+        self.assertEqual([(body["role"], body["action"]) for body in self.tracking.writes
+                          if body["role"] == "reviewer"], [("reviewer", "replace")])
+        row = self.tracking.lease("reviewer")
+        self.assertEqual((row["session"]["dispatch"], row["restarts"]), ("ctx_reviewer2", 1))
+
     def test_no_reviewer_without_green_task_ci(self):
         for status, conclusion in (("in_progress", None), ("completed", "failure")):
             self.tracking.runs[1].update(status=status, conclusion=conclusion)

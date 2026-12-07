@@ -27,6 +27,7 @@ class SeatPick:
     route: str | None = None
     account: AccountKey | None = None
     wait_reasons: tuple[str, ...] = ()
+    split: tuple[tuple[str, int], ...] = ()
 
 
 def pick_seat(
@@ -67,18 +68,32 @@ def pick_seat(
                if lease.session.dispatch == "pending" and lease.started_at == now}
     candidates = [account for account in accounts if host is None or account.key.host == host]
     limits = limits or {}
-    reasons = []
+    reasons, eligible = [], []
     for route in routes:
         if ui and not route.startswith("claude/"):
             reasons.append(f"{route}: UI requires a Claude route")
             continue
-        seat, effective, blockers = _pick_account(
+        seat, effective, blockers, free = _pick_account(
             route, candidates, sessions, family_sessions, limits, now, blocked_models, reached,
         )
-        if seat is not None:
+        if seat is None:
+            reasons.append(f"{route}: {blockers}")
+        elif role != "coder":
             return SeatPick(effective, seat)
-        reasons.append(f"{route}: {blockers}")
-    return SeatPick(wait_reasons=tuple(reasons))
+        else:
+            eligible.append((route.split("/")[0], free, effective, seat))
+    if not eligible:
+        return SeatPick(wait_reasons=tuple(reasons))
+    split = coder_split(routes, live, now)
+    load = dict(split)
+    _, _, effective, seat = min(eligible, key=lambda option: load[option[0]] / option[1])
+    return SeatPick(effective, seat, split=split)
+
+
+def coder_split(routes, leases, now):
+    load = Counter(lease.session.route.split("/")[0] for lease in leases if lease.role == "coder"
+                   and lease_occupied(lease.harness, lease.updated_at, now, LEASE_DEAD_AGE))
+    return tuple((agent, load[agent]) for agent in dict.fromkeys(route.split("/")[0] for route in routes))
 
 
 def account_limit(account, route, now):
@@ -221,11 +236,17 @@ def _pick_account(route, accounts, sessions, family_sessions, limits, now, block
              if window.resets_at is None or now < window.resets_at),
             default=0,
         )
-        free.append(((agent, key.account) in reached, count, used, key, effective))
+        slots = cap - count
+        if "capacity" in rule:
+            spare = rule["capacity"] - sum(_weight(weights, r) for r in held)
+            slots = min(slots, int(spare // _weight(weights, effective)))
+        if over_threshold(account, rule.get("one_session"), now, family):
+            slots = 1
+        free.append(((agent, key.account) in reached, count, used, key, effective, max(slots, 1)))
     if free:
-        *_, seat, effective = min(free, key=_spread_order)
-        return seat, effective, ""
-    return None, None, ", ".join(dict.fromkeys(blockers)) or "no configured account"
+        *_, seat, effective, _ = min(free, key=_spread_order)
+        return seat, effective, "", sum(option[-1] for option in free)
+    return None, None, ", ".join(dict.fromkeys(blockers)) or "no configured account", 0
 
 
 def seat_blocker(account, route, occupied, limits, now):
@@ -233,7 +254,7 @@ def seat_blocker(account, route, occupied, limits, now):
     for agent, name, held in occupied:
         sessions[agent, name].append(held)
         family_sessions[agent, name, model_family(held)] += 1
-    seat, _, blockers = _pick_account(route, [account], sessions, family_sessions, limits or {}, now, set(), set())
+    seat, _, blockers, _ = _pick_account(route, [account], sessions, family_sessions, limits or {}, now, set(), set())
     return None if seat else blockers
 
 

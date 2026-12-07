@@ -20,7 +20,7 @@ from fleet.loop.run.harness import interrupt, observations, ping_host, restart_u
 from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.release import release
-from fleet.loop.run.seating import dispatch_seat, seatable
+from fleet.loop.run.seating import coders, dispatch_seat, seatable
 from fleet.loop.run.sweeps import check_sweep
 from fleet.store import Decision, DecisionsStore, Lease, LeaseSession, StoreError, lease_activity, open_project
 from fleet.store.accounts import AccountsStoreError
@@ -285,8 +285,8 @@ class Loop:
                 continue
             lease = leases_by_key.get((action.issue, action.role))
             state = self._dispatch(project, action, infos[action.issue], lease, seats, accounts, now)
-            records.append({"repository": project.repository, "issue": action.issue, "role": action.role,
-                            "kind": action.kind, "attempt": action.attempt, "tier": action.tier, "state": state})
+            records.append({"repository": project.repository, "issue": action.issue, "role": action.role, "kind": action.kind,
+                            "attempt": action.attempt, "tier": action.tier, "state": state, **coders(action, self.machine, seats, now)})
         if project.work_dir:
             records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))
         return records, flags

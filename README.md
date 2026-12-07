@@ -78,7 +78,7 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
   issue number, where it is listed for a decision. Orca wakes the session with the answer.
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project
   checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
-  starts the successor in the ticket's worktree on the first free route of the lease's tier (a
+  starts the successor in the ticket's worktree on a free route of the lease's tier (a
   reviewer on a model other than the head author's) and moves the lease row to the new session keeping its
   start time, restarts and stage. A relayed same-host coder handoff can stop the incumbent inside the launch reservation. With no free seat it stops
   nothing, prints `waiting:` and exits 75; the session keeps working and runs it again later.
@@ -166,7 +166,7 @@ everything else, such as `FLEET_API_TOKEN` and `FLEET_CONFIG_DIR`, from a plain 
 environment, so set those in the shell profile.
 
 - `fleet start <n> [--route <agent/model/effort>] [--host <key>]` does the loop's start by hand,
-  on the first free route of the ticket's tier or only on the named route, across the project's
+  on a free route of the ticket's tier or only on the named route, across the project's
   hosts or only on the named one. A remote seat starts through the same paired-host custody as
   the loop's. It needs the loop's bound Run and works while the loop is paused. It refuses a
   ticket that has a coder, and an issue whose type is not Task or Bug.
@@ -243,7 +243,7 @@ On reload failure, the loop keeps the last good config and reports `result.confi
   account) and set Agent state to Coding, find or create the ticket's worktree (a create whose
   outcome Orca does not know is joined by the request id Orca names, never made twice) on
   its `Branch:` line on the seat's host (the branch is the backticked name or the first word, so
-  ``Branch: `task/x`. PR into main.`` reads as `task/x`), and start the coder on the first free route of its
+  ``Branch: `task/x`. PR into main.`` reads as `task/x`), and start the coder on a free route of its
   `Tier:` across the project's configured hosts, with a brief that
   begins with its `/goal` line in a tab titled `#<n> coder · <model>`, open the lease, then set
   Status to In Progress. A rerun after a crash reuses the claimed seat and the claim's Orca request
@@ -306,7 +306,7 @@ reachable `FLEET_API_URL` in the remote worker environment. The brief uses a non
 ## Seat choice
 
 `fleet.accounts.pick.pick_from_stores` reads account availability and the leases from the supplied
-project stores. A coder takes the first route in tier order with a free seat. Reviewers skip the model that authored the head. `coder_sessions` keeps each coder's route and starting HEAD in insertion order. Fleet captures HEAD in the first reservation for the exact Orca launch attempt and reuses it on replay. A same-host restart or relayed handoff captures the base after confirming the incumbent stopped. An inline handoff, promotion, or unconfirmed stop records an unknown base. A successful `fleet reroute` counts once the new session starts.
+project stores. A coder takes the eligible route whose agent holds the fewest live coder leases for its free seats, with tier order breaking ties, so starts spread across a tier's agents. Every cap, usage threshold, quota hold and stale-reading refusal still decides which routes are eligible. Loop start and restart records carry `coders`, the live coder split across the tier's agents. Reviewers and advisors take the first route in tier order with a free seat and skip the model that authored the head. `coder_sessions` keeps each coder's route and starting HEAD in insertion order. Fleet captures HEAD in the first reservation for the exact Orca launch attempt and reuses it on replay. A same-host restart or relayed handoff captures the base after confirming the incumbent stopped. An inline handoff, promotion, or unconfirmed stop records an unknown base. A successful `fleet reroute` counts once the new session starts.
 
 `fleet review` uses Git ancestry to find the last session whose starting HEAD lacks the reviewed commit. It waits if a base is missing, Git cannot compare a base, the oldest base already contains the commit, or a later base lacks a commit that an earlier one contains. Coder sessions survive lease release. The loop removes them after confirming the issue closed and its leases ended. Tracking exposes the history as `coder_sessions`. Older trackers lack this history, so review waits before launching. UI tickets clear on green task CI before the authorship check.
 
@@ -345,7 +345,7 @@ keys has no thresholds.
 A refused seat names the account and the threshold, as in `waiting: <route>: <account>: one
 session at 5-hour 87% >= 85%`. When an account crosses its `one_session` threshold while it runs
 more sessions, each loop check keeps the oldest of each model family whose windows crossed it and texts every other one to finish its step and
-run `fleet handoff`, which starts the successor on the first free route of the lease's tier. With
+run `fleet handoff`, which starts the successor on a free route of the lease's tier. With
 no free route the handoff waits: the session stops working, the ticket rests, and the loop texts
 it again once a seat frees. A resting session still answers the 10-minute lease prompt with
 `fleet lease update`; one that dies while resting is restarted as usual, on a seat the thresholds

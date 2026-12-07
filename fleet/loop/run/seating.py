@@ -2,7 +2,7 @@
 
 import secrets
 
-from fleet.accounts.pick import pick_seat
+from fleet.accounts.pick import coder_split, pick_seat
 from fleet.loop.run.actions import (Seat, claimed_seat, off_loop_host, request_key, saved_seat, worker_request,
                                     worker_start_key)
 
@@ -52,3 +52,10 @@ def dispatch_seat(store, machine, project, action, info, claim, accounts, seats,
         return "waiting: " + "; ".join(pick.wait_reasons)
     token = secrets.token_hex(6) if action.kind == "start" else ""
     return Seat(pick.account.host, pick.account.account, pick.route, action.tier, token)
+
+
+def coders(action, machine, seats, now):
+    routes = machine["tiers"].get(action.tier)
+    if action.kind not in {"start", "restart"} or not routes:
+        return {}
+    return {"coders": ", ".join(f"{agent} {count}" for agent, count in coder_split(routes, seats, now))}

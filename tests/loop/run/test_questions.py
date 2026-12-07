@@ -39,6 +39,9 @@ class QuestionTest(LoopCase):
                        lambda current: ran.append(current.session.dispatch) or "ran", accounts=None)
         return result, ran
 
+    def poll(self):
+        return mail_job(self.orca, self.accounts.path, self.logs.append, [self.project])()
+
     def calls(self, method):
         return [fields for name, fields in self.orca.calls if name == method]
 
@@ -85,7 +88,7 @@ class QuestionTest(LoopCase):
         self.open_lease(age=60)
         self.ask(answer="Yes, merge it.")
         self.orca.fail_next("reply", code="dispatch_inactive")
-        self.check()
+        self.poll()
         self.assertEqual(self.answers(), {"msg_q": "Yes, merge it."})
         self.check()
         [start] = self.calls("start_worker")
@@ -136,7 +139,7 @@ class QuestionTest(LoopCase):
         self.assertEqual([decision.message_id for decision in self.decisions.list_decisions()], ["msg_q"])
         self.open_lease(age=60)
         self.orca.fail_next("reply", code="dispatch_inactive")
-        self.check()
+        self.poll()
         self.assertEqual((self.answers(), self.decisions.list_decisions()), ({"msg_q": "Yes, merge it."}, []))
 
     def test_two_answers_for_an_ended_session_go_into_one_restart_in_order(self):

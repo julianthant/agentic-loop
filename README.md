@@ -87,12 +87,13 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
 - `fleet handoff --orchestrator --file <handoff>` opens a tab titled `orchestrator` running
   `roles.orchestrator` (a `claude` or `codex` route) with a prompt that names the handoff, then
   closes this session's tab (`--from`, default `ORCA_TERMINAL_HANDLE`).
-- `fleet ci rerun <sha> --reason <issue-or-url>` gives the current coder one failed-job rerun for
-  the pushed task head after an upstream outage or recorded flake. Use a full SHA and a reason such
-  as `'#123'`, `owner/repo#123` or an outage URL. Fleet reserves the rerun on the ticket before contacting Actions, even if the response is uncertain.
-  Set `allow_ci_rerun = false` in the tracking service's project `fleet.toml` to disable the command.
-- `fleet review <sha> --db <project database>` (default `FLEET_DB`) starts the next reviewer model on the coder's host and worktree once task CI is green.
-  Fleet opens a `#<n> reviewer · <model>` tab, records the reviewer's commit lease and adds the terminal to the coder lease. It replaces a stopped reviewer. A live reviewer, existing verdict or UI ticket starts nothing. Three FIX verdicts can raise an operator decision.
+- `fleet ci rerun <sha> --reason <issue-or-url>` gives the current coder one failed-job rerun for the pushed task head after an upstream outage or recorded flake.
+  Use a full SHA and `'#123'`, `owner/repo#123` or an outage URL. Fleet logs the reservation on the ticket before contacting Actions, so an uncertain response uses the allowance.
+  Set `allow_ci_rerun = false` in the tracking service's project `fleet.toml` to disable this command.
+- `fleet review <sha> --db <project database>` (default `FLEET_DB`) starts the next reviewer model in the coder's tier once task CI is green on that commit.
+  Fleet opens a `#<n> reviewer · <model>` tab on the coder's host and worktree, leases the commit to the reviewer and records the terminal on the coder lease.
+  Fleet replaces a stopped reviewer and skips a live reviewer, existing verdict or UI ticket. Three FIX verdicts can raise an orchestrator decision.
+  Without a PR CI workflow, review refuses heads outside `task/**` and `feasibility/**` when tracking identifies the branch.
 - `fleet escalate <n> --reason "<one line>"` asks the ticket's advisor at the
   current coder head and posts `Escalation <k>: <reason>` on the issue. Normal coders use hard advisors
   and hard coders use top advisors. The advisor uses a different model and has its own lease and detached
@@ -145,8 +146,8 @@ Run `fleet ticket --project <owner/name or name> --body-file <file>` to publish 
 The file starts with a `# <title>` line. Each of `Outcome:`, `Stop when:`, `Owned paths:`,
 `Branch:`, `Checks:`, `Skills:`, `Kind:`, `Tier:` and `Milestone:` occurs exactly once;
 `Parent:` and `Blocked by:` (comma-separated `owner/name#n` or `#n`, or `none`) are optional.
-The command reads the project and the open milestone by title from the tracking API
-(`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set), then
+The command requires a `Branch:` under `task/**` or `feasibility/**` and reads the project and open milestone
+by title from the tracking API (`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set), then
 uses `gh` to create the Task issue in that milestone, attach it to its parent, add its board
 card in Todo and add its blockers. It prints `{"number", "url"}`. A malformed body, an unknown
 milestone, parent or blocker is refused before anything is written. A failure after the issue

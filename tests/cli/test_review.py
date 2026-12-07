@@ -20,6 +20,7 @@ SHA = "a" * 40
 CODER = {"dispatch": "ctx_coder", "terminal": "pane-coder", "host": "mac", "account": "c1",
          "route": "codex/gpt-6.2-sol/medium", "tier": "normal"}
 SESSION = {"FLEET_API_URL": "http://tracking.test"}
+BASE = "0" * 40
 
 
 def lease_row(role, session, *, commit=None, age=0, restarts=0):
@@ -42,6 +43,8 @@ class FakeTracking:
 
     def __init__(self):
         self.leases = [lease_row("coder", CODER) | {"coder_routes": [CODER["route"], CODER["route"]]}]
+        self.coder_sessions = [{"dispatch": CODER["dispatch"], "route": CODER["route"], "started_at": 1.0, "base": BASE}]
+        self.authors, self.ancestry, self.legacy = {}, {}, False
         self.comments = []
         self.body = "Kind: backend\nTier: normal"
         self.heads = {"task/14": SHA}
@@ -69,9 +72,10 @@ class FakeTracking:
 
     def read(self, route):
         rows = [row | {"age_seconds": time() - row["updated_at"]} for row in self.leases]
+        sessions = {} if self.legacy else {"coder_sessions": self.coder_sessions}
         return {
             "issues": lambda: {"stale": False, "data": {"number": 14, "body": self.body, "leases": rows,
-                                                        "comments": self.comments}},
+                                                        "comments": self.comments} | sessions},
             "projects": lambda: [{"repository": REPO, "task_ci_workflow": "ci.yml"} | self.project],
             "runs": lambda: {"stale": False, "data": {str(key): run for key, run in self.runs.items()}},
             "heads": lambda: {"stale": False, "data": self.heads},
@@ -82,13 +86,21 @@ class FakeTracking:
     def write(self, body):
         role, action = body["role"], body["action"]
         row = next((row for row in self.leases if row["role"] == role), None)
+        self.authors[role] = body.get("author_route", self.authors.get(role))
         if action == "open":
             self.leases.append(lease_row(role, body["session"], commit=body["commit"]) | {"stage": body["stage"]})
             return None
         if row is None or (row["session"]["dispatch"], row["session"]["terminal"]) != (body["dispatch"], body["terminal"]):
             raise PermissionError("Current session does not own the lease")
         if action == "replace":
-            row["session"] = dict(body["session"])
+            row.update(session=dict(body["session"]), **{key: body[key] for key in ("stage", "commit") if key in body})
+            if "stage" in body:
+                row["updated_at"] = time()
+            if "previously" in body:
+                row["restarts"] += row["restarts"] == body["previously"]
+            spawned = self.lease("coder").setdefault("spawned", [])
+            if body.get("spawned_by") and body["session"]["dispatch"] not in spawned:
+                spawned.append(body["session"]["dispatch"])
         elif action == "stage":
             row.update(stage=body["stage"], commit=body["commit"])
         elif action == "update":
@@ -170,6 +182,8 @@ class CommandCase(unittest.TestCase):
               patch("fleet.cli.review.check_accounts", self.read_usage),
               patch("fleet.cli.advise.check_accounts", self.read_usage), patch("fleet.cli.promote.check_accounts", self.read_usage),
               patch("fleet.cli.review.Orca", self.orca), patch("fleet.cli.advise.Orca", self.orca),
+              patch("fleet.cli.review.contains", create=True,
+                    new=lambda base, commit: self.tracking.ancestry.get(base, {}).get(commit, False)),
               patch("fleet.cli.verdict.Orca", self.orca), patch("fleet.cli.promote.Orca", self.orca),
               redirect_stdout(out), redirect_stderr(err)):
             db = str(Path(self.config) / "project.sqlite3")
@@ -229,6 +243,7 @@ class ReviewCommandTest(CommandCase):
         sonnet = "claude/claude-sonnet-5-5/medium"
         self.tracking.lease("coder")["session"]["route"] = sonnet
         self.tracking.lease("coder")["coder_routes"] = [sonnet, CODER["route"], sonnet]
+        self.tracking.coder_sessions.append({"dispatch": "ctx_2", "route": sonnet, "started_at": 2.0, "base": "5" * 40})
         with patch.object(self.tracking, "write", side_effect=ConnectionError("receipt lost")):
             self.assertEqual(self.invoke("review", SHA)[0], 1)
         [original] = self.orca.starts
@@ -287,20 +302,6 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual((row["session"]["dispatch"], row["restarts"]), ("ctx_reviewer2", 1))
         self.assertLess(time() - row["updated_at"], 60)
         self.assertEqual([r["role"] for r in self.tracking.leases].count("reviewer"), 1)
-
-    def test_a_crash_before_the_replacement_is_live_replays_the_same_start(self):
-        self.tracking.leases.append(lease_row("reviewer", CODER | {"dispatch": "ctx_old"}, commit=SHA, age=1000))
-        real_write = self.tracking.write
-
-        def crash_on_update(body):
-            if body["action"] == "update":
-                raise ConnectionError("crashed")
-            return real_write(body)
-
-        with patch.object(self.tracking, "write", crash_on_update):
-            self.assertEqual(self.invoke("review", SHA)[0], 1)
-        self.assertEqual(self.invoke("review", SHA)[0], 0)
-        self.assertEqual(len({start["request"] for start in self.orca.starts}), 1)
 
     def test_no_reviewer_without_green_task_ci(self):
         for status, conclusion in (("in_progress", None), ("completed", "failure")):

@@ -158,6 +158,7 @@ class AdviseCommandTest(AdviseCase):
             worker_start_key(self.orca.starts[-1]["request"]))["result"]
         self.assertEqual({name: value for name, value in reservation.items() if name == "base"}, {"base": None})
         self.assertNotIn("base", promotion)
+        self.assertEqual(promotion["log"], {"kind": "handed_off", "text": "promoted to the hard tier"})
 
     def test_fix_ruling_ends_the_post_diagnosis_promotion_count(self):
         coder = self.tracking.lease("coder")

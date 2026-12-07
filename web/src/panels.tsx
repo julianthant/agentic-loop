@@ -1,7 +1,7 @@
 import { OctagonX, RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Heading, Panel as Frame, cn } from './components/ui.tsx'
-import { actionLine, loopMeta, loopNotes, loopHealth, redRuns, until, type LoopState, type ProjectInfo, type Run } from './lib/panels.ts'
+import { eventLine, loopMeta, loopNotes, loopHealth, redRuns, until, type LoopState, type ProjectInfo, type Run, type SessionEvent } from './lib/panels.ts'
 
 const card = 'min-w-0 rounded-xl border bg-card p-5'
 const muted = 'text-xs text-muted-foreground'
@@ -51,30 +51,31 @@ export function CiPanel({ runs, info, error }: { runs: Run[] | undefined; info: 
 
 export const nextRead = (next: number | null | undefined, now: number) => `Next GitHub read ${until(next, now)}`
 
-export function LoopPanel({ loop, error, now }: { loop: LoopState | null; error?: string; now: number }) {
-  const result = loop?.result
-  const notes = result ? loopNotes(result) : []
+export function LoopPanel({ loop, events, repo, error, eventError, now }: {
+  loop: LoopState | null; events: SessionEvent[] | undefined; repo: string | undefined; error?: string; eventError?: string; now: number
+}) {
+  const notes = loop?.result ? loopNotes(loop.result) : []
   return (
     <Frame id="h-loop" title="Loop" meta={loopMeta(loop, now)}>
-      {error ? <p role="alert" className="text-sm text-you">Could not load the loop.</p>
-        : !result ? <p role={loop ? undefined : 'status'} className="text-sm text-muted-foreground">{loop ? 'No check has run yet.' : 'Loading the loop…'}</p>
-        : (
-          <div className="grid gap-2 text-sm">
-            {result.actions.length ? (
-              <ul className="grid gap-1">
-                {result.actions.map(actionLine).map((a) => (
-                  <li key={a.key} className="flex flex-wrap gap-x-2">
-                    <a className="hover:underline" href={a.href}>{a.label}</a>
-                    <b className="font-medium">{a.kind}</b>
-                    {a.account && <span className="text-muted-foreground">{a.account}</span>}
-                    <span className="text-muted-foreground">{a.state}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : <p className="text-muted-foreground">No actions on the last check</p>}
-            {notes.map((note) => <p key={note} className={muted}>{note}</p>)}
-          </div>
-        )}
+      <div className="grid gap-2 text-sm">
+        {error && <p role="alert" className="text-you">Could not load the loop.</p>}
+        {notes.map((note) => <p key={note} className={muted}>{note}</p>)}
+        {eventError && !events ? <p role="alert" className="text-you">Could not load events.</p>
+          : !events ? <p role="status" className="text-muted-foreground">Loading events…</p>
+          : events.length === 0 ? <p className="text-muted-foreground">No events yet</p>
+          : (
+            <ul aria-label="Loop events" tabIndex={0} className="grid h-64 content-start gap-1 overflow-y-auto pr-1">
+              {events.map((e) => eventLine(e, repo)).map((line) => (
+                <li key={line.key} className="flex flex-wrap gap-x-2">
+                  <time className="tabular-nums text-muted-foreground" dateTime={new Date(line.at * 1000).toISOString()}>{new Date(line.at * 1000).toLocaleTimeString([], { hour12: false })}</time>
+                  <a className="hover:underline" href={line.href}>{line.label}</a>
+                  <b className="font-medium">{line.kind}</b>
+                  {line.detail && <span className="text-muted-foreground">{line.detail}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+      </div>
     </Frame>
   )
 }

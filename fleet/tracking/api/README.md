@@ -38,6 +38,7 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/loop` | Loop check request and latest result |
 | `/api/accounts` | The last usage reading a pick took: per-account windows, Orca `observed_at`, Fleet's verdict and `last_checked_at` |
 | `/api/events` | Server-sent change events |
+| `/api/events?repo=…&since=…&limit=…` | The project's session events after the `since` ID, oldest first, at most `limit` (default 100, at most 1,000). With `limit` alone, the newest events, still oldest first |
 
 Poll samples contain `data`, `last_good_at`, `age_seconds`, `stale` and `error`.
 After a GitHub jobs API server error, the jobs route retries with smaller pages and then
@@ -82,6 +83,21 @@ stage and optional commit, `replace` with a new `session`, `restart` with the
 advances the update timestamp on an existing lease.
 Reviewer and advisor `open` and `replace` requests can give the owning coder's `dispatch`
 and `terminal` in `spawned_by` to record the worker on the coder's spawned-terminal ledger.
+`open`, `replace`, `promote` and `delete` take an optional `log` object with `kind` and `text`
+(at most 200 printable characters). The service records that session event in the same transaction
+as the lease change, so a refused change records none.
+
+## Session events
+
+Each project database keeps its own log of session events, written with its lease changes, and gives
+every event an increasing `id` within that project. The service deletes events older than 7 days. An event has `id`, `at`, `repository`, `issue`, `role`, `kind`,
+`route`, `account`, `dispatch` and `text`; the session fields name the session that started, or the
+one whose lease ended. The kinds are `started`, `ended`, `restarted`, `rerouted`, `handed_off`,
+`switched_account`, `moved`, `released`, `reviewer_started`, `verdict_posted` and `worker_exited`.
+Page with `since` set to the last `id` read: a page never skips or repeats an event.
+A dispatch logs `worker_exited` at most once, when Orca shows its worker gone, including after its lease
+ended. A requested reroute logs `rerouted` when the replacement takes its lease. A handoff that
+answers the loop's request to move logs `moved` instead of `handed_off`.
 
 ## Change stream
 
@@ -91,7 +107,9 @@ Each subsequent event has a resource name and JSON with `repository` and `data`.
 The `card` event also includes `number`. Its payload is the updated card, available
 immediately after GitHub confirms the write. The next successful post-write card read
 supersedes the local projection. Lease and forced-check changes made through the API
-also publish immediately, via `leases` and `loop_check`.
+also publish immediately, via `leases` and `loop_check`. Each new session event publishes an `event`
+frame tagged with its `repository`, whose `data` is the event as the page route returns it. After a `reset`, page from the last
+`id` read to fill the gap. Recovery from a failed initial project-log read also sends a `reset`.
 
 The service emits changed issue lists, leases, milestones, pull requests, runs, heads,
 loop and account state, and status as it observes them. Use the numbered issue route

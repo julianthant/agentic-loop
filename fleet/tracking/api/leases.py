@@ -5,6 +5,7 @@ from dataclasses import asdict, fields
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
                          valid_route, validate_lease_event, write_head_author)
 from fleet.store.authors import COMMIT
+from fleet.store.events import checked
 
 from .state import APIError, stable_lease
 
@@ -21,6 +22,7 @@ OPERATIONS = {
     "promote": OWNER_FIELDS | {"number", "reason", "session"},
     "delete": OWNER_FIELDS,
 }
+LOGGED = {"open", "replace", "promote", "delete"}
 
 
 def lease_arguments(body):
@@ -37,6 +39,8 @@ def lease_arguments(body):
         optional.add("legacy_base")
     if role in {"reviewer", "advisor"} and action in {"open", "replace"}:
         optional.add("spawned_by")
+    if action in LOGGED:
+        optional.add("log")
     if not required <= body.keys() <= required | optional:
         raise APIError(400, "Unexpected or missing lease fields")
     for key in required & (OWNER_FIELDS | {"stage"}):
@@ -61,6 +65,14 @@ def lease_arguments(body):
     if "event" in body:
         try:
             validate_lease_event(body["event"])
+        except ValueError as error:
+            raise APIError(400, str(error)) from None
+    if "log" in body:
+        entry = body["log"]
+        try:
+            if not isinstance(entry, dict) or entry.keys() != {"kind", "text"}:
+                raise ValueError("Expected an event log with a kind and a text")
+            body["log"] = checked((entry["kind"], entry["text"]))
         except ValueError as error:
             raise APIError(400, str(error)) from None
     if "spawned_by" in body:
@@ -122,7 +134,7 @@ def apply_lease(store, repo, number, role, action, body):
                 if author:
                     write_head_author(store, number, body["commit"], author)
                 store.open_lease(number, role, repository=repo, stage=body["stage"], session=body["session"],
-                                 commit=body.get("commit"), spawned_by=body.get("spawned_by"))
+                                 commit=body.get("commit"), spawned_by=body.get("spawned_by"), log=body.get("log"))
         except LeaseExists:
             if not any(lease.issue == number and lease.role == role and lease.session == body["session"]
                        for lease in store.list_leases()):
@@ -141,12 +153,12 @@ def apply_lease(store, repo, number, role, action, body):
         elif action == "replace":
             if body.keys() & {"author_route", "legacy_base"}:
                 stage_reviewed_head(store, number, body["stage"], body["commit"], author, body.get("previously"))
-            store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"))
+            store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"), log=body.get("log"))
         elif action == "restart":
             store.raise_restarts(number, role, previously=body["previously"])
         elif action == "escalate":
             store.record_escalation(number, body["number"], body["reason"])
         elif action == "promote":
-            store.promote_coder(number, body["session"], body["number"], body["reason"])
+            store.promote_coder(number, body["session"], body["number"], body["reason"], log=body.get("log"))
         else:
-            store.delete_lease(number, role)
+            store.delete_lease(number, role, log=body.get("log"))

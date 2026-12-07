@@ -17,7 +17,7 @@ class LandingTest(ReviewCase):
         self.command("remote", "add", "origin", str(self.remote))
         self.command("switch", "-c", "main")
         self.commit_file("shared.txt", "base\n")
-        self.command("switch", BRANCH)
+        self.command("switch", "-c", BRANCH)
         self.reviewed = self.commit_file("task.txt", "reviewed task\n")
         self.command("push", "origin", BRANCH)
         self.command("switch", "main")

@@ -16,7 +16,8 @@ from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
 from fleet.orca.worker_environment import lease_environment
-from fleet.store import open_project, record_session_base, review_author, route_models
+from fleet.store import open_project, record_session_base
+from fleet.store.authors import reviewer_exclusions
 
 
 def add_parser(verbs):
@@ -64,8 +65,7 @@ def ticket(c, number, role, dispatch, handoff):
             raise Refused(f"#{number} has no coder lease, so a reviewer has no model to differ from")
         coder = leases["coder"]
         with open_project(c.project.database) as store:
-            author = review_author(store, number, lease.commit)
-        excluded_models = route_models(author)
+            excluded_models = reviewer_exclusions(store, number, lease.commit, coder)
         if excluded_models is None:
             raise Waiting(f"#{number}'s reviewer lease has no recorded author for {(lease.commit or '')[:7]}, so no "
                           "successor model can be told apart from it; this session keeps running")

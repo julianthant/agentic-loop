@@ -29,8 +29,11 @@ def chunks(response, deadline):
     socket = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
     while True:
         seconds = deadline.timeout("the next read")
-        if socket is not None and socket.fileno() >= 0:
-            socket.settimeout(seconds)
+        try:
+            if socket is not None:
+                socket.settimeout(seconds)
+        except OSError:
+            pass
         chunk = response.read1(CHUNK)
         if not chunk:
             return
@@ -177,10 +180,12 @@ class GitHubTransport:
 
     def _request(self, path, headers, body=None, deadline=UNBOUNDED):
         request = Request("https://api.github.com" + path, body, self._headers | headers)
-        with self._open(request, deadline) as response:
+        response = self._open(request, deadline)
+        with response:
             status, headers = response.code, dict(response.headers.items())
-            data = None if status == 304 else json_data(b"".join(chunks(response, deadline)))
-        return Response(status, headers, data)
+            body = None if status == 304 else response.read() if deadline is UNBOUNDED else b"".join(
+                chunks(response, deadline))
+        return Response(status, headers, None if body is None else json_data(body))
 
     def _open(self, request, deadline):
         try:

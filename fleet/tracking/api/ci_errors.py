@@ -36,7 +36,7 @@ def cursor(raw):
         if not (isinstance(state, dict) and state.keys() == {"sha", "done", "at"}
                 and isinstance(state["sha"], str) and FULL_SHA.fullmatch(state["sha"])
                 and isinstance(state["done"], list) and all(ids(pair, 2) for pair in state["done"])
-                and (state["at"] is None or ids(state["at"], 3))):
+                and isinstance(state["at"], list) and all(ids(spot, 3) for spot in state["at"])):
             raise ValueError
     except (ValueError, UnicodeError, Base64Error):
         raise APIError(400, "Expected cursor to be the next value of an earlier reply") from None
@@ -66,7 +66,7 @@ def ci_errors(poller, repo, sha, resume=None, clock=monotonic):
     if full is None:
         return {"sha": sha, "pending": 0, "next": None, "incomplete": incomplete, "jobs": []}
     done = {tuple(pair) for pair in resume["done"]} if resume else set()
-    at = tuple(resume["at"]) if resume and resume["at"] else None
+    at = {(run_id, attempt): job_id for run_id, attempt, job_id in resume["at"]} if resume else {}
     runs = poller.commit_runs(repo, full, deadline)
     if runs["error"]:
         kept = "; using the last list read" if runs["data"] is not None else ""
@@ -95,7 +95,7 @@ def ci_errors(poller, repo, sha, resume=None, clock=monotonic):
         if key[1] != run.get("run_attempt"):
             pending += 1
             continue
-        skip = at[2] if at and at[:2] == key else 0
+        skip = at.get(key, 0)
         failed = sorted((job for job in sample["data"]["jobs"] if job.get("status") == "completed"
                          and job.get("conclusion") not in PASSED and job["id"] > skip), key=lambda job: job["id"])
         for job in failed:
@@ -109,17 +109,18 @@ def ci_errors(poller, repo, sha, resume=None, clock=monotonic):
             if stop:
                 break
             report.append(entry(run, job, notes, log))
-            at = (*key, job["id"])
+            at[key] = job["id"]
         if stop:
             break
         done.add(key)
-        at = None if at and at[:2] == key else at
+        at.pop(key, None)
     incomplete += [f"job {job['job_id']}: {job['error']}" for job in report if job["error"]]
     if stop:
         incomplete.append(f"{stop} before every failed job was read; continue with next")
     more = stop is not None or retry
     return {"sha": full, "pending": pending, "incomplete": incomplete, "jobs": report,
-            "next": encode({"sha": full, "done": sorted(done), "at": at}) if more else None}
+            "next": encode({"sha": full, "done": sorted(done), "at": [[*key, job_id] for key, job_id in sorted(at.items())]})
+            if more else None}
 
 
 def job_stop(deadline):

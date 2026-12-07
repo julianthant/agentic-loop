@@ -150,7 +150,7 @@ class PollerTest(unittest.TestCase):
                         hourly_limits={"rest": 40}, floor=10)
         start = self.clock.now
 
-        def no_etags(path, _):
+        def no_etags(path, _, deadline=None):
             self.github.rest_calls.append((path, None))
             return Response(200, {}, {"workflow_runs": []} if "/actions/runs?" in path else [])
 

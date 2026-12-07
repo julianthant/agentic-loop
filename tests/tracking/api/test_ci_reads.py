@@ -121,7 +121,7 @@ class CIReadsTest(TestCase):
                                                                             "conclusion": None}]})]
         report = self.request(f"/api/ci-errors?repo={REPO}&sha={SHA[:7]}")[1]
         self.assertEqual((report["pending"], report["next"], report["jobs"]), (1, None, []))
-        other = encode({"sha": "b" * 40, "done": [], "at": None})
+        other = encode({"sha": "b" * 40, "done": [], "at": []})
         for query in ("sha=xyz", "", f"sha={SHA}&cursor=x", f"sha={SHA}&cursor=e30", f"sha={SHA}&cursor={other}"):
             self.assertEqual(self.request(f"/api/ci-errors?repo={REPO}&{query}".rstrip("&"))[0], 400)
         self.assertEqual(self.rest.call_count, 1)

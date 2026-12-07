@@ -5,7 +5,9 @@ from argparse import REMAINDER, ArgumentTypeError, Namespace
 from pathlib import Path
 
 from fleet.orca.lease_hook import bounded_duration, lifecycle_event, run_bounded
+from fleet.orca.worker_environment import local_store, write_environment
 from fleet.store import StoreError, open_project, validate_lease_event
+from fleet.store.accounts import AccountsStoreError
 
 
 def add_parser(verbs):
@@ -21,6 +23,10 @@ def add_parser(verbs):
     update.add_argument("--event", type=_event, help="record a worker lifecycle hook event")
     hook = actions.add_parser("hook", help="handle one agent lifecycle event from standard input")
     hook.set_defaults(run_lease=run_hook, role=role)
+    bind = actions.add_parser("bind", help="register a supervised worker's launch receipt on this host")
+    bind.add_argument("terminal")
+    bind.add_argument("values")
+    bind.set_defaults(run_lease=bind_environment, role=role)
     bounded = verbs.add_parser("bounded", help="run a command with an explicit worker deadline")
     bounded.add_argument("seconds", type=bounded_duration)
     bounded.add_argument("command", nargs=REMAINDER)
@@ -56,13 +62,29 @@ def run_hook(_args):
     return update(Namespace(issue=issue, role=role, db=os.environ.get("FLEET_DB") or None, event=event))
 
 
+def bind_environment(args):
+    if os.environ.get("ORCA_AGENT_LAUNCH_TOKEN"):
+        print("fleet lease bind: a launch controller must bind the worker's environment", file=sys.stderr)
+        return 1
+    try:
+        accounts = local_store()
+        accounts.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_environment(accounts, args.terminal, json.loads(args.values))
+    except (AccountsStoreError, OSError, ValueError) as error:
+        print(f"fleet lease bind: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def bounded_command(args):
     command = args.command
-    if not command or command[0] != "--" or len(command) < 2:
+    if command[:1] == ["--"]:
+        command = command[1:]
+    if not command:
         print("fleet bounded: expected <seconds> -- <command>", file=sys.stderr)
         return 2
     try:
-        code = run_bounded(command[1:], args.seconds)
+        code = run_bounded(command, args.seconds)
     except (OSError, RuntimeError) as error:
         print(f"fleet bounded: {error}", file=sys.stderr)
         return 1

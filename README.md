@@ -48,18 +48,16 @@ observation. An exited worker requests another loop check. Orca, tracking, GitHu
 
 ## Session commands
 
-Orca sets no variables for a worker it starts, so the brief of a coder the loop starts, or of a
-reviewer `fleet review` starts, gives the prefix to run every fleet command under:
-`env FLEET_REPO=… FLEET_ISSUE=… FLEET_ROLE=… FLEET_DB=… FLEET_PROJECT=… FLEET_DISPATCH_ID=<its Dispatch ID>`.
-With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dispatch` or
-`--project`; those options still override the variables. Each command returns within seconds.
+Fleet binds the launch receipt to the worker's terminal on its execution host. Managed hooks and Fleet
+commands load the lease environment from that binding, including the real `FLEET_DISPATCH_ID`.
+The worker can run the commands below directly. Explicit command options still override the defaults.
 
 ### Goal-first agents
 
 Fleet uses `orca agent launch --surface terminal` for starts, restarts, handoffs and reviews for
 agents listed in `goal_first` (Grok by default). That sends the brief's opening `/goal` as the first
 input. These sessions run outside Orca's Run and use a `launch-<uuid>` lease identity derived from
-the request key. The brief includes that identity and `FLEET_RUN` in its Fleet command prefix.
+the request key. The terminal binding includes that identity and `FLEET_RUN`.
 Fleet saves the brief and operation ID before launch. The ID combines the first attempt's epoch
 milliseconds with 32 hex digits from the request key. Retries replay the same launch. If Orca
 fails to hand off the prompt, Fleet requires proof the terminal stopped before trying a new launch.

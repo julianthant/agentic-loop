@@ -26,6 +26,7 @@ from fleet.orca.custody import host_lock
 from fleet.orca.failure import settled_worker_start, worker_settled
 from fleet.orca.launch import launched
 from fleet.store import Lease, LeaseSession, lease_fresh
+from fleet.orca.worker_environment import lease_environment
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 TASK_BRANCHES = ("task/", "feasibility/")
@@ -118,6 +119,7 @@ def review(args, owner):
     started = start_reviewer(
         orca, store, machine, seat, run=require_run(store), worktree=str(worktree()), excluded_models=excluded_models,
         brief=brief(repo, number, commit, args.db), title=f"#{number} reviewer",
+        environment=lease_environment(repo, number, "reviewer", args.db),
         request=f"fleet:{repo}#{number}:reviewer:{commit}:{attempt}{epoch}",
     )
     session = asdict(started)
@@ -191,7 +193,7 @@ def brief(repo, number, commit, db):
         f"/goal Review {repo}#{number} at {commit} and deliver the verdict.",
         "Role: load the reviewer skill.",
         f"You are the reviewer for {repo}#{number} at commit {commit}, in its coder's worktree. Edit nothing.",
-        *session_lines(repo, number, "reviewer", db),
+        *session_lines(),
         "Finish with one command, which posts the verdict, tells the coder and ends your lease: "
         "fleet verdict PUSH|FIX --body-file <findings file>",
     ])

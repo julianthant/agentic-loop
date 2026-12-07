@@ -261,6 +261,12 @@ class Orca:
     def worker_state(self, dispatch, timeout=20):
         return self.call("orchestration", "worker-show", "--dispatch", dispatch, "--full", timeout=timeout)
 
+    def bind_worker_environment(self, terminal, values):
+        command = ["fleet", "lease", "bind", terminal, json.dumps(values)]
+        status, _ = self.terminal_output(command, timeout=15)
+        if status != 0:
+            raise OrcaError("the worker host did not bind the Fleet lease environment")
+
     def interrupt(self, terminal):
         return self.call("terminal", "send", "--terminal", terminal, "--text", "\x1b")
 

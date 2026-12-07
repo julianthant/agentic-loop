@@ -4,6 +4,7 @@ import json
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import astuple, dataclass
+from pathlib import Path
 from time import time
 
 USAGE_MAX_AGE = 15 * 60  # an Orca reading older than this is treated as a failed read
@@ -109,6 +110,17 @@ class AccountsStore:
     def check_state(self, kind):
         with self._check_state() as connection:
             return self._check_row(connection, kind)
+
+    def read_worker_environment(self, terminal):
+        path = Path(self.path).absolute().as_uri() + "?mode=ro"
+        try:
+            with closing(sqlite3.connect(path, uri=True)) as connection:
+                key = f"worker_environment:{terminal}"
+                table = connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'fleet_checks'").fetchone()
+                row = connection.execute("SELECT result FROM fleet_checks WHERE kind = ?", (key,)).fetchone() if table else None
+                return json.loads(row[0]) if row and row[0] else None
+        except sqlite3.Error as error:
+            raise AccountsStoreError("Could not read the worker's Fleet lease environment") from error
 
     def request_check(self, kind):
         with self._check_state(write=True) as connection:

@@ -72,6 +72,9 @@ class FakeOrca:
             raise OrcaError("worker-show failed", "dispatch_not_found")
         return self.harness[dispatch]
 
+    def bind_worker_environment(self, terminal, values):
+        self.record("bind_worker_environment", terminal=terminal, values=values)
+
     def interrupt(self, terminal):
         self.record("interrupt", terminal=terminal)
         return {}

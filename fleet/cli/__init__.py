@@ -7,9 +7,16 @@ from pathlib import Path
 
 from fleet.cli import lease
 from fleet.orca.advisor import ADVISOR_MARKER
+from fleet.orca.worker_environment import export_environment
+from fleet.store.accounts import AccountsStoreError
 
 
 def main(argv=None):
+    try:
+        export_environment()
+    except AccountsStoreError as error:
+        print(f"fleet: {error}", file=sys.stderr)
+        return 1
     version_file = Path(__file__).resolve().parents[2] / "VERSION"
     version = f"fleet {version_file.read_text(encoding='utf-8').strip()}"
 

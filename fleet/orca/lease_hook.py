@@ -18,8 +18,8 @@ def tool_timeout(tool):
     command = tool.get("command")
     if isinstance(command, str):
         try:
-            executable, verb, seconds, boundary, *_ = shlex.split(command)
-            if PurePath(executable).name == "fleet" and verb == "bounded" and boundary == "--":
+            executable, verb, seconds, *_ = shlex.split(command)
+            if PurePath(executable).name == "fleet" and verb == "bounded":
                 return bounded_duration(seconds)
         except ValueError:
             pass

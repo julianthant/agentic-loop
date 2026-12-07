@@ -5,12 +5,11 @@ from time import monotonic, sleep
 from unittest.mock import patch
 
 from fleet.loop.mail import check_mail
-from fleet.loop.run import relays
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers
 from fleet.store import Decision, DecisionsStore, StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.questions import QuestionLeases
-from tests.loop.run.support import LoopCase
+from tests.loop.run.support import LoopCase, drain_relays
 
 
 class AskerIsolationTest(LoopCase):
@@ -55,9 +54,7 @@ class AskerIsolationTest(LoopCase):
 
     def drain(self, release):
         release.set()
-        deadline = monotonic() + 5
-        while relays._RUNNING and monotonic() < deadline:
-            sleep(0.01)
+        drain_relays()
 
     def test_a_parked_reply_for_one_asker_does_not_delay_another_askers_reply_or_wake(self):
         self.ask(f"dispatch:{self.first.session.dispatch}", "msg_a", answer="Yes, merge it.")

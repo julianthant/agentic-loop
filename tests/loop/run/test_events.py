@@ -96,8 +96,9 @@ class MoveEventTest(LoopCase):
         self.check()
         self.assertTrue(self.requests())
         self.restart_loop()
+        self.clock.now += 1
         self.usage("acct-plus", session=50)
-        self.check()
+        self.assertEqual(self.check()["over_threshold"], [])
         self.assertEqual(self.requests(), {})
         self.accept_handoff(self.leases()[1])
         self.assertEqual([row[2] for row in logged(self.project.database)], ["handed_off"])

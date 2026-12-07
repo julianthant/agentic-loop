@@ -15,7 +15,7 @@ from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
 from fleet.loop.run.custody import reconcile
-from fleet.loop.run.dispatch import dispatch
+from fleet.loop.run.dispatch import dispatch_action
 from fleet.loop.run.harness import observations, ping_host
 from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
 from fleet.loop.run.jobs import Jobs
@@ -276,8 +276,8 @@ class Loop:
             if action.issue in switching or action.issue in closed:
                 continue
             lease = leases_by_key.get((action.issue, action.role))
-            state = dispatch(self, project, action, infos[action.issue], lease, seats, accounts, now,
-                             states[action.issue] if action.kind == "ci_retry" else None)
+            state = dispatch_action(self, project, action, infos[action.issue], lease, seats, accounts, now,
+                                    states[action.issue] if action.kind == "ci_retry" else None)
             records.append({"repository": project.repository, "issue": action.issue, "role": action.role,
                             "kind": action.kind, "attempt": action.attempt, "tier": action.tier, "state": state})
         if project.work_dir:

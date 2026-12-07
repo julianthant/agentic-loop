@@ -1,14 +1,13 @@
 from functools import partial
 
 from fleet.loop.run import actions, rounds, tells
-from fleet.loop.run.actions import Seat
 from fleet.loop.run.harness import interrupt, restart_unless_live
 from fleet.loop.run.inputs import unknown_tier
 from fleet.loop.run.seating import dispatch_seat
 from fleet.store import Lease, LeaseSession
 
 
-def dispatch(loop, project, action, info, lease, seats, accounts, now, round_state=None):
+def dispatch_action(loop, project, action, info, lease, seats, accounts, now, round_state=None):
     key = (project.repository, action.kind, action.issue, action.role, action.attempt)
     if action.kind in {"start", "ci_retry"} and (reason := unknown_tier(action.tier, loop.machine["tiers"])):
         return f"waiting: {reason}"

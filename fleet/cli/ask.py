@@ -3,9 +3,14 @@
 import json
 import os
 import sys
+from argparse import Namespace
 
-from fleet.cli.lease import _issue_number
+from fleet.cli.lease import _issue_number, update
 from fleet.orca import Orca, OrcaError
+
+WAIT = ("Keep this session open: end your turn and do not exit. Orca brings the answer into this session, and the "
+        "loop neither prompts nor restarts it while the question is open. Then run fleet track to set your "
+        "card's stage and step back to the work you resume.")
 
 
 def add_parser(verbs):
@@ -30,5 +35,9 @@ def run(args):
     except OrcaError as error:
         print(f"fleet ask: {error}", file=sys.stderr)
         return 1
-    print(json.dumps(receipt))
+    role = os.environ.get("FLEET_ROLE")
+    if args.issue and role and os.environ.get("FLEET_DISPATCH_ID"):
+        db = os.environ.get("FLEET_DB")
+        update(Namespace(db=db, issue=args.issue, role=role))
+    print(json.dumps({**receipt, "next": WAIT}))
     return 0

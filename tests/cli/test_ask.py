@@ -7,6 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 from fleet.cli import main
+from fleet.cli.ask import WAIT
 from fleet.orca import Orca
 from fleet.store import LeaseSession, open_project
 from tests.orca.test_adapter import Runner, ok
@@ -24,7 +25,7 @@ class AskCommandTest(unittest.TestCase):
     def test_sends_the_question_to_the_orchestrator(self):
         runner = Runner(ok({"messageId": "msg_1"}))
         code, out, err = self.invoke(runner, "Merge", "the", "base?", FLEET_ISSUE="13")
-        self.assertEqual((code, err, json.loads(out)), (0, "", {"messageId": "msg_1"}))
+        self.assertEqual((code, err, json.loads(out)), (0, "", {"messageId": "msg_1", "next": WAIT}))
         self.assertEqual(runner.calls, [["orca", "orchestration", "ask", "--from", "pane-one",
                                          "--question", "#13: Merge the base?", "--json"]])
 

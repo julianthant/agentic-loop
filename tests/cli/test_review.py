@@ -54,7 +54,7 @@ class FakeTracking:
         self.accounts = [{"key": {"host": "mac", "agent": agent, "account": f"{agent[:2]}1"}, "available": True,
                           "reason": None, "windows": [], "observed_at": 1.0, "checked_at": 1.0, "stale": False,
                           "quota_until": None} for agent in ("codex", "claude")]
-        self.writes, self.project = [], {}
+        self.writes, self.project, self.verdicts = [], {}, []
 
     def __call__(self, request, timeout):
         route = request.full_url.split("/api/")[1].split("?")[0]
@@ -114,8 +114,10 @@ class FakeTracking:
                 row.update(escalations=body["number"], escalation_reason=body["reason"])
             if action == "promote":
                 row.update(session=body["session"], tier_started_at=time())
-        elif action == "delete":
+        elif action in {"delete", "verdict"}:
             self.leases.remove(row)
+            if action == "verdict":
+                self.verdicts.append((body["verdict"], body["commit"], body["findings"]))
         return None
 
     def lease(self, role):
@@ -124,7 +126,7 @@ class FakeTracking:
 
 class FakeOrca:
     def __init__(self, fail_send=False):
-        self.starts, self.sent, self.calls, self.stopped = [], [], [], []
+        self.starts, self.sent, self.calls, self.stopped, self.closed = [], [], [], [], []
         self.mail = {}
         self.fail_send = fail_send
 
@@ -144,6 +146,9 @@ class FakeOrca:
         if dispatch in self.stopped:
             raise OrcaError("worker-show failed", "dispatch_not_found")
         return {}
+
+    def close_terminal(self, terminal):
+        self.closed.append(terminal)
 
     def send_text(self, terminal, text):
         if self.fail_send:

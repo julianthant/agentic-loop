@@ -18,6 +18,8 @@ def author_models(state):
 
 
 def pick(loop, info, state, seats, accounts, now):
+    if not state.coder_route:
+        return "waiting: no recorded coder route for the reviewed head"
     free = [account for account in seatable(accounts, loop.machine) if account.key.host == state.host]
     chosen = pick_seat(state.tier, info.kind, "reviewer", loop.machine["tiers"], free, seats, now=now,
                        limits=loop.machine["limits"], host=state.host, author_models=author_models(state))

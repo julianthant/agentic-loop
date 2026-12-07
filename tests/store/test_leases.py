@@ -126,6 +126,23 @@ class LeaseStoreTest(unittest.TestCase):
         self.assertEqual(reopened.coder_routes[-1], "codex/third/high")
         self.assertEqual(reopened.latest_coder_models, {"third"})
 
+    def test_a_lease_listed_before_confirmations_counts_its_only_session_route_as_started(self):
+        self.session = replace(self.session, route="codex/sol/medium")
+        self.add_lease()
+        listed, = self.store.list_leases()
+        before_confirmations = replace(listed, coder_routes=["codex/sol/medium"])
+        unlisted = replace(listed, coder_routes=[])
+        cross_agent_pending = replace(listed, session=replace(listed.session, account="",
+                                                              route="claude/opus/medium"),
+                                      coder_routes=["claude/opus/medium"])
+        failed_reroute = replace(listed, session=replace(listed.session, route="codex/spark/medium"),
+                                 coder_routes=["codex/sol/medium", "codex/spark/medium"])
+
+        self.assertEqual(before_confirmations.latest_coder_models, {"sol"})
+        self.assertEqual(unlisted.latest_coder_models, {"sol"})
+        self.assertIsNone(cross_agent_pending.latest_coder_models)
+        self.assertIsNone(failed_reroute.latest_coder_models)
+
     def test_a_reroute_pending_at_the_upgrade_stays_unknown_until_a_session_takes_the_lease(self):
         self.session = replace(self.session, route="codex/sol/medium")
         self.add_lease()

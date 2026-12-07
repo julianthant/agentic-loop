@@ -190,7 +190,7 @@ class HandoffTest(unittest.TestCase):
                 old.execute("DROP TABLE coder_routes")
                 old.execute("DROP TABLE confirmed_coder_routes")
                 old.execute("PRAGMA user_version = 3")
-            store.replace_session(7, "coder", replace(coder.session, account="acct-claude", route=OPUS))
+            store.replace_session(7, "coder", replace(coder.session, account="", route=OPUS))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
         hold_for_quota(self.accounts_store(), AccountKey("mac", "claude", "acct-claude"), resets_at=time() + 3600)

@@ -126,7 +126,7 @@ class LeaseStoreTest(unittest.TestCase):
         self.assertEqual(reopened.coder_routes[-1], "codex/third/high")
         self.assertEqual(reopened.latest_coder_models, {"third"})
 
-    def test_a_coder_route_from_before_the_upgrade_is_unknown_until_a_session_takes_the_lease(self):
+    def test_a_reroute_pending_at_the_upgrade_stays_unknown_until_a_session_takes_the_lease(self):
         self.session = replace(self.session, route="codex/sol/medium")
         self.add_lease()
         with self.store._connection as old:
@@ -136,7 +136,7 @@ class LeaseStoreTest(unittest.TestCase):
             old.execute("DROP TABLE coder_routes")
             old.execute("DROP TABLE confirmed_coder_routes")
             old.execute("PRAGMA user_version = 3")
-        self.store.replace_session(42, "coder", replace(self.session, route="claude/opus/medium"))
+        self.store.replace_session(42, "coder", replace(self.session, account="", route="claude/opus/medium"))
 
         with open_project(self.path) as store:
             pending, = store.list_leases()
@@ -146,6 +146,26 @@ class LeaseStoreTest(unittest.TestCase):
         self.assertEqual(pending.coder_routes, ["claude/opus/medium"])
         self.assertIsNone(pending.latest_coder_models)
         self.assertEqual(restarted.latest_coder_models, {"opus"})
+
+    def test_a_started_coder_from_before_the_upgrade_is_confirmed_on_its_own_route(self):
+        self.session = replace(self.session, route="codex/sol/medium")
+        self.add_lease()
+        with self.store._connection as old:
+            for trigger in ("record_first_coder_route", "record_next_coder_route", "confirm_first_coder_route",
+                            "confirm_next_coder_route", "release_confirmed_coder_route"):
+                old.execute(f"DROP TRIGGER {trigger}")
+            old.execute("DROP TABLE coder_routes")
+            old.execute("DROP TABLE confirmed_coder_routes")
+            old.execute("PRAGMA user_version = 3")
+
+        with open_project(self.path) as store:
+            started, = store.list_leases()
+            store.replace_session(42, "coder", replace(started.session, account="", route="claude/opus/medium"))
+            pending, = store.list_leases()
+
+        self.assertEqual(started.coder_routes, ["codex/sol/medium", "codex/sol/medium"])
+        self.assertEqual(started.latest_coder_models, {"sol"})
+        self.assertEqual(pending.latest_coder_models, {"sol"})
 
     def test_a_coder_lease_keeps_the_wire_fields_of_older_clients(self):
         self.add_lease()

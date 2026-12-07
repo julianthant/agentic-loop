@@ -196,7 +196,7 @@ class ReviewerSeatTest(CommandCase):
 
         with open_project(db) as store:
             coder, = store.list_leases()
-            self.assertEqual(coder.coder_routes, [CODER["route"]])
+            self.assertEqual(coder.coder_routes, [CODER["route"], CODER["route"]])
             store.replace_session(14, "coder", replace(coder.session, dispatch="ctx_takeover", account="cl1",
                                                        route="claude/claude-sonnet-5-5/medium"))
         reader = Tracking({REPO: TrackedProject(db)}, None)

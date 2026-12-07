@@ -45,6 +45,8 @@ def open_project(path, *, clock=time):
                         connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
                 for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA):
                     connection.execute(statement)
+                connection.execute("""INSERT OR IGNORE INTO confirmed_coder_routes SELECT issue, route FROM leases
+                                      WHERE role = 'coder' AND account != ''""")
                 if version < 4:
                     connection.execute("INSERT OR IGNORE INTO coder_routes SELECT issue, route FROM leases WHERE role = 'coder'")
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

@@ -1,7 +1,7 @@
 from unittest import TestCase
 
 from fleet.accounts.usage.sources import OrcaUsage
-from fleet.store.accounts import UsageReading, UsageWindow
+from fleet.store.accounts import UsageFailure, UsageReading, UsageWindow
 from tests.orca.support import PairedRunner, ok
 
 
@@ -39,6 +39,7 @@ class OrcaUsageTest(TestCase):
         expected = {
             ("codex", "active"): UsageReading(13, (UsageWindow("session", 5, 49),)),
             ("codex", "inactive"): UsageReading(15, (UsageWindow("weekly", 100, 99),)),
+            ("codex", "unreadable"): UsageFailure("error"),
             ("antigravity", "system"): UsageReading(11, (UsageWindow("session", 50, None),)),
         }
         self.assertEqual(expected, read_host("this-machine"))
@@ -211,7 +212,11 @@ class OrcaUsageTest(TestCase):
         }
         machine = {"accounts": {"local_host": "this-machine"}}
         readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
-        self.assertEqual({("claude", "active"), ("claude", "idle")}, set(readings))
+        self.assertEqual({("claude", "active"), ("claude", "idle"), ("claude", "broken"), ("claude", "empty"),
+                          ("codex", "codex-idle")}, set(readings))
+        self.assertEqual(UsageFailure("network"), readings["claude", "broken"])
+        self.assertEqual(UsageFailure("stale-token"), readings["claude", "empty"])
+        self.assertEqual(UsageFailure("stale-token"), readings["codex", "codex-idle"])
         self.assertFalse(readings["claude", "active"].idle)
         self.assertEqual(UsageReading(15, (UsageWindow("weekly", 40, 99),), idle=True), readings["claude", "idle"])
 
@@ -246,9 +251,16 @@ class OrcaUsageTest(TestCase):
 
         machine = {"accounts": {"local_host": "this-machine"}}
         for label, top, listed, expected in (
-            ("top fails", row("network", 16000), row("stale-token", 15000), None),
-            ("listed fails", row("stale-token", 15000), row("network", 16000), None),
-            ("success beats failure", row(None, 15000, "ok"), row("network", 16000),
+            ("top fails", row("network", 16000), row("stale-token", 15000), UsageFailure("network")),
+            ("listed fails", row("stale-token", 15000), row("network", 16000), UsageFailure("network")),
+            ("newer failure beats older success", row(None, 15000, "ok"), row("network", 16000),
+             UsageFailure("network")),
+            ("newer failure beats listed older success", row("network", 16000), row(None, 15000, "ok"),
+             UsageFailure("network")),
+            ("unsafe kind", row("Bad Kind!", 16000), row(None, 15000, "ok"), UsageFailure("error")),
+            ("newer success beats older failure", row(None, 16000, "ok"), row("network", 15000),
+             UsageReading(16, (UsageWindow("weekly", 40, 99),))),
+            ("success wins a tie", row("network", 15000), row(None, 15000, "ok"),
              UsageReading(15, (UsageWindow("weekly", 40, 99),))),
         ):
             with self.subTest(case=label):
@@ -256,4 +268,4 @@ class OrcaUsageTest(TestCase):
                     "claude": top, "inactiveClaudeAccounts": [{"accountId": "acct", "rateLimits": listed}],
                 }}
                 readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
-                self.assertEqual(expected, readings.get(("claude", "acct")))
+                self.assertEqual(expected, readings["claude", "acct"])

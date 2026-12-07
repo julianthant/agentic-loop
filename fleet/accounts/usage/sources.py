@@ -1,8 +1,10 @@
 """Read Orca's account usage snapshot on the host that owns it."""
 
+import re
+
 from fleet.config.machine import orca_target
 from fleet.orca.adapter import Orca, run_command
-from fleet.store.accounts import UsageReading, UsageWindow
+from fleet.store.accounts import UsageFailure, UsageReading, UsageWindow
 
 
 class OrcaUsage:
@@ -35,7 +37,7 @@ class OrcaUsage:
                 evidence = _evidence(_object(entry).get("rateLimits"))
                 if isinstance(account, str) and account and evidence is not None:
                     _keep(candidates, agent, account, evidence)
-        return {key: reading for key, (_, _, reading) in candidates.items() if reading is not None}
+        return {key: reading for key, (_, reading) in candidates.items()}
 
 
 def _object(value):
@@ -62,7 +64,7 @@ def _accounts_list_agent(key):
 
 def _keep(candidates, agent, account, evidence):
     existing = candidates.get((agent, account))
-    if existing is None or evidence[:2] > existing[:2]:
+    if existing is None or evidence[0] > existing[0]:
         candidates[agent, account] = evidence
 
 
@@ -127,9 +129,6 @@ def _resolve_account(result, limits, agent, row):
     )
 
 
-_IDLE, _FAILURE, _SUCCESS = range(3)
-
-
 def _evidence(raw):
     row = _object(raw)
     status = row.get("status")
@@ -139,8 +138,19 @@ def _evidence(raw):
     reading = _reading(row, idle) if status == "ok" or idle else None
     if reading is None:
         updated = row.get("updatedAt")
-        return _FAILURE, updated / 1000 if _number(updated) else 0, None
-    return _IDLE if idle else _SUCCESS, reading.observed_at, reading
+        return (1, updated / 1000 if _number(updated) else 0, 0), UsageFailure(_failure_kind(row, status))
+    return (0 if idle else 1, reading.observed_at, 1), reading
+
+
+_FAILURE_KIND = re.compile(r"[a-z][a-z-]{0,31}")
+
+
+def _failure_kind(row, status):
+    kind = _object(row.get("usageMetadata")).get("failureKind")
+    for candidate in (kind, status):
+        if isinstance(candidate, str) and _FAILURE_KIND.fullmatch(candidate):
+            return candidate
+    return "error"
 
 
 def _reading(row, idle):

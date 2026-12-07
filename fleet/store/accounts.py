@@ -35,6 +35,11 @@ class UsageReading:
 
 
 @dataclass(frozen=True)
+class UsageFailure:
+    kind: str
+
+
+@dataclass(frozen=True)
 class AccountUsage:
     key: AccountKey
     available: bool
@@ -45,6 +50,7 @@ class AccountUsage:
     stale: bool
     quota_until: float | None
     confirmed_at: float | None = None
+    failure: str | None = None
 
     def fresh_at(self, now, windows=None):
         if self.confirmed_at is not None and self._open(now, windows):
@@ -59,6 +65,9 @@ class AccountUsage:
 
     def _open(self, now, windows):
         return any(window.resets_at is not None and now < window.resets_at for window in windows or self.windows)
+
+
+_ADDED_COLUMNS = {"quota_held_at": "REAL", "sign_in_held_at": "REAL", "confirmed_at": "REAL", "failure": "TEXT"}
 
 
 class AccountsStoreError(RuntimeError):
@@ -87,15 +96,16 @@ class AccountsStore:
                         quota_held_at REAL,
                         sign_in_held_at REAL,
                         confirmed_at REAL,
+                        failure TEXT,
                         PRIMARY KEY (host, agent, account)
                     )
                 """)
                 columns = _columns(connection)
-                additions = {"quota_held_at", "sign_in_held_at", "confirmed_at"} - columns
+                additions = _ADDED_COLUMNS.keys() - columns
                 if additions:
                     connection.execute("BEGIN IMMEDIATE")
                     for column in sorted(additions - _columns(connection)):
-                        connection.execute(f"ALTER TABLE accounts ADD COLUMN {column} REAL")
+                        connection.execute(f"ALTER TABLE accounts ADD COLUMN {column} {_ADDED_COLUMNS[column]}")
                     connection.commit()
                 connection.execute("""
                     CREATE TABLE IF NOT EXISTS account_check (
@@ -226,11 +236,15 @@ def _record_reading(connection, key, reading, now):
         """
         INSERT INTO accounts (host, agent, account, checked_at)
         VALUES (?, ?, ?, ?)
-        ON CONFLICT (host, agent, account) DO UPDATE SET checked_at = excluded.checked_at, stale = 1
+        ON CONFLICT (host, agent, account) DO UPDATE SET checked_at = excluded.checked_at, stale = 1, failure = NULL
         """,
         (*identity, now),
     )
-    if reading is not None and reading.idle:
+    if isinstance(reading, UsageFailure):
+        connection.execute(
+            "UPDATE accounts SET failure = ? WHERE (host, agent, account) = (?, ?, ?)", (reading.kind, *identity),
+        )
+    elif reading is not None and reading.idle:
         _confirm_idle(connection, key, reading, now)
     elif reading is not None:
         connection.execute(
@@ -281,15 +295,18 @@ def _account_usage(row, now):
     usage = AccountUsage(
         AccountKey(row["host"], row["agent"], row["account"]), True, None, windows,
         row["observed_at"], row["checked_at"], bool(row["stale"]), quota_until, row["confirmed_at"],
+        row["failure"],
     )
     stale = not usage.current(now)
     if reason is None and stale:
-        reason = stale_reason(usage.fresh_at(now), now)
+        reason = stale_reason(usage.fresh_at(now), now, usage.failure)
     return replace(usage, available=reason is None, reason=reason, stale=stale)
 
 
-def stale_reason(observed_at, now):
+def stale_reason(observed_at, now, failure=None):
     """Why an account with no fresh Orca reading is unavailable, naming how old its last reading is."""
+    if failure is not None:
+        return f"usage read failed: {failure}"
     if observed_at is None:
         return "usage stale: never read"
     minutes = max(0, int((now - observed_at) // 60))

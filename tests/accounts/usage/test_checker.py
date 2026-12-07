@@ -42,15 +42,15 @@ def claude_list(idle_failure="stale-token", idle_used=40, idle_updated=NOW - 3 *
     }
 
 
-def failing_list(failing_top):
+def failing_list(failing_top, other="stale-token", other_updated=NOW - 3 * 3600):
     def row(failure_kind, updated):
         return {
-            "provider": "claude", "status": "error", "updatedAt": updated * 1000,
+            "provider": "claude", "status": "ok" if failure_kind is None else "error", "updatedAt": updated * 1000,
             "weekly": {"usedPercent": 40, "resetsAt": (NOW + 86400) * 1000},
             "usageMetadata": {"failureKind": failure_kind, "readingAccount": {"accountId": "idle"}},
         }
 
-    failure, idle = row("network", NOW + 55), row("stale-token", NOW - 3 * 3600)
+    failure, idle = row("network", NOW + 55), row(other, other_updated)
     top, listed = (failure, idle) if failing_top else (idle, failure)
     return {"claude": {}, "rateLimits": {
         "claude": top, "inactiveClaudeAccounts": [{"accountId": "idle", "rateLimits": listed}],
@@ -204,7 +204,7 @@ class CheckerTest(TestCase):
         rows = check_claude(self.store, idle_failure="network")
         self.assertTrue(rows[ACTIVE].available)
         self.assertFalse(rows[IDLE].available)
-        self.assertEqual("usage stale: never read", rows[IDLE].reason)
+        self.assertEqual("usage read failed: network", rows[IDLE].reason)
 
     def test_idle_reading_never_clears_a_sign_in_hold(self):
         check_claude(self.store)
@@ -275,7 +275,7 @@ class CheckerTest(TestCase):
                 row = check_claude(self.store, now=NOW + 60, data=failing_list(failing_top))[IDLE]
                 self.assertFalse(row.available)
                 self.assertTrue(row.stale)
-                self.assertTrue(row.reason.startswith("usage stale:"), row.reason)
+                self.assertEqual("usage read failed: network", row.reason)
 
     def test_a_recent_idle_snapshot_replayed_after_its_last_reset_goes_stale(self):
         for used, first in ((100, "quota exhausted"), (40, None)):
@@ -302,3 +302,15 @@ class CheckerTest(TestCase):
         self.assertTrue(row.available, row.reason)
         later = {row.key: row for row in self.store.list_accounts(now=NOW + 100)}[IDLE]
         self.assertTrue(later.available, later.reason)
+
+    def test_a_current_failure_beats_an_older_recent_success(self):
+        for failing_top in (True, False):
+            with self.subTest(failing_top=failing_top):
+                self.store = self.new_store()
+                data = failing_list(failing_top, other=None, other_updated=NOW + 50)
+                row = check_claude(self.store, now=NOW + 60, data=data)[IDLE]
+                self.assertFalse(row.available)
+                self.assertTrue(row.stale)
+                self.assertEqual("usage read failed: network", row.reason)
+                row = check_claude(self.store, now=NOW + 120)[IDLE]
+                self.assertIsNone(row.failure)

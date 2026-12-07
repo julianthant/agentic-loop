@@ -342,7 +342,9 @@ def record_switch(accounts, project, lease, reason, seat, now, *, local):
 
 
 def prompt(orca, project, action, lease):
-    orca.send_text(lease.session.terminal, "Your lease is ten minutes old: run fleet lease update now.")
+    message = ("Fleet is waiting for your next turn. Continue your ticket or report the blocker with fleet ask."
+               if (lease.harness or {}).get("turn") else "Your lease is ten minutes old: run fleet lease update now.")
+    orca.send_text(lease.session.terminal, message)
     with open_project(project.database) as store:
         store.mark_prompted(action.issue, action.role)
 

@@ -1,4 +1,5 @@
 from functools import partial
+from os import environ
 from threading import Lock
 from time import time
 from uuid import uuid4
@@ -7,11 +8,12 @@ from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
 from fleet.accounts.usage import check_accounts, configured_usage
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork
+from fleet.loop.decide.liveness import GENERATING_CAP
 from fleet.loop.mail import check_mail
 from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
-from fleet.loop.run.backstop import check_backstop, publish_backstop
+from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
 from fleet.loop.run.harness import interrupt, observations, restart_unless_live
 from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
@@ -41,6 +43,8 @@ class Loop:
         self.run_id = run
         self.paused = paused
         self.clock = clock
+        self.generating_cap = max(1, int(environ.get("FLEET_GENERATING_CAP_SECONDS", GENERATING_CAP)))
+        self.progress_window = max(1, int(environ.get("FLEET_PROGRESS_WINDOW_SECONDS", STUCK_SECONDS)))
         self.jobs = jobs or Jobs()
         self.log = log
         self.pull = pull
@@ -230,7 +234,8 @@ class Loop:
             ticket, info = read_ticket(row, self.machine["tiers"])
             tickets[ticket.issue], infos[ticket.issue] = ticket, info
         try:
-            flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, leases, now, self.log)
+            flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, leases, now, self.log,
+                                   self.orcas if not self.paused else {}, self.progress_window)
             publish_backstop(self.accounts, project.repository, flags)
         except (StoreError, AccountsStoreError) as error:
             self.log(f"fleet loop: {project.repository}: {error}")
@@ -253,7 +258,7 @@ class Loop:
                 records.append(self._move(project, lease, info, reason, seats, accounts, now))
             if info and (reason := last_calls.get((lease.repository, lease.issue, lease.role))):
                 records.append(self._last_call(project, lease, reason))
-        planned = decide(tickets.values(), leases, now)
+        planned = decide(tickets.values(), leases, now, generating_cap=self.generating_cap)
         closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
                                         self.orcas, self._down, self._closed_pending, self.log)
         records += outcomes
@@ -318,7 +323,7 @@ class Loop:
                        run=self.run_id, machine=self.machine,
                        tracking_url=self.tracking.url if host != self.local_host else None)
         return self._submit(key, partial(restart_unless_live, self.orcas[host], project, lease, self.accounts,
-                                         self.clock, work))
+                                         self.clock, work, self.generating_cap))
 
     def _move(self, project, lease, info, reason, seats, accounts, now):
         record = {"repository": project.repository, "issue": lease.issue, "role": lease.role, "kind": "move",

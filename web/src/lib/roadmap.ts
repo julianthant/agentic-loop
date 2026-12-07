@@ -24,8 +24,16 @@ export const STALE_LEASE = 600
 
 export function harnessText(h: Harness | null | undefined, now: number) {
   if (!h) return undefined
-  const state = h.liveness !== 'live' ? h.liveness ?? 'unknown' : h.waiting ? 'waiting' : h.activity ?? 'live'
-  const last = Math.max(h.output_at ?? 0, h.progress_at ?? 0)
+  const turn = h.turn
+  const deadlines = Object.values(turn?.tools ?? {})
+  const exited = h.observed_at != null && now - h.observed_at <= 180 &&
+    (['dead', 'exited'].includes(h.liveness ?? '') || ['exited', 'released'].includes(h.terminal_state ?? ''))
+  let state = h.liveness === 'live' ? h.activity ?? 'live' : h.liveness ?? 'unknown'
+  if (exited) state = 'exited'
+  else if (deadlines.length) state = deadlines.some((deadline) => now >= deadline) ? 'tool overdue' : 'in tool call'
+  else if (turn) state = turn.phase
+  else if (h.waiting) state = 'waiting'
+  const last = turn?.at ?? Math.max(h.output_at ?? 0, h.progress_at ?? 0)
   return last ? `${state}, active ${ago(last, now)}` : state
 }
 

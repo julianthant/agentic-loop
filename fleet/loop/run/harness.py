@@ -28,7 +28,7 @@ def observe(orca, project, lease, accounts, clock):
         accounts.request_check("loop")
 
 
-def restart_unless_live(orca, project, lease, accounts, clock, restart):
+def restart_unless_live(orca, project, lease, accounts, clock, restart, generating_cap):
     try:
         observe(orca, project, lease, accounts, clock)
     except OrcaError:
@@ -37,7 +37,7 @@ def restart_unless_live(orca, project, lease, accounts, clock, restart):
         current = next((row for row in store.list_leases() if (row.issue, row.role) == (lease.issue, lease.role)), None)
     if current is None or current.session != lease.session:
         return None
-    if liveness_action(current, clock(), PROMPT_AGE, DEAD_AGE) != "restart":
+    if liveness_action(current, clock(), PROMPT_AGE, DEAD_AGE, generating_cap) != "restart":
         return None
     return restart()
 

@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from fleet.loop.decide.liveness import liveness_action
+from fleet.loop.decide.liveness import GENERATING_CAP, liveness_action
 
 PROMPT_AGE = 10 * 60
 DEAD_AGE = 15 * 60
@@ -38,7 +38,7 @@ class Action:
         return (self.issue, self.role, self.attempt)
 
 
-def decide(tickets, leases, now):
+def decide(tickets, leases, now, *, generating_cap=GENERATING_CAP):
     tickets = list(tickets)
     closed = {ticket.issue for ticket in tickets if not ticket.open}
     actions = [_release_action(lease) for role in ("advisor", "reviewer", "coder")
@@ -53,7 +53,7 @@ def decide(tickets, leases, now):
     closing_advisors = {lease.issue for lease in advisors_to_release}
     actions += [_release_action(lease) for lease in advisors_to_release]
     actions += [action for lease in coders if lease.issue not in closing_advisors
-                if (action := _coder_action(open_tickets[lease.issue], lease, now))]
+                if (action := _coder_action(open_tickets[lease.issue], lease, now, generating_cap))]
     taken = live | {lease.issue for lease in coders}
     for issue, ticket in sorted(open_tickets.items()):
         if _ready(ticket, taken, busy_files):
@@ -77,10 +77,10 @@ def held_or_nonwork(ticket):
     return ticket.type not in TICKET_TYPES or HOLD_LABEL in ticket.labels or ticket.agent_state == HOLD_STATE
 
 
-def _coder_action(ticket, lease, now):
+def _coder_action(ticket, lease, now, generating_cap):
     if held_or_nonwork(ticket):
         return _release_action(lease)
-    kind = liveness_action(lease, now, PROMPT_AGE, DEAD_AGE)
+    kind = liveness_action(lease, now, PROMPT_AGE, DEAD_AGE, generating_cap)
     if kind is None:
         return None
     return Action(kind, lease.issue, lease.role, lease.restarts + (kind == "restart"), lease.session.tier)

@@ -226,7 +226,7 @@ class ProjectStore:
                           " AND COALESCE(json_extract(harness, '$.observed_at'), 0) <= ?", (observation["observed_at"],))
 
     def mark_interrupted(self, lease):
-        self._owned_write(lease, "harness = json_set(harness, '$.turn.interrupted_at', ?)", (self._clock(),),
+        self._owned_write(lease, "harness = json_set(harness, '$.turn.interrupted_at', json(?))", (json.dumps(self._clock()),),
                           " AND json_extract(harness, '$.turn') = json(?)",
                           (json.dumps(lease.harness["turn"]),))
 

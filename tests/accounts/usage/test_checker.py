@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from fleet.accounts.usage import check_accounts, hold_for_quota
 from fleet.accounts.usage.sources import OrcaUsage
@@ -317,7 +318,8 @@ class CheckerTest(TestCase):
                 self.assert_failed(failing_list(failing_top, other=None, other_updated=NOW + 50, failure_updated=0))
 
     def assert_failed(self, data):
-        row = check_claude(self.store, now=NOW + 60, data=data)[IDLE]
+        with patch("fleet.accounts.usage.sources.time", return_value=NOW + 60):
+            row = check_claude(self.store, now=NOW + 60, data=data)[IDLE]
         self.assertFalse(row.available)
         self.assertTrue(row.stale)
         self.assertEqual("usage read failed: auth", row.reason)

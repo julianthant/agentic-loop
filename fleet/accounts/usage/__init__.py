@@ -110,7 +110,7 @@ def _settle(keys, outage, now, probed_at, held, accepted, holds):
         return {"failures": 0, "until": probed_at, "checked_at": now} if failures else None
     if not failures:
         return None
-    until = probed_at + min(UNREACHABLE_BACKOFF * 2 ** (failures - 1), UNREACHABLE_BACKOFF_MAX)
+    until = probed_at + (min(UNREACHABLE_BACKOFF * 2 ** (failures - 1), UNREACHABLE_BACKOFF_MAX) if failed else 0)
     return {"failures": failures, "until": until, "checked_at": now, "probed_at": probed_at}
 
 

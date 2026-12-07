@@ -164,19 +164,20 @@ class BackoffRecoveryTest(TestCase):
         row, = self.store.list_accounts(now=now)
         return row, self.store.check_state("usage_unreachable:local:codex")["result"]
 
-    def test_cached_or_missing_data_at_the_deadline_keeps_the_backoff_until_a_newer_good_reading(self):
+    def test_cached_or_missing_data_keeps_the_failure_count_until_a_newer_good_reading(self):
         _, held = self.check(200, {("codex", "example"): Unreachable(200)})
         self.assertEqual((held["failures"], held["until"]), (1, 260))
         row, held = self.check(260, {("codex", "example"): good(150)})
         self.assertEqual(row.reason, "unreachable")
-        self.assertEqual((held["failures"], held["until"]), (1, 320))
-        self.check(261, {})
-        self.assertEqual(self.reads, [200, 260])
-        row, held = self.check(320, {})
-        self.assertEqual((held["failures"], held["until"]), (1, 380))
+        self.assertEqual((held["failures"], held["until"]), (1, 260))
+        row, held = self.check(261, {})
+        self.assertEqual(row.reason, "unreachable")
+        self.assertEqual((held["failures"], held["until"]), (1, 261))
         row, held = self.check(380, {("codex", "example"): Unreachable(380)})
         self.assertEqual((held["failures"], held["until"]), (2, 500))
+        self.check(499, {})
         row, held = self.check(500, {("codex", "example"): good(500)})
+        self.assertEqual(self.reads, [200, 260, 261, 380, 500])
         self.assertTrue(row.available, row.reason)
         self.assertEqual(held["failures"], 0)
 

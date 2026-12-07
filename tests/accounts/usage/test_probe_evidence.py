@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from fleet.accounts.usage import check_accounts
 from fleet.accounts.usage.sources import OrcaUsage
-from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
+from fleet.store.accounts import AccountKey, AccountsStore, Unreachable, UsageFailure, UsageReading, UsageWindow
 from tests.orca.support import PairedRunner, ok
 
 KEY = AccountKey("local", "codex", "example")
@@ -102,3 +102,99 @@ class StructuredNetworkKindTest(TestCase):
         self.assertEqual(self.reads, [1000])
         self.check(1060)
         self.assertEqual(self.reads, [1000, 1060])
+
+
+def good(at, used=5):
+    return UsageReading(at, (UsageWindow("session", used, None),))
+
+
+class EvidenceOrderTest(TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = AccountsStore(Path(directory.name) / "accounts.sqlite3")
+        self.now = 0
+
+    def publish(self, *readings):
+        for reading in readings:
+            self.now += 10
+            self.store.record_pass({KEY: reading}, now=self.now)
+        row, = self.store.list_accounts(now=200)
+        return row
+
+    def test_a_cached_older_success_does_not_clear_a_newer_failure_in_either_arrival_order(self):
+        for order in ((good(100), UsageFailure("auth", 140), good(120)),
+                      (good(100), good(120), UsageFailure("auth", 140))):
+            with self.subTest(order=order):
+                self.setUp()
+                row = self.publish(*order)
+                self.assertEqual(row.reason, "usage read failed: auth")
+                self.assertTrue(self.publish(good(150)).available)
+
+    def test_an_older_failure_does_not_replace_the_kind_of_a_newer_one(self):
+        for order in ((UsageFailure("auth", 140), UsageFailure("error", 120)),
+                      (UsageFailure("error", 120), UsageFailure("auth", 140))):
+            with self.subTest(order=order):
+                self.setUp()
+                self.assertEqual(self.publish(good(100), *order).reason, "usage read failed: auth")
+
+    def test_an_older_outage_keeps_the_newer_kind_and_is_not_a_new_hold(self):
+        row = self.publish(good(100), Unreachable(140, "timeout"), Unreachable(120, "unreachable"))
+        self.assertEqual((row.reason, getattr(row, "unreachable_kind", None)), ("unreachable", "timeout"))
+        self.assertFalse(self.store.record_unreachable(KEY, at=130, kind="unreachable"))
+        self.assertTrue(self.store.record_unreachable(KEY, at=150, kind="discovery timed out"))
+        row, = self.store.list_accounts(now=200)
+        self.assertEqual(getattr(row, "unreachable_kind", None), "discovery timed out")
+
+
+class BackoffRecoveryTest(TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = AccountsStore(Path(directory.name) / "accounts.sqlite3")
+        self.machine = {"accounts": {"example": {"agent": "codex", "hosts": ["local"]}}}
+        self.reads = []
+
+    def check(self, now, rows):
+        def read(host):
+            self.reads.append(now)
+            return rows
+
+        check_accounts(self.store, self.machine, read_host=read, now=now)
+        row, = self.store.list_accounts(now=now)
+        return row, self.store.check_state("usage_unreachable:local:codex")["result"]
+
+    def test_cached_or_missing_data_at_the_deadline_keeps_the_backoff_until_a_newer_good_reading(self):
+        _, held = self.check(200, {("codex", "example"): Unreachable(200)})
+        self.assertEqual((held["failures"], held["until"]), (1, 260))
+        row, held = self.check(260, {("codex", "example"): good(150)})
+        self.assertEqual(row.reason, "unreachable")
+        self.assertEqual((held["failures"], held["until"]), (1, 320))
+        self.check(261, {})
+        self.assertEqual(self.reads, [200, 260])
+        row, held = self.check(320, {})
+        self.assertEqual((held["failures"], held["until"]), (1, 380))
+        row, held = self.check(380, {("codex", "example"): Unreachable(380)})
+        self.assertEqual((held["failures"], held["until"]), (2, 500))
+        row, held = self.check(500, {("codex", "example"): good(500)})
+        self.assertTrue(row.available, row.reason)
+        self.assertEqual(held["failures"], 0)
+
+
+class FailureEntryPointTest(TestCase):
+    def test_a_paired_transport_timeout_is_recorded_as_a_timeout(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        store = AccountsStore(Path(directory.name) / "accounts.sqlite3")
+        machine = {"accounts": {"example": {"agent": "codex", "hosts": ["local"]}}}
+        check_accounts(store, machine, read_host=OrcaUsage(machine, runner=lambda argv, timeout: (124, "")), now=100)
+        row, = store.list_accounts(now=100)
+        self.assertEqual((row.reason, getattr(row, "unreachable_kind", None)), ("unreachable", "timeout"))
+
+    def test_a_malformed_stale_token_row_keeps_its_source_time(self):
+        data = {"rateLimits": {"inactiveClaudeAccounts": [{"accountId": "idle", "rateLimits": {
+            "provider": "claude", "status": "error", "updatedAt": 16000, "weekly": {"usedPercent": "x"},
+            "usageMetadata": {"failureKind": "stale-token"}}}]}}
+        machine = {"accounts": {"local_host": "this-machine"}}
+        reading = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")[("claude", "idle")]
+        self.assertEqual((reading, getattr(reading, "observed_at", None)), (UsageFailure("stale-token"), 16))

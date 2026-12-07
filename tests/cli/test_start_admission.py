@@ -93,6 +93,26 @@ class StartAdmissionTest(unittest.TestCase):
         self.assertIn("no free sessions", err)
         self.assertEqual(len(self.orca.workers), 1)
 
+    def test_a_project_outside_the_served_roster_is_a_permanent_refusal(self):
+        other = self.root.parent / "other.sqlite3"
+        with open_project(other, accounts={"acct-codex": {"agent": "codex"}}):
+            pass
+        Tracking({"example-org/other": Project(other)}, None, accounts_database=self.accounts.path).register_projects()
+        code, _, err = self.fleet("start", "7")
+        self.assertEqual(code, 1)
+        self.assertIn("tracking does not serve this worker's project", err)
+        self.assertNotIn("waiting:", err)
+        self.assertEqual(self.orca.workers, [])
+
+    def test_a_same_account_restart_after_an_observed_outage_waits(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        [lease] = self.leases()
+        self.orca.screens[lease.session.terminal] = ["account/read failed: workspace routing discovery timed out"]
+        code, _, err = self.fleet("restart", "7")
+        self.assertEqual(code, 75)
+        self.assertIn("waiting: the chosen account is unreachable", err)
+        self.assertEqual(len(self.live_workers()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

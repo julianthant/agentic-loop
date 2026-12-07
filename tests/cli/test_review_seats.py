@@ -98,6 +98,8 @@ class ReviewerSeatTest(CommandCase):
                 self.assertEqual(self.orca.starts, [])
 
     def test_a_first_session_coder_seats_a_reviewer_of_another_model(self):
+        self.tracking.lease("coder")["coder_routes"] = [CODER["route"]]
+
         code, output = self.invoke("review", SHA)
 
         self.assertEqual(code, 0, output)
@@ -107,6 +109,7 @@ class ReviewerSeatTest(CommandCase):
     def takeover(self, *, sol_authored):
         coder = self.tracking.lease("coder")
         coder["session"] |= {"route": SONNET, "account": "cl1"}
+        coder["coder_routes"] = sorted([CODER["route"], SONNET]) + [SONNET]
         self.sessions((CODER["route"], BASE), (SONNET, SOL_HEAD))
         self.tracking.ancestry = {SOL_HEAD: {SHA: sol_authored}}
 

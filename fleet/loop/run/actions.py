@@ -8,7 +8,7 @@ from pathlib import Path
 from time import time
 
 from fleet.accounts.pick import LEASE_DEAD_AGE, account_limit, account_route, seat_blocker, zero_sessions
-from fleet.accounts.usage import hold_for_quota, launch_evidence, sign_in_refused, unreachable_lines
+from fleet.accounts.usage import hold_for_screen_quota, launch_evidence, sign_in_refused, unreachable_lines
 from fleet.accounts.usage.sources import network_kind
 from fleet.config.machine import orca_account
 from fleet.github.checkout import git
@@ -23,7 +23,6 @@ from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE, AccountKey
 
-LIMIT_SCREEN = re.compile(r"usage limit|hit your limit|limit reached|quota exceeded|out of credits", re.IGNORECASE)
 LIMIT_LINES = 15
 QUOTA_HOLD = 60 * 60
 SIGN_IN_COOLDOWN = 30 * 60
@@ -55,6 +54,7 @@ class Seat:
     route: str
     tier: str
     claim: str = ""
+    same_model_fallback: bool = False
 
 
 def account_tag(account):
@@ -91,7 +91,8 @@ def request_key(project, action, *, claim=None, lease=None):
 
 def saved_seat(accounts, request):
     saved = saved_intent(accounts, request)
-    return saved and Seat(saved["host"], saved["account"], saved["route"], saved["tier"])
+    return saved and Seat(saved["host"], saved["account"], saved["route"], saved["tier"],
+                          same_model_fallback=saved.get("same_model_fallback", False))
 
 
 def off_loop_host(host, agent, machine):
@@ -132,14 +133,19 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
     if saved:
         if (saved["run"], saved["host"]) != (run, seat.host):
             raise OrcaError("this worker request belongs to a different Run or host")
-        seat = Seat(saved["host"], saved["account"], saved["route"], saved["tier"])
+        seat = Seat(saved["host"], saved["account"], saved["route"], saved["tier"],
+                    same_model_fallback=saved.get("same_model_fallback", False))
         account = saved["orca_account"]
     else:
         seat = replace(seat, route=account_route(seat.route, machine["limits"].get(seat.account, {})))
         account = orca_account(machine, seat.account)
     agent, model, effort = seat.route.split("/")
-    if model in excluded_models:
+    if model in excluded_models and not seat.same_model_fallback:
         raise OrcaError(f"reserved worker route {seat.route} uses a model that held the coder lease")
+    if seat.same_model_fallback:
+        if model not in excluded_models:
+            raise OrcaError(f"reserved worker route {seat.route} no longer matches the head author's model")
+        brief += "\nSame-model fallback (same_model_fallback): this reviewer uses the head author's model."
     if saved:
         goal_first, operation, prompt = "operation" in saved, saved.get("operation"), saved.get("brief", brief)
     else:
@@ -150,6 +156,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         prompt = goal_first_brief(brief) if goal_first else brief
     intent = {"run": run, "host": seat.host, "account": seat.account, "route": seat.route, "tier": seat.tier,
               "orca_account": account, **({"operation": operation, "brief": prompt} if goal_first else {})}
+    if seat.same_model_fallback:
+        intent["same_model_fallback"] = True
 
     reserved_here, base = False, None
 
@@ -283,14 +291,8 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
     elif stopped == UNREACHABLE:
         if account_key(seat) == account_key(old):
             raise AccountHeld("the chosen account is unreachable; the retry picks another")
-    elif stopped:
-        for account in accounts.list_accounts():
-            if (account.key.host, account.key.agent, account.key.account) == (
-                    old.host, old.route.split("/")[0], old.account):
-                hold_for_quota(accounts, account.key, resets_at=now() + QUOTA_HOLD)
-                if (seat.host, seat.account, seat.route.split("/")[0]) == (
-                        account.key.host, account.key.account, account.key.agent):
-                    raise AccountHeld("the chosen account just reached its limit; the retry picks another")
+    elif stopped and account_key(seat) == account_key(old):
+        raise AccountHeld("the chosen account just reached its limit; the retry picks another")
     request = request_key(project, action, lease=lease)
     with open_project(project.database, accounts=machine["accounts"]) as store:
         answers = [answer for _, answer in store.freeze_brief(lease, request)]
@@ -336,7 +338,10 @@ def screen_stop(orca, lease, accounts, clock):
         return None
     if sign_in_refused(screen, screen=True):
         return SIGN_IN_REQUIRED if accounts.record_sign_in_hold(account_key(lease.session), at=at) else None
-    return "usage-limit stop on the session" if LIMIT_SCREEN.search(screen) else None
+    if hold_for_screen_quota(accounts, account_key(lease.session), orca, lease.session, tail,
+                             seen_at=at, duration=QUOTA_HOLD):
+        return "usage-limit stop on the session"
+    return None
 
 
 def account_key(session):
@@ -350,8 +355,6 @@ def switch_reason(orca, store, lease, account, now, *, dead, clock=time):
         return stopped
     if stopped == UNREACHABLE:
         return stopped
-    if stopped and account:
-        hold_for_quota(store, account.key, resets_at=now + QUOTA_HOLD, now=now)
     return (reason or stopped) if not dead or reason == SIGN_IN_REQUIRED else None
 
 

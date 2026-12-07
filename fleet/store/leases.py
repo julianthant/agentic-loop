@@ -83,7 +83,7 @@ class ProjectStore(QuestionLeases):
             events.write(self._connection, self._clock(), issue, role, session, log)
 
     def open_lease(self, issue, role, *, repository, stage, session, commit=None, spawned_by=None, managed=False,
-                   log=None):
+                   log=None, same_model_fallback=False):
         self._validate_account(session)
         now = self._clock()
         with self._transaction():
@@ -91,11 +91,12 @@ class ProjectStore(QuestionLeases):
                 """
                 INSERT INTO leases (
                     issue, role, repository, stage, "commit", dispatch, terminal,
-                    host, account, route, tier, started_at, updated_at, harness
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    host, account, route, tier, started_at, updated_at, harness, same_model_fallback
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(issue, role) DO NOTHING
                 """,
-                (issue, role, repository, stage, commit, *astuple(session), now, now, MANAGED_HARNESS if managed else None),
+                (issue, role, repository, stage, commit, *astuple(session), now, now,
+                 MANAGED_HARNESS if managed else None, same_model_fallback),
             )
             if not result.rowcount:
                 raise LeaseExists(f"Lease already exists for issue {issue} ({role}).")
@@ -171,7 +172,8 @@ class ProjectStore(QuestionLeases):
                 f"UPDATE leases SET {assignment} WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?{condition}",
                 (*values, lease.issue, lease.role, lease.session.dispatch, lease.session.terminal, *checks))
 
-    def replace_session(self, issue, role, session, *, previously=None, spawned_by=None, log=None):
+    def replace_session(self, issue, role, session, *, previously=None, spawned_by=None, log=None,
+                        same_model_fallback=False):
         self._validate_account(session)
         kind = log if log is None or isinstance(log, str) else log[0]
         with self._transaction(immediate=True):
@@ -193,9 +195,9 @@ class ProjectStore(QuestionLeases):
                 self._record_spawned(issue, session, spawned_by)
             self._connection.execute(
                 "UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?, "
-                "harness = NULL, tier_started_at = CASE WHEN tier != ? THEN ? ELSE tier_started_at END "
+                "harness = NULL, same_model_fallback = ?, tier_started_at = CASE WHEN tier != ? THEN ? ELSE tier_started_at END "
                 "WHERE issue = ? AND role = ?",
-                (*astuple(session), session.tier, self._clock(), issue, role))
+                (*astuple(session), same_model_fallback, session.tier, self._clock(), issue, role))
             if previously is not None and current.dispatch == session.dispatch and kind == "rerouted":
                 _, reason = events.checked(log)
                 route = session.route if current.route != session.route else None
@@ -391,6 +393,7 @@ class ProjectStore(QuestionLeases):
         fields = dict(row)
         fields["coder_routes"] = json.loads(fields["coder_routes"])
         fields["harness"] = json.loads(fields["harness"]) if fields["harness"] else None
+        fields["same_model_fallback"] = bool(fields["same_model_fallback"])
         if self._account_mismatch(fields["account"], fields["route"]):
             fields["account"] = ""
         session = LeaseSession(**{name: fields.pop(name) for name in ("dispatch", "terminal", "host", "account", "route", "tier")})

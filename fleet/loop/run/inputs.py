@@ -5,7 +5,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from fleet.config.machine import DEFAULT_TIERS
-from fleet.loop.decide import Ticket
+from fleet.loop.decide import Ticket, release_reason
 
 TIMEOUT = 5
 LOOKUP_TIMEOUT = 30
@@ -26,6 +26,9 @@ class TrackingClient:
 
     def issue(self, repo, number):
         return self._sample(repo, "issues", dict, number=number)
+
+    def fresh_issue(self, repo, number):
+        return self._sample(repo, "issues", dict, number=number, fresh=1)
 
     def heads(self, repo):
         return self._sample(repo, "heads", dict)
@@ -133,3 +136,7 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
     info = TicketInfo(number, row.get("title") or "", kind, _branch(row.get("body")) or f"task/{number}",
                       status, (card.get("agent") or {}).get("text"))
     return ticket, info
+
+
+def release_reason_now(tracking, repo, number, tiers):
+    return release_reason(read_ticket(tracking.fresh_issue(repo, number), tiers)[0])

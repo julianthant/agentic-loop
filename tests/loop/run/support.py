@@ -58,6 +58,9 @@ class FakeTracking:
     def issue(self, repo, number):
         return next(row for row in self.rows if row["number"] == number)
 
+    def fresh_issue(self, repo, number):
+        return next(row for row in self.rows + self.lookup_rows if row["number"] == number)
+
     def heads(self, repo):
         return self.branch_heads
 

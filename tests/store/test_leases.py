@@ -308,7 +308,7 @@ class LeaseStoreTest(unittest.TestCase):
         self.assertEqual(pending.coder_routes, ["claude/opus/medium"])
         self.assertIsNone(pending.latest_coder_models)
 
-    def test_a_coder_lease_keeps_the_wire_fields_of_older_clients(self):
+    def test_a_coder_lease_keeps_legacy_fields_and_reports_no_fallback(self):
         self.add_lease()
         self.store.replace_session(42, "coder", replace(self.session, dispatch="restart"))
         coder, = self.store.list_leases()
@@ -316,8 +316,9 @@ class LeaseStoreTest(unittest.TestCase):
         self.assertEqual(set(asdict(coder)), {
             "issue", "role", "repository", "stage", "commit", "session", "restarts", "started_at", "updated_at",
             "prompted_at", "age_seconds", "spawned", "escalations", "escalation_reason", "escalated_at",
-            "tier_started_at", "coder_routes", "harness"})
+            "tier_started_at", "coder_routes", "harness", "same_model_fallback"})
         self.assertIsNone(coder.harness)
+        self.assertFalse(coder.same_model_fallback)
 
     def test_heartbeat_refreshes_its_own_lease_and_clears_prompt(self):
         self.add_lease()

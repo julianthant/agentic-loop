@@ -2,12 +2,13 @@ from functools import partial
 
 from fleet.finish import finish_card, finish_card_changes, merged
 from fleet.finish.cleanup import clean_worktrees, worktree_leftovers
-from fleet.loop.decide import decide
+from fleet.loop.decide import decide, release_reason
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.release import release
 from fleet.orca import OrcaError
 from fleet.store import forget_coder_sessions, open_project, session_issues
+from fleet.store.questions import release_fence
 
 
 def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pending, log, *, accounts):
@@ -43,6 +44,10 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
         pending.pop(key, None)
         return
     with advisor_lock(repo, number):
+        row = tracking.fresh_issue(repo, number)
+        if row.get("state") != "closed":
+            pending.pop(key, None)
+            return
         with open_project(project.database, accounts=accounts) as store:
             leases = {lease.role: lease for lease in store.list_leases() if lease.issue == number}
         if jobs.state((repo, "start", number, "coder", 0)) == "running" or any(
@@ -59,7 +64,9 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
         ticket, _ = read_ticket(row)
         for action in decide([ticket], leases.values(), 0):
             lease = leases[action.role]
-            release(orcas[lease.session.host], project, lease, accounts=accounts)
+            with release_fence(project.database, lease, release_reason(ticket)) as admitted:
+                if admitted:
+                    release(orcas[lease.session.host], project, lease, accounts=accounts)
         with open_project(project.database, accounts=accounts) as store:
             if any(lease.issue == number for lease in store.list_leases()):
                 return

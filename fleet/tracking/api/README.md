@@ -66,7 +66,7 @@ or force-check conflicts return 409.
 
 | POST route | Body and response |
 | --- | --- |
-| `/api/cards?repo=…&number=…` | `{"field":"stage","value":"Coding"}` sets a field and returns the updated card. Fields are `status`, `stage`, `step`, `agent` and `area`. Use `null` to clear a field. |
+| `/api/cards?repo=…&number=…` | `{"field":"stage","value":"Coding"}` sets a field and returns the updated card. Fields are `status`, `stage`, `step`, `agent` and `area`. Use `null` to clear a field. A `Needs you` stage write may add `question` (a confirmed message ID or its forwarded ID, not an `ask:` receipt) to link the hold to that open question. Each hold write is an operation; ownership changes only when GitHub confirms it, and earlier unconfirmed operations then end. A write that fails before any change reaches GitHub is dropped; one whose outcome is unknown stays unsettled until the same write is repeated, which works even after the question is answered. Until then the confirmed owner stays in effect; with no confirmed owner, an unsettled question link still protects its asker. A `Needs you` write without `question` is an operator hold. Deleting a lease cancels its unsettled links. A stage or step write may add `owner` (`role`, `dispatch`, `terminal`): it returns 409 while the card shows an operator hold, a hold write is unsettled, or the linked question is open or not that session's; the link is retired only after that same session's stage and then step land. `fleet release` adds `release` (its operation ID); the reply is `{"claimed": true}`, with nothing written, once a claim other than the one recorded at the release's start, or a lease other than its original sessions, appears. Release clears that recorded claim before it sets Status `Todo`. |
 | `/api/leases?repo=…&number=…` | A lease action, documented below. Returns the affected lease or `null` after deletion. |
 | `/api/loop/check` | `{}` requests a check. Returns 202 with a durable `request_id`, `pending` and latest `result`. A repeat while pending returns the same request. |
 | `/api/loop/result` | `checked_at`, `next_check_at`, `actions` (objects) and `hosts_down` (strings), plus `request_id` for a forced check. Returns the updated request and result. |
@@ -81,6 +81,12 @@ takes `stage`, optional `commit`, and a `session` object with `dispatch`, `termi
 stage and optional commit, `replace` with a new `session`, `restart` with the
 `previously` observed restart count, and `delete` to remove the row. Only the heartbeat
 advances the update timestamp on an existing lease.
+Use `ask` with a `question` ID starting `ask:` to register a remote asker's wait before its mail
+is sent, in one step with the lease check (409 if the session no longer holds it or the ID is someone
+else's); it returns `{"question": …, "open": true|null}`, where `null` means a wake is in progress and
+the asker retries. `asked` with the same `question` and `sent` (the sent message ID, or `null` when
+nothing was sent; never an `ask:` ID) renames or drops that pending wait, and returns 409 unless the same issue, role,
+dispatch and terminal asked it.
 Reviewer and advisor `open` and `replace` requests can give the owning coder's `dispatch`
 and `terminal` in `spawned_by` to record the worker on the coder's spawned-terminal ledger.
 `open`, `replace`, `promote` and `delete` take an optional `log` object with `kind` and `text`

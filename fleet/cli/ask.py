@@ -6,6 +6,7 @@ from time import sleep
 from uuid import uuid4
 
 from fleet.cli.lease import _issue_number, update
+from fleet.cli.track import TrackingError, api
 from fleet.orca import Orca, OrcaError
 from fleet.store import StoreError, open_project
 
@@ -34,41 +35,84 @@ def run(args):
         question = f"#{args.issue}: {question}"
     db, dispatch, role = (os.environ.get(name) or None for name in ("FLEET_DB", "FLEET_DISPATCH_ID", "FLEET_ROLE"))
     pending = f"ask:{uuid4()}"
-    if db and dispatch and not _open(db, pending, dispatch):
+    try:
+        wait = _local(db, dispatch, pending) if db and dispatch else _remote(args, role, dispatch, pending)
+    except TrackingError as error:
+        print(f"fleet ask: {error}", file=sys.stderr)
+        return 1
+    if wait is not None and not wait.open():
         return 1
     try:
         receipt = Orca(timeout=10).ask(args.sender, question, os.environ.get("FLEET_RUN"))
     except (OrcaError, TimeoutError) as error:
-        if db and dispatch and isinstance(error, OrcaError) and error.receipt.get("error") and not error.request:
-            _registered(db, lambda store: store.drop_question(pending))
+        if wait is not None and isinstance(error, OrcaError) and error.receipt.get("error") and not error.request:
+            wait.close(None)
         print(f"fleet ask: {error}", file=sys.stderr)
         return 1
-    if db and dispatch:
-        sent = receipt.get("messageId")
-        _registered(db, lambda store: store.rename_question(pending, sent) if sent else store.drop_question(pending))
+    if wait is not None:
+        wait.close(receipt.get("messageId"))
     if args.issue and role and dispatch:
         update(Namespace(db=db, issue=args.issue, role=role, event=None))
     print(json.dumps({**receipt, "next": WAIT}))
     return 0
 
 
-def _open(db, question, dispatch):
-    while True:
+class _Wait:
+    def __init__(self, admit, finish, *, required=False):
+        self.admit, self.finish, self.required = admit, finish, required
+
+    def open(self):
+        while True:
+            try:
+                admitted = self.admit()
+            except (StoreError, TrackingError) as error:
+                print(f"fleet ask: {error}", file=sys.stderr)
+                return False
+            if admitted is not None:
+                if self.required and admitted is not True:
+                    print("fleet ask: tracking did not register this question's wait; nothing was sent", file=sys.stderr)
+                    return False
+                return True
+            sleep(WAKE_POLL)
+
+    def close(self, sent):
         try:
-            with open_project(db) as store:
-                if store.open_question(question, dispatch) is not None:
-                    return True
-        except StoreError as error:
+            self.finish(sent)
+        except (StoreError, TrackingError) as error:
             print(f"fleet ask: {error}", file=sys.stderr)
-            return False
-        sleep(WAKE_POLL)
 
 
-def _registered(db, change):
-    try:
+def _local(db, dispatch, pending):
+    def admit():
         with open_project(db) as store:
-            change(store)
-    except StoreError as error:
-        print(f"fleet ask: {error}", file=sys.stderr)
-        return False
-    return True
+            return store.open_question(pending, dispatch)
+
+    def finish(sent):
+        with open_project(db) as store:
+            if sent:
+                store.rename_question(pending, sent)
+            else:
+                store.drop_question(pending)
+
+    return _Wait(admit, finish)
+
+
+def _remote(args, role, dispatch, pending):
+    repo, terminal = os.environ.get("FLEET_REPO"), args.sender
+    if not (args.issue and role and dispatch):
+        return None
+    if not (repo and os.environ.get("FLEET_API_URL")):
+        raise TrackingError("a managed remote ask needs FLEET_REPO and FLEET_API_URL to register its wait; "
+                            "nothing was sent")
+    if terminal != os.environ.get("ORCA_TERMINAL_HANDLE"):
+        raise TrackingError("a managed remote ask is sent from its own session's terminal; nothing was sent")
+    where = {"repo": repo, "number": args.issue}
+    owner = {"role": role, "dispatch": dispatch, "terminal": terminal, "question": pending}
+
+    def admit():
+        return api("leases", {"action": "ask", **owner}, **where)["open"]
+
+    def finish(sent):
+        api("leases", {"action": "asked", **owner, "sent": sent}, **where)
+
+    return _Wait(admit, finish, required=True)

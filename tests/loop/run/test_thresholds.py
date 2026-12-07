@@ -174,29 +174,27 @@ class ReviewerMoveTests(LoopCase):
 
     def test_a_resting_reviewer_wakes_when_only_the_pending_reroute_target_frees(self):
         self.pending_reroute()
-        busy = {AccountKey("mac", "codex", "acct-plus"): 87, AccountKey("mac", "codex", "acct-mac"): 100}
+        busy = {AccountKey("mac", "codex", "acct-plus"): 87, AccountKey("mac", "codex", "acct-mac"): 100,
+                AccountKey("mac", "codex", "acct-spare"): 100}
         self.usage(busy)
 
         [(role, state)] = self.moves(self.check())
         self.assertEqual(role, "reviewer")
         self.assertTrue(state.startswith("resting:"), state)
-        self.assertIn("same model as the coder", state)
+        self.assertIn("quota exhausted", state)
 
         self.usage(busy | {AccountKey("mac", "claude", "acct-claude"): 10})
 
         self.assertEqual(self.moves(self.check()), [("reviewer", "moving: acct-plus: one session at 5-hour 87% >= 85%")])
 
-    def test_a_resting_reviewer_keeps_off_the_head_author_model(self):
+    def test_a_resting_reviewer_moves_when_only_the_head_author_model_has_capacity(self):
         self.pending_reroute()
         with open_project(self.project.database) as store, store._connection as connection:
             connection.execute("INSERT OR REPLACE INTO head_authors VALUES (1, 'abc123', ?)", (self.OPUS,))
         self.usage({AccountKey("mac", "codex", "acct-plus"): 87, AccountKey("mac", "codex", "acct-mac"): 100,
                     AccountKey("mac", "codex", "acct-spare"): 100, AccountKey("mac", "claude", "acct-claude"): 10})
 
-        [(role, state)] = self.moves(self.check())
-
-        self.assertEqual(role, "reviewer")
-        self.assertTrue(state.startswith("resting:"), state)
+        self.assertEqual(self.moves(self.check()), [("reviewer", "moving: acct-plus: one session at 5-hour 87% >= 85%")])
 
     def test_a_legacy_reviewer_can_move_to_an_earlier_coder_model(self):
         with open_project(self.project.database) as store, store._connection as connection:

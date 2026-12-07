@@ -1,5 +1,3 @@
-"""Which seat a start or restart takes, keeping goal-first agents on the loop host."""
-
 import secrets
 from pathlib import Path
 
@@ -15,22 +13,16 @@ def seatable(accounts, machine):
 
 
 def reserved_claim(accounts, project, action, claim):
-    """The claimed start reserved its Orca request: Orca may have started it, so only a replay of it may run."""
     key = worker_start_key(worker_request(accounts, request_key(project, action, claim=claim)))
     return accounts.check_state(key)["result"] is not None
 
 
 def unreserved_off_host_claim(accounts, machine, project, action, seat):
-    """A claimed seat a goal-first agent may not take, whose start reserved no Orca request: a decision, not a start.
-
-    Replacing the claim automatically could race a paused start of it, so the orchestrator clears the claim instead.
-    """
     return off_loop_host(seat.host, seat.route.split("/")[0], machine) and \
         not reserved_claim(accounts, project, action, seat.claim)
 
 
 def dispatch_seat(store, machine, project, action, info, claim, accounts, seats, hosts, host, now, lease=None):
-    """The claimed seat, else a free one on the project's reachable hosts; a state string when there is none."""
     seat = claimed_seat(info.agent, accounts, action.tier, machine["limits"]) if claim else None
     if claim and seat is None:
         return "needs a decision: the claimed account is no longer configured or allows no sessions"

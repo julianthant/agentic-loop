@@ -15,8 +15,6 @@ from .support import MACHINE, REPO, LoopCase, LoopOrca, quiet_pull, row
 
 
 class CrashAfterStart(LoopOrca):
-    """Starts the worker, then dies before the loop records it, once."""
-
     crashed = False
 
     def start_worker(self, **fields):
@@ -325,7 +323,7 @@ class SweepTest(LoopCase):
         self.tracking.lookup_rows = [
             {**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"},
         ]
-        self.check()  # the scan runs as a job; the next check reports what it found
+        self.check()
         record = next(r for r in self.check()["actions"] if r["kind"] == "sweep")
         self.assertEqual((record["removed"], record["strays"]), ([".work/evidence/f/l"], [".work/stray.txt"]))
         self.assertFalse((self.dir / ".work/evidence/f/l").exists())
@@ -338,7 +336,7 @@ class SweepTest(LoopCase):
         self.tracking.lookup_rows = [
             {**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"},
         ]
-        for _ in range(2):  # the empty second scan must not hide the first
+        for _ in range(2):
             run_sweep(project, self.tracking, self.loop._sweeps, self.loop._results_lock, 1_800_000_000)
         record = check_sweep(project, self.tracking, self.loop._submit, self.loop._sweeps,
                              self.loop._results_lock, 1_800_000_000)

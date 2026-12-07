@@ -11,7 +11,13 @@ from fleet.cli import main
 
 class ServeCommandTest(TestCase):
     def test_serve_loads_checkout_roots_and_runs_the_tracking_service(self):
-        config = """
+        for config_line, expected in (("", True), ("allow_ci_rerun = false", False),
+                                      ('allow_ci_rerun = "false"', None)):
+            with self.subTest(config_line=config_line):
+                self.check_project_rerun_config(config_line, expected)
+
+    def check_project_rerun_config(self, config_line, expected):
+        config = f"""
 repository = "team/project"
 board = 1
 base_branch = "main"
@@ -19,6 +25,7 @@ task_ci_workflow = "ci.yml"
 release_workflow = "release.yml"
 staging_branch = "preview"
 production_branch = "main"
+{config_line}
 
 [hosts.local]
 checkout = "checkout"
@@ -27,7 +34,9 @@ checkout = "checkout"
             root = Path(directory).resolve()
             (root / "fleet.toml").write_text(config)
             (root / ".gitignore").write_text("roadmap/\n")
+            error = io.StringIO()
             with (
+                redirect_stderr(error),
                 patch.dict("os.environ", {"GH_TOKEN": "fixture", "FLEET_CONFIG_DIR": str(root / "config")}),
                 patch("fleet.cli.serve.Poller") as poller,
                 patch("fleet.cli.serve.make_server") as server,
@@ -35,10 +44,18 @@ checkout = "checkout"
                 patch.object(Thread, "join", autospec=True, side_effect=Thread.join) as join,
             ):
                 orca.return_value.open_terminal.return_value = "fixture-terminal"
-                self.assertEqual(main(["serve", str(root), "--port", "0"]), 0)
+                code = main(["serve", str(root), "--port", "0"])
+                if expected is None:
+                    self.assertEqual(code, 1)
+                    self.assertIn("'allow_ci_rerun' must be a bool", error.getvalue())
+                    server.assert_not_called()
+                    return
+                self.assertEqual(code, 0, error.getvalue())
                 self.assertEqual(len({call.args[0] for call in join.call_args_list}), 2)
             service = server.call_args.args[1]
-            self.assertEqual(service.read("projects", None, None)[0]["repository"], "team/project")
+            project = service.read("projects", None, None)[0]
+            self.assertEqual(project["repository"], "team/project")
+            self.assertIs(project["allow_ci_rerun"], expected)
             self.assertEqual(service.projects["team/project"].database, root / "roadmap" / "project.sqlite3")
             server.return_value.__enter__.return_value.serve_forever.assert_called_once()
             poller.return_value.run.assert_called_once()

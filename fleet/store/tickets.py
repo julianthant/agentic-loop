@@ -143,6 +143,18 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
         return (self.ticket_round(*current.key) == current and not self._connection.execute(
             "SELECT 1 FROM leases WHERE repository = ? AND issue = ?", current.key).fetchone())
 
+    def reset_round_ci_count(self, current, *, notes):
+        with self._transaction(immediate=True):
+            if self.match_unleased_round(current):
+                self._connection.execute("UPDATE tickets SET ci_rounds = 0, updated_at = ?, notes = ? "
+                                         "WHERE repository = ? AND issue = ?", (self._clock(), notes, *current.key))
+
+    def reset_round_fix_count(self, current):
+        with self._transaction(immediate=True):
+            if current.state == "fix" and self.match_unleased_round(current):
+                self._connection.execute("UPDATE tickets SET fix_rounds = 0, updated_at = ? "
+                                         "WHERE repository = ? AND issue = ?", (self._clock(), *current.key))
+
     def settle_round_ci(self, current, state, *, notes=None, blocked=None):
         with self._transaction(immediate=True):
             if current.state != "ci_pending" or not self.match_unleased_round(current):

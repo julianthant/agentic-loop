@@ -6,7 +6,7 @@ from threading import Lock
 
 from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
-from fleet.loop.escalation import RED, timestamp
+from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.run import actions, landing, parking, settlement
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.custody import replacement_lock, stop_confirmed, stop_reserved_worker
@@ -44,16 +44,16 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
         if state.state == "ci_pending" or state.state in landing.LANDING_STATES and not reason:
             if state.state == "ci_pending" or not ticket.open_blockers:
                 pending.append(state)
-        elif state.state == "landing_retry" and not reason:
+        elif state.state in ("ci_failed", "landing_retry") and not reason:
+            landing_retry = state.state == "landing_retry"
             if state.ci_rounds >= ROUND_LIMIT:
-                reason, condition = f"stuck: {state.ci_rounds} CI or landing rounds", "landing-round"
+                count = "CI or landing" if landing_retry else "red CI"
+                reason = f"stuck: {state.ci_rounds} {count} rounds"
+                condition = "landing-round" if landing_retry else "ci-round"
+                pending.append(state)
             elif not ticket.open_blockers:
-                planned.append(Action("landing_retry", issue, "coder", state.ci_rounds, state.tier))
-        elif state.state == "ci_failed" and not reason:
-            if state.ci_rounds >= ROUND_LIMIT:
-                reason = f"stuck: {state.ci_rounds} red CI rounds"
-            elif not ticket.open_blockers:
-                planned.append(Action("ci_retry", issue, "coder", state.ci_rounds, state.tier))
+                retry = "landing_retry" if landing_retry else "ci_retry"
+                planned.append(Action(retry, issue, "coder", state.ci_rounds, state.tier))
         elif state.state == "ci_green" and not reason:
             if not state.coder_route:
                 reason, condition = f"no recorded coder route for {state.head_sha[:7]}: choose its reviewer", "review"
@@ -62,6 +62,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
         elif state.state == "fix" and not reason:
             if state.fix_rounds >= FIX_LIMIT:
                 reason, condition = f"stuck: {state.fix_rounds} FIX rounds", "fix-round"
+                pending.append(state)
             elif not ticket.open_blockers:
                 planned.append(Action("fix_round", issue, "coder", state.fix_rounds, state.tier))
         if reason:
@@ -82,10 +83,39 @@ def dead_reviewer(state, leases, now, answered=False):
 def watch_pending(loop, project, pending):
     down = loop._down()
     for state in pending:
-        if state.host in loop.orcas and state.host not in down:
+        if state.state in ("ci_failed", "landing_retry"):
+            work = reset_ci_rounds
+        elif state.state == "fix":
+            work = reset_fix_rounds
+        elif state.host in loop.orcas and state.host not in down:
             work = landing.advance if state.state in landing.LANDING_STATES else check_ci
-            loop.jobs.submit((state.repository, "round " + state.state, state.issue),
-                             partial(work, loop, project, state))
+        else:
+            continue
+        loop.jobs.submit((state.repository, "round " + state.state, state.issue),
+                         partial(work, loop, project, state))
+
+
+def reset_ci_rounds(loop, project, state):
+    repo, issue = state.key
+    if not has_ci_reset(loop.tracking.issue(repo, issue).get("comments") or [], state.updated_at):
+        return
+    notes = state.notes
+    if state.state == "ci_failed" and notes is None:
+        workflow = loop.tracking.task_workflow(repo)
+        run = latest_run(loop.tracking.commit_runs(repo, state.head_sha).values(), state, workflow)
+        if run and run.get("status") == "completed" and run.get("conclusion") in RED:
+            notes = failed_jobs(loop.tracking, repo, state.head_sha, run)
+    with open_project(project.database) as store:
+        store.reset_round_ci_count(state, notes=notes)
+
+
+def reset_fix_rounds(loop, project, state):
+    with open_project(project.database) as store:
+        verdict = store.canonical_verdict(*state.key, state.head_sha)
+    since = verdict.recorded_at if verdict else state.updated_at
+    if has_fix_reset(loop.tracking.issue(*state.key).get("comments") or [], since):
+        with open_project(project.database) as store:
+            store.reset_round_fix_count(state)
 
 
 def latest_run(runs, state, workflow):

@@ -1,6 +1,6 @@
 // Self-check for the model: node src/lib/model.check.ts
 import assert from 'node:assert/strict'
-import { actionLine, loopMeta, loopNotes, ago, byAgent, decisions, thresholds, loopHealth, mailDecisions, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
+import { eventLine, mergeEvents, loopMeta, loopNotes, ago, byAgent, decisions, thresholds, loopHealth, mailDecisions, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
 import { apply, emptyStore, remaining, stageOf, strays, ticketOf, type Row } from './model.ts'
 import './roadmap.check.ts'
 
@@ -100,12 +100,15 @@ const Acct = (agent: string, account: string, available: boolean, used: number, 
 assert.deepEqual(byAgent([Acct('codex', 'a', true, 20), Acct('claude', 'b', false, 5), Acct('claude', 'c', true, 90, 500), Acct('claude', 'd', true, 60, 300)], 100)
   .map((g) => [g.agent, g.used, g.reset]), [['claude', 60, 300], ['codex', 20, null]])
 
-const act = { repository: 'team/project', issue: 9, role: 'coder', kind: 'move', state: 'moved', account: 'a1' }
-assert.deepEqual(actionLine(act), { key: 'team/project#9:move:coder', href: 'https://github.com/team/project/issues/9', label: 'team/project#9', kind: 'move', account: 'a1', state: 'moved' })
-assert.equal(actionLine({ ...act, account: undefined }).account, null)
-const loopRes = { checked_at: 100, next_check_at: 160, actions: [act], hosts_down: ['wsl'], over_threshold: [{ agent: 'codex', account: 'a1', reason: 'x' }] }
-assert.deepEqual(loopNotes(loopRes), ['Hosts down: wsl', 'Over threshold: codex a1'])
-assert.deepEqual(loopNotes({ ...loopRes, hosts_down: [], over_threshold: undefined }), [])
+const loopRes = { checked_at: 100, next_check_at: 160, actions: [], hosts_down: ['wsl'], over_threshold: [{ agent: 'codex', account: 'a1', reason: 'x' }] }
+assert.deepEqual(loopNotes(loopRes), ['Hosts down: wsl'])
+assert.deepEqual(loopNotes({ ...loopRes, hosts_down: [] }), [])
+const ev = (id: number, kind: string, repository = 'team/project') => ({ id, at: id, repository, issue: 9, role: 'coder', kind, route: 'codex / sol', account: null })
+assert.deepEqual(mergeEvents([ev(1, 'started')], [ev(2, 'ended'), ev(1, 'started')]).map((e) => e.id), [2, 1], 'newest first, no repeats')
+assert.deepEqual(mergeEvents([], [ev(3, 'prompt'), ev(4, 'interrupt'), ev(5, 'restarted')]).map((e) => e.id), [5], 'prompts and interrupts never show')
+assert.equal(mergeEvents([], Array.from({ length: 150 }, (_, i) => ev(i + 1, 'started'))).length, 100)
+assert.deepEqual(eventLine(ev(7, 'handed_off'), 'team/project'), { key: 7, at: 7, href: 'https://github.com/team/project/issues/9', label: '#9', kind: 'handed off', detail: 'coder · codex / sol' })
+assert.equal(eventLine(ev(7, 'started', 'other/repo'), 'team/project').label, 'other/repo#9')
 assert.equal(loopMeta({ request_id: 1, pending: false, result: loopRes }, 160), 'Running · checked 60s ago')
 assert.equal(loopMeta({ request_id: 1, pending: false, result: { ...loopRes, paused: true } }, 130), 'Paused · checked 30s ago')
 assert.equal(loopMeta(null, 1), undefined)

@@ -110,7 +110,7 @@ export default function App() {
               </ul>
             ) : <p className="text-sm text-muted-foreground">{store.testSlots.capacity ? 'No slots in use.' : 'WSL testing is disabled.'}</p>}
         </Panel>
-        <LoopPanel loop={store.loop} error={errors.loop} now={now} />
+        <LoopPanel loop={store.loop} events={repo ? store.events[repo] : undefined} repo={repo} error={errors.loop} eventError={errors.events} now={now} />
       </div>
       {repo && (
         <>

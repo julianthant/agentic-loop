@@ -7,6 +7,7 @@ export type LoopResult = {
   checked_at: number; next_check_at: number; actions: LoopAction[]; hosts_down: string[]; paused?: boolean
   over_threshold?: OverThreshold[]; decisions?: Backstop[]
 }
+export type SessionEvent = { id: number; at: number; repository: string; issue: number; role: string; kind: string; route: string | null; account: string | null; dispatch?: string | null; text?: string | null }
 export type Check = { request_id: number; pending: boolean; result: { checked_at: number } | null }
 export type LoopState = Omit<Check, 'result'> & { result: LoopResult | null }
 export type Window = { name: string; used_percent: number; resets_at: number | null }
@@ -68,19 +69,32 @@ export const mailDecisions = (mail: Mail[] | null) => (mail ?? []).filter((m) =>
 export const loopMeta = (loop: LoopState | null, now: number) =>
   loop?.result ? `${loop.result.paused ? 'Paused' : 'Running'} · checked ${ago(loop.result.checked_at, now)}` : undefined
 
-export const actionLine = (a: LoopAction) => ({
-  key: `${a.repository}#${a.issue}:${a.kind}:${a.role}`,
-  href: `https://github.com/${a.repository}/issues/${a.issue}`,
-  label: `${a.repository}#${a.issue}`,
-  kind: a.kind,
-  account: a.account ?? null,
-  state: a.state,
+const EVENT_WORDS: Record<string, string> = {
+  started: 'started', ended: 'ended', restarted: 'restarted', rerouted: 'rerouted', handed_off: 'handed off',
+  switched_account: 'switched account', moved: 'moved', released: 'released', reviewer_started: 'reviewer started',
+  verdict_posted: 'verdict', worker_exited: 'worker exited',
+}
+export const FEED_LIMIT = 100
+
+export function mergeEvents(current: SessionEvent[], incoming: SessionEvent[]) {
+  const seen = new Set<number>()
+  return [...incoming, ...current]
+    .filter((e) => e.kind in EVENT_WORDS && !seen.has(e.id) && !!seen.add(e.id))
+    .sort((x, y) => y.id - x.id)
+    .slice(0, FEED_LIMIT)
+}
+
+export const eventLine = (e: SessionEvent, repo: string | undefined) => ({
+  key: e.id,
+  at: e.at,
+  href: `https://github.com/${e.repository}/issues/${e.issue}`,
+  label: e.repository === repo ? `#${e.issue}` : `${e.repository}#${e.issue}`,
+  kind: EVENT_WORDS[e.kind] ?? e.kind,
+  detail: [e.role, e.route, e.account].filter((x): x is string => !!x).join(' · '),
 })
 
-export const loopNotes = (result: LoopResult) => [
-  ...(result.hosts_down.length ? [`Hosts down: ${result.hosts_down.join(', ')}`] : []),
-  ...((result.over_threshold ?? []).length ? [`Over threshold: ${(result.over_threshold ?? []).map((o) => `${o.agent} ${o.account}`).join(', ')}`] : []),
-]
+export const loopNotes = (result: LoopResult) =>
+  result.hosts_down.length ? [`Hosts down: ${result.hosts_down.join(', ')}`] : []
 
 export const thresholds = (result: LoopResult | null | undefined) =>
   (result?.over_threshold ?? []).map((over) => ({

@@ -3,6 +3,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from fleet.store import events
+
 RETIRED = "worker start request was retired; retry the command"
 
 # A lease can change or close before the next admission sees its dispatch.
@@ -94,7 +96,12 @@ def exits(connection):
 
 
 def record_exit(connection, dispatch, now):
-    connection.execute("INSERT OR IGNORE INTO exited_dispatches VALUES (?, ?)", (dispatch, now))
+    if connection.execute("INSERT OR IGNORE INTO exited_dispatches VALUES (?, ?)", (dispatch, now)).rowcount:
+        row = connection.execute("SELECT slot, route, account FROM seat_reservations WHERE dispatch = ? "
+                                 "ORDER BY reserved_at DESC LIMIT 1", (dispatch,)).fetchone()
+        slot = json.loads(row[0] or "null") if row else None
+        if slot and Path(slot[0]).is_file():
+            events.write_exit(slot[0], now, slot[1], slot[2], row[1], row[2], dispatch)
     connection.execute("UPDATE seat_reservations SET settled_at = ? WHERE dispatch = ? AND settled_at IS NULL",
                        (now, dispatch))
 

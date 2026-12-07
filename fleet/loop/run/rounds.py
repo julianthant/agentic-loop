@@ -5,7 +5,7 @@ from functools import partial
 from pathlib import Path
 
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
-from fleet.loop.escalation import RED, has_ci_reset, timestamp
+from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.run import actions, landing, parking, settlement
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.custody import stop_confirmed, stop_reserved_worker
@@ -60,6 +60,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
         elif state.state == "fix" and not reason:
             if state.fix_rounds >= FIX_LIMIT:
                 reason, condition = f"stuck: {state.fix_rounds} FIX rounds", "fix-round"
+                pending.append(state)
             elif not ticket.open_blockers:
                 planned.append(Action("fix_round", issue, "coder", state.fix_rounds, state.tier))
         if reason:
@@ -82,6 +83,8 @@ def watch_pending(loop, project, pending):
     for state in pending:
         if state.state in ("ci_failed", "landing_retry"):
             work = reset_ci_rounds
+        elif state.state == "fix":
+            work = reset_fix_rounds
         elif state.host in loop.orcas and state.host not in down:
             work = landing.advance if state.state in landing.LANDING_STATES else check_ci
         else:
@@ -102,6 +105,15 @@ def reset_ci_rounds(loop, project, state):
             notes = failed_jobs(loop.tracking, repo, state.head_sha, run)
     with open_project(project.database) as store:
         store.reset_round_ci_count(state, notes=notes)
+
+
+def reset_fix_rounds(loop, project, state):
+    with open_project(project.database) as store:
+        verdict = store.canonical_verdict(*state.key, state.head_sha)
+    since = verdict.recorded_at if verdict else state.updated_at
+    if has_fix_reset(loop.tracking.issue(*state.key).get("comments") or [], since):
+        with open_project(project.database) as store:
+            store.reset_round_fix_count(state)
 
 
 def latest_run(runs, state, workflow):

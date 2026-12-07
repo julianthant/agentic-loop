@@ -153,6 +153,12 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                 self._connection.execute("UPDATE tickets SET ci_rounds = 0, updated_at = ?, notes = ? "
                                          "WHERE repository = ? AND issue = ?", (self._clock(), notes, *current.key))
 
+    def reset_round_fix_count(self, current):
+        with self._transaction(immediate=True):
+            if current.state == "fix" and self.match_unleased_round(current):
+                self._connection.execute("UPDATE tickets SET fix_rounds = 0, updated_at = ? "
+                                         "WHERE repository = ? AND issue = ?", (self._clock(), *current.key))
+
     def settle_round_ci(self, current, state, *, notes=None, blocked=None, head=None, legacy=(),
                         failure=None):
         with self._transaction(immediate=True):

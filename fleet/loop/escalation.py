@@ -34,6 +34,15 @@ def has_ci_reset(comments, since):
     return False
 
 
+def has_fix_reset(comments, since):
+    for row in trusted(comments):
+        lines = row["body"].splitlines()
+        if (lines[0].startswith("Ruling:") and lines[1:2] == ["Resets: FIX count"]
+                and timestamp(row.get("created_at")) > since):
+            return True
+    return False
+
+
 def evidence(comments, runs, *, tier, since, branch, head, workflow):
     asked = escalations(comments)
     ruling = fix_ruling = 0

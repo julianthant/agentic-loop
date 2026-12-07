@@ -1,6 +1,7 @@
 import io
 import os
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 from fleet.cli import main
@@ -151,7 +152,7 @@ class ReviewRoundsTest(ReviewCase):
         self.check()
         self.assertEqual(len(self.reviewers()), 1)
 
-    def test_third_fix_round_raises_needs_a_decision(self):
+    def test_third_fix_round_holds_until_a_later_trusted_fix_count_ruling(self):
         self.green()
         with open_project(self.project.database) as store:
             store._connection.execute("UPDATE tickets SET fix_rounds = 2")
@@ -162,6 +163,40 @@ class ReviewRoundsTest(ReviewCase):
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 3))
         self.assertEqual((self.leases(), self.coders()), ([], []))
         self.assertEqual([entry["reason"] for entry in result["decisions"]], ["stuck: 3 FIX rounds"])
+
+        with open_project(self.project.database) as store:
+            reviewed_at = int(store.canonical_verdict(REPO, 1, SHA).recorded_at)
+        settled_at = int(self.ticket().updated_at)
+        ruling = "Ruling: address the findings"
+        reset = f"{ruling}\nResets: FIX count"
+
+        def comment(body, at, author="OWNER"):
+            return {"body": body, "author_association": author,
+                    "created_at": datetime.fromtimestamp(at, timezone.utc).isoformat()}
+
+        comments = [
+            comment(reset, reviewed_at - 1),
+            comment(ruling, settled_at + 1),
+            comment(reset, settled_at + 2, "NONE"),
+            comment(f"{ruling}\nScope only\nResets: FIX count", settled_at + 3),
+            comment(f"{ruling}\nResets: CI count", settled_at + 4),
+            comment(reset + " ", settled_at + 5),
+        ]
+        self.tracking.rows[0]["comments"] = comments
+        self.clock.now = settled_at + 7
+        self.check()
+        held = self.check()
+        self.assertEqual([entry["reason"] for entry in held["decisions"]], ["stuck: 3 FIX rounds"])
+        self.assertEqual(self.coders(), [])
+
+        comments.append(comment(reset, settled_at + 6, "COLLABORATOR"))
+        results = [self.check() for _ in range(4)]
+        self.assertEqual([action["attempt"] for result in results for action in result["actions"]
+                          if action["kind"] == "fix_round" and action["state"] == "started"], [0])
+        self.assertEqual(results[-1]["decisions"], [])
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("coding", 0))
+        [started] = self.coders()
+        self.assertIn(FINDING, started["brief"])
 
     def test_remote_verdict_over_tracking_records_routes_and_ends_the_session(self):
         self.green()

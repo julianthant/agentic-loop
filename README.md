@@ -73,10 +73,10 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
   commit has completed (green, or red with the failed runs; it stops after 3 hours) or when the
   command exits, naming the terminal that holds its output. A watcher whose session is gone
   exits quietly.
-- `fleet ask <question>` sends the question to the orchestrator through Orca, prefixed with the
-  issue number, where it is listed for a decision, and renews the asker's lease. The session ends its turn and
-  Orca wakes it with the answer, which tells it to `fleet track` back to its work. If the session ended first,
-  the lease keeps the answer and the loop restarts the coder at once with the answer in the brief.
+- `fleet ask <question>` sends the question, prefixed with the issue number, to the orchestrator through Orca,
+  where it is listed for a decision, and renews the asker's lease. The session ends its turn and Orca wakes it
+  with the answer, which tells it to `fleet track` back to its work. A local ask records its wait before sending,
+  a remote one when the loop reads the mail. An answer to an ended session waits by question until a restart's brief or the live successor takes it.
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project
   checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
   starts the successor in the ticket's worktree on the first free route of the lease's tier (a
@@ -209,8 +209,8 @@ The `later` label and the `Needs you` Agent state hold a ticket. The orchestrato
 the tracking card API. The loop skips held tickets and the roadmap shows them as Held.
 The active loop releases the advisor and then the coder on held or non-work issues. Otherwise, it
 acts on the lease's recorded turn and process state. A legacy lease without either observation uses the 10-minute
-prompt and 15-minute restart thresholds. A coder whose session has a listed question is neither prompted nor restarted,
-and a coder whose lease holds an answer its ended session never received restarts at once. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
+prompt and 15-minute restart thresholds. A coder whose session has an open question is neither woken, moved nor restarted,
+and a coder whose ended session never received an answer restarts at once. Each such action rechecks mail and the lease just before it runs. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
 The loop prompts after three hours without a new commit, progress note or card stage change (`FLEET_PROGRESS_WINDOW_SECONDS`).
 Ten minutes after that prompt it flags the ticket if progress is still absent. The decision list also flags three FIX
 verdicts or two failed rounds after advice on hard. Each condition gets one item per tier.

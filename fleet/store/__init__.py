@@ -4,7 +4,7 @@ from math import isfinite
 from time import time
 
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
-from .questions import ANSWERS_SCHEMA
+from .questions import QUESTIONS_SCHEMA
 
 from .leases import (
     CREATE_LEASES, ProjectStore,
@@ -133,7 +133,7 @@ def open_project(path, *, clock=time, accounts=None):
                                    "escalated_at REAL", "tier_started_at REAL"):
                         connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
                 for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA,
-                                  *ANSWERS_SCHEMA):
+                                  *QUESTIONS_SCHEMA):
                     connection.execute(statement)
                 unconfirmed = connection.execute(
                     """SELECT issue, account, route FROM leases WHERE role = 'coder' AND account != ''

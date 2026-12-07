@@ -4,9 +4,11 @@ import json
 import os
 import sys
 from argparse import Namespace
+from uuid import uuid4
 
 from fleet.cli.lease import _issue_number, update
 from fleet.orca import Orca, OrcaError
+from fleet.store import StoreError, open_project
 
 WAIT = ("Keep this session open: end your turn and do not exit. Orca brings the answer into this session, and the "
         "loop neither prompts nor restarts it while the question is open. Then run fleet track to set your "
@@ -30,14 +32,29 @@ def run(args):
     question = " ".join(args.question)
     if args.issue:
         question = f"#{args.issue}: {question}"
+    db, dispatch, role = (os.environ.get(name) or None for name in ("FLEET_DB", "FLEET_DISPATCH_ID", "FLEET_ROLE"))
+    pending = f"ask:{uuid4()}"
+    if db and dispatch:
+        _registered(db, lambda store: store.open_question(pending, dispatch))
     try:
         receipt = Orca(timeout=10).ask(args.sender, question, os.environ.get("FLEET_RUN"))
     except OrcaError as error:
+        if db and dispatch:
+            _registered(db, lambda store: store.drop_question(pending))
         print(f"fleet ask: {error}", file=sys.stderr)
         return 1
-    role = os.environ.get("FLEET_ROLE")
-    if args.issue and role and os.environ.get("FLEET_DISPATCH_ID"):
-        db = os.environ.get("FLEET_DB") or None
+    if db and dispatch:
+        sent = receipt.get("messageId")
+        _registered(db, lambda store: store.rename_question(pending, sent) if sent else store.drop_question(pending))
+    if args.issue and role and dispatch:
         update(Namespace(db=db, issue=args.issue, role=role, event=None))
     print(json.dumps({**receipt, "next": WAIT}))
     return 0
+
+
+def _registered(db, change):
+    try:
+        with open_project(db) as store:
+            change(store)
+    except StoreError as error:
+        print(f"fleet ask: {error}", file=sys.stderr)

@@ -36,11 +36,15 @@ def sort_mail(message, forward_ids):
     return "drop"
 
 
-def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answered=None):
-    request = store.read_request(f"fleet:mail:read:{uuid4()}")
-    batch = orca.read_mail(request=request)
+def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answered=None, asked=None):
+    try:
+        request = store.read_request(f"fleet:mail:read:{uuid4()}")
+        batch = orca.read_mail(request=request)
+    except (OrcaError, AccountsStoreError) as error:
+        log(f"fleet loop: mail read failed: {error}")
+        return False
     forwarded_kinds = {decision.forward_id: decision.kind for decision in store.list_decisions() if decision.forward_id}
-    stored = True
+    stored = clean = True
     for message in batch:
         try:
             pile = sort_mail(message, forwarded_kinds)
@@ -48,6 +52,8 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answer
                 kind = "question" if message.get("type") == "question" else "failed report"
                 store.add(Decision(message["id"], kind, _sender(message), message.get("subject") or "",
                                    message.get("body") or "", now()))
+                if asked and kind == "question" and not asked(message["id"], _sender(message)):
+                    clean = False
             elif pile == "answer":
                 thread = message["thread_id"]
                 if forwarded_kinds[thread] in WORKER_MAIL_KINDS:
@@ -58,9 +64,10 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answer
                 log(f"fleet loop: mail {message.get('id')} ({message.get('type')} from {_sender(message)}): dropped")
         except Exception as error:
             stored = stored and not isinstance(error, AccountsStoreError)
+            clean = False
             log(f"fleet loop: mail {message.get('id')}: {type(error).__name__}: {error}")
     if not stored:
-        return
+        return False
     store.close_read(request)
     orchestrator = None
     for decision in store.list_decisions():
@@ -77,7 +84,8 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answer
                         raise
                     log(f"fleet loop: mail {decision.message_id}: its sender has finished; answer not relayed")
                     undelivered = decision.answer
-                if answered and decision.kind == "question" and not answered(decision.sender, undelivered):
+                if (answered and decision.kind == "question"
+                        and not answered(decision.message_id, decision.sender, undelivered)):
                     log(f"fleet loop: mail {decision.message_id}: no lease took the answer; it waits for the next check")
                     continue
                 store.resolve(decision.message_id)
@@ -92,7 +100,9 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answer
                     body=decision.body, request=f"fleet:mail:forward:{decision.message_id}:{orchestrator}")
                 store.mark_forwarded(decision.message_id, forward_id)
         except Exception as error:
+            clean = False
             log(f"fleet loop: mail {decision.message_id}: {type(error).__name__}: {error}")
+    return clean
 
 
 def _sender(message):

@@ -193,13 +193,13 @@ def refuse_misrouted(orca, accounts, request, started, record):
     accounts.record_check(f"account_mismatch:{started['dispatch']}", record | {"checked_at": time()})
 
 
-def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None, answer=None):
+def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None, answers=()):
     path = orca.ensure_worktree(repo=project.hosts[seat.host], branch=info.branch,
                                 base=project.base_branch)
     remote = seat.host != machine["accounts"].get("local_host", "local")
     return launch_worker(
         orca, accounts, machine, seat, run=run, worktree=path,
-        brief=worker_brief(project, info, restarted=action.kind == "restart", answer=answer,
+        brief=worker_brief(project, info, restarted=action.kind == "restart", answers=answers,
                            remote_worktree=path if remote else None),
         title=f"#{info.issue} coder", request=key,
         environment=lease_environment(project.repository, info.issue, "coder", project.database,
@@ -247,9 +247,13 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
                 if (seat.host, seat.account, seat.route.split("/")[0]) == (
                         account.key.host, account.key.account, account.key.agent):
                     raise RuntimeError("the chosen account just reached its limit; the retry picks another")
-    session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, lease=lease),
-                           run=run, machine=machine, tracking_url=tracking_url, answer=lease_answer(project, lease))
+    key = request_key(project, action, lease=lease)
     with open_project(project.database, accounts=machine["accounts"]) as store:
+        answers = [answer for _, answer in store.freeze_brief(lease, key)]
+    session = start_worker(orca, accounts, project, info, seat, action, key,
+                           run=run, machine=machine, tracking_url=tracking_url, answers=answers)
+    with open_project(project.database, accounts=machine["accounts"]) as store:
+        store.bind_launch(key, session.dispatch)
         transferred = store.restart_session(lease, session, managed=session.route.startswith(MANAGED_LEASE_ROUTES))
         already_accepted = not transferred and any(
             row.issue == lease.issue and row.role == lease.role and row.session == session for row in store.list_leases()
@@ -263,11 +267,6 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
         except OrcaError:
             pass
     return session
-
-
-def lease_answer(project, lease):
-    with open_project(project.database) as store:
-        return store.answers().get((lease.issue, lease.role))
 
 
 def screen_stop(orca, lease):

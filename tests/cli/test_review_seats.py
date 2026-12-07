@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from fleet.loop.run import Loop, Project
 from fleet.orca import OrcaError
-from fleet.store import LeaseSession, coder_sessions, open_project, record_session_base
+from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountsStore
 from fleet.tracking.api import Project as TrackedProject, Tracking
 from tests.cli.test_review import BASE, CODER, REPO, SHA, CommandCase, lease_row
@@ -287,6 +287,8 @@ class ReviewerSeatTest(CommandCase):
         self.assertEqual(self.tracking.lease("reviewer")["session"]["route"], "antigravity/gemini-4-neon-high/-")
 
     def test_loop_upgrades_v3_and_review_skips_the_model_of_the_recorded_head_author(self):
+        from fleet.store import coder_sessions, record_session_base
+
         root = Path(self.config)
         db = root / "project.sqlite3"
         with open_project(db) as store:

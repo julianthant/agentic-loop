@@ -74,6 +74,39 @@ class HandoverTest(AskerCase):
                 release.set()
             poll.result(timeout=5)
 
+    def test_a_delayed_publisher_cannot_reopen_a_question_after_the_replayed_batch_finishes(self):
+        self.orca.inbox = [question("msg_b", self.second.session.terminal)]
+        held = []
+
+        def first_publication(store, request, messages):
+            if held or not any(row["id"] == "msg_b" for row in messages):
+                return False
+            held.append(request)
+            return True
+
+        parked, release = self.park_on(DecisionsStore, "journal", first_publication)
+        with ThreadPoolExecutor(2) as executor:
+            delayed = executor.submit(self.admit, self.first)
+            try:
+                self.assertTrue(parked.wait(5))
+                executor.submit(self.poll).result(timeout=5)
+                drain_relays()
+                [sent] = self.calls("send_mail")
+                self.orca.inbox = [reply("reply_b", self.orca.sent[sent["request"]], "Rebase first.")]
+                executor.submit(self.poll).result(timeout=5)
+                drain_relays()
+                self.assertEqual(self.replied(), ["msg_b"])
+                _, current = self.leases()
+                self.assertEqual(self.admit(current), ("ran", ["ctx_old_2"]))
+            finally:
+                release.set()
+            delayed.result(timeout=5)
+        self.poll()
+        drain_relays()
+        self.assertEqual(self.decisions.list_decisions(), [])
+        self.assertEqual(self.replied(), ["msg_b"])
+        self.assertEqual(len(self.calls("send_mail")), 1)
+
     def test_recovery_cannot_carry_one_answer_past_another_provisional_question(self):
         with open_project(self.project.database) as store:
             store.hold_answer("msg_answered", self.first.session.dispatch, "Rebase first.")
@@ -240,8 +273,12 @@ class HandoverTest(AskerCase):
         with patch.object(self.orca, "send_mail", lost_response):
             self.relay_late()
             self.assertEqual(self.questions(), {"msg_1": "ctx_old_1"})
+            [successor, _] = self.leases()
+            with open_project(self.project.database) as store, self.assertRaisesRegex(StoreError, "unsettled"):
+                store.freeze_brief(successor, "fleet:launch:1")
             self.relay_late()
-        self.assertEqual(len(self.calls("send_mail")), 2)
+        first, retried = self.calls("send_mail")
+        self.assertEqual(first, retried)
         self.assertEqual(self.delivered(), {("term_new_1", "fleet:mail:late:msg_1:ctx_new_1")})
         self.assertEqual(self.questions(), {})
 

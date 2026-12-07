@@ -28,7 +28,7 @@ from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
 from fleet.orca.failure import settled_worker_start, worker_settled
 from fleet.orca.launch import launched
-from fleet.store import Lease, LeaseSession, head_author, lease_occupied, route_models
+from fleet.store import Lease, LeaseSession, StoreError, head_author, lease_occupied, open_project, route_models, seats
 from fleet.orca.worker_environment import lease_environment
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.authors import legacy_coder_models
@@ -58,7 +58,7 @@ def run(args):
     try:
         with host_lock(f"reviewer-{retry_id(f'{args.repo.casefold()}#{args.issue}')}"):
             return review(args, owner)
-    except (TrackingError, OrcaError, AccountsStoreError, ConfigError, GitHubError, OSError) as error:
+    except (TrackingError, OrcaError, AccountsStoreError, ConfigError, GitHubError, OSError, StoreError) as error:
         return fail(str(error))
 
 
@@ -113,15 +113,21 @@ def review(args, owner):
     pending_key = f"reviewer_pending:{repo.casefold()}#{number}"
     retired = store.check_state(retirement_key)["result"] or {}
     old = leases.get("reviewer")
+    stopped = None
     if old:
         dispatch, terminal = (old["session"][name] for name in ("dispatch", "terminal"))
         if worker_settled(orca, None if launched(dispatch) else dispatch, terminal=terminal):
-            # Keep the new request key after deleting the lease, even if the next seat pick has to wait.
             if retired.get("dispatch") != dispatch:
                 retired = {"checked_at": max(time(), retired.get("checked_at", 0) + 1), "dispatch": dispatch}
                 store.record_check(retirement_key, retired)
-            api("leases", {"action": "delete", "role": "reviewer", "dispatch": dispatch, "terminal": terminal}, **where)
-            old = None
+            with open_project(args.db, accounts=machine["accounts"]) as project_store:
+                has_questions = any(project_store.question_ids(lease(old)))
+            if has_questions:
+                store.reservations(seats.record_exit, dispatch, time())
+                stopped = dispatch
+            else:
+                api("leases", {"action": "delete", "role": "reviewer", "dispatch": dispatch, "terminal": terminal}, **where)
+                old = None
         elif lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE):
             pending = store.check_state(pending_key)["result"] or {}
             if (old["commit"] == commit and pending.get("review") == [dispatch, terminal, commit, receipt]
@@ -140,7 +146,8 @@ def review(args, owner):
         now = time()
         pick = pick_seat(
             tier, kind, "reviewer", machine["tiers"], seatable(store.list_accounts(now=now), machine),
-            [lease(row) for p in projects for row in api("leases", repo=p["repository"])], now=now,
+            [lease(row) for p in projects for row in api("leases", repo=p["repository"])
+             if row["session"]["dispatch"] != stopped], now=now,
             limits=machine["limits"], host=coder["session"]["host"], author_models=excluded_models,
         )
         if pick.route is None:

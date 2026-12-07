@@ -139,7 +139,7 @@ class ControlsTest(unittest.TestCase):
         self.assertEqual((self.starts()[0]["run"], self.starts()[0]["account"]), ("run_fleet", "provider-id"))
         self.assertEqual(lease.session.account, "acct-codex")
 
-    def test_manual_release_holds_the_ticket_closes_both_roles_and_posts_the_reason(self):
+    def test_manual_release_requeues_the_ticket_closes_both_roles_and_posts_the_reason(self):
         self.assertEqual(self.fleet("start", "7")[0], 0)
         with open_project(self.database) as store:
             store.open_lease(7, "reviewer", repository=REPO, stage="Reviewing",
@@ -151,12 +151,12 @@ class ControlsTest(unittest.TestCase):
             self.assertEqual((code, error), (0, ""))
             self.assertEqual(json.loads(out)["released"], ["coder", "reviewer"])
             self.assertEqual(self.fleet(*args)[0], 0)
-            github.return_value.comment.assert_called_once_with(REPO, 7,
-                                                               "Fleet release: Waiting for operator availability")
+            github.return_value.comment.assert_called_once_with(REPO, 7, "Fleet release: Waiting for operator availability")
         self.assertEqual(self.leases(), [])
         self.assertEqual(self.live_workers(), [])
         self.assertIn(("stop_worker", {"dispatch": "review-dispatch", "terminal": "review-pane"}), self.orca.calls)
-        self.assertEqual(self.tracking.rows[0]["card"]["stage"], {"name": "Needs you"})
+        self.assertEqual(self.tracking.cards[-3:], [(7, "step", "Waiting for operator availability"),
+                                                    (7, "stage", "Queued"), (7, "status", "Todo")])
 
     def test_a_start_from_an_agent_terminal_reruns_in_a_plain_terminal(self):
         self.orca.terminal_replies = [(0, '{"issue": 7}\n'), (75, "fleet start: waiting: no seat\n")]

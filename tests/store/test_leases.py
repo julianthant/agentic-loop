@@ -118,6 +118,23 @@ class LeaseStoreTest(unittest.TestCase):
                          (1000, 1610, None, 5))
         self.assertEqual(reviewer.updated_at, 1000)
 
+    def test_an_answer_refreshes_a_live_asker_and_is_kept_for_an_ended_one(self):
+        self.add_lease()
+        self.add_lease("reviewer")
+        self.now = 1600
+        self.store.mark_prompted(42, "coder")
+        self.now = 1700
+        self.assertEqual(self.store.question_answered("start", None), 2)
+        coder, reviewer = self.store.list_leases()
+        self.assertEqual((coder.updated_at, coder.prompted_at, coder.answer), (1700, None, None))
+        self.assertEqual(self.store.question_answered("dispatch:other", "Yes"), 0)
+        self.now = 1800
+        self.assertEqual(self.store.question_answered("dispatch:start", "Merge the base."), 2)
+        coder, _ = self.store.list_leases()
+        self.assertEqual((coder.updated_at, coder.answer), (1700, "Merge the base."))
+        self.assertTrue(self.store.restart_session(coder, replace(self.session, dispatch="next")))
+        self.assertIsNone(self.store.list_leases()[0].answer)
+
     def test_stage_prompt_restarts_and_replacement_preserve_times(self):
         self.add_lease()
         self.now = 1600

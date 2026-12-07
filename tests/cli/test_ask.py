@@ -1,12 +1,14 @@
 import io
 import json
 import os
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 from fleet.cli import main
 from fleet.orca import Orca
+from fleet.store import LeaseSession, open_project
 from tests.orca.test_adapter import Runner, ok
 
 
@@ -41,3 +43,25 @@ class AskCommandTest(unittest.TestCase):
         runner = Runner()
         code, _, err = self.invoke(runner, "Anything?", ORCA_TERMINAL_HANDLE="")
         self.assertEqual((code, runner.calls), (1, []))
+
+    def test_asking_renews_the_askers_lease(self):
+        database = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "project.sqlite3")
+        session = LeaseSession("ctx_one", "pane-one", "mac", "", "codex/gpt/medium", "normal")
+        with open_project(database, clock=lambda: 1000) as store:
+            store.open_lease(13, "coder", repository="example/project", stage="Fixing", session=session)
+            store.mark_prompted(13, "coder")
+        env = {"FLEET_DB": database, "FLEET_ISSUE": "13", "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": "ctx_one"}
+        code, out, err = self.invoke(Runner(ok({"messageId": "msg_1"})), "Merge?", **env)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("keep this session", json.loads(out)["next"])
+        with open_project(database) as store:
+            [lease] = store.list_leases()
+        self.assertGreater(lease.updated_at, 1000)
+        self.assertIsNone(lease.prompted_at)
+
+    def test_a_question_that_cannot_renew_the_lease_still_counts_as_sent(self):
+        database = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "project.sqlite3")
+        env = {"FLEET_DB": database, "FLEET_ISSUE": "13", "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": "ctx_one"}
+        code, out, err = self.invoke(Runner(ok({"messageId": "msg_1"})), "Merge?", **env)
+        self.assertEqual((code, json.loads(out)["messageId"]), (0, "msg_1"))
+        self.assertIn("No lease", err)

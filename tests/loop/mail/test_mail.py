@@ -26,10 +26,12 @@ class MailTest(TestCase):
         self.orca = FakeOrca()
         self.orca.titles["term_orchestrator"] = ORCHESTRATOR_TAB
         self.logs = []
+        self.answers = []
 
     def check(self, *batch):
         self.orca.inbox = list(batch)
-        check_mail(self.orca, self.store, self.logs.append, now=lambda: 100)
+        check_mail(self.orca, self.store, self.logs.append, now=lambda: 100,
+                   answered=lambda sender, answer: self.answers.append((sender, answer)))
 
     def calls(self, method):
         return [fields for name, fields in self.orca.calls if name == method]
@@ -79,6 +81,26 @@ class MailTest(TestCase):
         self.assertEqual(reply["message_id"], "m1")
         self.assertTrue(reply["body"].endswith("\n\nYes"))
         self.assertIn("replaces any decision you made yourself", reply["body"])
+        self.assertIn("fleet track", reply["body"])
+        self.assertEqual(self.store.list_decisions(), [])
+        self.assertEqual(self.answers, [("ctx_worker", None)])
+
+    def test_an_answer_is_kept_for_the_session_until_its_lease_takes_it(self):
+        self.check(message("m1", "question"), message("m2", "worker_done", outcome="failed"))
+        forwards = {decision.message_id: decision.forward_id for decision in self.store.list_decisions()}
+        failing = [RuntimeError("database is locked")]
+
+        def answered(sender, answer):
+            if failing:
+                raise failing.pop()
+            self.answers.append((sender, answer))
+
+        self.orca.inbox = [message("a1", "status", thread=forwards["m1"], body="Yes"),
+                           message("a2", "status", thread=forwards["m2"], body="Restart it")]
+        check_mail(self.orca, self.store, self.logs.append, now=lambda: 100, answered=answered)
+        self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m1"])
+        self.check()
+        self.assertEqual(self.answers, [("ctx_worker", None)])
         self.assertEqual(self.store.list_decisions(), [])
 
     def test_restart_after_a_failed_relay_neither_drops_nor_repeats_it(self):
@@ -153,6 +175,7 @@ class MailTest(TestCase):
         self.check(message("a1", "status", thread=forward_id, body="Yes"))
         self.assertEqual(self.store.list_decisions(), [])
         self.assertIn("finished", self.logs[-1])
+        self.assertEqual(self.answers, [("ctx_worker", "Yes")])
 
     def test_missing_orchestrator_tab_keeps_the_item_listed_until_it_appears(self):
         del self.orca.titles["term_orchestrator"]

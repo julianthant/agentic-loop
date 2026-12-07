@@ -92,7 +92,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
         return {row["issue"]: TicketRound(**row) for row in self._connection.execute(
             "SELECT * FROM tickets WHERE repository = ?", (repo,))}
 
-    def complete_round(self, repo, issue, *, dispatch, terminal, branch, worktree, pushed=None, blocked=None):
+    def complete_round(self, repo, issue, *, dispatch, terminal, branch, worktree, pushed=None, blocked=None, recheck=False):
         with self._transaction(immediate=True):
             previous = self.ticket_round(repo, issue)
             owner = self._connection.execute(
@@ -112,7 +112,8 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                 == (dispatch, terminal) for target in release["targets"]
             ):
                 raise RoundConflict("This coder round is being released.")
-            if previous and pushed and previous.head_sha == pushed:
+            repeated = previous and pushed and previous.head_sha == pushed
+            if repeated and not (recheck and previous.source in ("ci", "landing")):
                 raise RoundConflict("A new coding round must push a new head before handing off CI.")
             if self._connection.execute("SELECT 1 FROM leases WHERE issue = ? AND role != 'coder' UNION ALL "
                                         "SELECT 1 FROM review_attempts WHERE issue = ?", (issue, issue)).fetchone():
@@ -120,12 +121,14 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             same_tier = previous and previous.tier == owner["tier"]
             landing = previous and previous.source == "landing"
             next_state = ("landing_check" if landing else "ci_pending") if pushed else "coding"
+            if repeated and landing:
+                next_state = "push"
             self._connection.execute(
                 "INSERT OR REPLACE INTO tickets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?)",
                 (repo, issue, next_state, pushed, branch, worktree,
                  previous.ci_rounds if same_tier else 0, owner["tier"], self._clock(), owner["host"], dispatch,
                  terminal, blocked, previous.fix_rounds if same_tier else 0, owner["route"],
-                 previous.reviewed_sha if landing else None, previous.landing_base if landing else None),
+                 previous.reviewed_sha if landing else None, previous.landing_base if landing and not repeated else None),
             )
             self.own_worktree(issue, owner["host"], worktree, branch)
             if pushed:

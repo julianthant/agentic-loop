@@ -5,13 +5,16 @@ from pathlib import PurePosixPath
 
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.tickets import task_branch_problem
+from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run.inputs import read_ticket
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
                          valid_route, validate_lease_event, write_head_author)
 from fleet.store.authors import COMMIT
 from fleet.store.events import checked
 from fleet.store.tickets import RoundConflict
+from fleet.tracking.poller.deadline import Deadline
 
+from .ci_errors import PASSED
 from .state import APIError, stable_lease
 
 SESSION_FIELDS = {field.name for field in fields(LeaseSession)}
@@ -34,6 +37,16 @@ OPERATIONS = {
 FINDINGS_LIMIT = 65536
 PENDING_QUESTION = "ask:"
 LOGGED = {"open", "replace", "promote", "delete", "verdict"}
+METADATA_CHECK = "PR metadata"
+RECHECK_SECONDS = 8
+PULL_EDITS = """
+query PullEdits($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 10, headRefName: $branch, states: [OPEN]) {
+      nodes { headRefOid lastEditedAt headRepository { nameWithOwner } }
+    }
+  }
+}"""
 
 
 def lease_arguments(body):
@@ -149,12 +162,14 @@ def write_lease(tracking, repo, number, body):
     action, role = lease_arguments(body)
     if action == "open":
         tracking.issue(repo, number, comments=False)
+    recheck = False
     if action == "done":
         validate_round_head(tracking, repo, number, body)
+        recheck = metadata_recheck(tracking, repo, number, body)
     with tracking.lease_locks[repo]:
         with open_project(project.database) as store:
             try:
-                result = apply_lease(store, repo, number, role, action, body)
+                result = apply_lease(store, repo, number, role, action, body, recheck)
             except LeaseNotFound as error:
                 if action != "delete":
                     raise APIError(404, "Unknown lease") from error
@@ -194,7 +209,41 @@ def validate_round_head(tracking, repo, number, body):
             raise APIError(409, "The pushed SHA is not the remote task branch head")
 
 
-def apply_lease(store, repo, number, role, action, body):
+def metadata_recheck(tracking, repo, number, body):
+    with open_project(tracking.project(repo).database) as store:
+        current = store.ticket_round(repo, number)
+    sha, branch = body.get("pushed"), body["branch"]
+    if not (current and sha and current.head_sha == sha and current.state == "coding"
+            and current.source in ("ci", "landing")):
+        return False
+    deadline = Deadline(RECHECK_SECONDS)
+    runs = readable(tracking.poller.commit_runs(repo, sha, deadline))
+    red = []
+    for run in runs.values():
+        if run.get("head_branch") == branch and run.get("conclusion") not in PASSED:
+            sample = tracking.poller.attempt_jobs(repo, run["id"], run.get("run_attempt"), deadline)
+            red += [job for job in readable(sample)["jobs"] if job.get("conclusion") in RED]
+    if not red or any(job.get("name") != METADATA_CHECK for job in red):
+        return False
+    owner, name = repo.split("/")
+    try:
+        found = GitHub().graphql(PULL_EDITS, {"owner": owner, "name": name, "branch": branch})
+    except GitHubError as error:
+        raise APIError(503, "Pull request unavailable") from error
+    failed_at = max(timestamp(job.get("completed_at")) for job in red)
+    return any(pull["headRefOid"] == sha
+               and ((pull.get("headRepository") or {}).get("nameWithOwner") or "").casefold() == repo.casefold()
+               and timestamp(pull.get("lastEditedAt")) > failed_at
+               for pull in found["repository"]["pullRequests"]["nodes"])
+
+
+def readable(sample):
+    if sample["error"] or sample["data"] is None:
+        raise APIError(503, "CI jobs unavailable")
+    return sample["data"]
+
+
+def apply_lease(store, repo, number, role, action, body, recheck=False):
     author = body.get("author_route", body.get("legacy_base"))
     fallback = body.get("same_model_fallback", False)
     if action == "open":
@@ -214,7 +263,8 @@ def apply_lease(store, repo, number, role, action, body):
     if action == "done":
         try:
             return store.complete_round(repo, number, branch=body["branch"], worktree=body["worktree"],
-                                        pushed=body.get("pushed"), blocked=body.get("blocked"), **owner)
+                                        pushed=body.get("pushed"), blocked=body.get("blocked"), recheck=recheck,
+                                        **owner)
         except RoundConflict as error:
             raise APIError(409, str(error)) from error
     if action == "verdict":

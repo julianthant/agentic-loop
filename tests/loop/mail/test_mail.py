@@ -28,10 +28,10 @@ class MailTest(TestCase):
         self.logs = []
         self.answers = []
 
-    def check(self, *batch):
+    def check(self, *batch, taken=True):
         self.orca.inbox = list(batch)
         check_mail(self.orca, self.store, self.logs.append, now=lambda: 100,
-                   answered=lambda sender, answer: self.answers.append((sender, answer)))
+                   answered=lambda sender, answer: self.answers.append((sender, answer)) or taken)
 
     def calls(self, method):
         return [fields for name, fields in self.orca.calls if name == method]
@@ -94,6 +94,7 @@ class MailTest(TestCase):
             if failing:
                 raise failing.pop()
             self.answers.append((sender, answer))
+            return True
 
         self.orca.inbox = [message("a1", "status", thread=forwards["m1"], body="Yes"),
                            message("a2", "status", thread=forwards["m2"], body="Restart it")]
@@ -188,6 +189,16 @@ class MailTest(TestCase):
         self.assertEqual(self.store.list_decisions(), [])
         self.assertIn("finished", self.logs[-1])
         self.assertEqual(self.answers, [("ctx_worker", "Yes")])
+
+    def test_an_undelivered_answer_no_lease_took_stays_listed_until_one_does(self):
+        self.check(message("m1", "question"))
+        forward_id = self.store.list_decisions()[0].forward_id
+        self.orca.reply = lambda *args, **kwargs: (_ for _ in ()).throw(OrcaError("closed", "dispatch_inactive"))
+        self.check(message("a1", "status", thread=forward_id, body="Yes"), taken=False)
+        self.assertEqual([decision.answer for decision in self.store.list_decisions()], ["Yes"])
+        self.check()
+        self.assertEqual(self.store.list_decisions(), [])
+        self.assertEqual(self.answers, [("ctx_worker", "Yes")] * 2)
 
     def test_missing_orchestrator_tab_keeps_the_item_listed_until_it_appears(self):
         del self.orca.titles["term_orchestrator"]

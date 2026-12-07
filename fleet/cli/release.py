@@ -23,10 +23,9 @@ def release_ticket(c, number, reason):
     with advisor_lock(repo, number):
         with open_project(c.project.database) as store:
             leases = [lease for lease in store.list_leases() if lease.issue == number]
-        if not leases:
-            return {"issue": number, "released": []}
         find_ticket(c, number)
-        GitHub().comment(repo, number, f"Fleet release: {reason.strip()}")
+        if leases:
+            GitHub().comment(repo, number, f"Fleet release: {reason.strip()}")
         released = [lease.role for lease in leases if release(c.orca(lease.session.host), c.project, lease)]
         for field, value in (("step", reason.strip()), ("stage", QUEUED_STATE), ("status", "Todo")):
             c.tracking.write_card(repo, number, field, value)

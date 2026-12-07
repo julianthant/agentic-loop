@@ -66,3 +66,16 @@ class AskCommandTest(unittest.TestCase):
         code, out, err = self.invoke(Runner(ok({"messageId": "msg_1"})), "Merge?", **env)
         self.assertEqual((code, json.loads(out)["messageId"]), (0, "msg_1"))
         self.assertIn("No lease", err)
+
+    def test_a_remote_question_renews_the_lease_through_the_tracking_api(self):
+        env = {"FLEET_DB": "", "FLEET_REPO": "example/project", "FLEET_ISSUE": "13", "FLEET_ROLE": "coder",
+               "FLEET_DISPATCH_ID": "ctx_one", "FLEET_API_URL": "https://tracking.example",
+               "FLEET_API_TOKEN": "test-token"}
+        with patch("fleet.cli.track.urlopen") as open_url:
+            open_url.return_value.__enter__.return_value = io.StringIO("{}")
+            code, _, err = self.invoke(Runner(ok({"messageId": "msg_1"})), "Merge?", **env)
+        self.assertEqual((code, err), (0, ""))
+        request = open_url.call_args.args[0]
+        self.assertEqual(request.full_url, "https://tracking.example/api/leases?repo=example%2Fproject&number=13")
+        self.assertEqual(json.loads(request.data),
+                         {"action": "update", "role": "coder", "dispatch": "ctx_one", "terminal": "pane-one"})

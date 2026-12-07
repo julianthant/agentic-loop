@@ -37,7 +37,7 @@ def run(args):
         return 1
     role = os.environ.get("FLEET_ROLE")
     if args.issue and role and os.environ.get("FLEET_DISPATCH_ID"):
-        db = os.environ.get("FLEET_DB")
+        db = os.environ.get("FLEET_DB") or None
         update(Namespace(db=db, issue=args.issue, role=role, event=None))
     print(json.dumps({**receipt, "next": WAIT}))
     return 0

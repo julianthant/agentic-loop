@@ -77,8 +77,9 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answer
                         raise
                     log(f"fleet loop: mail {decision.message_id}: its sender has finished; answer not relayed")
                     undelivered = decision.answer
-                if answered and decision.kind == "question":
-                    answered(decision.sender, undelivered)
+                if answered and decision.kind == "question" and not answered(decision.sender, undelivered):
+                    log(f"fleet loop: mail {decision.message_id}: no lease took the answer; it waits for the next check")
+                    continue
                 store.resolve(decision.message_id)
             elif decision.forward_id is None:
                 orchestrator = orchestrator or orca.find_tab(tab)

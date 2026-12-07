@@ -17,7 +17,7 @@ from fleet.loop.run.closed import check_closed
 from fleet.loop.run.harness import interrupt, observations, ping_host, restart_unless_live
 from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
 from fleet.loop.run.jobs import Jobs
-from fleet.loop.run.questions import mail_job, waiting_sessions
+from fleet.loop.run.questions import awaiting_answer, mail_job, waiting_sessions
 from fleet.loop.run.release import release
 from fleet.loop.run.seating import dispatch_seat, seatable
 from fleet.loop.run.sweeps import check_sweep
@@ -212,6 +212,8 @@ class Loop:
         machine = self.machine
 
         def switch():
+            if self._awaiting(project, lease):
+                return
             actions.record_switch(self.accounts, project, lease, reason, seat, now, local=session.host == self.local_host)
             actions.restart(self.orcas[session.host], self.orcas[session.host], self.accounts, project, info, seat,
                             action, lease, run=self.run_id, machine=machine,
@@ -339,7 +341,10 @@ class Loop:
                        run=self.run_id, machine=self.machine,
                        tracking_url=self.tracking.url if host != self.local_host else None)
         return self._submit(key, partial(restart_unless_live, self.orcas[host], project, lease, self.accounts,
-                                         self.clock, work, self.machine["accounts"]))
+                                         self.clock, work, self.machine["accounts"], self._awaiting))
+
+    def _awaiting(self, project, lease):
+        return awaiting_answer(self.orcas.get(self.local_host), self.accounts.path, self.log, self.projects, project, lease)
 
     def _move(self, project, lease, info, reason, seats, accounts, now):
         record = {"repository": project.repository, "issue": lease.issue, "role": lease.role, "kind": "move",

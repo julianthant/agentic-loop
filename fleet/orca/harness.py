@@ -1,4 +1,64 @@
+import json
 from datetime import datetime, timezone
+from pathlib import Path
+
+from fleet.store import valid_model_id
+
+
+def reported_model(payload):
+    path = payload.get("transcript_path")
+    if isinstance(path, str) and path:
+        try:
+            transcript = Path(path)
+            if transcript.is_file():
+                with transcript.open("rb") as stream:
+                    for line in _recent_lines(stream):
+                        model = _record_model(line)
+                        if valid_model_id(model):
+                            return model
+        except (OSError, ValueError):
+            pass
+    model = payload.get("model")
+    return model if valid_model_id(model) else None
+
+
+def _recent_lines(stream):
+    offset = stream.seek(0, 2)
+    partial = []
+    while offset:
+        length = min(offset, 64 * 1024)
+        offset -= length
+        stream.seek(offset)
+        first, *lines = stream.read(length).split(b"\n")
+        if lines:
+            partial.append(lines.pop())
+            yield b"".join(reversed(partial))
+            yield from reversed(lines)
+            partial.clear()
+        partial.append(first)
+    yield b"".join(reversed(partial))
+
+
+def _record_model(line):
+    if b'"model"' not in line:
+        return None
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    payload = record.get("payload")
+    if isinstance(payload, dict):
+        if record.get("type") == "turn_context":
+            return payload.get("model")
+        if record.get("type") == "event_msg" and payload.get("type") == "thread_settings_applied":
+            settings = payload.get("thread_settings")
+            return settings.get("model") if isinstance(settings, dict) else None
+    if record.get("type") == "assistant" and not record.get("isSidechain"):
+        message = record.get("message")
+        return message.get("model") if isinstance(message, dict) else None
+    return None
 
 
 def read_harness(result, now):

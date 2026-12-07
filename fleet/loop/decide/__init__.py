@@ -39,14 +39,15 @@ class Action:
         return (self.issue, self.role, self.attempt)
 
 
-def decide(tickets, leases, now, *, generating_cap=None):
+def decide(tickets, leases, now, waiting=frozenset(), answered=frozenset(), *, generating_cap=None):
     tickets = list(tickets)
     closed = {ticket.issue for ticket in tickets if not ticket.open}
     actions = [_release_action(lease) for role in ("advisor", "reviewer", "coder")
                for lease in leases if lease.issue in closed and lease.role == role]
     open_tickets = {ticket.issue: ticket for ticket in tickets if ticket.open}
     leases = [lease for lease in leases if lease.issue in open_tickets]
-    live = {lease.issue for lease in leases if lease_occupied(lease.harness, lease.updated_at, now, DEAD_AGE)}
+    live = {lease.issue for lease in leases
+            if lease_occupied(lease.harness, lease.updated_at, now, DEAD_AGE) or waiting_on(lease, waiting)}
     busy_files = set().union(*(open_tickets[issue].ceiling_files for issue in live))
     coders = [lease for lease in leases if lease.role == "coder"]
     advisors_to_release = [lease for lease in leases
@@ -54,7 +55,7 @@ def decide(tickets, leases, now, *, generating_cap=None):
     closing_advisors = {lease.issue for lease in advisors_to_release}
     actions += [_release_action(lease) for lease in advisors_to_release]
     actions += [action for lease in coders if lease.issue not in closing_advisors
-                if (action := _coder_action(open_tickets[lease.issue], lease, now, generating_cap))]
+                if (action := _coder_action(open_tickets[lease.issue], lease, now, waiting, answered, generating_cap))]
     taken = live | {lease.issue for lease in coders}
     for issue, ticket in sorted(open_tickets.items()):
         if _ready(ticket, taken, busy_files):
@@ -78,13 +79,21 @@ def held_or_nonwork(ticket):
     return ticket.type not in TICKET_TYPES or HOLD_LABEL in ticket.labels or ticket.agent_state == HOLD_STATE
 
 
-def _coder_action(ticket, lease, now, generating_cap):
+def _coder_action(ticket, lease, now, waiting, answered, generating_cap):
     if held_or_nonwork(ticket):
         return _release_action(lease)
+    if lease.issue in answered:
+        return Action("restart", lease.issue, lease.role, lease.restarts + 1, lease.session.tier)
+    if waiting_on(lease, waiting):
+        return None
     kind = liveness_action(lease, now, PROMPT_AGE, DEAD_AGE, generating_cap)
     if kind is None:
         return None
     return Action(kind, lease.issue, lease.role, lease.restarts + (kind == "restart"), lease.session.tier)
+
+
+def waiting_on(lease, waiting):
+    return bool({lease.session.dispatch, lease.session.terminal} & waiting)
 
 
 def _release_action(lease):

@@ -102,6 +102,25 @@ class DecideTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertActions(coding, [row], expected)
 
+    def test_a_session_waiting_on_its_question_keeps_its_lease(self):
+        coding = [ticket(card="Coding")]
+        waiting = {SESSION.dispatch}
+        for age in (10 * MINUTE, 15 * MINUTE, 3 * 60 * MINUTE):
+            with self.subTest(age=age):
+                self.assertEqual(decide(coding, [lease(age=age)], NOW, waiting), [])
+        by_terminal = decide(coding, [lease(age=20 * MINUTE)], NOW, {SESSION.terminal})
+        self.assertEqual(by_terminal, [])
+        other = decide(coding, [lease(age=20 * MINUTE)], NOW, {"dispatch-two"})
+        self.assertEqual(other, [Action("restart", 1, "coder", 1, "normal")])
+
+    def test_an_answer_for_an_ended_session_restarts_it_at_once(self):
+        fresh = [lease(age=MINUTE)]
+        restart = [Action("restart", 1, "coder", 1, "normal")]
+        self.assertEqual(decide([ticket(card="Coding")], fresh, NOW, {SESSION.dispatch}, {1}), restart)
+        self.assertEqual(decide([ticket(card="Coding")], fresh, NOW, frozenset(), {2}), [])
+        held = decide([ticket(card="Coding", agent_state="Needs you")], fresh, NOW, frozenset(), {1})
+        self.assertEqual(held, [Action("release", 1, "coder", 0, "normal")])
+
     def test_restarts_never_change_the_tier(self):
         dead = 15 * MINUTE
         cases = (("normal", 0, None, None), ("normal", 2, None, None), ("normal", 2, "abc", "abc"),

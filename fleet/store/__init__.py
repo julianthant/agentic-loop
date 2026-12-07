@@ -1,3 +1,4 @@
+import re
 import sqlite3
 from contextlib import closing, contextmanager
 from math import isfinite
@@ -19,6 +20,7 @@ from .authors import (
     write_head_author as write_head_author,
 )
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
+from .questions import QUESTIONS_SCHEMA
 from .seats import LEASE_SEAT_SCHEMA, displaced, prior_matches
 
 from .leases import (
@@ -108,17 +110,30 @@ CODER_ROUTES_SCHEMA = (
     BEGIN DELETE FROM confirmed_coder_routes WHERE issue = OLD.issue; END""",
 )
 
+def valid_model_id(model):
+    return isinstance(model, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}", model) is not None
+
+
 def validate_lease_event(event):
     if not isinstance(event, dict):
         raise ValueError("Expected a lifecycle event object")
+    model = event.get("model")
+    if model is not None and not valid_model_id(model):
+        raise ValueError("Expected a model identifier or null")
+    session_id = event.get("session_id")
+    if session_id is not None and (not isinstance(session_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session_id)):
+        raise ValueError("Expected a valid session identifier or null")
+    if model is not None and not valid_model_id(session_id):
+        raise ValueError("A model observation needs its session identifier")
+    fields = event.keys() - {"model", "session_id"}
     kind = event.get("kind")
-    if kind in ("prompt", "stop") and event.keys() == {"kind"}:
+    if kind in ("prompt", "stop") and fields == {"kind"}:
         return event
     ident = event.get("id")
     if isinstance(ident, str) and 0 < len(ident) <= 256 and "\x00" not in ident:
-        if kind == "tool-end" and event.keys() == {"kind", "id"}:
+        if kind == "tool-end" and fields == {"kind", "id"}:
             return event
-        if kind == "tool-start" and event.keys() == {"kind", "id", "timeout"}:
+        if kind == "tool-start" and fields == {"kind", "id", "timeout"}:
             timeout = event["timeout"]
             if type(timeout) in (int, float) and 0 < timeout <= 2**31 and isfinite(timeout):
                 return event
@@ -188,7 +203,7 @@ def open_project(path, *, clock=time, accounts=None):
                                    "escalated_at REAL", "tier_started_at REAL"):
                         connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
                 for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA,
-                                  *LEASE_SEAT_SCHEMA):
+                                  *QUESTIONS_SCHEMA, *LEASE_SEAT_SCHEMA):
                     connection.execute(statement)
                 unconfirmed = connection.execute(
                     """SELECT issue, account, route FROM leases WHERE role = 'coder' AND account != ''

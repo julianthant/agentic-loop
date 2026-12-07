@@ -213,17 +213,17 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
 
 
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None,
-                 fenced=lambda: True):
+                 answers=(), fenced=lambda: True):
     path = orca.ensure_worktree(repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
     remote = seat.host != machine["accounts"].get("local_host", "local")
     return launch_with_base(
         orca, accounts, machine, seat, run=run, worktree=path,
-        brief=worker_brief(project, info, restarted=action.kind == "restart", remote_worktree=path if remote else None),
+        brief=worker_brief(project, info, restarted=action.kind == "restart", answers=answers,
+                           remote_worktree=path if remote else None),
         title=f"#{info.issue} coder", request=key, occupant=(str(Path(project.database).absolute()), info.issue, "coder"),
         environment=lease_environment(project.repository, info.issue, "coder", project.database,
                                       remote_worktree=path if remote else None, tracking_url=tracking_url),
-        prepare=(lambda: worktree_head(orca, path) if fenced() else None) if action.role == "coder" else None,
-    )
+        prepare=(lambda: worktree_head(orca, path) if fenced() else None) if action.role == "coder" else None)
 
 
 def start(tracking, orca, accounts, project, info, seat, action, *, run, machine):
@@ -291,8 +291,10 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
                         account.key.host, account.key.account, account.key.agent):
                     raise AccountHeld("the chosen account just reached its limit; the retry picks another")
     request = request_key(project, action, lease=lease)
+    with open_project(project.database, accounts=machine["accounts"]) as store:
+        answers = [answer for _, answer in store.freeze_brief(lease, request)]
     launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,
-                     tracking_url=tracking_url)
+                     tracking_url=tracking_url, answers=answers)
     try:
         session, base = launch(fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
         stopped_first = False
@@ -302,10 +304,10 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
             raise
         session, base = launch(fenced=lambda: old.host == seat.host)
     with open_project(project.database, accounts=machine["accounts"]) as store:
+        store.bind_launch(request, session.dispatch)
         transferred = store.restart_session(lease, session, managed=session.route.startswith(MANAGED_LEASE_ROUTES))
-        already_accepted = not transferred and any(
-            row.issue == lease.issue and row.role == lease.role and row.session == session for row in store.list_leases()
-        )
+        already_accepted = not transferred and any((row.issue, row.role, row.session) == (lease.issue, lease.role, session)
+                                                   for row in store.list_leases())
     if not transferred and not already_accepted:
         stop_reserved_worker(orca, accounts, request, session.dispatch, session.terminal)
         raise RuntimeError("the lease changed before the restart could finish")

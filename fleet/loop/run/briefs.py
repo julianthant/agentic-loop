@@ -9,7 +9,7 @@ def handoff_path(root, issue, role):
     return Path(root) / "roadmap" / "tickets" / str(issue) / f"handoff-{role}.md"
 
 
-def worker_brief(project, info, *, restarted, remote_worktree=None):
+def worker_brief(project, info, *, restarted, remote_worktree=None, answers=()):
     root = Path(remote_worktree) if remote_worktree else project.root
     progress = root / "roadmap" / "tickets" / str(info.issue) / "progress.md"
     lines = [
@@ -25,6 +25,10 @@ def worker_brief(project, info, *, restarted, remote_worktree=None):
         handoff = handoff_path(root, info.issue, "coder")
         lines.append(f"A session before you stopped: read {handoff} if it exists, then {progress}, "
                      "and continue from its next step.")
+    if answers:
+        lines.append("It asked the orchestrator and ended before the answer came. Act on the answers below in order, "
+                     "then run fleet track to set your card's stage and step back to the work you resume.")
+        lines += [f"\nAnswer {number}:\n{answer}" for number, answer in enumerate(answers, 1)]
     return "\n".join(lines)
 
 

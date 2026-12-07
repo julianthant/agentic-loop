@@ -14,7 +14,7 @@ FAILURE = re.compile(
     re.IGNORECASE,
 )
 TEST_FAILURE = re.compile(
-    r"^(?:FAIL|ERROR)\b|\bFAILED\b|^Traceback\b|^\w+(?:Error|Exception)\b|^--- FAIL|\bnpm ERR!|^panic:",
+    r"^\s*(?:FAIL|ERROR)\b|\bFAILED\b|^\s*Traceback\b|^\w+(?:Error|Exception)\b|^\s*--- FAIL|\bnpm ERR!|^panic:",
 )
 STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ")
 LIMIT = 40
@@ -29,10 +29,10 @@ def failure_lines(log):
         if size > LOG_LIMIT:
             break
         line = ANSI.sub("", raw.decode("utf-8", errors="replace")).rstrip("\r\n")
-        if not FAILURE.search(line):
-            continue
         text = STAMP.sub("", line)
         rank = 0 if text.startswith("##[error]") else 1 if TEST_FAILURE.search(text) else 2
+        if rank == 2 and not FAILURE.search(line):
+            continue
         if len(ranked[rank]) < LIMIT:
             ranked[rank].append([position, rank, line])
     return sorted(entry for entries in ranked for entry in entries)

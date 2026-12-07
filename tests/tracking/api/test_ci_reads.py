@@ -81,8 +81,8 @@ class CIReadsTest(TestCase):
         status, report = self.request(f"/api/ci-errors?repo={REPO}&sha={SHA[:7]}")
 
         self.assertEqual(status, 200)
-        self.assertEqual({key: report[key] for key in ("pending", "total", "next", "incomplete")},
-                         {"pending": 0, "total": 1, "next": None, "incomplete": []})
+        self.assertEqual({key: report[key] for key in ("pending", "next", "incomplete")},
+                         {"pending": 0, "next": None, "incomplete": []})
         [job] = report["jobs"]
         self.assertEqual({key: job[key] for key in ("run_id", "run", "job_id", "name", "conclusion", "error")},
                          {"run_id": 71, "run": "CI", "job_id": 85, "name": "checks", "conclusion": "failure",
@@ -117,7 +117,7 @@ class CIReadsTest(TestCase):
     def test_ci_errors_report_unfinished_runs_and_reject_a_bad_sha(self):
         self.poller._projects[REPO].publish(runs=Sample({71: RUN | {"status": "in_progress", "conclusion": None}}, 100))
         self.assertEqual(self.request(f"/api/ci-errors?repo={REPO}&sha={SHA[:7]}")[1]["pending"], 1)
-        for query in ("sha=xyz", "", f"sha={SHA}&from=x"):
+        for query in ("sha=xyz", "", f"sha={SHA}&after=x"):
             self.assertEqual(self.request(f"/api/ci-errors?repo={REPO}&{query}".rstrip("&"))[0], 400)
         self.rest.assert_not_called()
 
@@ -137,23 +137,40 @@ class CIReadsTest(TestCase):
         self.assertEqual(self.request(f"/api/ci-errors?repo={REPO}&sha={'d' * 7}")[1]["incomplete"],
                          ["no run for this short SHA among the recent runs; pass the full SHA"])
 
-    def test_ci_errors_continue_from_a_job_index_and_stop_at_the_time_budget(self):
+    def test_ci_errors_continue_after_a_stable_cursor_and_stop_at_the_time_budget(self):
         many = [JOBS[1] | {"id": 100 + number, "name": f"shard {number}"} for number in range(12)]
         self.rest.side_effect = lambda path, tag: (
             Response(200, {}, RUN) if path.endswith("/runs/71") else
-            Response(200, {}, {"jobs": many}) if "/jobs" in path else Response(200, {}, []))
+            Response(200, {}, {"jobs": list(many)}) if "/jobs" in path else Response(200, {}, []))
         self.opener.open.side_effect = lambda request, timeout: reply(b"FAIL: case")
         path = f"/api/ci-errors?repo={REPO}&sha={SHA[:7]}"
 
         first = self.request(path)[1]
-        rest = self.request(path + "&from=10")[1]
+        del many[0]
+        rest = self.request(path + "&after=" + first["next"])[1]
+        with patch("fleet.tracking.api.ci_errors.monotonic", iter([0, 0, 0, 50]).__next__):
+            slow = self.request(path + "&after=71:102")[1]
         with patch("fleet.tracking.api.ci_errors.monotonic", iter([0, 50]).__next__):
-            slow = self.request(path + "&from=3")[1]
+            late = self.request(path)[1]
 
-        self.assertEqual((len(first["jobs"]), first["total"], first["next"]), (10, 12, 10))
+        self.assertEqual((len(first["jobs"]), first["next"]), (10, "71:109"))
         self.assertEqual([job["name"] for job in rest["jobs"]], ["shard 10", "shard 11"])
         self.assertIsNone(rest["next"])
-        self.assertEqual(([job["name"] for job in slow["jobs"]], slow["next"]), (["shard 3"], 4))
+        self.assertEqual(([job["name"] for job in slow["jobs"]], slow["next"]), (["shard 3"], "71:103"))
+        self.assertEqual((late["jobs"], late["next"]), ([], "0:0"))
+        self.assertIn("the time budget ran out before any job was read; continue to retry", late["incomplete"])
+        self.assertEqual(self.request(path + "&after=0:0")[0], 200)
+
+    def test_a_bare_test_failure_survives_repeated_annotation_errors(self):
+        log = "\n".join(["2026-12-07T00:09:51.3917043Z ##[error]Process completed with exit code 1."] * 45
+                        + ["2026-12-07T00:09:52.0000000Z  FAIL  tests/unit.test.ts"])
+        self.rest.side_effect = [Response(200, {}, RUN), Response(200, {}, {"jobs": JOBS}),
+                                 Response(200, {}, ANNOTATIONS)]
+        self.opener.open.side_effect = [reply(log.encode())]
+
+        [job] = self.request(f"/api/ci-errors?repo={REPO}&sha={SHA[:7]}")[1]["jobs"]
+
+        self.assertEqual(job["errors"], [".github:37: Process completed with exit code 1.", " FAIL  tests/unit.test.ts"])
 
     def test_ci_errors_name_a_failed_job_list_refresh(self):
         self.rest.side_effect = [Response(200, {}, RUN), Response(200, {}, {"jobs": JOBS}), Response(200, {}, []),
@@ -180,13 +197,23 @@ class CIReadsTest(TestCase):
         self.assertEqual(job["errors"], [".github:37: Process completed with exit code 1."])
         self.assertEqual(self.rest.call_args.args[0], f"{ROOT}/check-runs/85/annotations?per_page=100&page=2")
 
+    def test_annotations_report_ten_full_pages_without_enough_failures(self):
+        self.rest.side_effect = [Response(200, {}, RUN), Response(200, {}, {"jobs": JOBS}),
+                                 *[Response(200, {}, [ANNOTATIONS[0]] * 100)] * 10]
+        self.opener.open.side_effect = [reply(b"FAIL: case")]
+
+        [job] = self.request(f"/api/ci-errors?repo={REPO}&sha={SHA[:7]}")[1]["jobs"]
+
+        self.assertEqual(job["errors"], ["FAIL: case"])
+        self.assertEqual(job["error"], "annotations: more than 1,000 read without enough failures")
+
     def test_artifacts_list_a_runs_artifacts(self):
         artifact = {"id": 9, "name": "trace", "size_in_bytes": 120, "expired": False}
         self.rest.side_effect = [Response(200, {}, {"total_count": 1, "artifacts": [artifact]})]
 
         status, sample = self.request(f"/api/artifacts?repo={REPO}&number=71")
 
-        self.assertEqual((status, sample["data"]), (200, [artifact]))
+        self.assertEqual((status, sample["data"]), (200, {"artifacts": [artifact], "truncated": False}))
         self.assertEqual(self.rest.call_args.args[0], f"{ROOT}/actions/runs/71/artifacts?per_page=100&page=1")
 
     def test_artifacts_filter_by_name_and_read_later_pages(self):
@@ -198,8 +225,8 @@ class CIReadsTest(TestCase):
         named = self.request(f"/api/artifacts?repo={REPO}&number=71&name=trace")[1]
         listed = self.request(f"/api/artifacts?repo={REPO}&number=72")[1]
 
-        self.assertEqual(named["data"], [artifact])
-        self.assertEqual(len(listed["data"]), 101)
+        self.assertEqual(named["data"], {"artifacts": [artifact], "truncated": False})
+        self.assertEqual(len(listed["data"]["artifacts"]), 101)
         self.assertEqual([call.args[0] for call in self.rest.call_args_list], [
             f"{ROOT}/actions/runs/71/artifacts?per_page=100&page=1&name=trace",
             f"{ROOT}/actions/runs/72/artifacts?per_page=100&page=1",

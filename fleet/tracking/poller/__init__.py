@@ -5,7 +5,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from http.client import HTTPException
 from threading import Lock, Thread
-from time import time
+from time import monotonic, time
 
 from .cards import CardScan
 from .details import CARD_FIELD, IssueDetails
@@ -46,6 +46,8 @@ class ProjectPoll:
         self.reads = RepositoryReads(project, transport, quota)
         self.demand = RepositoryReads(project, transport, quota)
         self.demand_lock = Lock()
+        self.ci = RepositoryReads(project, transport, quota)
+        self.ci_lock = Lock()
         self.lookup = IssueLookup(RepositoryReads(project, transport, quota), clock, STALE_AFTER)
         self.job_samples = OrderedDict()
         self.log_samples = OrderedDict()
@@ -123,36 +125,43 @@ class Poller:
         with project.demand_lock:
             return project.demand.comments(number)
 
-    def jobs(self, repository, run_id):
+    def jobs(self, repository, run_id, deadline=None):
         project = self._projects[repository]
-        return self._job_sample(project, project.job_samples, run_id, project.demand.jobs)
+        return self._job_sample(project, project.job_samples, run_id, project.ci.jobs, deadline=deadline)
 
-    def job_errors(self, repository, job_id, *, ranked=False):
+    def job_errors(self, repository, job_id, *, ranked=False, deadline=None):
         project = self._projects[repository]
-        sample = self._job_sample(project, project.log_samples, job_id, project.demand.job_errors, once=True)
-        entries = sample["data"] or []
+        sample = self._job_sample(project, project.log_samples, job_id, project.ci.job_errors, once=True,
+                                  deadline=deadline)
+        if sample["data"] is None:
+            return sample
         if ranked:
-            entries = sorted(entries, key=lambda entry: (entry[1], entry[0]))
-        return sample | {"data": None if sample["data"] is None else [line for _, _, line in entries][:40]}
+            return sample | {"data": [line for _, _, line in sorted(sample["data"], key=lambda row: (row[1], row[0]))]}
+        return sample | {"data": [line for _, _, line in sample["data"]][:40]}
 
-    def annotations(self, repository, job_id):
+    def annotations(self, repository, job_id, deadline=None):
         project = self._projects[repository]
-        return self._job_sample(project, project.annotation_samples, job_id, project.demand.annotations, once=True)
+        return self._job_sample(project, project.annotation_samples, job_id, project.ci.annotations, once=True,
+                                deadline=deadline)
 
     def artifacts(self, repository, run_id, name=None):
         project = self._projects[repository]
         return self._job_sample(project, project.artifact_samples, (run_id, name),
-                                lambda key: project.demand.artifacts(*key))
+                                lambda key: project.ci.artifacts(*key))
 
-    def commit_runs(self, repository, sha):
+    def commit_runs(self, repository, sha, deadline=None):
         project = self._projects[repository]
-        return self._job_sample(project, project.commit_samples, sha, project.demand.commit_runs)
+        return self._job_sample(project, project.commit_samples, sha, project.ci.commit_runs, deadline=deadline)
 
     def artifact(self, repository, artifact_id):
-        return self._projects[repository].demand.artifact(artifact_id)
+        return self._projects[repository].ci.artifact(artifact_id)
 
-    def _job_sample(self, project, samples, number, read, *, once=False):
-        with project.demand_lock:
+    def _job_sample(self, project, samples, number, read, *, once=False, deadline=None):
+        wait = -1 if deadline is None else max(0, deadline - monotonic())
+        if not project.ci_lock.acquire(timeout=wait):
+            return replace(samples.get(number, Sample()), error="time budget reached waiting for another CI read").snapshot(
+                self._clock())
+        try:
             before = samples.get(number, Sample())
             if once and before.last_good_at is not None:
                 samples.move_to_end(number)
@@ -167,6 +176,8 @@ class Poller:
             if len(samples) > 128:
                 samples.popitem(last=False)
             return sample.snapshot(self._clock())
+        finally:
+            project.ci_lock.release()
 
     def card_field(self, item, field):
         return self._quota.request("graphql", lambda: self._transport.graphql(

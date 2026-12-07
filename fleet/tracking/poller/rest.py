@@ -134,7 +134,8 @@ class RepositoryReads:
         return reply.data
 
     def commit_runs(self, sha):
-        return {row["id"]: row for row in self._rows("actions/runs", key="workflow_runs", max_pages=1, head_sha=sha)}
+        rows = self._rows("actions/runs", key="workflow_runs", max_pages=10, head_sha=sha)
+        return {"runs": {row["id"]: row for row in rows}, "truncated": len(rows) >= 1000}
 
     def annotations(self, job_id, wanted=20, max_pages=10):
         found, page = [], 1
@@ -145,12 +146,13 @@ class RepositoryReads:
                 raise PollUnavailable("GitHub REST returned an invalid list for annotations")
             found.extend(row for row in batch if row.get("annotation_level") == "failure")
             if len(found) >= wanted or len(batch) < 100 or page == max_pages:
-                return found[:wanted]
+                return {"failures": found[:wanted], "truncated": len(found) < wanted and len(batch) == 100}
             page += 1
 
     def artifacts(self, run_id, name=None):
-        return self._rows(f"actions/runs/{run_id}/artifacts", key="artifacts", max_pages=10,
+        rows = self._rows(f"actions/runs/{run_id}/artifacts", key="artifacts", max_pages=10,
                           **({"name": name} if name else {}))
+        return {"artifacts": rows, "truncated": len(rows) >= 1000}
 
     def artifact(self, artifact_id):
         path = f"{self._root}/actions/artifacts/{artifact_id}/zip"

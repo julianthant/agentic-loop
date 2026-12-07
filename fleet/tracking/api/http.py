@@ -16,7 +16,7 @@ from fleet.store.accounts import AccountsStoreError
 from fleet.tracking.poller.quota import PollUnavailable
 
 from .checks import check_result
-from .ci_errors import artifact_name, ci_errors, commit_sha, start_index
+from .ci_errors import artifact_name, ci_errors, commit_sha, cursor
 from .events import Observer
 from .leases import write_lease
 from .state import APIError
@@ -24,7 +24,7 @@ from .test_slots import write_test_slot
 
 JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
 PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", "ci-errors", "artifact", *JOB_READS}
-QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha", "from"},
+QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha", "after"},
            "artifacts": {"repo", "number", "name"}}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slots"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
@@ -218,7 +218,7 @@ def make_server(address, tracking, *, token=None, host_names=()):
             if route == "ci-errors" and repo:
                 tracking.project(repo)
                 return self.send_json(ci_errors(tracking.poller, repo, commit_sha(params.get("sha")),
-                                                start_index(params.get("from"))))
+                                                cursor(params.get("after"))))
             if route == "artifacts" and repo:
                 tracking.project(repo)
                 return self.send_json(tracking.poller.artifacts(repo, issue_number(raw_number, "Run ID"),

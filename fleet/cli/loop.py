@@ -1,5 +1,3 @@
-"""Run the fleet loop in the current tab for the given project checkouts."""
-
 import os
 import sys
 from pathlib import Path
@@ -54,8 +52,8 @@ def run(args):
         print("fleet loop: start the loop in an Orca terminal", file=sys.stderr)
         return 1
     local = Orca(environment="local")
-    orcas = {name: Orca(**orca_target(machine, name)) for project in projects for name in project.hosts
-             if name != local_host}
+    targets = {name: orca_target(machine, name) for project in projects for name in project.hosts}
+    orcas = {name: Orca(**target) for name, target in targets.items() if name != local_host}
     orcas[local_host] = local
     accounts = AccountsStore(directory / "accounts.sqlite3")
     try:
@@ -67,8 +65,16 @@ def run(args):
         local.rename_tab(handle, TAB_TITLE)
     except OrcaError as error:
         print(f"fleet loop: could not title the tab: {error}", file=sys.stderr)
+
+    def read_machine():
+        current = load_machine()
+        if (current["accounts"].get("local_host", "local") != local_host
+                or any(orca_target(current, name) != target for name, target in targets.items())):
+            raise ConfigError("changing the loop's bound hosts requires a restart")
+        return current
+
     loop = Loop(projects, TrackingClient(args.tracking, os.environ.get("FLEET_API_TOKEN")), orcas,
-                accounts, machine, run=run_id, paused=args.paused or machine["paused"])
+                accounts, machine, run=run_id, paused=args.paused, read_machine=read_machine)
     try:
         loop.run(Event())
     except KeyboardInterrupt:

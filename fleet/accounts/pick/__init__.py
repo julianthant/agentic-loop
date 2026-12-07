@@ -63,6 +63,8 @@ def pick_seat(
         (lease.session.route.split("/")[0], lease.session.account, model_family(lease.session.route))
         for lease in live
     )
+    reached = {(lease.session.route.split("/")[0], lease.session.account) for lease in live
+               if lease.session.dispatch == "pending" and lease.started_at == now}
     candidates = [account for account in accounts if host is None or account.key.host == host]
     limits = limits or {}
     reasons = []
@@ -71,7 +73,7 @@ def pick_seat(
             reasons.append(f"{route}: UI requires a Claude route")
             continue
         seat, effective, blockers = _pick_account(
-            route, candidates, sessions, family_sessions, limits, now, blocked_models,
+            route, candidates, sessions, family_sessions, limits, now, blocked_models, reached,
         )
         if seat is not None:
             return SeatPick(effective, seat)
@@ -174,7 +176,7 @@ def _session_limit(rule, agent, account_name, family, sessions, family_sessions)
     return len(sessions[agent, account_name]), limit
 
 
-def _pick_account(route, accounts, sessions, family_sessions, limits, now, blocked_models):
+def _pick_account(route, accounts, sessions, family_sessions, limits, now, blocked_models, reached):
     agent = route.split("/")[0]
     free = []
     blockers = []
@@ -219,16 +221,16 @@ def _pick_account(route, accounts, sessions, family_sessions, limits, now, block
              if window.resets_at is None or now < window.resets_at),
             default=0,
         )
-        free.append((count, used, key, effective))
+        free.append(((agent, key.account) in reached, count, used, key, effective))
     if free:
-        _, _, seat, effective = min(free, key=_spread_order)
+        *_, seat, effective = min(free, key=_spread_order)
         return seat, effective, ""
     return None, None, ", ".join(dict.fromkeys(blockers)) or "no configured account"
 
 
 def _spread_order(candidate):
-    count, used = candidate[:2]
-    return count > 0, (count + 1) / max(100 - used, 1), count, used
+    reached, count, used = candidate[:3]
+    return reached, (count + 1) / max(100 - used, 1), count, used
 
 
 def _weight(weights, route):

@@ -111,7 +111,7 @@ class LoopCase(unittest.TestCase):
         with open_project(self.project.database) as store:
             return store.list_leases()
 
-    def open_lease(self, *, host="mac", age, issue=1):
-        session = LeaseSession(f"ctx_old_{issue}", f"term_old_{issue}", host, f"acct-{host}", ROUTE, "normal")
+    def open_lease(self, *, host="mac", age, issue=1, account=None):
+        session = LeaseSession(f"ctx_old_{issue}", f"term_old_{issue}", host, account or f"acct-{host}", ROUTE, "normal")
         with open_project(self.project.database, clock=lambda: self.clock.now - age) as store:
             store.open_lease(issue, "coder", repository=REPO, stage="Coding", session=session)

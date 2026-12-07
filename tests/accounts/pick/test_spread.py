@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -56,6 +57,16 @@ class BatchSpreadTests(unittest.TestCase):
         limits = {name: {"sessions": 10} for name in ("fresh", "low")}
         _, spread = batch([account("fresh", used=0), account("low", used=90)], 6, limits)
         self.assertEqual(spread, {"fresh": 5, "low": 1})
+
+    def test_an_in_flight_start_from_an_earlier_sweep_does_not_count_as_this_batch_turn(self):
+        accounts = [account("fresh", used=0), account("low", used=90)]
+        limits = {name: {"sessions": 10} for name in ("fresh", "low")}
+        earlier = pick_seat("normal", "backend", "coder", DEFAULT_TIERS, accounts, [], now=NOW, limits=limits)
+        leases = [replace(seat_lease(0, earlier), started_at=NOW - 30)]
+        picks = [pick_seat("normal", "backend", "coder", DEFAULT_TIERS, accounts, leases, now=NOW, limits=limits)]
+        leases.append(seat_lease(1, picks[0]))
+        picks.append(pick_seat("normal", "backend", "coder", DEFAULT_TIERS, accounts, leases, now=NOW, limits=limits))
+        self.assertEqual([pick.account.account for pick in picks], ["fresh", "low"])
 
 
 class FailingReadTests(unittest.TestCase):

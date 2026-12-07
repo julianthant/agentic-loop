@@ -72,10 +72,12 @@ class RestartSpreadTest(LoopCase):
         seen = time()
         self.accounts.record_pass({MAC: UsageReading(seen, (UsageWindow("session", 0, None),)),
                                    MAC_2: UsageReading(seen, (UsageWindow("session", 90, None),))}, now=self.clock.now)
-        self.tracking.rows = [row(issue, status="In Progress") for issue in range(1, 7)]
+        self.tracking.rows = [row(issue, status="In Progress") for issue in range(1, 8)]
         for issue in range(1, 7):
             self.open_lease(age=16 * 60, issue=issue)
+        self.open_lease(age=60, issue=7, account="acct-mac-2")
         restarts = [action for action in self.check()["actions"] if action["kind"] == "restart"]
         self.assertEqual(len(restarts), 6)
-        self.assertEqual(Counter(lease.session.account for lease in self.leases()), {"acct-mac": 5, "acct-mac-2": 1})
-        self.assertEqual(sum(1 for name, _ in self.orcas["mac"].calls if name == "start_worker"), 6)
+        started = [fields["account"] for name, fields in self.orcas["mac"].calls if name == "start_worker"]
+        self.assertEqual(len(started), 6)
+        self.assertEqual(Counter(started), {"acct-mac": 5, "acct-mac-2": 1})

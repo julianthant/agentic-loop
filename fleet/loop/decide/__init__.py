@@ -39,7 +39,8 @@ class Action:
         return (self.issue, self.role, self.attempt)
 
 
-def decide(tickets, leases, now, waiting=frozenset(), answered=frozenset(), *, generating_cap=None):
+def decide(tickets, leases, now, waiting=frozenset(), answered=frozenset(), *, generating_cap=None,
+           linked=frozenset()):
     tickets = list(tickets)
     closed = {ticket.issue for ticket in tickets if not ticket.open}
     actions = [_release_action(lease) for role in ("advisor", "reviewer", "coder")
@@ -51,11 +52,12 @@ def decide(tickets, leases, now, waiting=frozenset(), answered=frozenset(), *, g
     busy_files = set().union(*(open_tickets[issue].ceiling_files for issue in live))
     coders = [lease for lease in leases if lease.role == "coder"]
     advisors_to_release = [lease for lease in leases
-                           if lease.role == "advisor" and held_or_nonwork(open_tickets[lease.issue])]
+                           if lease.role == "advisor" and held_or_nonwork(open_tickets[lease.issue], linked)]
     closing_advisors = {lease.issue for lease in advisors_to_release}
     actions += [_release_action(lease) for lease in advisors_to_release]
     actions += [action for lease in coders if lease.issue not in closing_advisors
-                if (action := _coder_action(open_tickets[lease.issue], lease, now, waiting, answered, generating_cap))]
+                if (action := _coder_action(open_tickets[lease.issue], lease, now, waiting, answered, generating_cap,
+                                                   linked))]
     taken = live | {lease.issue for lease in coders}
     for issue, ticket in sorted(open_tickets.items()):
         if _ready(ticket, taken, busy_files):
@@ -75,12 +77,19 @@ def _ready(ticket, taken, busy_files):
     )
 
 
-def held_or_nonwork(ticket):
-    return ticket.type not in TICKET_TYPES or HOLD_LABEL in ticket.labels or ticket.agent_state == HOLD_STATE
+def held_or_nonwork(ticket, linked=frozenset()):
+    return (ticket.type not in TICKET_TYPES or HOLD_LABEL in ticket.labels
+            or ticket.agent_state == HOLD_STATE and ticket.issue not in linked)
 
 
-def _coder_action(ticket, lease, now, waiting, answered, generating_cap):
-    if held_or_nonwork(ticket):
+def release_reason(ticket):
+    if not ticket.open or ticket.type not in TICKET_TYPES or HOLD_LABEL in ticket.labels:
+        return "hold"
+    return "needs you" if ticket.agent_state == HOLD_STATE else None
+
+
+def _coder_action(ticket, lease, now, waiting, answered, generating_cap, linked):
+    if held_or_nonwork(ticket, linked):
         return _release_action(lease)
     if lease.issue in answered:
         return Action("restart", lease.issue, lease.role, lease.restarts + 1, lease.session.tier)

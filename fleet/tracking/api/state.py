@@ -1,6 +1,6 @@
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from threading import Lock
+from threading import Lock, local
 from time import time
 
 from fleet.config.machine import WSL_HOST
@@ -47,6 +47,7 @@ class Tracking:
         self.lease_locks = {repo: Lock() for repo in self.projects}
         self._check_locks = {kind: Lock() for kind in ("loop",)}
         self.card_writer = card_writer
+        self._card_mutation, self._card_mutation_lock = local(), Lock()
         self.accounts = AccountsStore(accounts_database) if accounts_database is not None else None
         self.decisions = DecisionsStore(accounts_database) if accounts_database is not None else None
         self.event_logs = {repo: ProjectEvents(project.database, repo) for repo, project in self.projects.items()}
@@ -75,14 +76,14 @@ class Tracking:
         with open_project(self.project(repo).database) as store:
             return [asdict(lease) for lease in store.list_leases()]
 
-    def issue(self, repo, number, *, comments=True):
+    def issue(self, repo, number, *, comments=True, fresh=False):
         self.project(repo)
         sources = self.poller.snapshot(repo)
         sample = sources["issues"]
         row = (sample["data"] or {}).get(number)
         details = (sources["issue_details"]["data"] or {}).get(number)
         tracked = row is not None
-        if not tracked or details is None:
+        if fresh or not tracked or details is None:
             found = self.poller.issue(repo, number)
             if found is None:
                 raise APIError(404, "Unknown issue")
@@ -119,17 +120,39 @@ class Tracking:
         public_details = {key: value for key, value in details.items() if key not in {"card_revision", "cards"}}
         return row | public_details | {"card": card, "leases": leases, "pull_request": pull}
 
-    def write_card(self, repo, number, field, value):
+    def _write_card_field(self, card_id, field, value):
+        writer = self.card_writer
+        mutate = getattr(writer, "_mutate", None)
+        self._card_mutation.attempted = mutate is None
+        if mutate is not None:
+            with self._card_mutation_lock:
+                if not getattr(writer, "_mutation_tracked", False):
+                    def tracked(*args, **kwargs):
+                        self._card_mutation.attempted = True
+                        return mutate(*args, **kwargs)
+                    writer._mutate, writer._mutation_tracked = tracked, True
+        writer(card_id, field, value)
+
+    def write_card(self, repo, number, field, value, *, before=None, after=None):
         if self.card_writer is None:
             raise APIError(503, "Card writer unavailable")
         with self.cards.lock_for(repo, number):
             card = self.issue(repo, number, comments=False)["data"]["card"]
             if card is None:
                 raise APIError(404, "Issue has no active project card")
+            undo = before(card) if before is not None else None
             try:
-                self.card_writer(card["id"], field, value)
+                self._write_card_field(card["id"], field, value)
             except CardFieldError as error:
+                if undo is not None:
+                    undo()
                 raise APIError(400, str(error)) from error
+            except Exception:
+                if undo is not None and not self._card_mutation.attempted:
+                    undo()
+                raise
+            if after is not None:
+                after()
             projected = None if value is None else {CARD_FIELDS[field][1]: value}
             tracked = number in (self.poller.snapshot(repo)["issues"]["data"] or {})
             if tracked:

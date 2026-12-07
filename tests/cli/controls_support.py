@@ -84,6 +84,8 @@ class ControlsCase(unittest.TestCase):
         self.orcas, self.targets = {"local": self.orca}, []
         self.enterContext(patch("fleet.cli.start.Orca", self.orca_at))
         self.enterContext(patch("fleet.cli.start.TrackingClient", lambda url, token: self.tracking))
+        self.enterContext(patch("fleet.cli.release.write_card", lambda tracking, repo, number, field, value, operation:
+                                tracking.write_card(repo, number, field, value) or False))
         self.reads = []
         self.enterContext(patch("fleet.cli.start.check_accounts", self.read_usage))
         self.enterContext(patch("fleet.cli.handoff.check_accounts", self.read_usage))

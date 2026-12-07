@@ -16,7 +16,7 @@ from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backs
 from fleet.loop.run.closed import check_closed
 from fleet.loop.run.custody import reconcile
 from fleet.loop.run.harness import interrupt, observations, ping_host, restart_unless_live
-from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
+from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now, unknown_tier
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.pulls import MainPulls
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers, waiting_sessions
@@ -26,6 +26,7 @@ from fleet.loop.run.sweeps import check_sweep
 from fleet.store import Lease, LeaseSession, StoreError, lease_activity, open_project
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.authors import reviewer_exclusions
+from fleet.store.questions import release_fence
 
 INTERVAL = 60
 POLL = 1
@@ -92,7 +93,7 @@ class Loop:
             self.jobs.submit(("ping", host), partial(ping_host, host, orca, self.hosts_down, self._hosts_lock, self.log))
         self.read_usage()
         self.jobs.submit(("seats",), partial(reconcile, self.orcas, self.accounts, self.machine["accounts"], self._down()))
-        self._waiting, self._answered = set(waiting_sessions(self.accounts.path, self.log)), {}
+        self._waiting, self._answered, self._linked = set(waiting_sessions(self.accounts.path, self.log)), {}, {}
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), mail_job(self.orcas[self.local_host], self.accounts.path, self.log, self.projects))
         self.jobs.submit(("late answers",), partial(relay_late_answers, self.projects, self.orcas, self.log,
@@ -105,6 +106,7 @@ class Loop:
                     project_leases[project.repository] = store.list_leases()
                     move_requests.update(store.move_requests())
                     self._answered[project.repository] = {issue for issue, role in store.answered_leases() if role == "coder"}
+                    self._linked[project.repository] = frozenset(store.question_holds())
                     self._waiting |= store.waiting_dispatches()
             except StoreError as error:
                 self.log(f"fleet loop: {project.repository}: {error}")
@@ -251,7 +253,8 @@ class Loop:
                 records.append(self._move(project, lease, info, reason, seats, accounts, now))
             if info and (reason := last_calls.get((lease.repository, lease.issue, lease.role))):
                 records.append(self._last_call(project, lease, reason))
-        planned = decide(tickets.values(), leases, now, self._waiting, self._answered.get(project.repository, set()))
+        planned = decide(tickets.values(), leases, now, self._waiting, self._answered.get(project.repository, set()),
+                         linked=self._linked.get(project.repository, frozenset()))
         closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
                                         self.orcas, self._down, self._closed_pending, self.log,
                                         accounts=self.machine["accounts"])
@@ -268,8 +271,9 @@ class Loop:
         return records, flags
 
     def _release(self, project, lease, accounts):
-        with advisor_lock(project.repository, lease.issue):
-            released = release(self.orcas[lease.session.host], project, lease, accounts=accounts)
+        reason = partial(release_reason_now, self.tracking, project.repository, lease.issue, self.machine["tiers"])
+        with advisor_lock(project.repository, lease.issue), release_fence(project.database, lease, reason()) as admitted:
+            released = admitted and release(self.orcas[lease.session.host], project, lease, accounts=accounts)
         if released:
             with self._results_lock:
                 self._released.append({"repository": project.repository, "issue": lease.issue, "role": lease.role,

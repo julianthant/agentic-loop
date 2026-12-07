@@ -32,7 +32,7 @@ class ClosedTicketTest(ClosedTicketCase):
                 raise TrackingError(f"no tracking row for #{number}")
             return found[number]
         self.tracking.rows = []
-        self.tracking.issue = issue
+        self.tracking.issue = self.tracking.fresh_issue = issue
 
     def test_coder_sessions_outlive_their_lease_and_go_when_the_issue_closes(self):
         self.close_ticket()
@@ -185,3 +185,12 @@ class ClosedTicketTwoHostTest(ClosedTicketCase):
         self.assertEqual(remote.worktrees, [])
         self.assertEqual(local.verbs(), ["worktree list", "worktree rm"])
         self.assertEqual(len(self.tracking.cards), 4)
+
+
+class ReopenTest(ClosedTicketTest):
+    def test_a_ticket_reopened_before_closed_reconciliation_takes_its_lock_keeps_its_coder(self):
+        self.close_ticket()
+        reopened = dict(self.tracking.rows[0], state="open")
+        self.tracking.fresh_issue = lambda repo, number: reopened
+        self.check()
+        self.assertEqual([lease.issue for lease in self.leases()], [1])

@@ -105,6 +105,6 @@ class ControlEventTest(unittest.TestCase):
                                                   controls.OPUS, "normal"))
         with patch("fleet.cli.release.GitHub", autospec=True):
             for _ in range(2):
-                self.assertEqual(self.fleet("release", "7", "--reason", "Operator away")[0], 0)
+                self.assertEqual(self.fleet("release", "7", "--reason", "Operator away", "--request", "orchestrator-7")[0], 0)
         kinds = self.kinds()
         self.assertEqual((kinds[(7, "coder", "released")], kinds[(7, "reviewer", "released")]), (1, 1))

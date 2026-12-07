@@ -6,7 +6,7 @@ from unittest import TestCase
 from fleet.loop.mail import ORCHESTRATOR_TAB, check_mail, sort_mail
 from fleet.orca import OrcaError
 from fleet.orca.fake import FakeOrca
-from fleet.store import DecisionsStore
+from fleet.store import Decision, DecisionsStore
 from fleet.store.accounts import AccountsStoreError
 
 
@@ -80,6 +80,18 @@ class MailTest(TestCase):
         self.assertTrue(reply["body"].endswith("\n\nYes"))
         self.assertIn("replaces any decision you made yourself", reply["body"])
         self.assertEqual(self.store.list_decisions(), [])
+
+    def test_a_previously_stored_answer_to_a_stuck_decision_is_never_relayed(self):
+        repository = "team/project"
+        decision = Decision("team/project#7:hard:fix:1", "stuck", repository, "#7 stuck: 3 FIX rounds",
+                            "", 1, forward_id="notification", answer="Investigating")
+        self.store.sync_backstop(repository, [decision])
+        for _ in range(2):
+            self.orca.fail_next("reply", code="runtime_error")
+            self.check()
+        self.assertEqual(self.calls("reply"), [])
+        self.assertEqual(self.logs, [])
+        self.assertEqual(self.store.list_decisions(), [decision])
 
     def test_restart_after_a_failed_relay_neither_drops_nor_repeats_it(self):
         self.check(message("m1", "question"))

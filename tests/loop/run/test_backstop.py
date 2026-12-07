@@ -67,6 +67,19 @@ class BackstopTest(LoopCase):
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
         self.assertEqual([item.subject for item in decisions.list_decisions()], ["#1 stuck: 3 FIX rounds"])
         [first_request] = self.forwarded_requests()
+        [stuck] = decisions.list_decisions()
+        orca = self.orcas["mac"]
+        orca.inbox = [
+            {"id": "decision-answer", "type": "question", "thread_id": stuck.forward_id, "body": "Investigating"},
+            {"id": "worker-question", "type": "question", "body": "Which branch?"},
+        ]
+        self.check()
+        [question] = [item for item in decisions.list_decisions() if item.kind == "question"]
+        orca.inbox = [{"id": "worker-answer", "thread_id": question.forward_id, "body": "Use main"}]
+        self.check()
+        self.check()
+        self.assertEqual([fields["message_id"] for name, fields in orca.calls if name == "reply"], ["worker-question"])
+        self.assertEqual(decisions.list_decisions(), [stuck])
         self.comment("Ruling: address the review findings\nResets: FIX count")
         self.assertEqual(self.flags(), [])
         self.assertEqual(decisions.list_decisions(), [])
@@ -76,9 +89,9 @@ class BackstopTest(LoopCase):
         self.fix("f", "normal")
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
         self.assertEqual([item.subject for item in decisions.list_decisions()], ["#1 stuck: 3 FIX rounds"])
-        [_, next_request] = self.forwarded_requests()
+        [_, worker_request, next_request] = self.forwarded_requests()
         self.assertNotEqual(next_request, first_request)
-        self.assertEqual(self.forwarded_requests(), [first_request, next_request])
+        self.assertEqual(self.forwarded_requests(), [first_request, worker_request, next_request])
 
     def test_a_ruling_and_another_round_between_checks_refresh_the_listed_decision(self):
         self.start()

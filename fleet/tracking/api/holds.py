@@ -32,7 +32,9 @@ def write_field(tracking, repo, number, field, value, *, question=None, owner=No
         return open_project(database)
 
     if question is not None:
-        return tracking.write_card(repo, number, field, value, before=lambda card: _link(tracking, store, number, question))
+        return _hold_write(tracking, store, repo, number, value, lambda: _begin_link(tracking, store, number, question))
+    if field == "stage" and value == HOLD_STATE and owner is None and release is None:
+        return _hold_write(tracking, store, repo, number, value, lambda: _begin_operator_hold(store, number))
     if owner is not None:
         resumed = {}
         return tracking.write_card(repo, number, field, value,
@@ -44,11 +46,6 @@ def write_field(tracking, repo, number, field, value, *, question=None, owner=No
                                        before=lambda card: _unclaimed(store, number, release, card))
         except Claimed:
             return {"claimed": True}
-    if field == "stage" and value == HOLD_STATE:
-        def drop():
-            with store() as current:
-                current.drop_hold(number)
-        return tracking.write_card(repo, number, field, value, after=drop)
     return tracking.write_card(repo, number, field, value)
 
 
@@ -56,28 +53,45 @@ class Claimed(Exception):
     pass
 
 
-def _link(tracking, store, number, question):
-    with store() as current:
-        previous = current.hold(number)
-        if all(current.link_hold(number, candidate) is None for candidate in _question_ids(tracking, question)):
-            raise APIError(404, f"No open question {question} on issue {number}")
+def _hold_write(tracking, store, repo, number, value, begin):
+    pending = {}
 
-    def undo():
+    def settle(landed):
         with store() as current:
-            current.put_hold(number, previous)
-    return undo
+            current.settle_hold(number, pending["id"], landed)
+
+    def before(card):
+        pending["id"] = begin()
+        return lambda: settle(False)
+
+    return tracking.write_card(repo, number, "stage", value, before=before, after=lambda: settle(True))
+
+
+def _begin_link(tracking, store, number, question):
+    with store() as current:
+        for candidate in _question_ids(tracking, question):
+            if current.begin_link(number, candidate) is not None:
+                return candidate
+    raise APIError(404, f"No open question {question} on issue {number}")
+
+
+def _begin_operator_hold(store, number):
+    with store() as current:
+        current.begin_operator_hold(number)
+    return ""
 
 
 def _resumable(store, number, owner, card):
     with store() as current:
         hold = current.hold(number)
-        resolved = current.hold_resolved_for(number, owner["role"], dispatch=owner["dispatch"],
-                                             terminal=owner["terminal"])
-    if hold is None:
+        state = current.hold_state(number, owner["role"], dispatch=owner["dispatch"], terminal=owner["terminal"])
+    if state is None:
         if ((card.get("stage") or {}).get("name") or "").casefold() == HOLD_STATE.casefold():
             raise APIError(409, f"The card's {HOLD_STATE} is an operator hold; only the orchestrator clears it")
         return {}
-    if not resolved:
+    if state == "unsettled":
+        raise APIError(409, f"The card's {HOLD_STATE} hold has an unsettled write; the orchestrator must repeat it")
+    if state == "held":
         raise APIError(409, f"The card's {HOLD_STATE} waits on question {hold['question']}, still open or not this session's")
     return {"question": hold["question"]}
 
@@ -94,13 +108,14 @@ def _resume(store, number, field, question):
 
 def _unclaimed(store, number, release, card):
     with store() as current:
-        operation = current.release_operation(number)
+        operation = current.release_receipt(release)
         leases = [lease for lease in current.list_leases() if lease.issue == number]
-    if operation is None or operation["id"] != release:
-        raise APIError(409, f"Release {release} is not the unfinished release of issue {number}")
+    if operation is None or operation["finished"] or operation["issue"] != number:
+        raise APIError(409, f"Release {release} is not an unfinished release of issue {number}")
     originals = {(target["role"], target["session"]["dispatch"], target["session"]["terminal"])
                  for target in operation["targets"]}
-    if (((card.get("agent") or {}).get("text") or "").startswith(CLAIM)
+    agent = (card.get("agent") or {}).get("text") or ""
+    if (agent.startswith(CLAIM) and agent != operation["claim"]
             or any((lease.role, lease.session.dispatch, lease.session.terminal) not in originals for lease in leases)):
         raise Claimed()
 

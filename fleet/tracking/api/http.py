@@ -177,10 +177,11 @@ def make_server(address, tracking, *, token=None, host_names=()):
                 return self.send_json(write_lease(tracking, repo, number, body))
             if route == "test-slots":
                 return self.send_json(write_test_slot(tracking, repo, number, body))
-            field, value, question, owner, release = card_arguments(body)
+            field, value = body.get("field"), body.get("value")
             if (not {"field", "value"} <= body.keys() or not isinstance(field, str) or field not in CARD_FIELDS
                     or value is not None and (not isinstance(value, str) or not 0 < len(value) <= 1024)):
                 raise APIError(400, "Expected a card field and a text value or null")
+            field, value, question, owner, release = card_arguments(body)
             self.send_json(write_field(tracking, repo, number, field, value, question=question, owner=owner,
                                        release=release))
 

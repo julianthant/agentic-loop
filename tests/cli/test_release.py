@@ -124,10 +124,11 @@ class ReleaseTest(ControlsCase):
         self.tracking.write_card = write
         self.assertEqual(self.leases(), [])
         claimant = LeaseSession("fresh-dispatch", "fresh-pane", "mac", "acct-claude", OPUS, "normal")
-        with open_project(self.database, clock=lambda: 2**40) as store:
+        with open_project(self.database) as store:
             store.open_lease(7, "coder", repository=REPO, stage="Coding", session=claimant)
             store.open_question("msg_fresh", "fresh-dispatch")
-            store.link_hold(7, "msg_fresh")
+            store.begin_link(7, "msg_fresh")
+            store.settle_hold(7, "msg_fresh", True)
         self.tracking.write_card(REPO, 7, "stage", "Coding")
         writes = len(self.tracking.cards)
 
@@ -147,3 +148,38 @@ class ReleaseTest(ControlsCase):
             self.assertEqual(self.fleet(*ARGS)[0], 0)
         self.assertEqual(comment.call_count, 2)
         self.assertEqual(len({call.args[2] for call in comment.call_args_list}), 2)
+
+    def test_a_lost_result_after_a_finished_release_is_answered_from_its_receipt(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        comment = self.posting()
+        request = ("release", "7", "--reason", "Operator away", "--request", "orchestrator-7-1")
+        code, out, _ = self.fleet(*request)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        [replacement] = self.leases()
+        writes = len(self.tracking.cards)
+        code, again, _ = self.fleet(*request)
+        self.assertEqual((code, json.loads(again)), (0, json.loads(out)))
+        self.assertEqual([lease.session for lease in self.leases()], [replacement.session])
+        self.assertEqual((comment.call_count, len(self.tracking.cards)), (1, writes))
+        self.assertEqual(self.fleet("release", "7", "--reason", "Operator away", "--request", "orchestrator-7-2")[0], 0)
+        self.assertEqual((self.leases(), comment.call_count), ([], 2))
+        self.assertNotEqual(self.fleet("release", "8", "--reason", "x", "--request", "orchestrator-7-1")[0], 0)
+
+    def test_an_unfinished_release_is_resumed_only_under_its_own_request(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        self.posting()
+        self.orca.fail_next("stop_worker")
+        self.assertNotEqual(self.fleet(*ARGS, "--request", "first")[0], 0)
+        code, _, error = self.fleet(*ARGS, "--request", "second")
+        self.assertNotEqual(code, 0)
+        self.assertIn("--request first", error)
+        self.assertEqual(self.fleet(*ARGS, "--request", "first")[0], 0)
+        self.assertEqual(self.tracking.cards[-3:], REQUEUED)
+
+    def test_the_original_coders_leftover_claim_still_requeues(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        self.posting()
+        self.tracking.write_card(REPO, 7, "agent", "claim leftover mac route tag")
+        self.assertEqual(self.fleet(*ARGS)[0], 0)
+        self.assertEqual((self.leases(), self.tracking.cards[-3:]), ([], REQUEUED))

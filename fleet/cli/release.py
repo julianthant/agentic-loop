@@ -1,6 +1,8 @@
 """Requeue a ticket and close the sessions recorded on its leases, resuming an unfinished release on retry."""
 
 import json
+import re
+from argparse import ArgumentTypeError
 from dataclasses import asdict
 from urllib.parse import urlencode
 from urllib.request import Request
@@ -23,25 +25,43 @@ def add_parser(verbs):
     parser = verbs.add_parser("release", help="requeue a ticket and release its coder, reviewer and advisor sessions")
     parser.add_argument("issue", type=_issue_number)
     parser.add_argument("--reason", required=True, type=_text, help="reason to post on the issue")
-    add_common(parser, lambda args, c: release_ticket(c, args.issue, args.reason))
+    parser.add_argument("--request", type=_request, help="caller's ID for this release; repeat it to retry safely")
+    add_common(parser, lambda args, c: release_ticket(c, args.issue, args.reason, args.request))
 
 
-def release_ticket(c, number, reason):
+def release_ticket(c, number, reason, request=None):
     repo = c.project.repository
-    find_ticket(c, number)
+    _, info = find_ticket(c, number)
     with advisor_lock(repo, number):
         with open_project(c.project.database) as store:
+            receipt = store.release_receipt(request) if request else None
+            if receipt is not None and receipt["issue"] != number:
+                raise Refused(f"release request {request} belongs to #{receipt['issue']}")
+            if receipt is not None and receipt["finished"]:
+                return _result(receipt)
             operation = store.release_operation(number)
+            if operation is not None and request and operation["id"] != request:
+                raise Refused(f"#{number} has an unfinished release {operation['id']}; rerun with --request {operation['id']}")
             if operation is None:
                 leases = sorted((lease for lease in store.list_leases() if lease.issue == number),
                                 key=lambda lease: ROLE_ORDER.index(lease.role))
                 targets = [{"role": lease.role, "session": asdict(lease.session)} for lease in leases]
-                operation = store.begin_release(number, uuid4().hex, reason.strip(), targets)
+                operation = store.begin_release(number, request or uuid4().hex, reason.strip(), targets, info.agent)
                 if not leases:
-                    store.release_step_done(number, operation["id"], "comment")
+                    store.release_step_done(operation["id"], "comment")
                     operation["done"].append("comment")
         Release(c, number, operation).run()
-    return {"issue": number, "released": sorted(target["role"] for target in operation["targets"]),
+    return _result(operation)
+
+
+def _request(value):
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", value):
+        raise ArgumentTypeError("expected 1 to 128 letters, digits, dots, colons, underscores or hyphens")
+    return value
+
+
+def _result(operation):
+    return {"issue": operation["issue"], "released": sorted(target["role"] for target in operation["targets"]),
             "operation": operation["id"]}
 
 
@@ -67,7 +87,7 @@ class Release:
                 break
             self._done(field)
         with open_project(self.c.project.database) as store:
-            store.finish_release(self.number, self.operation["id"])
+            store.finish_release(self.operation["id"])
 
     def _commented(self):
         comments = self.c.tracking.issue(self.repo, self.number).get("comments") or []
@@ -88,7 +108,7 @@ class Release:
 
     def _done(self, step):
         with open_project(self.c.project.database) as store:
-            store.release_step_done(self.number, self.operation["id"], step)
+            store.release_step_done(self.operation["id"], step)
         self.operation["done"].append(step)
 
 

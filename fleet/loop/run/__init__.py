@@ -270,8 +270,7 @@ class Loop:
             records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))
         return records, flags
 
-    def _release(self, project, lease, accounts):
-        known = lease.issue in self._linked.get(project.repository, ())
+    def _release(self, project, lease, accounts, known):
         with advisor_lock(project.repository, lease.issue), release_fence(project.database, lease, known) as admitted:
             released = admitted and release(self.orcas[lease.session.host], project, lease, accounts=accounts)
         if released:
@@ -297,7 +296,8 @@ class Loop:
             restart_key = (project.repository, "restart", lease.issue, lease.role, lease.restarts + 1)
             if self.jobs.state(restart_key) == "running":
                 return "waiting: restart in progress"
-            return self._submit(key, partial(self._release, project, lease, self.machine["accounts"]))
+            known = lease.issue in self._linked.get(project.repository, ())
+            return self._submit(key, partial(self._release, project, lease, self.machine["accounts"], known))
         if action.kind == "prompt":
             return self._submit(key, partial(self._admit, project, lease,
                                              lambda current: tells.prompt(self.orcas[host], project, action, current)))

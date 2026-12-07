@@ -1,8 +1,9 @@
+from threading import Event
 from unittest.mock import patch
 
+from fleet.loop.run import Loop
 from fleet.orca.advisor import git, prepare_checkout
 from fleet.store import LeaseSession, open_project
-from fleet.store.leases import ProjectStore
 
 from .support import REPO, LoopCase, row
 
@@ -30,38 +31,48 @@ class ReleaseTest(LoopCase):
                          {f"term_old_{number}" for number in range(1, 5)})
         self.assertFalse(any(name in ("send_text", "start_worker", "read_tail") for name, _ in calls))
 
-    def test_a_question_linked_needs_you_keeps_its_waiting_asker_until_an_operator_hold_replaces_it(self):
-        self.tracking.rows[0]["status"] = "In Progress"
+    def needs_you(self):
         self.tracking.rows[0]["card"] |= {"status": {"name": "In Progress"}, "stage": {"name": "Needs you"}}
         self.open_lease(age=60)
         with open_project(self.project.database) as store:
             self.assertTrue(store.open_question("msg_1", "ctx_old_1"))
-            self.assertEqual(store.link_hold(1, "msg_1"), "coder")
+
+    def link(self):
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.begin_link(1, "msg_1"), "coder")
+            store.settle_hold(1, "msg_1", True)
+
+    def test_a_question_linked_needs_you_keeps_its_waiting_asker_until_an_operator_hold_replaces_it(self):
+        self.needs_you()
+        self.link()
         self.check()
         self.check()
         self.assertEqual([lease.session.dispatch for lease in self.leases()], ["ctx_old_1"])
         self.assertFalse(any(name == "stop_worker" for name, _ in self.orcas["mac"].calls))
         with open_project(self.project.database) as store:
-            store.drop_hold(1)
+            store.begin_operator_hold(1)
+            store.settle_hold(1, "", True)
         self.check()
         self.check()
         self.assertEqual(self.leases(), [])
 
-    def test_a_hold_linked_after_the_snapshot_stops_the_queued_release_until_a_label_takes_precedence(self):
-        self.tracking.rows[0]["card"] |= {"status": {"name": "In Progress"}, "stage": {"name": "Needs you"}}
-        self.open_lease(age=60)
-        with open_project(self.project.database) as store:
-            self.assertTrue(store.open_question("msg_1", "ctx_old_1"))
-        fence = ProjectStore.fence_release
+    def test_a_release_queued_before_a_link_never_stops_the_asker_even_after_a_later_check_sees_the_link(self):
+        self.needs_you()
+        release, entered, go = Loop._release, Event(), Event()
 
-        def link_first(store, lease, known):
-            if not store.question_holds():
-                store.link_hold(1, "msg_1")
-            return fence(store, lease, known)
+        def queued(loop, *args):
+            entered.set()
+            go.wait(5)
+            return release(loop, *args)
 
-        with patch.object(ProjectStore, "fence_release", link_first):
-            self.check()
-            self.check()
+        with patch.object(Loop, "_release", queued):
+            self.loop.check(0)
+            self.assertTrue(entered.wait(5))
+            self.link()
+            self.loop.check(0)
+            go.set()
+            self.jobs.wait(5)
+        self.check()
         self.assertEqual([lease.session.dispatch for lease in self.leases()], ["ctx_old_1"])
         with open_project(self.project.database) as store:
             self.assertEqual(store.waiting_dispatches(), {"ctx_old_1"})

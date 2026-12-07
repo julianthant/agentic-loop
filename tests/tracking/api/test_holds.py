@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 
 from fleet.cli.release import write_card as release_write
-from fleet.github.cards import CardFieldError
+from fleet.github.cards import CardFieldError, CardWriteError
 from fleet.store import Decision, LeaseSession, open_project
 from tests.tracking.api import test_api
 
@@ -140,18 +140,21 @@ class QuestionHoldTest(TestCase):
         with self.store() as store:
             [lease] = store.list_leases()
             target = {"role": "coder", "session": {key: getattr(lease.session, key) for key in SESSION}}
-            store.begin_release(7, "op", "Waiting", [target])
+            store.begin_release(7, "op", "Waiting", [target], "claim old mac route tag")
+        snapshot = self.poller.snapshot
+
+        def agent(text):
+            def read(repository):
+                sources = snapshot(repository)
+                sources["issue_details"]["data"][7]["cards"][0]["agent"] = {"text": text}
+                return sources
+            self.poller.snapshot = read
+
+        agent("claim old mac route tag")
         self.assertFalse(release_write(tracking, "team/project", 7, "step", "Waiting", "op"))
         self.assertEqual(self.request(CARDS, {"field": "step", "value": "x", "release": "other"})[0], 409)
         writes = len(self.card_writes)
-        snapshot = self.poller.snapshot
-
-        def claimed(repository):
-            sources = snapshot(repository)
-            sources["issue_details"]["data"][7]["cards"][0]["agent"] = {"text": "claim token mac route tag"}
-            return sources
-
-        self.poller.snapshot = claimed
+        agent("claim new mac route tag")
         self.assertTrue(release_write(tracking, "team/project", 7, "status", "Todo", "op"))
         self.poller.snapshot = snapshot
         fresh = LeaseSession("fresh", "fresh-pane", "host", "account", "route", "normal")
@@ -170,3 +173,39 @@ class QuestionHoldTest(TestCase):
                      {"field": "step", "value": "x", "release": ""}):
             with self.subTest(body=body):
                 self.assertEqual(self.request(CARDS, body)[0], 400)
+
+    def fail_source_once(self):
+        def writer(*args):
+            self.tracking.card_writer = lambda *more: self.card_writes.append(more)
+            raise CardWriteError("GitHub did not confirm the card operation")
+        self.tracking.card_writer = writer
+
+    def test_an_uncertain_hold_write_keeps_the_previous_owner_and_blocks_restore_until_repeated(self):
+        self.open_lease()
+        self.ask()
+        self.ask("msg_2")
+        self.request(CARDS, HOLD | {"question": "msg_1"})
+        self.fail_source_once()
+        self.assertGreaterEqual(self.request(CARDS, HOLD | {"question": "msg_2"})[0], 500)
+        self.assertEqual(self.holds(), {7: "msg_1"})
+        self.deliver()
+        self.assertEqual(self.track(), (409, None))
+        self.assertEqual(self.request(CARDS, HOLD | {"question": "msg_2"})[0], 200)
+        self.assertEqual(self.holds(), {7: "msg_2"})
+        self.fail_source_once()
+        self.assertGreaterEqual(self.request(CARDS, HOLD)[0], 500)
+        self.assertEqual(self.track(), (409, None))
+        self.assertEqual(self.request(CARDS, HOLD)[0], 200)
+        self.assertEqual(self.holds(), {})
+
+    def test_a_pending_receipt_belongs_only_to_its_exact_session(self):
+        self.open_lease()
+        ask = {"role": "coder", "action": "ask", **OWNER, "question": "ask:one"}
+        self.assertEqual(self.request(LEASES, ask)[1]["open"], True)
+        self.assertEqual(self.request(LEASES, ask)[1]["open"], True)
+        asked = ask | {"action": "asked", "sent": "msg_1"}
+        self.assertEqual(self.request(LEASES, asked | {"terminal": "other"})[0], 409)
+        self.assertIn("ask:one", self.questions())
+        with self.store() as store:
+            store.open_question("ask:theirs", OWNER["dispatch"])
+        self.assertEqual(self.request(LEASES, ask | {"question": "ask:theirs"})[0], 409)

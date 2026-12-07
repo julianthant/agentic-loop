@@ -31,17 +31,25 @@ QUESTIONS_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS closed_questions (id TEXT PRIMARY KEY)",
     """CREATE TABLE IF NOT EXISTS question_holds (
         issue INTEGER PRIMARY KEY,
-        role TEXT NOT NULL,
-        question TEXT NOT NULL,
-        dispatch TEXT NOT NULL,
+        role TEXT,
+        question TEXT,
+        dispatch TEXT,
         restored INTEGER NOT NULL DEFAULT 0,
-        linked_at REAL NOT NULL
+        pending TEXT,
+        pending_role TEXT,
+        pending_dispatch TEXT
     )""",
     """CREATE TABLE IF NOT EXISTS release_fences (
         issue INTEGER NOT NULL,
         role TEXT NOT NULL,
         dispatch TEXT NOT NULL,
+        terminal TEXT NOT NULL,
+        pid INTEGER NOT NULL,
         PRIMARY KEY (issue, role)
+    )""",
+    """CREATE TABLE IF NOT EXISTS question_receipts (
+        id TEXT PRIMARY KEY,
+        terminal TEXT NOT NULL
     )""",
     """CREATE TRIGGER IF NOT EXISTS cancel_question_holds AFTER DELETE ON leases
     BEGIN
@@ -114,22 +122,24 @@ class QuestionLeases(Releases):
                 return False
             self._connection.execute("INSERT OR IGNORE INTO questions (id, issue, role, dispatch, asked_at) "
                                      "VALUES (?, ?, ?, ?, ?)", (question, *owner, self._clock()))
-            if not question.startswith("ask:"):
-                self._connection.execute("DELETE FROM questions WHERE dispatch = ? AND id LIKE ? AND answer IS NULL",
-                                         (owner["dispatch"], PROVISIONAL))
             return True
 
     def rename_question(self, old, new):
         with self._connection:
-            if self._connection.execute("SELECT 1 FROM questions WHERE id = ? UNION ALL "
-                                        "SELECT 1 FROM closed_questions WHERE id = ?", (new, new)).fetchone():
-                self._connection.execute("DELETE FROM questions WHERE id = ?", (old,))
-            else:
-                self._connection.execute("UPDATE questions SET id = ? WHERE id = ?", (new, old))
+            self._rename(old, new)
+
+    def _rename(self, old, new):
+        if self._connection.execute("SELECT 1 FROM questions WHERE id = ? UNION ALL "
+                                    "SELECT 1 FROM closed_questions WHERE id = ?", (new, new)).fetchone():
+            self._connection.execute("DELETE FROM questions WHERE id = ?", (old,))
+        else:
+            self._connection.execute("UPDATE questions SET id = ? WHERE id = ?", (new, old))
+        self._connection.execute("DELETE FROM question_receipts WHERE id = ?", (old,))
 
     def drop_question(self, question):
         with self._connection:
             self._connection.execute("DELETE FROM questions WHERE id = ?", (question,))
+            self._connection.execute("DELETE FROM question_receipts WHERE id = ?", (question,))
 
     def hold_answer(self, question, sender, answer):
         with self._connection:
@@ -188,65 +198,98 @@ class QuestionLeases(Releases):
         row = self._connection.execute("SELECT * FROM question_holds WHERE issue = ?", (issue,)).fetchone()
         return None if row is None else dict(row)
 
-    def link_hold(self, issue, question):
+    def begin_link(self, issue, question):
         with self.question_admission():
             row = self._connection.execute(
-                """SELECT role, dispatch FROM questions WHERE id = ? AND issue = ? AND NOT EXISTS (
-                       SELECT 1 FROM release_fences AS fence
-                       WHERE fence.issue = questions.issue AND fence.role = questions.role)""",
-                (question, issue)).fetchone()
-            if row is None:
+                "SELECT role, dispatch FROM questions WHERE id = ? AND issue = ? AND id NOT LIKE ?",
+                (question, issue, PROVISIONAL)).fetchone()
+            if row is None or self._fenced(issue, row["role"]):
                 return None
-            self._connection.execute("INSERT OR REPLACE INTO question_holds (issue, role, question, dispatch, linked_at) "
-                                     "VALUES (?, ?, ?, ?, ?)", (issue, row["role"], question, row["dispatch"], self._clock()))
+            self._connection.execute("INSERT OR IGNORE INTO question_holds (issue) VALUES (?)", (issue,))
+            self._connection.execute(
+                "UPDATE question_holds SET pending = ?, pending_role = ?, pending_dispatch = ? WHERE issue = ?",
+                (question, row["role"], row["dispatch"], issue))
             return row["role"]
 
-    def put_hold(self, issue, hold):
+    def begin_operator_hold(self, issue):
         with self._connection:
-            self._connection.execute("DELETE FROM question_holds WHERE issue = ?", (issue,))
-            if hold is not None:
-                self._connection.execute("INSERT INTO question_holds VALUES (:issue, :role, :question, :dispatch, "
-                                         ":restored, :linked_at)", hold)
+            self._connection.execute("INSERT OR IGNORE INTO question_holds (issue) VALUES (?)", (issue,))
+            self._connection.execute("UPDATE question_holds SET pending = '' WHERE issue = ?", (issue,))
 
-    def drop_hold(self, issue, question=None):
+    def settle_hold(self, issue, pending, landed):
         with self._connection:
-            self._connection.execute("DELETE FROM question_holds WHERE issue = ? AND ? IN (question, '*')",
-                                     (issue, question or "*"))
+            row = self._connection.execute("SELECT * FROM question_holds WHERE issue = ? AND pending = ?",
+                                           (issue, pending)).fetchone()
+            if row is None:
+                return
+            if landed and pending == "":
+                self._connection.execute("DELETE FROM question_holds WHERE issue = ?", (issue,))
+            elif landed:
+                self._connection.execute(
+                    """UPDATE question_holds SET question = pending, role = pending_role, dispatch = pending_dispatch,
+                       restored = 0, pending = NULL, pending_role = NULL, pending_dispatch = NULL WHERE issue = ?""",
+                    (issue,))
+            elif row["question"] is None:
+                self._connection.execute("DELETE FROM question_holds WHERE issue = ?", (issue,))
+            else:
+                self._connection.execute("UPDATE question_holds SET pending = NULL, pending_role = NULL, "
+                                         "pending_dispatch = NULL WHERE issue = ?", (issue,))
 
-    def hold_resolved_for(self, issue, role, *, dispatch, terminal):
+    def hold_state(self, issue, role, *, dispatch, terminal):
         hold = self.hold(issue)
         if hold is None:
             return None
-        return hold["role"] == role and self._connection.execute(
+        if hold["pending"] is not None or hold["question"] is None:
+            return "unsettled"
+        owned = hold["role"] == role and self._connection.execute(
             """SELECT 1 FROM leases WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?
                AND NOT EXISTS (SELECT 1 FROM questions WHERE id = ?)""",
             (issue, role, dispatch, terminal, hold["question"])).fetchone() is not None
+        return "resolved" if owned else "held"
 
     def restore_hold(self, issue, question):
         with self._connection:
-            self._connection.execute("UPDATE question_holds SET restored = 1 WHERE issue = ? AND question = ?",
-                                     (issue, question))
+            self._connection.execute("UPDATE question_holds SET restored = 1 WHERE issue = ? AND question = ? "
+                                     "AND pending IS NULL", (issue, question))
 
     def retire_hold(self, issue, question):
         with self._connection:
-            return self._connection.execute("DELETE FROM question_holds WHERE issue = ? AND question = ? AND restored",
-                                            (issue, question)).rowcount == 1
+            return self._connection.execute(
+                "DELETE FROM question_holds WHERE issue = ? AND question = ? AND restored AND pending IS NULL",
+                (issue, question)).rowcount == 1
 
     def question_holds(self):
-        return {row["issue"]: row["role"] for row in self._connection.execute("SELECT issue, role FROM question_holds")}
+        return {row["issue"]: row["pending_role"] if row["pending"] else row["role"]
+                for row in self._connection.execute("SELECT * FROM question_holds")
+                if row["pending"] or row["pending"] is None and row["question"] is not None}
+
+    def _fenced(self, issue, role):
+        fences = self._connection.execute(
+            """SELECT fence.pid, fence.dispatch = leases.dispatch AND fence.terminal = leases.terminal AS current
+               FROM release_fences AS fence LEFT JOIN leases ON leases.issue = fence.issue AND leases.role = fence.role
+               WHERE fence.issue = ? AND fence.role = ?""", (issue, role)).fetchall()
+        live = [fence for fence in fences if fence["current"] and _alive(fence["pid"])]
+        if len(live) != len(fences):
+            self._connection.execute("DELETE FROM release_fences WHERE issue = ? AND role = ? AND pid != ?",
+                                     (issue, role, live[0]["pid"] if live else -1))
+        return bool(live)
 
     def fence_release(self, lease, known):
         with self.question_admission():
-            if not known and self.hold(lease.issue) is not None:
+            current = self._connection.execute(
+                "SELECT 1 FROM leases WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?",
+                (lease.issue, lease.role, lease.session.dispatch, lease.session.terminal)).fetchone()
+            if current is None or not known and lease.issue in self.question_holds():
                 return False
-            self._connection.execute("INSERT OR REPLACE INTO release_fences VALUES (?, ?, ?)",
-                                     (lease.issue, lease.role, lease.session.dispatch))
+            self._fenced(lease.issue, lease.role)
+            self._connection.execute("INSERT OR REPLACE INTO release_fences VALUES (?, ?, ?, ?, ?)",
+                                     (lease.issue, lease.role, lease.session.dispatch, lease.session.terminal, getpid()))
             return True
 
     def unfence_release(self, lease):
         with self._connection:
-            self._connection.execute("DELETE FROM release_fences WHERE issue = ? AND role = ? AND dispatch = ?",
-                                     (lease.issue, lease.role, lease.session.dispatch))
+            self._connection.execute("DELETE FROM release_fences WHERE issue = ? AND role = ? AND dispatch = ? AND pid = ?",
+                                     (lease.issue, lease.role, lease.session.dispatch, getpid()))
 
     def open_owned_question(self, question, issue, role, *, dispatch, terminal):
         with self.question_admission():
@@ -254,23 +297,47 @@ class QuestionLeases(Releases):
                     "SELECT 1 FROM leases WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?",
                     (issue, role, dispatch, terminal)).fetchone():
                 return False
+            existing = self._receipt(question)
+            if existing is not None:
+                return existing == (issue, role, dispatch, terminal)
+            if self._connection.execute("SELECT 1 FROM questions WHERE id = ?", (question,)).fetchone():
+                return False
             if self.wake_in_progress(dispatch):
                 return None
-            self._connection.execute("INSERT OR IGNORE INTO questions (id, issue, role, dispatch, asked_at) "
-                                     "VALUES (?, ?, ?, ?, ?)", (question, issue, role, dispatch, self._clock()))
+            self._connection.execute("INSERT INTO questions (id, issue, role, dispatch, asked_at) VALUES (?, ?, ?, ?, ?)",
+                                     (question, issue, role, dispatch, self._clock()))
+            self._connection.execute("INSERT INTO question_receipts VALUES (?, ?)", (question, terminal))
             return True
 
-    def finish_owned_question(self, question, issue, role, dispatch, sent):
-        with self._connection:
-            if not self._connection.execute(
-                    "SELECT 1 FROM questions WHERE id = ? AND issue = ? AND role = ? AND dispatch = ? AND answer IS NULL",
-                    (question, issue, role, dispatch)).fetchone():
+    def finish_owned_question(self, question, issue, role, dispatch, terminal, sent):
+        with self.question_admission():
+            if self._receipt(question) != (issue, role, dispatch, terminal):
                 return False
-        if sent:
-            self.rename_question(question, sent)
-        else:
-            self.drop_question(question)
+            if sent:
+                self._rename(question, sent)
+            else:
+                self._connection.execute("DELETE FROM questions WHERE id = ?", (question,))
+                self._connection.execute("DELETE FROM question_receipts WHERE id = ?", (question,))
+            return True
+
+    def _receipt(self, question):
+        row = self._connection.execute(
+            """SELECT questions.issue, questions.role, questions.dispatch, receipt.terminal FROM questions
+               JOIN question_receipts AS receipt ON receipt.id = questions.id
+               WHERE questions.id = ? AND questions.answer IS NULL""", (question,)).fetchone()
+        return None if row is None else tuple(row)
+
+
+def _alive(pid):
+    if pid == getpid():
         return True
+    try:
+        kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
 
 
 @contextmanager

@@ -46,7 +46,8 @@ class VerdictCommandTest(CommandCase):
         ])
         self.assertEqual(self.orca.sent, [("pane-coder", f"REVIEW VERDICT: FIX {SHA} for #14: https://github.test/c/1")])
         self.assertIsNone(self.tracking.lease("reviewer"))
-        self.assertEqual(self.tracking.verdicts, [("FIX", SHA, "1. Rename the helper.")])
+        self.assertEqual([(body["verdict"], body["commit"], body["findings"]) for body in self.tracking.writes
+                          if body["action"] == "verdict"], [("FIX", SHA, "1. Rename the helper.")])
         self.assertEqual(self.orca.closed, ["pane-reviewer"])
         code, output = self.deliver()
         self.assertEqual(code, 0)

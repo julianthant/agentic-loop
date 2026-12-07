@@ -54,7 +54,7 @@ class FakeTracking:
         self.accounts = [{"key": {"host": "mac", "agent": agent, "account": f"{agent[:2]}1"}, "available": True,
                           "reason": None, "windows": [], "observed_at": 1.0, "checked_at": 1.0, "stale": False,
                           "quota_until": None} for agent in ("codex", "claude")]
-        self.writes, self.project, self.verdicts = [], {}, []
+        self.writes, self.project = [], {}
 
     def __call__(self, request, timeout):
         route = request.full_url.split("/api/")[1].split("?")[0]
@@ -116,8 +116,6 @@ class FakeTracking:
                 row.update(session=body["session"], tier_started_at=time())
         elif action in {"delete", "verdict"}:
             self.leases.remove(row)
-            if action == "verdict":
-                self.verdicts.append((body["verdict"], body["commit"], body["findings"]))
         return None
 
     def lease(self, role):
@@ -127,6 +125,7 @@ class FakeTracking:
 class FakeOrca:
     def __init__(self, fail_send=False):
         self.starts, self.sent, self.calls, self.stopped, self.closed = [], [], [], [], []
+        self.close_terminal = self.closed.append
         self.mail = {}
         self.fail_send = fail_send
 
@@ -146,9 +145,6 @@ class FakeOrca:
         if dispatch in self.stopped:
             raise OrcaError("worker-show failed", "dispatch_not_found")
         return {}
-
-    def close_terminal(self, terminal):
-        self.closed.append(terminal)
 
     def send_text(self, terminal, text):
         if self.fail_send:
@@ -261,9 +257,8 @@ class ReviewCommandTest(CommandCase):
             self.assertEqual(self.invoke("review", SHA)[0], 1)
         [original] = self.orca.starts
         self.tracking.accounts[0]["available"] = False
-        self.tracking.accounts.append(
-            self.tracking.accounts[1] | {"key": {"host": "mac", "agent": "antigravity", "account": "ag1"}}
-        )
+        self.tracking.accounts.append(self.tracking.accounts[1] | {"key": {"host": "mac", "agent": "antigravity",
+                                                                           "account": "ag1"}})
         retry_stopped = False
 
         def inspect(_, command, flag, value, *_rest):
@@ -315,17 +310,6 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual((row["session"]["dispatch"], row["restarts"]), ("ctx_reviewer2", 1))
         self.assertLess(time() - row["updated_at"], 60)
         self.assertEqual([r["role"] for r in self.tracking.leases].count("reviewer"), 1)
-
-    def test_a_settled_reviewer_keeps_its_row_and_questions_until_replaced(self):
-        self.assertEqual(self.invoke("review", SHA)[0], 0)
-        self.orca.stopped.append("ctx_reviewer1")
-        del self.tracking.writes[:]
-        code, output = self.invoke("review", SHA)
-        self.assertEqual(code, 0, output)
-        self.assertEqual([(body["role"], body["action"]) for body in self.tracking.writes
-                          if body["role"] == "reviewer"], [("reviewer", "replace")])
-        row = self.tracking.lease("reviewer")
-        self.assertEqual((row["session"]["dispatch"], row["restarts"]), ("ctx_reviewer2", 1))
 
     def test_no_reviewer_without_green_task_ci(self):
         for status, conclusion in (("in_progress", None), ("completed", "failure")):

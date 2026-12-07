@@ -104,7 +104,7 @@ class CheckerTest(TestCase):
         check_accounts(self.store, self.config, read_host=read, now=30)
         remote, local = self.store.list_accounts(now=30)
         self.assertFalse(local.available)
-        self.assertEqual("usage stale: 0m", local.reason)
+        self.assertEqual("unreachable", local.reason)
         self.assertTrue(local.stale)
         self.assertEqual(reading.windows, local.windows)
         self.assertEqual(10, local.observed_at)

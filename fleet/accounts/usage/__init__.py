@@ -1,58 +1,107 @@
-"""Read Orca's account usage just in time and record quota failures."""
-
 import re
+from collections import defaultdict
+from functools import partial
 from time import time
 
-from fleet.accounts.usage.sources import OrcaUsage
+from fleet.accounts.usage.sources import UNREACHABLE_ERROR, OrcaUsage
 from fleet.config.project import ConfigError
 from fleet.orca.adapter import OrcaError
-from fleet.store.accounts import AccountKey
+from fleet.store.accounts import AccountKey, Unreachable
 
+UNREACHABLE_BACKOFF = 60
+UNREACHABLE_BACKOFF_MAX = 15 * 60
 _SIGN_IN_REFUSAL = re.compile(
     r"\b(?:sign[ _-]?in required|log[ _-]?in required|please (?:sign|log) in|not logged in|"
     r"(?:please )?run /login|payment (?:is )?past due|payment required|billing (?:error|issue)|"
-    r"credit balance is too low|authentication (?:failed|required)|workspace routing discovery timed out)\b",
+    r"credit balance is too low|authentication (?:failed|required))\b",
     re.IGNORECASE,
 )
+_PROVIDER_PREFIX = re.compile(r"(?:(?:API|fatal) )?error\b|account/read failed:|refresh failed:", re.IGNORECASE)
 
 
 def sign_in_refused(text, *, screen=False):
-    if not screen:
-        return bool(_SIGN_IN_REFUSAL.search(text))
+    return _refused(_SIGN_IN_REFUSAL, text, screen)
+
+
+def provider_unreachable(text, *, screen=False):
+    return _refused(UNREACHABLE_ERROR, text, screen)
+
+
+def unreachable_line(screen):
+    return _refusal_line(UNREACHABLE_ERROR, screen)
+
+
+def _refused(pattern, text, screen):
+    return _refusal_line(pattern, text) is not None if screen else bool(pattern.search(text))
+
+
+def _refusal_line(pattern, text):
     for line in text.splitlines():
-        line = re.sub(r"\x1b\[[0-9;]*m", "", line).lstrip(" │!✗❌")
-        if _SIGN_IN_REFUSAL.match(line) or (
-            re.match(r"(?:(?:API|fatal) )?error\b", line, re.IGNORECASE) and _SIGN_IN_REFUSAL.search(line)
-        ):
-            return True
-    return False
+        line = re.sub(r"\x1b\[[0-9;]*m", "", line).lstrip(" │!✗❌■⚠").rstrip()
+        if pattern.match(line) or (_PROVIDER_PREFIX.match(line) and pattern.search(line)):
+            return line
+    return None
 
 
 def check_accounts(store, machine, *, read_host=None, now=None):
-    """Read Orca now on every configured host and record it as the reading the next pick uses."""
     now = time() if now is None else now
     configured = _configured_accounts(machine)
     if read_host is None:
         read_host = OrcaUsage(machine)
-    readings = {}
+    groups = defaultdict(list)
+    for key in configured:
+        groups[key.host, key.agent].append(key)
+    found, backoffs = {}, []
     for host in sorted({key.host for key in configured}):
+        kind = f"usage_unreachable:{host}"
+        due = [agent for group_host, agent in sorted(groups) if group_host == host
+               and not _waiting(store, f"{kind}:{agent}", now)]
+        if not due or _waiting(store, kind, now):
+            continue
         try:
-            readings[host] = read_host(host)
+            reading = read_host(host)
         except (OSError, UnicodeError, OrcaError):
-            readings[host] = {}
-    store.record_pass({
-        key: readings[key.host].get((key.agent, orca_id)) for key, orca_id in configured.items()
-    }, now=now)
+            reading = None
+        backoffs.append((kind, partial(_settle_host, reading is None, now)))
+        for agent in due:
+            keys = groups[host, agent]
+            if reading is None:
+                found.update({key: Unreachable(now) for key in keys})
+                continue
+            rows = {key: reading.get((agent, configured[key])) for key in keys}
+            found.update(rows)
+            backoffs.append((f"{kind}:{agent}", partial(_settle_group, rows, now)))
+    store.record_pass(found, now=now, roster=configured, backoffs=backoffs)
+
+
+def _waiting(store, kind, now):
+    held = store.check_state(kind)["result"] or {}
+    return bool(held.get("failures")) and now < held["until"]
+
+
+def _settle_group(rows, now, held, observed):
+    outage = all(isinstance(row, Unreachable) for row in rows.values())
+    if outage and any(observed.get(key) is not None and row.observed_at <= observed[key] for key, row in rows.items()):
+        return None
+    return _settle_host(outage, now, held, observed)
+
+
+def _settle_host(failed, now, held, observed):
+    if held.get("checked_at") == now:
+        return None
+    if failed:
+        failures = held.get("failures", 0) + 1
+        until = now + min(UNREACHABLE_BACKOFF * 2 ** (failures - 1), UNREACHABLE_BACKOFF_MAX)
+        return {"failures": failures, "until": until, "checked_at": now}
+    return {"failures": 0, "until": now, "checked_at": now} if held.get("failures") else None
 
 
 def configured_usage(store, machine, *, now=None):
-    """Usage for this machine's configured accounts, even while the store awaits a fresh check."""
     roster = _configured_accounts(machine)
     return [row for row in store.list_accounts(now=now) if row.key in roster]
 
 
 def hold_for_quota(store, key, *, resets_at, now=None):
-    """Keep a known account out through a confirmed quota reset, in Unix seconds."""
     now = time() if now is None else now
     return now < resets_at and store.record_quota_hold(key, resets_at=resets_at, now=now)
 

@@ -6,6 +6,7 @@ from fleet.config.project import ConfigError, read_toml
 
 WSL_HOST = "wsl"
 CONFIG_DIR_VARIABLE = "FLEET_CONFIG_DIR"
+DEFAULT_SESSIONS = 4
 
 DEFAULT_TIERS = {
     "normal": [
@@ -76,7 +77,7 @@ def load_machine(environ=os.environ):
         config = read_toml(path)
     except FileNotFoundError:
         config = {}
-    for key in ("tiers", "roles", "accounts", "limits", "loop", "hosts"):
+    for key in ("tiers", "roles", "accounts", "limits", "loop", "hosts", "seats"):
         if not isinstance(config.get(key, {}), dict):
             raise ConfigError(f"{path}: '{key}' must be a table")
     tiers = {**DEFAULT_TIERS, **config.get("tiers", {})}
@@ -148,6 +149,11 @@ def load_machine(environ=os.environ):
         alias = target.get("ssh_alias")
         if alias is not None and (not isinstance(alias, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", alias)):
             raise ConfigError(f"{path}: '{key}.ssh_alias' must be an SSH host alias")
+    default_sessions = config.get("seats", {}).get("default_sessions", DEFAULT_SESSIONS)
+    if type(default_sessions) is not int or default_sessions < 1:
+        raise ConfigError(f"{path}: 'seats.default_sessions' must be a positive integer")
+    limits = {**limits, **{name: {**limits.get(name, {}), "sessions": default_sessions} for name in accounts
+                           if name != "local_host" and "sessions" not in limits.get(name, {})}}
     accounts = accounts.copy()
     for name, account in tuple(accounts.items()):
         account_hosts = account.get("hosts") if isinstance(account, dict) else None

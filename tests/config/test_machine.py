@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from fleet.config import ConfigError, load_machine
-from fleet.config.machine import DEFAULT_ROLES, DEFAULT_TIERS
+from fleet.config.machine import DEFAULT_ROLES, DEFAULT_SESSIONS, DEFAULT_TIERS
 
 EXAMPLE = (Path(__file__).resolve().parents[2] / "docs" / "config" / "config.toml").read_text()
 
@@ -44,6 +44,32 @@ class MachineConfigTest(unittest.TestCase):
         self.assertEqual(config["accounts"]["first-codex"]["agent"], "codex")
         self.assertEqual(config["limits"]["second-claude"], {"sessions": 3})
         self.assertEqual(config["limits"]["third-antigravity"], {"sessions": {"gemini": 2, "claude": 1}})
+
+    def test_an_account_with_no_configured_cap_gets_the_default_ceiling(self):
+        accounts = """[accounts.capped]
+agent = "codex"
+hosts = ["local"]
+[accounts.open]
+agent = "codex"
+hosts = ["local"]
+[accounts.thresholds]
+agent = "codex"
+hosts = ["local"]
+[limits.capped]
+sessions = 7
+[limits.thresholds]
+stop = { weekly = 95 }
+"""
+        config = self.load(accounts)
+        self.assertEqual(config["limits"]["capped"], {"sessions": 7})
+        self.assertEqual(config["limits"]["open"], {"sessions": DEFAULT_SESSIONS})
+        self.assertEqual(config["limits"]["thresholds"], {"stop": {"weekly": 95}, "sessions": DEFAULT_SESSIONS})
+        raised = self.load(accounts + "[seats]\ndefault_sessions = 9\n")
+        self.assertEqual(raised["limits"]["open"], {"sessions": 9})
+        self.assertEqual(raised["limits"]["capped"], {"sessions": 7})
+        for invalid in ("0", "-1", "true", '"4"'):
+            with self.subTest(invalid=invalid), self.assertRaises(ConfigError):
+                self.load(f"[seats]\ndefault_sessions = {invalid}\n")
 
     def test_account_limits_validate_an_opus_override_and_zero_capacity(self):
         config = self.load("""[limits.seat]

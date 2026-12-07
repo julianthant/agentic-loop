@@ -76,11 +76,11 @@ class StartTest(LoopCase):
         self.assertEqual(self.leases(), [])
         self.assertIsNone(self.tracking.cards[-1][2])
 
-    def test_sign_in_timeout_holds_the_account_before_another_attempt(self):
+    def test_a_discovery_timeout_holds_the_account_as_unreachable_before_another_attempt(self):
         orca = self.orcas["mac"]
         orca.fail_next("start_worker", code="workspace routing discovery timed out")
         self.check()
-        self.assertEqual(self.accounts.list_accounts()[0].reason, "sign-in required")
+        self.assertEqual(self.accounts.list_accounts()[0].reason, "unreachable")
         self.assertEqual(self.leases(), [])
         self.assertIsNone(self.tracking.cards[-1][2])
 

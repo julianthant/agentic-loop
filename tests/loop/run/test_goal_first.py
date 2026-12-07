@@ -14,6 +14,15 @@ from fleet.store.accounts import AccountKey
 from .support import MACHINE, REPO, ROUTE, LoopCase
 
 
+class ProvenCloses(FakeOrca):
+    def start_worker(self, **fields):
+        return super().start_worker(**fields) | {"pane": "pane-1", "execution_host": "host-a"}
+
+    def call(self, *args, **_):
+        self.record("call", argv=args)
+        return {}
+
+
 class UnknownLaunchOnce(FakeOrca):
     """Reserves the start as the adapter does, then loses Orca's reply once."""
 
@@ -88,7 +97,7 @@ class GoalFirstTest(LoopCase):
         self.assertEqual(len(self.leases()), 1)
 
     def test_a_goal_first_account_mismatch_stops_the_worker_before_starting_a_new_operation(self):
-        orca = self.orcas["mac"]
+        orca = self.orcas["mac"] = self.loop.orcas["mac"] = ProvenCloses()
         orca.ran_on = ["other-account"]
         self.check()
         first, second = self.starts()

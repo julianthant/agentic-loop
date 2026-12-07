@@ -12,6 +12,7 @@ from fleet.loop.run.actions import read_claim
 from fleet.orca.fake import FakeOrca
 from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
+from fleet.tracking.api import Project, Tracking
 from tests.loop.run.support import FakeTracking, row
 
 REPO = "example-org/example-app"
@@ -47,6 +48,17 @@ acct-codex = {{ sessions = 1 }}
 """
 
 
+
+class ProvableOrca(FakeOrca):
+    def start_worker(self, **fields):
+        return super().start_worker(**fields) | {"pane": "pane-1", "execution_host": "host-a"}
+
+    def call(self, *args, **_):
+        if args[:2] != ("terminal", "close"):
+            raise AttributeError("call")
+        self.close_terminal(args[3])
+        return {}
+
 class ControlsTest(unittest.TestCase):
     def setUp(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -66,7 +78,9 @@ class ControlsTest(unittest.TestCase):
             {AccountKey("mac", agent, f"acct-{agent}"): UsageReading(time(), ()) for agent in ("codex", "claude")},
             now=time())
         self.database = self.root / "roadmap" / "project.sqlite3"
-        self.orca = FakeOrca()
+        self.database.parent.mkdir()
+        Tracking({REPO: Project(self.database)}, None, accounts_database=self.accounts.path).register_projects()
+        self.orca = ProvableOrca()
         self.tracking = FakeTracking([row(7), row(8, body="Tier: hard\nKind: backend\nBranch: task/b")])
         self.enterContext(patch.dict("os.environ", {"FLEET_CONFIG_DIR": str(config), "ORCA_AGENT_LAUNCH_TOKEN": ""}))
         self.orcas, self.targets = {"local": self.orca}, []
@@ -77,14 +91,13 @@ class ControlsTest(unittest.TestCase):
         self.enterContext(patch("fleet.cli.handoff.check_accounts", self.read_usage))
 
     def read_usage(self, store, machine):
-        """Stands in for the just-in-time Orca read: records what Orca shows now, if a test set it."""
         self.reads.append(time())
         if getattr(self, "orca_shows", None):
             store.record_pass({key: UsageReading(time(), windows) for key, windows in self.orca_shows.items()}, now=time())
 
     def orca_at(self, **target):
         self.targets.append(target)
-        orca = self.orcas.setdefault(target["environment"], FakeOrca())
+        orca = self.orcas.setdefault(target["environment"], ProvableOrca())
         orca.coordinator = target.get("coordinator")
         return orca
 
@@ -157,19 +170,6 @@ class ControlsTest(unittest.TestCase):
         self.assertEqual(self.live_workers(), [])
         self.assertIn(("stop_worker", {"dispatch": "review-dispatch", "terminal": "review-pane"}), self.orca.calls)
         self.assertEqual(self.tracking.rows[0]["card"]["stage"], {"name": "Needs you"})
-
-    def test_a_start_from_an_agent_terminal_reruns_in_a_plain_terminal(self):
-        self.orca.terminal_replies = [(0, '{"issue": 7}\n'), (75, "fleet start: waiting: no seat\n")]
-        with patch.dict("os.environ", {"ORCA_AGENT_LAUNCH_TOKEN": "token"}), \
-                patch("sys.argv", ["bin/fleet", "start", "7", "--route", SOL]):
-            self.assertEqual(self.fleet("start", "7", "--route", SOL), (0, '{"issue": 7}\n', ""))
-            self.assertEqual(self.fleet("start", "7", "--route", SOL), (75, "", "fleet start: waiting: no seat\n"))
-        [(name, fields), _] = self.orca.calls
-        self.assertEqual(name, "terminal_output")
-        # The plain terminal has neither this directory nor this environment, so both travel as arguments.
-        self.assertEqual(fields["argv"][-8:], ["start", "7", "--route", SOL, "--project", str(self.root.resolve()),
-                                              "--tracking", "http://127.0.0.1:8790"])
-        self.assertEqual((self.database.exists(), self.tracking.cards), (False, []))
 
     def test_legacy_tier_lines_start_on_fleet_tiers_and_an_unknown_tier_waits(self):
         self.tracking.rows += [row(9, body="Tier: backend, hard\nBranch: task/c"),

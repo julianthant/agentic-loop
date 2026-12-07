@@ -1,5 +1,3 @@
-"""Publish a recorded verdict, read the authoritative branch head and settle a retired reviewer."""
-
 from fleet.github.client import GitHub, GitHubError
 from fleet.loop.escalation import trusted
 from fleet.store import open_project

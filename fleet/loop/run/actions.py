@@ -3,6 +3,7 @@ import json
 import re
 from dataclasses import dataclass, replace
 from functools import partial
+from math import inf, nextafter
 from pathlib import Path
 from time import time
 
@@ -185,7 +186,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         if record.get("prepare_base"):
             base = prepare() if prepare else None
             accounts.record_check(key, record | {"base": base, "prepare_base": False,
-                                                 "checked_at": max(time(), record["checked_at"] + 1)})
+                                                 "checked_at": max(time(), nextafter(record["checked_at"], inf))})
 
     def note_host(host):
         prior = accounts.check_state(key)["result"]
@@ -223,8 +224,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
 
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None,
                  fenced=lambda: True):
-    path = orca.ensure_worktree(repo=project.hosts[seat.host], branch=info.branch,
-                                base=project.base_branch)
+    path = orca.ensure_worktree(repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
     remote = seat.host != machine["accounts"].get("local_host", "local")
     return launch_with_base(
         orca, accounts, machine, seat, run=run, worktree=path,

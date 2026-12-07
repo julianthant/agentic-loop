@@ -106,9 +106,7 @@ class ProjectStore(QuestionLeases, TicketRounds):
 
     def update_lease(self, issue, role, *, dispatch, terminal, event=None):
         if event is not None:
-            with self.owned_lease(issue, role, dispatch=dispatch, terminal=terminal):
-                self._record_turn(issue, role, event)
-            return
+            return self.update_lifecycle(issue, role, dispatch, terminal, event)
         with self._transaction():
             result = self._connection.execute(
                 """

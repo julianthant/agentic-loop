@@ -41,6 +41,15 @@ class ParkedCoder:
 
 
 class ParkedCoders:
+    def update_lifecycle(self, issue, role, dispatch, terminal, event):
+        with self._transaction(immediate=True):
+            parked = self.parked_coder(issue) if role == "coder" else None
+            if (parked and not parked.closed and parked.wake_request is None
+                    and (parked.session.dispatch, parked.session.terminal) == (dispatch, terminal)):
+                return
+            with self.owned_lease(issue, role, dispatch=dispatch, terminal=terminal):
+                self._record_turn(issue, role, event)
+
     def park_coder(self, owner, at, context_tokens):
         self._connection.execute(
             "INSERT OR REPLACE INTO parked_coders VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)",

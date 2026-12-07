@@ -1,6 +1,8 @@
+import os
 from dataclasses import replace
 from unittest.mock import patch
 
+from fleet.cli.track import api
 from fleet.orca import OrcaError
 from fleet.store import open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
@@ -139,6 +141,18 @@ class ParkedRoundsTest(RoundCase):
                              for verb, fields in self.orca.calls))
         self.assertEqual(self.mails(), [])
         self.assertFalse(self.closed())
+
+    def test_post_handoff_stop_hook_accepts_the_parked_owner_without_refreshing_a_lease(self):
+        self.push()
+        with open_project(self.project.database) as store:
+            before = store.parked_coder(1)
+        with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
+            result = api("leases", {"action": "update", "role": "coder", "dispatch": self.original.dispatch,
+                                    "terminal": self.original.terminal, "event": {"kind": "stop"}}, repo=REPO, number=1)
+        self.assertIsNone(result)
+        self.assertEqual(self.leases(), [])
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.parked_coder(1), before)
 
     def test_context_at_handoff_threshold_starts_cold(self):
         self.write_context(350_000)

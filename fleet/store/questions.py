@@ -1,3 +1,7 @@
+from contextlib import contextmanager
+from os import kill
+
+
 QUESTIONS_SCHEMA = (
     "DROP TRIGGER IF EXISTS delete_lease_answer",
     "DROP TRIGGER IF EXISTS replace_lease_answer",
@@ -15,6 +19,13 @@ QUESTIONS_SCHEMA = (
         launch TEXT PRIMARY KEY,
         dispatch TEXT
     )""",
+    """CREATE TABLE IF NOT EXISTS question_wakes (
+        dispatch TEXT PRIMARY KEY,
+        terminal TEXT NOT NULL,
+        issue INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        pid INTEGER NOT NULL
+    )""",
     """CREATE TRIGGER IF NOT EXISTS cancel_lease_questions AFTER DELETE ON leases
     BEGIN
         DELETE FROM questions WHERE issue = OLD.issue AND role = OLD.role;
@@ -31,13 +42,42 @@ ASKER = "? IN (dispatch, terminal, 'dispatch:' || dispatch)"
 
 
 class QuestionLeases:
-    def open_question(self, question, sender):
+    @contextmanager
+    def question_admission(self):
         with self._connection:
-            return self._connection.execute(
+            self._connection.execute("BEGIN IMMEDIATE")
+            yield
+
+    def wake_in_progress(self, sender):
+        owner = self._connection.execute(f"SELECT pid FROM question_wakes WHERE {ASKER}", (sender,)).fetchone()
+        if owner is None:
+            return False
+        try:
+            kill(owner["pid"], 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+        return True
+
+    def claim_wake(self, lease, pid):
+        self._connection.execute("INSERT OR REPLACE INTO question_wakes VALUES (?, ?, ?, ?, ?)",
+                                 (lease.session.dispatch, lease.session.terminal, lease.issue, lease.role, pid))
+
+    def release_wake(self, dispatch, pid):
+        with self._connection:
+            self._connection.execute("DELETE FROM question_wakes WHERE dispatch = ? AND pid = ?", (dispatch, pid))
+
+    def open_question(self, question, sender):
+        with self.question_admission():
+            if self.wake_in_progress(sender):
+                return None
+            self._connection.execute(
                 f"INSERT OR IGNORE INTO questions (id, issue, role, dispatch, asked_at) "
                 f"SELECT ?, issue, role, dispatch, ? FROM leases WHERE {ASKER} ORDER BY role != 'coder' LIMIT 1",
                 (question, self._clock(), sender),
-            ).rowcount
+            )
+            return self._connection.execute("SELECT 1 FROM questions WHERE id = ?", (question,)).fetchone() is not None
 
     def rename_question(self, old, new):
         with self._connection:

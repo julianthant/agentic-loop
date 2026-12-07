@@ -1,20 +1,18 @@
-"""fleet ask: send a question to the orchestrator, where it is listed for a decision."""
-
 import json
 import os
 import sys
 from argparse import Namespace
-from contextlib import nullcontext
+from time import sleep
 from uuid import uuid4
 
 from fleet.cli.lease import _issue_number, update
-from fleet.loop.run.questions import question_lock
 from fleet.orca import Orca, OrcaError
 from fleet.store import StoreError, open_project
 
 WAIT = ("Keep this session open: end your turn and do not exit. Orca brings the answer into this session, and the "
         "loop neither prompts nor restarts it while the question is open. Then run fleet track to set your "
         "card's stage and step back to the work you resume.")
+WAKE_POLL = 0.1
 
 
 def add_parser(verbs):
@@ -36,23 +34,34 @@ def run(args):
         question = f"#{args.issue}: {question}"
     db, dispatch, role = (os.environ.get(name) or None for name in ("FLEET_DB", "FLEET_DISPATCH_ID", "FLEET_ROLE"))
     pending = f"ask:{uuid4()}"
-    with question_lock(dispatch) if db and dispatch else nullcontext():
-        if db and dispatch and not _registered(db, lambda store: store.open_question(pending, dispatch)):
-            return 1
-        try:
-            receipt = Orca(timeout=10).ask(args.sender, question, os.environ.get("FLEET_RUN"))
-        except OrcaError as error:
-            if db and dispatch:
-                _registered(db, lambda store: store.drop_question(pending))
-            print(f"fleet ask: {error}", file=sys.stderr)
-            return 1
+    if db and dispatch and not _open(db, pending, dispatch):
+        return 1
+    try:
+        receipt = Orca(timeout=10).ask(args.sender, question, os.environ.get("FLEET_RUN"))
+    except OrcaError as error:
         if db and dispatch:
-            sent = receipt.get("messageId")
-            _registered(db, lambda store: store.rename_question(pending, sent) if sent else store.drop_question(pending))
+            _registered(db, lambda store: store.drop_question(pending))
+        print(f"fleet ask: {error}", file=sys.stderr)
+        return 1
+    if db and dispatch:
+        sent = receipt.get("messageId")
+        _registered(db, lambda store: store.rename_question(pending, sent) if sent else store.drop_question(pending))
     if args.issue and role and dispatch:
         update(Namespace(db=db, issue=args.issue, role=role, event=None))
     print(json.dumps({**receipt, "next": WAIT}))
     return 0
+
+
+def _open(db, question, dispatch):
+    while True:
+        try:
+            with open_project(db) as store:
+                if store.open_question(question, dispatch) is not None:
+                    return True
+        except StoreError as error:
+            print(f"fleet ask: {error}", file=sys.stderr)
+            return False
+        sleep(WAKE_POLL)
 
 
 def _registered(db, change):

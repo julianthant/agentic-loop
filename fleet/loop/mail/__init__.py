@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 from time import time
 from uuid import uuid4
 
@@ -36,45 +37,66 @@ def sort_mail(message, forward_ids):
     return "drop"
 
 
-def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answered=None, asked=None):
+def _receive(orca, store, log, now):
     try:
         request = store.read_request(f"fleet:mail:read:{uuid4()}")
         batch = orca.read_mail(request=request)
+        forwarded = {decision.forward_id: decision for decision in store.list_decisions() if decision.forward_id}
     except (OrcaError, AccountsStoreError) as error:
         log(f"fleet loop: mail read failed: {error}")
-        return False
-    forwarded_kinds = {decision.forward_id: decision.kind for decision in store.list_decisions() if decision.forward_id}
-    stored = clean = True
+        return None
+    stored, affected = True, set()
     for message in batch:
+        sender = _sender(message)
         try:
-            pile = sort_mail(message, forwarded_kinds)
+            pile = sort_mail(message, forwarded)
             if pile == "forward":
                 kind = "question" if message.get("type") == "question" else "failed report"
-                store.add(Decision(message["id"], kind, _sender(message), message.get("subject") or "",
+                store.add(Decision(message["id"], kind, sender, message.get("subject") or "",
                                    message.get("body") or "", now()))
-                if asked and kind == "question" and not asked(message["id"], _sender(message)):
-                    clean = False
             elif pile == "answer":
                 thread = message["thread_id"]
-                if forwarded_kinds[thread] in WORKER_MAIL_KINDS:
+                decision = forwarded[thread]
+                sender = decision.sender if decision.kind in WORKER_MAIL_KINDS else None
+                if sender is not None:
                     store.record_answer(thread, message.get("body") or "")
                 else:
                     log(f"fleet loop: mail {message.get('id')}: ignored reply to a loop notification")
             else:
-                log(f"fleet loop: mail {message.get('id')} ({message.get('type')} from {_sender(message)}): dropped")
+                log(f"fleet loop: mail {message.get('id')} ({message.get('type')} from {sender}): dropped")
         except Exception as error:
             stored = stored and not isinstance(error, AccountsStoreError)
-            clean = False
+            if sender:
+                affected.add(sender.removeprefix("dispatch:"))
             log(f"fleet loop: mail {message.get('id')}: {type(error).__name__}: {error}")
-    if not stored:
-        return False
-    store.close_read(request)
+    if stored:
+        store.close_read(request)
+    return affected
+
+
+def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answered=None, asked=None,
+               inbox_lock=None):
+    try:
+        with inbox_lock if inbox_lock is not None else nullcontext():
+            affected = _receive(orca, store, log, now)
+        if affected is None:
+            return None
+        pending = store.list_decisions()
+    except AccountsStoreError as error:
+        log(f"fleet loop: mail read failed: {error}")
+        return None
     orchestrator = None
-    for decision in store.list_decisions():
+    for decision in pending:
+        worker = decision.kind in WORKER_MAIL_KINDS
+        sender = decision.sender.removeprefix("dispatch:") if worker else None
+        if decision.answer is not None and not worker:
+            continue
         try:
+            if (asked and decision.kind == "question" and decision.forward_id is None and decision.answer is None
+                    and not asked(decision.message_id, decision.sender)):
+                affected.add(sender)
+                continue
             if decision.answer is not None:
-                if decision.kind not in WORKER_MAIL_KINDS:
-                    continue
                 undelivered = None
                 try:
                     orca.reply(decision.message_id, f"{SUPERSEDES}\n\n{decision.answer}",
@@ -87,6 +109,7 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answer
                 if (answered and decision.kind == "question"
                         and not answered(decision.message_id, decision.sender, undelivered)):
                     log(f"fleet loop: mail {decision.message_id}: no lease took the answer; it waits for the next check")
+                    affected.add(sender)
                     continue
                 store.resolve(decision.message_id)
             elif decision.forward_id is None:
@@ -100,9 +123,10 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answer
                     body=decision.body, request=f"fleet:mail:forward:{decision.message_id}:{orchestrator}")
                 store.mark_forwarded(decision.message_id, forward_id)
         except Exception as error:
-            clean = False
+            if worker:
+                affected.add(sender)
             log(f"fleet loop: mail {decision.message_id}: {type(error).__name__}: {error}")
-    return clean
+    return affected
 
 
 def _sender(message):

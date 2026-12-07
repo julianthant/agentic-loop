@@ -99,7 +99,8 @@ class MailTest(TestCase):
 
         self.orca.inbox = [message("a1", "status", thread=forwards["m1"], body="Yes"),
                            message("a2", "status", thread=forwards["m2"], body="Restart it")]
-        self.assertFalse(check_mail(self.orca, self.store, self.logs.append, now=lambda: 100, answered=answered))
+        self.assertEqual(check_mail(self.orca, self.store, self.logs.append, now=lambda: 100, answered=answered),
+                         {"ctx_worker"})
         self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m1"])
         self.check()
         self.assertEqual(self.answers, [("m1", "ctx_worker", None)])
@@ -225,10 +226,10 @@ class MailTest(TestCase):
 
     def test_a_question_is_registered_by_its_id_and_the_poll_reports_failures(self):
         asked = []
-        self.assertTrue(self.check(message("m1", "question"), asked=lambda question, sender: asked.append(
-            (question, sender)) or True))
+        self.assertEqual(self.check(message("m1", "question"), asked=lambda question, sender: asked.append(
+            (question, sender)) or True), set())
         self.assertEqual(asked, [("m1", "ctx_worker")])
-        self.assertFalse(self.check(message("m2", "question"), asked=lambda question, sender: False))
+        self.assertEqual(self.check(message("m2", "question"), asked=lambda question, sender: False), {"ctx_worker"})
         self.orca.fail_next("read_mail")
-        self.assertFalse(self.check())
-        self.assertTrue(self.check())
+        self.assertIsNone(self.check())
+        self.assertEqual(self.check(), set())

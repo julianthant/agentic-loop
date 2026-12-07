@@ -317,6 +317,15 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual(self.invoke("review", SHA)[0], 1)
         self.assertEqual(self.orca.starts, [])
 
+    def test_review_refuses_a_fix_branch_with_no_pr_workflow(self):
+        self.tracking.body += "\nBranch: `fix/14`"
+        self.tracking.heads = {"fix/14": SHA}
+        self.tracking.runs.clear()
+        code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 1)
+        self.assertIn("branch prefix 'fix/' is outside task CI coverage (task/**, feasibility/**)", output)
+        self.assertEqual(self.orca.starts, [])
+
     def test_a_pr_workflow_run_clears_a_fix_branch(self):
         self.tracking.runs[1].update(path=".github/workflows/pr.yml", head_branch="fix/14")
         self.assertEqual(self.invoke("review", SHA)[0], 1)

@@ -52,6 +52,10 @@ class Lease:
     same_model_fallback: bool = False
 
     @property
+    def exited(self):
+        return bool((self.harness or {}).get("confirmed_exit"))
+
+    @property
     def coder_models(self):
         return {route.split("/")[1] for route in (self.session.route, *self.coder_routes)}
 

@@ -4,11 +4,11 @@ from fleet.loop.run import actions, reviews, rounds, tells
 from fleet.loop.run.harness import interrupt, restart_unless_live
 from fleet.loop.run.inputs import unknown_tier
 from fleet.loop.run.restart import restart
-from fleet.loop.run.seating import dispatch_seat
+from fleet.loop.run.seating import coders, dispatch_seat
 from fleet.store import Lease, LeaseSession
 
 
-def dispatch_action(loop, project, action, info, lease, seats, accounts, now, round_state=None):
+def dispatch_action(loop, project, action, info, lease, seats, accounts, now, record, round_state=None):
     key = (project.repository, action.kind, action.issue, action.role, action.attempt)
     starting = action.kind == "start" or action.kind in rounds.ROUND_KINDS
     if starting and (reason := unknown_tier(action.tier, loop.machine["tiers"])):
@@ -60,9 +60,14 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, ro
     if action.kind == "start":
         return loop._submit(key, partial(actions.start, loop.tracking, orca, loop.accounts, project, info, seat, action,
                                          run=loop.run_id, machine=loop.machine))
-    work = partial(restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action, lease,
+    work = partial(restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action,
                    run=loop.run_id, machine=loop.machine,
                    tracking_url=loop.tracking.url if host != loop.local_host else None)
-    return loop._submit(key, partial(restart_unless_live, loop.orcas[host], project, lease, loop.accounts,
-                                     loop.clock, work, loop.machine["accounts"],
-                                     partial(loop._admit, recovery=True)))
+    started = "started" + coders(action, loop.machine, loop._live, now, "started")
+
+    def run_restart():
+        outcome = restart_unless_live(loop.orcas[host], project, lease, loop.accounts, loop.clock, work,
+                                      loop.machine["accounts"], partial(loop._admit, recovery=True))
+        return started if isinstance(outcome, LeaseSession) else outcome
+
+    return "queued" if loop.jobs.submit(key, run_restart, report=record) else loop.jobs.state(key)

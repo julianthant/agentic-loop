@@ -10,7 +10,7 @@ from fleet.orca import OrcaError
 from fleet.store import open_project
 
 
-def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pending, log):
+def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pending, log, *, accounts):
     repo = project.repository
     closed = {row["number"] for row in rows if row.get("state") == "closed"}
     known = {row["number"] for row in rows}
@@ -21,7 +21,7 @@ def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pe
     records = []
     for number in sorted(candidates):
         key = (repo, "closed", number)
-        work = partial(reconcile, project, number, jobs, tracking, orcas, down, pending, log)
+        work = partial(reconcile, project, number, jobs, tracking, orcas, down, pending, log, accounts=accounts)
         state = "started" if jobs.submit(key, work) else jobs.state(key)
         for action in actions:
             if action.issue == number and number in closed:
@@ -31,7 +31,7 @@ def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pe
     return closed, records
 
 
-def reconcile(project, number, jobs, tracking, orcas, down, pending, log):
+def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, accounts):
     repo = project.repository
     key = (repo, number)
     row = tracking.issue(repo, number)
@@ -39,7 +39,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log):
         pending.pop(key, None)
         return
     with advisor_lock(repo, number):
-        with open_project(project.database) as store:
+        with open_project(project.database, accounts=accounts) as store:
             leases = {lease.role: lease for lease in store.list_leases() if lease.issue == number}
         if jobs.state((repo, "start", number, "coder", 0)) == "running" or any(
             jobs.state((repo, "restart", number, lease.role, lease.restarts + 1)) == "running"
@@ -53,8 +53,8 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log):
         ticket, _ = read_ticket(row)
         for action in decide([ticket], leases.values(), 0):
             lease = leases[action.role]
-            release(orcas[lease.session.host], project, lease)
-        with open_project(project.database) as store:
+            release(orcas[lease.session.host], project, lease, accounts=accounts)
+        with open_project(project.database, accounts=accounts) as store:
             if any(lease.issue == number for lease in store.list_leases()):
                 return
     pull = row.get("pull_request") or {}

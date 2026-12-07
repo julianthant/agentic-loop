@@ -27,12 +27,12 @@ def observe(orca, project, lease, accounts, clock):
         accounts.request_check("loop")
 
 
-def restart_unless_live(orca, project, lease, accounts, clock, restart):
+def restart_unless_live(orca, project, lease, accounts, clock, restart, account_config):
     try:
         observe(orca, project, lease, accounts, clock)
     except OrcaError:
         pass
-    with open_project(project.database) as store:
+    with open_project(project.database, accounts=account_config) as store:
         current = next((row for row in store.list_leases() if (row.issue, row.role) == (lease.issue, lease.role)), None)
     if current is None or current.session != lease.session:
         return None
@@ -41,8 +41,8 @@ def restart_unless_live(orca, project, lease, accounts, clock, restart):
     return restart()
 
 
-def interrupt(orca, project, lease, clock):
-    with open_project(project.database) as store:
+def interrupt(orca, project, lease, clock, account_config):
+    with open_project(project.database, accounts=account_config) as store:
         current = next((row for row in store.list_leases()
                         if (row.issue, row.role, row.session) == (lease.issue, lease.role, lease.session)), None)
     if current is None or (current.harness or {}).get("turn") != lease.harness["turn"]:
@@ -51,3 +51,20 @@ def interrupt(orca, project, lease, clock):
     orca.send_text(lease.session.terminal, HUNG_PROMPT)
     with open_project(project.database, clock=clock) as store:
         store.mark_interrupted(lease)
+
+
+def ping_host(host, orca, down, lock, log):
+    try:
+        orca.ping()
+    except Exception:
+        with lock:
+            newly = host not in down
+            down.add(host)
+        if newly:
+            log(f"fleet loop: host {host} does not answer; skipping it")
+        return
+    with lock:
+        back = host in down
+        down.discard(host)
+    if back:
+        log(f"fleet loop: host {host} answers again")

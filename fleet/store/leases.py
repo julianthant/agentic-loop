@@ -118,13 +118,14 @@ class Lease:
 
 
 class ProjectStore:
-    def __init__(self, connection, clock):
+    def __init__(self, connection, clock, *, accounts=None):
         self._connection = connection
         self._clock = clock
+        self._configured_accounts = accounts
 
     @cached_property
     def _accounts(self):
-        return load_machine()["accounts"]
+        return load_machine()["accounts"] if self._configured_accounts is None else self._configured_accounts
 
     def _account_mismatch(self, account, route):
         if not account:
@@ -307,7 +308,10 @@ class ProjectStore:
         self._change(issue, role, 'stage = ?, "commit" = ?', (stage, commit))
 
     def raise_restarts(self, issue, role, *, previously):
-        self._change(issue, role, "restarts = CASE WHEN restarts = ? THEN restarts + 1 ELSE restarts END", (previously,))
+        self._change(
+            issue, role, "restarts = CASE WHEN restarts = ? THEN restarts + 1 ELSE restarts END",
+            (previously,),
+        )
 
     def delete_lease(self, issue, role, *, session=None):
         match = "issue = ? AND role = ?"

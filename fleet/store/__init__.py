@@ -107,7 +107,7 @@ def validate_lease_event(event):
 
 
 @contextmanager
-def open_project(path, *, clock=time):
+def open_project(path, *, clock=time, accounts=None):
     try:
         with closing(sqlite3.connect(path)) as connection:
             connection.row_factory = sqlite3.Row
@@ -135,6 +135,6 @@ def open_project(path, *, clock=time):
                     if "harness" not in {row["name"] for row in connection.execute("PRAGMA table_info(leases)")}:
                         connection.execute("ALTER TABLE leases ADD COLUMN harness TEXT")
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            yield ProjectStore(connection, clock)
+            yield ProjectStore(connection, clock, accounts=accounts)
     except sqlite3.Error as error:
         raise StoreError(f"Project database error: {error}") from error

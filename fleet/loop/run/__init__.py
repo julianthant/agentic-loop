@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
 from fleet.accounts.usage import check_accounts, configured_usage
+from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork
 from fleet.loop.mail import check_mail
@@ -14,7 +15,7 @@ from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
-from fleet.loop.run.harness import interrupt, observations, restart_unless_live
+from fleet.loop.run.harness import interrupt, observations, ping_host, restart_unless_live
 from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.release import release
@@ -31,8 +32,9 @@ __all__ = ["INTERVAL", "Loop", "Project"]
 
 class Loop:
     def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print,
-                 read_usage=None, pull=fast_forward):
-        self.read_usage = read_usage or partial(check_accounts, accounts, machine)
+                 read_usage=None, pull=fast_forward, read_machine=None):
+        self.read_usage = read_usage or (lambda: check_accounts(accounts, self.machine))
+        self.read_machine = read_machine
         self.local_host = machine["accounts"].get("local_host", "local")
         self.projects = list(projects)
         self.tracking = tracking
@@ -40,7 +42,8 @@ class Loop:
         self.accounts = accounts
         self.machine = machine
         self.run_id = run
-        self.paused = paused
+        self._pause_flag = paused
+        self.paused = paused or machine.get("paused", False)
         self.clock = clock
         self.progress_window = max(1, int(environ.get("FLEET_PROGRESS_WINDOW_SECONDS", STUCK_SECONDS)))
         self.jobs = jobs or Jobs()
@@ -78,8 +81,16 @@ class Loop:
     def check(self, request_id=0):
         now = self.clock()
         self.next_check_at = now + INTERVAL
+        config_error = None
+        if self.read_machine is not None:
+            try:
+                self.machine = self.read_machine()
+            except (ConfigError, OSError, UnicodeError) as error:
+                self.log(f"fleet loop: machine config reload failed: {error}")
+                config_error = "Machine config reload failed. See the loop log for details."
+            self.paused = self._pause_flag or self.machine["paused"]
         for host, orca in self.orcas.items():
-            self.jobs.submit(("ping", host), partial(self._ping, host, orca))
+            self.jobs.submit(("ping", host), partial(ping_host, host, orca, self.hosts_down, self._hosts_lock, self.log))
         self.read_usage()
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), partial(check_mail, self.orcas[self.local_host],
@@ -87,7 +98,7 @@ class Loop:
         project_leases = {}
         for project in self.projects:
             try:
-                with open_project(project.database) as store:
+                with open_project(project.database, accounts=self.machine["accounts"]) as store:
                     store.expire_test_slots(now - DEAD_AGE)
                     project_leases[project.repository] = store.list_leases()
             except StoreError as error:
@@ -109,7 +120,7 @@ class Loop:
             lease = live.get(dispatch)
             if lease is None:
                 self._moves.pop(dispatch, None)
-            elif lease.session.host not in self._down() and lease.session.host in self.orcas:
+            elif not self.paused and lease.session.host not in self._down() and lease.session.host in self.orcas:
                 self.jobs.submit(("resume", dispatch), partial(self._resume, self.orcas[lease.session.host], lease))
         with self._results_lock:
             records, self._released = self._released, []
@@ -143,6 +154,8 @@ class Loop:
                                      for (agent, account), reason in sorted(over.items())]}
         if request_id:
             result["request_id"] = request_id
+        if config_error:
+            result["config_error"] = config_error
         self.accounts.record_check("loop", result)
         with self._pulls_lock:
             for repository, count in self._taken.items():
@@ -195,10 +208,12 @@ class Loop:
         seats[:] = [*others, held]
         self._in_flight[key] = held
 
+        machine = self.machine
+
         def switch():
             actions.record_switch(self.accounts, project, lease, reason, seat, now, local=session.host == self.local_host)
             actions.restart(self.orcas[session.host], self.orcas[session.host], self.accounts, project, info, seat,
-                            action, lease, run=self.run_id, machine=self.machine,
+                            action, lease, run=self.run_id, machine=machine,
                             tracking_url=self.tracking.url if session.host != self.local_host else None)
         return {**record, "state": self._submit(key, switch) + f": {reason}, to {seat.account}"}
 
@@ -259,7 +274,8 @@ class Loop:
                 records.append(self._last_call(project, lease, reason))
         planned = decide(tickets.values(), leases, now)
         closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
-                                        self.orcas, self._down, self._closed_pending, self.log)
+                                        self.orcas, self._down, self._closed_pending, self.log,
+                                        accounts=self.machine["accounts"])
         records += outcomes
         for action in planned:
             if action.issue in switching or action.issue in closed:
@@ -272,9 +288,9 @@ class Loop:
             records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))
         return records, flags
 
-    def _release(self, project, lease):
+    def _release(self, project, lease, accounts):
         with advisor_lock(project.repository, lease.issue):
-            released = release(self.orcas[lease.session.host], project, lease)
+            released = release(self.orcas[lease.session.host], project, lease, accounts=accounts)
         if released:
             with self._results_lock:
                 self._released.append({"repository": project.repository, "issue": lease.issue, "role": lease.role,
@@ -298,11 +314,11 @@ class Loop:
             restart_key = (project.repository, "restart", lease.issue, lease.role, lease.restarts + 1)
             if self.jobs.state(restart_key) == "running":
                 return "waiting: restart in progress"
-            return self._submit(key, partial(self._release, project, lease))
+            return self._submit(key, partial(self._release, project, lease, self.machine["accounts"]))
         if action.kind == "prompt":
             return self._submit(key, partial(actions.prompt, self.orcas[host], project, action, lease))
         if action.kind == "interrupt":
-            return self._submit(key, partial(interrupt, self.orcas[host], project, lease, self.clock))
+            return self._submit(key, partial(interrupt, self.orcas[host], project, lease, self.clock, self.machine["accounts"]))
         seat = dispatch_seat(self.accounts, self.machine, project, action, info, claim, accounts, seats, self.orcas,
                              host, now)
         if isinstance(seat, str):
@@ -322,7 +338,7 @@ class Loop:
                        run=self.run_id, machine=self.machine,
                        tracking_url=self.tracking.url if host != self.local_host else None)
         return self._submit(key, partial(restart_unless_live, self.orcas[host], project, lease, self.accounts,
-                                         self.clock, work))
+                                         self.clock, work, self.machine["accounts"]))
 
     def _move(self, project, lease, info, reason, seats, accounts, now):
         record = {"repository": project.repository, "issue": lease.issue, "role": lease.role, "kind": "move",
@@ -376,19 +392,3 @@ class Loop:
     def _down(self):
         with self._hosts_lock:
             return set(self.hosts_down)
-
-    def _ping(self, host, orca):
-        try:
-            orca.ping()
-        except Exception:
-            with self._hosts_lock:
-                newly = host not in self.hosts_down
-                self.hosts_down.add(host)
-            if newly:
-                self.log(f"fleet loop: host {host} does not answer; skipping it")
-            return
-        with self._hosts_lock:
-            back = host in self.hosts_down
-            self.hosts_down.discard(host)
-        if back:
-            self.log(f"fleet loop: host {host} answers again")

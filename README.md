@@ -315,11 +315,12 @@ and then favors those with most usage left. Grouped windows (such as Antigravity
 so exhaustion in one bucket does not block routes in another. Leases expire for seat counting after 15 minutes. In the machine config,
 `limits.<account>.sessions` caps live sessions: an integer across every model (`0` disables the account), or a table keyed by model family (for example `{
 gemini = 2, claude = 1 }`, unlisted families `0`). An account with no cap takes `seats.default_sessions` (default 4). `limits.<account>.opus_as` can give Claude
-Opus requests a different `model/effort` on that account. The lease and its history carry the effective route after this substitution. A claim that has not
-reserved its Orca request passes the same checks; a reserved one replays. An account whose reading is over 10 minutes old takes no new seat (`usage read
+Opus requests a different `model/effort` on that account. The lease and its history carry the effective route after this substitution. Every fresh Orca
+request is admitted in one account-store transaction that counts live leases in every served project plus pending reservations (settled when their lease
+opens, on a definite refusal, or after 15 minutes); a reserved request replays without a new check. An account whose reading is over 10 minutes old takes no new seat (`usage read
 failing: <age>`). A network failure (timeout, unreachable provider, Codex discovery timeout) in an Orca reading, a start error or a new session screen tail
 holds the account `unreachable` until a reading newer than the failure, never sign-in required or quota exhausted. A host whose Orca read fails, or whose
-accounts of one agent all read unreachable, is backed off 1, 2, 4, 8, then 15 minutes, its accounts unreachable meanwhile. If every eligible route is blocked,
+accounts of one agent all read newly unreachable, is not read for 1, 2, 4, 8, then 15 minutes, its accounts unreachable meanwhile. If every eligible route is blocked,
 the picker returns one reason per route. Seat choice reads the stores and makes no provider calls. The account checker removes stored rows for accounts deleted
 from machine config.
 

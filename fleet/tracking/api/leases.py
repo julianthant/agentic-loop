@@ -147,6 +147,8 @@ def write_lease(tracking, repo, number, body):
         tracking.issue(repo, number, comments=False)
     if action == "done":
         validate_round_head(tracking, repo, number, body)
+    if action == "verdict":
+        body["head"] = branch_head(tracking, repo, number)
     with tracking.lease_locks[repo]:
         with open_project(project.database) as store:
             try:
@@ -163,14 +165,24 @@ def write_lease(tracking, repo, number, body):
     if action == "ask":
         return {"question": body["question"], "open": result}
     if action == "verdict":
-        if result and tracking.accounts is not None:
+        if result["routed"] and tracking.accounts is not None:
             tracking.accounts.request_check("loop")
-        return {"routed": result}
+        return result
     if action == "done":
         if tracking.accounts is not None:
             tracking.accounts.request_check("loop")
         return {"completed": True}
     return next((row for row in rows if row["issue"] == number and row["role"] == role), None)
+
+
+def branch_head(tracking, repo, number):
+    sample = tracking.issue(repo, number, comments=False, fresh=True)
+    if sample.get("stale") or not isinstance(sample.get("data"), dict):
+        raise APIError(503, "Ticket state unavailable")
+    try:
+        return GitHub().branch_head(repo, read_ticket(sample["data"])[1].branch)
+    except GitHubError as error:
+        raise APIError(503, "Remote head unavailable") from error
 
 
 def validate_round_head(tracking, repo, number, body):
@@ -216,7 +228,7 @@ def apply_lease(store, repo, number, role, action, body):
             raise APIError(409, str(error)) from error
     if action == "verdict":
         return store.record_verdict(repo, number, body["verdict"], body["commit"], body["findings"],
-                                    log=body["log"], **owner)
+                                    log=body["log"], head=body["head"], **owner)
     if action == "asked":
         if not store.finish_owned_question(body["question"], number, role, owner["dispatch"], owner["terminal"],
                                            body["sent"]):

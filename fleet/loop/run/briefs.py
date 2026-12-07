@@ -58,7 +58,11 @@ def reviewer_brief(repo, number, commit, db):
     ])
 
 
+def from_review(state):
+    return state.state == "fix" or state.state == "coding" and state.source == "review"
+
+
 def round_notes(state, progress):
     cause = (f"Review FIX on {state.head_sha}. Address each finding below."
-             if state.state == "fix" else f"Task CI failed on {state.head_sha}.")
+             if from_review(state) else f"Task CI failed on {state.head_sha}.")
     return f"\n\nProgress from the previous round:\n{progress}\n\n{cause}\n{state.notes}"

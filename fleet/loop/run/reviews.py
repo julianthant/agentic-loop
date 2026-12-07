@@ -6,7 +6,7 @@ from fleet.loop.run import actions, rounds
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import reviewer_brief
 from fleet.loop.run.custody import stop_reserved_worker
-from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
 from fleet.orca.worker_environment import lease_environment
@@ -18,8 +18,6 @@ def author_models(state):
 
 
 def pick(loop, info, state, seats, accounts, now):
-    if not state.coder_route:
-        return "waiting: no recorded coder route for the reviewed head"
     free = [account for account in seatable(accounts, loop.machine) if account.key.host == state.host]
     chosen = pick_seat(state.tier, info.kind, "reviewer", loop.machine["tiers"], free, seats, now=now,
                        limits=loop.machine["limits"], host=state.host, author_models=author_models(state))
@@ -39,8 +37,15 @@ def start(loop, project, info, seat, action, state):
     ticket, current_info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
     if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or current_info.branch != state.branch:
         return
+    head = loop.tracking.heads(repo).get(state.branch)
+    if head is None:
+        raise TrackingError(f"no fresh head for {state.branch}")
     with open_project(project.database) as store:
         if not store.match_unleased_round(state):
+            return
+        if head != state.head_sha:
+            store.block_round(state, f"{state.branch} moved from the handed-off {state.head_sha[:7]} to {head[:7]}. "
+                                     "Hand off the new head or requeue the ticket.")
             return
     request = rounds.request_key(state)
     orca = loop.orcas[seat.host]

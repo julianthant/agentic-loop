@@ -32,8 +32,11 @@ def plan(tickets, states, leases):
                 reason = f"stuck: {state.ci_rounds} red CI rounds"
             elif not ticket.open_blockers:
                 planned.append(Action("ci_retry", issue, "coder", state.ci_rounds, state.tier))
-        elif state.state in ("ci_green", "reviewing") and not reason and not ticket.open_blockers:
-            planned.append(Action("review", issue, "reviewer", state.fix_rounds, state.tier))
+        elif state.state in ("ci_green", "reviewing") and not reason:
+            if not state.coder_route:
+                reason, condition = f"no recorded coder route for {state.head_sha[:7]}: choose its reviewer", "review"
+            elif not ticket.open_blockers:
+                planned.append(Action("review", issue, "reviewer", state.fix_rounds, state.tier))
         elif state.state == "fix" and not reason:
             if state.fix_rounds >= FIX_LIMIT:
                 reason, condition = f"stuck: {state.fix_rounds} FIX rounds", "fix-round"

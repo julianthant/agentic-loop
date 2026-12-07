@@ -21,6 +21,7 @@ TICKETS_SCHEMA = """CREATE TABLE IF NOT EXISTS tickets (
     notes TEXT,
     fix_rounds INTEGER NOT NULL DEFAULT 0,
     coder_route TEXT,
+    source TEXT,
     PRIMARY KEY (repository, issue)
 )"""
 VERDICTS_SCHEMA = """CREATE TABLE IF NOT EXISTS verdicts (
@@ -35,12 +36,16 @@ VERDICTS_SCHEMA = """CREATE TABLE IF NOT EXISTS verdicts (
 
 
 def migrate_tickets(connection):
-    columns = {row["name"] for row in connection.execute("PRAGMA table_info(tickets)")}
-    if columns and "fix_rounds" not in columns:
+    columns = [row["name"] for row in connection.execute("PRAGMA table_info(tickets)")]
+    if columns and "source" not in columns:
         connection.execute("ALTER TABLE tickets RENAME TO tickets_v1")
         connection.execute(TICKETS_SCHEMA)
-        connection.execute("INSERT INTO tickets SELECT *, 0, NULL FROM tickets_v1")
+        kept = ", ".join(columns)
+        connection.execute(f"INSERT INTO tickets ({kept}) SELECT {kept} FROM tickets_v1")
         connection.execute("DROP TABLE tickets_v1")
+        connection.execute(
+            "UPDATE tickets SET coder_route = (SELECT route FROM coder_sessions WHERE coder_sessions.issue = tickets.issue "
+            "ORDER BY started_at DESC LIMIT 1) WHERE coder_route IS NULL")
     connection.execute(TICKETS_SCHEMA)
     connection.execute(VERDICTS_SCHEMA)
 
@@ -63,6 +68,7 @@ class TicketRound:
     notes: str | None
     fix_rounds: int = 0
     coder_route: str | None = None
+    source: str | None = None
 
     @property
     def key(self):
@@ -109,7 +115,7 @@ class TicketRounds:
                 raise RoundConflict("Finish any reviewer or advisor lease before ending the coder round.")
             same_tier = previous and previous.tier == owner["tier"]
             self._connection.execute(
-                "INSERT OR REPLACE INTO tickets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+                "INSERT OR REPLACE INTO tickets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL)",
                 (repo, issue, "ci_pending" if pushed else "coding", pushed, branch, worktree,
                  previous.ci_rounds if same_tier else 0, owner["tier"], self._clock(), owner["host"], dispatch,
                  terminal, blocked, previous.fix_rounds if same_tier else 0, owner["route"]),
@@ -129,7 +135,29 @@ class TicketRounds:
                 "WHERE repository = ? AND issue = ?",
                 (state, int(state == "ci_failed" and blocked is None), self._clock(), notes, blocked, *current.key),
             )
+            if state == "ci_green" and (stored := self.recorded_verdict(*current.key, current.head_sha)):
+                self._route_verdict(current.repository, current.issue, current.head_sha, stored)
             return True
+
+    def recorded_verdict(self, repo, issue, sha):
+        row = self._connection.execute("SELECT verdict, findings FROM verdicts WHERE repository = ? AND issue = ? "
+                                       "AND sha = ?", (repo, issue, sha)).fetchone()
+        return (row["verdict"], row["findings"]) if row else None
+
+    def _route_verdict(self, repo, issue, sha, stored):
+        verdict, findings = stored
+        fix = verdict == "FIX"
+        return self._connection.execute(
+            "UPDATE tickets SET state = ?, fix_rounds = fix_rounds + ?, notes = ?, updated_at = ? "
+            "WHERE repository = ? AND issue = ? AND head_sha = ? AND state IN ('ci_green', 'reviewing')",
+            ("fix" if fix else "push", int(fix), findings if fix else None, self._clock(), repo, issue, sha),
+        ).rowcount == 1
+
+    def block_round(self, current, reason):
+        with self._transaction(immediate=True):
+            if self.match_unleased_round(current):
+                self._connection.execute("UPDATE tickets SET blocked = ?, updated_at = ? WHERE repository = ? "
+                                         "AND issue = ?", (reason, self._clock(), *current.key))
 
     def open_round_lease(self, current, session, *, managed, base):
         with self._transaction(immediate=True):
@@ -139,8 +167,9 @@ class TicketRounds:
             self.open_lease(current.issue, "coder", repository=current.repository, stage="Coding", session=session,
                             managed=managed, log="started")
             record_session_base(self, current.issue, session.dispatch, base)
-            self._connection.execute("UPDATE tickets SET state = 'coding', updated_at = ? WHERE repository = ? AND issue = ?",
-                                     (self._clock(), *current.key))
+            self._connection.execute("UPDATE tickets SET state = 'coding', source = ?, updated_at = ? "
+                                     "WHERE repository = ? AND issue = ?",
+                                     ("review" if current.state == "fix" else "ci", self._clock(), *current.key))
             return True
 
     def open_review_lease(self, current, session, *, managed, fallback):
@@ -163,20 +192,25 @@ class TicketRounds:
                 self._connection.execute("UPDATE tickets SET state = 'push', updated_at = ? "
                                          "WHERE repository = ? AND issue = ?", (self._clock(), *current.key))
 
-    def record_verdict(self, repo, issue, verdict, commit, findings, *, dispatch, terminal, log):
-        with self.owned_lease(issue, "reviewer", dispatch=dispatch, terminal=terminal):
-            self._connection.execute("INSERT OR IGNORE INTO verdicts VALUES (?, ?, ?, ?, ?, ?)",
-                                     (repo, issue, commit, verdict, findings, self._clock()))
-            current = self.ticket_round(repo, issue)
-            routed = bool(current and current.state == "reviewing" and current.head_sha == commit)
-            if routed:
-                self._connection.execute(
-                    "UPDATE tickets SET state = ?, fix_rounds = fix_rounds + ?, notes = ?, updated_at = ? "
-                    "WHERE repository = ? AND issue = ?",
-                    ("fix" if verdict == "FIX" else "push", int(verdict == "FIX"),
-                     findings if verdict == "FIX" else None, self._clock(), repo, issue))
-            self.delete_lease(issue, "reviewer", log=log)
-            return routed
+    def record_verdict(self, repo, issue, verdict, commit, findings, *, dispatch, terminal, log, head=None):
+        with self._transaction(immediate=True):
+            lease = self._connection.execute('SELECT dispatch, terminal, "commit" FROM leases WHERE issue = ? '
+                                             "AND role = 'reviewer'", (issue,)).fetchone()
+            owned = lease is not None and (lease["dispatch"], lease["terminal"]) == (dispatch, terminal)
+            stored = self.recorded_verdict(repo, issue, commit)
+            if stored is None:
+                if lease is None:
+                    raise LeaseNotFound(f"No reviewer lease for issue {issue}.")
+                if not owned:
+                    raise SessionMismatch(f"Current session does not own the reviewer lease for issue {issue}.")
+                stored = (verdict, findings)
+                self._connection.execute("INSERT INTO verdicts VALUES (?, ?, ?, ?, ?, ?)",
+                                         (repo, issue, commit, verdict, findings, self._clock()))
+            reviewed = owned and lease["commit"] == commit
+            routed = reviewed and head in (None, commit) and self._route_verdict(repo, issue, commit, stored)
+            if reviewed:
+                self.delete_lease(issue, "reviewer", log=log)
+            return {"verdict": stored[0], "routed": routed}
 
     def forget_ticket_round(self, repo, issue):
         with self._transaction(immediate=True):

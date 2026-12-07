@@ -19,6 +19,7 @@ class ReviewRoundsTest(RoundCase):
     def setUp(self):
         super().setUp()
         self.loop.machine = {**MACHINE, "tiers": {**MACHINE["tiers"], "normal": [ROUTE, OTHER]}}
+        self.tracking.branch_heads = {"task/a": SHA}
 
     def green(self):
         self.push()

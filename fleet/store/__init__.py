@@ -209,7 +209,6 @@ def open_project(path, *, clock=time, accounts=None):
                                   *QUESTIONS_SCHEMA, *LEASE_SEAT_SCHEMA, *EVENTS_SCHEMA, *EVENT_LEASE_SCHEMA,
                                   *RELEASES_SCHEMA):
                     connection.execute(statement)
-                migrate_tickets(connection)
                 unconfirmed = connection.execute(
                     """SELECT issue, account, route FROM leases WHERE role = 'coder' AND account != ''
                        AND issue NOT IN (SELECT issue FROM confirmed_coder_routes)""").fetchall()
@@ -220,6 +219,7 @@ def open_project(path, *, clock=time, accounts=None):
                 if version < 4:
                     connection.execute("INSERT OR IGNORE INTO coder_routes SELECT issue, route FROM leases WHERE role = 'coder'")
                 create_authors(connection)
+                migrate_tickets(connection)
                 if version < 5:
                     if "harness" not in {row["name"] for row in connection.execute("PRAGMA table_info(leases)")}:
                         connection.execute("ALTER TABLE leases ADD COLUMN harness TEXT")

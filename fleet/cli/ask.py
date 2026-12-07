@@ -38,8 +38,8 @@ def run(args):
         return 1
     try:
         receipt = Orca(timeout=10).ask(args.sender, question, os.environ.get("FLEET_RUN"))
-    except OrcaError as error:
-        if db and dispatch:
+    except (OrcaError, TimeoutError) as error:
+        if db and dispatch and isinstance(error, OrcaError) and error.receipt.get("error") and not error.request:
             _registered(db, lambda store: store.drop_question(pending))
         print(f"fleet ask: {error}", file=sys.stderr)
         return 1

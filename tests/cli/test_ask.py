@@ -83,6 +83,18 @@ class AskCommandTest(unittest.TestCase):
             self.assertEqual((code, [row["id"] for row in store._connection.execute("SELECT id FROM questions")]),
                              (1, ["msg_1"]))
 
+    def test_a_send_with_an_unknown_outcome_keeps_the_local_wait(self):
+        database = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "project.sqlite3")
+        session = LeaseSession("ctx_one", "pane-one", "mac", "", "codex/gpt/medium", "normal")
+        with open_project(database) as store:
+            store.open_lease(13, "coder", repository="example/project", stage="Fixing", session=session)
+        env = {"FLEET_DB": database, "FLEET_ISSUE": "13", "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": "ctx_one"}
+        code, _, err = self.invoke(Runner(TimeoutError("timed out after 10 s")), "Merge?", **env)
+        self.assertEqual(code, 1)
+        self.assertIn("timed out", err)
+        with open_project(database) as store:
+            self.assertEqual(store.waiting_dispatches(), {"ctx_one"})
+
     def test_a_question_that_cannot_renew_the_lease_still_counts_as_sent(self):
         database = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "project.sqlite3")
         env = {"FLEET_DB": database, "FLEET_ISSUE": "13", "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": "ctx_one"}

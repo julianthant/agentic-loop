@@ -283,7 +283,7 @@ class QuestionTest(LoopCase):
             self.assertEqual(self.admit(first), (None, []))
             self.loop._admit(self.project, second, lambda current: self.orca.send_text(
                 current.session.terminal, "Renew your lease."))
-        self.assertEqual(reply.call_count, 2)
+        self.assertEqual(reply.call_count, 1)
         self.assertEqual([decision.message_id for decision in self.decisions.list_decisions()], ["msg_q"])
         self.assertEqual([prompt["terminal"] for prompt in self.calls("send_text")], [second.session.terminal])
 

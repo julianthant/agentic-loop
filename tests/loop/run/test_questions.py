@@ -1,8 +1,13 @@
 import json
 import time
+from argparse import Namespace
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from threading import Event
 from types import SimpleNamespace
+from unittest.mock import patch
 
+from fleet.cli import ask
 from fleet.loop.run.harness import restart_unless_live
 from fleet.loop.run.questions import admit, answer_leases
 from fleet.store import Decision, DecisionsStore, open_project
@@ -153,6 +158,48 @@ class QuestionTest(LoopCase):
         self.assertEqual(self.admit(queued), (None, []))
         self.decisions.resolve("msg_q")
         self.assertEqual(self.admit(queued), ("ran", ["ctx_old_1"]))
+
+    def test_a_local_ask_waits_for_an_already_admitted_wake_to_finish(self):
+        self.open_lease(age=3 * 60 * 60)
+        [queued] = self.leases()
+        admitted, asking, sent, finish_wake = Event(), Event(), Event(), Event()
+
+        def wake(_):
+            admitted.set()
+            if not finish_wake.wait(5):
+                raise AssertionError("wake did not finish")
+
+        def send():
+            asking.set()
+            return ask.run(Namespace(sender=queued.session.terminal, issue=None, question=["Merge?"]))
+
+        def ask_orca(*_):
+            sent.set()
+            return {"messageId": "msg_q"}
+
+        env = {"FLEET_DB": str(self.project.database), "FLEET_DISPATCH_ID": queued.session.dispatch}
+        with (patch.dict("os.environ", env), patch("pathlib.Path.home", return_value=self.dir),
+              patch("fleet.cli.ask.Orca", return_value=SimpleNamespace(ask=ask_orca)),
+              ThreadPoolExecutor(2) as executor):
+            effect = executor.submit(self.loop._admit, self.project, queued, wake)
+            try:
+                self.assertTrue(admitted.wait(5))
+                question = executor.submit(send)
+                self.assertTrue(asking.wait(5))
+                self.assertFalse(sent.wait(0.25))
+            finally:
+                finish_wake.set()
+            effect.result(timeout=5)
+            self.assertEqual(question.result(timeout=5), 0)
+        self.assertTrue(sent.is_set())
+
+    def test_an_answer_for_one_question_does_not_admit_a_wake_during_another(self):
+        self.open_lease(age=3 * 60 * 60)
+        [queued] = self.leases()
+        with open_project(self.project.database) as store:
+            store.open_question("msg_open", queued.session.dispatch)
+            store.hold_answer("msg_answered", queued.session.dispatch, "Yes, merge it.")
+        self.assertEqual(self.admit(queued), (None, []))
 
     def test_unknown_mail_state_defers_a_queued_wake(self):
         self.open_lease(age=3 * 60 * 60)

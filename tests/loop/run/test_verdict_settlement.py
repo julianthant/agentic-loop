@@ -343,8 +343,9 @@ class VerdictSettlementTest(ReviewCase):
         self.thread.append(trusted(body, URL))
         for _ in range(3):
             self.check()
-        self.settled(state="coding", fix_rounds=1)
-        self.assertEqual((len(self.thread), self.bodies()), (1, []))
+        self.settled(state="fix", fix_rounds=1)
+        self.assertIsNone(self.ticket().blocked)
+        self.assertEqual((len(self.thread), self.bodies(), self.leases()), (1, [], []))
         self.comment.assert_not_called()
 
     def disagree(self, existing):

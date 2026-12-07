@@ -39,9 +39,12 @@ QUESTIONS_SCHEMA = (
     BEGIN
         DELETE FROM questions WHERE issue = OLD.issue AND role = OLD.role;
     END""",
-    """CREATE TRIGGER IF NOT EXISTS take_launch_answers AFTER UPDATE OF dispatch ON leases
+    "DROP TRIGGER IF EXISTS take_launch_answers",
+    """CREATE TRIGGER take_launch_answers AFTER UPDATE OF dispatch ON leases
     WHEN OLD.dispatch != NEW.dispatch
     BEGIN
+        INSERT OR IGNORE INTO closed_questions SELECT id FROM questions WHERE issue = NEW.issue AND role = NEW.role
+            AND launch IN (SELECT launch FROM question_launches WHERE dispatch = NEW.dispatch);
         DELETE FROM questions WHERE issue = NEW.issue AND role = NEW.role
             AND launch IN (SELECT launch FROM question_launches WHERE dispatch = NEW.dispatch);
     END""",

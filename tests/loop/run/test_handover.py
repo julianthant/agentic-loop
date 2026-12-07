@@ -6,6 +6,7 @@ from unittest.mock import patch
 from fleet.loop.run import Project, questions
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers
 from fleet.orca import OrcaError
+from fleet.store.accounts import AccountsStoreError
 from fleet.store import Decision, DecisionsStore, LeaseSession, open_project
 from tests.loop.run.support import ROUTE, AskerCase, drain_relays
 from tests.loop.run.test_isolation import question, reply, until
@@ -138,6 +139,27 @@ class HandoverTest(AskerCase):
         self.assertEqual((self.replied(), self.decisions.list_decisions()), (["msg_b"], []))
         self.assertEqual(len(self.calls("send_mail")), 1)
         self.assertEqual(self.questions(), {})
+
+    def test_an_answer_a_launch_consumed_is_not_replayed_after_a_lost_decision_settlement(self):
+        self.ask(self.first.session.dispatch, "msg_1", answer="Yes, merge it.")
+        self.orca.fail_next("reply", code="dispatch_inactive")
+        resolve = DecisionsStore.resolve
+        with patch.object(DecisionsStore, "resolve", side_effect=AccountsStoreError("database is locked")):
+            self.poll()
+            drain_relays()
+        self.assertEqual(self.questions(), {"msg_1": "ctx_old_1"})
+        [lease, _] = self.leases()
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.freeze_brief(lease, "fleet:launch:1"), [("msg_1", "Yes, merge it.")])
+            store.bind_launch("fleet:launch:1", "ctx_new_1")
+            store.restart_session(lease, replace(lease.session, dispatch="ctx_new_1", terminal="term_new_1"))
+        self.assertEqual(self.questions(), {})
+        self.orca.fail_next("reply", code="dispatch_inactive")
+        with patch.object(DecisionsStore, "resolve", resolve):
+            self.poll()
+            drain_relays()
+        self.relay_late()
+        self.assertEqual((self.questions(), self.sent_to(), self.decisions.list_decisions()), ({}, [], []))
 
     def test_a_closed_question_does_not_reopen_its_wait(self):
         with open_project(self.project.database) as store:

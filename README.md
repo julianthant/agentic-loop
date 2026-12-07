@@ -312,25 +312,18 @@ project stores. A coder takes the first route in tier order with a free seat. Re
 models recorded on the ticket's coder lease. Migration records the current route of each existing coder. UI tickets use the tier's Claude routes and skip
 review. An explicit route replaces the tier routes and must satisfy the ticket's role and kind.
 
-Within a route, the picker favors the account with the fewest live leases per percent of usage left in
-its tightest active window, across projects and hosts, then the fewer leases and the more usage left. A batch of
-starts or restarts in one check counts each seat it takes, so it lands round-robin over the eligible
-accounts, weighted toward those with most usage left. When an account's usage windows are grouped
-by model family (such as Antigravity's Gemini and Claude/GPT buckets), availability and usage are
-evaluated only against the windows covering the route's model family, so exhaustion in one bucket
-does not block routes in another. Leases expire for seat counting after 15 minutes. In the machine
-config, `limits.<account>.sessions` sets the account's cap: a nonnegative integer caps total live
-sessions across every model (`0` disables seating on that account), while a table keyed by model
-family (for example `{ gemini = 2, claude = 1 }`) counts live leases and enforces caps per account
-and model family, defaulting any unlisted family to `0`. An account with no `sessions` cap takes
-`seats.default_sessions` (default 4), so no account takes unbounded sessions; raise it in the machine config. `limits.<account>.opus_as` can give Claude Opus requests a different
-`model/effort` on that account. The lease and its history carry the effective route after this substitution.
-An account whose reading is more than 10 minutes old takes no new seat (`usage read failing: <age>`)
-until it reads again. A network failure (a timeout, an unreachable provider or a Codex discovery timeout) in an
-Orca reading, a start error or a session screen holds the account as `unreachable` until a newer reading, never
-as sign-in required or quota exhausted. When a host's Orca read fails, the checker backs off that host for 1, 2,
-4, 8 and then 15 minutes, keeping its accounts unreachable. If every eligible route is blocked, the picker returns one reason
-per route. Seat choice reads the stores and makes no provider calls.
+Within a route, the picker favors the account with the fewest live leases per percent of usage left in its tightest active window, then
+fewer leases and more usage left, across projects and hosts. A batch of starts or restarts in one check counts each seat it takes, so it
+lands round-robin over eligible accounts, weighted to those with most usage left. Grouped windows (such as Antigravity's Gemini and
+Claude/GPT buckets) are judged only for the route's model family, so exhaustion in one bucket does not block routes in another. Leases
+expire for seat counting after 15 minutes. In the machine config, `limits.<account>.sessions` caps live sessions: an integer across every
+model (`0` disables the account), or a table keyed by model family (for example `{ gemini = 2, claude = 1 }`, unlisted families `0`). An
+account with no cap takes `seats.default_sessions` (default 4). `limits.<account>.opus_as` can give Claude Opus requests a different
+`model/effort` on that account. The lease and its history carry the effective route after this substitution. An account whose reading is
+over 10 minutes old takes no new seat (`usage read failing: <age>`) until it reads again. A network failure (timeout, unreachable provider,
+Codex discovery timeout) in an Orca reading, a start error or a session screen holds the account `unreachable` until a newer reading, never
+sign-in required or quota exhausted. A host whose Orca read fails is backed off 1, 2, 4, 8, then 15 minutes, its accounts unreachable. If
+every eligible route is blocked, the picker returns one reason per route. Seat choice reads the stores and makes no provider calls.
 The account checker removes stored rows for accounts deleted from machine config.
 
 Usage thresholds read the checker's last reading of each window, `session` (the 5-hour window)

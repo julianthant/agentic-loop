@@ -162,6 +162,44 @@ class HandoffTest(unittest.TestCase):
         reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
         self.assertEqual(reviewer.session.dispatch, "ctx_r")
 
+    def test_reviewer_handoff_takes_the_free_target_of_a_pending_reroute(self):
+        coder = self.coder()
+        with open_project(self.database) as store:
+            store.replace_session(7, "coder", replace(coder.session, dispatch="ctx_opus", account="acct-claude",
+                                                      route=OPUS))
+            store.replace_session(7, "coder", replace(coder.session, dispatch="ctx_sol"))
+            store.replace_session(7, "coder", replace(coder.session, dispatch="ctx_sol", account="", route=OPUS))
+            store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
+                             session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+        hold_for_quota(self.accounts_store(), AccountKey("mac", "codex", "acct-codex"), resets_at=time() + 3600)
+
+        code, _, err = self.handoff("reviewer", "ctx_r")
+
+        self.assertEqual((code, err), (0, ""))
+        reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
+        self.assertEqual(reviewer.session.route, OPUS)
+        self.assertNotEqual(reviewer.session.dispatch, "ctx_r")
+
+    def test_reviewer_handoff_waits_on_a_reroute_that_was_pending_before_the_upgrade(self):
+        coder = self.coder()
+        with open_project(self.database) as store:
+            with store._connection as old:
+                for trigger in ("confirm_first_coder_route", "confirm_next_coder_route",
+                                "release_confirmed_coder_route"):
+                    old.execute(f"DROP TRIGGER {trigger}")
+                old.execute("DROP TABLE confirmed_coder_routes")
+            store.replace_session(7, "coder", replace(coder.session, account="acct-claude", route=OPUS))
+            store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
+                             session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+        hold_for_quota(self.accounts_store(), AccountKey("mac", "claude", "acct-claude"), resets_at=time() + 3600)
+
+        code, out, err = self.handoff("reviewer", "ctx_r")
+
+        self.assertEqual((code, out), (75, ""))
+        self.assertIn("same model as the coder", err)
+        reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
+        self.assertEqual(reviewer.session.dispatch, "ctx_r")
+
     def test_a_session_that_does_not_hold_the_lease_is_refused(self):
         self.coder()
         code, _, err = self.handoff(dispatch="ctx_other")

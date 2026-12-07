@@ -98,7 +98,6 @@ CODER_ROUTES_SCHEMA = (
     BEGIN INSERT OR REPLACE INTO confirmed_coder_routes VALUES (NEW.issue, NEW.route); END""",
     """CREATE TRIGGER IF NOT EXISTS release_confirmed_coder_route AFTER DELETE ON leases WHEN OLD.role = 'coder'
     BEGIN DELETE FROM confirmed_coder_routes WHERE issue = OLD.issue; END""",
-    """INSERT OR IGNORE INTO confirmed_coder_routes SELECT issue, route FROM leases WHERE role = 'coder'""",
 )
 
 
@@ -151,7 +150,6 @@ class Lease:
     escalated_at: float | None = None
     tier_started_at: float | None = None
     coder_routes: list[str] = field(default_factory=list)
-    confirmed_coder_route: str | None = None
 
     @property
     def coder_models(self):
@@ -159,7 +157,8 @@ class Lease:
 
     @property
     def latest_coder_models(self):
-        return {route.split("/")[1] for route in (self.session.route, self.confirmed_coder_route or self.session.route)}
+        *history, last = self.coder_routes or [self.session.route]
+        return {last.split("/")[1]} if last in history else self.coder_models
 
 
 class ProjectStore:
@@ -365,9 +364,10 @@ class ProjectStore:
         rows = self._connection.execute(
             """SELECT leases.*, CASE WHEN role = 'coder' THEN (
                    SELECT json_group_array(route) FROM (
-                       SELECT route FROM coder_routes WHERE issue = leases.issue ORDER BY route
-                   )) ELSE '[]' END AS coder_routes, (SELECT route FROM confirmed_coder_routes
-                   WHERE issue = leases.issue AND leases.role = 'coder') AS confirmed_coder_route
+                       SELECT route, 0 AS confirmed FROM coder_routes WHERE issue = leases.issue
+                       UNION ALL SELECT route, 1 FROM confirmed_coder_routes WHERE issue = leases.issue
+                       ORDER BY confirmed, route
+                   )) ELSE '[]' END AS coder_routes
                FROM leases ORDER BY issue, role"""
         ).fetchall()
         spawned = {}

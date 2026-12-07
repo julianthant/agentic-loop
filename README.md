@@ -81,7 +81,7 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project
   checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
   starts the successor in the ticket's worktree on the first free route of the lease's tier (a
-  reviewer on a model other than the latest coder's), moves the lease row to the new session keeping its
+  reviewer on a model other than the running coder's), moves the lease row to the new session keeping its
   start time, restarts and stage, and only then stops this session. With no free seat it stops
   nothing, prints `waiting:` and exits 75; the session keeps working and runs it again later.
 - `fleet handoff --orchestrator --file <handoff>` opens a tab titled `orchestrator` running
@@ -308,8 +308,8 @@ reachable `FLEET_API_URL` in the remote worker environment. The brief uses a non
 ## Seat choice
 
 `fleet.accounts.pick.pick_from_stores` reads account availability and the leases from the supplied
-project stores. A coder takes the first route in tier order with a free seat. Reviewers skip only the model of the
-ticket's latest coder route; advisors skip all models recorded on the ticket's coder lease. Migration records the current route of each existing coder. UI tickets use the tier's Claude routes and skip
+project stores. A coder takes the first route in tier order with a free seat. Reviewers skip only the model of the last coder session that took the coder lease (a `fleet reroute` route counts once its session starts);
+`coder_routes` lists the sorted history, then repeats that confirmed route last. Without the repeat (a reroute pending before the upgrade, an older tracking service) reviewers, like advisors always, skip every recorded model. Migration records the current route of each existing coder. UI tickets use the tier's Claude routes and skip
 review. An explicit route replaces the tier routes and must satisfy the ticket's role and kind.
 
 Within a route, the picker favors the account with the fewest live leases across projects and hosts,

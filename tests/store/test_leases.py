@@ -1,6 +1,6 @@
 import tempfile
 import unittest
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -99,7 +99,8 @@ class LeaseStoreTest(unittest.TestCase):
             store.open_lease(42, "coder", repository="example/project", stage="coding",
                              session=replace(self.session, route="codex/fifth/high"))
             coder, = store.list_leases()
-        self.assertCountEqual(coder.coder_routes, ["codex/first/medium", "claude/second/medium",
+        self.assertEqual(coder.coder_routes[-1], "codex/fifth/high")
+        self.assertCountEqual(coder.coder_routes[:-1], ["codex/first/medium", "claude/second/medium",
                                                   "claude/third/medium", "codex/fourth/high", "codex/fifth/high"])
 
     def test_a_route_change_without_a_new_session_keeps_the_confirmed_coder_route(self):
@@ -109,27 +110,49 @@ class LeaseStoreTest(unittest.TestCase):
         pending, = self.store.list_leases()
         self.store.replace_session(42, "coder", replace(pending.session, dispatch="restart"))
         restarted, = self.store.list_leases()
+        self.store.replace_session(42, "coder", replace(restarted.session, route="codex/first/medium"))
+        pending_back, = self.store.list_leases()
         self.store.delete_lease(42, "coder")
         self.store.open_lease(42, "coder", repository="example/project", stage="coding",
                               session=replace(self.session, route="codex/third/high"))
         reopened, = self.store.list_leases()
 
-        self.assertEqual((pending.session.route, pending.confirmed_coder_route),
-                         ("claude/second/medium", "codex/first/medium"))
-        self.assertEqual(pending.latest_coder_models, {"first", "second"})
-        self.assertEqual(restarted.confirmed_coder_route, "claude/second/medium")
+        self.assertEqual(pending.session.route, "claude/second/medium")
+        self.assertEqual(pending.coder_routes[-1], "codex/first/medium")
+        self.assertEqual(pending.latest_coder_models, {"first"})
+        self.assertEqual(restarted.coder_routes[-1], "claude/second/medium")
         self.assertEqual(restarted.latest_coder_models, {"second"})
-        self.assertEqual(reopened.confirmed_coder_route, "codex/third/high")
+        self.assertEqual(pending_back.latest_coder_models, {"second"})
+        self.assertEqual(reopened.coder_routes[-1], "codex/third/high")
+        self.assertEqual(reopened.latest_coder_models, {"third"})
 
-    def test_a_coder_lease_from_before_confirmed_routes_counts_its_route_as_confirmed(self):
+    def test_a_reroute_pending_before_the_upgrade_excludes_every_coder_model_until_its_session_starts(self):
+        self.session = replace(self.session, route="codex/sol/medium")
         self.add_lease()
-        self.store._connection.execute("DELETE FROM confirmed_coder_routes")
-        self.store._connection.commit()
+        with self.store._connection as old:
+            for trigger in ("confirm_first_coder_route", "confirm_next_coder_route", "release_confirmed_coder_route"):
+                old.execute(f"DROP TRIGGER {trigger}")
+            old.execute("DROP TABLE confirmed_coder_routes")
+        self.store.replace_session(42, "coder", replace(self.session, route="claude/opus/medium"))
 
         with open_project(self.path) as store:
-            coder, = store.list_leases()
+            pending, = store.list_leases()
+            store.restart_session(pending, replace(pending.session, dispatch="restart"))
+            restarted, = store.list_leases()
 
-        self.assertEqual(coder.confirmed_coder_route, "route-one")
+        self.assertEqual(sorted(pending.coder_routes), ["claude/opus/medium", "codex/sol/medium"])
+        self.assertEqual(pending.latest_coder_models, {"sol", "opus"})
+        self.assertEqual(restarted.latest_coder_models, {"opus"})
+
+    def test_a_coder_lease_keeps_the_wire_fields_of_older_clients(self):
+        self.add_lease()
+        self.store.replace_session(42, "coder", replace(self.session, dispatch="restart"))
+        coder, = self.store.list_leases()
+
+        self.assertEqual(set(asdict(coder)), {
+            "issue", "role", "repository", "stage", "commit", "session", "restarts", "started_at", "updated_at",
+            "prompted_at", "age_seconds", "spawned", "escalations", "escalation_reason", "escalated_at",
+            "tier_started_at", "coder_routes"})
 
     def test_heartbeat_refreshes_its_own_lease_and_clears_prompt(self):
         self.add_lease()

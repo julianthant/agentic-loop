@@ -11,16 +11,19 @@ from tests.cli.test_review import CODER, REPO, SHA, CommandCase
 from tests.loop.run.support import MACHINE, FakeTracking, quiet_pull, row
 
 
+SONNET = "claude/claude-sonnet-5-5/medium"
+
+
 class ReviewerSeatTest(CommandCase):
     def test_reviewer_skips_only_the_latest_coder_model(self):
         coder = self.tracking.lease("coder")
-        coder["session"]["route"] = "claude/claude-sonnet-5-5/medium"
+        coder["session"]["route"] = SONNET
         read = self.tracking.read
 
         def with_history(route):
             response = read(route)
             if route == "issues":
-                response["data"]["leases"][0]["coder_routes"] = [CODER["route"], coder["session"]["route"]]
+                response["data"]["leases"][0]["coder_routes"] = sorted([CODER["route"], SONNET]) + [SONNET]
             return response
 
         self.tracking.accounts.append(self.tracking.accounts[0] | {
@@ -33,19 +36,37 @@ class ReviewerSeatTest(CommandCase):
         self.assertEqual(code, 0, output)
         self.assertEqual([start["model"] for start in self.orca.starts], ["gpt-6.2-sol"])
 
-    def test_reviewer_skips_the_running_coder_model_while_a_reroute_waits(self):
+    def pending_reroute(self, coder_routes):
         coder = self.tracking.lease("coder")
-        coder["session"]["route"] = "claude/claude-sonnet-5-5/medium"
-        coder["confirmed_coder_route"] = CODER["route"]
-        coder["coder_routes"] = [CODER["route"], coder["session"]["route"]]
-        self.tracking.accounts.append(self.tracking.accounts[0] | {
-            "key": {"host": "mac", "agent": "antigravity", "account": "ag1"},
-        })
+        coder["session"] |= {"route": SONNET, "account": ""}
+        coder["coder_routes"] = coder_routes
+
+    def test_reviewer_takes_the_free_target_of_a_pending_reroute(self):
+        self.pending_reroute(sorted([SONNET, CODER["route"]]) + [CODER["route"]])
 
         code, output = self.invoke("review", SHA)
 
         self.assertEqual(code, 0, output)
-        self.assertEqual([start["model"] for start in self.orca.starts], ["gemini-4-neon-high"])
+        self.assertEqual([start["model"] for start in self.orca.starts], ["claude-sonnet-5-5"])
+
+    def test_reviewer_waits_when_only_the_model_still_coding_is_free(self):
+        self.pending_reroute(sorted([SONNET, CODER["route"]]) + [CODER["route"]])
+        self.tracking.accounts[1]["available"] = False
+
+        code, output = self.invoke("review", SHA)
+
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("same model as the coder", output)
+        self.assertEqual(self.orca.starts, [])
+
+    def test_reviewer_excludes_every_coder_model_when_tracking_does_not_confirm_the_route(self):
+        self.pending_reroute(sorted([SONNET, CODER["route"]]))
+        self.tracking.accounts[1]["available"] = False
+
+        code, output = self.invoke("review", SHA)
+
+        self.assertNotEqual(code, 0, output)
+        self.assertEqual(self.orca.starts, [])
 
     def test_inactive_dispatch_releases_a_fresh_reviewer_lease(self):
         self.assertEqual(self.invoke("review", SHA)[0], 0)
@@ -155,6 +176,10 @@ class ReviewerSeatTest(CommandCase):
                 old.execute("DROP TRIGGER record_first_coder_route")
                 old.execute("DROP TRIGGER record_next_coder_route")
                 old.execute("DROP TABLE coder_routes")
+                for trigger in ("confirm_first_coder_route", "confirm_next_coder_route",
+                                "release_confirmed_coder_route"):
+                    old.execute(f"DROP TRIGGER {trigger}")
+                old.execute("DROP TABLE confirmed_coder_routes")
                 old.execute("PRAGMA user_version = 3")
 
         project = Project(REPO, root, db, "main", {"mac": str(root)})

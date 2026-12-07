@@ -5,6 +5,7 @@ from functools import cached_property
 from os import environ
 
 from fleet.config.machine import load_machine
+from .questions import QuestionLeases
 
 CREATE_LEASES = """
 CREATE TABLE leases (
@@ -116,7 +117,7 @@ class Lease:
         return {last.split("/")[1]} if last in history else None
 
 
-class ProjectStore:
+class ProjectStore(QuestionLeases):
     def __init__(self, connection, clock, *, accounts=None):
         self._connection = connection
         self._clock = clock
@@ -251,8 +252,7 @@ class ProjectStore:
         self._connection.execute(
             """UPDATE leases SET escalations = ?, escalation_reason = ?, escalated_at = ?
                WHERE issue = ? AND role = 'coder' AND escalations < ?""",
-            (number, reason, self._clock(), issue, number),
-        )
+            (number, reason, self._clock(), issue, number))
 
     def promote_coder(self, issue, session, number, reason):
         self._validate_account(session)

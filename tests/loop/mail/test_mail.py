@@ -26,10 +26,13 @@ class MailTest(TestCase):
         self.orca = FakeOrca()
         self.orca.titles["term_orchestrator"] = ORCHESTRATOR_TAB
         self.logs = []
+        self.answers = []
 
-    def check(self, *batch):
+    def check(self, *batch, taken=True, asked=None):
         self.orca.inbox = list(batch)
-        check_mail(self.orca, self.store, self.logs.append, now=lambda: 100)
+        return check_mail(self.orca, self.store, self.logs.append, now=lambda: 100, asked=asked,
+                          answered=lambda question, sender, answer: self.answers.append((question, sender, answer))
+                          or taken)
 
     def calls(self, method):
         return [fields for name, fields in self.orca.calls if name == method]
@@ -79,6 +82,28 @@ class MailTest(TestCase):
         self.assertEqual(reply["message_id"], "m1")
         self.assertTrue(reply["body"].endswith("\n\nYes"))
         self.assertIn("replaces any decision you made yourself", reply["body"])
+        self.assertIn("fleet track", reply["body"])
+        self.assertEqual(self.store.list_decisions(), [])
+        self.assertEqual(self.answers, [("m1", "ctx_worker", None)])
+
+    def test_an_answer_is_kept_for_the_session_until_its_lease_takes_it(self):
+        self.check(message("m1", "question"), message("m2", "worker_done", outcome="failed"))
+        forwards = {decision.message_id: decision.forward_id for decision in self.store.list_decisions()}
+        failing = [RuntimeError("database is locked")]
+
+        def answered(question, sender, answer):
+            if failing:
+                raise failing.pop()
+            self.answers.append((question, sender, answer))
+            return True
+
+        self.orca.inbox = [message("a1", "status", thread=forwards["m1"], body="Yes"),
+                           message("a2", "status", thread=forwards["m2"], body="Restart it")]
+        self.assertEqual(check_mail(self.orca, self.store, self.logs.append, now=lambda: 100, answered=answered),
+                         {"ctx_worker"})
+        self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m1"])
+        self.check()
+        self.assertEqual(self.answers, [("m1", "ctx_worker", None)])
         self.assertEqual(self.store.list_decisions(), [])
 
     def test_a_previously_stored_answer_to_a_stuck_decision_is_never_relayed(self):
@@ -165,6 +190,17 @@ class MailTest(TestCase):
         self.check(message("a1", "status", thread=forward_id, body="Yes"))
         self.assertEqual(self.store.list_decisions(), [])
         self.assertIn("finished", self.logs[-1])
+        self.assertEqual(self.answers, [("m1", "ctx_worker", "Yes")])
+
+    def test_an_undelivered_answer_no_lease_took_stays_listed_until_one_does(self):
+        self.check(message("m1", "question"))
+        forward_id = self.store.list_decisions()[0].forward_id
+        self.orca.reply = lambda *args, **kwargs: (_ for _ in ()).throw(OrcaError("closed", "dispatch_inactive"))
+        self.check(message("a1", "status", thread=forward_id, body="Yes"), taken=False)
+        self.assertEqual([decision.answer for decision in self.store.list_decisions()], ["Yes"])
+        self.check()
+        self.assertEqual(self.store.list_decisions(), [])
+        self.assertEqual(self.answers, [("m1", "ctx_worker", "Yes")] * 2)
 
     def test_missing_orchestrator_tab_keeps_the_item_listed_until_it_appears(self):
         del self.orca.titles["term_orchestrator"]
@@ -187,3 +223,13 @@ class MailTest(TestCase):
         self.assertEqual(forwarded, ["m2"])
         self.check()
         self.assertTrue(all(decision.forward_id for decision in self.store.list_decisions()))
+
+    def test_a_question_is_registered_by_its_id_and_the_poll_reports_failures(self):
+        asked = []
+        self.assertEqual(self.check(message("m1", "question"), asked=lambda question, sender: asked.append(
+            (question, sender)) or True), set())
+        self.assertEqual(asked, [("m1", "ctx_worker")])
+        self.assertEqual(self.check(message("m2", "question"), asked=lambda question, sender: False), {"ctx_worker"})
+        self.orca.fail_next("read_mail")
+        self.assertIsNone(self.check())
+        self.assertEqual(self.check(), set())

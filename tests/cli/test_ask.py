@@ -1,12 +1,15 @@
 import io
 import json
 import os
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 from fleet.cli import main
+from fleet.cli.ask import WAIT
 from fleet.orca import Orca
+from fleet.store import LeaseSession, open_project
 from tests.orca.test_adapter import Runner, ok
 
 
@@ -22,7 +25,7 @@ class AskCommandTest(unittest.TestCase):
     def test_sends_the_question_to_the_orchestrator(self):
         runner = Runner(ok({"messageId": "msg_1"}))
         code, out, err = self.invoke(runner, "Merge", "the", "base?", FLEET_ISSUE="13")
-        self.assertEqual((code, err, json.loads(out)), (0, "", {"messageId": "msg_1"}))
+        self.assertEqual((code, err, json.loads(out)), (0, "", {"messageId": "msg_1", "next": WAIT}))
         self.assertEqual(runner.calls, [["orca", "orchestration", "ask", "--from", "pane-one",
                                          "--question", "#13: Merge the base?", "--json"]])
 
@@ -41,3 +44,73 @@ class AskCommandTest(unittest.TestCase):
         runner = Runner()
         code, _, err = self.invoke(runner, "Anything?", ORCA_TERMINAL_HANDLE="")
         self.assertEqual((code, runner.calls), (1, []))
+
+    def test_asking_renews_the_askers_lease(self):
+        database = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "project.sqlite3")
+        session = LeaseSession("ctx_one", "pane-one", "mac", "", "codex/gpt/medium", "normal")
+        with open_project(database, clock=lambda: 1000) as store:
+            store.open_lease(13, "coder", repository="example/project", stage="Fixing", session=session)
+            store.mark_prompted(13, "coder")
+        env = {"FLEET_DB": database, "FLEET_ISSUE": "13", "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": "ctx_one"}
+        code, out, err = self.invoke(Runner(ok({"messageId": "msg_1"})), "Merge?", **env)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("Keep this session", json.loads(out)["next"])
+        with open_project(database) as store:
+            [lease] = store.list_leases()
+        self.assertGreater(lease.updated_at, 1000)
+        self.assertIsNone(lease.prompted_at)
+
+    def test_a_local_question_waits_in_the_project_store_from_before_it_is_sent(self):
+        database = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "project.sqlite3")
+        session = LeaseSession("ctx_one", "pane-one", "mac", "", "codex/gpt/medium", "normal")
+        with open_project(database) as store:
+            store.open_lease(13, "coder", repository="example/project", stage="Fixing", session=session)
+        env = {"FLEET_DB": database, "FLEET_ISSUE": "13", "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": "ctx_one"}
+        seen = []
+
+        class Watching(Runner):
+            def __call__(self, argv, timeout):
+                with open_project(database) as store:
+                    seen.append(store.waiting_dispatches())
+                return super().__call__(argv, timeout)
+
+        self.assertEqual(self.invoke(Watching(ok({"messageId": "msg_1"})), "Merge?", **env)[0], 0)
+        self.assertEqual(seen, [{"ctx_one"}])
+        with open_project(database) as store:
+            self.assertEqual([row["id"] for row in store._connection.execute("SELECT id FROM questions")], ["msg_1"])
+        code, _, _ = self.invoke(Runner((1, json.dumps({"ok": False, "error": "no run"}))), "Again?", **env)
+        with open_project(database) as store:
+            self.assertEqual((code, [row["id"] for row in store._connection.execute("SELECT id FROM questions")]),
+                             (1, ["msg_1"]))
+
+    def test_a_send_with_an_unknown_outcome_keeps_the_local_wait(self):
+        database = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "project.sqlite3")
+        session = LeaseSession("ctx_one", "pane-one", "mac", "", "codex/gpt/medium", "normal")
+        with open_project(database) as store:
+            store.open_lease(13, "coder", repository="example/project", stage="Fixing", session=session)
+        env = {"FLEET_DB": database, "FLEET_ISSUE": "13", "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": "ctx_one"}
+        code, _, err = self.invoke(Runner(TimeoutError("timed out after 10 s")), "Merge?", **env)
+        self.assertEqual(code, 1)
+        self.assertIn("timed out", err)
+        with open_project(database) as store:
+            self.assertEqual(store.waiting_dispatches(), {"ctx_one"})
+
+    def test_a_question_that_cannot_renew_the_lease_still_counts_as_sent(self):
+        database = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "project.sqlite3")
+        env = {"FLEET_DB": database, "FLEET_ISSUE": "13", "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": "ctx_one"}
+        code, out, err = self.invoke(Runner(ok({"messageId": "msg_1"})), "Merge?", **env)
+        self.assertEqual((code, json.loads(out)["messageId"]), (0, "msg_1"))
+        self.assertIn("No lease", err)
+
+    def test_a_remote_question_renews_the_lease_through_the_tracking_api(self):
+        env = {"FLEET_DB": "", "FLEET_REPO": "example/project", "FLEET_ISSUE": "13", "FLEET_ROLE": "coder",
+               "FLEET_DISPATCH_ID": "ctx_one", "FLEET_API_URL": "https://tracking.example",
+               "FLEET_API_TOKEN": "test-token"}
+        with patch("fleet.cli.track.urlopen") as open_url:
+            open_url.return_value.__enter__.return_value = io.StringIO("{}")
+            code, _, err = self.invoke(Runner(ok({"messageId": "msg_1"})), "Merge?", **env)
+        self.assertEqual((code, err), (0, ""))
+        request = open_url.call_args.args[0]
+        self.assertEqual(request.full_url, "https://tracking.example/api/leases?repo=example%2Fproject&number=13")
+        self.assertEqual(json.loads(request.data),
+                         {"action": "update", "role": "coder", "dispatch": "ctx_one", "terminal": "pane-one"})

@@ -1,10 +1,10 @@
 import tempfile
 import unittest
 from pathlib import Path
-from time import time
+from time import monotonic, sleep, time
 
 from fleet.github.checkout import PullResult
-from fleet.loop.run import Loop, Project
+from fleet.loop.run import Loop, Project, relays
 from fleet.loop.run.jobs import Jobs
 from fleet.orca.fake import FakeOrca
 from fleet.store import LeaseSession, open_project
@@ -21,6 +21,12 @@ REPO = "example-org/example-app"
 
 def quiet_pull(path, branch):
     return PullResult("up to date")
+
+
+def drain_relays(timeout=5):
+    deadline = monotonic() + timeout
+    while relays._RUNNING and monotonic() < deadline:
+        sleep(0.01)
 
 
 class Clock:
@@ -108,6 +114,7 @@ class LoopCase(unittest.TestCase):
     def check(self, request_id=0):
         result = self.loop.check(request_id)
         self.jobs.wait(5)
+        drain_relays()
         return result
 
     def leases(self):

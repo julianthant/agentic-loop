@@ -1,8 +1,9 @@
 import unittest
+from dataclasses import replace
 
 from fleet.accounts.pick import pick_seat
 from fleet.config.machine import DEFAULT_TIERS
-from fleet.store.accounts import AccountKey, AccountUsage, UsageWindow
+from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey, AccountUsage, UsageWindow
 
 NOW = 1_000
 
@@ -48,3 +49,19 @@ class IdleSeatTests(unittest.TestCase):
 
         self.assertEqual(choose(gemini).wait_reasons, (f"{gemini}: usage stale: 3h",))
         self.assertEqual(choose(claude).account, idle.key)
+
+    def test_a_current_failure_is_named_before_retained_exhaustion(self):
+        route = next(route for route in DEFAULT_TIERS["normal"] if route.startswith("claude/"))
+        failed = AccountUsage(
+            AccountKey("host", "claude", "failed"), False, "usage read failed: network",
+            (UsageWindow("weekly", 100, NOW + 500),), NOW - 60, NOW, True, None, None, "network",
+        )
+
+        def wait(account):
+            return pick_seat("custom", "backend", "coder", {"custom": [route]}, [account], (), now=NOW).wait_reasons
+
+        self.assertEqual(wait(failed), (f"{route}: usage read failed: network",))
+        self.assertEqual(wait(replace(failed, quota_until=NOW + 100)), (f"{route}: quota hold",))
+        self.assertEqual(wait(replace(failed, reason=SIGN_IN_REQUIRED)), (f"{route}: sign-in required",))
+        self.assertEqual(wait(replace(failed, failure=None, stale=False, reason="quota exhausted")),
+                         (f"{route}: quota exhausted",))

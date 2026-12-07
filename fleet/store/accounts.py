@@ -290,6 +290,8 @@ def _account_usage(row, now):
         reason = SIGN_IN_REQUIRED
     elif quota_until is not None and now < quota_until:
         reason = "quota hold"
+    elif row["failure"] is not None:
+        reason = failure_reason(row["failure"])
     elif any(window.exhausted(now) for window in windows):
         reason = "quota exhausted"
     usage = AccountUsage(
@@ -299,14 +301,16 @@ def _account_usage(row, now):
     )
     stale = not usage.current(now)
     if reason is None and stale:
-        reason = stale_reason(usage.fresh_at(now), now, usage.failure)
+        reason = stale_reason(usage.fresh_at(now), now)
     return replace(usage, available=reason is None, reason=reason, stale=stale)
 
 
-def stale_reason(observed_at, now, failure=None):
+def failure_reason(kind):
+    return f"usage read failed: {kind}"
+
+
+def stale_reason(observed_at, now):
     """Why an account with no fresh Orca reading is unavailable, naming how old its last reading is."""
-    if failure is not None:
-        return f"usage read failed: {failure}"
     if observed_at is None:
         return "usage stale: never read"
     minutes = max(0, int((now - observed_at) // 60))

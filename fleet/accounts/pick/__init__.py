@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from time import time
 
-from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey, stale_reason
+from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey, failure_reason, stale_reason
 
 LEASE_DEAD_AGE = 15 * 60
 WINDOW_NAMES = {"session": "5-hour", "weekly": "weekly"}
@@ -144,10 +144,12 @@ def _availability_blocker(account, route_windows, scoped, now):
         return SIGN_IN_REQUIRED
     if account.quota_until is not None and now < account.quota_until:
         return "quota hold"
+    if account.failure is not None:
+        return failure_reason(account.failure)
     if any(window.exhausted(now) for window in route_windows):
         return "quota exhausted"
     if not account.current(now, route_windows):
-        return stale_reason(account.fresh_at(now, route_windows), now, account.failure)
+        return stale_reason(account.fresh_at(now, route_windows), now)
     if scoped and not route_windows:
         return "usage source unavailable"
     if not account.available:

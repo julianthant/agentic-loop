@@ -136,10 +136,13 @@ def _evidence(raw):
         return None
     idle = _idle_claude(row)
     reading = _reading(row, idle) if status == "ok" or idle else None
+    if idle:
+        return ((0, reading.observed_at, 1), reading) if reading else ((0, 0, 0), UsageFailure("stale-token"))
     if reading is None:
         updated = row.get("updatedAt")
-        return (1, updated / 1000 if _number(updated) else 0, 0), UsageFailure(_failure_kind(row))
-    return (0 if idle else 1, reading.observed_at, 1), reading
+        observed = updated / 1000 if _number(updated) and updated else float("inf")
+        return (1, observed, 0), UsageFailure(_failure_kind(row))
+    return (1, reading.observed_at, 1), reading
 
 
 _FAILURE_KIND = re.compile(r"[a-z][a-z-]{0,31}")

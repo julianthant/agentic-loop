@@ -270,3 +270,27 @@ class OrcaUsageTest(TestCase):
                 }}
                 readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
                 self.assertEqual(expected, readings["claude", "acct"])
+
+    def test_a_failure_with_no_usable_time_beats_a_success_and_idle_stays_lowest(self):
+        def row(status, updated, failure_kind=None, used=40):
+            data = {"provider": "claude", "status": status,
+                    "weekly": {"usedPercent": used, "resetsAt": 99000},
+                    "usageMetadata": {"failureKind": failure_kind, "readingAccount": {"accountId": "acct"}}}
+            if updated is not None:
+                data["updatedAt"] = updated
+            return data
+
+        success = row("ok", 15000)
+        reading = UsageReading(15, (UsageWindow("weekly", 40, 99),))
+        cases = [(f"network {updated!r}", row("error", updated, "network"), success, UsageFailure("network"))
+                 for updated in (0, None, "x")]
+        cases.append(("malformed stale-token", row("error", 16000, "stale-token", used="x"), success, reading))
+        machine = {"accounts": {"local_host": "this-machine"}}
+        for label, other, ok_row, expected in cases:
+            for top, listed in ((other, ok_row), (ok_row, other)):
+                with self.subTest(case=label, top_first=top is other):
+                    data = {"claude": {}, "rateLimits": {
+                        "claude": top, "inactiveClaudeAccounts": [{"accountId": "acct", "rateLimits": listed}],
+                    }}
+                    readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
+                    self.assertEqual(expected, readings["claude", "acct"])

@@ -42,7 +42,7 @@ def claude_list(idle_failure="stale-token", idle_used=40, idle_updated=NOW - 3 *
     }
 
 
-def failing_list(failing_top, other="stale-token", other_updated=NOW - 3 * 3600):
+def failing_list(failing_top, other="stale-token", other_updated=NOW - 3 * 3600, failure_updated=NOW + 55):
     def row(failure_kind, updated):
         return {
             "provider": "claude", "status": "ok" if failure_kind is None else "error", "updatedAt": updated * 1000,
@@ -50,7 +50,7 @@ def failing_list(failing_top, other="stale-token", other_updated=NOW - 3 * 3600)
             "usageMetadata": {"failureKind": failure_kind, "readingAccount": {"accountId": "idle"}},
         }
 
-    failure, idle = row("network", NOW + 55), row(other, other_updated)
+    failure, idle = row("network", failure_updated), row(other, other_updated)
     top, listed = (failure, idle) if failing_top else (idle, failure)
     return {"claude": {}, "rateLimits": {
         "claude": top, "inactiveClaudeAccounts": [{"accountId": "idle", "rateLimits": listed}],
@@ -308,13 +308,22 @@ class CheckerTest(TestCase):
             with self.subTest(failing_top=failing_top):
                 self.store = self.new_store()
                 data = failing_list(failing_top, other=None, other_updated=NOW + 50)
-                row = check_claude(self.store, now=NOW + 60, data=data)[IDLE]
-                self.assertFalse(row.available)
-                self.assertTrue(row.stale)
-                self.assertEqual("usage read failed: network", row.reason)
-                check_accounts(self.store, CLAUDE, read_host=lambda host: {}, now=NOW + 90)
-                row = {row.key: row for row in self.store.list_accounts(now=NOW + 90)}[IDLE]
-                self.assertEqual("usage read failed: network", row.reason)
-                row = check_claude(self.store, now=NOW + 120)[IDLE]
-                self.assertIsNone(row.failure)
-                self.assertTrue(row.available, row.reason)
+                self.assert_failed(data)
+
+    def test_a_failure_with_no_usable_time_beats_a_recent_success(self):
+        for failing_top in (True, False):
+            with self.subTest(failing_top=failing_top):
+                self.store = self.new_store()
+                self.assert_failed(failing_list(failing_top, other=None, other_updated=NOW + 50, failure_updated=0))
+
+    def assert_failed(self, data):
+        row = check_claude(self.store, now=NOW + 60, data=data)[IDLE]
+        self.assertFalse(row.available)
+        self.assertTrue(row.stale)
+        self.assertEqual("usage read failed: network", row.reason)
+        check_accounts(self.store, CLAUDE, read_host=lambda host: {}, now=NOW + 90)
+        row = {row.key: row for row in self.store.list_accounts(now=NOW + 90)}[IDLE]
+        self.assertEqual("usage read failed: network", row.reason)
+        row = check_claude(self.store, now=NOW + 120)[IDLE]
+        self.assertIsNone(row.failure)
+        self.assertTrue(row.available, row.reason)

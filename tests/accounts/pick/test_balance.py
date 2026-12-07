@@ -11,13 +11,17 @@ CLAUDE = "claude/claude-opus-example/medium"
 TIERS = {"hard": [CODEX, CLAUDE]}
 
 
-def account(name, agent, *, used=0, available=True, reason=None):
-    return AccountUsage(AccountKey("host", agent, name), available, reason,
+def account(name, agent, *, used=0, available=True, reason=None, host="host"):
+    return AccountUsage(AccountKey(host, agent, name), available, reason,
                         (UsageWindow("session", used, None),), NOW, NOW, False, None)
 
 
 def held(issue, pick, role="coder"):
-    session = LeaseSession("dispatch", "terminal", pick.account.host, pick.account.account, pick.route, "hard")
+    return live(issue, pick.account.host, pick.account.account, pick.route, role)
+
+
+def live(issue, host, name, route, role="coder"):
+    session = LeaseSession("dispatch", "terminal", host, name, route, "hard")
     return Lease(issue, role, "owner/repo", "Coding", None, session, 0, NOW - 60, NOW - 60, None, 0)
 
 
@@ -81,3 +85,20 @@ class BalanceTests(unittest.TestCase):
         self.assertEqual(reviewer.route, CODEX)
         ui = pick_seat("hard", "UI", "coder", TIERS, accounts, [], now=NOW, limits=limits)
         self.assertEqual(ui.route, CLAUDE)
+
+    def test_independent_pools_behind_an_agents_routes_add_up(self):
+        gpt, spark = "codex/gpt-example/high", "codex/spark-example/high"
+        tiers = {"hard": [CLAUDE, gpt, spark]}
+        accounts = [account("c", "codex"), account("l", "claude")]
+        limits = {"c": {"sessions": {"gpt": 3, "spark": 2}}, "l": {"sessions": 4}}
+        leases = [live(1, "host", "c", gpt), live(2, "host", "l", CLAUDE)]
+        pick = pick_seat("hard", "backend", "coder", tiers, accounts, leases, now=NOW, limits=limits)
+        self.assertEqual(pick.route, gpt)
+
+    def test_an_account_shared_across_hosts_counts_its_free_seats_once(self):
+        tiers = {"hard": [CLAUDE, CODEX]}
+        accounts = [account("c", "codex", host="one"), account("c", "codex", host="two"), account("l", "claude")]
+        limits = {"c": {"sessions": 3}, "l": {"sessions": 4}}
+        leases = [live(1, "one", "c", CODEX), live(2, "host", "l", CLAUDE)]
+        pick = pick_seat("hard", "backend", "coder", tiers, accounts, leases, now=NOW, limits=limits)
+        self.assertEqual(pick.route, CLAUDE)

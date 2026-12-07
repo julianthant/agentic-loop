@@ -286,7 +286,7 @@ class Loop:
             lease = leases_by_key.get((action.issue, action.role))
             state = self._dispatch(project, action, infos[action.issue], lease, seats, accounts, now)
             records.append({"repository": project.repository, "issue": action.issue, "role": action.role, "kind": action.kind,
-                            "attempt": action.attempt, "tier": action.tier, "state": state, **coders(action, self.machine, seats, now)})
+                            "attempt": action.attempt, "tier": action.tier, "state": state + coders(action, self.machine, seats, now, state)})
         if project.work_dir:
             records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))
         return records, flags
@@ -322,7 +322,7 @@ class Loop:
             return self._submit(key, partial(actions.prompt, self.orcas[host], project, action, lease))
         if action.kind == "interrupt":
             return self._submit(key, partial(interrupt, self.orcas[host], project, lease, self.clock, self.machine["accounts"]))
-        seat = dispatch_seat(self.accounts, self.machine, project, action, info, claim, accounts, seats, self.orcas,
+        seat = dispatch_seat(self.accounts, self.machine, project, action, info, claim, accounts, seats, self.orcas.keys() - down,
                              host, now, lease)
         if isinstance(seat, str):
             return seat

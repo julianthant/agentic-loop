@@ -1,8 +1,52 @@
-from .support import LoopCase
+import unittest
+from time import time
+
+from fleet.loop.decide import Action
+from fleet.loop.run.seating import coders
+from fleet.store import Lease, LeaseSession
+from fleet.store.accounts import AccountKey, UsageReading
+
+from .support import MACHINE, ROUTE, LoopCase, row
+
+CLAUDE = "claude/opus/medium"
+BALANCED = MACHINE | {"tiers": {"normal": [ROUTE, CLAUDE]},
+                      "accounts": {"local_host": "mac", "acct-mac": {"agent": "codex", "hosts": ["mac"]},
+                                   "acct-pc": {"agent": "claude", "hosts": ["pc"]}}}
+
+
+def held(issue, route, *, dispatch="ctx", started_at=0):
+    session = LeaseSession(dispatch, "term", "mac", "acct-mac", route, "normal")
+    return Lease(issue, "coder", "owner/repo", "Coding", None, session, 0, started_at, started_at, None, 0)
 
 
 class CoderSplitTest(LoopCase):
-    def test_a_start_record_shows_the_live_coder_split_across_the_tier(self):
-        result = self.check()
-        [start] = result["actions"]
-        self.assertEqual((start["kind"], start["state"], start["coders"]), ("start", "started", "codex 1"))
+    hosts = ("mac", "pc")
+
+    def setUp(self):
+        super().setUp()
+        self.loop.machine = BALANCED
+        self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(time(), ()),
+                                   AccountKey("pc", "claude", "acct-pc"): UsageReading(time(), ())}, now=time())
+        self.tracking.rows.append(row(2, status="In progress"))
+        self.open_lease(issue=2, age=60)
+
+    def test_a_down_host_never_wins_the_balance_over_a_reachable_seat(self):
+        self.orcas["pc"].down = True
+        self.loop.hosts_down.add("pc")
+        [start] = [action for action in self.check()["actions"] if action["kind"] == "start"]
+        self.assertEqual(start["state"], "started; coders codex 1, claude 0")
+        self.assertEqual([lease.session.host for lease in self.leases() if lease.issue == 1], ["mac"])
+
+    def test_a_start_state_shows_the_live_split_without_its_own_pending_launch(self):
+        [start] = [action for action in self.check()["actions"] if action["kind"] == "start"]
+        self.assertEqual(start["state"], "started; coders codex 1, claude 0")
+        self.assertEqual([lease.session.host for lease in self.leases() if lease.issue == 1], ["pc"])
+
+
+class CoderSplitStateTest(unittest.TestCase):
+    def test_the_split_is_left_out_for_one_agent_tiers_and_other_states(self):
+        start = Action("start", 1, "coder", 0, "normal")
+        seats = [held(2, ROUTE), held(3, CLAUDE, dispatch="pending", started_at=50)]
+        self.assertEqual(coders(start, BALANCED, seats, 50, "started"), "; coders codex 1, claude 0")
+        self.assertEqual(coders(start, MACHINE, seats, 50, "started"), "")
+        self.assertEqual(coders(start, BALANCED, seats, 50, "waiting: host down"), "")

@@ -54,8 +54,9 @@ def dispatch_seat(store, machine, project, action, info, claim, accounts, seats,
     return Seat(pick.account.host, pick.account.account, pick.route, action.tier, token)
 
 
-def coders(action, machine, seats, now):
-    routes = machine["tiers"].get(action.tier)
-    if action.kind not in {"start", "restart"} or not routes:
-        return {}
-    return {"coders": ", ".join(f"{agent} {count}" for agent, count in coder_split(routes, seats, now))}
+def coders(action, machine, seats, now, state):
+    routes = machine["tiers"].get(action.tier, ())
+    if action.kind not in {"start", "restart"} or state != "started" or len({r.split("/")[0] for r in routes}) < 2:
+        return ""
+    live = [seat for seat in seats if not (seat.session.dispatch == "pending" and seat.started_at == now)]
+    return "; coders " + ", ".join(f"{agent} {count}" for agent, count in coder_split(routes, live, now))

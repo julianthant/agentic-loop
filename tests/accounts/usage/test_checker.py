@@ -312,5 +312,9 @@ class CheckerTest(TestCase):
                 self.assertFalse(row.available)
                 self.assertTrue(row.stale)
                 self.assertEqual("usage read failed: network", row.reason)
+                check_accounts(self.store, CLAUDE, read_host=lambda host: {}, now=NOW + 90)
+                row = {row.key: row for row in self.store.list_accounts(now=NOW + 90)}[IDLE]
+                self.assertEqual("usage read failed: network", row.reason)
                 row = check_claude(self.store, now=NOW + 120)[IDLE]
                 self.assertIsNone(row.failure)
+                self.assertTrue(row.available, row.reason)

@@ -138,19 +138,16 @@ def _evidence(raw):
     reading = _reading(row, idle) if status == "ok" or idle else None
     if reading is None:
         updated = row.get("updatedAt")
-        return (1, updated / 1000 if _number(updated) else 0, 0), UsageFailure(_failure_kind(row, status))
+        return (1, updated / 1000 if _number(updated) else 0, 0), UsageFailure(_failure_kind(row))
     return (0 if idle else 1, reading.observed_at, 1), reading
 
 
 _FAILURE_KIND = re.compile(r"[a-z][a-z-]{0,31}")
 
 
-def _failure_kind(row, status):
+def _failure_kind(row):
     kind = _object(row.get("usageMetadata")).get("failureKind")
-    for candidate in (kind, status):
-        if isinstance(candidate, str) and _FAILURE_KIND.fullmatch(candidate):
-            return candidate
-    return "error"
+    return kind if isinstance(kind, str) and _FAILURE_KIND.fullmatch(kind) else "error"
 
 
 def _reading(row, idle):

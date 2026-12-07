@@ -236,7 +236,7 @@ def _record_reading(connection, key, reading, now):
         """
         INSERT INTO accounts (host, agent, account, checked_at)
         VALUES (?, ?, ?, ?)
-        ON CONFLICT (host, agent, account) DO UPDATE SET checked_at = excluded.checked_at, stale = 1, failure = NULL
+        ON CONFLICT (host, agent, account) DO UPDATE SET checked_at = excluded.checked_at, stale = 1
         """,
         (*identity, now),
     )
@@ -249,7 +249,7 @@ def _record_reading(connection, key, reading, now):
     elif reading is not None:
         connection.execute(
             """
-            UPDATE accounts SET observed_at = ?, windows = ?, stale = 0, confirmed_at = NULL,
+            UPDATE accounts SET observed_at = ?, windows = ?, stale = 0, confirmed_at = NULL, failure = NULL,
                 sign_in_held_at = CASE WHEN sign_in_held_at < ? THEN NULL ELSE sign_in_held_at END
             WHERE (host, agent, account) = (?, ?, ?) AND (observed_at IS NULL OR observed_at <= ?)
             """,
@@ -272,7 +272,7 @@ def _confirm_idle(connection, key, reading, now):
     windows = json.dumps([astuple(window) for window in reading.windows])
     connection.execute(
         """
-        UPDATE accounts SET confirmed_at = ?, stale = 0,
+        UPDATE accounts SET confirmed_at = ?, stale = 0, failure = NULL,
             windows = CASE WHEN observed_at IS NULL OR observed_at <= ? THEN ? ELSE windows END,
             observed_at = CASE WHEN observed_at IS NULL OR observed_at <= ? THEN ? ELSE observed_at END
         WHERE (host, agent, account) = (?, ?, ?)

@@ -334,6 +334,7 @@ class VerdictSettlementTest(ReviewCase):
         with self.transport(GitHubError("comment reply lost")) as command:
             self.check()
             self.clock.now += 600
+            self.check()
             result = self.check()
         command.assert_called_once()
         self.settled(state="ci_green", fix_rounds=0)

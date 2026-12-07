@@ -48,7 +48,8 @@ class Loop:
         self.progress_window = max(1, int(environ.get("FLEET_PROGRESS_WINDOW_SECONDS", STUCK_SECONDS)))
         self.jobs = jobs or Jobs()
         self.log = log
-        self.pulls = MainPulls(pull, accounts.path, clock, self._submit)
+        self.pull = pull
+        self.pulls = MainPulls(lambda root, branch: self.pull(root, branch), accounts.path, clock, self._submit)
         self.hosts_down = set()
         self._hosts_lock = Lock()
         self.next_check_at = 0

@@ -189,7 +189,7 @@ class MailTest(TestCase):
         self.check(message("a1", "status", thread=forward_id, body="Yes"))
         self.assertEqual(self.store.list_decisions(), [])
         self.assertIn("finished", self.logs[-1])
-        self.assertEqual(self.answers, [("ctx_worker", "Yes")])
+        self.assertEqual(self.answers, [("m1", "ctx_worker", "Yes")])
 
     def test_an_undelivered_answer_no_lease_took_stays_listed_until_one_does(self):
         self.check(message("m1", "question"))
@@ -199,7 +199,7 @@ class MailTest(TestCase):
         self.assertEqual([decision.answer for decision in self.store.list_decisions()], ["Yes"])
         self.check()
         self.assertEqual(self.store.list_decisions(), [])
-        self.assertEqual(self.answers, [("ctx_worker", "Yes")] * 2)
+        self.assertEqual(self.answers, [("m1", "ctx_worker", "Yes")] * 2)
 
     def test_missing_orchestrator_tab_keeps_the_item_listed_until_it_appears(self):
         del self.orca.titles["term_orchestrator"]

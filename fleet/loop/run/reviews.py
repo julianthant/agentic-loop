@@ -125,7 +125,7 @@ def finish(loop, project, lease):
     with open_project(project.database) as store:
         verdict = store.canonical_verdict(repo, lease.issue, lease.commit)
         state = store.ticket_round(repo, lease.issue)
-    if not verdict or not verdict.url and not settlement.publish(loop.tracking, project.database, verdict):
+    if not verdict or not verdict.url and not settlement.publish(loop.tracking, project.database, verdict, loop.clock()):
         return
     head = settlement.fresh_head(repo, state.branch) if state else None
     with open_project(project.database) as store:

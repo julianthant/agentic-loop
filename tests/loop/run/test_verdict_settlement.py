@@ -1,12 +1,14 @@
 import io
+import json
 import os
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from subprocess import CompletedProcess
 from unittest.mock import MagicMock, patch
 
 from fleet.cli import main
 from fleet.cli import verdict as verdict_cli
 from fleet.cli.track import TrackingError
-from fleet.github.client import GitHubError
+from fleet.github.client import GitHub, GitHubError
 from fleet.store import open_project
 
 from .support import REPO
@@ -15,6 +17,7 @@ from .test_rounds import SHA, run
 
 NEXT = "2" * 40
 URL = "https://github.test/c/1"
+GITHUB_COMMENT = GitHub.comment
 
 
 def trusted(body, url="https://github.test/c/legacy"):
@@ -59,6 +62,12 @@ class VerdictSettlementTest(ReviewCase):
     def bodies(self):
         return [call.args[2] for call in self.github.return_value.comment.call_args_list]
 
+    @contextmanager
+    def transport(self, outcomes):
+        with (patch.object(GitHub, "comment", GITHUB_COMMENT),
+              patch("fleet.loop.run.settlement.gh", side_effect=outcomes) as command):
+            yield command
+
     def test_cli_replay_before_loop_settlement_never_posts_the_stored_verdict(self):
         self.green()
         session = self.reviewer().session
@@ -75,17 +84,18 @@ class VerdictSettlementTest(ReviewCase):
         self.green()
         self.assertTrue(self.verdict("FIX")["accepted"])
         body = f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}"
-        self.comment.side_effect = GitHubError("comment reply lost")
-        self.check()
-        self.clock.now += 600
-        self.check()
-        self.comment.assert_called_once_with(REPO, 1, body)
+        with self.transport(GitHubError("comment reply lost")) as command:
+            self.check()
+            self.clock.now += 600
+            self.check()
+        command.assert_called_once()
+        self.assertEqual(json.loads(command.call_args.args[1]), {"body": body})
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("reviewing", 0))
         self.assertIn("publication", self.ticket().blocked)
         self.thread.append(trusted(body, URL))
         self.clock.now += 600
         self.check()
-        self.comment.assert_called_once()
+        self.comment.assert_not_called()
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
         self.assertIsNone(self.ticket().blocked)
         with open_project(self.project.database) as store:
@@ -107,26 +117,39 @@ class VerdictSettlementTest(ReviewCase):
         self.assertTrue(self.verdict("FIX")["accepted"])
         error = GitHubError("gh could not start")
         error.__cause__ = FileNotFoundError("gh")
-        self.comment.side_effect = [error, URL]
-        self.check()
-        self.clock.now += 61
-        self.check()
-        self.assertEqual(self.comment.call_count, 2)
+        successful = CompletedProcess([], 0, f'{{"html_url":"{URL}"}}'.encode(), b"")
+        with self.transport([error, successful]) as command:
+            self.check()
+            self.clock.now += 61
+            self.check()
+        self.assertEqual(command.call_count, 2)
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
+
+    def test_a_definite_github_refusal_can_be_retried(self):
+        self.green()
+        self.assertTrue(self.verdict("FIX")["accepted"])
+        refused = CompletedProcess([], 1, b'{"message":"Forbidden","status":"403"}', b"gh: Forbidden (HTTP 403)\n")
+        successful = CompletedProcess([], 0, f'{{"html_url":"{URL}"}}'.encode(), b"")
+        with self.transport([refused, successful]) as command:
+            self.check()
+            self.clock.now += 61
+            self.check()
+        self.assertEqual(command.call_count, 2)
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
 
     def test_an_unknown_post_that_never_appears_raises_one_decision_and_keeps_the_verdict(self):
         self.green()
         lease = self.reviewer()
         self.assertTrue(self.verdict("FIX")["accepted"])
-        self.comment.side_effect = GitHubError("comment reply lost")
-        self.check()
-        self.clock.now += 61
-        self.check()
-        self.assertIsNone(self.ticket().blocked)
-        self.clock.now += 600
-        self.check()
-        result = self.check()
-        self.comment.assert_called_once()
+        with self.transport(GitHubError("comment reply lost")) as command:
+            self.check()
+            self.clock.now += 61
+            self.check()
+            self.assertIsNone(self.ticket().blocked)
+            self.clock.now += 600
+            self.check()
+            result = self.check()
+        command.assert_called_once()
         [decision] = result["decisions"]
         self.assertIn("publication", decision["reason"])
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("reviewing", 0))
@@ -153,17 +176,17 @@ class VerdictSettlementTest(ReviewCase):
     def test_a_comment_that_landed_before_its_reply_was_lost_is_reused_by_the_loop(self):
         self.green()
         self.assertTrue(self.verdict("FIX")["accepted"])
-        self.comment.side_effect = self.post_then_fail
-        self.check()
-        self.clock.now += 600
-        self.check()
-        self.comment.assert_called_once()
+        with self.transport(self.post_then_fail) as command:
+            self.check()
+            self.clock.now += 600
+            self.check()
+        command.assert_called_once()
         with open_project(self.project.database) as store:
             self.assertEqual(store.canonical_verdict(REPO, 1, SHA).url, URL)
         self.assertEqual((len(self.thread), self.ticket().state), (1, "fix"))
 
-    def post_then_fail(self, *args):
-        self.post(*args)
+    def post_then_fail(self, args, payload):
+        self.post(REPO, 1, json.loads(payload)["body"])
         raise GitHubError("comment reply lost")
 
     def test_a_dead_cli_leaves_publication_to_the_loop_after_the_reviewer_stops(self):

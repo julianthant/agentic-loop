@@ -18,7 +18,7 @@ VERDICTS_SCHEMA = (
         request TEXT,
         url TEXT,
         routed INTEGER NOT NULL DEFAULT 0,
-        post_started INTEGER NOT NULL DEFAULT 0,
+        post_started REAL NOT NULL DEFAULT 0,
         PRIMARY KEY (repository, issue, sha)
     )""",
     """CREATE TABLE IF NOT EXISTS verdict_evidence (
@@ -48,7 +48,7 @@ def migrate_verdicts(connection):
                            "SELECT repository, issue, sha, verdict, findings, recorded_at FROM verdicts_v1")
         connection.execute("DROP TABLE verdicts_v1")
     elif columns and "post_started" not in columns:
-        connection.execute("ALTER TABLE verdicts ADD COLUMN post_started INTEGER NOT NULL DEFAULT 0")
+        connection.execute("ALTER TABLE verdicts ADD COLUMN post_started REAL NOT NULL DEFAULT 0")
 
 
 def legacy_verdicts(comments, sha):
@@ -69,6 +69,10 @@ def verdict_body(verdict):
     return f"REVIEW VERDICT: {verdict.verdict} {verdict.sha}\nTier: {verdict.tier}\n\n{verdict.findings}"
 
 
+def publication_hold(sha):
+    return f"Verdict publication for {sha[:7]} is unconfirmed. Verify the issue comment before routing."
+
+
 @dataclass(frozen=True)
 class Verdict:
     repository: str
@@ -84,7 +88,7 @@ class Verdict:
     request: str | None
     url: str | None
     routed: int
-    post_started: int
+    post_started: float
 
     def reply(self, accepted=True):
         return {"accepted": accepted, "verdict": self.verdict, "sha": self.sha, "findings": self.findings,
@@ -155,16 +159,17 @@ class Verdicts:
             self._write_event(issue, "reviewer", session, log)
             return self.canonical_verdict(repo, issue, commit).reply()
 
-    def claim_verdict_publication(self, repo, issue, sha):
+    def mark_verdict_post(self, repo, issue, sha, sent_at):
         with self._transaction(immediate=True):
-            return self._connection.execute(
-                "UPDATE verdicts SET post_started = 1 WHERE repository = ? AND issue = ? AND sha = ? "
-                "AND url IS NULL AND post_started = 0", (repo, issue, sha)).rowcount == 1
+            self._connection.execute("UPDATE verdicts SET post_started = ? WHERE repository = ? AND issue = ? AND sha = ? "
+                                     "AND url IS NULL", (sent_at, repo, issue, sha))
 
     def publish_verdict(self, repo, issue, sha, url):
         with self._transaction(immediate=True):
             self._connection.execute("UPDATE verdicts SET url = ? WHERE repository = ? AND issue = ? AND sha = ? "
                                      "AND url IS NULL", (url, repo, issue, sha))
+            self._connection.execute("UPDATE tickets SET blocked = NULL WHERE repository = ? AND issue = ? AND head_sha = ? "
+                                     "AND blocked = ?", (repo, issue, sha, publication_hold(sha)))
 
     def _route_verdict(self, repo, issue, sha):
         stored = self.canonical_verdict(repo, issue, sha)

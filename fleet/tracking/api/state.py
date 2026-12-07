@@ -209,13 +209,14 @@ class Tracking:
     def _publish_events(self, repo, log, now):
         if repo not in self.event_marks:
             self.event_marks[repo] = log.last_id()
+            self.events.publish("reset", {})
         while batch := log.page(self.event_marks[repo], PAGE_LIMIT):
             for event in batch:
                 self.events.publish("event", {"repository": repo, "data": event})
             self.event_marks[repo] = batch[-1]["id"]
         if now - self.events_pruned_at.get(repo, now - 3600) >= 3600:
-            self.events_pruned_at[repo] = now
             log.prune(now)
+            self.events_pruned_at[repo] = now
 
     def event_page(self, repo, since, limit):
         self.project(repo)

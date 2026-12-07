@@ -96,7 +96,8 @@ one whose lease ended. The kinds are `started`, `ended`, `restarted`, `rerouted`
 `switched_account`, `moved`, `released`, `reviewer_started`, `verdict_posted` and `worker_exited`.
 Page with `since` set to the last `id` read: a page never skips or repeats an event.
 A dispatch logs `worker_exited` at most once, when Orca shows its worker gone, including after its lease
-ended. A handoff that answers the loop's request to move logs `moved` instead of `handed_off`.
+ended. A requested reroute logs `rerouted` when the replacement takes its lease. A handoff that
+answers the loop's request to move logs `moved` instead of `handed_off`.
 
 ## Change stream
 
@@ -108,7 +109,7 @@ immediately after GitHub confirms the write. The next successful post-write card
 supersedes the local projection. Lease and forced-check changes made through the API
 also publish immediately, via `leases` and `loop_check`. Each new session event publishes an `event`
 frame tagged with its `repository`, whose `data` is the event as the page route returns it. After a `reset`, page from the last
-`id` read to fill the gap.
+`id` read to fill the gap. Recovery from a failed initial project-log read also sends a `reset`.
 
 The service emits changed issue lists, leases, milestones, pull requests, runs, heads,
 loop and account state, and status as it observes them. Use the numbered issue route

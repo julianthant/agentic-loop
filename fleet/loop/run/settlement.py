@@ -6,6 +6,7 @@ from fleet.loop.escalation import trusted
 from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
 from fleet.store import open_project
+from fleet.store.tickets import agrees, disagreement
 from fleet.store.verdicts import legacy_verdicts, publication_hold, verdict_body
 
 VISIBILITY_SECONDS = 120
@@ -54,12 +55,12 @@ def publish(tracking, database, verdict, now):
 def publish_pending(tracking, database, verdict, now):
     body = verdict_body(verdict)
     repo, issue, sha = verdict.repository, verdict.issue, verdict.sha
-    comments = tracking.fresh_issue(repo, issue).get("comments") or []
-    if any((found, findings) != (verdict.verdict, verdict.findings.strip())
-           for found, findings, _ in legacy_verdicts(trusted(comments), sha)):
-        hold(database, repo, issue, sha, f"Trusted comments disagree on the verdict for {sha[:7]}: choose one.")
+    comments = trusted(tracking.fresh_issue(repo, issue).get("comments") or [])
+    legacy = legacy_verdicts(comments, sha)
+    if not agrees(verdict, legacy):
+        hold(database, repo, issue, sha, disagreement(sha))
         return False
-    url = posted(comments, body)
+    url = posted(comments, body) or next((found for _, _, found in legacy if found), None)
     if not url and verdict.post_started:
         if now - verdict.post_started >= VISIBILITY_SECONDS:
             hold(database, repo, issue, sha, publication_hold(sha))
@@ -68,6 +69,7 @@ def publish_pending(tracking, database, verdict, now):
         run = partial(comment_request, database, repo, issue, sha, now)
         url = GitHub(run=run).comment(repo, issue, body)
     with open_project(database) as store:
+        store.clear_hold(repo, issue, sha, disagreement(sha))
         store.publish_verdict(repo, issue, sha, url)
     return True
 

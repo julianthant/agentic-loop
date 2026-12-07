@@ -129,6 +129,8 @@ class TicketRounds(ReviewAttempts, Verdicts):
                     stored = self.adopt_legacy(*current.key, current.head_sha, current.tier, legacy)
                 except VerdictConflict as error:
                     blocked = str(error)
+                if stored and not agrees(stored, legacy):
+                    stored, blocked = None, disagreement(current.head_sha)
                 if stored and (head is None or not stored.url):
                     return False
                 if stored and head != current.head_sha:
@@ -141,6 +143,30 @@ class TicketRounds(ReviewAttempts, Verdicts):
             if stored and blocked is None:
                 self._route_verdict(*current.key, current.head_sha)
             return True
+
+    def settle_green_legacy(self, current, head, legacy):
+        with self._transaction(immediate=True):
+            if current.state != "ci_green" or not self.match_unleased_round(current):
+                return False
+            try:
+                stored = self.adopt_legacy(*current.key, current.head_sha, current.tier, legacy)
+            except VerdictConflict as error:
+                self.hold_round(current, str(error))
+                return True
+            if not agrees(stored, legacy):
+                self.hold_round(current, disagreement(current.head_sha))
+            elif head is not None and head != current.head_sha:
+                self.hold_round(current, moved(current, head))
+            elif head is not None:
+                self.publish_verdict(*current.key, current.head_sha, legacy[0][2])
+                self._route_verdict(*current.key, current.head_sha)
+            return True
+
+    def clear_hold(self, repo, issue, sha, reason):
+        with self._transaction(immediate=True):
+            self._connection.execute("UPDATE tickets SET blocked = NULL, updated_at = ? WHERE repository = ? "
+                                     "AND issue = ? AND head_sha = ? AND blocked = ?",
+                                     (self._clock(), repo, issue, sha, reason))
 
     def block_round(self, current, reason):
         with self._transaction(immediate=True):
@@ -275,6 +301,14 @@ class TicketRounds(ReviewAttempts, Verdicts):
                                      "AND NOT EXISTS (SELECT 1 FROM leases WHERE issue = ?)", (repo, issue, issue))
             self._connection.execute("DELETE FROM review_attempts WHERE issue = ? AND owner = 'loop' AND NOT EXISTS "
                                      "(SELECT 1 FROM tickets WHERE repository = ? AND issue = ?)", (issue, repo, issue))
+
+
+def agrees(verdict, legacy):
+    return all((found, findings) == (verdict.verdict, verdict.findings.strip()) for found, findings, _ in legacy)
+
+
+def disagreement(sha):
+    return f"Trusted comments disagree on the verdict for {sha[:7]}: choose one."
 
 
 def moved(current, head):

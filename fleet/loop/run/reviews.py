@@ -4,6 +4,7 @@ from functools import partial
 
 from fleet.accounts.pick import pick_seat
 from fleet.loop.decide import held_or_nonwork
+from fleet.loop.escalation import trusted
 from fleet.loop.run import actions, rounds, settlement
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import reviewer_brief
@@ -13,7 +14,7 @@ from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
 from fleet.orca.worker_environment import lease_environment
 from fleet.store import open_project
-from fleet.store.verdicts import VERDICT_STAGE
+from fleet.store.verdicts import VERDICT_STAGE, legacy_verdicts
 
 
 def author_models(state):
@@ -44,7 +45,8 @@ def start(loop, project, info, seat, action, state, dead=None):
 
 def start_review(loop, project, seat, state, dead, occupant):
     repo, issue = state.key
-    ticket, current_info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
+    fresh = loop.tracking.fresh_issue(repo, issue)
+    ticket, current_info = read_ticket(fresh, loop.machine["tiers"])
     if not ticket.open or ticket.open_blockers or current_info.branch != state.branch:
         return
     with open_project(project.database) as store:
@@ -55,6 +57,11 @@ def start_review(loop, project, seat, state, dead, occupant):
             return
         if not rounds.current_head(store, state):
             return
+    if not dead and (legacy := legacy_verdicts(trusted(fresh.get("comments") or []), state.head_sha)):
+        head = settlement.fresh_head(repo, state.branch)
+        with open_project(project.database) as store:
+            store.settle_green_legacy(state, head, legacy)
+        return
     if dead and not stop_confirmed(loop.orcas[dead.session.host], loop.accounts, dead.session.dispatch,
                                    dead.session.terminal):
         raise OrcaError("waiting for the dead reviewer to stop")

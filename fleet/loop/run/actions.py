@@ -206,7 +206,12 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         reserved_here, base = True, record.get("base")
         if workspace:
             workspace.created = workspace.created or record.get("created_worktree")
-            worktree = workspace.resolve()
+            try:
+                worktree = workspace.resolve()
+            except (OrcaError, OSError) as error:
+                if record.get("prepare_base") and not getattr(error, "refused", False):
+                    note_worker_refusal(accounts, request, issued)
+                raise
         if record.get("prepare_base"):
             base = prepare() if prepare else None
             if workspace and workspace.created:

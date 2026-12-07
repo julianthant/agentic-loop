@@ -59,7 +59,7 @@ def recover_replacement(orca, accounts, database, lease):
         if intent is not None and intent.get("prepare_base") is not True:
             return
         known = accounts.reservations(seats.custody, old.dispatch) | {"terminal": old.terminal}
-        if gone(orca, old.dispatch, known) and note_worker_refusal(accounts, request, issued, unissued=intent is None):
+        if gone(orca, old.dispatch, known) and (intent is None or note_worker_refusal(accounts, request, issued)):
             store.cancel_replacement(request)
 
 

@@ -338,17 +338,13 @@ class Loop:
                   if (seat.repository, seat.issue, seat.role) != (lease.repository, lease.issue, lease.role)]
         coder = next((seat for seat in others
                       if (seat.repository, seat.issue, seat.role) == (lease.repository, lease.issue, "coder")), None)
-        excluded = coder.latest_coder_models if lease.role == "reviewer" and coder is not None else ()
-        if lease.role == "reviewer" and coder is None:
-            pick = SeatPick(wait_reasons=("no coder lease",))
-        elif excluded is None:
-            pick = SeatPick(wait_reasons=("the coder lease has no started route on record",))
+        excluded = coder.latest_coder_models if coder else None
+        if lease.role == "reviewer" and excluded is None:
+            pick = SeatPick(wait_reasons=("no coder lease" if coder is None else "no started coder route on record",))
         else:
             free_accounts = [account for account in seatable(accounts, self.machine) if account.key.host == host]
-            pick = pick_seat(lease.session.tier, info.kind, lease.role, self.machine["tiers"],
-                             free_accounts, others, now=now, limits=self.machine["limits"],
-                             coder_route=coder.session.route if coder and lease.role != "reviewer" else None,
-                             excluded_models=excluded)
+            pick = pick_seat(lease.session.tier, info.kind, lease.role, self.machine["tiers"], free_accounts, others,
+                             now=now, limits=self.machine["limits"], excluded_models=excluded or ())
         free = pick.route is not None
         state = f"moving: {reason}" if free else f"resting: {reason}; " + "; ".join(pick.wait_reasons)
         if dispatch in self._moves and not free:

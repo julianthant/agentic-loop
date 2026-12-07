@@ -42,41 +42,21 @@ def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, or
         ]
 
 
-def _prompt_later(jobs, admit, project, lease, orca, generation, now, log):
+def _prompt_later(jobs, admit, project, lease, orca, now, log):
     jobs.submit((project.repository, "progress prompt", lease.issue),
-                partial(_prompt, admit, project, lease, orca, generation, now, log))
+                partial(_prompt, admit, project, lease, orca, now, log))
 
 
-def _prompt(admit, project, lease, orca, generation, now, log):
-    def send(current):
-        if not _mark_prompted(project, lease, generation, now, now):
-            return False
-        try:
-            orca.send_text(current.session.terminal, PROGRESS_PROMPT)
-        except OrcaError:
-            _mark_prompted(project, lease, generation, now, None)
-            raise
-        return True
-
+def _prompt(admit, project, lease, orca, now, log):
+    if not admit(project, lease, lambda current: orca.send_text(current.session.terminal, PROGRESS_PROMPT) or True):
+        return
     try:
-        admit(project, lease, send)
-    except (OrcaError, StoreError) as error:
+        with open_project(project.database) as store:
+            state = store.backstop(lease.issue, lease.session.tier)
+            if state.get("progress_prompt_due"):
+                store.save_backstop(lease, {**state, "progress_prompted_at": now, "progress_prompt_due": False})
+    except StoreError as error:
         log(f"fleet loop: {project.repository}#{lease.issue}: {error}")
-
-
-def _generation(state):
-    return state.get("head"), state.get("progress_at")
-
-
-def _mark_prompted(project, lease, generation, expected, prompted_at):
-    with open_project(project.database) as store, store.question_admission():
-        state = store.backstop(lease.issue, lease.session.tier)
-        due = state.get("progress_prompt_due") if prompted_at else state.get("progress_prompted_at") == expected
-        if not due or _generation(state) != generation:
-            return False
-        store.save_backstop(lease, {**state, "progress_prompted_at": prompted_at,
-                                    "progress_prompt_due": prompted_at is None})
-    return True
 
 
 def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, prompt):
@@ -89,14 +69,14 @@ def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, 
             comments = trusted(issue.get("comments") or [])
             card_stage = ((issue.get("card") or {}).get("stage") or {}).get("name") or lease.stage
             noted_at = progress_note_at(project, lease, now)
-            with open_project(project.database) as store, store.question_admission():
+            with open_project(project.database) as store:
                 previous = store.backstop(lease.issue, lease.session.tier)
                 state = decide_backstop(previous, lease, heads.get(branch), comments, runs.values(), branch, workflow,
                                         now, card_stage, noted_at, progress_window)
                 if state != previous:
                     store.save_backstop(lease, state)
             if state.get("progress_prompt_due") and (orca := orcas.get(lease.session.host)):
-                prompt(project, lease, orca, _generation(state), now, log)
+                prompt(project, lease, orca, now, log)
         except (OrcaError, TrackingError, StoreError) as error:
             log(f"fleet loop: {repo}#{lease.issue}: {error}")
 

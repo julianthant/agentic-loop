@@ -213,22 +213,19 @@ class BackstopTest(LoopCase):
         self.clock.now += STUCK_SECONDS
         orca, parked, release = self.orcas["mac"], Event(), Event()
         self.addCleanup(release.set)
-        read, waiting = orca.read_mail, []
+        admit = self.loop._admit
 
-        def held(**fields):
-            waiting.append(fields)
-            parked.set()
-            release.wait(10)
-            return read(**fields)
+        def held(project, lease, work, **options):
+            if getattr(work, "__module__", "") == "fleet.loop.run.backstop":
+                parked.set()
+                if not release.wait(10):
+                    raise AssertionError("the queued prompt was never released")
+            return admit(project, lease, work, **options)
 
         prompted = ("send_text", {"terminal": self.session.terminal, "text": PROGRESS_PROMPT})
-        with patch.object(orca, "read_mail", held):
+        with patch.object(self.loop, "_admit", held):
             self.loop.check(0)
             self.assertTrue(parked.wait(5))
-            deadline = monotonic() + 5
-            while len(waiting) < 2 and monotonic() < deadline:
-                sleep(0.02)
-            self.assertEqual(len(waiting), 2)
             self.tracking.branch_heads["task/a"] = "b" * 40
             self.clock.now += 1
             self.loop.check(0)

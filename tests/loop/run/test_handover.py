@@ -46,6 +46,43 @@ class HandoverTest(AskerCase):
     def park_first_project(self):
         return self.park_on(questions, "open_project", lambda path, *rest, **_: path == self.project.database)
 
+    def test_an_intake_failure_still_relays_a_durable_answer(self):
+        self.ask(self.second.session.dispatch, "msg_b", answer="Rebase first.")
+        self.orca.fail_next("read_mail")
+        self.poll()
+        drain_relays()
+        self.assertEqual(self.replied(), ["msg_b"])
+        self.assertEqual(self.decisions.list_decisions(), [])
+
+    def test_a_parked_inbox_read_does_not_block_a_replay_and_another_askers_wake(self):
+        self.orca.inbox = [question("msg_a", self.first.session.terminal)]
+        calls = []
+
+        def first_read(**fields):
+            calls.append(fields)
+            return len(calls) == 1
+
+        parked, release = self.park("read_mail", first_read)
+        with ThreadPoolExecutor(2) as executor:
+            poll = executor.submit(self.poll)
+            try:
+                self.assertTrue(parked.wait(5))
+                wake = executor.submit(self.admit, self.second)
+                self.assertEqual(wake.result(timeout=5), ("ran", ["ctx_old_2"]))
+                self.assertEqual(self.admit(self.first), (None, []))
+            finally:
+                release.set()
+            poll.result(timeout=5)
+
+    def test_recovery_cannot_carry_one_answer_past_another_provisional_question(self):
+        with open_project(self.project.database) as store:
+            store.hold_answer("msg_answered", self.first.session.dispatch, "Rebase first.")
+            store.open_question("ask:other", self.first.session.dispatch)
+        ran = []
+        admit(self.orca, self.accounts.path, self.logs.append, [self.project], self.project, self.first,
+              ran.append, recovery=True)
+        self.assertEqual(ran, [])
+
     def test_a_question_read_after_the_targeted_poll_stops_the_wake(self):
         claim = questions._claim
         parked, release = self.park_on(DecisionsStore, "journal", lambda *args, **_: "msg_a" in repr(args[1:]))
@@ -86,6 +123,8 @@ class HandoverTest(AskerCase):
 
     def test_a_parked_project_does_not_hold_an_old_terminal_question_for_another_project(self):
         other = self.other()
+        with open_project(other.database) as store, store.question_admission():
+            store._connection.execute("DELETE FROM question_seats")
         self.orca.inbox = [question("msg_o", "term_other")]
         parked, release = self.park_first_project()
         projects = [self.project, other]
@@ -196,7 +235,7 @@ class HandoverTest(AskerCase):
         self.assertEqual(self.delivered(), {("term_new_1", "fleet:mail:late:msg_1:ctx_new_1")})
         self.assertEqual(self.questions(), {})
 
-    def test_a_transfer_during_the_late_send_leaves_custody_with_the_new_successor(self):
+    def test_a_transfer_during_the_late_send_cannot_choose_a_second_destination(self):
         self.late()
         parked, release = self.park("send_mail", lambda **fields: fields["to"] == "term_new_1")
         with ThreadPoolExecutor(1) as executor:
@@ -208,9 +247,8 @@ class HandoverTest(AskerCase):
                                                          terminal="term_newer_1"))
             release.set()
             sending.result(timeout=10)
-        self.assertEqual(self.questions(), {"msg_1": "ctx_old_1"})
         self.relay_late()
-        self.assertEqual(self.sent_to(), ["term_new_1", "term_newer_1"])
+        self.assertEqual(self.sent_to(), ["term_new_1"])
         self.assertEqual(self.questions(), {})
 
     def test_a_launch_freezing_the_answer_during_the_late_send_keeps_it_for_the_launch(self):

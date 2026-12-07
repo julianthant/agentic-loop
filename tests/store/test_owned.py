@@ -34,6 +34,7 @@ class OwnedMigrationTest(unittest.TestCase):
                 ("terminal", "mac", "first-pane"), ("terminal", "mac", "coder-pane"),
             ])
             self.assertCountEqual([(row.kind, row.host, row.identity) for row in migrated.owned(2)], [
+                ("terminal", "mac", "coder-pane"),
                 ("worktree", "mac", "/checkouts/task"),
                 ("local_branch", "mac", "task/example"),
                 ("remote_branch", "", "task/example"),

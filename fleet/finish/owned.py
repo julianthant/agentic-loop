@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from fleet.finish import merged
 from fleet.github.checkout import PINNED, _credentials, git
 from fleet.github.client import GitHubError
 from fleet.github.tickets import task_branch_problem
@@ -18,9 +19,10 @@ def clean_owned(project, issue, pull, orcas, down, *, act):
     repo = project.repository
     head = pull.get("head") or {}
     branch, sha = head.get("ref"), head.get("sha")
-    if ((head.get("repo") or {}).get("full_name", "").casefold() != repo.casefold()
+    if (not merged(pull) or ((head.get("repo") or {}).get("full_name") or "").casefold() != repo.casefold()
             or not branch or not sha or not COMMIT.fullmatch(sha) or task_branch_problem(branch)
-            or branch == project.base_branch):
+            or branch == project.base_branch
+            or (pull.get("base") or {}).get("ref", project.base_branch) != project.base_branch):
         return [("keep owned resources: the merged pull has no matching task head", True)]
     with open_project(project.database) as store:
         rows = sorted(store.owned(issue), key=lambda resource: ORDER[resource.kind])

@@ -23,6 +23,26 @@ class HarnessLivenessTest(LoopCase):
             store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1",
                                event={"kind": "tool-start", "id": "call", "timeout": timeout})
 
+    def test_live_model_drift_is_listed_once_without_session_actions(self):
+        self.tracking.rows[0]["card"]["status"]["name"] = "In Progress"
+        self.open_lease(age=60)
+        [lease] = self.leases()
+        with open_project(self.project.database) as store:
+            store.record_harness(lease, {
+                "model": "gpt-luna", "liveness": "live", "observed_at": self.clock.now,
+            })
+        self.orcas["mac"].harness["ctx_old_1"] = shown(self.clock)
+        first = self.check()
+        self.clock.now += 30
+        second = self.check()
+        [flag] = first["decisions"]
+        self.assertEqual(second["decisions"], [flag])
+        self.assertEqual((flag["kind"], flag["issue"], flag["role"]), ("model_drift", 1, "coder"))
+        self.assertEqual((flag["lease_model"], flag["session_model"]), ("gpt-sol", "gpt-luna"))
+        self.assertEqual(flag["at"], first["checked_at"])
+        self.assertEqual(first["actions"] + second["actions"], [])
+        self.assertEqual((self.orcas["mac"].workers, self.sent("stop_worker"), self.sent("send_text")), ([], [], []))
+
     def test_a_live_worker_in_a_long_tool_call_keeps_its_lease_after_a_loop_reload(self):
         self.open_lease(age=40 * 60)
         self.start_tool(40 * 60, 60 * 60)

@@ -245,11 +245,11 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(self.starts()[-1]["title"], "#7 reviewer · opus")
         self.assertIn("reviewer skill", self.starts()[-1]["brief"])
 
-    def test_legacy_reviewer_handoff_excludes_the_coder_model(self):
+    def test_legacy_reviewer_handoff_can_seat_an_earlier_coder_model(self):
         self.coder()
-        with open_project(self.database) as store:
-            with store._connection as connection:
-                connection.execute("DELETE FROM coder_sessions WHERE issue = 7")
+        with open_project(self.database) as store, store._connection as connection:
+            connection.execute("DELETE FROM coder_sessions WHERE issue = 7")
+            connection.execute("INSERT INTO coder_routes VALUES (7, ?)", (OPUS,))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
         code, _, err = self.handoff("reviewer", "ctx_r")

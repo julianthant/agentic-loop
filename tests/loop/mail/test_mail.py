@@ -43,7 +43,8 @@ class MailTest(TestCase):
             (message("m2", "worker_done", outcome="failed"), "forward"),
             (message("m3", "worker_done", outcome="succeeded"), "drop"),
             (message("m4", "status"), "drop"),
-            (message("m5", "escalation"), "drop"),
+            (message("m5", "escalation"), "forward"),
+            (message("m9", "decision_gate"), "drop"),
             (message("m6", "handoff"), "drop"),
             (message("m7", "status", thread="fwd1"), "answer"),
             (message("m8", "question", thread="fwd1"), "answer"),
@@ -64,6 +65,26 @@ class MailTest(TestCase):
                          [("term_orchestrator", "question"), ("term_orchestrator", "question")])
         self.assertEqual(len(self.logs), 2)
         self.assertTrue(all("dropped" in line for line in self.logs))
+
+    def test_an_escalation_is_forwarded_as_a_question_and_its_answer_reaches_the_asker(self):
+        self.check(message("e1", "escalation"))
+        [decision] = self.store.list_decisions()
+        self.assertEqual((decision.message_id, decision.kind, decision.sender), ("e1", "question", "ctx_worker"))
+        self.assertEqual([(send["to"], send["kind"]) for send in self.calls("send_mail")],
+                         [("term_orchestrator", "question")])
+        self.check(message("a1", "status", thread=decision.forward_id, body="Go ahead"))
+        self.check()
+        [reply] = self.calls("reply")
+        self.assertEqual(reply["message_id"], "e1")
+        self.assertTrue(reply["body"].endswith("\n\nGo ahead"))
+        self.assertEqual(self.answers, [("e1", "ctx_worker", None)])
+        self.assertEqual(self.store.list_decisions(), [])
+
+    def test_a_repeated_escalation_is_forwarded_once(self):
+        self.check(message("e1", "escalation"))
+        self.check(message("e1", "escalation"))
+        self.assertEqual(len(self.store.list_decisions()), 1)
+        self.assertEqual(len(self.calls("send_mail")), 1)
 
     def test_a_forwarded_item_is_listed_and_sent_once(self):
         self.check(message("m1", "question"))

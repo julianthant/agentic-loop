@@ -162,9 +162,13 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
 
 def watch_exits(orcas, accounts, database, proven, down):
     now = time()
+    confirmed = False
     for known in events.watched(database):
         dispatch, host = known["dispatch"], known["host"]
         if dispatch in proven or (host in orcas and host not in down and gone(
                 orcas[host], dispatch, {**accounts.reservations(seats.custody, dispatch), **known})):
             events.confirm_exit(database, dispatch, now)
+            confirmed = True
     events.forget_confirmed_exits(database)
+    if confirmed:
+        accounts.request_check("loop")

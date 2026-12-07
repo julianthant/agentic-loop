@@ -94,12 +94,12 @@ class Loop:
         for host, orca in self.orcas.items():
             self.jobs.submit(("ping", host), partial(ping_host, host, orca, self.hosts_down, self._hosts_lock, self.log))
         self.read_usage()
-        self.jobs.submit(("seats",), partial(reconcile, self.orcas, self.accounts, self.machine["accounts"], self._down()))
         self._waiting, self._answered, self._linked = set(waiting_sessions(self.accounts.path, self.log)), {}, {}
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), mail_job(self.orcas[self.local_host], self.accounts.path, self.log, self.projects))
         self.jobs.submit(("late answers",), partial(relay_late_answers, self.projects, self.orcas, self.log,
                                                             self.accounts.path))
+        records = self.jobs.take_results()
         project_leases, move_requests = {}, set()
         for project in self.projects:
             try:
@@ -115,11 +115,13 @@ class Loop:
             for key, work in observations(project, project_leases.get(project.repository, ()), self.orcas,
                                           self._down(), self.accounts, self.clock):
                 self.jobs.submit(key, work)
+        self.jobs.submit(("seats",), partial(reconcile, self.orcas, self.accounts, self.machine["accounts"], self._down()))
         self._live = tuple(lease for leases in project_leases.values() for lease in leases)
         self._in_flight = {key: seat for key, seat in self._in_flight.items() if self.jobs.state(key) != "idle"}
-        seats = [*self._live, *self._in_flight.values()]
+        live_seats = [lease for lease in self._live if not lease.exited]
+        seats = [*live_seats, *self._in_flight.values()]
         accounts = configured_usage(self.accounts, self.machine, now=now)
-        over, extra, last = extra_sessions(accounts, list(self._live), self.machine["limits"], now)
+        over, extra, last = extra_sessions(accounts, live_seats, self.machine["limits"], now)
         moves = {(lease.repository, lease.issue, lease.role): reason for lease, reason in extra}
         last_calls = {(lease.repository, lease.issue, lease.role): reason for lease, reason in last}
         self._last_calls &= {lease.session.dispatch for lease, _ in last}
@@ -132,7 +134,8 @@ class Loop:
                 self.jobs.submit(("resume", dispatch), partial(
                     self._resume, self.orcas[lease.session.host], self._project(lease), lease))
         with self._results_lock:
-            records, self._released = self._released, []
+            records.extend(self._released)
+            self._released = []
         for project in self.projects:
             records.extend(self.pulls.check(project))
         prepared = []
@@ -186,7 +189,8 @@ class Loop:
             account = next((a for a in accounts if a.key == actions.account_key(session)), None)
             life = lease_activity(lease.harness, now)
             reason = actions.switch_reason(self.orcas[session.host], self.accounts, lease, account, now, clock=self.clock,
-                                           dead=life == "dead" or (life is None and now - lease.updated_at >= DEAD_AGE))
+                                           dead=lease.exited or life == "dead"
+                                           or (life is None and now - lease.updated_at >= DEAD_AGE))
             if reason:
                 accounts[:] = configured_usage(self.accounts, self.machine, now=now)
                 records.append(self._switch(project, lease, info, reason, seats, accounts, now))
@@ -283,11 +287,12 @@ class Loop:
             if action.issue in switching or action.issue in closed:
                 continue
             lease = leases_by_key.get((action.issue, action.role))
-            state = dispatch_action(self, project, action, infos[action.issue], lease, seats, accounts, now,
+            record = {"repository": project.repository, "issue": action.issue, "role": action.role,
+                      "kind": action.kind, "attempt": action.attempt, "tier": action.tier}
+            state = dispatch_action(self, project, action, infos[action.issue], lease, seats, accounts, now, record,
                                     states[action.issue] if action.kind == "ci_retry" else None)
             state += coders(action, self.machine, self._live, now, state)
-            records.append({"repository": project.repository, "issue": action.issue, "role": action.role,
-                            "kind": action.kind, "attempt": action.attempt, "tier": action.tier, "state": state})
+            records.append({**record, "state": state})
         if project.work_dir:
             records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))
         return records, flags

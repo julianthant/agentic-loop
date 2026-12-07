@@ -90,8 +90,22 @@ def row(number=1, status="Todo", body="Tier: normal\nKind: backend\nBranch: `tas
             "pull_request": None}
 
 
+class LoopOrca(FakeOrca):
+    def worker_state(self, dispatch, timeout=20, *, terminal=None):
+        if dispatch in self.harness:
+            return super().worker_state(dispatch, timeout, terminal=terminal)
+        self.record("worker_state", dispatch=dispatch)
+        return {}
+
+    def stop_worker(self, dispatch, *, terminal=None):
+        result = super().stop_worker(dispatch, terminal=terminal)
+        self.harness.setdefault(dispatch, {"worker": {"state": "stopped"}})
+        return result
+
+
 class LoopCase(unittest.TestCase):
     hosts = ("mac",)
+    orca_type = LoopOrca
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -104,7 +118,7 @@ class LoopCase(unittest.TestCase):
         tracking.register_projects()
         self.accounts.record_pass({AccountKey(host, "codex", f"acct-{host}"): UsageReading(time(), ())
                                    for host in self.hosts}, now=time())
-        self.orcas = {host: FakeOrca() for host in self.hosts}
+        self.orcas = {host: self.orca_type() for host in self.hosts}
         self.reads = 0
         self.tracking = FakeTracking([row()])
         self.clock = Clock(time())

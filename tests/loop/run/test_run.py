@@ -7,17 +7,14 @@ from fleet.loop.run import INTERVAL, Loop, Project
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.jobs import Jobs, retry_delay
 from fleet.loop.run.sweeps import check_sweep, run_sweep
-from fleet.orca.fake import FakeOrca
 from fleet.orca.failure import CODEX_DISCOVERY_TIMEOUT, OrcaError
 from fleet.store import DecisionsStore
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
-from .support import MACHINE, REPO, LoopCase, quiet_pull, row
+from .support import MACHINE, REPO, LoopCase, LoopOrca, quiet_pull, row
 
 
-class CrashAfterStart(FakeOrca):
-    """Starts the worker, then dies before the loop records it, once."""
-
+class CrashAfterStart(LoopOrca):
     crashed = False
 
     def start_worker(self, **fields):
@@ -28,7 +25,7 @@ class CrashAfterStart(FakeOrca):
         return started
 
 
-class ConfirmedDiscoveryTimeout(FakeOrca):
+class ConfirmedDiscoveryTimeout(LoopOrca):
     def start_worker(self, **fields):
         self.record("start_worker", request=fields["request"])
         error = OrcaError("orchestration worker-start failed (exit 1): codex's turn start was not observed")
@@ -36,7 +33,7 @@ class ConfirmedDiscoveryTimeout(FakeOrca):
         raise error
 
 
-class HangingOrca(FakeOrca):
+class HangingOrca(LoopOrca):
     def __init__(self):
         super().__init__()
         self.release = threading.Event()
@@ -326,7 +323,7 @@ class SweepTest(LoopCase):
         self.tracking.lookup_rows = [
             {**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"},
         ]
-        self.check()  # the scan runs as a job; the next check reports what it found
+        self.check()
         record = next(r for r in self.check()["actions"] if r["kind"] == "sweep")
         self.assertEqual((record["removed"], record["strays"]), ([".work/evidence/f/l"], [".work/stray.txt"]))
         self.assertFalse((self.dir / ".work/evidence/f/l").exists())
@@ -339,7 +336,7 @@ class SweepTest(LoopCase):
         self.tracking.lookup_rows = [
             {**row(2), "title": "f / l: x", "state": "closed", "closed_at": "2020-01-01T00:00:00Z"},
         ]
-        for _ in range(2):  # the empty second scan must not hide the first
+        for _ in range(2):
             run_sweep(project, self.tracking, self.loop._sweeps, self.loop._results_lock, 1_800_000_000)
         record = check_sweep(project, self.tracking, self.loop._submit, self.loop._sweeps,
                              self.loop._results_lock, 1_800_000_000)

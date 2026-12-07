@@ -1,10 +1,8 @@
-"""Read which provider profile an agent process runs on, from the environment Orca gave it."""
 
 import json
 from pathlib import PurePath
 from time import sleep
 
-# Only print Claude's config directories for the terminal Orca just started.
 PROBE = """import ctypes, ctypes.util, json, os, subprocess, sys
 mark, name = ('ORCA_TERMINAL_HANDLE=' + sys.argv[1]).encode(), b'CLAUDE_CONFIG_DIR='
 def linux(pid):
@@ -28,7 +26,7 @@ def darwin(pid):
         return []
     return words[1 + int.from_bytes(raw[:4], sys.byteorder):]
 if sys.platform == 'darwin':
-    pids, read = subprocess.run(['ps', '-ax', '-o', 'pid='], capture_output=True, text=True).stdout.split(), darwin
+    pids, read = subprocess.run(['ps', '-ax', '-o', 'pid='], capture_output=True, text=True, timeout=10).stdout.split(), darwin
 else:
     pids, read = [entry for entry in os.listdir('/proc') if entry.isdigit()], linux
 found = set()
@@ -44,7 +42,6 @@ print(json.dumps(sorted(found)))
 
 
 def read_profiles(output):
-    """The profile directories the probe printed, or None when its output is not a list of strings."""
     try:
         profiles = json.loads(output.strip().splitlines()[-1]) if output.strip() else None
     except ValueError:
@@ -53,7 +50,6 @@ def read_profiles(output):
 
 
 def profile_account(entry, profile):
-    """The Orca account id whose home is profile, from one agent's account listing; else None."""
     path = PurePath(profile)
     for account in entry.get("accounts") or []:
         if account.get("home") and PurePath(account["home"]) == path:
@@ -64,13 +60,11 @@ def profile_account(entry, profile):
 
 
 def probe_account(entry, profiles):
-    """The one account the probed profiles belong to; "unlisted" for an unknown profile or for several."""
     accounts = {profile_account(entry, profile) or "unlisted" for profile in profiles}
     return accounts.pop() if len(accounts) == 1 else "unlisted"
 
 
 def claude_account(orca, terminal):
-    """Read Claude's account on Orca's host, waiting briefly for its process to appear."""
     argv = ["python3", "-c", PROBE, terminal]
     for attempt in range(5):
         if attempt:

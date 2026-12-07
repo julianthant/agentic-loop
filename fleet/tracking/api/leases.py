@@ -2,7 +2,8 @@
 
 from dataclasses import asdict, fields
 
-from fleet.store import LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project
+from fleet.store import (LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, record_review_author,
+                         validate_lease_event)
 
 from .state import APIError, stable_lease
 
@@ -26,7 +27,7 @@ def lease_arguments(body):
     if not isinstance(action, str) or action not in OPERATIONS or role not in ("coder", "reviewer", "advisor"):
         raise APIError(400, "Expected a lease action and a coder, reviewer or advisor role")
     required = {"action", "role"} | OPERATIONS[action]
-    optional = {"commit"} if action in {"open", "stage"} else set()
+    optional = {"commit"} if action in {"open", "stage"} else {"event"} if action == "update" else set()
     if role == "reviewer" and action in {"open", "stage"}:
         optional.add("author_route")
     if role in {"reviewer", "advisor"} and action in {"open", "replace"}:
@@ -38,6 +39,11 @@ def lease_arguments(body):
     for key in ("commit", "author_route"):
         if body.get(key) is not None:
             require_text(body[key], key)
+    if "event" in body:
+        try:
+            validate_lease_event(body["event"])
+        except ValueError as error:
+            raise APIError(400, str(error)) from None
     if "spawned_by" in body:
         owner = body["spawned_by"]
         if not isinstance(owner, dict) or owner.keys() != OWNER_FIELDS:
@@ -89,11 +95,16 @@ def write_lease(tracking, repo, number, body):
 
 
 def apply_lease(store, repo, number, role, action, body):
+    apply_action(store, repo, number, role, action, body)
+    if body.get("author_route") and body.get("commit"):
+        record_review_author(store, number, body["commit"], body["author_route"])
+
+
+def apply_action(store, repo, number, role, action, body):
     if action == "open":
         try:
             store.open_lease(number, role, repository=repo, stage=body["stage"],
-                             session=body["session"], commit=body.get("commit"), spawned_by=body.get("spawned_by"),
-                             author_route=body.get("author_route"))
+                             session=body["session"], commit=body.get("commit"), spawned_by=body.get("spawned_by"))
         except LeaseExists:
             if not any(lease.issue == number and lease.role == role and lease.session == body["session"]
                        for lease in store.list_leases()):
@@ -101,12 +112,12 @@ def apply_lease(store, repo, number, role, action, body):
         return
     owner = {key: body[key] for key in OWNER_FIELDS}
     if action == "update":
-        return store.update_lease(number, role, **owner)
+        return store.update_lease(number, role, **owner, event=body.get("event"))
     with store.owned_lease(number, role, **owner) as commit:
         if action == "prompted":
             store.mark_prompted(number, role)
         elif action == "stage":
-            store.set_stage(number, role, body["stage"], body.get("commit", commit), body.get("author_route"))
+            store.set_stage(number, role, body["stage"], body.get("commit", commit))
         elif action == "replace":
             store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"))
         elif action == "restart":

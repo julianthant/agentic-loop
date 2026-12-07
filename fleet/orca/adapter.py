@@ -1,4 +1,3 @@
-"""Runs the orca CLI and accepts only exit 0 with JSON whose ok is literally true."""
 
 import base64
 import hashlib
@@ -36,7 +35,6 @@ print(nonce + ' END', code, hashlib.sha256(data).hexdigest())
 
 
 def retry_id(key):
-    """Orca takes only a UUID as a retry request; a UUID made from the key replays the first request."""
     return str(uuid5(NAMESPACE_URL, key))
 
 
@@ -86,7 +84,7 @@ class Orca:
             if remote and args[:2] == ("orchestration", "worker-start"):
                 argv += ["--on", environment]
                 environment = "local"
-            elif remote and args[0] == "orchestration" and args[1] in {"worker-stop", "request-show"}:
+            elif remote and args[0] == "orchestration" and args[1] in {"worker-stop", "worker-show", "request-show"}:
                 environment = "local"
             argv += ["--environment", environment]
         argv.append("--json")
@@ -131,7 +129,6 @@ class Orca:
         return data.get("result") or {}
 
     def terminal_output(self, argv, timeout):
-        """Run argv in a plain terminal this Orca opens and closes; return its exit code and standard output."""
         deadline = monotonic() + timeout
 
         def remaining():
@@ -193,7 +190,6 @@ class Orca:
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
                      run=None, account=None, before_start=None, reselect=False,
                      goal_first=False, operation=None, launch_host=None, note_host=None):
-        """Start or replay a worker and return the account observed under the host lock."""
         if not request:
             raise ValueError("a worker start needs a request key")
         if not run:
@@ -230,7 +226,7 @@ class Orca:
                     try:
                         self._select_account(agent, account)
                     except OrcaError as error:
-                        error.refused = True  # no worker exists yet: the next attempt takes a new request
+                        error.refused = True
                         raise
                 if before_start is not None:
                     before_start()
@@ -254,7 +250,6 @@ class Orca:
                 restore_selection(lock, self._select_account)
 
     def ask(self, terminal, question, run=None):
-        """Ask the orchestrator. A session outside the Run has no Dispatch for ask, so it mails the loop's Run."""
         if run:
             return self.call("orchestration", "send", "--to", f"run:{run}", "--type", "question", "--from", terminal,
                              "--subject", question[:80], "--body", question)
@@ -262,6 +257,28 @@ class Orca:
 
     def send_text(self, terminal, text):
         return self.call("terminal", "send", "--terminal", terminal, "--text", text, "--enter")
+
+    def worker_state(self, dispatch, timeout=20, *, terminal=None):
+        if launched(dispatch):
+            try:
+                result = self.call("terminal", "show", "--terminal", terminal, timeout=timeout)
+            except OrcaError as error:
+                if error.code not in TERMINAL_GONE:
+                    raise
+                result = {"terminal": {"connected": False}}
+            connected = (result.get("terminal") or {}).get("connected")
+            verdict = "live" if connected is True else "exited" if connected is False else "unknown"
+            return result | {"projection": {"liveness": {"verdict": verdict}}}
+        return self.call("orchestration", "worker-show", "--dispatch", dispatch, "--full", timeout=timeout)
+
+    def bind_worker_environment(self, terminal, values):
+        command = ["fleet", "lease", "bind", terminal, json.dumps(values)]
+        status, _ = self.terminal_output(command, timeout=15)
+        if status != 0:
+            raise OrcaError("the worker host did not bind the Fleet lease environment")
+
+    def interrupt(self, terminal):
+        return self.call("terminal", "send", "--terminal", terminal, "--text", "\x1b")
 
     def list_workers(self, run):
         workers, cursor = [], None
@@ -274,7 +291,7 @@ class Orca:
                 return workers
 
     def stop_worker(self, dispatch, *, terminal=None):
-        if launched(dispatch):  # no Dispatch to fence: closing its terminal ends the session
+        if launched(dispatch):
             self.close_terminal(terminal)
             return {}
         result = self.call("orchestration", "worker-stop", "--dispatch", dispatch)
@@ -305,14 +322,9 @@ class Orca:
         return handle
 
     def read_mail(self, *, request):
-        """Take this tab's oldest unread batch from its bound Run; Orca marks the batch handled.
-
-        A repeat with the same request key returns the same batch, so a read lost before it was used can be taken again.
-        """
         return self.call("orchestration", "check", "--full", "--retry-request", retry_id(request)).get("messages") or []
 
     def send_mail(self, *, to, kind, subject, body, request):
-        """Send once per request key; a repeat replays the first send. Return the message id."""
         receipt = self.call("orchestration", "send", "--to", to, "--type", kind, "--subject", subject,
                             "--body", body, "--retry-request", retry_id(request))
         if not receipt.get("messageId"):
@@ -320,22 +332,16 @@ class Orca:
         return receipt["messageId"]
 
     def reply(self, message_id, body, *, request):
-        """Answer a message once per request key; a repeat replays the first reply."""
         return self.call("orchestration", "reply", "--id", message_id, "--body", body,
                          "--retry-request", retry_id(request))
 
     def find_tab(self, title):
-        """Return the terminal of the one tab with this title, or None.
-
-        Tab titles live in the visual layouts; a terminal's own title is whatever its program last set.
-        """
         listing = self.call("terminal", "list", "--limit", "1000", "--include-visual-layouts")
         if listing.get("truncated"):
             raise OrcaError("terminal list is truncated")
         return tab_terminal(listing.get("visualLayouts") or [], title)
 
     def ping(self, timeout=None):
-        """Check the runtime and, on a remote host, its account command route."""
         remote = self.environment not in (None, "local")
         if timeout is None:
             timeout = 30 if remote and self.ssh_alias is None else 10
@@ -345,7 +351,6 @@ class Orca:
         return status
 
     def ensure_worktree(self, *, repo, branch, base):
-        """Return the path of the worktree on branch, creating it from base when none exists."""
         try:
             return self._ticket_worktree(branch)
         except OrcaError as error:
@@ -365,8 +370,6 @@ class Orca:
         try:
             self.call(*create)
         except OrcaError as error:
-            # Orca replays only a request it issued: it names one when a create's outcome is unknown, and that
-            # id joins the create or replays its result. A fresh create here could make a second worktree.
             if error.request is None:
                 raise
             try:
@@ -374,8 +377,6 @@ class Orca:
             except OrcaError as again:
                 if again.code != "retry_not_replayable":
                     raise
-        # shortcut: a create this process timed out on leaves no id, so a rerun that still finds no worktree
-        # creates afresh; keep Orca's id in the store if a slow host ever makes a second worktree.
         return self._ticket_worktree(branch)
 
     def _ticket_worktree(self, branch):

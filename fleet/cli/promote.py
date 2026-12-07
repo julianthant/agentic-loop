@@ -15,6 +15,7 @@ from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import read_ticket, ticket_kind
 from fleet.loop.run.seating import seatable
 from fleet.orca import Orca, OrcaError
+from fleet.orca.worker_environment import lease_environment
 from fleet.store.accounts import AccountsStore
 
 TRANSITION = "Transition: hard"
@@ -87,10 +88,11 @@ def handoff(args, owner, issue, coder, *, locked=False):
         "Follow this repository's coder controls in README.md.",
         f"Continue as the hard-tier coder in the existing worktree on {info.branch}.",
         "Read roadmap's ticket progress.md and the full Diagnosis history on the issue before continuing.",
-        *session_lines(repo, number, "coder", args.db),
+        *session_lines(),
     ])
     started = launch_worker(orca, accounts, machine, seat, run=run, worktree=str(worktree()),
-                            brief=brief, title=f"#{number} coder", request=key)
+                            brief=brief, title=f"#{number} coder", request=key,
+                            environment=lease_environment(repo, number, "coder", args.db))
     comments = escalations(trusted(issue.get("comments") or []))
     ordinal = max(max(comments, default=0), coder.get("escalations", 0))
     reason = "handoff to hard after two failed rounds following advice"

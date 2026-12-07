@@ -5,7 +5,7 @@ from time import time
 
 from fleet.config.machine import WSL_HOST
 from fleet.github.cards import CARD_FIELDS, CardFieldError
-from fleet.store import DecisionsStore, StoreError, open_project
+from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 from .cards import Cards
@@ -74,7 +74,7 @@ class Tracking:
         data = self.issue_row(repo, number, row, details, leases, sources["pulls"]["data"] or {},
                               tracked=tracked)
         with open_project(self.project(repo).database) as store:
-            data["coder_sessions"] = store.coder_sessions(number)
+            data["coder_sessions"] = coder_sessions(store, number)
         if comments:
             data["comments"] = self.poller.comments(repo, number)
         return sample | {"data": data}

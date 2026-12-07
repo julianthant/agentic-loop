@@ -14,7 +14,8 @@ from fleet.loop.run.actions import Seat, launch_worker
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.seating import seatable
-from fleet.store import open_project, route_models
+from fleet.orca.worker_environment import lease_environment
+from fleet.store import open_project, review_author, route_models
 
 
 def add_parser(verbs):
@@ -62,7 +63,7 @@ def ticket(c, number, role, dispatch, handoff):
             raise Refused(f"#{number} has no coder lease, so a reviewer has no model to differ from")
         coder = leases["coder"]
         with open_project(c.project.database) as store:
-            author = store.review_author(number, lease.commit)
+            author = review_author(store, number, lease.commit)
         excluded_models = route_models(author) or coder.latest_coder_models
         if excluded_models is None:
             raise Waiting(review.UNCONFIRMED.format(number=number) + "; this session keeps running")
@@ -79,6 +80,7 @@ def ticket(c, number, role, dispatch, handoff):
         c.orca(), c.accounts, c.machine, seat, run=run, worktree=worktree,
         brief=successor_brief(c.project, info, lease, path), title=f"#{number} {role}",
         request=f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}", excluded_models=excluded_models,
+        environment=lease_environment(c.project.repository, number, role, c.project.database),
     )
     with open_project(c.project.database) as store:
         store.replace_session(number, role, session, spawned_by=spawned_by)

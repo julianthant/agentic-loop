@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from time import time
 
+from fleet.store import lease_occupied
 from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey, failure_reason, stale_reason
 
 LEASE_DEAD_AGE = 15 * 60
@@ -52,7 +53,7 @@ def pick_seat(
         reason = "tier has no Claude route" if ui and tier in tiers else "tier has no configured routes"
         return SeatPick(wait_reasons=(reason,))
 
-    live = [lease for lease in leases if now - lease.updated_at < LEASE_DEAD_AGE]
+    live = [lease for lease in leases if lease_occupied(lease.harness, lease.updated_at, now, LEASE_DEAD_AGE)]
     sessions = defaultdict(list)
     for lease in live:
         sessions[lease.session.route.split("/")[0], lease.session.account].append(lease.session.route)
@@ -260,7 +261,7 @@ def extra_sessions(accounts, leases, limits, now):
         by_seat.setdefault(seat, account)
         if tripped := over_threshold(account, limits.get(account.key.account, {}).get("one_session"), now):
             over.setdefault(seat, tripped)
-    live = sorted((lease for lease in leases if now - lease.updated_at < LEASE_DEAD_AGE),
+    live = sorted((lease for lease in leases if lease_occupied(lease.harness, lease.updated_at, now, LEASE_DEAD_AGE)),
                   key=lambda lease: (lease.started_at, lease.issue, lease.role))
     kept, moves, last = set(), [], []
     for lease in live:

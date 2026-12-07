@@ -19,7 +19,6 @@ def worker_start_key(issued):
 
 def restart_request_key(accounts, project, action, lease):
     legacy = f"fleet:{project.repository}#{action.issue}:{action.role}:{lease.started_at!r}:{action.attempt}"
-    # Keep the legacy request family if a launch may already have gone out under it.
     if (accounts.check_state(worker_start_key(legacy))["result"] is not None
             or accounts.check_state(seats.refusal_kind(legacy))["result"] is not None):
         return legacy

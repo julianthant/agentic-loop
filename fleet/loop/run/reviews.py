@@ -46,13 +46,16 @@ def start(loop, project, info, seat, action, state, dead=None):
         start_review(loop, project, seat, state, dead, occupant)
 
 
-def reviewable(loop, store, state, dead):
+def fresh_ticket(loop, state):
     repo, issue = state.key
-    ticket, current_info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
-    return (ticket.open and not ticket.open_blockers and current_info.kind.casefold() != "ui"
-            and current_info.branch == state.branch and
-            (not held_or_nonwork(ticket) or dead and store.recoverable_hold(issue)
-             and not held_or_nonwork(ticket, frozenset({issue}))))
+    return read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
+
+
+def reviewable(store, state, dead, ticket, info):
+    return (ticket.open and not ticket.open_blockers and info.kind.casefold() != "ui"
+            and info.branch == state.branch
+            and (not held_or_nonwork(ticket) or dead and store.recoverable_hold(state.issue)
+                 and not held_or_nonwork(ticket, frozenset({state.issue}))))
 
 
 def same_seat(loop, project, state, intent):
@@ -67,11 +70,12 @@ def same_seat(loop, project, state, intent):
 def start_review(loop, project, seat, state, dead, occupant, *, recovering=False):
     repo, issue = state.key
     run = loop.run_id
+    ticket = fresh_ticket(loop, state)
     with open_project(project.database) as store:
         attempt = store.review_attempt(issue)
         if not recovering and attempt and attempt.phase == "starting":
             return
-        if not reviewable(loop, store, state, dead):
+        if not reviewable(store, state, dead, *ticket):
             return
         if not (store.match_dead_review(state, dead.session) if dead else store.match_unleased_round(state)):
             return
@@ -110,11 +114,12 @@ def start_review(loop, project, seat, state, dead, occupant, *, recovering=False
         raise
     finally:
         release(project, issue, request)
+    ticket = fresh_ticket(loop, state)
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
             fallback = session.route.split("/")[1] in excluded
             intent = saved_intent(loop.accounts, request)
-            owned = (intent and same_seat(loop, project, state, intent) and reviewable(loop, store, state, dead)
+            owned = (intent and same_seat(loop, project, state, intent) and reviewable(store, state, dead, *ticket)
                      and rounds.current_head(store, state)
                      and not (recovering and exited(orca, session.dispatch, session.terminal))) and (
                 store.replace_review_lease(state, dead.session, session, request, fallback=fallback) if dead else
@@ -169,11 +174,13 @@ def reconcile_attempt(loop, project, issue, occupant):
         return
 
     dead = next((lease for lease in leases if lease.session.dispatch == attempt.expected), None)
-    with open_project(project.database) as store:
-        eligible = (state and not state.blocked and state.state in ("ci_green", "reviewing")
-                    and state.head_sha == attempt.sha and request == rounds.request_key(state, attempt.expected)
-                    and (not attempt.expected or dead) and reviewable(loop, store, state, dead)
-                    and rounds.current_head(store, state) and same_seat(loop, project, state, saved))
+    eligible = (state and not state.blocked and state.state in ("ci_green", "reviewing")
+                and state.head_sha == attempt.sha and request == rounds.request_key(state, attempt.expected)
+                and (not attempt.expected or dead) and same_seat(loop, project, state, saved))
+    if eligible:
+        ticket = fresh_ticket(loop, state)
+        with open_project(project.database) as store:
+            eligible = reviewable(store, state, dead, *ticket) and rounds.current_head(store, state)
     if eligible:
         if not leases or dead:
             seat = actions.saved_seat(loop.accounts, request)

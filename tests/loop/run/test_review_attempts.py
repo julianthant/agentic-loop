@@ -139,3 +139,29 @@ class ReviewAttemptTest(ReviewCase):
         old, new = self.orcas["mac"].workers
         self.assertEqual((old["run"], old["state"], new["run"]), ("run_fleet", "stopped", "run_rebound"))
         self.assertEqual(self.reviewer().session.dispatch, new["dispatchId"])
+
+    def test_a_goal_first_start_replays_the_saved_operation_after_a_run_change(self):
+        self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
+        orca = self.orcas["mac"]
+        start = orca.start_worker
+
+        def launch(**fields):
+            return start(**fields) | {"pane": "original_pane", "execution_host": "original_host"}
+
+        with patch.object(orca, "start_worker", side_effect=launch), patch.object(orca, "call", create=True) as call:
+            with self.lose_first_reply():
+                self.green()
+            [old] = orca.workers
+            [original] = self.reviewers()
+            self.assertEqual(self.attempt().phase, "starting")
+            self.loop.run_id = "run_rebound"
+            self.clock.now += 61
+            self.check()
+        original_starts = [fields for fields in self.reviewers() if fields["request"] == original["request"]]
+        self.assertTrue(original["goal_first"])
+        self.assertTrue(original["operation"])
+        self.assertEqual([(fields["run"], fields["operation"]) for fields in original_starts],
+                         [("run_fleet", original["operation"])] * 2)
+        call.assert_any_call("terminal", "close", "--terminal", old["terminal"])
+        self.assertEqual(old["state"], "stopped")
+        self.assertNotIn(old["dispatchId"], {lease.session.dispatch for lease in self.leases()})

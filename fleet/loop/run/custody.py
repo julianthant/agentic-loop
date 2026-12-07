@@ -65,7 +65,7 @@ def recover_start(orca, issued, saved, worktree, title):
     if dispatch and len(terminals) == 1:
         return {"dispatch": dispatch, "terminal": terminals[0]}
     if not dispatch and (receipt.get("state") or receipt.get("status")) == "failed" and not opened_terminals(receipt):
-        return {}  # Orca recorded a definite refusal without a worker or terminal.
+        return {}
     return None
 
 

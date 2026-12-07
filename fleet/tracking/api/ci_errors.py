@@ -1,5 +1,3 @@
-"""The first errors of every failed job for one commit, from runs, jobs, annotations and job logs."""
-
 import re
 from time import monotonic
 
@@ -86,7 +84,6 @@ def entry(run, job, errors, problem):
 
 
 def first_lines(annotations, log):
-    """Failure annotations, then ##[error] lines, then test failures and other log matches, bounded."""
     lines, seen = [], set()
     for note in annotations:
         if not isinstance(note, dict) or note.get("annotation_level") != "failure":

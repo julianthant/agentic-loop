@@ -137,7 +137,6 @@ class RepositoryReads:
         return {row["id"]: row for row in self._rows("actions/runs", key="workflow_runs", max_pages=1, head_sha=sha)}
 
     def annotations(self, job_id, wanted=20, max_pages=10):
-        """Return up to `wanted` failure annotations, reading pages until they are found or the list ends."""
         found, page = [], 1
         while True:
             path = f"{self._root}/check-runs/{job_id}/annotations?{urlencode({'per_page': 100, 'page': page})}"
@@ -154,7 +153,6 @@ class RepositoryReads:
                           **({"name": name} if name else {}))
 
     def artifact(self, artifact_id):
-        """Return the artifact zip as a file, or None when GitHub has no such artifact."""
         path = f"{self._root}/actions/artifacts/{artifact_id}/zip"
         reply = self._quota.request("rest", lambda: self._transport.artifact(path))
         if reply.status in (404, 410):

@@ -1,144 +1,138 @@
 import io
+import json
 import os
 import tempfile
 import unittest
-import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.cli import main
-from fleet.cli.track import TrackingError
 
-SHA = "f5fb577a20fc28b225d069ecd0140e7648662950"
-JOB = {"run_id": 71, "run": "CI", "job_id": 85, "name": "checks", "conclusion": "failure",
-       "html_url": "https://github.com/team/project/actions/runs/71/job/85", "error": None,
-       "errors": [".github:37: Process completed with exit code 1.", "FAIL: test_review_refuses"]}
-
-
-def archive(**members):
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as bundle:
-        for name, data in members.items():
-            bundle.writestr(name.replace("__", "/"), data)
-    return buffer.getvalue()
+REPO = "team/project"
+BRANCH = "task/review/retry"
+SHA = "a" * 40
+RUN = {"id": 31, "head_sha": SHA, "head_branch": BRANCH, "path": ".github/workflows/ci.yml",
+       "head_repository": {"full_name": REPO}, "run_number": 13, "run_attempt": 1,
+       "status": "completed", "conclusion": "failure"}
+LEASE = {"role": "coder", "session": {"dispatch": "ctx_coder", "terminal": "term_coder"}}
+REASON = "team/project#42"
 
 
-class CICommandTest(unittest.TestCase):
+class RerunTest(unittest.TestCase):
     def setUp(self):
-        self.calls, self.replies, self.downloads = [], [], []
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        self.project = {"repository": REPO, "task_ci_workflow": "ci.yml", "allow_ci_rerun": True}
+        self.issue = {"number": 14, "body": f"Branch: `{BRANCH}`", "state": "open", "leases": [LEASE], "comments": []}
+        self.runs = [dict(RUN)]
+        self.branch_sha = SHA
+        self.fail_comment = self.fail_rerun = False
+        self.reruns = []
 
-    def api(self, route, **query):
-        self.calls.append((route, query))
-        found = self.replies.pop(0)
-        if isinstance(found, Exception):
-            raise found
-        return found
+    def tracking(self, request, timeout):
+        route = request.full_url.split("/api/", 1)[1].split("?", 1)[0]
+        result = {
+            "projects": [self.project],
+            "issues": {"stale": False, "data": self.issue},
+        }[route]
+        return io.BytesIO(json.dumps(result).encode())
 
-    def download(self, route, target, **query):
-        self.calls.append((route, query))
-        target.write(self.downloads.pop(0))
+    def github(self, argv, **kwargs):
+        method, path = argv[3:5]
+        result = {}
+        if method == "GET" and path == f"repos/{REPO}/git/ref/heads/{BRANCH}":
+            result = {"object": {"sha": self.branch_sha}}
+        elif method == "GET" and urlsplit(path).path == f"repos/{REPO}/actions/workflows/ci.yml/runs":
+            self.assertEqual(parse_qs(urlsplit(path).query)["head_sha"], [SHA])
+            result = {"total_count": len(self.runs), "workflow_runs": self.runs}
+        elif method == "POST" and path == f"repos/{REPO}/issues/14/comments":
+            if self.fail_comment:
+                return SimpleNamespace(returncode=1, stdout=b"", stderr=b"comment failed")
+            body = json.loads(kwargs["input"])["body"]
+            self.issue["comments"].append({"body": body, "author_association": "OWNER"})
+            result = {"html_url": "https://github.com/team/project/issues/14#issuecomment-1"}
+        elif method == "POST" and path == f"repos/{REPO}/actions/runs/31/rerun-failed-jobs":
+            self.reruns.append(path)
+            return SimpleNamespace(returncode=int(self.fail_rerun), stdout=b"", stderr=b"")
+        else:
+            self.fail(f"unexpected GitHub request: {argv}")
+        return SimpleNamespace(returncode=0, stdout=json.dumps(result).encode(), stderr=b"")
 
-    def invoke(self, *args):
-        out, err = io.StringIO(), io.StringIO()
-        with (patch.dict(os.environ, {"FLEET_REPO": "team/project"}, clear=True),
-              patch("fleet.cli.ci.api", self.api), patch("fleet.cli.ci.download", self.download),
-              redirect_stdout(out), redirect_stderr(err)):
-            code = main(["ci", *args])
-        return code, out.getvalue(), err.getvalue()
+    def invoke(self, reason=REASON):
+        env = {"FLEET_API_URL": "http://tracking.test", "FLEET_REPO": REPO, "FLEET_ISSUE": "14",
+               "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": "ctx_coder", "ORCA_TERMINAL_HANDLE": "term_coder"}
+        out = io.StringIO()
+        with (patch.dict(os.environ, env, clear=True), patch("fleet.cli.track.urlopen", self.tracking),
+              patch("fleet.github.client.subprocess.run", self.github),
+              patch("fleet.orca.custody.Path.home", return_value=self.home),
+              redirect_stdout(out), redirect_stderr(out)):
+            try:
+                code = main(["ci", "rerun", SHA, "--reason", reason])
+            except SystemExit as error:
+                code = error.code
+        return code, out.getvalue()
 
-    def test_errors_print_each_failed_job_with_its_first_error_lines(self):
-        self.replies = [{"sha": SHA, "pending": 0, "total": 1, "next": None, "incomplete": [], "jobs": [JOB]}]
+    def test_reruns_only_failed_jobs_once_and_logs_reason_on_ticket(self):
+        code, output = self.invoke()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.reruns, [f"repos/{REPO}/actions/runs/31/rerun-failed-jobs"])
+        self.assertEqual(len(self.issue["comments"]), 1)
+        self.assertIn(REASON, self.issue["comments"][0]["body"])
+        self.assertIn(SHA, self.issue["comments"][0]["body"])
 
-        code, out, _ = self.invoke("errors", SHA)
+        code, output = self.invoke()
+        self.assertEqual(code, 1, output)
+        self.assertIn("already", output)
+        self.assertEqual(len(self.reruns), 1)
+        self.assertEqual(len(self.issue["comments"]), 1)
 
-        self.assertEqual(code, 0)
-        self.assertEqual(self.calls, [("ci-errors", {"repo": "team/project", "sha": SHA, "timeout": 90})])
-        self.assertEqual(out.splitlines(), [
-            "CI f5fb577: 1 failed job",
-            "",
-            "CI / checks: failure (run 71, job 85) https://github.com/team/project/actions/runs/71/job/85",
-            "  .github:37: Process completed with exit code 1.",
-            "  FAIL: test_review_refuses",
-        ])
+    def assert_refused_without_write(self, message, *, reason=REASON, expected_code=1):
+        code, output = self.invoke(reason)
+        self.assertEqual(code, expected_code, output)
+        self.assertIn(message, output)
+        self.assertEqual(self.reruns, [])
+        self.assertEqual(self.issue["comments"], [])
 
-    def test_errors_name_unread_logs_unfinished_runs_and_a_clean_head(self):
-        self.replies = [{"sha": SHA, "pending": 1, "total": 13, "next": 11, "incomplete": ["run list is stale"],
-                         "jobs": [JOB | {"errors": [], "error": "log: GitHub REST returned HTTP 410"}]}]
-        out = self.invoke("errors", SHA, "--from", "10")[1]
-        self.assertEqual(self.calls[-1][1]["from"], 10)
-        self.assertTrue(out.startswith("CI f5fb577: 13 failed jobs (showing 11 to 11)\n"))
-        self.assertIn("  (errors incomplete: log: GitHub REST returned HTTP 410)", out)
-        self.assertTrue(out.endswith(f"\nrun list is stale\n1 run still running\nmore: fleet ci errors {SHA} --from 11\n"))
-        self.replies = [{"sha": SHA, "pending": 0, "total": 0, "next": None, "incomplete": [], "jobs": []}]
-        self.assertEqual(self.invoke("errors", SHA)[1].strip(), "CI f5fb577: no failed jobs")
+    def test_project_can_disable_reruns(self):
+        self.project["allow_ci_rerun"] = False
+        self.assert_refused_without_write("disabled")
 
-    def test_errors_report_an_unreachable_tracking_service(self):
-        self.replies = [TrackingError("tracking API unavailable: refused")]
-        code, _, err = self.invoke("errors", SHA)
-        self.assertEqual(code, 1)
-        self.assertIn("tracking API unavailable", err)
+    def test_only_the_current_coder_can_rerun(self):
+        self.issue["leases"] = []
+        self.assert_refused_without_write("does not hold the coder lease")
 
-    def test_artifact_downloads_and_unzips_into_the_folder(self):
-        target = Path(self.enterContext(tempfile.TemporaryDirectory())) / "trace"
-        self.replies = [{"data": [{"id": 8, "name": "trace", "expired": True},
-                                  {"id": 9, "name": "trace", "expired": False}]}]
-        self.downloads = [archive(**{"trace.zip": b"zip", "logs__run.txt": b"log"})]
+    def test_refuses_a_head_that_was_replaced(self):
+        self.branch_sha = "b" * 40
+        self.assert_refused_without_write("not the pushed task head")
 
-        code, out, _ = self.invoke("artifact", "71", "trace", "--to", str(target))
+    def test_refuses_if_the_latest_run_is_green_or_still_running(self):
+        for status, conclusion in (("completed", "success"), ("in_progress", None)):
+            with self.subTest(status=status, conclusion=conclusion):
+                self.runs = [RUN, RUN | {"id": 32, "run_number": 14, "status": status, "conclusion": conclusion}]
+                self.assert_refused_without_write("no completed failed first attempt")
 
-        self.assertEqual(code, 0)
-        self.assertEqual(self.calls, [("artifacts", {"repo": "team/project", "number": 71, "name": "trace"}),
-                                      ("artifact", {"repo": "team/project", "number": 9})])
-        self.assertEqual((target / "trace.zip").read_bytes(), b"zip")
-        self.assertEqual((target / "logs" / "run.txt").read_bytes(), b"log")
-        self.assertEqual(out.strip(), str(target))
+    def test_refuses_a_previous_rerun_even_with_a_new_run_id(self):
+        self.runs = [RUN | {"run_attempt": 2}, RUN | {"id": 32, "run_number": 14}]
+        self.assert_refused_without_write("already had a CI rerun")
 
-    def test_artifact_refuses_a_missing_name_and_an_escaping_member(self):
-        target = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.replies = [{"data": [{"id": 9, "name": "trace", "expired": False}]}]
-        code, _, err = self.invoke("artifact", "71", "coverage", "--to", str(target))
-        self.assertEqual(code, 1)
-        self.assertIn("no artifact named coverage on run 71 (have: trace)", err)
+    def test_reason_must_reference_an_issue_or_url(self):
+        self.assert_refused_without_write("expected an issue reference", reason="please retry", expected_code=2)
 
-        self.replies = [{"data": [{"id": 9, "name": "trace", "expired": False}]}]
-        self.downloads = [archive(**{"..__escape.txt": b"x"})]
-        code, _, err = self.invoke("artifact", "71", "trace", "--to", str(target / "out"))
-        self.assertEqual(code, 1)
-        self.assertIn("unsafe path", err)
-        self.assertFalse((target / "escape.txt").exists())
+    def test_comment_failure_prevents_rerun(self):
+        self.fail_comment = True
+        self.assert_refused_without_write("comment failed")
 
-    def test_artifact_reports_an_unread_or_out_of_date_list(self):
-        target = Path(self.enterContext(tempfile.TemporaryDirectory())) / "out"
-        self.replies = [{"data": None, "error": "GitHub rest polling budget reached"}]
-        err = self.invoke("artifact", "71", "trace", "--to", str(target))[2]
-        self.assertIn("could not list the artifacts of run 71: GitHub rest polling budget reached", err)
-        self.replies = [{"data": [], "error": "GitHub REST returned HTTP 502"}]
-        err = self.invoke("artifact", "71", "trace", "--to", str(target))[2]
-        self.assertIn("(have: none); the list may be out of date: GitHub REST returned HTTP 502", err)
-        self.assertEqual(self.downloads, [])
-
-    def test_a_failed_unzip_leaves_no_partial_output_and_never_touches_a_used_folder(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        used = root / "used"
-        used.mkdir()
-        (used / "keep.txt").write_bytes(b"mine")
-        listed = {"data": [{"id": 9, "name": "trace", "expired": False}]}
-        cases = [(used, archive(**{"keep.txt": b"theirs"}), "already exists"),
-                 (root / "escape", archive(**{"good.txt": b"ok", "..__bad.txt": b"x"}), "unsafe path"),
-                 (root / "large", archive(**{"big.bin": b"x" * 64}), "expands past")]
-        for target, data, message in cases:
-            with self.subTest(message=message), patch("fleet.cli.ci.UNZIPPED_LIMIT", 32):
-                self.replies, self.downloads = [listed], [data]
-                code, _, err = self.invoke("artifact", "71", "trace", "--to", str(target))
-                self.assertEqual(code, 1)
-                self.assertIn(message, err)
-        self.assertEqual((used / "keep.txt").read_bytes(), b"mine")
-        self.assertEqual(sorted(path.name for path in root.iterdir()), ["used"])
-
-    def test_artifact_fills_an_existing_empty_folder(self):
-        target = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.replies = [{"data": [{"id": 9, "name": "trace", "expired": False}]}]
-        self.downloads = [archive(**{"trace.zip": b"zip"})]
-        self.assertEqual(self.invoke("artifact", "71", "trace", "--to", str(target))[0], 0)
-        self.assertEqual((target / "trace.zip").read_bytes(), b"zip")
+    def test_uncertain_rerun_keeps_the_reservation(self):
+        self.fail_rerun = True
+        code, output = self.invoke("https://status.example.org/incidents/42")
+        self.assertEqual(code, 1, output)
+        self.assertIn("reserved at", output)
+        code, output = self.invoke()
+        self.assertEqual(code, 1, output)
+        self.assertIn("already has a logged CI rerun", output)
+        self.assertEqual(len(self.issue["comments"]), 1)
+        self.assertEqual(len(self.reruns), 1)

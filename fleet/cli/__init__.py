@@ -1,5 +1,3 @@
-"""Owns the fleet command and its verbs."""
-
 import os
 import sys
 from argparse import ArgumentParser
@@ -30,9 +28,9 @@ def main(argv=None):
     from fleet.cli import ticket
 
     ticket.add_parser(verbs)
-    from fleet.cli import ask, ci, test_slot, track, watch
+    from fleet.cli import ask, test_slot, track, watch
 
-    for verb in (track, watch, ci, ask, test_slot):
+    for verb in (track, watch, ask, test_slot):
         verb.add_parser(verbs)
     from fleet.cli import audit, plan, release, reroute, restart, start, ticket_check
 
@@ -42,10 +40,11 @@ def main(argv=None):
 
     handoff.add_parser(verbs)
 
-    from fleet.cli import advise, review, verdict
+    from fleet.cli import advise, ci, review, verdict
 
     advise.add_parser(verbs, "advise")
     advise.add_parser(verbs, "escalate")
+    ci.add_parser(verbs)
     review.add_parser(verbs)
     verdict.add_parser(verbs)
     from fleet.cli import cleanup, close_spawned, finish
@@ -74,12 +73,10 @@ def main(argv=None):
         return args.run_control(args)
     if args.verb in ("advise", "escalate"):
         return args.run_advise(args)
-    if args.verb in ("review", "verdict"):
+    if args.verb in ("ci", "review", "verdict"):
         return getattr(args, f"run_{args.verb}")(args)
     if args.verb in ("track", "watch", "ask", "finish", "cleanup"):
         return getattr(args, f"run_{args.verb}")(args)
-    if args.verb == "ci":
-        return args.run_ci(args)
     if args.verb == "test-slot":
         return args.run_test_slot(args)
     if args.verb == "close-spawned":

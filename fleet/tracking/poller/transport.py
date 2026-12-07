@@ -23,11 +23,6 @@ LOG_LIMIT = 64 * 1024 * 1024
 
 
 def failure_lines(log):
-    """Return [position, rank, line] for up to 40 failure lines of each rank in the log's first 64 MiB.
-
-    Rank 0 is a ##[error] line, 1 a test failure and 2 any other match. The first 40 by position
-    are the first 40 matching lines of the log, as every rank keeps its first 40.
-    """
     ranked, size = ([], [], []), 0
     for position, raw in enumerate(log):
         size += len(raw)
@@ -112,7 +107,6 @@ class GitHubTransport:
         return self._download(path, failure_lines)
 
     def artifact(self, path):
-        """Return the artifact zip as a rewound file, or a non-200 response."""
         return self._download(path, spool)
 
     def _download(self, path, consume):

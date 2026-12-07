@@ -10,7 +10,8 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from fleet.github.client import GitHub, GitHubError
-from fleet.github.tickets import TicketFailed, TicketRefused, publish
+from fleet.github.tickets import TicketFailed, TicketRefused, publish, task_branch_problem
+from fleet.loop.run.inputs import _branch
 
 REQUIRED = ("Outcome", "Stop when", "Owned paths", "Branch", "Checks", "Skills", "Kind", "Tier", "Milestone")
 OPTIONAL = ("Parent", "Blocked by")
@@ -29,6 +30,11 @@ def add_parser(verbs):
 def run(args):
     try:
         title, body, lines = parse(args.body_file.read_text(encoding="utf-8"))
+        branch = _branch(f"Branch: {lines['Branch']}")
+        if not branch:
+            raise TicketRefused("'Branch:' must name a branch")
+        if problem := task_branch_problem(branch):
+            raise TicketRefused(problem)
         repo, board = project(args.project)
         refs = {label: [ref(text, repo) for text in lines[label].split(",")]
                 for label in OPTIONAL if lines.get(label, "none").casefold() != "none"}

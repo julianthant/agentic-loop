@@ -128,7 +128,6 @@ class Poller:
         return self._job_sample(project, project.job_samples, run_id, project.demand.jobs)
 
     def job_errors(self, repository, job_id, *, ranked=False):
-        """Return a job's failure lines: the first 40 in log order, or by rank (##[error], tests, other)."""
         project = self._projects[repository]
         sample = self._job_sample(project, project.log_samples, job_id, project.demand.job_errors, once=True)
         entries = sample["data"] or []

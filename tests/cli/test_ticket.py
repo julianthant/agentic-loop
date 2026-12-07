@@ -75,6 +75,20 @@ class TicketCommandTest(unittest.TestCase):
         self.assertEqual((code, gh.calls), (1, []))
         self.assertIn("'Tier:' occurs 2 times", err)
 
+    def test_branch_outside_task_ci_is_refused_with_no_write(self):
+        gh = FakeGh()
+        body = BODY.replace("`task/area/slice`", "`fix/area/slice`. PR into main.")
+        code, out, err = self.invoke(body, gh)
+        self.assertEqual((code, out, gh.calls), (1, "", []))
+        self.assertIn("branch prefix 'fix/' is outside task CI coverage (task/**, feasibility/**)", err)
+
+    def test_feasibility_branch_with_a_pr_target_is_accepted(self):
+        gh = FakeGh()
+        body = BODY.replace("`task/area/slice`", "`feasibility/area/slice`. PR into main.")
+        code, _, err = self.invoke(body, gh)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("POST repos/team/project/issues", gh.names())
+
     def test_card_write_failure_reports_the_created_issue(self):
         code, _, err = self.invoke(BODY, FakeGh(fail={"SetCardField"}))
         report = json.loads(err)

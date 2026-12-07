@@ -41,7 +41,7 @@ class FakeTracking:
     """A tracking API with an in-memory issue, runs, accounts and lease rows."""
 
     def __init__(self):
-        self.leases = [lease_row("coder", CODER)]
+        self.leases = [lease_row("coder", CODER) | {"coder_routes": [CODER["route"], CODER["route"]]}]
         self.comments = []
         self.body = "Kind: backend\nTier: normal"
         self.heads = {"task/14": SHA}
@@ -242,7 +242,9 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual([row["role"] for row in self.tracking.leases].count("reviewer"), 1)
 
     def test_a_changed_route_replays_a_reserved_start_until_its_retry_is_stopped(self):
-        self.tracking.lease("coder")["session"]["route"] = "claude/claude-sonnet-5-5/medium"
+        sonnet = "claude/claude-sonnet-5-5/medium"
+        self.tracking.lease("coder")["session"]["route"] = sonnet
+        self.tracking.lease("coder")["coder_routes"] = [sonnet, CODER["route"], sonnet]
         with patch.object(self.tracking, "write", side_effect=ConnectionError("receipt lost")):
             self.assertEqual(self.invoke("review", SHA)[0], 1)
         [original] = self.orca.starts
@@ -314,10 +316,25 @@ class ReviewCommandTest(CommandCase):
             self.assertEqual(code, 1)
             self.assertIn("ci.yml", output)
         self.tracking.runs.clear()
-        self.assertEqual(self.invoke("review", SHA)[0], 1)
+        for branch in ("task/14", "feasibility/14"):
+            with self.subTest(branch=branch):
+                self.tracking.heads = {branch: SHA}
+                code, output = self.invoke("review", SHA)
+                self.assertEqual(code, 1)
+                self.assertIn("no ci.yml run for aaaaaaa yet", output)
+        self.assertEqual(self.orca.starts, [])
+
+    def test_review_refuses_a_fix_branch_with_no_pr_workflow(self):
+        self.tracking.body += "\nBranch: `fix/14`"
+        self.tracking.heads = {"fix/14": SHA}
+        self.tracking.runs.clear()
+        code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 1)
+        self.assertIn("branch prefix 'fix/' is outside task CI coverage (task/**, feasibility/**)", output)
         self.assertEqual(self.orca.starts, [])
 
     def test_a_pr_workflow_run_clears_a_fix_branch(self):
+        self.tracking.heads = {"fix/14": SHA}
         self.tracking.runs[1].update(path=".github/workflows/pr.yml", head_branch="fix/14")
         self.assertEqual(self.invoke("review", SHA)[0], 1)
         self.tracking.project = {"pr_ci_workflow": "pr.yml"}

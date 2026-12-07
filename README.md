@@ -81,18 +81,18 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project
   checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
   starts the successor in the ticket's worktree on the first free route of the lease's tier (a
-  reviewer on a model other than the coder's), moves the lease row to the new session keeping its
+  reviewer on a model other than the running coder's), moves the lease row to the new session keeping its
   start time, restarts and stage, and only then stops this session. With no free seat it stops
   nothing, prints `waiting:` and exits 75; the session keeps working and runs it again later.
 - `fleet handoff --orchestrator --file <handoff>` opens a tab titled `orchestrator` running
   `roles.orchestrator` (a `claude` or `codex` route) with a prompt that names the handoff, then
   closes this session's tab (`--from`, default `ORCA_TERMINAL_HANDLE`).
-- `fleet review <sha> --db <project database>` (coder; `FLEET_DB` sets the default) starts the ticket's reviewer once task CI is green on that commit:
-  the next model of the coder's tier, on the coder's host and worktree, in a tab titled
-  `#<n> reviewer · <model>`, with a reviewer lease for the commit. The coder lease records the
-  spawned terminal. A live lease refuses a second start. Fleet releases a stopped reviewer and tries a fresh
-  request immediately. A commit with a verdict, or a UI ticket, starts nothing. Three FIX verdicts can raise
-  a decision for the orchestrator.
+- `fleet ci rerun <sha> --reason <issue-or-url>` gives the current coder one failed-job rerun for the pushed task head after an upstream outage or recorded flake.
+  Use a full SHA and `'#123'`, `owner/repo#123` or an outage URL. Fleet reserves the rerun on the ticket before contacting Actions, so an uncertain response uses the allowance. Set `allow_ci_rerun = false` in the tracking service's project `fleet.toml` to disable it.
+- `fleet review <sha> --db <project database>` (default `FLEET_DB`) starts the next reviewer model in the coder's tier once task CI is green on that commit.
+  Fleet opens a `#<n> reviewer · <model>` tab on the coder's host and worktree, leases the commit to the reviewer and records the terminal on the coder lease.
+  Fleet replaces a stopped reviewer and skips a live reviewer, existing verdict or UI ticket. Three FIX verdicts can raise an orchestrator decision.
+  Without a PR CI workflow, review refuses heads outside `task/**` and `feasibility/**` when tracking identifies the branch.
 - `fleet escalate <n> --reason "<one line>"` asks the ticket's advisor at the
   current coder head and posts `Escalation <k>: <reason>` on the issue. Normal coders use hard advisors
   and hard coders use top advisors. The advisor uses a different model and has its own lease and detached
@@ -145,8 +145,8 @@ Run `fleet ticket --project <owner/name or name> --body-file <file>` to publish 
 The file starts with a `# <title>` line. Each of `Outcome:`, `Stop when:`, `Owned paths:`,
 `Branch:`, `Checks:`, `Skills:`, `Kind:`, `Tier:` and `Milestone:` occurs exactly once;
 `Parent:` and `Blocked by:` (comma-separated `owner/name#n` or `#n`, or `none`) are optional.
-The command reads the project and the open milestone by title from the tracking API
-(`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set), then
+The command requires a `Branch:` under `task/**` or `feasibility/**` and reads the project and open milestone
+by title from the tracking API (`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set), then
 uses `gh` to create the Task issue in that milestone, attach it to its parent, add its board
 card in Todo and add its blockers. It prints `{"number", "url"}`. A malformed body, an unknown
 milestone, parent or blocker is refused before anything is written. A failure after the issue
@@ -234,12 +234,11 @@ An off-base branch or tracked edits skip the merge. Git refuses updates that wou
 Skips and failures appear as `pull` actions. If the base is behind, the same blocker twice in a row opens
 one decision for the orchestrator, which clears when the pull succeeds.
 
-Set `[loop]` with `paused = true` in the machine config for a paused bring-up, including tabs
-reopened by the supervisor. A manually opened loop can also use `--paused`. The roadmap shows
-**Paused** while checks continue. The loop keeps reading, storing and forwarding worker mail while
-ticket starts, restarts, prompts and automatic releases are paused.
-Run `fleet start <n>` to launch a canary by hand. Restart the loop without pause to resume
-automatic actions.
+Each check reloads the machine config. In `[loop]`, `paused = true` pauses starts, restarts, prompts
+and releases, and shows **Paused** on the roadmap. Checks and mail continue. Set `paused = false`
+to resume, or run `fleet start <n>` for a manual start. The CLI flag `--paused` lasts until restart.
+On reload failure, the loop keeps the last good config and reports `result.config_error` on
+`/api/loop`. Changing the local host or a bound Orca target requires a restart.
 
 - Start: write the claim to the card's Agent text (a claim token, host, route and a hash of the
   account) and set Agent state to Coding, find or create the ticket's worktree (a create whose
@@ -308,8 +307,8 @@ reachable `FLEET_API_URL` in the remote worker environment. The brief uses a non
 ## Seat choice
 
 `fleet.accounts.pick.pick_from_stores` reads account availability and the leases from the supplied
-project stores. A coder takes the first route in tier order with a free seat. Reviewers and advisors skip all
-models recorded on the ticket's coder lease. Migration records the current route of each existing coder. UI tickets use the tier's Claude routes and skip
+project stores. A coder takes the first route in tier order with a free seat. Reviewers skip only the model of the last coder session that took the coder lease (a `fleet reroute` route counts once its session starts);
+`coder_routes` lists the sorted history, then repeats that confirmed route last. The upgrade confirms each existing coder's own route unless a reroute to another agent is still pending (a blank account, or one of the old agent). Without the repeat (that pending lease, an older tracking service) the running route is unknown and no reviewer starts until a coder session next takes the lease (restart or handoff). Advisors skip every recorded model. Migration records the current route of each existing coder. UI tickets use the tier's Claude routes and skip
 review. An explicit route replaces the tier routes and must satisfy the ticket's role and kind.
 
 Within a route, the picker favors the account with the fewest live leases across projects and hosts,

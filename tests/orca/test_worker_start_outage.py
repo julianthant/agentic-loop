@@ -6,14 +6,14 @@ from unittest.mock import patch
 
 from fleet.accounts.usage import launch_outage, launch_signed_out
 
+from fleet.orca import Orca, OrcaError
+from tests.orca.support import Runner, ok
+from tests.orca.test_worker_start import DISCOVERY_SCREEN, STOPPED, active, unobserved_start
+
 
 def launch_evidence(error):
     kind = launch_outage(error) or (launch_signed_out(error) and 'sign-in')
     return kind and (kind, error.observed_at)
-
-from fleet.orca import Orca, OrcaError
-from tests.orca.support import Runner, ok
-from tests.orca.test_worker_start import DISCOVERY_SCREEN, STOPPED, active, unobserved_start
 
 
 class WorkerStartOutageTest(unittest.TestCase):

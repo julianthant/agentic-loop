@@ -116,3 +116,24 @@ class ReviewVerdictTest(ReviewCase):
             self.check()
         self.assertEqual([lease.role for lease in self.leases()], ["coder"])
         self.assertEqual(len(self.coders()), 1)
+
+    def test_dead_reviewer_is_replaced_in_place_on_the_same_head_keeping_its_answer(self):
+        self.green()
+        dead = self.reviewer()
+        with open_project(self.project.database) as store:
+            store._connection.execute("UPDATE leases SET updated_at = ?, harness = NULL WHERE role = 'reviewer'",
+                                      (self.clock.now - 100_000,))
+            store._connection.execute("INSERT INTO questions VALUES ('ask:1', 1, 'reviewer', ?, 'use the saved value', "
+                                      "NULL, 1)", (dead.session.dispatch,))
+            store._connection.commit()
+        for worker in self.orcas["mac"].workers:
+            if worker["dispatchId"] == dead.session.dispatch:
+                worker["state"] = "stopped"
+        for _ in range(3):
+            self.check()
+        replacement = self.reviewer()
+        self.assertNotEqual(replacement.session.dispatch, dead.session.dispatch)
+        self.assertEqual((replacement.commit, self.ticket().state, len(self.reviewers())), (SHA, "reviewing", 2))
+        with open_project(self.project.database) as store:
+            answers = store._connection.execute("SELECT answer FROM questions WHERE id = 'ask:1'").fetchall()
+        self.assertEqual([row["answer"] for row in answers], ["use the saved value"])

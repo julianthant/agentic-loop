@@ -34,7 +34,9 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, ro
             loop.orcas[host], project, lease, loop.clock, loop.machine["accounts"])))
     if action.kind == "review" and info.kind.casefold() == "ui":
         return loop._submit(key, partial(reviews.clear_ui, project, round_state))
-    saved = actions.saved_seat(loop.accounts, rounds.request_key(round_state)) if round_state else None
+    dead = lease if action.kind == "review" else None
+    request = rounds.request_key(round_state, dead and dead.session.dispatch) if round_state else None
+    saved = actions.saved_seat(loop.accounts, request) if round_state else None
     if action.kind == "review":
         seat = saved or reviews.pick(loop, info, round_state, seats, accounts, now)
     else:
@@ -50,8 +52,9 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, ro
     seats.append(held)
     loop._in_flight[key] = held
     if round_state:
-        starter = reviews.start if action.kind == "review" else rounds.start
-        return loop._submit(key, partial(starter, loop, project, info, seat, action, round_state))
+        if action.kind == "review":
+            return loop._submit(key, partial(reviews.start, loop, project, info, seat, action, round_state, dead))
+        return loop._submit(key, partial(rounds.start, loop, project, info, seat, action, round_state))
     orca = loop.orcas[seat.host]
     if action.kind == "start":
         return loop._submit(key, partial(actions.start, loop.tracking, orca, loop.accounts, project, info, seat, action,

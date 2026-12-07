@@ -3,26 +3,31 @@
 from functools import partial
 from pathlib import Path
 
-from fleet.loop.decide import Action, held_or_nonwork
+from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run import actions
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.custody import stop_confirmed, stop_reserved_worker
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.orca import OrcaError
-from fleet.store import open_project
+from fleet.store import lease_occupied, open_project
+from fleet.store.tickets import VERDICT_STAGE
 
 ROUND_LIMIT = 3
 FIX_LIMIT = 3
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review"})
 
 
-def plan(tickets, states, leases):
+def plan(tickets, states, leases, now=0):
     leased = {lease.issue for lease in leases}
     pending, planned, flags = [], [], []
     for issue, state in sorted(states.items()):
         ticket = tickets.get(issue)
-        if ticket is None or not ticket.open or issue in leased or held_or_nonwork(ticket):
+        if ticket is None or not ticket.open or held_or_nonwork(ticket):
+            continue
+        if issue in leased:
+            if dead_reviewer(state, [lease for lease in leases if lease.issue == issue], now) and not ticket.open_blockers:
+                planned.append(Action("review", issue, "reviewer", state.fix_rounds, state.tier))
             continue
         reason, condition = state.blocked, "ci-round"
         if state.state == "ci_pending":
@@ -46,6 +51,15 @@ def plan(tickets, states, leases):
             flags.append({"repository": state.repository, "issue": issue, "tier": state.tier,
                           "condition": condition, "at": state.updated_at, "reason": reason})
     return pending, planned, flags
+
+
+def dead_reviewer(state, leases, now):
+    if state.state != "reviewing" or len(leases) != 1:
+        return None
+    [lease] = leases
+    if (lease.role, lease.commit) != ("reviewer", state.head_sha) or lease.stage == VERDICT_STAGE:
+        return None
+    return None if lease_occupied(lease.harness, lease.updated_at, now, DEAD_AGE) else lease
 
 
 def watch_pending(loop, project, pending):
@@ -110,10 +124,11 @@ def failed_jobs(tracking, repo, sha, run):
         seen.add(cursor)
 
 
-def request_key(state):
+def request_key(state, replacing=None):
     target = f"fleet:{state.repository}#{state.issue}"
     if state.state in ("ci_green", "reviewing"):
-        return f"{target}:loop-review:{state.head_sha}:{state.state}:{state.updated_at!r}"
+        after = f":after:{replacing}" if replacing else ""
+        return f"{target}:loop-review:{state.head_sha}:{state.state}:{state.updated_at!r}{after}"
     if state.state == "fix":
         return f"{target}:fix-round:{state.dispatch}:{state.head_sha}:{state.fix_rounds}"
     return f"{target}:ci-retry:{state.dispatch}:{state.head_sha}:{state.ci_rounds}"

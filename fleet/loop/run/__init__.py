@@ -235,7 +235,7 @@ class Loop:
             self.log(f"fleet loop: {project.repository}: {error}")
             return [], []
         active = [lease for lease in leases if lease.issue not in states or states[lease.issue].state == "coding"]
-        pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases)
+        pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now)
         try:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
                                    self.orcas if not self.paused else {}, self.progress_window, self._admit)

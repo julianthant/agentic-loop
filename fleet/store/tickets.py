@@ -189,6 +189,20 @@ class TicketRounds:
                                      "WHERE repository = ? AND issue = ?", (self._clock(), *current.key))
             return True
 
+    def match_dead_review(self, current, session):
+        return self.ticket_round(*current.key) == current and current.state == "reviewing" and any(
+            lease.issue == current.issue and lease.role == "reviewer" and lease.session == session
+            and lease.commit == current.head_sha for lease in self.list_leases())
+
+    def replace_review_lease(self, current, old, session, *, fallback):
+        with self._transaction(immediate=True):
+            if not self.match_dead_review(current, old):
+                return any(lease.issue == current.issue and lease.role == "reviewer" and lease.session == session
+                           for lease in self.list_leases())
+            self.replace_session(current.issue, "reviewer", session, same_model_fallback=fallback,
+                                 log=("reviewer_started", current.head_sha[:7]))
+            return True
+
     def clear_review(self, current):
         with self._transaction(immediate=True):
             if current.state == "ci_green" and self.match_unleased_round(current):

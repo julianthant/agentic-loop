@@ -35,7 +35,7 @@ def clear_ui(project, state):
         store.clear_review(state)
 
 
-def start(loop, project, info, seat, action, state):
+def start(loop, project, info, seat, action, state, dead=None):
     repo, issue = state.key
     ticket, current_info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
     if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or current_info.branch != state.branch:
@@ -44,13 +44,16 @@ def start(loop, project, info, seat, action, state):
     if head is None:
         raise TrackingError(f"no fresh head for {state.branch}")
     with open_project(project.database) as store:
-        if not store.match_unleased_round(state):
+        if not (store.match_dead_review(state, dead.session) if dead else store.match_unleased_round(state)):
             return
         if head != state.head_sha:
             store.block_round(state, f"{state.branch} moved from the handed-off {state.head_sha[:7]} to {head[:7]}. "
                                      "Hand off the new head or requeue the ticket.")
             return
-    request = rounds.request_key(state)
+    if dead and not stop_confirmed(loop.orcas[dead.session.host], loop.accounts, dead.session.dispatch,
+                                   dead.session.terminal):
+        raise OrcaError("waiting for the dead reviewer to stop")
+    request = rounds.request_key(state, dead and dead.session.dispatch)
     orca = loop.orcas[seat.host]
     remote = seat.host != loop.local_host
     excluded = author_models(state)
@@ -63,8 +66,10 @@ def start(loop, project, info, seat, action, state):
                                       tracking_url=loop.tracking.url if remote else None))
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
-            owned = store.open_review_lease(state, session, fallback=session.route.split("/")[1] in excluded,
-                                            managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES))
+            fallback = session.route.split("/")[1] in excluded
+            owned = (store.replace_review_lease(state, dead.session, session, fallback=fallback) if dead else
+                     store.open_review_lease(state, session, fallback=fallback,
+                                             managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES)))
     if not owned:
         stop_reserved_worker(orca, loop.accounts, request, session.dispatch, session.terminal)
         raise OrcaError("the ticket changed before the reviewer could be leased")

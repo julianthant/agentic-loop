@@ -177,3 +177,15 @@ class ReviewerMoveTests(LoopCase):
         self.usage(busy | {AccountKey("mac", "claude", "acct-claude"): 10})
 
         self.assertEqual(self.moves(self.check()), [("reviewer", "moving: acct-plus: one session at 5-hour 87% >= 85%")])
+
+    def test_a_resting_reviewer_keeps_off_the_head_author_model(self):
+        with open_project(self.project.database) as store, store._connection as connection:
+            connection.execute("UPDATE leases SET author_route = ? WHERE issue = 1 AND role = 'reviewer'",
+                               (self.OPUS,))
+        self.usage({AccountKey("mac", "codex", "acct-plus"): 87, AccountKey("mac", "codex", "acct-mac"): 100,
+                    AccountKey("mac", "codex", "acct-spare"): 100, AccountKey("mac", "claude", "acct-claude"): 10})
+
+        [(role, state)] = self.moves(self.check())
+
+        self.assertEqual(role, "reviewer")
+        self.assertTrue(state.startswith("resting:"), state)

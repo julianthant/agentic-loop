@@ -72,6 +72,53 @@ class ReviewerSeatTest(CommandCase):
                 self.assertIn("no started route on record", output)
                 self.assertEqual(self.orca.starts, [])
 
+    def test_a_first_session_coder_seats_a_reviewer_of_another_model(self):
+        self.tracking.lease("coder")["coder_routes"] = [CODER["route"], CODER["route"]]
+
+        code, output = self.invoke("review", SHA)
+
+        self.assertEqual(code, 0, output)
+        self.assertNotEqual([start["model"] for start in self.orca.starts], [CODER["route"].split("/")[1]])
+        self.assertEqual(len(self.orca.starts), 1)
+        self.assertEqual(self.tracking.lease("reviewer")["author_route"], CODER["route"])
+
+    def takeover_without_a_commit(self, committed_at):
+        coder = self.tracking.lease("coder")
+        coder["session"] |= {"route": SONNET, "account": "cl1"}
+        coder["coder_routes"] = sorted([CODER["route"], SONNET]) + [SONNET]
+        coder["coder_sessions"] = [{"route": CODER["route"], "started_at": 100.0},
+                                   {"route": SONNET, "started_at": 200.0}]
+        with patch("fleet.cli.review.commit_time", return_value=committed_at):
+            return self.invoke("review", SHA)
+
+    def test_a_takeover_that_pushed_nothing_may_review_the_head_it_did_not_author(self):
+        code, output = self.takeover_without_a_commit(150.0)
+
+        self.assertEqual(code, 0, output)
+        self.assertEqual([start["model"] for start in self.orca.starts], ["claude-sonnet-5-5"])
+        self.assertEqual(self.tracking.lease("reviewer")["author_route"], CODER["route"])
+
+    def test_the_head_author_never_reviews_its_own_head(self):
+        self.tracking.accounts[1]["available"] = False
+
+        code, output = self.takeover_without_a_commit(150.0)
+
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("same model as the coder", output)
+        self.assertEqual(self.orca.starts, [])
+
+    def test_a_takeover_that_pushed_the_head_is_its_author(self):
+        self.tracking.accounts.append(self.tracking.accounts[0] | {
+            "key": {"host": "mac", "agent": "antigravity", "account": "ag1"},
+        })
+
+        code, output = self.takeover_without_a_commit(250.0)
+
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len(self.orca.starts), 1)
+        self.assertNotEqual(self.orca.starts[0]["model"], "claude-sonnet-5-5")
+        self.assertEqual(self.tracking.lease("reviewer")["author_route"], SONNET)
+
     def test_inactive_dispatch_releases_a_fresh_reviewer_lease(self):
         self.assertEqual(self.invoke("review", SHA)[0], 0)
         first = self.tracking.lease("reviewer")["session"]["dispatch"]

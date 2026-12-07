@@ -83,7 +83,8 @@ class FakeTracking:
         role, action = body["role"], body["action"]
         row = next((row for row in self.leases if row["role"] == role), None)
         if action == "open":
-            self.leases.append(lease_row(role, body["session"], commit=body["commit"]) | {"stage": body["stage"]})
+            self.leases.append(lease_row(role, body["session"], commit=body["commit"])
+                               | {"stage": body["stage"], "author_route": body.get("author_route")})
             return None
         if row is None or (row["session"]["dispatch"], row["session"]["terminal"]) != (body["dispatch"], body["terminal"]):
             raise PermissionError("Current session does not own the lease")

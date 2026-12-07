@@ -15,16 +15,16 @@ class OrcaUsage:
             Orca(runner=self.runner, timeout=20, **orca_target(self.machine, host)).call("account", "list")
         )
         limits = _object(result.get("rateLimits"))
-        readings = {}
+        candidates = {}
         for key, value in limits.items():
             if _accounts_list_agent(key) is not None:
                 continue
-            reading = _reading(value)
-            if reading is None:
+            evidence = _evidence(value)
+            if evidence is None:
                 continue
             account = _resolve_account(result, limits, key, value)
             if account:
-                _store_reading(readings, key, account, reading)
+                _keep(candidates, key, account, evidence)
 
         for key, value in limits.items():
             agent = _accounts_list_agent(key)
@@ -32,10 +32,10 @@ class OrcaUsage:
                 continue
             for entry in value:
                 account = _object(entry).get("accountId")
-                reading = _reading(_object(entry).get("rateLimits"))
-                if isinstance(account, str) and account and reading is not None:
-                    _store_reading(readings, agent, account, reading)
-        return readings
+                evidence = _evidence(_object(entry).get("rateLimits"))
+                if isinstance(account, str) and account and evidence is not None:
+                    _keep(candidates, agent, account, evidence)
+        return {key: reading for key, (_, _, reading) in candidates.items() if reading is not None}
 
 
 def _object(value):
@@ -60,14 +60,10 @@ def _accounts_list_agent(key):
     return name or None
 
 
-def _store_reading(readings, agent, account, reading):
-    existing = readings.get((agent, account))
-    if existing is None or (_rank(reading), reading.observed_at) > (_rank(existing), existing.observed_at):
-        readings[agent, account] = reading
-
-
-def _rank(reading):
-    return 0 if reading.idle else 1
+def _keep(candidates, agent, account, evidence):
+    existing = candidates.get((agent, account))
+    if existing is None or evidence[:2] > existing[:2]:
+        candidates[agent, account] = evidence
 
 
 def _match_account(provider, *, subject=None, email=None):
@@ -131,11 +127,25 @@ def _resolve_account(result, limits, agent, row):
     )
 
 
-def _reading(raw):
+_IDLE, _FAILURE, _SUCCESS = range(3)
+
+
+def _evidence(raw):
     row = _object(raw)
-    updated = row.get("updatedAt")
+    status = row.get("status")
+    if not isinstance(status, str) or not status:
+        return None
     idle = _idle_claude(row)
-    if (row.get("status") != "ok" and not idle) or not _number(updated) or not updated:
+    reading = _reading(row, idle) if status == "ok" or idle else None
+    if reading is None:
+        updated = row.get("updatedAt")
+        return _FAILURE, updated / 1000 if _number(updated) else 0, None
+    return _IDLE if idle else _SUCCESS, reading.observed_at, reading
+
+
+def _reading(row, idle):
+    updated = row.get("updatedAt")
+    if not _number(updated) or not updated:
         return None
     buckets = row.get("buckets")
     windows = _bucket_windows(buckets) if isinstance(buckets, list) and buckets else _top_windows(row)

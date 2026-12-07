@@ -46,14 +46,19 @@ class AccountUsage:
     quota_until: float | None
     confirmed_at: float | None = None
 
-    def fresh_at(self, now):
-        current = any(window.resets_at is not None and now < window.resets_at for window in self.windows)
-        confirmed = self.confirmed_at if current else None
-        return max((at for at in (self.observed_at, confirmed) if at is not None), default=None)
+    def fresh_at(self, now, windows=None):
+        if self.confirmed_at is not None and self._open(now, windows):
+            return self.confirmed_at
+        return self.observed_at
 
-    def current(self, now):
-        fresh_at = self.fresh_at(now)
-        return not self.stale and fresh_at is not None and now - fresh_at <= USAGE_MAX_AGE
+    def current(self, now, windows=None):
+        if self.stale or (self.confirmed_at is not None and not self._open(now, windows)):
+            return False
+        fresh_at = self.fresh_at(now, windows)
+        return fresh_at is not None and now - fresh_at <= USAGE_MAX_AGE
+
+    def _open(self, now, windows):
+        return any(window.resets_at is not None and now < window.resets_at for window in windows or self.windows)
 
 
 class AccountsStoreError(RuntimeError):
@@ -230,7 +235,7 @@ def _record_reading(connection, key, reading, now):
     elif reading is not None:
         connection.execute(
             """
-            UPDATE accounts SET observed_at = ?, windows = ?, stale = 0,
+            UPDATE accounts SET observed_at = ?, windows = ?, stale = 0, confirmed_at = NULL,
                 sign_in_held_at = CASE WHEN sign_in_held_at < ? THEN NULL ELSE sign_in_held_at END
             WHERE (host, agent, account) = (?, ?, ?) AND (observed_at IS NULL OR observed_at <= ?)
             """,

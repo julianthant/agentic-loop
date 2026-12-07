@@ -113,15 +113,14 @@ def review(args, owner):
     pending_key = f"reviewer_pending:{repo.casefold()}#{number}"
     retired = store.check_state(retirement_key)["result"] or {}
     old = leases.get("reviewer")
+    settled = None
     if old:
         dispatch, terminal = (old["session"][name] for name in ("dispatch", "terminal"))
         if worker_settled(orca, None if launched(dispatch) else dispatch, terminal=terminal):
-            # Keep the new request key after deleting the lease, even if the next seat pick has to wait.
             if retired.get("dispatch") != dispatch:
                 retired = {"checked_at": max(time(), retired.get("checked_at", 0) + 1), "dispatch": dispatch}
                 store.record_check(retirement_key, retired)
-            api("leases", {"action": "delete", "role": "reviewer", "dispatch": dispatch, "terminal": terminal}, **where)
-            old = None
+            settled = dispatch
         elif lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE):
             pending = store.check_state(pending_key)["result"] or {}
             if (old["commit"] == commit and pending.get("review") == [dispatch, terminal, commit, receipt]
@@ -140,7 +139,8 @@ def review(args, owner):
         now = time()
         pick = pick_seat(
             tier, kind, "reviewer", machine["tiers"], seatable(store.list_accounts(now=now), machine),
-            [lease(row) for p in projects for row in api("leases", repo=p["repository"])], now=now,
+            [lease(row) for p in projects for row in api("leases", repo=p["repository"])
+             if row["session"]["dispatch"] != settled], now=now,
             limits=machine["limits"], host=coder["session"]["host"], author_models=excluded_models,
         )
         if pick.route is None:

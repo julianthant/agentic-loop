@@ -30,6 +30,7 @@ OPERATIONS = {
     "asked": OWNER_FIELDS | {"question", "sent"},
     "done": OWNER_FIELDS | {"branch", "worktree"},
     "verdict": OWNER_FIELDS | {"verdict", "commit", "findings", "log"},
+    "claim": OWNER_FIELDS | {"commit"},
 }
 FINDINGS_LIMIT = 65536
 PENDING_QUESTION = "ask:"
@@ -58,6 +59,9 @@ def lease_arguments(body):
         raise APIError(400, "Unexpected or missing lease fields")
     if "same_model_fallback" in body and type(body["same_model_fallback"]) is not bool:
         raise APIError(400, "Expected a boolean same_model_fallback")
+    if action == "claim" and (role != "coder" or not isinstance(body["commit"], str)
+                              or not COMMIT.fullmatch(body["commit"])):
+        raise APIError(400, "Expected the coder session and a full commit SHA to claim its review")
     if action == "verdict" and (role != "reviewer" or body["verdict"] not in ("PUSH", "FIX")
                                 or not isinstance(body["commit"], str) or not COMMIT.fullmatch(body["commit"])
                                 or not isinstance(body["findings"], str) or not body["findings"].strip()
@@ -226,6 +230,11 @@ def apply_lease(store, repo, number, role, action, body):
                                         pushed=body.get("pushed"), blocked=body.get("blocked"), **owner)
         except RoundConflict as error:
             raise APIError(409, str(error)) from error
+    if action == "claim":
+        with store.owned_lease(number, "coder", **owner):
+            if not store.claim_review(number, body["commit"], f"coder:{owner['dispatch']}"):
+                raise APIError(409, "The loop already claimed this ticket's review")
+        return None
     if action == "verdict":
         return store.record_verdict(repo, number, body["verdict"], body["commit"], body["findings"],
                                     log=body["log"], head=body["head"], **owner)

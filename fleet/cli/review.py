@@ -146,6 +146,7 @@ def review(args, owner):
         if pick.route is None:
             return fail("no free reviewer route: " + "; ".join(pick.wait_reasons), code=75)
         seat = Seat(pick.account.host, pick.account.account, pick.route, tier, same_model_fallback=pick.same_model_fallback)
+    api("leases", {"action": "claim", "role": "coder", **owner, "commit": commit}, **where)
     started = start_reviewer(
         orca, store, machine, seat, run=require_run(store), worktree=str(worktree()), excluded_models=excluded_models,
         brief=brief(repo, number, commit, args.db), title=f"#{number} reviewer",

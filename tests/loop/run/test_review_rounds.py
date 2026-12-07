@@ -4,7 +4,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import MagicMock, patch
 
 from fleet.cli import main
-from fleet.cli.track import api
+from fleet.cli.track import TrackingError, api
 from fleet.store import LeaseSession, open_project
 
 from .support import MACHINE, REPO, ROUTE
@@ -104,27 +104,29 @@ class ReviewRoundsTest(ReviewCase):
         self.assertEqual([tuple(row) for row in self.recorded()], [(STALE, "FIX", FINDING)])
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds, self.coders()), ("reviewing", 0, []))
 
-    def test_coder_started_review_and_loop_never_double_seat(self):
-        self.push()
+    def claim(self, owner=("ctx_old_1", "term_old_1")):
+        with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
+            return api("leases", {"action": "claim", "role": "coder", "dispatch": owner[0], "terminal": owner[1],
+                                  "commit": SHA}, repo=REPO, number=1)
+
+    def test_a_coder_review_claim_blocks_the_handoff_so_the_loop_never_seats(self):
+        self.assertIsNone(self.claim())
+        self.progress.write_text(SHA, encoding="utf-8")
+        code, output = self.invoke("--pushed", SHA)
+        self.assertEqual(code, 1, output)
+        self.assertIn("Finish any reviewer", output)
         self.runs(run(conclusion="success"))
-        self.check()
-        coder_started = LeaseSession("ctx_review", "term_review", "mac", "acct-mac", OTHER, "normal")
-        start_worker = self.orcas["mac"].start_worker
-
-        def race(**start):
-            with open_project(self.project.database) as store:
-                if not store.list_leases():
-                    store.open_lease(1, "reviewer", repository=REPO, stage="Reviewing", session=coder_started,
-                                     commit=SHA)
-            return start_worker(**start)
-
-        with patch.object(self.orcas["mac"], "start_worker", side_effect=race):
-            for _ in range(3):
-                self.check()
-        self.assertEqual(self.reviewer().session, coder_started)
-        self.assertEqual((self.ticket().state, len(self.reviewers())), ("ci_green", 1))
-        for _ in range(2):
+        for _ in range(3):
             self.check()
+        self.assertEqual((self.reviewers(), [lease.role for lease in self.leases()]), ([], ["coder"]))
+
+    def test_a_loop_review_claim_refuses_a_coder_started_review(self):
+        self.green()
+        session = LeaseSession("ctx_late", "term_late", "mac", "acct-mac", ROUTE, "normal")
+        with open_project(self.project.database) as store:
+            store.open_lease(1, "coder", repository=REPO, stage="Reviewing", session=session)
+        with self.assertRaisesRegex(TrackingError, "already claimed"):
+            self.claim(("ctx_late", "term_late"))
         self.assertEqual(len(self.reviewers()), 1)
 
     def test_third_fix_round_raises_needs_a_decision(self):

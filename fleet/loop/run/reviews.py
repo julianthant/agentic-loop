@@ -50,6 +50,8 @@ def start(loop, project, info, seat, action, state, dead=None):
             store.block_round(state, f"{state.branch} moved from the handed-off {state.head_sha[:7]} to {head[:7]}. "
                                      "Hand off the new head or requeue the ticket.")
             return
+        if not dead and not store.claim_loop_review(state):
+            return
     if dead and not stop_confirmed(loop.orcas[dead.session.host], loop.accounts, dead.session.dispatch,
                                    dead.session.terminal):
         raise OrcaError("waiting for the dead reviewer to stop")

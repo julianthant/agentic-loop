@@ -34,6 +34,20 @@ VERDICTS_SCHEMA = """CREATE TABLE IF NOT EXISTS verdicts (
     PRIMARY KEY (repository, issue, sha)
 )"""
 
+CLAIMS_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS review_claims (
+        issue INTEGER PRIMARY KEY,
+        sha TEXT NOT NULL,
+        owner TEXT NOT NULL
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS release_review_claims AFTER DELETE ON leases
+    WHEN OLD.role = 'reviewer' OR OLD.role = 'coder'
+    BEGIN
+        DELETE FROM review_claims WHERE issue = OLD.issue
+            AND (OLD.role = 'reviewer' OR owner = 'coder:' || OLD.dispatch);
+    END""",
+)
+
 
 def migrate_tickets(connection):
     columns = [row["name"] for row in connection.execute("PRAGMA table_info(tickets)")]
@@ -48,6 +62,8 @@ def migrate_tickets(connection):
             "ORDER BY started_at DESC LIMIT 1) WHERE coder_route IS NULL")
     connection.execute(TICKETS_SCHEMA)
     connection.execute(VERDICTS_SCHEMA)
+    for statement in CLAIMS_SCHEMA:
+        connection.execute(statement)
 
 
 @dataclass(frozen=True)
@@ -114,7 +130,8 @@ class TicketRounds:
                 raise RoundConflict("This coder round is being released.")
             if previous and pushed and previous.head_sha == pushed:
                 raise RoundConflict("A new coding round must push a new head before handing off CI.")
-            if self._connection.execute("SELECT 1 FROM leases WHERE issue = ? AND role != 'coder'", (issue,)).fetchone():
+            if self._connection.execute("SELECT 1 FROM leases WHERE issue = ? AND role != 'coder' UNION ALL "
+                                        "SELECT 1 FROM review_claims WHERE issue = ?", (issue, issue)).fetchone():
                 raise RoundConflict("Finish any reviewer or advisor lease before ending the coder round.")
             same_tier = previous and previous.tier == owner["tier"]
             self._connection.execute(
@@ -174,6 +191,20 @@ class TicketRounds:
                                      "WHERE repository = ? AND issue = ?",
                                      ("review" if current.state == "fix" else "ci", self._clock(), *current.key))
             return True
+
+    def claim_review(self, issue, sha, owner):
+        with self._transaction(immediate=True):
+            claim = self._connection.execute("SELECT owner FROM review_claims WHERE issue = ?", (issue,)).fetchone()
+            if claim is not None and claim["owner"] != owner:
+                return False
+            self._connection.execute("INSERT OR REPLACE INTO review_claims VALUES (?, ?, ?)", (issue, sha, owner))
+            return True
+
+    def claim_loop_review(self, current):
+        with self._transaction(immediate=True):
+            if current.state not in ("ci_green", "reviewing") or not self.match_unleased_round(current):
+                return False
+            return self.claim_review(current.issue, current.head_sha, "loop")
 
     def open_review_lease(self, current, session, *, managed, fallback):
         with self._transaction(immediate=True):
@@ -245,3 +276,5 @@ class TicketRounds:
         with self._transaction(immediate=True):
             self._connection.execute("DELETE FROM tickets WHERE repository = ? AND issue = ? "
                                      "AND NOT EXISTS (SELECT 1 FROM leases WHERE issue = ?)", (repo, issue, issue))
+            self._connection.execute("DELETE FROM review_claims WHERE issue = ? AND owner = 'loop' AND NOT EXISTS "
+                                     "(SELECT 1 FROM tickets WHERE repository = ? AND issue = ?)", (issue, repo, issue))

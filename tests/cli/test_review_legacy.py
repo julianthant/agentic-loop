@@ -30,3 +30,13 @@ class LegacyReviewTest(CommandCase):
 
         self.assertEqual(code, 0, output)
         self.assertEqual([start["model"] for start in self.orca.starts], ["gemini-4-neon-high"])
+
+    def test_review_uses_the_coder_history_when_the_head_is_the_oldest_recorded_base(self):
+        self.tracking.coder_sessions[0]["base"] = SHA
+        self.tracking.ancestry = {SHA: {SHA: True}}
+        self.tracking.lease("coder")["coder_routes"] = [CODER["route"]]
+
+        code, output = self.invoke("review", SHA)
+
+        self.assertEqual(code, 0, output)
+        self.assertEqual([start["model"] for start in self.orca.starts], ["claude-sonnet-5-5"])

@@ -1,12 +1,16 @@
+import hashlib
 import re
 from collections import defaultdict
+from dataclasses import replace
 from functools import partial
 from math import inf, nextafter
 from time import time
 
+from fleet.accounts.pick import account_limit
 from fleet.accounts.usage.sources import SIGN_IN_REFUSAL, UNREACHABLE_ERROR, OrcaUsage, network_kind
 from fleet.config.project import ConfigError
 from fleet.orca.adapter import OrcaError
+from fleet.orca.harness import quota_lines, read_harness
 from fleet.store.accounts import UNREACHABLE, AccountKey, Unreachable
 
 UNREACHABLE_BACKOFF = 60
@@ -153,6 +157,28 @@ def configured_usage(store, machine, *, now=None):
 def hold_for_quota(store, key, *, resets_at, now=None):
     now = time() if now is None else now
     return now < resets_at and store.record_quota_hold(key, resets_at=resets_at, now=now)
+
+
+def hold_for_screen_quota(store, key, orca, session, tail, *, seen_at, duration):
+    limits, latest = quota_lines(tail)
+    digests = [hashlib.sha256(line.encode()).hexdigest() for line in limits]
+    output_at = None
+    if latest is not None:
+        try:
+            state = orca.worker_state(session.dispatch, timeout=3, terminal=session.terminal)
+            output_at = read_harness(state, seen_at)["output_at"]
+        except OrcaError:
+            pass
+    event_at = output_at if output_at is not None and output_at <= seen_at else seen_at
+
+    def recovered(account):
+        return (account.confirmed_at is None and account.observed_at is not None
+                and account.observed_at > event_at
+                and not account_limit(replace(account, quota_until=None), session.route, seen_at))
+
+    result = {"checked_at": seen_at, "digests": digests, "latest": digests[-1] if latest is not None else None}
+    return store.record_quota_hold(key, resets_at=seen_at + duration, now=event_at,
+                                   screen=(f"quota_screen:{session.dispatch}", result, recovered))
 
 
 _HOST = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")

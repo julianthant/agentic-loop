@@ -4,7 +4,7 @@ import json
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fleet.config.project import load_project
 from fleet.github.cards import CardWriter
@@ -62,6 +62,25 @@ class GitHub:
 
     def comment(self, repo, number, body):
         return self.rest("POST", f"repos/{repo}/issues/{number}/comments", {"body": body})["html_url"]
+
+    def branch_head(self, repo, branch):
+        ref = self.rest("GET", f"repos/{repo}/git/ref/heads/{quote(branch)}")
+        return (ref.get("object") or {}).get("sha")
+
+    def workflow_runs(self, repo, workflow, commit):
+        query = urlencode({"head_sha": commit, "per_page": 100})
+        path = f"repos/{repo}/actions/workflows/{quote(workflow, safe='')}/runs?{query}"
+        result = self.rest("GET", path)
+        rows = result.get("workflow_runs")
+        if not isinstance(rows, list) or result.get("total_count") != len(rows):
+            raise GitHubError(f"GitHub did not return a complete list of runs for {commit}")
+        return rows
+
+    def rerun_failed_jobs(self, repo, run_id):
+        path = f"repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs"
+        result = self._run(["api", "--method", "POST", path], b"")
+        if result.returncode:
+            raise GitHubError(f"GitHub POST {path} failed: {_message(_json(result.stdout), result)}")
 
     def delete_branch(self, repo, branch, project_root):
         """Delete a task branch on GitHub; return False when it was already gone.

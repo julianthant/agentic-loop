@@ -87,12 +87,12 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
 - `fleet handoff --orchestrator --file <handoff>` opens a tab titled `orchestrator` running
   `roles.orchestrator` (a `claude` or `codex` route) with a prompt that names the handoff, then
   closes this session's tab (`--from`, default `ORCA_TERMINAL_HANDLE`).
-- `fleet review <sha> --db <project database>` (coder; `FLEET_DB` sets the default) starts the ticket's reviewer once task CI is green on that commit:
-  the next model of the coder's tier, on the coder's host and worktree, in a tab titled
-  `#<n> reviewer · <model>`, with a reviewer lease for the commit. The coder lease records the
-  spawned terminal. A live lease refuses a second start. Fleet releases a stopped reviewer and tries a fresh
-  request immediately. A commit with a verdict, or a UI ticket, starts nothing. Three FIX verdicts can raise
-  a decision for the orchestrator.
+- `fleet ci rerun <sha> --reason <issue-or-url>` gives the current coder one failed-job rerun for
+  the pushed task head after an upstream outage or recorded flake. Use a full SHA and a reason such
+  as `'#123'`, `owner/repo#123` or an outage URL. Fleet reserves the rerun on the ticket before contacting Actions, even if the response is uncertain.
+  Set `allow_ci_rerun = false` in the tracking service's project `fleet.toml` to disable the command.
+- `fleet review <sha> --db <project database>` (default `FLEET_DB`) starts the next reviewer model on the coder's host and worktree once task CI is green.
+  Fleet opens a `#<n> reviewer · <model>` tab, records the reviewer's commit lease and adds the terminal to the coder lease. It replaces a stopped reviewer. A live reviewer, existing verdict or UI ticket starts nothing. Three FIX verdicts can raise an operator decision.
 - `fleet escalate <n> --reason "<one line>"` asks the ticket's advisor at the
   current coder head and posts `Escalation <k>: <reason>` on the issue. Normal coders use hard advisors
   and hard coders use top advisors. The advisor uses a different model and has its own lease and detached

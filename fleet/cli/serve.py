@@ -38,11 +38,14 @@ def projects_at(roots):
         if repo.casefold() in seen:
             raise ConfigError("Duplicate project repository")
         seen.add(repo.casefold())
+        allow_ci_rerun = config.get("allow_ci_rerun", True)
+        if type(allow_ci_rerun) is not bool:
+            raise ConfigError(f"{root / 'fleet.toml'}: 'allow_ci_rerun' must be a bool")
         configs.append(config)
         projects[repo] = Project(
             create_roadmap(root) / "project.sqlite3", config["board"], config["base_branch"],
             config["task_ci_workflow"], config["release_workflow"], config["staging_branch"],
-            config["production_branch"], config.get("pr_ci_workflow"),
+            config["production_branch"], config.get("pr_ci_workflow"), allow_ci_rerun=allow_ci_rerun,
         )
     return projects, configs
 

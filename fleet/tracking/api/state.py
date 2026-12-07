@@ -30,6 +30,7 @@ class Project:
     staging_branch: str | None = None
     production_branch: str | None = None
     pr_ci_workflow: str | None = None
+    allow_ci_rerun: bool = True
 
     def describe(self):
         return {key: value for key, value in vars(self).items() if key != "database"}

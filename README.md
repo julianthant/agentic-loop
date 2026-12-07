@@ -90,7 +90,7 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
 - `fleet review <sha> --db <project database>` (default `FLEET_DB`) starts a reviewer in the coder's tier once task CI is green on that commit.
   Fleet opens a `#<n> reviewer · <model>` tab on the coder's host and worktree, leases the commit to the reviewer and records the terminal on the coder lease.
   Fleet prefers a free seat on a different model, then tries the head author's model. The brief and roadmap mark the fallback.
-  Fleet replaces a stopped reviewer and skips a live reviewer, existing verdict or UI ticket. With no seat it exits 75. Three FIX verdicts can raise an orchestrator decision.
+  Fleet replaces a stopped reviewer in place, keeping its lease and questions until the new seat holds it, and skips a live reviewer, existing verdict or UI ticket. With no seat it exits 75. Three FIX verdicts can raise an orchestrator decision.
   Without a PR CI workflow, review refuses heads outside `task/**` and `feasibility/**` when tracking identifies the branch.
 - `fleet escalate <n> --reason "<one line>"` asks the ticket's advisor at the
   current coder head and posts `Escalation <k>: <reason>` on the issue. Normal coders use hard advisors
@@ -108,8 +108,9 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
   `fleet escalate` hands the same worktree to a hard coder, who continues from the progress file
   and Diagnosis history. A hard coder keeps the ticket and raises a decision for the orchestrator.
 - `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`
-  with a `Tier:` line and the findings on the issue, texts the coder the comment link and deletes
-  the reviewer lease, marking its recorded terminal done. `fleet verdict DIAGNOSIS --round <k> --body-file <file>`
+  with a `Tier:` line and the findings on the issue, records the verdict and findings, deletes the
+  reviewer lease and closes its own terminal. It texts a coder only when that coder still holds its
+  lease. The loop routes a loop-started review's verdict (docs/rounds.md). `fleet verdict DIAGNOSIS --round <k> --body-file <file>`
   posts `Diagnosis: round <k>` with the cause, fix plan and tests that must fail first. The advisor uses
   the round from its request. Fleet tells the coder once per round and keeps the advisor lease for follow-ups.
 - `fleet close-spawned <n> [--all]` closes the ticket's recorded, done terminals by handle, on

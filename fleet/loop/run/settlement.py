@@ -49,27 +49,28 @@ def publish(tracking, database, verdict, now):
     with host_lock(f"verdict-{retry_id(f'{repo.casefold()}#{issue}')}"):
         with open_project(database) as store:
             current = store.canonical_verdict(repo, issue, sha)
-        return bool(current.url) or publish_pending(tracking, database, current, now)
+        return publish_pending(tracking, database, current, now)
 
 
 def publish_pending(tracking, database, verdict, now):
     body = verdict_body(verdict)
     repo, issue, sha = verdict.repository, verdict.issue, verdict.sha
-    comments = trusted(tracking.fresh_issue(repo, issue).get("comments") or [])
+    seen = tracking.fresh_issue(repo, issue).get("comments") or []
+    comments = trusted(seen)
     legacy = legacy_verdicts(comments, sha)
-    if not agrees(verdict, legacy):
-        return False
+    if verdict.url or not agrees(verdict, legacy):
+        return seen
     url = posted(comments, body) or next((found for _, _, found in legacy if found), None)
     if not url and verdict.post_started:
         if now - verdict.post_started >= VISIBILITY_SECONDS:
             hold(database, repo, issue, sha, publication_hold(sha))
-        return False
+        return seen
     if not url:
         run = partial(comment_request, database, repo, issue, sha, now)
         url = GitHub(run=run).comment(repo, issue, body)
     with open_project(database) as store:
         store.publish_verdict(repo, issue, sha, url)
-    return True
+    return seen
 
 
 def hold(database, repo, issue, sha, reason):
@@ -88,9 +89,8 @@ def reconcile(tracking, database, state, now, *, session=None, sha=None, comment
         with open_project(database) as store:
             verdict = store.canonical_verdict(state.repository, state.issue, sha)
         if verdict:
-            publish(tracking, database, verdict, now)
-        comments = tracking.fresh_issue(state.repository, state.issue).get("comments") or []
-        outcome = decide(database, state, None, comments, sha, session)
+            comments = publish(tracking, database, verdict, now)
+            outcome = decide(database, state, None, comments, sha, session)
     if outcome == "wait" and (head := fresh_head(state.repository, state.branch)):
         outcome = decide(database, state, head, comments, sha, session)
     return outcome

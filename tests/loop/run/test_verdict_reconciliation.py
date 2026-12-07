@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from fleet.github.client import GitHubError
 from fleet.loop.run import settlement
+from fleet.loop.run.inputs import TrackingError
 from fleet.orca import OrcaError
 from fleet.store import LeaseSession, open_project
 
@@ -75,19 +76,38 @@ class VerdictReconciliationTest(VerdictCase):
         self.ticks()
         self.assertEqual((self.ticket().fix_rounds, self.reviewers()), (1, []))
 
-    def test_a_comment_seen_by_the_publication_read_holds_in_the_same_check(self):
+    def publication_read_alone_sees(self, comment):
         self.handed_off_green()
-        self.assertEqual(self.cli("FIX", self.open_legacy_reviewer())[0], 0)
-        publish = settlement.publish
+        session = self.open_legacy_reviewer()
+        self.assertEqual(self.cli("FIX", session)[0], 0)
+        publish, read, seen = settlement.publish, self.tracking.fresh_issue, []
 
-        def comment_then_publish(*args):
-            self.thread.append(trusted(READY))
-            return publish(*args)
-        with patch("fleet.loop.run.settlement.publish", side_effect=comment_then_publish):
+        def only_the_publication_read_sees_it(*args):
+            self.thread.append(trusted(comment))
+            try:
+                return publish(*args)
+            finally:
+                self.thread.pop()
+                seen.append(True)
+
+        def fail_after_publication(repo, number):
+            if seen:
+                raise TrackingError("tracking unavailable")
+            return read(repo, number)
+        with (patch("fleet.loop.run.settlement.publish", side_effect=only_the_publication_read_sees_it),
+              patch.object(self.tracking, "fresh_issue", side_effect=fail_after_publication)):
             self.check()
         self.comment.assert_not_called()
+        self.assertEqual(self.bodies(), [])
         self.assertIn("disagree", self.ticket().blocked)
         self.settled(state="ci_green", fix_rounds=0)
+        self.assertEqual(self.reviewer().session, session)
+
+    def test_a_push_seen_only_by_the_publication_read_holds_in_the_same_check(self):
+        self.publication_read_alone_sees(READY)
+
+    def test_other_findings_seen_only_by_the_publication_read_hold_in_the_same_check(self):
+        self.publication_read_alone_sees(f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n1. Another finding.")
 
     def test_a_public_verdict_settles_while_every_reviewer_seat_is_taken(self):
         self.handed_off_green()

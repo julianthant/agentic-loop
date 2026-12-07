@@ -85,6 +85,17 @@ def gone(orca, dispatch, known):
 def reconcile(orcas, accounts, configured, down=()):
     databases = accounts.reservations(seats.served)
     proven = accounts.reservations(seats.exits)
+    settled = settle_displaced(orcas, accounts, configured, databases, proven, down)
+    proven.update(settled)
+    for database in databases:
+        try:
+            watch_exits(orcas, accounts, database, proven, down)
+        except StoreError:
+            continue
+    return settled
+
+
+def settle_displaced(orcas, accounts, configured, databases, proven, down):
     try:
         moved, held = displaced_workers(databases, configured, proven)
     except StoreError:
@@ -98,20 +109,14 @@ def reconcile(orcas, accounts, configured, down=()):
         if orca is not None and known.get("host") not in down and gone(orca, dispatch, known):
             accounts.reservations(seats.record_exit, dispatch, time())
             settled.append(dispatch)
-    for database in databases:
-        try:
-            watch_exits(orcas, accounts, database, down)
-        except StoreError:
-            continue
     return settled
 
 
-def watch_exits(orcas, accounts, database, down):
+def watch_exits(orcas, accounts, database, proven, down):
     now = time()
-    events.forget_watches(database, now - events.RETENTION)
     for known in events.watched(database):
-        orca = orcas.get(known["host"])
-        dispatch = known["dispatch"]
-        if orca is not None and known["host"] not in down and gone(
-                orca, dispatch, {**accounts.reservations(seats.custody, dispatch), **known}):
+        dispatch, host = known["dispatch"], known["host"]
+        if dispatch in proven or (host in orcas and host not in down and gone(
+                orcas[host], dispatch, {**accounts.reservations(seats.custody, dispatch), **known})):
             events.confirm_exit(database, dispatch, now)
+    events.forget_confirmed_exits(database)

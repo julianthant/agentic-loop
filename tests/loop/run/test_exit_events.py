@@ -43,12 +43,12 @@ class ExitEventTest(CustodyCase):
         self.assertNotIn(session.dispatch, self.accounts.reservations(seats.unresolved))
         self.closes_and_exits_once(5, session.dispatch)
 
-    def test_a_live_lease_observed_dead_logs_its_exit_once(self):
+    def test_a_live_lease_confirmed_dead_logs_its_exit_once(self):
         self.open_lease(age=60, issue=6)
         [lease] = self.leases()
         self.orca.harness[lease.session.dispatch] = EXITED
-        observe(self.orca, self.project, lease, self.accounts, self.clock)
-        observe(self.orca, self.project, lease, self.accounts, self.clock)
+        self.reconcile()
+        self.reconcile()
         self.assertEqual(self.exits(), [lease.session.dispatch])
 
     def test_held_leases_log_scoped_exits_without_a_dead_projection(self):
@@ -124,8 +124,11 @@ class ExitEventTest(CustodyCase):
         self.reconcile()
         self.assertEqual(self.exits(), [session.dispatch])
 
-    def test_an_exit_retried_after_an_accounts_rollback_logs_once(self):
+    def test_exit_reconciliation_after_an_accounts_rollback_logs_once(self):
         session = self.launch(7)
+        with open_project(self.project.database) as store:
+            store.open_lease(7, "coder", repository=self.project.repository, stage="Coding", session=session)
+
         def interrupted(connection, dispatch, now):
             seats.record_exit(connection, dispatch, now)
             raise RuntimeError("interrupted before the accounts commit")
@@ -133,5 +136,8 @@ class ExitEventTest(CustodyCase):
         with self.assertRaises(RuntimeError):
             self.accounts.reservations(interrupted, session.dispatch, 50)
         self.assertNotIn(session.dispatch, self.accounts.reservations(seats.exits))
+        self.assertEqual(self.exits(), [])
         self.accounts.reservations(seats.record_exit, session.dispatch, 60)
+        self.reconcile()
+        self.reconcile()
         self.assertEqual(self.exits(), [session.dispatch])

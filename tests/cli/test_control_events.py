@@ -2,6 +2,7 @@ import unittest
 from collections import Counter
 from unittest.mock import patch
 
+from fleet.loop.run.custody import reconcile
 from fleet.orca import OrcaError
 from fleet.store import LeaseSession, open_project
 from tests.cli import test_controls as controls
@@ -37,6 +38,9 @@ class ControlEventTest(unittest.TestCase):
     def test_a_restart_logs_restarted_once_and_the_stopped_worker_exit_once(self):
         old = self.start()
         self.assertEqual(self.fleet("restart", "7")[0], 0)
+        [new] = self.leases()
+        self.orca.harness[new.session.dispatch] = {"projection": {"liveness": {"verdict": "live"}}}
+        reconcile({"mac": self.orca}, self.accounts, {})
         self.assertEqual(self.kinds(), Counter({(7, "coder", "started"): 1, (7, "coder", "restarted"): 1,
                                                 (7, "coder", "worker_exited"): 1}))
         self.assertIn(old.session.dispatch, [row[5] for row in logged(self.database) if row[2] == "worker_exited"])

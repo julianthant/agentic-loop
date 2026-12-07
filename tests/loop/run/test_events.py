@@ -10,6 +10,7 @@ from tests.store.test_events import logged
 
 from . import test_switch, test_thresholds
 from .support import MACHINE, LoopCase, quiet_pull, row
+from .test_custody import LIVE
 
 
 class LoopEventTest(LoopCase):
@@ -38,6 +39,7 @@ class MoveEventTest(LoopCase):
         self.tracking.rows = [row(1, status="In Progress"), row(2, status="In Progress")]
         self.lease(1, age=300)
         self.lease(2, age=60)
+        self.orcas["mac"].harness.update({"ctx_1": LIVE, "ctx_2": LIVE})
 
     usage = test_thresholds.ThresholdMoveTests.usage
     lease = test_thresholds.ThresholdMoveTests.lease

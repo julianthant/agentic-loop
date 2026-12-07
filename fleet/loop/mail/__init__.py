@@ -8,12 +8,13 @@ from fleet.store import Decision
 from fleet.store.accounts import AccountsStoreError
 
 ORCHESTRATOR_TAB = "orchestrator"
+QUESTION_TYPES = ("question", "escalation")
 WORKER_MAIL_KINDS = ("question", "failed report")
 SUPERSEDES = ("The orchestrator's answer to your question follows. It replaces any decision you made yourself "
               "after Orca said your coordinator stopped: act on it and undo what it contradicts. Run fleet track "
               "now to set your card's stage and step back to the work you resume.")
 
-__all__ = ["ORCHESTRATOR_TAB", "check_mail", "sender_of", "sort_mail"]
+__all__ = ["ORCHESTRATOR_TAB", "QUESTION_TYPES", "check_mail", "sender_of", "sort_mail"]
 
 
 def _payload(message):
@@ -30,7 +31,7 @@ def sort_mail(message, forward_ids):
     thread = message.get("thread_id")
     if thread in forward_ids and thread != message.get("id"):
         return "answer"
-    if message.get("type") == "question":
+    if message.get("type") in QUESTION_TYPES:
         return "forward"
     if message.get("type") == "worker_done" and _payload(message).get("outcome") == "failed":
         return "forward"
@@ -75,7 +76,7 @@ def _route(message, forwarded, awaiting):
 
 def _receipt(pile, message, now):
     if pile == "forward":
-        kind = "question" if message.get("type") == "question" else "failed report"
+        kind = "question" if message.get("type") in QUESTION_TYPES else "failed report"
         return {"decision": Decision(message["id"], kind, sender_of(message), message.get("subject") or "",
                                      message.get("body") or "", now())}
     if pile == "answer":

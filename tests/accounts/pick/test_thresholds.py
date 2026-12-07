@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 
 from fleet.accounts.pick import extra_sessions, pick_seat
 from fleet.store.accounts import AccountKey, AccountUsage, UsageWindow
@@ -75,6 +76,29 @@ class StopAndWeightTests(unittest.TestCase):
         self.assertEqual(full.wait_reasons, (f"{SOL_HIGH}: plus: capacity 4 used",))
         self.assertEqual(choose(accounts, [lease(1, "plus", SOL_HIGH), lease(2, "plus")], limits, "high").route,
                          None)
+
+
+    def test_a_reviewer_holds_its_seat_until_its_active_tool_deadline(self):
+        accounts = [account("plus"), account("pro", "claude")]
+        limits = {"plus": {"sessions": 1}}
+        reviewer = lease(1, "plus", age=950, role="reviewer")
+        active = replace(reviewer, harness={"turn": {"phase": "generating", "at": 50, "tools": {"tool": NOW + 1}}})
+        expired = replace(reviewer, harness={"turn": {"phase": "generating", "at": 50, "tools": {"tool": NOW}}})
+        self.assertEqual(choose(accounts, [active], limits).route, SONNET)
+        self.assertEqual(choose(accounts, [expired], limits).route, SOL)
+
+    def test_idle_workers_keep_their_seats_until_death_or_legacy_expiry(self):
+        accounts = [account("plus"), account("pro", "claude")]
+        limits = {"plus": {"sessions": 1}}
+        turn = {"phase": "idle", "at": NOW - 5, "tools": {}}
+        for role in ("coder", "reviewer", "advisor"):
+            with self.subTest(role=role):
+                idle = replace(lease(1, "plus", age=5, role=role), harness={"turn": turn})
+                dead = replace(idle, harness={**idle.harness, "liveness": "exited", "observed_at": NOW})
+                expired = replace(idle, updated_at=NOW - 900)
+                self.assertEqual(choose(accounts, [idle], limits).route, SONNET)
+                self.assertEqual(choose(accounts, [dead], limits).route, SOL)
+                self.assertEqual(choose(accounts, [expired], limits).route, SOL)
 
 
 class ExtraSessionTests(unittest.TestCase):

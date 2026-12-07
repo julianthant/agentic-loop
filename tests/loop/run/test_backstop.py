@@ -1,5 +1,8 @@
 from datetime import datetime, timezone
+from os import utime
 
+from fleet.loop.decide import PROMPT_AGE
+from fleet.loop.run.backstop import PROGRESS_PROMPT, STUCK_SECONDS
 from fleet.store import DecisionsStore, LeaseSession, open_project
 from tests.loop.run.support import LoopCase, REPO, ROUTE, row
 
@@ -131,18 +134,45 @@ class BackstopTest(LoopCase):
         self.start()
         self.orcas["mac"].titles["operator-pane"] = "orchestrator"
         self.assertEqual(self.flags(), [])
-        self.clock.now += 3 * 3600
-        self.assertEqual(self.flags(), ["stuck: no commit for 3h"])
-        self.assertEqual(self.flags(), ["stuck: no commit for 3h"])
+        self.clock.now += STUCK_SECONDS
+        self.assertEqual(self.flags(), [])
+        self.assertIn(("send_text", {"terminal": self.session.terminal, "text": PROGRESS_PROMPT}), self.orcas["mac"].calls)
+        self.clock.now += PROMPT_AGE
+        stuck = "stuck: no commit, progress note or card stage change"
+        self.assertEqual(self.flags(), [stuck])
+        self.assertEqual(self.flags(), [stuck])
         [first_request] = self.forwarded_requests()
         self.tracking.branch_heads["task/a"] = "b" * 40
         self.assertEqual(self.flags(), [])
-        self.clock.now += 3 * 3600
-        self.assertEqual(self.flags(), ["stuck: no commit for 3h"])
+        self.clock.now += STUCK_SECONDS
+        self.assertEqual(self.flags(), [])
+        self.clock.now += PROMPT_AGE
+        self.assertEqual(self.flags(), [stuck])
         [_, next_request] = self.forwarded_requests()
         self.assertNotEqual(next_request, first_request)
         self.assertEqual(self.forwarded_requests(), [first_request, next_request])
         self.assertEqual(self.leases()[0].restarts, 0)
+
+    def test_progress_note_and_card_stage_each_reset_the_progress_window(self):
+        self.start()
+        self.loop.progress_window = 30
+        self.assertEqual(self.flags(), [])
+        self.clock.now += 29
+        note = self.project.root / "roadmap" / "tickets" / "1" / "progress.md"
+        note.parent.mkdir(parents=True)
+        note.write_text("Verified input ownership.\n", encoding="utf-8")
+        utime(note, (self.clock.now, self.clock.now))
+        self.assertEqual(self.flags(), [])
+        self.clock.now += 29
+        self.tracking.rows[0]["card"]["stage"] = {"name": "Reviewing"}
+        self.assertEqual(self.flags(), [])
+        self.clock.now += 29
+        self.assertEqual(self.flags(), [])
+        self.assertNotIn(("send_text", {"terminal": self.session.terminal, "text": PROGRESS_PROMPT}),
+                         self.orcas["mac"].calls)
+        self.clock.now += 1
+        self.assertEqual(self.flags(), [])
+        self.assertIn(("send_text", {"terminal": self.session.terminal, "text": PROGRESS_PROMPT}), self.orcas["mac"].calls)
 
     def test_a_legacy_null_fix_flag_can_fire(self):
         self.start()

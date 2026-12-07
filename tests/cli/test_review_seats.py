@@ -15,6 +15,26 @@ SONNET = "claude/claude-sonnet-5-5/medium"
 
 
 class ReviewerSeatTest(CommandCase):
+    def test_starts_one_reviewer_on_the_next_model_of_the_tier(self):
+        code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0, output)
+        [start] = self.orca.starts
+        self.assertEqual((start["agent"], start["model"], start["effort"]), ("claude", "claude-sonnet-5-5", "medium"))
+        self.assertEqual(start["title"], "#14 reviewer · claude-sonnet-5-5")
+        self.assertEqual((start["run"], start["account"]), ("run_fleet", "cl1"))
+        self.assertIn("fleet verdict PUSH|FIX", start["brief"])
+        self.assertIn("Run `fleet` commands directly", start["brief"])
+        row = self.tracking.lease("reviewer")
+        self.assertEqual((row["commit"], row["stage"]), (SHA, "Reviewing"))
+        self.assertEqual(row["session"], {"dispatch": "ctx_reviewer1", "terminal": "pane-reviewer1", "host": "mac",
+                                          "account": "cl1", "route": "claude/claude-sonnet-5-5/medium",
+                                          "tier": "normal"})
+        bound = AccountsStore(Path(self.config) / "accounts.sqlite3").read_worker_environment(row["session"]["terminal"])
+        values = bound["values"]
+        self.assertEqual((values["FLEET_REPO"], values["FLEET_ISSUE"], values["FLEET_ROLE"], values["FLEET_DB"],
+                          values["FLEET_DISPATCH_ID"]),
+                         (REPO, "14", "reviewer", str(Path(self.config) / "project.sqlite3"), row["session"]["dispatch"]))
+
     def test_reviewer_skips_only_the_latest_coder_model(self):
         coder = self.tracking.lease("coder")
         coder["session"]["route"] = SONNET

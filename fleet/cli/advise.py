@@ -23,6 +23,8 @@ from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import ticket_kind
 from fleet.orca import Orca, OrcaError
 from fleet.orca.advisor import git, prepare_checkout, stop_advisor
+from fleet.orca.worker_environment import lease_environment
+from fleet.store import lease_occupied
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 WAITING = 75
@@ -87,9 +89,9 @@ def advise(args, owner):
     comments = trusted(issue.get("comments") or [])
     closing = old is not None and old["stage"] == "Releasing"
     round_no = next_round(comments, args.reason, args.commit, retry=old is not None and not closing)
-    if (old and not closing and old["age_seconds"] < LEASE_DEAD_AGE
+    if (old and not closing and lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE)
             and old["session"]["route"].split("/")[1] not in excluded_models):
-        pending_file.unlink(missing_ok=True)  # an earlier start may have opened the lease before its reply was lost
+        pending_file.unlink(missing_ok=True)
         url = escalate(repo, number, comments, round_no, args.reason, args.commit)
         record(where, owner, round_no, args.reason)
         session = old["session"]
@@ -131,7 +133,7 @@ def advise(args, owner):
         started = launch_worker(
             Orca(environment="local", timeout=60), store, machine, seat, run=require_run(store), worktree=str(checkout),
             brief=brief(repo, number, args.db, pending), title=f"#{number} advisor", request=pending["key"],
-            excluded_models=excluded_models,
+            excluded_models=excluded_models, environment=lease_environment(repo, number, "advisor", args.db),
         )
         session = pending["session"] = asdict(started)
         save_pending(pending_file, pending)
@@ -221,7 +223,7 @@ def brief(repo, number, db, pending):
         "Read the issue, its REVIEW VERDICT: FIX comments, every Escalation and Diagnosis comment so far, the "
         "failing CI (`gh pr checks`), the diff against the base and the coder's handoff and progress files, then "
         "find the root cause.",
-        *session_lines(repo, number, "advisor", db),
+        *session_lines(),
         "Write the cause, the fix plan and the tests that must fail first, then run: "
         "fleet verdict DIAGNOSIS with the request's --round. It posts a comment that starts `Diagnosis:` and "
         "tells the coder. Then end your turn and stay available: follow-ups reach you as messages, each answered "

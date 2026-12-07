@@ -5,9 +5,16 @@ from pathlib import Path
 
 from fleet.cli import lease
 from fleet.orca.advisor import ADVISOR_MARKER
+from fleet.orca.worker_environment import export_environment
+from fleet.store.accounts import AccountsStoreError
 
 
 def main(argv=None):
+    try:
+        export_environment()
+    except AccountsStoreError as error:
+        print(f"fleet: {error}", file=sys.stderr)
+        return 1
     version_file = Path(__file__).resolve().parents[2] / "VERSION"
     version = f"fleet {version_file.read_text(encoding='utf-8').strip()}"
 
@@ -85,6 +92,8 @@ def main(argv=None):
         return args.run_serve(args)
     if args.verb == "loop":
         return args.run_loop(args)
+    if hasattr(args, "run_lease"):
+        return args.run_lease(args)
     if args.verb == "lease":
         return lease.update(args)
     if args.verb == "ticket":

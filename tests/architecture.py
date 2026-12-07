@@ -12,6 +12,11 @@ PROCESS_PREFIXES = (
     "os.spawn",
 )
 PROCESS_NAMES = {"os.fork", "os.forkpty", "os.popen", "os.system", "pty.spawn"}
+BLOCKING_CALLS = {
+    "subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output",
+    "urllib.request.urlopen", "http.client.HTTPConnection", "http.client.HTTPSConnection",
+    "socket.create_connection",
+}
 
 PROJECT_NAMES = (("hr", "relay"), ("dot", "agents"))
 PROJECT_PATTERN = "|".join(r"[-_ ]?".join(words) for words in PROJECT_NAMES)
@@ -63,6 +68,16 @@ def ownership_violations(path, source):
             if isinstance(node, ast.Attribute)
         ):
             yield "process owner"
+
+    if parts[0] not in {"fleet", "bin"}:
+        return
+    bindings = {local: bound for _, local, bound in imported}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and not any(keyword.arg == "timeout" for keyword in node.keywords):
+            name = resolved_name(node.func, bindings)
+            if name in BLOCKING_CALLS or name.endswith(".communicate"):
+                yield "unbounded call"
+                return
 
 
 def violations_for(path, source):

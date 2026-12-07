@@ -14,13 +14,14 @@ from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
 from fleet.loop.run.briefs import goal_first_brief, handoff_path, worker_brief
-from fleet.orca.adapter import OrcaError, retry_id
+from fleet.loop.run.custody import (fence, note_worker_refusal, saved_intent, stop_confirmed, stop_reserved_worker,
+                                    worker_request, worker_start_key)
+from fleet.orca.adapter import OrcaError
 from fleet.orca.launch import launch_operation, launched
 from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE, AccountKey
 
-GONE = {"dispatch_not_found", "dispatch_inactive"}
 LIMIT_SCREEN = re.compile(r"usage limit|hit your limit|limit reached|quota exceeded|out of credits", re.IGNORECASE)
 LIMIT_LINES = 15
 QUOTA_HOLD = 60 * 60
@@ -87,21 +88,9 @@ def request_key(project, action, *, claim=None, lease=None):
     return f"fleet:{project.repository}#{action.issue}:{action.role}:{life}"
 
 
-def worker_request(accounts, request):
-    return seats.issued_request(request, accounts.check_state(seats.refusal_kind(request))["result"])
-
-
-def worker_start_key(issued):
-    return f"worker_start:{retry_id(issued)}"
-
-
-def note_worker_refusal(accounts, request, issued, **proof):
-    return accounts.retire_start(request, issued, worker_start_key(issued), time(), **proof)
-
-
-def stop_reserved_worker(orca, accounts, request, dispatch, terminal):
-    orca.stop_worker(dispatch, terminal=terminal)
-    note_worker_refusal(accounts, request, worker_request(accounts, request), dispatch=dispatch)
+def saved_seat(accounts, request):
+    saved = saved_intent(accounts, request)
+    return saved and Seat(saved["host"], saved["account"], saved["route"], saved["tier"])
 
 
 def off_loop_host(host, agent, machine):
@@ -212,12 +201,14 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         raise
     if worker_request(accounts, request) != issued:
         raise OrcaError(seats.RETIRED)
-    accounts.reservations(seats.note_dispatch, key, started["dispatch"])
+    accounts.reservations(seats.note_dispatch, key, started["dispatch"], terminal=started["terminal"], host=seat.host,
+                          worktree=str(worktree), pane=started.get("pane"),
+                          execution_host=started.get("execution_host") or (saved or {}).get("execution_host"))
     if (ran_on := started["account"]) == account:
         return LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route,
                             seat.tier), seat, base
-    orca.stop_worker(started["dispatch"], terminal=started["terminal"])
-    note_worker_refusal(accounts, request, issued)
+    if not stop_reserved_worker(orca, accounts, request, started["dispatch"], started["terminal"]):
+        raise OrcaError(f"Orca has not confirmed the misrouted worker {started['dispatch']} stopped; its seat stays held")
     accounts.record_check(f"account_mismatch:{started['dispatch']}", intent | {"ran_on": ran_on, "checked_at": time()})
     return None, seat, None
 
@@ -240,9 +231,9 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
     tracking.write_card(project.repository, action.issue, "stage", "Coding")
     remote = seat.host != machine["accounts"].get("local_host", "local")
+    request = request_key(project, action, claim=seat.claim)
     try:
-        session, base = start_worker(orca, accounts, project, info, seat, action,
-                                     request_key(project, action, claim=seat.claim),
+        session, base = start_worker(orca, accounts, project, info, seat, action, request,
                                      run=run, machine=machine, tracking_url=tracking.url if remote else None)
     except OrcaError as error:
         if error.refused or isinstance(error, AccountHeld):
@@ -253,19 +244,16 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
             store.open_lease(action.issue, "coder", repository=project.repository, stage="Coding",
                              session=session, managed=session.route.startswith(MANAGED_LEASE_ROUTES))
         except LeaseExists:
-            pass
-        record_session_base(store, action.issue, session.dispatch, base)
+            lost = not any((row.issue, row.role, row.session.dispatch) == (action.issue, "coder", session.dispatch)
+                           for row in store.list_leases())
+        else:
+            lost = False
+        if not lost:
+            record_session_base(store, action.issue, session.dispatch, base)
+    if lost:
+        stop_reserved_worker(orca, accounts, request, session.dispatch, session.terminal)
+        raise RuntimeError("another start holds this ticket's lease; its worker was stopped or stays reserved")
     write_lease_card(tracking, project, action.issue, session.route)
-
-
-def fence(orca, session):
-    if orca is None:
-        return False
-    try:
-        orca.stop_worker(session.dispatch, terminal=session.terminal)
-    except OrcaError as error:
-        return error.code in GONE
-    return True
 
 
 def worktree_head(orca, path):
@@ -301,9 +289,11 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
                         account.key.host, account.key.account, account.key.agent):
                     raise RuntimeError("the chosen account just reached its limit; the retry picks another")
     request = request_key(project, action, lease=lease)
-    session, base = start_worker(orca, accounts, project, info, seat, action, request,
-                                 run=run, machine=machine, tracking_url=tracking_url,
-                                 fenced=lambda: old.host == seat.host and fence(old_orca, old))
+    fenced_first = account_key(seat) == account_key(old)
+    stopped_first = fenced_first and fence(old_orca, accounts, old)
+    session, base = start_worker(
+        orca, accounts, project, info, seat, action, request, run=run, machine=machine, tracking_url=tracking_url,
+        fenced=lambda: old.host == seat.host and (stopped_first if fenced_first else fence(old_orca, accounts, old)))
     with open_project(project.database, accounts=machine["accounts"]) as store:
         transferred = store.restart_session(lease, session, managed=session.route.startswith(MANAGED_LEASE_ROUTES))
         already_accepted = not transferred and any(
@@ -314,11 +304,8 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
         raise RuntimeError("the lease changed before the restart could finish")
     with open_project(project.database, accounts=machine["accounts"]) as store:
         record_session_base(store, lease.issue, session.dispatch, base)
-    if old_orca is not None and old.dispatch != session.dispatch:
-        try:
-            old_orca.stop_worker(old.dispatch, terminal=old.terminal)
-        except OrcaError:
-            pass
+    if old_orca is not None and old.dispatch != session.dispatch and not stopped_first:
+        stop_confirmed(old_orca, accounts, old.dispatch, old.terminal)
     return session
 
 

@@ -320,7 +320,8 @@ lease use the effective route after applying `limits.<account>.opus_as`.
 
 Tracking registers its projects at startup. Each fresh request counts their live leases and pending reservations in one account-store transaction.
 A reservation holds the seat until the matching dispatch takes the lease slot or Orca confirms refusal or stop. An ambiguous start replays its issued
-request and keeps its seat. Readings over ten minutes old block fresh seats with `usage read failing: <age>`. Network evidence in an Orca reading, start
+request and keeps its seat, and a saved request replays before any fresh pick. A replaced lease charges its incumbent to the account
+it started on until Orca proves that dispatch exited, and each loop pass settles unleased or displaced workers Orca proves gone. Readings over ten minutes old block fresh seats with `usage read failing: <age>`. Network evidence in an Orca reading, start
 error, or terminal tail marks the account `unreachable` until a newer good reading. A host read failure or new outage across one provider's accounts
 backs off in 1, 2, 4, 8, then 15 minute steps. The picker reads the stores and returns a reason per blocked route. The checker removes rows deleted from config.
 

@@ -19,7 +19,7 @@ from .authors import (
     write_head_author as write_head_author,
 )
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
-from .seats import LEASE_SEAT_SCHEMA, prior_matches
+from .seats import LEASE_SEAT_SCHEMA, displaced, prior_matches
 
 from .leases import (
     CREATE_LEASES, ProjectStore,
@@ -125,27 +125,44 @@ def validate_lease_event(event):
     raise ValueError("Expected a prompt, stop, or tool lifecycle event with a valid id and start timeout")
 
 
-def read_seat_occupancy(occupant, now, configured, lifetime, databases, candidates):
+def read_seat_occupancy(occupant, now, configured, lifetime, databases, candidates, gone=frozenset()):
     if occupant is not None and occupant[0] not in databases:
         raise StoreError("tracking does not serve this worker's project")
     occupied, matched = [], set()
+    for database, leases, origins, moved in served_seats(databases, configured):
+        current = {((database, lease.issue, lease.role), lease.session.dispatch) for lease in leases}
+        matched.update(candidates & current)
+        matched.update(prior_matches(database, {item for item in candidates - current if item[0][0] == database}))
+        held = {lease.session.dispatch for lease in leases}
+        for lease in leases:
+            if lease.session.dispatch not in gone and lease_occupied(lease.harness, lease.updated_at, now, lifetime):
+                account, route = origins.get(lease.session.dispatch, (lease.session.account, lease.session.route))
+                occupied.append((route.split("/")[0], account, route))
+        occupied.extend((route.split("/")[0], account, route) for dispatch, _, _, account, route in moved
+                        if dispatch not in gone and dispatch not in held)
+    return occupied, matched
+
+
+def displaced_workers(databases, configured, gone):
+    moved, held = {}, set()
+    for _, leases, _, rows in served_seats(databases, configured):
+        held.update(lease.session.dispatch for lease in leases)
+        moved.update({dispatch: {"terminal": terminal, "host": host}
+                      for dispatch, terminal, host, _, _ in rows if dispatch not in gone})
+    return {dispatch: known for dispatch, known in moved.items() if dispatch not in held}, held
+
+
+def served_seats(databases, configured):
     for database in databases:
         if not Path(database).is_file():
             raise StoreError("a served project's lease database is unavailable")
         try:
             with open_project(database, accounts=configured) as store:
                 leases = store.list_leases()
-        except StoreError as error:
+            origins, moved = displaced(database)
+        except (StoreError, sqlite3.Error) as error:
             raise StoreError("a served project's lease database is unreadable") from error
-        current = {((database, lease.issue, lease.role), lease.session.dispatch) for lease in leases}
-        matched.update(candidates & current)
-        matched.update(prior_matches(database, {item for item in candidates - current if item[0][0] == database}))
-        occupied.extend(
-            (lease.session.route.split("/")[0], lease.session.account, lease.session.route)
-            for lease in leases
-            if (database, lease.issue, lease.role) != occupant
-            and lease_occupied(lease.harness, lease.updated_at, now, lifetime))
-    return occupied, matched
+        yield database, leases, origins, moved
 
 
 @contextmanager

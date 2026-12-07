@@ -52,6 +52,7 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
         failure.refused = True
         raise failure
     return {"dispatchId": launch_dispatch(request), "accountId": result.get("accountId"),
+            "paneKey": outcome.get("paneKey"), "executionHostId": outcome.get("executionHostId") or host,
             "effects": [{"kind": "terminal", "role": "agent", "id": handle}] if handle else []}
 
 
@@ -85,4 +86,16 @@ def stopped(orca, worktree, handle, pane, host):
             if row.get("recordedPaneKey") == pane or row.get("handle") == handle]
     if rows:
         return all(row.get("handle") != handle and stopped(orca, worktree, row["handle"], None, None) for row in rows)
+    return covered(listing, host)
+
+
+def absent(orca, worktree, handle, pane, host):
+    if not pane:
+        return False
+    listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
+    return covered(listing, host) and not any(
+        row.get("recordedPaneKey") == pane or row.get("handle") == handle for row in listing.get("terminals") or [])
+
+
+def covered(listing, host):
     return bool(host) and not listing.get("truncated") and host in ((listing.get("hostScope") or {}).get("hostIds") or ())

@@ -15,7 +15,26 @@ LEASE_SEAT_SCHEMA = (
     BEGIN INSERT OR IGNORE INTO prior_lease_seats VALUES (OLD.issue, OLD.role, OLD.dispatch); END""",
     """CREATE TRIGGER IF NOT EXISTS remember_closed_seat AFTER DELETE ON leases
     BEGIN INSERT OR IGNORE INTO prior_lease_seats VALUES (OLD.issue, OLD.role, OLD.dispatch); END""",
+    """CREATE TABLE IF NOT EXISTS lease_seat_origins (
+        dispatch TEXT PRIMARY KEY, host TEXT NOT NULL, account TEXT NOT NULL, route TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS displaced_seats (
+        dispatch TEXT PRIMARY KEY, terminal TEXT NOT NULL, host TEXT NOT NULL, account TEXT NOT NULL,
+        route TEXT NOT NULL
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS remember_seat_origin AFTER INSERT ON leases
+    BEGIN INSERT OR IGNORE INTO lease_seat_origins VALUES (NEW.dispatch, NEW.host, NEW.account, NEW.route); END""",
+    """CREATE TRIGGER IF NOT EXISTS keep_displaced_seat AFTER UPDATE OF dispatch ON leases
+    WHEN OLD.dispatch != NEW.dispatch
+    BEGIN
+        INSERT OR IGNORE INTO lease_seat_origins VALUES (OLD.dispatch, OLD.host, OLD.account, OLD.route);
+        INSERT OR IGNORE INTO lease_seat_origins VALUES (NEW.dispatch, NEW.host, NEW.account, NEW.route);
+        INSERT OR IGNORE INTO displaced_seats
+            SELECT dispatch, OLD.terminal, host, account, route FROM lease_seat_origins WHERE dispatch = OLD.dispatch;
+    END""",
+    "INSERT OR IGNORE INTO lease_seat_origins SELECT dispatch, host, account, route FROM leases",
 )
+CUSTODY = ("terminal", "host", "worktree", "pane", "execution_host")
 
 
 def create(connection):
@@ -32,6 +51,11 @@ def create(connection):
         )
     """)
     connection.execute("CREATE TABLE IF NOT EXISTS served_projects (database TEXT PRIMARY KEY)")
+    connection.execute("CREATE TABLE IF NOT EXISTS exited_dispatches (dispatch TEXT PRIMARY KEY, exited_at REAL NOT NULL)")
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(seat_reservations)")}
+    for column in CUSTODY:
+        if column not in columns:
+            connection.execute(f"ALTER TABLE seat_reservations ADD COLUMN {column} TEXT")
 
 
 def admit(connection, request, key, route, usage, *, occupancy, decide, now, slot=None):
@@ -43,10 +67,12 @@ def admit(connection, request, key, route, usage, *, occupancy, decide, now, slo
                for request, agent, account, route, slot, dispatch in connection.execute(
                    "SELECT request, agent, account, route, slot, dispatch FROM seat_reservations "
                    "WHERE settled_at IS NULL")]
-    live, matched = occupancy(databases, {(slot, dispatch) for _, _, _, _, slot, dispatch in pending if slot and dispatch})
+    gone = exits(connection)
+    live, matched = occupancy(databases, {(slot, dispatch) for _, _, _, _, slot, dispatch in pending if slot and dispatch},
+                              gone)
     held = []
     for issued, agent, account, effective, target, dispatch in pending:
-        if (target, dispatch) in matched:
+        if (target, dispatch) in matched or dispatch in gone:
             settle(connection, issued, now)
         else:
             held.append((agent, account, effective))
@@ -58,8 +84,31 @@ def admit(connection, request, key, route, usage, *, occupancy, decide, now, slo
     return reason
 
 
-def note_dispatch(connection, request, dispatch):
-    connection.execute("UPDATE seat_reservations SET dispatch = ? WHERE request = ?", (dispatch, request))
+def note_dispatch(connection, request, dispatch, **custody):
+    connection.execute(f"UPDATE seat_reservations SET dispatch = ?, {', '.join(f'{name} = ?' for name in CUSTODY)} "
+                       "WHERE request = ?", (dispatch, *(custody.get(name) for name in CUSTODY), request))
+
+
+def exits(connection):
+    return {row[0] for row in connection.execute("SELECT dispatch FROM exited_dispatches")}
+
+
+def record_exit(connection, dispatch, now):
+    connection.execute("INSERT OR IGNORE INTO exited_dispatches VALUES (?, ?)", (dispatch, now))
+    connection.execute("UPDATE seat_reservations SET settled_at = ? WHERE dispatch = ? AND settled_at IS NULL",
+                       (now, dispatch))
+
+
+def custody(connection, dispatch):
+    row = connection.execute(f"SELECT {', '.join(CUSTODY)} FROM seat_reservations WHERE dispatch = ? "
+                             "ORDER BY reserved_at DESC LIMIT 1", (dispatch,)).fetchone()
+    return dict(zip(CUSTODY, row)) if row else {}
+
+
+def unresolved(connection):
+    return {row[0]: dict(zip(CUSTODY, row[1:])) for row in connection.execute(
+        f"SELECT dispatch, {', '.join(CUSTODY)} FROM seat_reservations "
+        "WHERE settled_at IS NULL AND dispatch IS NOT NULL")}
 
 
 def dispatched(connection, request, dispatch):
@@ -81,6 +130,13 @@ def serve(connection, databases):
 
 def served(connection):
     return [row[0] for row in connection.execute("SELECT database FROM served_projects ORDER BY database")]
+
+
+def displaced(database):
+    with closing(sqlite3.connect(Path(database).as_uri() + "?mode=ro", uri=True)) as project:
+        origins = dict(project.execute("SELECT dispatch, account || char(0) || route FROM lease_seat_origins"))
+        moved = project.execute("SELECT dispatch, terminal, host, account, route FROM displaced_seats").fetchall()
+    return {dispatch: tuple(value.split("\0")) for dispatch, value in origins.items()}, moved
 
 
 def prior_matches(database, candidates):

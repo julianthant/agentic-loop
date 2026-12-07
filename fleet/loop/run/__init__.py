@@ -15,6 +15,7 @@ from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
+from fleet.loop.run.custody import reconcile
 from fleet.loop.run.harness import interrupt, observations, ping_host, restart_unless_live
 from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
 from fleet.loop.run.jobs import Jobs
@@ -93,6 +94,7 @@ class Loop:
         for host, orca in self.orcas.items():
             self.jobs.submit(("ping", host), partial(ping_host, host, orca, self.hosts_down, self._hosts_lock, self.log))
         self.read_usage()
+        self.jobs.submit(("seats",), partial(reconcile, self.orcas, self.accounts, self.machine["accounts"], self._down()))
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), partial(check_mail, self.orcas[self.local_host],
                                                 DecisionsStore(self.accounts.path), self.log))
@@ -321,7 +323,7 @@ class Loop:
         if action.kind == "interrupt":
             return self._submit(key, partial(interrupt, self.orcas[host], project, lease, self.clock, self.machine["accounts"]))
         seat = dispatch_seat(self.accounts, self.machine, project, action, info, claim, accounts, seats, self.orcas,
-                             host, now)
+                             host, now, lease)
         if isinstance(seat, str):
             return seat
         if seat.host in down:

@@ -10,11 +10,11 @@ from fleet.accounts.usage import check_accounts
 from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
-from fleet.loop.run.actions import GONE, Seat, fence, launch_with_base, worktree_head
+from fleet.loop.run.actions import Seat, launch_with_base, saved_seat, worktree_head
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
+from fleet.loop.run.custody import fence, stop_confirmed
 from fleet.loop.run.seating import seatable
-from fleet.orca import OrcaError
 from fleet.orca.worker_environment import lease_environment
 from fleet.store import open_project, record_session_base
 from fleet.store.authors import reviewer_exclusions
@@ -71,21 +71,25 @@ def ticket(c, number, role, dispatch, handoff):
                           "successor model can be told apart from it; this session keeps running")
         if any(entry["dispatch"] == dispatch for entry in coder.spawned):
             spawned_by = {"dispatch": coder.session.dispatch, "terminal": coder.session.terminal}
-    seat = successor_seat(c, lease, info.kind, excluded_models)
-    run = require_run(c.accounts)
     old = lease.session
+    request = f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}"
+    fenceable = os.environ.get("FLEET_DISPATCH_ID") != old.dispatch
+    seat = saved_seat(c.accounts, request) or successor_seat(c, lease, info.kind, excluded_models, departing=fenceable)
+    run = require_run(c.accounts)
+    fenced_first = fenceable and seat.host == old.host and seat.account == old.account
+    stopped_first = fenced_first and fence(c.orca(old.host), c.accounts, old)
     worktree = c.orca().ensure_worktree(repo=c.project.hosts[seat.host], branch=info.branch,
                                         base=c.project.base_branch)
-    request = f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}"
     orca = c.orca(seat.host)
     launch = dict(run=run, worktree=worktree, brief=successor_brief(c.project, info, lease, path),
                   title=f"#{number} {role}", request=request, excluded_models=excluded_models,
                   environment=lease_environment(c.project.repository, number, role, c.project.database))
     if role == "coder":
-        fenceable = os.environ.get("FLEET_DISPATCH_ID") != old.dispatch and seat.host == old.host
         session, base = launch_with_base(orca, c.accounts, c.machine, seat, **launch,
                                          prepare=lambda: worktree_head(orca, worktree)
-                                         if fenceable and fence(orca, old) else None)
+                                         if fenceable and seat.host == old.host
+                                         and (stopped_first if fenced_first else fence(orca, c.accounts, old))
+                                         else None)
     else:
         session, base = review.start_reviewer(orca, c.accounts, c.machine, seat, **launch), None
     with open_project(c.project.database) as store:
@@ -94,22 +98,18 @@ def ticket(c, number, role, dispatch, handoff):
         record_session_base(store, number, session.dispatch, base)
     if role == "coder":
         c.tracking.write_card(c.project.repository, number, "agent", session.route)
-    if old.dispatch != session.dispatch:
-        try:
-            c.orca(old.host).stop_worker(old.dispatch, terminal=old.terminal)
-        except OrcaError as error:
-            if error.code not in GONE:
-                raise
+    if old.dispatch != session.dispatch and not stopped_first:
+        stop_confirmed(c.orca(old.host), c.accounts, old.dispatch, old.terminal)
     return {"issue": number, "role": role, "route": session.route, "account": session.account,
             "dispatch": session.dispatch, "terminal": session.terminal, "handoff": str(path)}
 
 
-def successor_seat(c, lease, kind, excluded_models):
-    """The tier's first free route, with the departing session's seat available."""
+def successor_seat(c, lease, kind, excluded_models, *, departing=True):
     check_accounts(c.accounts, c.machine)  # the pick uses Orca's usage as of now
     now = time()
     with open_project(c.project.database) as store:
-        seats = [other for other in store.list_leases() if (other.issue, other.role) != (lease.issue, lease.role)]
+        seats = [other for other in store.list_leases()
+                 if not departing or (other.issue, other.role) != (lease.issue, lease.role)]
     free = [account for account in seatable(c.accounts.list_accounts(now=now), c.machine) if account.key.host == c.host]
     tier = lease.session.tier
     seat = pick_seat(tier, kind, lease.role, c.machine["tiers"], free, seats, now=now,

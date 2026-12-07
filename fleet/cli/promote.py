@@ -10,11 +10,12 @@ from fleet.config.machine import config_dir, load_machine
 from fleet.github.client import GitHub
 from fleet.loop.escalation import AFTER_ADVICE, escalations, evidence, trusted
 from fleet.loop.run.actions import Seat, launch_with_base, stop_reserved_worker, worker_request, worker_start_key
+from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import read_ticket, ticket_kind
 from fleet.loop.run.seating import seatable
-from fleet.orca import Orca, OrcaError
+from fleet.orca import Orca
 from fleet.orca.worker_environment import lease_environment
 from fleet.store.accounts import AccountsStore
 
@@ -111,8 +112,5 @@ def handoff(args, owner, issue, coder, *, locked=False):
             raise
     api("cards", {"field": "agent", "value": started.route}, **where)
     print(f"#{number} handed off to its hard-tier coder", flush=True)
-    try:
-        orca.stop_worker(owner["dispatch"], terminal=owner["terminal"])
-    except OrcaError:
-        pass  # The successor lease retains the replaced terminal for cleanup.
+    stop_confirmed(orca, accounts, owner["dispatch"], owner["terminal"])
     return 0

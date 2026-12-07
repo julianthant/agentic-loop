@@ -19,9 +19,10 @@ def restart(c, number, *, override=None):
     if lease is None:
         raise Refused(f"#{number} has no coder; use fleet start")
     tier = lease.session.tier
-    seat = pick(c, tier, info.kind, override=override, replacing=(number, "coder"))
-    # The loop's key for the same attempt, so a restart it already made is found, not repeated.
     action = Action("restart", number, "coder", lease.restarts + 1, tier)
+    request = actions.request_key(c.project, action, lease=lease)
+    seat = actions.saved_seat(c.accounts, request) or pick(c, tier, info.kind, override=override,
+                                                           replacing=(number, "coder"))
     session = actions.restart(c.orca(), c.orca(lease.session.host), c.accounts, c.project, info, seat, action, lease,
                     run=require_run(c.accounts), machine=c.machine)
     c.tracking.write_card(c.project.repository, number, "agent", session.route)

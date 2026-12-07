@@ -152,6 +152,12 @@ class TrackingHTTPTest(TestCase):
                                     {"author_route": "codex/sol/high"})]
         status, row = self.request(url, {"role": "reviewer", "action": "open", "stage": "Reviewing",
                                          "session": reviewer, "commit": "a" * 40, "author_route": "codex/sol/high"})
+        replay = {"role": "reviewer", "action": "stage", "stage": "Reviewing", "commit": "a" * 40,
+                  "author_route": "codex/sol/high", "dispatch": reviewer["dispatch"], "terminal": reviewer["terminal"]}
+        self.assertEqual(self.request(url, replay)[0], 200)
+        conflicting = self.request(url, replay | {"author_route": "codex/other/high", "stage": "Fixing"})[0]
+        current = next(lease for lease in self.request(url)[1] if lease["role"] == "reviewer")
+        self.assertEqual((conflicting, current["stage"], self.author("a" * 40)), (409, "Reviewing", "codex/sol/high"))
         refused = self.request(url, {"role": "coder", "action": "stage", "stage": "Coding", "commit": "a" * 40,
                                      "author_route": "codex/sol/high", "dispatch": "coder-dispatch",
                                      "terminal": "coder-terminal"})[0]

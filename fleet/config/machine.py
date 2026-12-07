@@ -78,7 +78,10 @@ def _check_sessions(path, key, value):
 def load_machine(environ=os.environ):
     """Return tiers and roles with the spec defaults, plus accounts and limits, from config.toml."""
     path = config_dir(environ) / "config.toml"
-    config = read_toml(path) if path.is_file() else {}
+    try:
+        config = read_toml(path)
+    except FileNotFoundError:
+        config = {}
     for key in ("tiers", "roles", "accounts", "limits", "loop", "hosts"):
         if not isinstance(config.get(key, {}), dict):
             raise ConfigError(f"{path}: '{key}' must be a table")

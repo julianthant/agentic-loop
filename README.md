@@ -234,12 +234,15 @@ An off-base branch or tracked edits skip the merge. Git refuses updates that wou
 Skips and failures appear as `pull` actions. If the base is behind, the same blocker twice in a row opens
 one decision for the orchestrator, which clears when the pull succeeds.
 
-Set `[loop]` with `paused = true` in the machine config for a paused bring-up, including tabs
-reopened by the supervisor. A manually opened loop can also use `--paused`. The roadmap shows
-**Paused** while checks continue. The loop keeps reading, storing and forwarding worker mail while
-ticket starts, restarts, prompts and automatic releases are paused.
-Run `fleet start <n>` to launch a canary by hand. Restart the loop without pause to resume
-automatic actions.
+Set `[loop]` with `paused = true` in the machine config to pause automatic actions on the next
+check. The roadmap shows **Paused** while checks continue. The loop keeps reading, storing and
+forwarding worker mail while ticket starts, restarts, prompts and automatic releases are paused.
+Set `paused = false` to resume on the next check. A tab launched with `--paused` stays paused
+until restarted without that flag. Run `fleet start <n>` to launch a canary by hand.
+
+Each check reloads the machine config. If the reload fails, the loop uses the last good config
+and reports `result.config_error` on `/api/loop`. The local host identity and the Orca targets
+of hosts already bound to the loop require a restart to change.
 
 - Start: write the claim to the card's Agent text (a claim token, host, route and a hash of the
   account) and set Agent state to Coding, find or create the ticket's worktree (a create whose

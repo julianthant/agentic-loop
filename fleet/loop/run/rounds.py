@@ -1,0 +1,124 @@
+"""Follow exact-head CI and start the next coder round from the saved worktree."""
+
+from functools import partial
+from pathlib import Path
+
+from fleet.loop.decide import Action, held_or_nonwork
+from fleet.loop.escalation import RED, timestamp
+from fleet.loop.run import actions
+from fleet.loop.run.custody import stop_confirmed, stop_reserved_worker
+from fleet.loop.run.inputs import TrackingError, read_ticket
+from fleet.orca import OrcaError
+from fleet.store import open_project
+
+ROUND_LIMIT = 3
+
+
+def plan(tickets, states, leases):
+    leased = {lease.issue for lease in leases}
+    pending, planned, flags = [], [], []
+    for issue, state in sorted(states.items()):
+        ticket = tickets.get(issue)
+        if ticket is None or not ticket.open or issue in leased or held_or_nonwork(ticket):
+            continue
+        reason = state.blocked
+        if state.state == "ci_pending":
+            pending.append(state)
+        elif state.state == "ci_failed":
+            if state.ci_rounds >= ROUND_LIMIT:
+                reason = f"stuck: {state.ci_rounds} red CI rounds"
+            elif not ticket.open_blockers:
+                planned.append(Action("ci_retry", issue, "coder", state.ci_rounds, state.tier))
+        if reason:
+            flags.append({"repository": state.repository, "issue": issue, "tier": state.tier,
+                          "condition": "ci-round", "at": state.updated_at, "reason": reason})
+    return pending, planned, flags
+
+
+def watch_pending(loop, project, pending):
+    down = loop._down()
+    for state in pending:
+        if state.host in loop.orcas and state.host not in down:
+            loop.jobs.submit((state.repository, "round CI", state.issue), partial(check_ci, loop, project, state))
+
+
+def latest_run(runs, state, workflow):
+    if not workflow:
+        return None
+    return max(
+        (run for run in runs if run.get("head_sha") == state.head_sha and run.get("head_branch") == state.branch
+         and Path(run.get("path") or "").name == workflow),
+        key=lambda run: (run.get("run_number") or 0, run.get("run_attempt") or 0, timestamp(run.get("created_at"))),
+        default=None,
+    )
+
+
+def check_ci(loop, project, state):
+    with open_project(project.database) as store:
+        if not store.match_unleased_round(state):
+            return
+    if not stop_confirmed(loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal):
+        raise OrcaError("waiting for the coder that handed off CI to stop")
+    repo, sha = state.repository, state.head_sha
+    workflow = loop.tracking.task_workflow(repo)
+    run = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
+    if not run or run.get("status") != "completed":
+        return
+    conclusion = run.get("conclusion")
+    if conclusion != "success" and conclusion not in RED:
+        return
+    notes = None
+    if conclusion in RED and state.ci_rounds + 1 < ROUND_LIMIT:
+        notes = failed_jobs(loop.tracking, repo, sha, run)
+        current = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
+        if current != run:
+            return
+    with open_project(project.database) as store:
+        store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed", notes=notes)
+
+
+def failed_jobs(tracking, repo, sha, run):
+    lines = [run.get("html_url") or f"Actions run {run['id']}"]
+    seen = {None}
+    cursor = None
+    while True:
+        report = tracking.ci_errors(repo, sha, cursor)
+        for job in report["jobs"]:
+            if job["run_id"] == run["id"]:
+                if job.get("error") and not job["errors"]:
+                    raise TrackingError(f"CI errors unavailable for {job['name']}")
+                lines.extend((f"{job['name']}:", *job["errors"]))
+        cursor = report.get("next")
+        if cursor is None:
+            return "\n".join(lines)
+        if cursor in seen:
+            raise TrackingError("CI errors pagination did not advance")
+        seen.add(cursor)
+
+
+def request_key(state):
+    return f"fleet:{state.repository}#{state.issue}:ci-retry:{state.tier}:{state.head_sha}:{state.ci_rounds}"
+
+
+def start(loop, project, info, seat, action, state):
+    repo, issue = state.key
+    ticket, current_info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
+    if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or current_info.branch != state.branch:
+        return
+    with open_project(project.database) as store:
+        if not store.match_unleased_round(state):
+            return
+    request = request_key(state)
+    orca = loop.orcas[seat.host]
+    remote = seat.host != loop.local_host
+    session, base = actions.start_worker(orca, loop.accounts, project, info, seat, action, request, run=loop.run_id,
+                                         machine=loop.machine, tracking_url=loop.tracking.url if remote else None,
+                                         round_state=state)
+    with open_project(project.database, accounts=loop.machine["accounts"]) as store:
+        owned = store.open_round_lease(state, session, base=base,
+                                       managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES))
+    if not owned:
+        stop_reserved_worker(orca, loop.accounts, request, session.dispatch, session.terminal)
+        raise OrcaError("the ticket changed before the coder round could be leased")
+    loop.tracking.write_card(repo, issue, "stage", "Coding")
+    actions.write_lease_card(loop.tracking, project, issue, session.route)

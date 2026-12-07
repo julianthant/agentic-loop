@@ -1,0 +1,65 @@
+"""End a coder round and transfer its pushed head or blocker to the loop."""
+
+import os
+import re
+import sys
+from argparse import ArgumentTypeError
+from pathlib import Path
+
+from fleet.cli.track import TrackingError, _text, api, session_arguments
+from fleet.github.checkout import git
+from fleet.orca import Orca, OrcaError
+from fleet.store.authors import COMMIT
+
+
+def add_parser(verbs):
+    parser = verbs.add_parser("done", help="end a coder round and hand CI or a blocker to the loop")
+    choices = parser.add_mutually_exclusive_group(required=True)
+    choices.add_argument("--pushed", type=full_sha)
+    choices.add_argument("--blocked", type=_text)
+    session_arguments(parser)
+    parser.set_defaults(run_done=run)
+
+
+def full_sha(value):
+    if not COMMIT.fullmatch(value):
+        raise ArgumentTypeError("expected a full commit SHA")
+    return value
+
+
+def run(args):
+    owner = {"dispatch": os.environ.get("FLEET_DISPATCH_ID"), "terminal": os.environ.get("ORCA_TERMINAL_HANDLE")}
+    if args.role != "coder" or os.environ.get("FLEET_ROLE") != "coder" or not all(owner.values()):
+        return fail("requires the current coder session")
+    try:
+        worktree = current_worktree()
+        code, ref = git(worktree, "symbolic-ref", "--quiet", "HEAD")
+        if code or not ref.startswith("refs/heads/task/"):
+            return fail("run from the ticket's task branch")
+        if args.pushed:
+            project = os.environ.get("FLEET_PROJECT")
+            if not project:
+                return fail("the coder session has no project path")
+            progress = Path(project) / "roadmap" / "tickets" / str(args.issue) / "progress.md"
+            if not re.search(rf"\b{args.pushed}\b", progress.read_text(encoding="utf-8")):
+                return fail(f"progress.md must name pushed commit {args.pushed}")
+        outcome = {"pushed": args.pushed} if args.pushed else {"blocked": args.blocked}
+        api("leases", {"action": "done", "role": "coder", "branch": ref.removeprefix("refs/heads/"),
+                       "worktree": str(worktree), **owner, **outcome}, repo=args.repo, number=args.issue, timeout=75)
+        print(f"fleet done: handed #{args.issue} to the loop", flush=True)
+        Orca(timeout=10).close_terminal(owner["terminal"])
+    except (OSError, UnicodeError, TrackingError, OrcaError) as error:
+        return fail(str(error))
+    return 0
+
+
+def current_worktree():
+    code, root = git(Path.cwd(), "rev-parse", "--show-toplevel")
+    if code:
+        raise OSError("run from the ticket worktree")
+    return Path(root)
+
+
+def fail(message):
+    print(f"fleet done: {message}", file=sys.stderr)
+    return 1

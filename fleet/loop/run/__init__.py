@@ -9,19 +9,20 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, tells
+from fleet.loop.run import actions, rounds, tells
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
 from fleet.loop.run.custody import reconcile
-from fleet.loop.run.harness import interrupt, observations, ping_host, restart_unless_live
-from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now, unknown_tier
+from fleet.loop.run.dispatch import dispatch
+from fleet.loop.run.harness import observations, ping_host
+from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.pulls import MainPulls
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers, waiting_sessions
 from fleet.loop.run.release import release
-from fleet.loop.run.seating import dispatch_seat, seatable
+from fleet.loop.run.seating import seatable
 from fleet.loop.run.sweeps import check_sweep
 from fleet.store import Lease, LeaseSession, StoreError, lease_activity, open_project
 from fleet.store.accounts import AccountsStoreError
@@ -229,14 +230,24 @@ class Loop:
             ticket, info = read_ticket(row, self.machine["tiers"])
             tickets[ticket.issue], infos[ticket.issue] = ticket, info
         try:
-            flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, leases, now, self.log,
+            with open_project(project.database, accounts=self.machine["accounts"]) as store:
+                states = store.ticket_rounds(project.repository)
+        except StoreError as error:
+            self.log(f"fleet loop: {project.repository}: {error}")
+            return [], []
+        active = [lease for lease in leases if lease.issue not in states or states[lease.issue].state == "coding"]
+        pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases)
+        try:
+            flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
                                    self.orcas if not self.paused else {}, self.progress_window, self._admit)
+            flags += round_flags
             publish_backstop(self.accounts, project.repository, flags)
         except (StoreError, AccountsStoreError) as error:
             self.log(f"fleet loop: {project.repository}: {error}")
-            flags = []
+            flags = round_flags
         if self.paused:
             return [], flags
+        rounds.watch_pending(self, project, pending)
         leases_by_key = {(lease.issue, lease.role): lease for lease in leases}
         records = []
         for lease in leases:
@@ -255,6 +266,8 @@ class Loop:
                 records.append(self._last_call(project, lease, reason))
         planned = decide(tickets.values(), leases, now, self._waiting, self._answered.get(project.repository, set()),
                          linked=self._linked.get(project.repository, frozenset()))
+        planned = [action for action in planned if action.issue not in states or action.kind == "release"
+                   or action.kind != "start" and states[action.issue].state == "coding"] + planned_rounds
         closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
                                         self.orcas, self._down, self._closed_pending, self.log,
                                         accounts=self.machine["accounts"])
@@ -263,7 +276,8 @@ class Loop:
             if action.issue in switching or action.issue in closed:
                 continue
             lease = leases_by_key.get((action.issue, action.role))
-            state = self._dispatch(project, action, infos[action.issue], lease, seats, accounts, now)
+            state = dispatch(self, project, action, infos[action.issue], lease, seats, accounts, now,
+                             states[action.issue] if action.kind == "ci_retry" else None)
             records.append({"repository": project.repository, "issue": action.issue, "role": action.role,
                             "kind": action.kind, "attempt": action.attempt, "tier": action.tier, "state": state})
         if project.work_dir:
@@ -279,52 +293,6 @@ class Loop:
                 self._released.append({"repository": project.repository, "issue": lease.issue, "role": lease.role,
                                        "kind": "release", "attempt": lease.restarts, "tier": lease.session.tier,
                                        "state": "released: held"})
-
-    def _dispatch(self, project, action, info, lease, seats, accounts, now):
-        key = (project.repository, action.kind, action.issue, action.role, action.attempt)
-        if action.kind == "start" and (reason := unknown_tier(action.tier, self.machine["tiers"])):
-            return f"waiting: {reason}"
-        down = self._down()
-        claim = actions.read_claim(info.agent) if action.kind == "start" else None
-        host = lease.session.host if lease else None
-        if claim:
-            host = claim[1]
-        if host and (host in down or host not in self.orcas or host not in project.hosts):
-            return "skipped: host down" if action.kind == "prompt" else "waiting: host down"
-        if (state := self.jobs.state(key)) != "idle":
-            return state
-        if action.kind == "release":
-            restart_key = (project.repository, "restart", lease.issue, lease.role, lease.restarts + 1)
-            if self.jobs.state(restart_key) == "running":
-                return "waiting: restart in progress"
-            return self._submit(key, partial(self._release, project, lease, self.machine["accounts"]))
-        if action.kind == "prompt":
-            return self._submit(key, partial(self._admit, project, lease,
-                                             lambda current: tells.prompt(self.orcas[host], project, action, current)))
-        if action.kind == "interrupt":
-            return self._submit(key, partial(self._admit, project, lease, lambda _: interrupt(
-                self.orcas[host], project, lease, self.clock, self.machine["accounts"])))
-        seat = dispatch_seat(self.accounts, self.machine, project, action, info, claim, accounts, seats, self.orcas,
-                             host, now, lease)
-        if isinstance(seat, str):
-            return seat
-        if seat.host in down:
-            return "waiting: host down"
-        held = Lease(action.issue, "coder", project.repository, "Coding", None,
-                     LeaseSession("pending", "pending", seat.host, seat.account, seat.route, seat.tier),
-                     0, now, now, None, 0)
-        seats.append(held)
-        self._in_flight[key] = held
-        orca = self.orcas[seat.host]
-        if action.kind == "start":
-            return self._submit(key, partial(actions.start, self.tracking, orca, self.accounts, project, info, seat, action,
-                                             run=self.run_id, machine=self.machine))
-        work = partial(actions.restart, orca, self.orcas[host], self.accounts, project, info, seat, action, lease,
-                       run=self.run_id, machine=self.machine,
-                       tracking_url=self.tracking.url if host != self.local_host else None)
-        return self._submit(key, partial(restart_unless_live, self.orcas[host], project, lease, self.accounts,
-                                         self.clock, work, self.machine["accounts"],
-                                         partial(self._admit, recovery=True)))
 
     def _admit(self, project, lease, work, *, recovery=False):
         return admit(self.orcas.get(self.local_host), self.accounts.path, self.log, self.projects, project, lease, work,

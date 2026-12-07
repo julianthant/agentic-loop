@@ -6,6 +6,8 @@ from unittest.mock import patch
 
 from fleet.cli import main
 from fleet.github.checkout import git
+from fleet.loop.run.inputs import TrackingClient
+from fleet.orca import OrcaError
 from fleet.store import open_project
 from fleet.tracking.api import Project as TrackedProject, Tracking, make_server
 from tests.tracking.api.test_api import FakePoller
@@ -26,6 +28,9 @@ class RoundPoller(FakePoller):
     def issue(self, repository, number):
         return row(number, status="In Progress"), {"cards": []}
 
+    def commit_runs(self, repository, sha, deadline):
+        return {"data": {101: run(sha)}, "stale": False, "error": None}
+
 
 class CodingRoundsTest(LoopCase):
     def setUp(self):
@@ -38,6 +43,7 @@ class CodingRoundsTest(LoopCase):
         self.progress.parent.mkdir(parents=True)
         self.tracking.rows = [row(status="In Progress")]
         self.open_lease(age=0)
+        self.enterContext(patch.object(self.orcas["mac"], "worker_state", side_effect=self.worker_state))
         self.tracking.commit_runs = lambda repo, sha: self.tracking.workflow_runs
         self.tracking.ci_errors = self.ci_errors
         self.reports = []
@@ -49,6 +55,12 @@ class CodingRoundsTest(LoopCase):
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
         self.url = f"http://127.0.0.1:{server.server_port}"
+
+    def worker_state(self, dispatch, *, terminal=None):
+        for worker in self.orcas["mac"].workers:
+            if worker["dispatchId"] == dispatch and worker["state"] == "ready":
+                return {"projection": {"liveness": {"verdict": "live"}}}
+        raise OrcaError("worker-show failed", "dispatch_not_found")
 
     def ci_errors(self, repo, sha, cursor=None):
         self.reports.append((repo, sha))
@@ -111,6 +123,27 @@ class CodingRoundsTest(LoopCase):
             self.check()
         self.assertEqual((self.ticket().state, self.leases(), self.starts()), ("ci_green", [], []))
 
+    def test_commit_runs_http_query_reaches_the_commit_poller(self):
+        tracking = TrackingClient(self.url)
+        self.assertEqual(tracking.runs(REPO), {})
+        self.assertEqual(tracking.commit_runs(REPO, SHA), {"101": run()})
+
+    def test_coder_terminal_disappearing_restarts_the_same_round(self):
+        self.push()
+        self.runs(run())
+        self.check()
+        self.check()
+        original = self.leases()[0]
+        self.orcas["mac"].workers[0]["state"] = "stopped"
+        for _ in range(3):
+            self.check()
+        [replacement] = self.leases()
+        self.assertNotEqual(replacement.session.dispatch, original.session.dispatch)
+        self.assertEqual((replacement.restarts, self.ticket().ci_rounds), (1, 1))
+        self.assertEqual(len(self.starts()), 2)
+        self.assertTrue(all(start["worktree"] == str(self.worktree) and FAILURE in start["brief"]
+                            for start in self.starts()))
+
     def test_repeating_done_does_not_rewind_settled_ci_or_increase_rounds(self):
         self.push()
         before = self.ticket()
@@ -159,6 +192,11 @@ class CodingRoundsTest(LoopCase):
         self.assertEqual(self.invoke("--pushed", SHA)[0], 1)
         self.assertEqual(len(self.leases()), 1)
         self.assertFalse(self.starts())
+
+    def test_wrong_session_cannot_release_the_lease(self):
+        self.progress.write_text(SHA, encoding="utf-8")
+        self.assertEqual(self.invoke("--pushed", SHA, owner=("ctx_unknown", "term_unknown"))[0], 1)
+        self.assertEqual(len(self.leases()), 1)
 
     def test_done_blocked_releases_owner_and_surfaces_reason_once(self):
         reason = "Waiting for the dependency owner"

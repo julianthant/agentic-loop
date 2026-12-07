@@ -1,11 +1,15 @@
 """Validate and apply lease operations from a session."""
 
 from dataclasses import asdict, fields
+from pathlib import PurePosixPath
 
+from fleet.github.client import GitHub, GitHubError
+from fleet.loop.run.inputs import read_ticket
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
                          valid_route, validate_lease_event, write_head_author)
 from fleet.store.authors import COMMIT
 from fleet.store.events import checked
+from fleet.store.tickets import RoundConflict
 
 from .state import APIError, stable_lease
 
@@ -23,6 +27,7 @@ OPERATIONS = {
     "delete": OWNER_FIELDS,
     "ask": OWNER_FIELDS | {"question"},
     "asked": OWNER_FIELDS | {"question", "sent"},
+    "done": OWNER_FIELDS | {"branch", "worktree"},
 }
 PENDING_QUESTION = "ask:"
 LOGGED = {"open", "replace", "promote", "delete"}
@@ -34,6 +39,8 @@ def lease_arguments(body):
         raise APIError(400, "Expected a lease action and a coder, reviewer or advisor role")
     required = {"action", "role"} | OPERATIONS[action]
     optional = {"commit"} if action in {"open", "stage"} else {"event"} if action == "update" else set()
+    if action == "done":
+        optional = {"pushed", "blocked"}
     if role == "reviewer" and action in {"open", "stage"}:
         optional.add("author_route")
     if role == "reviewer" and action == "replace":
@@ -48,6 +55,13 @@ def lease_arguments(body):
         raise APIError(400, "Unexpected or missing lease fields")
     if "same_model_fallback" in body and type(body["same_model_fallback"]) is not bool:
         raise APIError(400, "Expected a boolean same_model_fallback")
+    if action == "done":
+        for key in body.keys() - {"action", "role"}:
+            require_text(body[key], key)
+        if (role != "coder" or len(body.keys() & optional) != 1 or not body["branch"].startswith("task/")
+                or not PurePosixPath(body["worktree"]).is_absolute()
+                or "pushed" in body and not COMMIT.fullmatch(body["pushed"])):
+            raise APIError(400, "Expected a coder task branch, worktree and either a full pushed SHA or blocker")
     for key in required & (OWNER_FIELDS | {"stage"}):
         require_text(body[key], key)
     if body.get("commit") is not None:
@@ -123,6 +137,8 @@ def write_lease(tracking, repo, number, body):
     action, role = lease_arguments(body)
     if action == "open":
         tracking.issue(repo, number, comments=False)
+    if action == "done":
+        validate_round_head(tracking, repo, number, body)
     with tracking.lease_locks[repo]:
         with open_project(project.database) as store:
             try:
@@ -138,7 +154,28 @@ def write_lease(tracking, repo, number, body):
         )
     if action == "ask":
         return {"question": body["question"], "open": result}
+    if action == "done":
+        if tracking.accounts is not None:
+            tracking.accounts.request_check("loop")
+        return {"completed": True}
     return next((row for row in rows if row["issue"] == number and row["role"] == role), None)
+
+
+def validate_round_head(tracking, repo, number, body):
+    sample = tracking.issue(repo, number, comments=False)
+    row = sample.get("data")
+    if sample.get("stale") or not isinstance(row, dict):
+        raise APIError(503, "Ticket state unavailable")
+    ticket, info = read_ticket(row)
+    if not ticket.open or info.branch != body["branch"]:
+        raise APIError(409, "The branch does not match the open ticket")
+    if sha := body.get("pushed"):
+        try:
+            head = GitHub().branch_head(repo, info.branch)
+        except GitHubError as error:
+            raise APIError(503, "Remote head unavailable") from error
+        if head != sha:
+            raise APIError(409, "The pushed SHA is not the remote task branch head")
 
 
 def apply_lease(store, repo, number, role, action, body):
@@ -159,6 +196,12 @@ def apply_lease(store, repo, number, role, action, body):
                 raise
         return
     owner = {key: body[key] for key in OWNER_FIELDS}
+    if action == "done":
+        try:
+            return store.complete_round(repo, number, branch=body["branch"], worktree=body["worktree"],
+                                        pushed=body.get("pushed"), blocked=body.get("blocked"), **owner)
+        except RoundConflict as error:
+            raise APIError(409, str(error)) from error
     if action == "asked":
         if not store.finish_owned_question(body["question"], number, role, owner["dispatch"], owner["terminal"],
                                            body["sent"]):

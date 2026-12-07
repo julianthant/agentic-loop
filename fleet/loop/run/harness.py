@@ -2,6 +2,7 @@ from functools import partial
 
 from fleet.loop.decide import DEAD_AGE, PROMPT_AGE
 from fleet.loop.decide.liveness import liveness_action
+from fleet.loop.run.custody import GONE
 from fleet.orca.adapter import OrcaError
 from fleet.orca.harness import read_harness
 from fleet.store import lease_activity, open_project
@@ -19,7 +20,15 @@ def observations(project, leases, orcas, down, accounts, clock):
 
 
 def observe(orca, project, lease, accounts, clock):
-    harness = read_harness(orca.worker_state(lease.session.dispatch, terminal=lease.session.terminal), clock())
+    try:
+        result = orca.worker_state(lease.session.dispatch, terminal=lease.session.terminal)
+    except OrcaError as error:
+        with open_project(project.database) as store:
+            state = store.ticket_round(project.repository, lease.issue)
+        if error.code not in GONE or lease.role != "coder" or not state or state.state != "coding":
+            raise
+        result = {"projection": {"liveness": {"verdict": "exited"}}}
+    harness = read_harness(result, clock())
     now = harness["observed_at"]
     dead = lease_activity(harness, now) == "dead"
     with open_project(project.database) as store:

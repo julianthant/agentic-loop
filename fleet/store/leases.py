@@ -9,6 +9,7 @@ from . import events
 from .activity import lease_occupied
 from .lease_rows import AccountAgentMismatch, Lease, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch
 from .questions import QuestionLeases
+from .tickets import TicketRounds
 
 CREATE_LEASES = """
 CREATE TABLE leases (
@@ -31,7 +32,7 @@ CREATE TABLE leases (
 MANAGED_HARNESS = '{"managed":true}'
 
 
-class ProjectStore(QuestionLeases):
+class ProjectStore(QuestionLeases, TicketRounds):
     def __init__(self, connection, clock, *, accounts=None):
         self._connection = connection
         self._clock = clock

@@ -50,7 +50,9 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
             return
         with open_project(project.database, accounts=accounts) as store:
             leases = {lease.role: lease for lease in store.list_leases() if lease.issue == number}
-        if jobs.state((repo, "start", number, "coder", 0)) == "running" or any(
+            round_state = store.ticket_round(repo, number)
+        retrying = round_state and jobs.state((repo, "ci_retry", number, "coder", round_state.ci_rounds)) == "running"
+        if retrying or jobs.state((repo, "start", number, "coder", 0)) == "running" or any(
             jobs.state((repo, "restart", number, lease.role, lease.restarts + 1)) == "running"
             for lease in leases.values()
         ):
@@ -59,6 +61,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
         if not leases and key not in pending and not needs_finish(row):
             with open_project(project.database, accounts=accounts) as store:
                 forget_coder_sessions(store, [number])
+                store.forget_ticket_round(repo, number)
             return
         hosts = pending.setdefault(key, set(project.hosts))
         ticket, _ = read_ticket(row)
@@ -71,6 +74,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
             if any(lease.issue == number for lease in store.list_leases()):
                 return
             forget_coder_sessions(store, [number])
+            store.forget_ticket_round(repo, number)
     pull = row.get("pull_request") or {}
     if merged(pull):
         try:

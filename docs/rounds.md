@@ -10,6 +10,9 @@ The loop reads task CI for that SHA and branch. Green CI leaves the ticket
 ready for a later review step. Red CI starts another coder on the same tier
 in the same worktree and includes the progress note and failed job errors in
 the brief. Three red rounds on the tier put the ticket on the decision list.
+Other completed runs that cannot clear CI, such as a cancelled run, put the
+ticket on the decision list immediately. An explicit `fleet release` discards
+the saved round and requeues the ticket.
 
 Run `fleet done --blocked <reason>` to end the session and put the reason on
 the decision list. A coder whose session disappears before `fleet done` can

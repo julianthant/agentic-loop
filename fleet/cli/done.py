@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fleet.cli.track import TrackingError, _text, api, session_arguments
 from fleet.github.checkout import git
+from fleet.github.tickets import task_branch_problem
 from fleet.orca import Orca, OrcaError
 from fleet.store.authors import COMMIT
 
@@ -34,7 +35,8 @@ def run(args):
     try:
         worktree = current_worktree()
         code, ref = git(worktree, "symbolic-ref", "--quiet", "HEAD")
-        if code or not ref.startswith("refs/heads/task/"):
+        branch = ref.removeprefix("refs/heads/")
+        if code or task_branch_problem(branch):
             return fail("run from the ticket's task branch")
         if args.pushed:
             project = os.environ.get("FLEET_PROJECT")
@@ -44,7 +46,7 @@ def run(args):
             if not re.search(rf"\b{args.pushed}\b", progress.read_text(encoding="utf-8")):
                 return fail(f"progress.md must name pushed commit {args.pushed}")
         outcome = {"pushed": args.pushed} if args.pushed else {"blocked": args.blocked}
-        api("leases", {"action": "done", "role": "coder", "branch": ref.removeprefix("refs/heads/"),
+        api("leases", {"action": "done", "role": "coder", "branch": branch,
                        "worktree": str(worktree), **owner, **outcome}, repo=args.repo, number=args.issue, timeout=75)
         print(f"fleet done: handed #{args.issue} to the loop", flush=True)
         Orca(timeout=10).close_terminal(owner["terminal"])

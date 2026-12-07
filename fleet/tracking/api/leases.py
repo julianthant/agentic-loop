@@ -4,6 +4,7 @@ from dataclasses import asdict, fields
 from pathlib import PurePosixPath
 
 from fleet.github.client import GitHub, GitHubError
+from fleet.github.tickets import task_branch_problem
 from fleet.loop.run.inputs import read_ticket
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
                          valid_route, validate_lease_event, write_head_author)
@@ -58,7 +59,7 @@ def lease_arguments(body):
     if action == "done":
         for key in body.keys() - {"action", "role"}:
             require_text(body[key], key)
-        if (role != "coder" or len(body.keys() & optional) != 1 or not body["branch"].startswith("task/")
+        if (role != "coder" or len(body.keys() & optional) != 1 or task_branch_problem(body["branch"])
                 or not PurePosixPath(body["worktree"]).is_absolute()
                 or "pushed" in body and not COMMIT.fullmatch(body["pushed"])):
             raise APIError(400, "Expected a coder task branch, worktree and either a full pushed SHA or blocker")
@@ -162,7 +163,7 @@ def write_lease(tracking, repo, number, body):
 
 
 def validate_round_head(tracking, repo, number, body):
-    sample = tracking.issue(repo, number, comments=False)
+    sample = tracking.issue(repo, number, comments=False, fresh=True)
     row = sample.get("data")
     if sample.get("stale") or not isinstance(row, dict):
         raise APIError(503, "Ticket state unavailable")

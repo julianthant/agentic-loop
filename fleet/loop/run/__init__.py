@@ -254,9 +254,16 @@ class Loop:
             info = infos.get(lease.issue)
             if lease.issue in switching or info and (not tickets[lease.issue].open or held_or_nonwork(tickets[lease.issue])):
                 continue
-            if lease.role == "coder" and info and tickets[lease.issue].open and info.status == "Todo":
-                key = (project.repository, "card", lease.issue, "coder", lease.restarts)
+            round_state = states.get(lease.issue)
+            if lease.role == "coder" and info and round_state and round_state.state == "coding":
+                work = (partial(rounds.reconcile_card, self.tracking, project, lease.issue, lease.session)
+                        if rounds.card_updates(tickets[lease.issue], info, lease) else None)
+            elif lease.role == "coder" and info and info.status == "Todo":
                 work = partial(actions.write_lease_card, self.tracking, project, lease.issue, lease.session.route)
+            else:
+                work = None
+            if work is not None:
+                key = (project.repository, "card", lease.issue, "coder", lease.restarts)
                 records.append({"repository": project.repository, "issue": lease.issue, "role": "coder",
                                 "kind": "card", "attempt": lease.restarts, "tier": lease.session.tier,
                                 "state": self._submit(key, work)})

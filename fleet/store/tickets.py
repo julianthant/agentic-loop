@@ -73,6 +73,12 @@ class TicketRounds:
                 raise LeaseNotFound(f"No coder lease for issue {issue}.")
             if (owner["dispatch"], owner["terminal"]) != (dispatch, terminal) or owner["stage"] == "Releasing":
                 raise SessionMismatch(f"This session cannot end the coder round for issue {issue}.")
+            release = self.release_operation(issue)
+            if release and any(
+                target["role"] == "coder" and (target["session"]["dispatch"], target["session"]["terminal"])
+                == (dispatch, terminal) for target in release["targets"]
+            ):
+                raise RoundConflict("This coder round is being released.")
             if previous and pushed and previous.head_sha == pushed:
                 raise RoundConflict("A new coding round must push a new head before handing off CI.")
             if self._connection.execute("SELECT 1 FROM leases WHERE issue = ? AND role != 'coder'", (issue,)).fetchone():
@@ -89,14 +95,14 @@ class TicketRounds:
         return (self.ticket_round(*current.key) == current and not self._connection.execute(
             "SELECT 1 FROM leases WHERE repository = ? AND issue = ?", current.key).fetchone())
 
-    def settle_round_ci(self, current, state, *, notes=None):
+    def settle_round_ci(self, current, state, *, notes=None, blocked=None):
         with self._transaction(immediate=True):
             if current.state != "ci_pending" or not self.match_unleased_round(current):
                 return False
             self._connection.execute(
-                "UPDATE tickets SET state = ?, ci_rounds = ci_rounds + ?, updated_at = ?, notes = ? "
+                "UPDATE tickets SET state = ?, ci_rounds = ci_rounds + ?, updated_at = ?, notes = ?, blocked = ? "
                 "WHERE repository = ? AND issue = ?",
-                (state, int(state == "ci_failed"), self._clock(), notes, *current.key),
+                (state, int(state == "ci_failed" and blocked is None), self._clock(), notes, blocked, *current.key),
             )
             return True
 

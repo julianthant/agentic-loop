@@ -224,6 +224,13 @@ class CodingRoundsTest(LoopCase):
         self.check()
         self.assertEqual((self.ticket().state, self.leases(), self.starts()), ("ci_green", [], []))
 
+    def test_feasibility_ticket_can_hand_off_a_blocker(self):
+        self.poller.branch = "feasibility/a"
+        self.assertEqual(git(self.worktree, "checkout", "--orphan", self.poller.branch)[0], 0)
+        code, output = self.invoke("--blocked", "Waiting for the dependency owner")
+        self.assertEqual(code, 0, output)
+        self.assertEqual((self.ticket().blocked, self.leases()), ("Waiting for the dependency owner", []))
+
     def test_live_legacy_coder_lease_blocks_loop_ci(self):
         self.push()
         self.open_lease(age=0)

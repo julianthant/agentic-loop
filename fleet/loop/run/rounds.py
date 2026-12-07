@@ -6,6 +6,7 @@ from pathlib import Path
 from fleet.loop.decide import Action, held_or_nonwork
 from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run import actions
+from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.custody import stop_confirmed, stop_reserved_worker
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.orca import OrcaError
@@ -24,7 +25,7 @@ def plan(tickets, states, leases):
         reason = state.blocked
         if state.state == "ci_pending":
             pending.append(state)
-        elif state.state == "ci_failed":
+        elif state.state == "ci_failed" and not reason:
             if state.ci_rounds >= ROUND_LIMIT:
                 reason = f"stuck: {state.ci_rounds} red CI rounds"
             elif not ticket.open_blockers:
@@ -65,16 +66,17 @@ def check_ci(loop, project, state):
     if not run or run.get("status") != "completed":
         return
     conclusion = run.get("conclusion")
+    notes = blocked = None
     if conclusion != "success" and conclusion not in RED:
-        return
-    notes = None
-    if conclusion in RED and state.ci_rounds + 1 < ROUND_LIMIT:
+        reference = run.get("html_url") or f"Actions run {run['id']}"
+        blocked = f"Task CI ended with {conclusion or 'no conclusion'} ({reference}). Resolve CI and requeue the ticket."
+    elif conclusion in RED and state.ci_rounds + 1 < ROUND_LIMIT:
         notes = failed_jobs(loop.tracking, repo, sha, run)
         current = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
         if current != run:
             return
     with open_project(project.database) as store:
-        store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed", notes=notes)
+        store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed", notes=notes, blocked=blocked)
 
 
 def failed_jobs(tracking, repo, sha, run):
@@ -97,7 +99,7 @@ def failed_jobs(tracking, repo, sha, run):
 
 
 def request_key(state):
-    return f"fleet:{state.repository}#{state.issue}:ci-retry:{state.tier}:{state.head_sha}:{state.ci_rounds}"
+    return f"fleet:{state.repository}#{state.issue}:ci-retry:{state.dispatch}:{state.head_sha}:{state.ci_rounds}"
 
 
 def start(loop, project, info, seat, action, state):
@@ -114,11 +116,34 @@ def start(loop, project, info, seat, action, state):
     session, base = actions.start_worker(orca, loop.accounts, project, info, seat, action, request, run=loop.run_id,
                                          machine=loop.machine, tracking_url=loop.tracking.url if remote else None,
                                          round_state=state)
-    with open_project(project.database, accounts=loop.machine["accounts"]) as store:
-        owned = store.open_round_lease(state, session, base=base,
-                                       managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES))
+    with advisor_lock(repo, issue):
+        with open_project(project.database, accounts=loop.machine["accounts"]) as store:
+            owned = store.open_round_lease(state, session, base=base,
+                                           managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES))
     if not owned:
         stop_reserved_worker(orca, loop.accounts, request, session.dispatch, session.terminal)
         raise OrcaError("the ticket changed before the coder round could be leased")
-    loop.tracking.write_card(repo, issue, "stage", "Coding")
-    actions.write_lease_card(loop.tracking, project, issue, session.route)
+    reconcile_card(loop.tracking, project, issue, session)
+
+
+def card_updates(ticket, info, lease):
+    fields = (("stage", ticket.agent_state, lease.stage), ("agent", info.agent, lease.session.route),
+              ("status", info.status, "In Progress"))
+    return [(field, expected) for field, current, expected in fields if current != expected]
+
+
+def reconcile_card(tracking, project, issue, session):
+    repo = project.repository
+    with advisor_lock(repo, issue):
+        ticket, info = read_ticket(tracking.fresh_issue(repo, issue))
+        if not ticket.open or held_or_nonwork(ticket):
+            return
+        with open_project(project.database) as store:
+            state = store.ticket_round(repo, issue)
+            if state is None or state.state != "coding":
+                return
+            lease = next((row for row in store.list_leases()
+                          if row.issue == issue and row.role == "coder" and row.session == session), None)
+        if lease is not None:
+            for field, value in card_updates(ticket, info, lease):
+                tracking.write_card(repo, issue, field, value)

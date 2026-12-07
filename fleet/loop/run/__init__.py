@@ -315,17 +315,19 @@ class Loop:
                        run=self.run_id, machine=self.machine,
                        tracking_url=self.tracking.url if host != self.local_host else None)
         return self._submit(key, partial(restart_unless_live, self.orcas[host], project, lease, self.accounts,
-                                         self.clock, work, self.machine["accounts"], self._admit))
+                                         self.clock, work, self.machine["accounts"],
+                                         partial(self._admit, recovery=True)))
 
-    def _admit(self, project, lease, work):
+    def _admit(self, project, lease, work, *, recovery=False):
         return admit(self.orcas.get(self.local_host), self.accounts.path, self.log, self.projects, project, lease, work,
-                     accounts=self.machine["accounts"])
+                     accounts=self.machine["accounts"], recovery=recovery)
 
     def _project(self, lease):
         return next(project for project in self.projects if project.repository == lease.repository)
 
     def _held(self, lease):
-        return waiting_on(lease, self._waiting) and lease.issue not in self._answered.get(lease.repository, ())
+        return (waiting_on(lease, self._waiting)
+                or lease.role == "coder" and lease.issue in self._answered.get(lease.repository, ()))
 
     def _move(self, project, lease, info, reason, seats, accounts, now):
         record = {"repository": project.repository, "issue": lease.issue, "role": lease.role, "kind": "move",

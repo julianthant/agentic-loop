@@ -4,9 +4,11 @@ import json
 import os
 import sys
 from argparse import Namespace
+from contextlib import nullcontext
 from uuid import uuid4
 
 from fleet.cli.lease import _issue_number, update
+from fleet.loop.run.questions import question_lock
 from fleet.orca import Orca, OrcaError
 from fleet.store import StoreError, open_project
 
@@ -34,18 +36,19 @@ def run(args):
         question = f"#{args.issue}: {question}"
     db, dispatch, role = (os.environ.get(name) or None for name in ("FLEET_DB", "FLEET_DISPATCH_ID", "FLEET_ROLE"))
     pending = f"ask:{uuid4()}"
-    if db and dispatch:
-        _registered(db, lambda store: store.open_question(pending, dispatch))
-    try:
-        receipt = Orca(timeout=10).ask(args.sender, question, os.environ.get("FLEET_RUN"))
-    except OrcaError as error:
+    with question_lock(dispatch) if db and dispatch else nullcontext():
+        if db and dispatch and not _registered(db, lambda store: store.open_question(pending, dispatch)):
+            return 1
+        try:
+            receipt = Orca(timeout=10).ask(args.sender, question, os.environ.get("FLEET_RUN"))
+        except OrcaError as error:
+            if db and dispatch:
+                _registered(db, lambda store: store.drop_question(pending))
+            print(f"fleet ask: {error}", file=sys.stderr)
+            return 1
         if db and dispatch:
-            _registered(db, lambda store: store.drop_question(pending))
-        print(f"fleet ask: {error}", file=sys.stderr)
-        return 1
-    if db and dispatch:
-        sent = receipt.get("messageId")
-        _registered(db, lambda store: store.rename_question(pending, sent) if sent else store.drop_question(pending))
+            sent = receipt.get("messageId")
+            _registered(db, lambda store: store.rename_question(pending, sent) if sent else store.drop_question(pending))
     if args.issue and role and dispatch:
         update(Namespace(db=db, issue=args.issue, role=role, event=None))
     print(json.dumps({**receipt, "next": WAIT}))
@@ -58,3 +61,5 @@ def _registered(db, change):
             change(store)
     except StoreError as error:
         print(f"fleet ask: {error}", file=sys.stderr)
+        return False
+    return True

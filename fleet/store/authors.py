@@ -42,6 +42,16 @@ def route_models(route):
     return {route.split("/")[1]} if valid_route(route) else None
 
 
+def legacy_coder_models(routes):
+    excluded = set()
+    for route in routes or ():
+        models = route_models(route)
+        if models is None:
+            return None
+        excluded.update(models)
+    return excluded or None
+
+
 def head_author(sessions, contains):
     sessions = list(sessions or ())
     if not sessions or not all(entry.get("base") for entry in sessions):
@@ -85,18 +95,36 @@ def review_author(store, issue, commit):
     return row["route"] if row else None
 
 
+def reviewer_exclusions(store, issue, commit, coder):
+    if not commit:
+        return None
+    sessions = coder_sessions(store, issue)
+    if sessions:
+        author = review_author(store, issue, commit)
+        if author is None or author != sessions[0]["base"]:
+            return route_models(author)
+    return legacy_coder_models(coder.coder_routes) if coder else None
+
+
 class AuthorMismatch(Exception):
     pass
 
 
 def write_head_author(store, issue, commit, route):
+    if COMMIT.fullmatch(route):
+        sessions = coder_sessions(store, issue)
+        if not sessions or sessions[0]["base"] != route:
+            raise AuthorMismatch("The legacy base must match the oldest recorded coder session")
     store._connection.execute("INSERT INTO head_authors VALUES (?, ?, ?) ON CONFLICT DO NOTHING", (issue, commit, route))
     if (recorded := review_author(store, issue, commit)) != route:
         raise AuthorMismatch(f"{commit[:7]} is already recorded as authored by {recorded}")
 
 
 def stage_reviewed_head(store, issue, stage, commit, route, previously=None):
-    write_head_author(store, issue, commit, route)
+    if route is not None:
+        write_head_author(store, issue, commit, route)
+    elif coder_sessions(store, issue):
+        raise AuthorMismatch("Recorded coder sessions require an author for the reviewed head")
     store._connection.execute(
         'UPDATE leases SET stage = ?, "commit" = ?, updated_at = ?, prompted_at = NULL, '
         "restarts = CASE WHEN restarts = ? THEN restarts + 1 ELSE restarts END WHERE issue = ? AND role = ?",

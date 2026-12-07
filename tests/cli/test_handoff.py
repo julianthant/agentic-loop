@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from fleet.accounts.usage import hold_for_quota
 from fleet.loop.run.actions import worker_start_key
+from fleet.loop.run.custody import stop_confirmed
 from fleet.orca import OrcaError
 from fleet.store import LeaseSession, coder_sessions, open_project, write_head_author
 from fleet.store.accounts import AccountKey, AccountsStore
@@ -148,16 +149,15 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual([(entry["dispatch"], entry["base"]) for entry in sessions],
                          [(first.session.dispatch, "1" * 40), (lease.session.dispatch, "2" * 40)])
 
-    def test_a_handoff_with_an_unconfirmed_stop_records_an_unknown_base(self):
+    def test_an_unconfirmed_stop_keeps_the_incumbent_charged_on_its_full_account(self):
         with patch("fleet.loop.run.actions.worktree_head", return_value="1" * 40):
             first = self.coder()
             self.orca.fail_next("stop_worker", code="runtime_timeout")
             with patch.dict(os.environ, {"FLEET_DISPATCH_ID": "ctx_orchestrator"}):
-                self.assertEqual(self.handoff(dispatch=first.session.dispatch)[0], 0)
+                self.assertEqual(self.handoff(dispatch=first.session.dispatch)[::2], (1, "fleet handoff: no free sessions\n"))
         with open_project(self.database) as store:
-            sessions = coder_sessions(store, 7)
-
-        self.assertEqual([entry["base"] for entry in sessions], ["1" * 40, None])
+            self.assertEqual([entry["base"] for entry in coder_sessions(store, 7)], ["1" * 40])
+        self.assertEqual((len(self.live_workers()), self.leases()[0].session), (1, first.session))
 
     def test_a_goal_first_coder_hands_off_from_its_agent_terminal_with_the_documented_command(self):
         config = self.config / "config.toml"
@@ -173,13 +173,12 @@ class HandoffTest(unittest.TestCase):
         self.orca.terminal_replies = [(0, "{}\n")]
         here = os.getcwd()
         self.addCleanup(os.chdir, here)
-        os.chdir(worker)  # the worker names its handoff relative to its own worktree
+        os.chdir(worker)
         with patch.dict("os.environ", session), patch("sys.argv", ["bin/fleet", "handoff", "--file", "handoff.md"]):
             self.assertEqual(self.fleet("handoff", "--file", "handoff.md")[0], 0)
         relayed = next(fields["argv"] for name, fields in self.orca.calls if name == "terminal_output")
         self.assertEqual(relayed[relayed.index("--file", relayed.index("--file") + 1) + 1],
                          str((worker / "handoff.md").resolve()))
-        # The plain terminal runs in another checkout with none of the session variables.
         os.chdir(self.root)
         def current_head(*_args):
             return 0, "1" * 40 if self.live_workers() else "2" * 40
@@ -246,8 +245,33 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(self.starts()[-1]["title"], "#7 reviewer · opus")
         self.assertIn("reviewer skill", self.starts()[-1]["brief"])
 
+    def test_legacy_reviewer_handoff_excludes_the_coder_model(self):
+        self.coder()
+        with open_project(self.database) as store:
+            with store._connection as connection:
+                connection.execute("DELETE FROM coder_sessions WHERE issue = 7")
+            store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
+                             session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+        code, _, err = self.handoff("reviewer", "ctx_r")
+        self.assertEqual((code, err), (0, ""))
+        reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
+        self.assertEqual(reviewer.session.route, OPUS)
+        self.assertNotEqual(reviewer.session.dispatch, "ctx_r")
+
+    def test_reviewer_handoff_uses_history_for_a_head_from_before_the_oldest_base(self):
+        coder = self.coder()
+        base = "a" * 40
+        with open_project(self.database) as store, store._connection as connection:
+            connection.execute("UPDATE coder_sessions SET base = ? WHERE issue = 7", (base,))
+            write_head_author(store, 7, base, base)
+            store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit=base,
+                             session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, coder.session.tier))
+        self.assertEqual(self.handoff("reviewer", "ctx_r")[0], 0)
+        self.assertEqual(self.starts()[-1]["title"], "#7 reviewer · opus")
+
     def test_reviewer_handoff_takes_an_earlier_coder_model(self):
         coder = self.coder()
+        self.assertTrue(stop_confirmed(self.orca, self.accounts_store(), coder.session.dispatch, coder.session.terminal))
         with open_project(self.database) as store:
             store.replace_session(7, "coder", replace(coder.session, dispatch="ctx_takeover", account="acct-claude",
                                                       route=OPUS))

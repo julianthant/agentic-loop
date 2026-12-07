@@ -2,6 +2,7 @@ import os
 from unittest.mock import patch
 
 from fleet.cli import main
+from fleet.config.machine import DEFAULT_SESSIONS
 from fleet.loop.run import Loop
 
 from .support import LoopCase, quiet_pull, row
@@ -23,6 +24,7 @@ class MachineReloadTest(LoopCase):
             patch("fleet.cli.loop.Orca", return_value=self.orcas["mac"]),
             patch("fleet.cli.loop.TrackingClient", return_value=self.tracking),
             patch("fleet.cli.loop.bind", return_value="run_fleet"),
+            patch("fleet.loop.run.actions.time", self.clock),
             patch.object(Loop, "run", autospec=True, side_effect=run),
         ):
             self.assertEqual(main(["loop", str(self.dir), *args]), 0)
@@ -84,7 +86,9 @@ class MachineReloadTest(LoopCase):
         with patch("fleet.loop.run.check_accounts") as read_usage:
             self.run_checks(checks)
         self.assertEqual([call.args[1]["limits"] for call in read_usage.call_args_list],
-                         [{}, {"acct-mac": {"sessions": 3}}, {"acct-mac": {"sessions": 3}}, {}, {}])
+                         [{"acct-mac": {"sessions": DEFAULT_SESSIONS}}, {"acct-mac": {"sessions": 3}},
+                          {"acct-mac": {"sessions": 3}}, {"acct-mac": {"sessions": DEFAULT_SESSIONS}},
+                          {"acct-mac": {"sessions": DEFAULT_SESSIONS}}])
 
     def test_cli_pause_remains_active_after_config_unpauses(self):
         self.write_config("[loop]\npaused = true\n")

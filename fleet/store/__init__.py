@@ -1,6 +1,7 @@
 import sqlite3
 from contextlib import closing, contextmanager
 from math import isfinite
+from pathlib import Path
 from time import time
 
 from .authors import (
@@ -19,6 +20,7 @@ from .authors import (
 )
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
 from .questions import QUESTIONS_SCHEMA
+from .seats import LEASE_SEAT_SCHEMA, displaced, prior_matches
 
 from .leases import (
     CREATE_LEASES, ProjectStore,
@@ -124,6 +126,46 @@ def validate_lease_event(event):
     raise ValueError("Expected a prompt, stop, or tool lifecycle event with a valid id and start timeout")
 
 
+def read_seat_occupancy(occupant, now, configured, lifetime, databases, candidates, gone=frozenset()):
+    if occupant is not None and occupant[0] not in databases:
+        raise StoreError("tracking does not serve this worker's project")
+    occupied, matched = [], set()
+    for database, leases, origins, moved in served_seats(databases, configured):
+        current = {((database, lease.issue, lease.role), lease.session.dispatch) for lease in leases}
+        matched.update(candidates & current)
+        matched.update(prior_matches(database, {item for item in candidates - current if item[0][0] == database}))
+        held = {lease.session.dispatch for lease in leases}
+        for lease in leases:
+            if lease.session.dispatch not in gone and lease_occupied(lease.harness, lease.updated_at, now, lifetime):
+                account, route = origins.get(lease.session.dispatch, (lease.session.account, lease.session.route))
+                occupied.append((route.split("/")[0], account, route))
+        occupied.extend((route.split("/")[0], account, route) for dispatch, _, _, account, route in moved
+                        if dispatch not in gone and dispatch not in held)
+    return occupied, matched
+
+
+def displaced_workers(databases, configured, gone):
+    moved, held = {}, set()
+    for _, leases, _, rows in served_seats(databases, configured):
+        held.update(lease.session.dispatch for lease in leases)
+        moved.update({dispatch: {"terminal": terminal, "host": host}
+                      for dispatch, terminal, host, _, _ in rows if dispatch not in gone})
+    return {dispatch: known for dispatch, known in moved.items() if dispatch not in held}, held
+
+
+def served_seats(databases, configured):
+    for database in databases:
+        if not Path(database).is_file():
+            raise StoreError("a served project's lease database is unavailable")
+        try:
+            with open_project(database, accounts=configured) as store:
+                leases = store.list_leases()
+            origins, moved = displaced(database)
+        except (StoreError, sqlite3.Error) as error:
+            raise StoreError("a served project's lease database is unreadable") from error
+        yield database, leases, origins, moved
+
+
 @contextmanager
 def open_project(path, *, clock=time, accounts=None):
     try:
@@ -147,7 +189,7 @@ def open_project(path, *, clock=time, accounts=None):
                                    "escalated_at REAL", "tier_started_at REAL"):
                         connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
                 for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA,
-                                  *QUESTIONS_SCHEMA):
+                                  *QUESTIONS_SCHEMA, *LEASE_SEAT_SCHEMA):
                     connection.execute(statement)
                 unconfirmed = connection.execute(
                     """SELECT issue, account, route FROM leases WHERE role = 'coder' AND account != ''

@@ -9,6 +9,7 @@ from fleet.loop.run.jobs import Jobs
 from fleet.orca.fake import FakeOrca
 from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
+from fleet.tracking.api import Project as TrackedProject, Tracking
 
 ROUTE = "codex/gpt-sol/medium"
 MACHINE = {"tiers": {"normal": [ROUTE], "hard": ["claude/opus/medium"]}, "limits": {}, "roles": {},
@@ -86,6 +87,8 @@ class LoopCase(unittest.TestCase):
         self.project = Project(REPO, self.dir, self.dir / "project.sqlite3", "main",
                                {host: f"/checkouts/{host}" for host in self.hosts})
         self.accounts = AccountsStore(self.dir / "accounts.sqlite3")
+        tracking = Tracking({REPO: TrackedProject(self.project.database)}, None, accounts_database=self.accounts.path)
+        tracking.register_projects()
         self.accounts.record_pass({AccountKey(host, "codex", f"acct-{host}"): UsageReading(time(), ())
                                    for host in self.hosts}, now=time())
         self.orcas = {host: FakeOrca() for host in self.hosts}
@@ -111,7 +114,7 @@ class LoopCase(unittest.TestCase):
         with open_project(self.project.database) as store:
             return store.list_leases()
 
-    def open_lease(self, *, host="mac", age, issue=1):
-        session = LeaseSession(f"ctx_old_{issue}", f"term_old_{issue}", host, f"acct-{host}", ROUTE, "normal")
+    def open_lease(self, *, host="mac", age, issue=1, account=None):
+        session = LeaseSession(f"ctx_old_{issue}", f"term_old_{issue}", host, account or f"acct-{host}", ROUTE, "normal")
         with open_project(self.project.database, clock=lambda: self.clock.now - age) as store:
             store.open_lease(issue, "coder", repository=REPO, stage="Coding", session=session)

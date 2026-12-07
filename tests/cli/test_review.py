@@ -14,6 +14,7 @@ from fleet.cli import main
 from fleet.orca import OrcaError
 from fleet.orca.adapter import retry_id
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
+from fleet.tracking.api import Project, Tracking
 
 REPO = "team/project"
 SHA = "a" * 40
@@ -138,6 +139,11 @@ class FakeOrca:
     def stop_worker(self, dispatch, *, terminal=None):
         self.stopped.append(dispatch)
 
+    def worker_state(self, dispatch, timeout=20, *, terminal=None):
+        if dispatch in self.stopped:
+            raise OrcaError("worker-show failed", "dispatch_not_found")
+        return {}
+
     def send_text(self, terminal, text):
         if self.fail_send:
             raise OrcaError("terminal gone")
@@ -160,6 +166,8 @@ class CommandCase(unittest.TestCase):
         config = tempfile.TemporaryDirectory()
         self.addCleanup(config.cleanup)
         self.config = config.name
+        Tracking({REPO: Project(Path(self.config) / "project.sqlite3")}, None,
+                 accounts_database=Path(self.config) / "accounts.sqlite3").register_projects()
         AccountsStore(Path(self.config) / "accounts.sqlite3").record_check(
             "loop_run", {"checked_at": time(), "run": "run_fleet"})
 

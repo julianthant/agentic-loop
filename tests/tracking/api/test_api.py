@@ -232,6 +232,16 @@ class TrackingHTTPTest(TestCase):
         [coder_row] = [row for row in leases if row["role"] == "coder"]
         self.assertEqual(sorted(entry["dispatch"] for entry in coder_row["spawned"]), ["reviewer-dispatch", "successor"])
 
+        without_author = replace | {"dispatch": "successor", "terminal": "successor-terminal", "commit": "c" * 40,
+                                    "session": reviewer, "author_route": None, "previously": 1}
+        self.assertEqual(self.request(url, without_author)[0], 409)
+        with open_project(self.tracking.project("team/project").database) as store, store._connection as connection:
+            connection.execute("DELETE FROM coder_sessions WHERE issue = 7")
+        status, legacy = self.request(url, without_author)
+        self.assertEqual(status, 200)
+        self.assertEqual((legacy["session"], legacy["commit"], legacy["restarts"]), (reviewer, "c" * 40, 2))
+        self.assertIsNone(self.author("c" * 40))
+
     def test_lease_updates_require_the_current_session_and_survive_a_new_reader(self):
         url = "/api/leases?repo=team/project&number=7"
         session = {key: f"sample-{key}" for key in ("dispatch", "terminal", "host", "account", "route", "tier")}

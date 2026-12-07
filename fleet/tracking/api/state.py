@@ -7,6 +7,7 @@ from fleet.config.machine import WSL_HOST
 from fleet.github.cards import CARD_FIELDS, CardFieldError
 from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
+from fleet.store.seats import serve as serve_projects
 
 from .cards import Cards
 from .events import Events
@@ -47,6 +48,14 @@ class Tracking:
         self.card_writer = card_writer
         self.accounts = AccountsStore(accounts_database) if accounts_database is not None else None
         self.decisions = DecisionsStore(accounts_database) if accounts_database is not None else None
+
+    def register_projects(self):
+        if self.accounts is not None:
+            for project in self.projects.values():
+                if not project.database.is_file():
+                    with open_project(project.database):
+                        pass
+            self.accounts.reservations(serve_projects, [project.database for project in self.projects.values()])
 
     def project(self, repo):
         if repo not in self.projects:

@@ -1,6 +1,5 @@
 import json
 from time import time
-from unittest.mock import patch
 
 from fleet.loop.run.actions import read_claim
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
@@ -25,19 +24,6 @@ class ControlsTest(ControlsCase):
         self.assertEqual(self.starts()[0]["title"], "#7 coder · gpt-sol")
         self.assertEqual((self.starts()[0]["run"], self.starts()[0]["account"]), ("run_fleet", "provider-id"))
         self.assertEqual(lease.session.account, "acct-codex")
-
-    def test_a_start_from_an_agent_terminal_reruns_in_a_plain_terminal(self):
-        self.orca.terminal_replies = [(0, '{"issue": 7}\n'), (75, "fleet start: waiting: no seat\n")]
-        with patch.dict("os.environ", {"ORCA_AGENT_LAUNCH_TOKEN": "token"}), \
-                patch("sys.argv", ["bin/fleet", "start", "7", "--route", SOL]):
-            self.assertEqual(self.fleet("start", "7", "--route", SOL), (0, '{"issue": 7}\n', ""))
-            self.assertEqual(self.fleet("start", "7", "--route", SOL), (75, "", "fleet start: waiting: no seat\n"))
-        [(name, fields), _] = self.orca.calls
-        self.assertEqual(name, "terminal_output")
-        # The plain terminal has neither this directory nor this environment, so both travel as arguments.
-        self.assertEqual(fields["argv"][-8:], ["start", "7", "--route", SOL, "--project", str(self.root.resolve()),
-                                              "--tracking", "http://127.0.0.1:8790"])
-        self.assertEqual((self.database.exists(), self.tracking.cards), (False, []))
 
     def test_legacy_tier_lines_start_on_fleet_tiers_and_an_unknown_tier_waits(self):
         self.tracking.rows += [row(9, body="Tier: backend, hard\nBranch: task/c"),

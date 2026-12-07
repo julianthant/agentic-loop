@@ -5,10 +5,12 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from time import time
 
+from fleet.config.machine import DEFAULT_SESSIONS
 from fleet.store import lease_occupied
-from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey, failure_reason, stale_reason
+from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE, AccountKey, failure_reason, stale_reason
 
 LEASE_DEAD_AGE = 15 * 60
+READ_FAILING_AGE = 10 * 60
 WINDOW_NAMES = {"session": "5-hour", "weekly": "weekly"}
 LAST_CALL = {"session": 98, "weekly": 98}
 _FAMILY_ALIASES = {
@@ -61,6 +63,8 @@ def pick_seat(
         (lease.session.route.split("/")[0], lease.session.account, model_family(lease.session.route))
         for lease in live
     )
+    reached = {(lease.session.route.split("/")[0], lease.session.account) for lease in live
+               if lease.session.dispatch == "pending" and lease.started_at == now}
     candidates = [account for account in accounts if host is None or account.key.host == host]
     limits = limits or {}
     reasons = []
@@ -69,7 +73,7 @@ def pick_seat(
             reasons.append(f"{route}: UI requires a Claude route")
             continue
         seat, effective, blockers = _pick_account(
-            route, candidates, sessions, family_sessions, limits, now, blocked_models,
+            route, candidates, sessions, family_sessions, limits, now, blocked_models, reached,
         )
         if seat is not None:
             return SeatPick(effective, seat)
@@ -141,16 +145,20 @@ def _windows_for_family(windows, family):
 
 
 def _availability_blocker(account, route_windows, scoped, now):
-    if account.reason == SIGN_IN_REQUIRED:
-        return SIGN_IN_REQUIRED
+    if account.reason in (SIGN_IN_REQUIRED, UNREACHABLE):
+        return account.reason
     if account.quota_until is not None and now < account.quota_until:
         return "quota hold"
     if account.failure is not None:
         return failure_reason(account.failure)
     if any(window.exhausted(now) for window in route_windows):
         return "quota exhausted"
+    fresh_at = account.fresh_at(now, route_windows)
+    idle_expired = account.confirmed_at is not None and fresh_at != account.confirmed_at
+    if not idle_expired and fresh_at is not None and now - fresh_at > READ_FAILING_AGE:
+        return f"usage read failing: {int((now - fresh_at) // 60)}m"
     if not account.current(now, route_windows):
-        return stale_reason(account.fresh_at(now, route_windows), now)
+        return stale_reason(fresh_at, now)
     if scoped and not route_windows:
         return "usage source unavailable"
     if not account.available:
@@ -161,14 +169,14 @@ def _availability_blocker(account, route_windows, scoped, now):
 
 
 def _session_limit(rule, agent, account_name, family, sessions, family_sessions):
-    limit = rule.get("sessions")
+    limit = rule.get("sessions", DEFAULT_SESSIONS)
     if isinstance(limit, dict):
         cap = next((cap for name, cap in limit.items() if name.casefold() == family), 0)
         return family_sessions[agent, account_name, family], cap
     return len(sessions[agent, account_name]), limit
 
 
-def _pick_account(route, accounts, sessions, family_sessions, limits, now, blocked_models):
+def _pick_account(route, accounts, sessions, family_sessions, limits, now, blocked_models, reached):
     agent = route.split("/")[0]
     free = []
     blockers = []
@@ -201,7 +209,7 @@ def _pick_account(route, accounts, sessions, family_sessions, limits, now, block
             blockers.append(f"{key.account}: one session at {tripped}")
             continue
         count, cap = _session_limit(rule, agent, key.account, family, sessions, family_sessions)
-        if cap is not None and count >= cap:
+        if count >= cap:
             blockers.append("no free sessions")
             continue
         weights = rule.get("weights", {})
@@ -213,11 +221,25 @@ def _pick_account(route, accounts, sessions, family_sessions, limits, now, block
              if window.resets_at is None or now < window.resets_at),
             default=0,
         )
-        free.append((count, used, key, effective))
+        free.append(((agent, key.account) in reached, count, used, key, effective))
     if free:
-        _, _, seat, effective = min(free, key=lambda candidate: candidate[:2])
+        *_, seat, effective = min(free, key=_spread_order)
         return seat, effective, ""
     return None, None, ", ".join(dict.fromkeys(blockers)) or "no configured account"
+
+
+def seat_blocker(account, route, occupied, limits, now):
+    sessions, family_sessions = defaultdict(list), Counter()
+    for agent, name, held in occupied:
+        sessions[agent, name].append(held)
+        family_sessions[agent, name, model_family(held)] += 1
+    seat, _, blockers = _pick_account(route, [account], sessions, family_sessions, limits or {}, now, set(), set())
+    return None if seat else blockers
+
+
+def _spread_order(candidate):
+    reached, count, used = candidate[:3]
+    return reached, (count + 1) / max(100 - used, 1), count, used
 
 
 def _weight(weights, route):

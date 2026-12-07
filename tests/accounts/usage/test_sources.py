@@ -1,7 +1,7 @@
 from unittest import TestCase
 
 from fleet.accounts.usage.sources import OrcaUsage
-from fleet.store.accounts import UsageFailure, UsageReading, UsageWindow
+from fleet.store.accounts import Unreachable, UsageFailure, UsageReading, UsageWindow
 from tests.orca.support import PairedRunner, ok
 
 
@@ -294,3 +294,27 @@ class OrcaUsageTest(TestCase):
                     }}
                     readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
                     self.assertEqual(expected, readings["claude", "acct"])
+
+    def test_a_network_failure_reads_as_unreachable_and_the_newest_observation_wins(self):
+        def failed(at):
+            return {"status": "error", "updatedAt": at,
+                    "error": "account/read failed: workspace routing discovery timed out"}
+
+        def good(at):
+            return {"status": "ok", "updatedAt": at, "session": {"usedPercent": 5, "resetsAt": None}}
+
+        data = {"rateLimits": {"inactiveCodexAccounts": [
+            {"accountId": "down", "rateLimits": failed(15000)},
+            {"accountId": "signed-out", "rateLimits": {"status": "error", "updatedAt": 15000,
+                                                       "error": "Not signed in"}},
+            {"accountId": "cached-ok", "rateLimits": failed(15000)},
+            {"accountId": "cached-ok", "rateLimits": good(12000)},
+            {"accountId": "recovered", "rateLimits": failed(15000)},
+            {"accountId": "recovered", "rateLimits": good(16000)},
+        ]}}
+        machine = {"accounts": {"local_host": "this-machine"}}
+        readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
+        self.assertEqual(readings[("codex", "down")], Unreachable(15))
+        self.assertEqual(readings[("codex", "signed-out")], UsageFailure("error"))
+        self.assertEqual(readings[("codex", "cached-ok")], Unreachable(15))
+        self.assertEqual(readings[("codex", "recovered")], UsageReading(16, (UsageWindow("session", 5, None),)))

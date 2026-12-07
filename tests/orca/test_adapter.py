@@ -33,7 +33,7 @@ class CommandLineTest(unittest.TestCase):
             worktree="/work/t1", agent="codex", model="sol", effort="medium",
             brief="Do it", title="#4 coder · sol", request="4-coder-1", run="run_1", account="active",
         )
-        self.assertEqual(started, {"dispatch": "ctx_1", "terminal": "term_agent", "account": "active"})
+        self.assertEqual(started, {"dispatch": "ctx_1", "terminal": "term_agent", "account": "active", "pane": None, "execution_host": None})
         self.assertEqual(runner.calls[0], ["orca", "account", "list", "--json"])
         self.assertEqual(runner.calls[1:], [
             ["orca", "orchestration", "worker-start", "--spec", "Do it", "--worktree", "path:/work/t1",

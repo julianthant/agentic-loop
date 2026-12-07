@@ -1,13 +1,12 @@
 import { OctagonX, RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Heading, cn } from './components/ui.tsx'
-import { loopHealth, redRuns, until, type LoopState, type ProjectInfo, type Run } from './lib/panels.ts'
+import { Heading, Panel as Frame, cn } from './components/ui.tsx'
+import { actionLine, loopMeta, loopNotes, loopHealth, redRuns, until, type LoopState, type ProjectInfo, type Run } from './lib/panels.ts'
 
 const card = 'min-w-0 rounded-xl border bg-card p-5'
 const muted = 'text-xs text-muted-foreground'
 export const headerButton = 'inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-[13px] font-medium transition-colors hover:bg-accent disabled:text-muted-foreground'
 
-// Every panel shows one of: loading, error (with any last good data kept), empty, or its content.
 function Panel({ title, aside, error, loading, empty, children }: {
   title: string; aside?: ReactNode; error?: string; loading: boolean; empty?: string; children: ReactNode
 }) {
@@ -21,7 +20,6 @@ function Panel({ title, aside, error, loading, empty, children }: {
   )
 }
 
-// The loop as one header button: it runs a check now, and it says so only when the loop is down or paused.
 export function LoopButton({ loop, error, now, onCheck }: { loop: LoopState | null; error?: string; now: number; onCheck: () => void }) {
   const health = loopHealth(loop, now)
   const result = loop?.result
@@ -52,3 +50,31 @@ export function CiPanel({ runs, info, error }: { runs: Run[] | undefined; info: 
 }
 
 export const nextRead = (next: number | null | undefined, now: number) => `Next GitHub read ${until(next, now)}`
+
+export function LoopPanel({ loop, error, now }: { loop: LoopState | null; error?: string; now: number }) {
+  const result = loop?.result
+  const notes = result ? loopNotes(result) : []
+  return (
+    <Frame id="h-loop" title="Loop" meta={loopMeta(loop, now)}>
+      {error ? <p role="alert" className="text-sm text-you">Could not load the loop.</p>
+        : !result ? <p role={loop ? undefined : 'status'} className="text-sm text-muted-foreground">{loop ? 'No check has run yet.' : 'Loading the loop…'}</p>
+        : (
+          <div className="grid gap-2 text-sm">
+            {result.actions.length ? (
+              <ul className="grid gap-1">
+                {result.actions.map(actionLine).map((a) => (
+                  <li key={a.key} className="flex flex-wrap gap-x-2">
+                    <a className="hover:underline" href={a.href}>{a.label}</a>
+                    <b className="font-medium">{a.kind}</b>
+                    {a.account && <span className="text-muted-foreground">{a.account}</span>}
+                    <span className="text-muted-foreground">{a.state}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="text-muted-foreground">No actions on the last check</p>}
+            {notes.map((note) => <p key={note} className={muted}>{note}</p>)}
+          </div>
+        )}
+    </Frame>
+  )
+}

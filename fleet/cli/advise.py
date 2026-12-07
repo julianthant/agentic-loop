@@ -16,13 +16,13 @@ from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
 from fleet.loop.escalation import NEXT_TIER, escalations, trusted
-from fleet.loop.run.actions import Seat, launch_worker, worker_request, worker_start_key
+from fleet.loop.run.actions import Seat, launch_worker, stop_reserved_worker, worker_request, worker_start_key
 from fleet.loop.run.advisor import advisor_lock, advisor_paths, read_pending, release_advisor, save_pending
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import ticket_kind
 from fleet.orca import Orca, OrcaError
-from fleet.orca.advisor import git, prepare_checkout, stop_advisor
+from fleet.orca.advisor import git, prepare_checkout
 from fleet.orca.worker_environment import lease_environment
 from fleet.store import lease_occupied
 from fleet.store.accounts import AccountsStore, AccountsStoreError
@@ -112,7 +112,8 @@ def advise(args, owner):
     store = AccountsStore(config_dir() / "accounts.sqlite3")
     session = pending and pending.get("session")
     if session and session["route"].split("/")[1] in excluded_models:
-        stop_advisor(Orca(timeout=10), session["dispatch"], session["terminal"])
+        if not stop_reserved_worker(Orca(timeout=10), store, pending["key"], session["dispatch"], session["terminal"]):
+            return fail("Orca has not confirmed the excluded advisor stopped, so its seat stays held; retry later")
         session = None
         del pending["session"]
         pending["key"] = advisor_key(repo, number)

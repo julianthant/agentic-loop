@@ -9,6 +9,8 @@ from fleet.config.project import ConfigError, load_project
 from fleet.config.roadmap import create_roadmap
 from fleet.github.cards import CardWriter
 from fleet.orca import Orca
+from fleet.store import StoreError
+from fleet.store.accounts import AccountsStoreError
 from fleet.tracking.api import Project, Tracking, make_server
 from fleet.tracking.poller import GitHubTransport, Poller
 from fleet.tracking.supervise import Supervisor
@@ -62,6 +64,7 @@ def serve(args):
                             test_slot_cap=machine["hosts"].get(WSL_HOST, {}).get("test_slots", 0))
         with make_server((args.bind, args.port), tracking, token=os.environ.get("FLEET_API_TOKEN"),
                          host_names=args.host_name) as server:
+            tracking.register_projects()
             stop = Event()
             worker = Thread(target=poller.run, args=(stop,), daemon=True)
             roots = [str(root.resolve()) for root in args.roots]
@@ -81,7 +84,7 @@ def serve(args):
                 worker.join(timeout=10)
                 if supervisor_worker.ident is not None:
                     supervisor_worker.join()
-    except (ConfigError, OSError, ValueError, OverflowError) as error:
+    except (AccountsStoreError, ConfigError, OSError, StoreError, ValueError, OverflowError) as error:
         print(f"fleet serve: {error}", file=sys.stderr)
         return 1
     return 0

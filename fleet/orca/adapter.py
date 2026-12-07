@@ -245,7 +245,8 @@ class Orca:
                         observed = receipt.get("accountId") or self._active_account(agent)
                 except (OrcaError, OSError):
                     observed = None
-                return {"dispatch": receipt["dispatchId"], "terminal": terminal, "account": observed}
+                return {"dispatch": receipt["dispatchId"], "terminal": terminal, "account": observed,
+                        "pane": receipt.get("paneKey"), "execution_host": receipt.get("executionHostId")}
             finally:
                 restore_selection(lock, self._select_account)
 

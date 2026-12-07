@@ -10,6 +10,7 @@ from fleet.cli import main
 from fleet.orca.fake import FakeOrca
 from fleet.store import open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
+from fleet.tracking.api import Project, Tracking
 from tests.loop.run.support import FakeTracking, row
 
 REPO = "example-org/example-app"
@@ -45,6 +46,17 @@ acct-codex = {{ sessions = 1 }}
 """
 
 
+class ProvableOrca(FakeOrca):
+    def start_worker(self, **fields):
+        return super().start_worker(**fields) | {"pane": "pane-1", "execution_host": "host-a"}
+
+    def call(self, *args, **_):
+        if args[:2] != ("terminal", "close"):
+            raise AttributeError("call")
+        self.close_terminal(args[3])
+        return {}
+
+
 class ControlsCase(unittest.TestCase):
     def setUp(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -64,7 +76,9 @@ class ControlsCase(unittest.TestCase):
             {AccountKey("mac", agent, f"acct-{agent}"): UsageReading(time(), ()) for agent in ("codex", "claude")},
             now=time())
         self.database = self.root / "roadmap" / "project.sqlite3"
-        self.orca = FakeOrca()
+        self.database.parent.mkdir()
+        Tracking({REPO: Project(self.database)}, None, accounts_database=self.accounts.path).register_projects()
+        self.orca = ProvableOrca()
         self.tracking = FakeTracking([row(7), row(8, body="Tier: hard\nKind: backend\nBranch: task/b")])
         self.enterContext(patch.dict("os.environ", {"FLEET_CONFIG_DIR": str(config), "ORCA_AGENT_LAUNCH_TOKEN": ""}))
         self.orcas, self.targets = {"local": self.orca}, []
@@ -75,14 +89,13 @@ class ControlsCase(unittest.TestCase):
         self.enterContext(patch("fleet.cli.handoff.check_accounts", self.read_usage))
 
     def read_usage(self, store, machine):
-        """Stands in for the just-in-time Orca read: records what Orca shows now, if a test set it."""
         self.reads.append(time())
         if getattr(self, "orca_shows", None):
             store.record_pass({key: UsageReading(time(), windows) for key, windows in self.orca_shows.items()}, now=time())
 
     def orca_at(self, **target):
         self.targets.append(target)
-        orca = self.orcas.setdefault(target["environment"], FakeOrca())
+        orca = self.orcas.setdefault(target["environment"], ProvableOrca())
         orca.coordinator = target.get("coordinator")
         return orca
 

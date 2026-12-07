@@ -6,12 +6,11 @@ import { remaining, strays, type Row } from './lib/model.ts'
 import { build, type Model } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
 import { decisions, span } from './lib/panels.ts'
-import { CiPanel, LoopButton, nextRead } from './panels.tsx'
+import { CiPanel, LoopButton, LoopPanel, nextRead } from './panels.tsx'
 import { UsageButton } from './usage.tsx'
 
 const link = (row: Row) => (row.html_url ? <a className="hover:underline" href={row.html_url}>#{row.number}</a> : <>#{row.number}</>)
 
-// The status strip: open tickets by state with the graph's marks, then progress and strays.
 function Counts({ m, open, lost }: { m: Model; open: number; lost: number }) {
   const stat = (mark: ReactNode, n: number, label: string, warn = false) => (
     <li className={cn('flex items-center gap-2 px-4 py-2.5', warn && n > 0 && 'text-you')}>
@@ -33,7 +32,6 @@ function Counts({ m, open, lost }: { m: Model; open: number; lost: number }) {
   )
 }
 
-// The cockpit shows every panel at lg (1024px) and up; below it the page splits into tabs.
 const WIDE = '(min-width: 64rem)'
 function useWide() {
   const [wide, setWide] = useState(() => matchMedia(WIDE).matches)
@@ -97,20 +95,23 @@ export default function App() {
       {error && <p role="alert" className="rounded-xl border border-you/50 bg-you-bg/30 p-4 text-sm">Could not load the roadmap. {error}</p>}
       {!repo && !error && <p role="status" className="text-sm text-muted-foreground">Loading the roadmap…</p>}
       {repo && !m && <p role={errors.issues ? 'alert' : 'status'} className="text-sm text-muted-foreground">{errors.issues ? `Could not load issues. ${errors.issues}` : 'Loading issues…'}</p>}
-      <Panel id="h-test-slots" title="WSL test slots" meta={store.testSlots ? `${store.testSlots.holders.length} / ${store.testSlots.capacity} in use` : undefined}>
-        {errors['test-slots'] ? <p role="alert" className="text-sm text-you">Could not load WSL test slots.</p>
-          : !store.testSlots ? <p role="status" className="text-sm text-muted-foreground">Loading test slots…</p>
-          : store.testSlots.holders.length > 0 ? (
-            <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-              {store.testSlots.holders.map((slot) => (
-                <li key={`${slot.repository}#${slot.issue}`}>
-                  <a className="hover:underline" href={`https://github.com/${slot.repository}/issues/${slot.issue}`}>{slot.repository}#{slot.issue}</a>
-                  <span className="ml-2 tabular-nums text-muted-foreground">{span(now - slot.taken_at)}</span>
-                </li>
-              ))}
-            </ul>
-          ) : <p className="text-sm text-muted-foreground">{store.testSlots.capacity ? 'No slots in use.' : 'WSL testing is disabled.'}</p>}
-      </Panel>
+      <div className="grid gap-4 md:grid-cols-2">
+        <Panel id="h-test-slots" title="WSL test slots" meta={store.testSlots ? `${store.testSlots.holders.length} / ${store.testSlots.capacity} in use` : undefined}>
+          {errors['test-slots'] ? <p role="alert" className="text-sm text-you">Could not load WSL test slots.</p>
+            : !store.testSlots ? <p role="status" className="text-sm text-muted-foreground">Loading test slots…</p>
+            : store.testSlots.holders.length > 0 ? (
+              <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+                {store.testSlots.holders.map((slot) => (
+                  <li key={`${slot.repository}#${slot.issue}`}>
+                    <a className="hover:underline" href={`https://github.com/${slot.repository}/issues/${slot.issue}`}>{slot.repository}#{slot.issue}</a>
+                    <span className="ml-2 tabular-nums text-muted-foreground">{span(now - slot.taken_at)}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="text-sm text-muted-foreground">{store.testSlots.capacity ? 'No slots in use.' : 'WSL testing is disabled.'}</p>}
+        </Panel>
+        <LoopPanel loop={store.loop} error={errors.loop} now={now} />
+      </div>
       {repo && (
         <>
           <CiPanel runs={store.runs[repo]} info={info[repo]} error={errors.runs} />

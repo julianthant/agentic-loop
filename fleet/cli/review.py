@@ -17,7 +17,8 @@ from fleet.github.checkout import git
 from fleet.github.client import GitHubError
 from fleet.github.tickets import TASK_BRANCHES, task_branch_problem
 from fleet.loop.escalation import trusted
-from fleet.loop.run.actions import Seat, launch_worker, note_worker_refusal, worker_request, worker_start_key
+from fleet.loop.run.actions import (Seat, launch_worker, note_worker_refusal, saved_seat, worker_request,
+                                    worker_start_key)
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import _branch, ticket_kind
@@ -30,11 +31,12 @@ from fleet.orca.launch import launched
 from fleet.store import Lease, LeaseSession, head_author, lease_occupied, route_models
 from fleet.orca.worker_environment import lease_environment
 from fleet.store.accounts import AccountsStore, AccountsStoreError
+from fleet.store.authors import legacy_coder_models
 
 SHA = re.compile(r"[0-9a-f]{40}")
 UNAUTHORED = ("no recorded coder session of #{number} can be shown to have authored {commit}: a session's starting "
-              "HEAD is missing, Git cannot compare it, or {commit} predates every recorded session; the review waits "
-              "for a head pushed by a session whose start was recorded")
+              "HEAD is missing, Git cannot compare it, the recorded ancestry disagrees, or coder route history "
+              "is unavailable")
 
 
 def add_parser(verbs):
@@ -92,8 +94,14 @@ def review(args, owner):
         return 0
     if "coder_sessions" not in issue:
         return fail(f"tracking does not record who authored #{number}'s heads; update it before starting a reviewer")
-    author = head_author(issue["coder_sessions"], lambda base: contains(base, commit))
-    excluded_models = route_models(author)
+    sessions = issue["coder_sessions"]
+    author = head_author(sessions, lambda base: contains(base, commit))
+    base = sessions[0].get("base") if sessions else None
+    legacy_base = base if author is None and base and contains(base, commit) is True else None
+    legacy = sessions == [] or legacy_base is not None
+    excluded_models = legacy_coder_models(coder.get("coder_routes")) if legacy else route_models(author)
+    attribution = {"legacy_base": legacy_base} if legacy_base else {"author_route": author}
+    receipt = author or legacy_base
     if excluded_models is None:
         return fail(UNAUTHORED.format(number=number, commit=commit[:7]))
 
@@ -116,57 +124,64 @@ def review(args, owner):
             old = None
         elif lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE):
             pending = store.check_state(pending_key)["result"] or {}
-            if old["commit"] == commit and pending.get("review") == [dispatch, terminal, commit, author]:
+            if (old["commit"] == commit and pending.get("review") == [dispatch, terminal, commit, receipt]
+                    and old["session"]["route"].split("/")[1] not in excluded_models):
                 store.record_check(pending_key, {"checked_at": time()})
                 print(f"#{number} reviewer already started for {commit[:7]} ({dispatch})")
                 return 0
             return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
-    check_accounts(store, machine)  # the pick uses Orca's usage as of now
-    now = time()
-    seat = pick_seat(
-        tier, kind, "reviewer", machine["tiers"], seatable(store.list_accounts(now=now), machine),
-        [lease(row) for p in projects for row in api("leases", repo=p["repository"])], now=now,
-        limits=machine["limits"], host=coder["session"]["host"], excluded_models=excluded_models,
-    )
-    if seat.route is None:
-        return fail("no free reviewer route: " + "; ".join(seat.wait_reasons))
-
-    seat = Seat(seat.account.host, seat.account.account, seat.route, tier)
     attempt = old["restarts"] + 1 if old else 0
     epoch = f":after:{retired['dispatch']}" if retired else ""
+    request = f"fleet:{repo}#{number}:reviewer:{commit}:{attempt}{epoch}"
+    retire_settled_start(orca, store, request)
+    if not (seat := saved_seat(store, request)):
+        check_accounts(store, machine)
+        now = time()
+        pick = pick_seat(
+            tier, kind, "reviewer", machine["tiers"], seatable(store.list_accounts(now=now), machine),
+            [lease(row) for p in projects for row in api("leases", repo=p["repository"])], now=now,
+            limits=machine["limits"], host=coder["session"]["host"], excluded_models=excluded_models,
+        )
+        if pick.route is None:
+            return fail("no free reviewer route: " + "; ".join(pick.wait_reasons))
+        seat = Seat(pick.account.host, pick.account.account, pick.route, tier)
     started = start_reviewer(
         orca, store, machine, seat, run=require_run(store), worktree=str(worktree()), excluded_models=excluded_models,
         brief=brief(repo, number, commit, args.db), title=f"#{number} reviewer",
-        environment=lease_environment(repo, number, "reviewer", args.db),
-        request=f"fleet:{repo}#{number}:reviewer:{commit}:{attempt}{epoch}",
+        environment=lease_environment(repo, number, "reviewer", args.db), request=request,
     )
     session = asdict(started)
-    store.record_check(pending_key, {"review": [session["dispatch"], session["terminal"], commit, author],
+    store.record_check(pending_key, {"review": [session["dispatch"], session["terminal"], commit, receipt],
                                      "checked_at": time()})
     if old is None:
         api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
-                       "author_route": author, "session": session, "spawned_by": owner}, **where)
+                       "session": session, "spawned_by": owner,
+                       **(attribution if receipt else {})}, **where)
     else:
         api("leases", {"action": "replace", "role": "reviewer", **{key: old["session"][key] for key in owner},
                        "session": session, "spawned_by": owner, "previously": old["restarts"], "stage": "Reviewing",
-                       "commit": commit, "author_route": author}, **where)
+                       "commit": commit, **attribution}, **where)
     store.record_check(pending_key, {"checked_at": time()})
     model = started.route.split("/")[1]
     print(f"#{number} reviewer · {model} started for {commit[:7]} ({session['dispatch']})")
     return 0
 
 
-def start_reviewer(orca, store, machine, seat, *, request, **launch):
+def retire_settled_start(orca, store, request):
     issued = worker_request(store, request)
-    saved = store.check_state(worker_start_key(issued))["result"]
-    if saved and settled_worker_start(orca, retry_id(issued)):
-        note_worker_refusal(store, request)
+    if store.check_state(worker_start_key(issued))["result"] and settled_worker_start(orca, retry_id(issued)):
+        note_worker_refusal(store, request, issued)
+
+
+def start_reviewer(orca, store, machine, seat, *, request, **launch):
+    retire_settled_start(orca, store, request)
     try:
         return launch_worker(orca, store, machine, seat, request=request, **launch)
     except OrcaError as error:
-        if error.code != "request_mismatch" or not settled_worker_start(orca, retry_id(worker_request(store, request))):
+        failed = getattr(error, "fleet_issued", None)
+        if error.code != "request_mismatch" or not failed or not settled_worker_start(orca, retry_id(failed)):
             raise
-        note_worker_refusal(store, request)
+        note_worker_refusal(store, request, failed)
         return launch_worker(orca, store, machine, seat, request=request, **launch)
 
 

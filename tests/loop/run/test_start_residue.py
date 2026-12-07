@@ -1,0 +1,37 @@
+from unittest.mock import patch
+
+from fleet.orca import OrcaError
+from fleet.store.accounts import AccountKey, UsageReading
+
+from .support import LoopCase
+
+
+class StartResidueTest(LoopCase):
+    def test_three_checks_waiting_at_seat_admission_create_no_worktree(self):
+        orca = self.orcas["mac"]
+        with patch.object(self.accounts, "admit", return_value=(None, "no free sessions")) as admit:
+            for delay in (0, 61, 121):
+                self.clock.now += delay
+                self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(self.clock.now, ())},
+                                          now=self.clock.now)
+                self.check()
+        self.assertEqual(admit.call_count, 3)
+        self.assertEqual(orca.worktrees, {})
+        self.assertFalse(any(name == "ensure_worktree" for name, _ in orca.calls))
+        self.assertEqual(self.leases(), [])
+
+    def test_a_refused_start_removes_the_worktree_it_created(self):
+        orca = self.orcas["mac"]
+        failure = OrcaError("worker-start refused")
+        failure.refused = True
+
+        def refuse(*, before_start, **fields):
+            before_start()
+            self.assertIn("task/a", orca.worktrees)
+            raise failure
+
+        with patch.object(orca, "start_worker", refuse):
+            self.check()
+        self.assertEqual(orca.worktrees, {})
+        self.assertEqual(self.leases(), [])
+        self.assertIsNone(self.tracking.rows[0]["card"]["agent"])

@@ -8,8 +8,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.cli import ask
+from fleet.loop.mail import ORCHESTRATOR_TAB
 from fleet.loop.run.harness import restart_unless_live
-from fleet.loop.run.questions import admit, answer_leases
+from fleet.loop.run.questions import admit, answer_leases, mail_job
+from fleet.orca import OrcaError
 from fleet.store import Decision, DecisionsStore, StoreError, open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 from tests.loop.run.support import LoopCase, row
@@ -225,12 +227,65 @@ class QuestionTest(LoopCase):
         [queued] = self.leases()
         self.orca.fail_next("read_mail")
         self.assertEqual(self.admit(queued), (None, []))
-        broken = SimpleNamespace(repository="example-org/broken", database=self.dir)
-        self.orca.inbox = [{"id": "msg_q", "type": "question", "subject": "#1: Merge?", "body": "#1: Merge?",
-                            "from_handle": "dispatch:ctx_other", "payload": json.dumps({"dispatchId": "ctx_other"})}]
-        self.assertEqual(self.admit(queued, [broken, self.project]), (None, []))
         self.assertEqual(self.admit(queued), ("ran", ["ctx_old_1"]))
         self.assertEqual(self.calls("send_text"), [])
+
+    def test_a_question_registration_failure_holds_only_its_sender(self):
+        self.open_lease(age=60)
+        self.open_lease(age=60, issue=2)
+        first, second = self.leases()
+        broken = SimpleNamespace(repository="example-org/broken", database=self.dir)
+        self.orca.inbox = [{"id": "msg_q", "type": "question", "subject": "#1: Merge?", "body": "#1: Merge?",
+                            "from_handle": first.session.terminal}]
+        self.assertEqual(self.admit(second, [broken, self.project]), ("ran", ["ctx_old_2"]))
+        self.assertEqual(self.admit(first, [broken, self.project]), (None, []))
+
+    def test_an_admitted_action_does_not_block_unrelated_mail_or_work(self):
+        self.open_lease(age=60)
+        self.open_lease(age=60, issue=2)
+        first, second = self.leases()
+        admitted, finish = Event(), Event()
+
+        def slow(_):
+            admitted.set()
+            if not finish.wait(15):
+                raise AssertionError("the first worker's action did not finish")
+
+        poll = mail_job(self.orca, self.accounts.path, self.logs.append, [self.project])
+        with ThreadPoolExecutor(2) as executor:
+            action = executor.submit(self.loop._admit, self.project, first, slow)
+            try:
+                self.assertTrue(admitted.wait(5))
+                self.orca.titles["term_orchestrator"] = ORCHESTRATOR_TAB
+                self.orca.inbox = [{"id": "msg_first", "type": "question", "subject": "#1: Merge?",
+                                    "body": "Merge?", "from_handle": first.session.terminal}]
+                self.ask(sender=second.session.dispatch, answer="Continue.", question="msg_second")
+                executor.submit(poll).result(timeout=5)
+                self.assertEqual([reply["message_id"] for reply in self.calls("reply")], ["msg_second"])
+                _, current_second = self.leases()
+                self.assertEqual(executor.submit(self.admit, current_second).result(timeout=5), ("ran", ["ctx_old_2"]))
+                self.assertEqual(self.calls("send_mail"), [])
+            finally:
+                finish.set()
+            action.result(timeout=5)
+
+        poll()
+        self.assertEqual([mail["to"] for mail in self.calls("send_mail")], ["term_orchestrator"])
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.waiting_dispatches(), {first.session.dispatch})
+
+    def test_a_persistent_reply_failure_does_not_block_another_workers_prompt(self):
+        self.open_lease(age=60)
+        self.open_lease(age=60, issue=2)
+        first, second = self.leases()
+        self.ask(sender=f"dispatch:{first.session.dispatch}", answer="Yes, merge it.")
+        with patch.object(self.orca, "reply", side_effect=OrcaError("temporary failure")) as reply:
+            self.assertEqual(self.admit(first), (None, []))
+            self.loop._admit(self.project, second, lambda current: self.orca.send_text(
+                current.session.terminal, "Renew your lease."))
+        self.assertEqual(reply.call_count, 2)
+        self.assertEqual([decision.message_id for decision in self.decisions.list_decisions()], ["msg_q"])
+        self.assertEqual([prompt["terminal"] for prompt in self.calls("send_text")], [second.session.terminal])
 
     def test_a_live_reply_inside_a_queued_dead_harness_restart_keeps_the_session(self):
         self.open_lease(age=3 * 60 * 60)

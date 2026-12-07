@@ -16,6 +16,7 @@ _SIGN_IN_REFUSAL = re.compile(
     r"credit balance is too low|authentication (?:failed|required))\b",
     re.IGNORECASE,
 )
+_PROVIDER_PREFIX = re.compile(r"(?:(?:API|fatal) )?error\b|account/read failed:|refresh failed:", re.IGNORECASE)
 
 
 def sign_in_refused(text, *, screen=False):
@@ -26,16 +27,20 @@ def provider_unreachable(text, *, screen=False):
     return _refused(UNREACHABLE_ERROR, text, screen)
 
 
+def unreachable_line(screen):
+    return _refusal_line(UNREACHABLE_ERROR, screen)
+
+
 def _refused(pattern, text, screen):
-    if not screen:
-        return bool(pattern.search(text))
+    return _refusal_line(pattern, text) is not None if screen else bool(pattern.search(text))
+
+
+def _refusal_line(pattern, text):
     for line in text.splitlines():
-        line = re.sub(r"\x1b\[[0-9;]*m", "", line).lstrip(" │!✗❌■⚠")
-        if pattern.match(line) or (
-            re.match(r"(?:(?:API|fatal) )?error\b", line, re.IGNORECASE) and pattern.search(line)
-        ):
-            return True
-    return False
+        line = re.sub(r"\x1b\[[0-9;]*m", "", line).lstrip(" │!✗❌■⚠").rstrip()
+        if pattern.match(line) or (_PROVIDER_PREFIX.match(line) and pattern.search(line)):
+            return line
+    return None
 
 
 def check_accounts(store, machine, *, read_host=None, now=None):

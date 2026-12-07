@@ -1,6 +1,7 @@
 """Read Orca's account usage snapshot on the host that owns it."""
 
 import re
+from time import time
 
 from fleet.config.machine import orca_target
 from fleet.orca.adapter import Orca, run_command
@@ -24,11 +25,12 @@ class OrcaUsage:
             Orca(runner=self.runner, timeout=20, **orca_target(self.machine, host)).call("account", "list")
         )
         limits = _object(result.get("rateLimits"))
+        probed_at = time()
         candidates = {}
         for key, value in limits.items():
             if _accounts_list_agent(key) is not None:
                 continue
-            evidence = _evidence(value)
+            evidence = _evidence(value, probed_at)
             if evidence is None:
                 continue
             account = _resolve_account(result, limits, key, value)
@@ -41,7 +43,7 @@ class OrcaUsage:
                 continue
             for entry in value:
                 account = _object(entry).get("accountId")
-                evidence = _evidence(_object(entry).get("rateLimits"))
+                evidence = _evidence(_object(entry).get("rateLimits"), probed_at)
                 if isinstance(account, str) and account and evidence is not None:
                     _keep(candidates, agent, account, evidence)
         return {key: reading for key, (_, reading) in candidates.items()}
@@ -136,7 +138,7 @@ def _resolve_account(result, limits, agent, row):
     )
 
 
-def _evidence(raw):
+def _evidence(raw, probed_at):
     row = _object(raw)
     status = row.get("status")
     if not isinstance(status, str) or not status:
@@ -147,12 +149,11 @@ def _evidence(raw):
         return ((0, reading.observed_at, 1), reading) if reading else ((0, 0, 0), UsageFailure("stale-token"))
     if reading is None:
         updated = row.get("updatedAt")
-        if not _number(updated) or not updated:
-            return (1, float("inf"), 0), UsageFailure(_failure_kind(row))
+        observed = updated / 1000 if _number(updated) and updated else None
         error = row.get("error")
         if isinstance(error, str) and UNREACHABLE_ERROR.search(error):
-            return (1, updated / 1000, 0), Unreachable(updated / 1000)
-        return (1, updated / 1000, 0), UsageFailure(_failure_kind(row))
+            return (1, observed or float("inf"), 0), Unreachable(observed or probed_at)
+        return (1, observed or float("inf"), 0), UsageFailure(_failure_kind(row))
     return (1, reading.observed_at, 1), reading
 
 

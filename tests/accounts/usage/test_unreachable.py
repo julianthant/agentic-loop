@@ -1,11 +1,12 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
-from fleet.accounts.usage import check_accounts
+from fleet.accounts.usage import check_accounts, provider_unreachable
 from fleet.accounts.usage.sources import OrcaUsage
 from fleet.store.accounts import AccountKey, AccountsStore, Unreachable, UsageReading, UsageWindow
-from tests.orca.support import ok
+from tests.orca.support import PairedRunner, ok
 
 
 class UnreachableHostTest(TestCase):
@@ -194,3 +195,24 @@ class OrderedOutageTest(TestCase):
         self.assertIsNone(held)
         self.check(170, UsageReading(170, (UsageWindow("session", 5, None),)))
         self.assertEqual(self.reads, [150, 160, 170])
+
+
+class OutageTextTest(TestCase):
+    def test_orca_outage_prefixes_on_a_terminal_line_read_as_unreachable_but_quoted_prose_does_not(self):
+        for line in ("account/read failed: workspace routing discovery timed out",
+                     "\x1b[31m■ Refresh failed: RPC timeout\x1b[0m"):
+            with self.subTest(line=line):
+                self.assertTrue(provider_unreachable(f"working\n{line}\n", screen=True))
+        for line in ('The log said "account/read failed: workspace routing discovery timed out"',
+                     "> Refresh failed: RPC timeout",
+                     "I saw Refresh failed: RPC timeout earlier"):
+            with self.subTest(line=line):
+                self.assertFalse(provider_unreachable(line, screen=True))
+
+    def test_an_undated_structured_timeout_is_unreachable_at_the_probe_time(self):
+        data = {"rateLimits": {"inactiveCodexAccounts": [{"accountId": "down", "rateLimits": {
+            "status": "error", "error": "account/read failed: workspace routing discovery timed out"}}]}}
+        machine = {"accounts": {"local_host": "this-machine"}}
+        with patch("fleet.accounts.usage.sources.time", return_value=4321.0):
+            readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
+        self.assertEqual(readings[("codex", "down")], Unreachable(4321.0))

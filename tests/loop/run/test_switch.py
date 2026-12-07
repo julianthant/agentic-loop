@@ -3,7 +3,7 @@ from json import dumps
 from unittest.mock import patch
 
 from fleet.store import LeaseSession, open_project
-from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
+from fleet.store.accounts import AccountKey, AccountsStoreError, UsageReading, UsageWindow
 
 from .support import MACHINE, REPO, ROUTE, LoopCase, row
 
@@ -76,6 +76,33 @@ class SwitchTest(LoopCase):
         self.check()
         self.assertTrue(self.accounts.list_accounts()[0].available, self.accounts.list_accounts()[0].reason)
         self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+
+    def test_the_same_error_still_visible_under_new_output_does_not_hold_a_recovered_account_again(self):
+        self.seen(**{"acct-mac-2": FULL})
+        self.unreachable_screen()
+        self.check()
+        mac = AccountKey("mac", "codex", "acct-mac")
+        self.accounts.record_pass({mac: UsageReading(self.clock.now + 5, ()),
+                                   AccountKey("mac", "codex", "acct-mac-2"): UsageReading(self.clock.now + 5, ())},
+                                  now=time.time())
+        self.orcas["mac"].screens["term_old_1"] = [*self.orcas["mac"].screens["term_old_1"], "• Working (12s)"]
+        self.clock.now += 61
+        self.check()
+        self.assertTrue(self.accounts.list_accounts()[0].available, self.accounts.list_accounts()[0].reason)
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+
+    def test_an_outage_whose_hold_failed_to_commit_is_taken_on_the_retry(self):
+        self.seen()
+        self.unreachable_screen()
+        failing = patch("fleet.store.accounts._hold_unreachable", side_effect=AccountsStoreError("locked"))
+        with failing, self.assertRaises(AccountsStoreError):
+            self.check()
+        self.assertNotEqual(self.accounts.list_accounts()[0].reason, "unreachable")
+        self.seen()
+        self.clock.now += 61
+        [record] = self.check()["actions"]
+        self.assertEqual(record["kind"], "switch")
+        self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
 
     def test_sign_in_or_billing_refusals_switch_a_new_coder_and_hold_the_seat(self):
         self.tracking.rows = [row(1, status="In Progress")]

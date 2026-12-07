@@ -6,7 +6,7 @@ from pathlib import Path
 from time import time
 
 from fleet.accounts.pick import account_limit, zero_sessions
-from fleet.accounts.usage import hold_for_quota, provider_unreachable, sign_in_refused
+from fleet.accounts.usage import hold_for_quota, provider_unreachable, sign_in_refused, unreachable_line
 from fleet.config.machine import orca_account
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
@@ -244,13 +244,12 @@ def write_lease_card(tracking, project, issue, route):
 
 def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now=time, tracking_url=None):
     old = lease.session
-    stopped = screen_stop(old_orca, lease, accounts) if old_orca is not None else None
+    stopped = screen_stop(old_orca, lease, accounts, now()) if old_orca is not None else None
     if stopped == SIGN_IN_REQUIRED:
         accounts.record_sign_in_hold(account_key(old), now=now())
         if account_key(seat) == account_key(old):
             raise SignInRefused(SIGN_IN_REQUIRED)
     elif stopped == UNREACHABLE:
-        accounts.record_unreachable(account_key(old), at=now())
         if account_key(seat) == account_key(old):
             raise RuntimeError("the chosen account is unreachable; the retry picks another")
     elif stopped:
@@ -279,26 +278,18 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
     return session
 
 
-def screen_stop(orca, lease, accounts):
+def screen_stop(orca, lease, accounts, at):
     try:
         screen = "\n".join(orca.read_tail(lease.session.terminal, lines=LIMIT_LINES))
     except Exception:
         return None
-    if provider_unreachable(screen, screen=True):
-        return UNREACHABLE if new_outage(accounts, lease, screen) else None
+    if line := unreachable_line(screen):
+        occurrence = (f"unreachable_screen:{lease.session.dispatch}", hashlib.sha256(line.encode()).hexdigest())
+        return UNREACHABLE if accounts.record_unreachable(account_key(lease.session), at=at, occurrence=occurrence) \
+            else None
     if sign_in_refused(screen, screen=True):
         return SIGN_IN_REQUIRED
     return "usage-limit stop on the session" if LIMIT_SCREEN.search(screen) else None
-
-
-def new_outage(accounts, lease, screen):
-    kind = f"unreachable_screen:{lease.session.dispatch}"
-    digest = hashlib.sha256(screen.encode()).hexdigest()
-    prior = accounts.check_state(kind)["result"] or {}
-    if prior.get("digest") == digest:
-        return False
-    accounts.record_check(kind, {"digest": digest, "checked_at": max(time(), float(prior.get("checked_at") or 0)) + 1})
-    return True
 
 
 def account_key(session):
@@ -307,12 +298,11 @@ def account_key(session):
 
 def switch_reason(orca, store, lease, account, now, *, dead):
     reason = account and account_limit(account, lease.session.route, now)
-    stopped = screen_stop(orca, lease, store) if not reason and not dead else None
+    stopped = screen_stop(orca, lease, store, now) if not reason and not dead else None
     if stopped == SIGN_IN_REQUIRED:
         store.record_sign_in_hold(account_key(lease.session), now=now)
         return stopped
     if stopped == UNREACHABLE:
-        store.record_unreachable(account_key(lease.session), at=now)
         return stopped
     if stopped and account:
         hold_for_quota(store, account.key, resets_at=now + QUOTA_HOLD, now=now)

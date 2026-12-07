@@ -235,9 +235,18 @@ class AccountsStore:
                 (held, held, *astuple(key)),
             )
 
-    def record_unreachable(self, key, *, at):
+    def record_unreachable(self, key, *, at, occurrence=None):
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if occurrence is not None:
+                _create_checks(connection)
+                kind, digest = occurrence
+                prior = self._check_row(connection, kind)["result"] or {}
+                if prior.get("digest") == digest:
+                    return False
+                _write_check(connection, kind, {"digest": digest, "checked_at": max(at, prior.get("checked_at", at) + 1)})
             _hold_unreachable(connection, astuple(key), at)
+            return True
 
 
 def _create_checks(connection):

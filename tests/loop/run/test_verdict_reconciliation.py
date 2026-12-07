@@ -33,11 +33,13 @@ class VerdictReconciliationTest(VerdictCase):
         orca = self.orcas["mac"]
         launch = orca.start_worker
 
-        def publish_then_launch(**kwargs):
+        def launch_then_publish(**kwargs):
+            started = launch(**kwargs)
             self.thread.append(trusted(f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}"))
-            return launch(**kwargs)
-        with patch.object(orca, "start_worker", side_effect=publish_then_launch):
+            return started
+        with patch.object(orca, "start_worker", side_effect=launch_then_publish):
             self.ticks()
+            self.check()
         self.assertEqual(len([worker for worker in orca.workers if worker["state"] == "stopped"]), 1)
         self.assertEqual((self.ticket().fix_rounds, self.attempt()), (1, None))
         self.assertEqual([lease.role for lease in self.leases()], ["coder"])

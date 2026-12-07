@@ -66,7 +66,7 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
 - `fleet track --state <state> --step <text>` requires lease ownership and writes the lease stage, then
   the card's Agent state and Step through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`).
   The API writes the card on GitHub and streams it to the page. The orchestrator sets the `Needs you`
-  hold through the card API. To request a decision, coders and reviewers keep their stage and use `fleet ask`.
+  hold through the card API, naming the question it waits on. Coders and reviewers request a decision with `fleet ask`.
 - `fleet watch ci <sha>` and `fleet watch -- <command>` open an Orca terminal in the worktree and return.
   The watcher reports when CI completes (green, or red with the failed runs and the two commands below; up
   to 3 hours) or the command exits, naming the terminal with its output. It exits quietly if the session is gone.
@@ -75,7 +75,7 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
   `fleet ci artifact <run> <name> --to <dir>` unzips the run's artifact into a new folder.
 - `fleet ask <question>` sends an issue-prefixed question through Orca and renews the asker's lease.
   The session ends its turn and Orca wakes it with the answer and a reminder to `fleet track`.
-  Local asks register before sending. The loop registers remote asks when it reads the mail.
+  Local asks register in the project store and remote asks through the tracking lease API, both before sending.
   An ended session's answer stays saved until a restart includes it or the successor receives it.
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project
   checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
@@ -181,9 +181,9 @@ environment, so set those in the shell profile.
   the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the change on the lease and any new route on the card, then restarts the coder.
   Changing agents clears the roadmap account until seated. The store rejects a configured account paired with a route for another agent.
-- `fleet release <n> --reason <text>` posts the reason on the issue, releases its advisor (removing its
+- `fleet release <n> --reason <text> --request <id>` posts the reason on the issue, releases its advisor (removing its
   detached checkout first), coder and reviewer sessions, then requeues the card: Step is the reason, Agent
-  state `Queued`, Status `Todo`. The loop starts it again once it is ready.
+  state `Queued`, Status `Todo`, with no hold or leftover claim. Rerunning the same request resumes or replays it.
 - `fleet plan start --issue <n>` starts a planner on `roles.planner`.
 - `fleet audit start` starts one lead on `roles.audit_lead` whose brief names the
   `roles.audit_workers` routes.
@@ -206,7 +206,7 @@ planner start for the same issue, or audit or ticket check on the same UTC day, 
 The loop starts an open Task or Bug in Todo with a milestone, no open blocker, no live lease and
 no over-ceiling file shared with a live ticket. Both the loop and `fleet start` skip other issue types.
 The `later` label and the `Needs you` Agent state hold a ticket. The orchestrator sets `Needs you` via
-the tracking card API. The loop skips held tickets and the roadmap shows them as Held.
+the tracking card API. The loop skips held tickets and the roadmap shows them as Held. A question-linked hold keeps its asker until that asker's `fleet track`.
 The active loop releases the advisor and then the coder on held or non-work issues. Otherwise, it
 acts on the lease's turn and process state. Legacy leases use 10-minute prompt and 15-minute restart thresholds.
 The loop rechecks mail and the lease before waking or replacing a coder. It holds the coder while a question is open.

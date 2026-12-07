@@ -20,6 +20,7 @@ from .checks import check_result
 from .ci_errors import (ARTIFACT_BUDGET_SECONDS, ARTIFACTS_BUDGET_SECONDS, artifact_name, ci_errors, commit_sha,
                         cursor)
 from .events import Observer
+from .holds import card_arguments, write_field
 from .leases import write_lease
 from .state import APIError
 from .test_slots import write_test_slot
@@ -27,7 +28,8 @@ from .test_slots import write_test_slot
 JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
 PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", "ci-errors", "artifact", *JOB_READS}
 QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha", "cursor"},
-           "artifacts": {"repo", "number", "name"}, "events": {"repo", "since", "limit"}}
+           "artifacts": {"repo", "number", "name"}, "events": {"repo", "since", "limit"},
+           "issues": {"repo", "number", "fresh"}}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slots"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
 
@@ -177,10 +179,12 @@ def make_server(address, tracking, *, token=None, host_names=()):
             if route == "test-slots":
                 return self.send_json(write_test_slot(tracking, repo, number, body))
             field, value = body.get("field"), body.get("value")
-            if (body.keys() != {"field", "value"} or not isinstance(field, str) or field not in CARD_FIELDS
+            if (not {"field", "value"} <= body.keys() or not isinstance(field, str) or field not in CARD_FIELDS
                     or value is not None and (not isinstance(value, str) or not 0 < len(value) <= 1024)):
                 raise APIError(400, "Expected a card field and a text value or null")
-            self.send_json(tracking.write_card(repo, number, field, value))
+            field, value, question, owner, release = card_arguments(body)
+            self.send_json(write_field(tracking, repo, number, field, value, question=question, owner=owner,
+                                       release=release))
 
         def stream(self):
             self.send_response(200)
@@ -253,6 +257,10 @@ def make_server(address, tracking, *, token=None, host_names=()):
             if (route in GLOBAL_READS and repo is not None
                     or raw_number is not None and route not in {"issues", "leases", *JOB_READS}):
                 raise APIError(400, "Unexpected repo or number parameter")
+            if "fresh" in params:
+                if route != "issues" or params["fresh"] != "1" or raw_number is None:
+                    raise APIError(400, "Expected fresh=1 with an issue number")
+                return self.send_json(tracking.issue(repo, issue_number(raw_number), fresh=True))
             label = JOB_READS.get(route)
             number = issue_number(raw_number, label or "Issue number") if raw_number is not None or label else None
             self.send_json(tracking.read(route, repo, number))

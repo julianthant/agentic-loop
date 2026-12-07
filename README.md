@@ -74,11 +74,9 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
   command exits, naming the terminal that holds its output. A watcher whose session is gone
   exits quietly.
 - `fleet ask <question>` sends the question to the orchestrator through Orca, prefixed with the
-  issue number, where it is listed for a decision, and renews the asker's lease. The session stays open
-  and ends its turn; Orca wakes it with the answer. While the question is listed, the loop neither prompts
-  nor restarts the asker. A relayed answer renews the lease and tells the session to `fleet track` back to
-  the work it resumes. If the session ended first, the lease keeps the answer and the loop restarts the
-  coder at once from its progress file, with the answer in the brief.
+  issue number, where it is listed for a decision, and renews the asker's lease. The session ends its turn and
+  Orca wakes it with the answer, which tells it to `fleet track` back to its work. If the session ended first,
+  the lease keeps the answer and the loop restarts the coder at once with the answer in the brief.
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project
   checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
   starts the successor in the ticket's worktree on the first free route of the lease's tier (a
@@ -183,10 +181,9 @@ environment, so set those in the shell profile.
   the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the change on the lease and any new route on the card, then restarts the coder.
   Changing agents clears the roadmap account until seated. The store rejects a configured account paired with a route for another agent.
-- `fleet release <n> --reason <text>` posts the reason on the issue, releases its advisor, coder and
-  reviewer sessions, then requeues the card: Step is the reason, Agent state `Queued`, Status `Todo`.
-  The loop starts it again once it is ready; an open blocker keeps it waiting. Advisor release removes
-  the detached checkout before releasing its lease.
+- `fleet release <n> --reason <text>` posts the reason on the issue, releases its advisor (removing its
+  detached checkout first), coder and reviewer sessions, then requeues the card: Step is the reason, Agent
+  state `Queued`, Status `Todo`. The loop starts it again once it is ready.
 - `fleet plan start --issue <n>` starts a planner on `roles.planner`.
 - `fleet audit start` starts one lead on `roles.audit_lead` whose brief names the
   `roles.audit_workers` routes.

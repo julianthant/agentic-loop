@@ -81,13 +81,57 @@ class VerdictSettlementTest(ReviewCase):
         self.check()
         self.comment.assert_called_once_with(REPO, 1, body)
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("reviewing", 0))
+        self.assertIn("publication", self.ticket().blocked)
         self.thread.append(trusted(body, URL))
         self.clock.now += 600
         self.check()
         self.comment.assert_called_once()
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
+        self.assertIsNone(self.ticket().blocked)
         with open_project(self.project.database) as store:
             self.assertEqual(store.canonical_verdict(REPO, 1, SHA).url, URL)
+
+    def test_a_crash_before_post_can_be_retried(self):
+        self.green()
+        self.assertTrue(self.verdict("FIX")["accepted"])
+        with patch("fleet.loop.run.settlement.GitHub", side_effect=RuntimeError("loop stopped before send")):
+            self.check()
+        self.comment.assert_not_called()
+        self.clock.now += 61
+        self.check()
+        self.comment.assert_called_once()
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
+
+    def test_a_post_that_could_not_start_is_retried(self):
+        self.green()
+        self.assertTrue(self.verdict("FIX")["accepted"])
+        error = GitHubError("gh could not start")
+        error.__cause__ = FileNotFoundError("gh")
+        self.comment.side_effect = [error, URL]
+        self.check()
+        self.clock.now += 61
+        self.check()
+        self.assertEqual(self.comment.call_count, 2)
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
+
+    def test_an_unknown_post_that_never_appears_raises_one_decision_and_keeps_the_verdict(self):
+        self.green()
+        lease = self.reviewer()
+        self.assertTrue(self.verdict("FIX")["accepted"])
+        self.comment.side_effect = GitHubError("comment reply lost")
+        self.check()
+        self.clock.now += 61
+        self.check()
+        self.assertIsNone(self.ticket().blocked)
+        self.clock.now += 600
+        self.check()
+        result = self.check()
+        self.comment.assert_called_once()
+        [decision] = result["decisions"]
+        self.assertIn("publication", decision["reason"])
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("reviewing", 0))
+        self.assertEqual(self.reviewer().session, lease.session)
+        self.assertEqual([tuple(row) for row in self.recorded()], [(SHA, "FIX", FINDING)])
 
     def test_a_lost_reply_then_a_push_retry_publishes_and_routes_only_the_recorded_fix(self):
         self.green()

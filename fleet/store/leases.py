@@ -252,8 +252,7 @@ class ProjectStore(QuestionLeases):
         self._connection.execute(
             """UPDATE leases SET escalations = ?, escalation_reason = ?, escalated_at = ?
                WHERE issue = ? AND role = 'coder' AND escalations < ?""",
-            (number, reason, self._clock(), issue, number),
-        )
+            (number, reason, self._clock(), issue, number))
 
     def promote_coder(self, issue, session, number, reason):
         self._validate_account(session)

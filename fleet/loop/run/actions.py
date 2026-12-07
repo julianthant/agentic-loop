@@ -17,6 +17,7 @@ from fleet.loop.run.binding import coordinator
 from fleet.loop.run.briefs import goal_first_brief, worker_brief
 from fleet.loop.run.custody import (fence, note_worker_refusal, restart_request_key, retire_restart_collision,
                                     saved_intent, stop_confirmed, stop_reserved_worker, worker_request, worker_start_key)
+from fleet.loop.run.questions import cancel_replacement
 from fleet.orca.adapter import OrcaError
 from fleet.orca.launch import launch_operation, launched
 from fleet.orca.worker_environment import lease_environment, publish_environment
@@ -123,6 +124,7 @@ def launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, tit
             if environment is not None:
                 publish_environment(orca, accounts, session, environment, run=run if launched(session.dispatch) else None)
             return session, base
+    cancel_replacement(occupant and occupant[0], request, machine["accounts"])
     failure = OrcaError("Fleet could not verify the leased account for either worker. Both workers were stopped.")
     failure.refused = True
     raise failure
@@ -177,6 +179,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         except StoreError as error:
             raise OrcaError(str(error)) from error
         if held:
+            if held != seats.RETIRED:
+                cancel_replacement(occupant and occupant[0], request, machine["accounts"])
             refusal = {seats.RETIRED: OrcaError, SIGN_IN_REQUIRED: SignInRefused}.get(held, AccountHeld)
             raise refusal(held)
         if prior is not None and {name: value for name, value in prior.items()
@@ -209,9 +213,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
                 return None, seat, None
         elif error.refused:
             error.refused = note_worker_refusal(accounts, request, issued, unissued=not reserved_here)
-        if error.refused and occupant and Path(occupant[0]).is_file():
-            with open_project(occupant[0], accounts=machine["accounts"]) as store:
-                store.cancel_replacement(request)
+        if error.refused:
+            cancel_replacement(occupant and occupant[0], request, machine["accounts"])
         if (found := not isinstance(error, AccountHeld) and launch_evidence(error)) and found[0] == "sign-in":
             accounts.record_sign_in_hold(account_key(seat), at=found[1], until=time() + SIGN_IN_COOLDOWN)
         elif found:
@@ -306,20 +309,25 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
     elif stopped and account_key(seat) == account_key(old):
         raise AccountHeld("the chosen account just reached its limit; the retry picks another")
     request = restart_request_key(accounts, project, action, lease)
-    with open_project(project.database, accounts=machine["accounts"]) as store:
-        answers = [answer for _, answer in store.freeze_brief(lease, request)]
+
+    def freeze():
+        with open_project(project.database, accounts=machine["accounts"]) as store:
+            return [answer for _, answer in store.freeze_brief(lease, request)]
+
     launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,
-                     tracking_url=tracking_url, answers=answers)
+                     tracking_url=tracking_url)
     try:
-        session, base = launch(fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
+        session, base = launch(answers=freeze(), fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
         stopped_first = False
     except AccountHeld as error:
-        stopped_first = account_key(seat) == account_key(old) and seat_full(error) and fence(old_orca, accounts, old)
-        if not stopped_first:
-            with open_project(project.database, accounts=machine["accounts"]) as store:
-                store.cancel_replacement(request)
+        if account_key(seat) != account_key(old) or not seat_full(error):
             raise
-        session, base = launch(fenced=lambda: old.host == seat.host)
+        answers = freeze()
+        stopped_first = fence(old_orca, accounts, old)
+        if not stopped_first:
+            cancel_replacement(project.database, request, machine["accounts"])
+            raise
+        session, base = launch(answers=answers, fenced=lambda: old.host == seat.host)
     with open_project(project.database, accounts=machine["accounts"]) as store:
         store.bind_launch(request, session.dispatch)
         transferred = store.restart_session(lease, session, managed=session.route.startswith(MANAGED_LEASE_ROUTES),

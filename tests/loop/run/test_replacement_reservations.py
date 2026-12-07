@@ -2,6 +2,7 @@ from unittest.mock import patch
 
 from fleet.loop.run.actions import AccountHeld, Seat, launch_worker
 from fleet.orca import OrcaError
+from fleet.store import StoreError
 from tests.loop.run.support import MACHINE, ROUTE, AskerCase
 
 
@@ -34,3 +35,15 @@ class ReplacementReservationTest(AskerCase):
             self.replace("fleet:misrouted-handoff")
         self.assertEqual([worker["state"] for worker in self.orca.workers], ["stopped", "stopped"])
         self.assert_incumbent_can_receive_and_be_replaced()
+
+    def test_an_unknown_start_keeps_the_first_replacement_in_custody(self):
+        self.late()
+        self.orca.fail_next("start_worker", code="runtime_timeout", request="orca-pending-start")
+        with self.assertRaises(OrcaError):
+            self.replace("fleet:uncertain-handoff")
+
+        self.relay_late()
+        self.assertEqual(self.sent_to(), [])
+        with self.assertRaisesRegex(StoreError, "different worker replacement"):
+            self.replace("fleet:another-replacement")
+        self.assertNotEqual(self.replace("fleet:uncertain-handoff").dispatch, "ctx_new_1")

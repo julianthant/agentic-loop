@@ -6,7 +6,7 @@ from time import monotonic, sleep
 from unittest.mock import patch
 
 from fleet.github.client import GitHubError
-from fleet.loop.run import reviews, settlement
+from fleet.loop.run import reviews, rounds, settlement
 from fleet.loop.run.inputs import TrackingError
 from fleet.orca import OrcaError
 from fleet.store import LeaseSession, open_project
@@ -126,13 +126,13 @@ class VerdictReconciliationTest(VerdictCase):
     def test_a_slow_reconciliation_read_neither_blocks_the_check_nor_frees_a_seat(self):
         self.push()
         self.runs(run(conclusion="success"))
-        read, entered, release = reviews.read_ticket, Event(), Event()
+        read, entered, release = rounds.read_ticket, Event(), Event()
 
         def slow(row, tiers):
             entered.set()
             release.wait(5)
             return read(row, tiers)
-        with patch("fleet.loop.run.reviews.read_ticket", side_effect=slow), \
+        with patch("fleet.loop.run.rounds.read_ticket", side_effect=slow), \
                 patch("fleet.loop.run.reviews.pick", side_effect=reviews.pick) as seat:
             self.loop.check(0)
             self.assertTrue(entered.wait(5))

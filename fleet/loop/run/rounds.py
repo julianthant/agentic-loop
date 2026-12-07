@@ -2,6 +2,7 @@
 
 from functools import partial
 from pathlib import Path
+from threading import Lock
 
 from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
@@ -18,6 +19,7 @@ from fleet.store.verdicts import VERDICT_STAGE
 
 ROUND_LIMIT = 3
 FIX_LIMIT = 3
+RECORDING = Lock()
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry"})
 
 
@@ -141,7 +143,9 @@ def reconcile_round(loop, project, state):
     except (GitHubError, StoreError, TrackingError) as error:
         outcome = "error"
         loop.log(f"fleet loop: #{state.issue} verdict reconciliation: {error}")
-    loop.verdicts[state.key] = (state, outcome)
+    with RECORDING, open_project(project.database) as store:
+        if store.ticket_round(*state.key) == state:
+            loop.verdicts[state.key] = (state, outcome)
 
 
 def reconciled(loop, state):

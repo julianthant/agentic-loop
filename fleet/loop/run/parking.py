@@ -144,7 +144,8 @@ def deliver(loop, project, parked):
                 orca.close_terminal(session.terminal)
                 store.finish_parked_wake(parked, cancelled=True)
                 return "wake cancelled: parking window elapsed"
-            if (status.get("receipt") or {}).get("messageId"):
+            receipt = status.get("receipt") or {}
+            if (receipt.get("message") or {}).get("id") or receipt.get("messageId"):
                 store.finish_parked_wake(parked)
                 return f"woke after {age(parked, loop.clock())} seconds parked"
             raise OrcaError("waiting for the wake delivery receipt")

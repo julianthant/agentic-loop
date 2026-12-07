@@ -10,7 +10,7 @@ from fleet.accounts.usage import check_accounts
 from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
-from fleet.loop.run.actions import Seat, launch_worker, reserved_base
+from fleet.loop.run.actions import Seat, fence, launch_worker, launched_base, worktree_head
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.seating import seatable
@@ -76,15 +76,17 @@ def ticket(c, number, role, dispatch, handoff):
     worktree = c.orca().ensure_worktree(repo=c.project.hosts[seat.host], branch=info.branch,
                                         base=c.project.base_branch)
     request = f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}"
-    fenced = os.environ.get("FLEET_DISPATCH_ID") == old.dispatch and seat.host == old.host
-    base = reserved_base(c.accounts, c.orca(), worktree, request, fenced=fenced) if role == "coder" else None
     start = review.start_reviewer if role == "reviewer" else launch_worker
+    fenceable = os.environ.get("FLEET_DISPATCH_ID") != old.dispatch and seat.host == old.host
     session = start(
         c.orca(), c.accounts, c.machine, seat, run=run, worktree=worktree,
         brief=successor_brief(c.project, info, lease, path), title=f"#{number} {role}",
         request=request, excluded_models=excluded_models,
         environment=lease_environment(c.project.repository, number, role, c.project.database),
+        **({"prepare": lambda: worktree_head(c.orca(), worktree) if fenceable and fence(c.orca(old.host), old)
+            else None} if role == "coder" else {}),
     )
+    base = launched_base(c.accounts, request) if role == "coder" else None
     with open_project(c.project.database) as store:
         store.replace_session(number, role, session, spawned_by=spawned_by)
         store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)

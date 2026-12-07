@@ -4,6 +4,7 @@ from math import isfinite
 from time import time
 
 from .authors import (
+    AuthorMismatch as AuthorMismatch,
     coder_sessions as coder_sessions,
     create_authors,
     forget_coder_sessions as forget_coder_sessions,

@@ -157,6 +157,13 @@ class AccountsStore:
             """, (kind,))
             return self._check_row(connection, kind)
 
+    def record_first(self, kind, result):
+        with self._check_state(write=True) as connection:
+            connection.execute("INSERT INTO fleet_checks (kind, completed, checked_at, result) VALUES (?, 0, ?, ?) "
+                               "ON CONFLICT (kind) DO NOTHING",
+                               (kind, result["checked_at"], json.dumps(result, allow_nan=False)))
+            return self._check_row(connection, kind)["result"]
+
     def record_check(self, kind, result):
         with self._check_state(write=True) as connection:
             current = self._check_row(connection, kind)

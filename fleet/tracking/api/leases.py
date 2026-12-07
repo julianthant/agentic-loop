@@ -2,9 +2,8 @@
 
 from dataclasses import asdict, fields
 
-from fleet.store import (LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, record_session_base,
-                         stage_reviewed_head, valid_route, validate_lease_event, write_head_author)
-from fleet.store.authors import COMMIT
+from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
+                         valid_route, validate_lease_event, write_head_author)
 
 from .state import APIError, stable_lease
 
@@ -32,9 +31,7 @@ def lease_arguments(body):
     if role == "reviewer" and action in {"open", "stage"}:
         optional.add("author_route")
     if role == "reviewer" and action == "replace":
-        optional |= {"stage", "commit", "author_route"}
-    if role == "coder" and action == "promote":
-        optional.add("base")
+        optional |= {"stage", "commit", "author_route", "previously"}
     if role in {"reviewer", "advisor"} and action in {"open", "replace"}:
         optional.add("spawned_by")
     if not required <= body.keys() <= required | optional:
@@ -47,10 +44,11 @@ def lease_arguments(body):
         if not {"stage", "commit", "author_route"} <= body.keys():
             raise APIError(400, "Expected the stage, reviewed commit and author route together")
         require_text(body["stage"], "stage")
+    if action == "replace" and "previously" in body and not ("author_route" in body and type(body["previously"]) is int
+                                                            and 0 <= body["previously"] < 2**63 - 1):
+        raise APIError(400, "Expected a nonnegative restart count with the reviewed head")
     if "author_route" in body and not (valid_route(body["author_route"]) and body.get("commit")):
         raise APIError(400, "Expected an agent/model/effort author route with the reviewed commit")
-    if "base" in body and not (isinstance(body["base"], str) and COMMIT.fullmatch(body["base"])):
-        raise APIError(400, "Expected the full commit the successor starts from")
     if "event" in body:
         try:
             validate_lease_event(body["event"])
@@ -97,7 +95,7 @@ def write_lease(tracking, repo, number, body):
             except LeaseNotFound as error:
                 if action != "delete":
                     raise APIError(404, "Unknown lease") from error
-            except (SessionMismatch, LeaseExists) as error:
+            except (SessionMismatch, LeaseExists, AuthorMismatch) as error:
                 raise APIError(409, str(error)) from error
             rows = [asdict(lease) for lease in store.list_leases()]
         tracking.events.publish(
@@ -133,7 +131,7 @@ def apply_lease(store, repo, number, role, action, body):
             store.set_stage(number, role, body["stage"], body.get("commit", commit))
         elif action == "replace":
             if author:
-                stage_reviewed_head(store, number, body["stage"], body["commit"], author)
+                stage_reviewed_head(store, number, body["stage"], body["commit"], author, body.get("previously"))
             store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"))
         elif action == "restart":
             store.raise_restarts(number, role, previously=body["previously"])
@@ -141,6 +139,5 @@ def apply_lease(store, repo, number, role, action, body):
             store.record_escalation(number, body["number"], body["reason"])
         elif action == "promote":
             store.promote_coder(number, body["session"], body["number"], body["reason"])
-            record_session_base(store, number, body["session"].dispatch, body.get("base"))
         else:
             store.delete_lease(number, role)

@@ -114,6 +114,10 @@ def review(args, owner):
             api("leases", {"action": "delete", "role": "reviewer", "dispatch": dispatch, "terminal": terminal}, **where)
             old = None
         elif lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE):
+            installed = store.check_state(f"reviewer_installed:{repo.casefold()}#{number}")["result"] or {}
+            if (installed.get("dispatch"), installed.get("commit")) == (dispatch, commit) == (dispatch, old["commit"]):
+                print(f"#{number} reviewer already started for {commit[:7]} ({dispatch})")
+                return 0
             return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
     check_accounts(store, machine)  # the pick uses Orca's usage as of now
     now = time()
@@ -135,6 +139,8 @@ def review(args, owner):
         request=f"fleet:{repo}#{number}:reviewer:{commit}:{attempt}{epoch}",
     )
     session = asdict(started)
+    store.record_check(f"reviewer_installed:{repo.casefold()}#{number}",
+                       {"dispatch": session["dispatch"], "commit": commit, "checked_at": time()})
     if old is None:
         api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
                        "author_route": author, "session": session, "spawned_by": owner}, **where)
@@ -143,11 +149,11 @@ def review(args, owner):
         head = {"stage": "Reviewing", "commit": commit, "author_route": author}
         if {key: old["session"][key] for key in owner} != mine:
             api("leases", {"action": "replace", "role": "reviewer", **{key: old["session"][key] for key in owner},
-                           "session": session, "spawned_by": owner, **head}, **where)
+                           "session": session, "spawned_by": owner, "previously": old["restarts"], **head}, **where)
         else:
             api("leases", {"action": "stage", "role": "reviewer", **head, **mine}, **where)
-        api("leases", {"action": "update", "role": "reviewer", **mine}, **where)
-        api("leases", {"action": "restart", "role": "reviewer", "previously": old["restarts"], **mine}, **where)
+            api("leases", {"action": "update", "role": "reviewer", **mine}, **where)
+            api("leases", {"action": "restart", "role": "reviewer", "previously": old["restarts"], **mine}, **where)
     model = started.route.split("/")[1]
     print(f"#{number} reviewer · {model} started for {commit[:7]} ({session['dispatch']})")
     return 0

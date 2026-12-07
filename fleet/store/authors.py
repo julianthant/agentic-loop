@@ -85,12 +85,19 @@ def review_author(store, issue, commit):
     return row["route"] if row else None
 
 
+class AuthorMismatch(Exception):
+    pass
+
+
 def write_head_author(store, issue, commit, route):
-    store._connection.execute("INSERT OR REPLACE INTO head_authors VALUES (?, ?, ?)", (issue, commit, route))
+    store._connection.execute("INSERT INTO head_authors VALUES (?, ?, ?) ON CONFLICT DO NOTHING", (issue, commit, route))
+    if (recorded := review_author(store, issue, commit)) != route:
+        raise AuthorMismatch(f"{commit[:7]} is already recorded as authored by {recorded}")
 
 
-def stage_reviewed_head(store, issue, stage, commit, route):
+def stage_reviewed_head(store, issue, stage, commit, route, previously=None):
     write_head_author(store, issue, commit, route)
     store._connection.execute(
-        'UPDATE leases SET stage = ?, "commit" = ?, updated_at = ?, prompted_at = NULL WHERE issue = ? AND role = ?',
-        (stage, commit, store._clock(), issue, "reviewer"))
+        'UPDATE leases SET stage = ?, "commit" = ?, updated_at = ?, prompted_at = NULL, '
+        "restarts = CASE WHEN restarts = ? THEN restarts + 1 ELSE restarts END WHERE issue = ? AND role = ?",
+        (stage, commit, store._clock(), previously, issue, "reviewer"))

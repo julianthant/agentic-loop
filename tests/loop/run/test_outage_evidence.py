@@ -254,7 +254,7 @@ class AdapterEvidenceTest(LaunchCase):
         self.enterContext(patch("fleet.orca.failure.time", self.clock))
         self.enterContext(patch("fleet.loop.run.actions.time", self.clock.time))
 
-    def fail(self, *replies, during_stop=None):
+    def launch_failing(self, *replies, during_stop=None):
         with self.assertRaises(OrcaError) as raised:
             self.launch(1, AdapterLaunch(self.clock, replies, during_stop))
         return raised.exception
@@ -269,7 +269,7 @@ class AdapterEvidenceTest(LaunchCase):
                 ok(STOPPED | {"dispatchId": "second-dispatch"}))
 
     def test_a_good_reading_committed_during_the_stop_outranks_the_older_tail(self):
-        self.fail(*self.discovery_twice(), during_stop=lambda: self.good(35))
+        self.launch_failing(*self.discovery_twice(), during_stop=lambda: self.good(35))
         self.assertTrue(self.usage().available, self.usage().reason)
 
     def test_a_good_reading_committed_during_the_refusal_write_outranks_the_older_tail(self):
@@ -280,34 +280,34 @@ class AdapterEvidenceTest(LaunchCase):
             return note(*args, **fields)
 
         with patch("fleet.loop.run.actions.note_worker_refusal", committing):
-            self.assertTrue(self.fail(*self.discovery_twice()).refused)
+            self.assertTrue(self.launch_failing(*self.discovery_twice()).refused)
         self.assertTrue(self.usage().available, self.usage().reason)
 
     def test_without_a_newer_reading_the_hold_dates_from_the_tail_read(self):
-        self.fail(*self.discovery_twice())
+        self.launch_failing(*self.discovery_twice())
         self.assertEqual((self.usage().reason, self.usage().unreachable_kind), (UNREACHABLE, "discovery timed out"))
         self.good(20)
         self.assertTrue(self.usage().available, self.usage().reason)
 
     def test_an_unconfirmed_stop_holds_the_account_and_keeps_the_reservation(self):
-        error = self.fail(accounts_listing("acct-mac"), unobserved_start(), DISCOVERY_TAIL,
+        error = self.launch_failing(accounts_listing("acct-mac"), unobserved_start(), DISCOVERY_TAIL,
                           ok(STOPPED | {"state": "running"}))
         self.assertFalse(error.refused)
         self.assertEqual((self.usage().reason, self.usage().unreachable_kind), (UNREACHABLE, "discovery timed out"))
         self.assertIsNotNone(self.accounts.check_state(worker_start_key(error.fleet_issued))["result"])
 
     def test_a_request_conflict_quoting_a_sign_in_refusal_holds_nothing(self):
-        error = self.fail(accounts_listing("acct-mac"), refusal("retry_not_replayable", "prior attempt: Not signed in"))
+        error = self.launch_failing(accounts_listing("acct-mac"), refusal("retry_not_replayable", "prior attempt: Not signed in"))
         self.assertTrue(error.refused)
         self.assertTrue(self.usage().available, self.usage().reason)
 
     def test_a_failed_restore_of_another_account_does_not_hold_the_requested_seat(self):
-        self.fail(accounts_listing("acct-other"), ok({}), accounts_listing("acct-mac"),
+        self.launch_failing(accounts_listing("acct-other"), ok({}), accounts_listing("acct-mac"),
                   refusal("worktree_missing", "no worktree at /w"), refusal("internal", "Refresh failed: RPC timeout"))
         self.assertTrue(self.usage().available, self.usage().reason)
 
     def test_a_replayed_stop_receipt_without_a_time_holds_nothing(self):
-        self.fail(accounts_listing("acct-mac"), unobserved_start(), refusal("terminal_not_found", "gone"),
+        self.launch_failing(accounts_listing("acct-mac"), unobserved_start(), refusal("terminal_not_found", "gone"),
                   ok({"state": "completed", "method": "orchestration.workerStop", "receipt": STOPPED}),
                   refusal("worktree_missing", "no worktree at /w"))
         self.assertTrue(self.usage().available, self.usage().reason)

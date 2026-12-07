@@ -13,6 +13,7 @@ class OrcaError(RuntimeError):
         self.refused = False  # A new request is safe after a definite refusal.
         self.receipt = {}
         self.provider_diagnostic = None
+        self.observed_at = time.time()
 
 
 def failure_text(data, stderr):
@@ -53,7 +54,9 @@ def clean_failed_start(orca, error, *, codex):
             for terminal in opened_terminals(receipt):
                 orca.close_terminal(terminal)
     except (OrcaError, OSError) as cleanup:
-        raise OrcaError(f"{error}; could not close the failed launch shell: {cleanup}") from error
+        failure = OrcaError(f"{error}; could not close the failed launch shell: {cleanup}", error.code)
+        failure.observed_at = error.observed_at
+        raise failure from error
 
 
 def worker_start_receipt(orca, agent, command):
@@ -63,20 +66,25 @@ def worker_start_receipt(orca, agent, command):
         command += ("--timeout-ms", str(max(1, int(timeout * 1000))))
         timeout += 30
     request_index = command.index("--retry-request") + 1
-    for attempt in range(2):
-        try:
-            return orca.call(*command, timeout=timeout)
-        except OrcaError as error:
-            if not (codex and stop_discovery_timeout(orca, error, UUID(command[request_index]))):
-                clean_failed_start(orca, error, codex=codex)
-                raise
-            error.provider_diagnostic = CODEX_DISCOVERY_TIMEOUT
-            if attempt:
-                error.refused = True
-                raise
-            retry = discovery_retry(command[request_index])
-            command = (*command[:request_index], retry, *command[request_index + 1:])
-            time.sleep(2)
+    evidence = []
+    try:
+        for attempt in range(2):
+            try:
+                return orca.call(*command, timeout=timeout)
+            except OrcaError as error:
+                if not (codex and stop_discovery_timeout(orca, error, UUID(command[request_index]), evidence)):
+                    clean_failed_start(orca, error, codex=codex)
+                    raise
+                if attempt:
+                    error.refused = True
+                    raise
+                retry = discovery_retry(command[request_index])
+                command = (*command[:request_index], retry, *command[request_index + 1:])
+                time.sleep(2)
+    except OrcaError as error:
+        if evidence:
+            error.provider_diagnostic, error.observed_at = evidence[0]
+        raise
 
 
 def discovery_retry(request):
@@ -129,7 +137,7 @@ def dead_start(orca, status):
     return (receipt.get("state") or receipt.get("status")) == "failed" and not opened_terminals(receipt)
 
 
-def stop_discovery_timeout(orca, error, request):
+def stop_discovery_timeout(orca, error, request, evidence):
     receipt = error.receipt
     if receipt.get("state") != "outcome_unknown" or receipt.get("turnStart") != "unobserved":
         return False
@@ -152,6 +160,7 @@ def stop_discovery_timeout(orca, error, request):
     else:
         if CODEX_DISCOVERY_TIMEOUT not in "\n".join(tail):
             return False
+        evidence.append((CODEX_DISCOVERY_TIMEOUT, time.time()))
         stop = orca.call("orchestration", "worker-stop", "--dispatch", dispatch, "--retry-request", stop_key, "--full")
     return (stop.get("dispatchId") == dispatch and stop.get("state") == "stopped"
             and stop.get("processAction") == "closed_agent_terminal")

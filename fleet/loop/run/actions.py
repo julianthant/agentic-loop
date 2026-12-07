@@ -8,7 +8,7 @@ from pathlib import Path
 from time import time
 
 from fleet.accounts.pick import LEASE_DEAD_AGE, account_limit, account_route, seat_blocker, zero_sessions
-from fleet.accounts.usage import hold_for_quota, launch_outage, sign_in_refused, unreachable_lines
+from fleet.accounts.usage import hold_for_quota, launch_outage, launch_signed_out, sign_in_refused, unreachable_lines
 from fleet.accounts.usage.sources import network_kind
 from fleet.config.machine import orca_account
 from fleet.github.checkout import git
@@ -194,8 +194,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         if error.refused:
             error.refused = note_worker_refusal(accounts, request, issued, unissued=not reserved_here)
         if outage := not isinstance(error, AccountHeld) and launch_outage(error):
-            accounts.record_unreachable(account_key(seat), at=time(), kind=outage)
-        elif error.refused and sign_in_refused(f"{error} {(error.code or '').replace('_', ' ')}"):
+            accounts.record_unreachable(account_key(seat), at=error.observed_at, kind=outage)
+        elif error.refused and not isinstance(error, AccountHeld) and launch_signed_out(error):
             accounts.record_sign_in_hold(account_key(seat), until=time() + SIGN_IN_COOLDOWN)
         raise
     if worker_request(accounts, request) != issued:

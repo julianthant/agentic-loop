@@ -12,7 +12,7 @@ UNREACHABLE_BACKOFF = 60
 UNREACHABLE_BACKOFF_MAX = 15 * 60
 _PROVIDER_PREFIX = re.compile(r"(?:(?:API|fatal) )?error\b|account/read failed:|refresh failed:", re.IGNORECASE)
 _PROVIDER_FAILURE = re.compile(r"(?:account/read failed|refresh failed|API error):[^\n]*", re.IGNORECASE)
-_ORCA_FAILURE = re.compile(r"^[\w-]+(?: [\w-]+)? failed \(exit \d+\): ")
+_LAUNCH_FAILURE = re.compile(r"^(?:orchestration worker-start|agent launch) failed \(exit \d+\): ")
 _REQUEST_CONFLICTS = {"request_mismatch", "retry_not_replayable", "agent_session_operation_conflict"}
 _TRANSPORT_TIMEOUT = re.compile(r"\(exit 124\): invalid JSON")
 
@@ -26,17 +26,24 @@ def provider_unreachable(text, *, screen=False):
 
 
 def launch_outage(error):
-    return provider_outage(error.provider_diagnostic) if error.provider_diagnostic else provider_outage(str(error), error.code)
-
-
-def provider_outage(message, code=None):
-    if code in _REQUEST_CONFLICTS:
-        return None
-    diagnostic = _ORCA_FAILURE.sub("", message, count=1)
-    if code and diagnostic.startswith(f"{code}: "):
-        diagnostic = diagnostic.removeprefix(f"{code}: ")
-    match = _PROVIDER_FAILURE.match(diagnostic)
+    match = _PROVIDER_FAILURE.match(_launch_diagnostic(error))
     return match and network_kind(match.group())
+
+
+def launch_signed_out(error):
+    if error.code in _REQUEST_CONFLICTS:
+        return False
+    return bool(SIGN_IN_REFUSAL.match((error.code or "").replace("_", " ")) or SIGN_IN_REFUSAL.match(_launch_diagnostic(error)))
+
+
+def _launch_diagnostic(error):
+    if error.code in _REQUEST_CONFLICTS:
+        return ""
+    if error.provider_diagnostic:
+        return error.provider_diagnostic
+    if not (prefix := _LAUNCH_FAILURE.match(message := str(error))):
+        return ""
+    return message[prefix.end():].removeprefix(f"{error.code}: " if error.code else "")
 
 
 def unreachable_lines(screen):

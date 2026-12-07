@@ -290,13 +290,15 @@ def _last_checked_at(connection):
     return row[0] if row else None
 
 
+_NEWER_THAN_EVIDENCE = ("(observed_at IS NULL OR observed_at < ?) AND (failure_at IS NULL OR failure_at {failure} ?)"
+                        " AND (unreachable_at IS NULL OR unreachable_at < ?)")
+
+
 def _hold_unreachable(connection, identity, outage):
     at = outage.observed_at
-    return connection.execute(
-        """UPDATE accounts SET unreachable_at = ?, unreachable_kind = ?, stale = 1
-           WHERE (host, agent, account) = (?, ?, ?) AND (observed_at IS NULL OR observed_at < ?)
-               AND (unreachable_at IS NULL OR unreachable_at < ?)""",
-        (at, outage.kind, *identity, at, at),
+    return connection.execute(f"""UPDATE accounts SET unreachable_at = ?, unreachable_kind = ?, stale = 1, failure = NULL, failure_at = NULL
+           WHERE (host, agent, account) = (?, ?, ?) AND {_NEWER_THAN_EVIDENCE.format(failure="<")}""",
+        (at, outage.kind, *identity, at, at, at),
     ).rowcount == 1
 
 
@@ -316,10 +318,9 @@ def _record_reading(connection, key, reading, now):
     if isinstance(reading, UsageFailure):
         at = now if reading.observed_at is None else reading.observed_at
         return connection.execute(
-            """UPDATE accounts SET failure = ?, failure_at = ?, stale = 1
-               WHERE (host, agent, account) = (?, ?, ?) AND (observed_at IS NULL OR observed_at < ?)
-                   AND (failure_at IS NULL OR failure_at <= ?)""",
-            (reading.kind, at, *identity, at, at),
+            f"""UPDATE accounts SET failure = ?, failure_at = ?, stale = 1
+               WHERE (host, agent, account) = (?, ?, ?) AND {_NEWER_THAN_EVIDENCE.format(failure="<=")}""",
+            (reading.kind, at, *identity, at, at, at),
         ).rowcount == 1
     if reading.idle:
         _confirm_idle(connection, key, reading, now)

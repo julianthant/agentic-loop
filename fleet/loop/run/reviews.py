@@ -223,10 +223,8 @@ def settle_verdicts(loop, project, leases):
         loop.jobs.submit((project.repository, "review", issue, "reviewer", attempt),
                          partial(reconcile_start, loop, project, issue))
     for state in waiting:
-        try:
-            reconcile_round(loop, project, state)
-        except (BlockingIOError, GitHubError, StoreError, TrackingError) as error:
-            loop.log(f"fleet loop: #{state.issue} verdict reconciliation: {error}")
+        loop.jobs.submit((project.repository, "verdict", state.issue, "reviewer", state.head_sha),
+                         partial(reconcile_round, loop, project, state))
     down = loop._down()
     for lease in leases:
         if lease.role == "reviewer" and lease.stage == VERDICT_STAGE and lease.session.host in loop.orcas \
@@ -236,12 +234,26 @@ def settle_verdicts(loop, project, leases):
 
 
 def reconcile_round(loop, project, state):
-    with replacement_lock(project.database, state.issue, "reviewer", blocking=False):
-        fresh = loop.tracking.fresh_issue(*state.key)
-        ticket, _ = read_ticket(fresh, loop.machine["tiers"])
-        if ticket.open and not held_or_nonwork(ticket):
-            settlement.reconcile(loop.tracking, project.database, state, loop.clock(),
-                                 comments=fresh.get("comments") or [])
+    outcome = "skipped"
+    try:
+        with replacement_lock(project.database, state.issue, "reviewer", blocking=False):
+            fresh = loop.tracking.fresh_issue(*state.key)
+            ticket, _ = read_ticket(fresh, loop.machine["tiers"])
+            if ticket.open and not held_or_nonwork(ticket):
+                outcome = settlement.reconcile(loop.tracking, project.database, state, loop.clock(),
+                                               comments=fresh.get("comments") or [])
+            with open_project(project.database) as store:
+                state = store.ticket_round(*state.key) or state
+    except BlockingIOError:
+        outcome = "busy"
+    except (GitHubError, StoreError, TrackingError) as error:
+        outcome = "error"
+        loop.log(f"fleet loop: #{state.issue} verdict reconciliation: {error}")
+    loop.verdicts[state.key] = (state, outcome)
+
+
+def reconciled(loop, state):
+    return loop.verdicts.get(state.key) == (state, "none")
 
 
 def finish(loop, project, lease):

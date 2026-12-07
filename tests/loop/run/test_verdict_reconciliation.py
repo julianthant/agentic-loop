@@ -1,10 +1,11 @@
 import ast
 from itertools import product
 from pathlib import Path
+from threading import Event, get_ident
 from unittest.mock import patch
 
 from fleet.github.client import GitHubError
-from fleet.loop.run import settlement
+from fleet.loop.run import reviews, settlement
 from fleet.loop.run.inputs import TrackingError
 from fleet.orca import OrcaError
 from fleet.store import LeaseSession, open_project
@@ -88,10 +89,10 @@ class VerdictReconciliationTest(VerdictCase):
                 return publish(*args)
             finally:
                 self.thread.pop()
-                seen.append(True)
+                seen.append(get_ident())
 
         def fail_after_publication(repo, number):
-            if seen:
+            if get_ident() in seen:
                 raise TrackingError("tracking unavailable")
             return read(repo, number)
         with (patch("fleet.loop.run.settlement.publish", side_effect=only_the_publication_read_sees_it),
@@ -108,6 +109,35 @@ class VerdictReconciliationTest(VerdictCase):
 
     def test_other_findings_seen_only_by_the_publication_read_hold_in_the_same_check(self):
         self.publication_read_alone_sees(f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n1. Another finding.")
+
+    def test_a_ticket_with_a_public_verdict_never_reaches_seat_selection(self):
+        self.handed_off_green()
+        self.thread.append(trusted(READY))
+        pick = reviews.pick
+        with patch("fleet.loop.run.reviews.pick", side_effect=pick) as seat:
+            self.ticks()
+        seat.assert_not_called()
+        self.settled(state="push", fix_rounds=0)
+        self.assertEqual(self.orcas["mac"].workers, [])
+
+    def test_a_slow_reconciliation_read_neither_blocks_the_check_nor_frees_a_seat(self):
+        self.handed_off_green()
+        read, entered, release = reviews.read_ticket, Event(), Event()
+
+        def slow(row, tiers):
+            entered.set()
+            release.wait(5)
+            return read(row, tiers)
+        with patch("fleet.loop.run.reviews.read_ticket", side_effect=slow), \
+                patch("fleet.loop.run.reviews.pick", side_effect=reviews.pick) as seat:
+            self.loop.check(0)
+            self.assertTrue(entered.wait(5))
+            self.assertEqual(self.jobs.state((REPO, "verdict", 1, "reviewer", SHA)), "running")
+            seat.assert_not_called()
+            release.set()
+            self.jobs.wait(5)
+        self.ticks()
+        self.assertEqual((self.ticket().state, len(self.reviewers())), ("reviewing", 1))
 
     def test_a_public_verdict_settles_while_every_reviewer_seat_is_taken(self):
         self.handed_off_green()

@@ -123,17 +123,17 @@ class TicketRounds(ReviewAttempts, Verdicts):
         return (self.ticket_round(*current.key) == current and not self._connection.execute(
             "SELECT 1 FROM leases WHERE repository = ? AND issue = ?", current.key).fetchone())
 
-    def settle_round_ci(self, current, state, *, notes=None, blocked=None, head=None, legacy=()):
+    def settle_round_ci(self, current, state, *, notes=None, blocked=None):
         with self._transaction(immediate=True):
             if current.state != "ci_pending" or not self.match_unleased_round(current):
                 return False
+            if state == "ci_green" and blocked is None:
+                blocked = current.blocked
             self._connection.execute(
                 "UPDATE tickets SET state = ?, ci_rounds = ci_rounds + ?, updated_at = ?, notes = ?, blocked = ? "
                 "WHERE repository = ? AND issue = ?",
                 (state, int(state == "ci_failed" and blocked is None), self._clock(), notes, blocked, *current.key),
             )
-            if state == "ci_green" and blocked is None:
-                self._reconcile_verdict(self.ticket_round(*current.key), head, legacy, None)
             return True
 
     def reconcile_verdict(self, current, head, legacy, session=None):

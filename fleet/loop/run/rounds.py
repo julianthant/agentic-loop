@@ -108,10 +108,8 @@ def check_ci(loop, project, state):
         current = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
         if current != run:
             return
-    head, legacy = settlement.green_evidence(loop.tracking, state) if conclusion == "success" else (None, ())
     with open_project(project.database) as store:
-        store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed", notes=notes, blocked=blocked,
-                              head=head, legacy=legacy)
+        store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed", notes=notes, blocked=blocked)
 
 
 def failed_jobs(tracking, repo, sha, run):

@@ -100,7 +100,3 @@ def decide(database, state, head, comments, sha, session):
     with open_project(database) as store:
         return store.reconcile_verdict(state, head, legacy_verdicts(trusted(comments), sha), session)
 
-
-def green_evidence(tracking, state):
-    comments = tracking.fresh_issue(state.repository, state.issue).get("comments") or []
-    return fresh_head(state.repository, state.branch), legacy_verdicts(trusted(comments), state.head_sha)

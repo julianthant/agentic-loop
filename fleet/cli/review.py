@@ -88,6 +88,12 @@ def review(args, owner):
     workflows = [w for w in (project["task_ci_workflow"], project.get("pr_ci_workflow")) if w]
     if problem := ci_problem(api("runs", repo=repo), workflows, commit):
         return fail(problem)
+    if "coder_sessions" not in issue:
+        return fail(f"tracking does not record who authored #{number}'s heads; update it before starting a reviewer")
+    author = head_author(issue["coder_sessions"], lambda base: contains(base, commit))
+    excluded_models = route_models(author)
+    if excluded_models is None:
+        return fail(UNAUTHORED.format(number=number, commit=commit[:7]))
 
     kind = ticket_kind(issue.get("body"))
     machine = load_machine()
@@ -108,12 +114,6 @@ def review(args, owner):
             old = None
         elif lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE):
             return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
-    if "coder_sessions" not in issue:
-        return fail(f"tracking does not record who authored #{number}'s heads; update it before starting a reviewer")
-    author = head_author(issue["coder_sessions"], lambda base: contains(base, commit))
-    excluded_models = route_models(author)
-    if excluded_models is None:
-        return fail(UNAUTHORED.format(number=number, commit=commit[:7]))
     check_accounts(store, machine)  # the pick uses Orca's usage as of now
     now = time()
     seat = pick_seat(

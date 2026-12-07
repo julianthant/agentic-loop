@@ -213,14 +213,14 @@ def refuse_misrouted(orca, accounts, request, started, record):
     accounts.record_check(f"account_mismatch:{started['dispatch']}", record | {"checked_at": time()})
 
 
-def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None, answer=None):
+def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None):
     """Ensure the worktree and start one coder under the request key; return its session."""
     path = orca.ensure_worktree(repo=project.hosts[seat.host], branch=info.branch,
                                 base=project.base_branch)
     remote = seat.host != machine["accounts"].get("local_host", "local")
     return launch_worker(
         orca, accounts, machine, seat, run=run, worktree=path,
-        brief=worker_brief(project, info, restarted=action.kind == "restart", answer=answer,
+        brief=worker_brief(project, info, restarted=action.kind == "restart",
                            remote_worktree=path if remote else None, tracking_url=tracking_url),
         title=f"#{info.issue} coder", request=key,
     )
@@ -276,7 +276,7 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
                         account.key.host, account.key.account, account.key.agent):
                     raise RuntimeError("the chosen account just reached its limit; the retry picks another")
     session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, lease=lease),
-                           run=run, machine=machine, tracking_url=tracking_url, answer=lease.answer)
+                           run=run, machine=machine, tracking_url=tracking_url)
     with open_project(project.database) as store:
         transferred = store.restart_session(lease, session)
         already_accepted = not transferred and any(

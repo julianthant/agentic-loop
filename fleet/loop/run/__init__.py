@@ -15,7 +15,6 @@ from fleet.loop.run.backstop import check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
 from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
 from fleet.loop.run.jobs import Jobs
-from fleet.loop.run.questions import answer_leases, waiting_sessions
 from fleet.loop.run.release import release
 from fleet.loop.run.seating import dispatch_seat, seatable
 from fleet.loop.run.sweeps import check_sweep
@@ -59,7 +58,6 @@ class Loop:
         self._in_flight = {}
         self._moves = {}
         self._last_calls = set()
-        self._waiting = frozenset()
 
     def run(self, stop, poll=POLL):
         while not stop.is_set():
@@ -80,11 +78,9 @@ class Loop:
         for host, orca in self.orcas.items():
             self.jobs.submit(("ping", host), partial(self._ping, host, orca))
         self.read_usage()
-        self._waiting = waiting_sessions(self.accounts.path, self.log)
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), partial(check_mail, self.orcas[self.local_host],
-                                                DecisionsStore(self.accounts.path), self.log,
-                                                answered=partial(answer_leases, self.projects)))
+                                                DecisionsStore(self.accounts.path), self.log))
         project_leases = {}
         for project in self.projects:
             try:
@@ -253,7 +249,7 @@ class Loop:
                 records.append(self._move(project, lease, info, reason, seats, accounts, now))
             if info and (reason := last_calls.get((lease.repository, lease.issue, lease.role))):
                 records.append(self._last_call(project, lease, reason))
-        planned = decide(tickets.values(), leases, now, self._waiting)
+        planned = decide(tickets.values(), leases, now)
         closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
                                         self.orcas, self._down, self._closed_pending, self.log)
         records += outcomes

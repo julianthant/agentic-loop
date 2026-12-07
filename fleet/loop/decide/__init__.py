@@ -36,14 +36,14 @@ class Action:
         return (self.issue, self.role, self.attempt)
 
 
-def decide(tickets, leases, now, waiting=frozenset()):
+def decide(tickets, leases, now):
     tickets = list(tickets)
     closed = {ticket.issue for ticket in tickets if not ticket.open}
     actions = [_release_action(lease) for role in ("advisor", "reviewer", "coder")
                for lease in leases if lease.issue in closed and lease.role == role]
     open_tickets = {ticket.issue: ticket for ticket in tickets if ticket.open}
     leases = [lease for lease in leases if lease.issue in open_tickets]
-    live = {lease.issue for lease in leases if now - lease.updated_at < DEAD_AGE or _waiting(lease, waiting)}
+    live = {lease.issue for lease in leases if now - lease.updated_at < DEAD_AGE}
     busy_files = set().union(*(open_tickets[issue].ceiling_files for issue in live))
     coders = [lease for lease in leases if lease.role == "coder"]
     advisors_to_release = [lease for lease in leases
@@ -51,7 +51,7 @@ def decide(tickets, leases, now, waiting=frozenset()):
     closing_advisors = {lease.issue for lease in advisors_to_release}
     actions += [_release_action(lease) for lease in advisors_to_release]
     actions += [action for lease in coders if lease.issue not in closing_advisors
-                if (action := _coder_action(open_tickets[lease.issue], lease, now, waiting))]
+                if (action := _coder_action(open_tickets[lease.issue], lease, now))]
     taken = live | {lease.issue for lease in coders}
     for issue, ticket in sorted(open_tickets.items()):
         if _ready(ticket, taken, busy_files):
@@ -75,24 +75,16 @@ def held_or_nonwork(ticket):
     return ticket.type not in TICKET_TYPES or HOLD_LABEL in ticket.labels or ticket.agent_state == HOLD_STATE
 
 
-def _coder_action(ticket, lease, now, waiting):
+def _coder_action(ticket, lease, now):
     age = now - lease.updated_at
     tier = lease.session.tier
     if held_or_nonwork(ticket):
         return _release_action(lease)
-    if lease.answer is not None:
-        return Action("restart", lease.issue, lease.role, lease.restarts + 1, tier)
-    if _waiting(lease, waiting):
-        return None
     if age < DEAD_AGE:
         if age >= PROMPT_AGE and lease.prompted_at is None:
             return Action("prompt", lease.issue, lease.role, lease.restarts, tier)
         return None
     return Action("restart", lease.issue, lease.role, lease.restarts + 1, tier)
-
-
-def _waiting(lease, waiting):
-    return bool({lease.session.dispatch, lease.session.terminal} & waiting)
 
 
 def _release_action(lease):

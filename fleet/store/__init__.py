@@ -17,7 +17,7 @@ from .leases import (
     StoreError as StoreError,
 )
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 4
 
 
 @contextmanager
@@ -37,7 +37,7 @@ def open_project(path, *, clock=time):
                     connection.execute(CREATE_LEASES)
                     connection.execute("INSERT INTO leases SELECT * FROM leases_v1")
                     connection.execute("DROP TABLE leases_v1")
-                elif version not in (2, 3, 4, SCHEMA_VERSION):
+                elif version not in (2, 3, SCHEMA_VERSION):
                     raise StoreError(f"Unsupported project database schema version {version}.")
                 if version < 3:
                     for column in ("escalations INTEGER NOT NULL DEFAULT 0", "escalation_reason TEXT",
@@ -47,8 +47,6 @@ def open_project(path, *, clock=time):
                     connection.execute(statement)
                 if version < 4:
                     connection.execute("INSERT OR IGNORE INTO coder_routes SELECT issue, route FROM leases WHERE role = 'coder'")
-                if version < 5:
-                    connection.execute("ALTER TABLE leases ADD COLUMN answer TEXT")
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             yield ProjectStore(connection, clock)
     except sqlite3.Error as error:

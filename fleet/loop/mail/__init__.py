@@ -18,8 +18,7 @@ ORCHESTRATOR_TAB = "orchestrator"
 # Orca tells an asking worker to decide for itself once the question is read by a tab that runs no agent,
 # as the loop's tab is, and has no setting to stop it; so the relayed answer says it wins.
 SUPERSEDES = ("The orchestrator's answer to your question follows. It replaces any decision you made yourself "
-              "after Orca said your coordinator stopped: act on it and undo what it contradicts. Run fleet track "
-              "now to set your card's stage and step back to the work you resume.")
+              "after Orca said your coordinator stopped: act on it and undo what it contradicts.")
 
 __all__ = ["ORCHESTRATOR_TAB", "check_mail", "sort_mail"]
 
@@ -50,7 +49,7 @@ def sort_mail(message, forward_ids):
     return "drop"
 
 
-def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answered=None):
+def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB):
     """Read one batch, record it, then do every forward and relay the store still owes."""
     # Orca marks a batch handled when it is read; the read key stays open until the batch is
     # stored, so a crash in between replays the same batch on the next check.
@@ -79,7 +78,6 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answer
     for decision in store.list_decisions():
         try:
             if decision.answer is not None:
-                undelivered = None
                 try:
                     orca.reply(decision.message_id, f"{SUPERSEDES}\n\n{decision.answer}",
                                request=f"fleet:mail:relay:{decision.message_id}")
@@ -87,9 +85,6 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answer
                     if error.code != "dispatch_inactive":
                         raise
                     log(f"fleet loop: mail {decision.message_id}: its sender has finished; answer not relayed")
-                    undelivered = decision.answer
-                if answered and decision.kind == "question":
-                    answered(decision.sender, undelivered)
                 store.resolve(decision.message_id)
             elif decision.forward_id is None:
                 orchestrator = orchestrator or orca.find_tab(tab)

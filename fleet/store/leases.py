@@ -146,7 +146,6 @@ class Lease:
     escalated_at: float | None = None
     tier_started_at: float | None = None
     coder_routes: list[str] = field(default_factory=list)
-    answer: str | None = None
 
     @property
     def coder_models(self):
@@ -222,14 +221,6 @@ class ProjectStore:
                 raise LeaseNotFound(f"No lease for issue {issue} ({role}).")
             raise SessionMismatch(f"Current session does not own the lease for issue {issue} ({role}).")
 
-    def question_answered(self, sender, answer):
-        assignment = "updated_at = ?, prompted_at = NULL, answer = NULL" if answer is None else "answer = ?"
-        with self._connection:
-            return self._connection.execute(
-                f"UPDATE leases SET {assignment} WHERE ? IN (dispatch, terminal, 'dispatch:' || dispatch)",
-                (self._clock() if answer is None else answer, sender),
-            ).rowcount
-
     def mark_prompted(self, issue, role):
         self._change(issue, role, "prompted_at = COALESCE(prompted_at, ?)", (self._clock(),))
 
@@ -287,7 +278,7 @@ class ProjectStore:
         with self._connection:
             result = self._connection.execute(
                 """UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?,
-                       restarts = restarts + 1, updated_at = ?, prompted_at = NULL, answer = NULL
+                       restarts = restarts + 1, updated_at = ?, prompted_at = NULL
                    WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ? AND restarts = ?""",
                 (*astuple(session), self._clock(), lease.issue, lease.role, lease.session.dispatch,
                  lease.session.terminal, lease.restarts),

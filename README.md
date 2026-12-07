@@ -70,18 +70,14 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
 - `fleet track --state <state> --step <text>` requires lease ownership and writes the lease stage, then
   the card's Agent state and Step through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`).
   The API writes the card on GitHub and streams it to the page. The orchestrator sets the `Needs you`
-  hold through the card API. To request a decision, coders and reviewers keep their stage and use `fleet ask`.
+  hold. To request a decision, coders and reviewers keep their stage and use `fleet ask`.
 - `fleet watch ci <sha>` and `fleet watch -- <command>` open an Orca terminal in the current
   worktree and return. That watcher texts the session one line when every workflow run for the
   commit has completed (green, or red with the failed runs; it stops after 3 hours) or when the
   command exits, naming the terminal that holds its output. A watcher whose session is gone
   exits quietly.
 - `fleet ask <question>` sends the question to the orchestrator through Orca, prefixed with the
-  issue number, where it is listed for a decision, and renews the asker's lease. The session stays open
-  and ends its turn; Orca wakes it with the answer. While the question is listed, the loop neither prompts
-  nor restarts the asker. A relayed answer renews the lease and tells the session to `fleet track` back to
-  the work it resumes. If the session ended first, the lease keeps the answer and the loop restarts the
-  coder at once from its progress file, with the answer in the brief.
+  issue number, where it is listed for a decision. Orca wakes the session with the answer.
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project
   checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
   starts the successor in the ticket's worktree on the first free route of the lease's tier (a
@@ -186,9 +182,8 @@ environment, so set those in the shell profile.
   the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the change on the lease and any new route on the card, then restarts the coder.
   Changing agents clears the roadmap account until seated. The store rejects a configured account paired with a route for another agent.
-- `fleet release <n> --reason <text>` posts the reason on the issue, releases its advisor, coder and
-  reviewer sessions, then requeues the card: Step is the reason, Agent state `Queued`, Status `Todo`.
-  The loop starts it again once it is ready; an open blocker keeps it waiting. Advisor release removes
+- `fleet release <n> --reason <text>` posts the reason on the issue, sets the card's Agent state
+  to `Needs you`, and releases its advisor, coder and reviewer sessions. Advisor release removes
   the detached checkout before releasing its lease.
 - `fleet plan start --issue <n>` starts a planner on `roles.planner`.
 - `fleet audit start` starts one lead on `roles.audit_lead` whose brief names the
@@ -212,11 +207,10 @@ planner start for the same issue, or audit or ticket check on the same UTC day, 
 The loop starts an open Task or Bug in Todo with a milestone, no open blocker, no live lease and
 no over-ceiling file shared with a live ticket. Both the loop and `fleet start` skip other issue types.
 The `later` label and the `Needs you` Agent state hold a ticket. The orchestrator sets `Needs you` via
-the tracking card API. The loop skips held tickets and the roadmap shows them as Held.
+`fleet release` or the tracking card API. The loop skips held tickets and the roadmap shows them as Held.
 The active loop releases the advisor and then the coder on held or non-work issues. Otherwise, it
 prompts a coder whose lease is 10 minutes old, once, and restarts a coder whose lease is
-15 minutes old. A coder whose session has a listed question is neither prompted nor restarted, and
-a coder whose lease holds an answer its ended session never received restarts at once. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
+15 minutes old. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
 The decision list flags three FIX verdicts, three hours without a pushed branch commit, or two failed rounds after advice on hard.
 Each condition gets one item per tier. New commits, coder escalations and trusted `Ruling:` comments reset the no-commit and after-advice flags.
 The FIX flag survives pushes and escalations. A trusted `Ruling:` comment with exactly `Resets: FIX count` on line two clears it and restarts the count.

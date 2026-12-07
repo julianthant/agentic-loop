@@ -16,13 +16,14 @@ from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
 from fleet.loop.escalation import NEXT_TIER, escalations, trusted
-from fleet.loop.run.actions import Seat, launch_worker, stop_reserved_worker, worker_request, worker_start_key
+from fleet.loop.run.actions import (Seat, launch_worker, saved_intent, stop_reserved_worker, worker_request,
+                                    worker_start_key)
 from fleet.loop.run.advisor import advisor_lock, advisor_paths, read_pending, release_advisor, save_pending
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import ticket_kind
 from fleet.orca import Orca, OrcaError
-from fleet.orca.advisor import git, prepare_checkout
+from fleet.orca.advisor import git, prepare_checkout, remove_checkout, stop_advisor
 from fleet.orca.worker_environment import lease_environment
 from fleet.store import lease_occupied
 from fleet.store.accounts import AccountsStore, AccountsStoreError
@@ -89,6 +90,15 @@ def advise(args, owner):
     comments = trusted(issue.get("comments") or [])
     closing = old is not None and old["stage"] == "Releasing"
     round_no = next_round(comments, args.reason, args.commit, retry=old is not None and not closing)
+    pending = read_pending(pending_file)
+    if pending and not closing and (pending["commit"], pending["reason"]) != (args.commit, args.reason):
+        return fail(f"rerun the pending Escalation {pending['round']} with its original head and reason first")
+    replaced = pending and old and pending.get("session") == old["session"] and old["commit"] == pending["commit"]
+    if replaced and not closing:
+        pending_file.unlink()
+        print(f"#{number} advisor · {old['session']['route'].split('/')[1]} started ({old['session']['dispatch']}): "
+              f"{pending['url']}")
+        return 0
     if (old and not closing and lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE)
             and old["session"]["route"].split("/")[1] not in excluded_models):
         pending_file.unlink(missing_ok=True)
@@ -102,8 +112,13 @@ def advise(args, owner):
         )
         print(f"#{number} advisor asked again: {url}")
         return 0
-    if old:
+    if closing:
         release(Orca(timeout=10), old, args.db, where)
+        old = None
+    elif old and not (pending and pending.get("session")):
+        stop_advisor(Orca(timeout=10), old["session"]["dispatch"], old["session"]["terminal"])
+        if not (pending and saved_intent(AccountsStore(config_dir() / "accounts.sqlite3"), pending["key"])):
+            remove_checkout(checkout)
 
     pending = read_pending(pending_file)
     if pending and (pending["commit"], pending["reason"]) != (args.commit, args.reason):
@@ -138,9 +153,14 @@ def advise(args, owner):
         )
         session = pending["session"] = asdict(started)
         save_pending(pending_file, pending)
-    api("leases", {"action": "open", "role": "advisor", "stage": "Advising", "commit": args.commit,
-                   "session": session, "spawned_by": owner,
-                   "log": {"kind": "started", "text": f"Escalation {pending['round']}"}}, **where)
+    started_log = {"kind": "started", "text": f"Escalation {pending['round']}"}
+    if old:
+        outgoing = {key: old["session"][key] for key in ("dispatch", "terminal")}
+        api("leases", {"action": "replace", "role": "advisor", **outgoing, "session": session, "spawned_by": owner,
+                       "stage": "Advising", "commit": args.commit, "log": started_log}, **where)
+    else:
+        api("leases", {"action": "open", "role": "advisor", "stage": "Advising", "commit": args.commit,
+                       "session": session, "spawned_by": owner, "log": started_log}, **where)
     pending_file.unlink()
     print(f"#{number} advisor · {session['route'].split('/')[1]} started ({session['dispatch']}): {pending['url']}")
     return 0

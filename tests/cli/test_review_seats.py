@@ -292,7 +292,7 @@ class ReviewerSeatTest(CommandCase):
         self.assertIs(self.tracking.lease("reviewer"), reviewer)
         self.assertEqual(len(self.orca.starts), 1)
 
-    def test_closed_terminal_leaves_no_lease_when_no_valid_seat_and_retries_later(self):
+    def test_closed_terminal_keeps_its_lease_when_no_valid_seat_and_is_replaced_later(self):
         self.assertEqual(self.invoke("review", SHA)[0], 0)
         previous = self.orca.starts[0]["request"]
         self.tracking.accounts[1]["available"] = False
@@ -310,12 +310,14 @@ class ReviewerSeatTest(CommandCase):
         self.assertEqual(code, 75, output)
         self.assertIn("no free reviewer route", output)
         self.assertIn("quota exhausted", output)
-        self.assertIsNone(self.tracking.lease("reviewer"))
+        self.assertEqual(self.tracking.lease("reviewer")["session"]["dispatch"], "ctx_reviewer1")
 
         self.tracking.accounts[1]["available"] = True
-        code, output = self.invoke("review", SHA)
+        with patch.object(self.orca, "call", inspect):
+            code, output = self.invoke("review", SHA)
         self.assertEqual(code, 0, output)
         self.assertNotEqual(self.orca.starts[-1]["request"], previous)
+        self.assertNotEqual(self.tracking.lease("reviewer")["session"]["dispatch"], "ctx_reviewer1")
 
     def test_closed_reviewers_unrecorded_start_does_not_replay_an_orca_request(self):
         with patch.object(self.tracking, "write", side_effect=ConnectionError("receipt lost")):

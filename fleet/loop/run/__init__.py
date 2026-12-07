@@ -9,7 +9,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, rounds, tells
+from fleet.loop.run import actions, reviews, rounds, tells
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
@@ -95,6 +95,7 @@ class Loop:
             self.jobs.submit(("ping", host), partial(ping_host, host, orca, self.hosts_down, self._hosts_lock, self.log))
         self.read_usage()
         self._waiting, self._answered, self._linked = set(waiting_sessions(self.accounts.path, self.log)), {}, {}
+        self._reviewer_answers = {}
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), mail_job(self.orcas[self.local_host], self.accounts.path, self.log, self.projects))
         self.jobs.submit(("late answers",), partial(relay_late_answers, self.projects, self.orcas, self.log,
@@ -108,6 +109,9 @@ class Loop:
                     project_leases[project.repository] = store.list_leases()
                     move_requests.update(store.move_requests())
                     self._answered[project.repository] = {issue for issue, role in store.answered_leases() if role == "coder"}
+                    reviewers = {issue for issue, role in store.answered_leases() if role == "reviewer"}
+                    self._reviewer_answers[project.repository] = (
+                        reviewers, {issue for issue in reviewers if store.recoverable_hold(issue)})
                     self._linked[project.repository] = frozenset(store.question_holds())
                     self._waiting |= store.waiting_dispatches()
             except StoreError as error:
@@ -240,7 +244,8 @@ class Loop:
             self.log(f"fleet loop: {project.repository}: {error}")
             return [], []
         active = [lease for lease in leases if lease.issue not in states or states[lease.issue].state == "coding"]
-        pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases)
+        pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now,
+                                                           *self._reviewer_answers.get(project.repository, ((), ())))
         try:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
                                    self.orcas if not self.paused else {}, self.progress_window, self._admit)
@@ -252,6 +257,7 @@ class Loop:
         if self.paused:
             return [], flags
         rounds.watch_pending(self, project, pending)
+        reviews.settle_verdicts(self, project, leases)
         leases_by_key = {(lease.issue, lease.role): lease for lease in leases}
         records = []
         for lease in leases:
@@ -290,7 +296,7 @@ class Loop:
             record = {"repository": project.repository, "issue": action.issue, "role": action.role,
                       "kind": action.kind, "attempt": action.attempt, "tier": action.tier}
             state = dispatch_action(self, project, action, infos[action.issue], lease, seats, accounts, now, record,
-                                    states[action.issue] if action.kind == "ci_retry" else None)
+                                    states[action.issue] if action.kind in rounds.ROUND_KINDS else None)
             state += coders(action, self.machine, self._live, now, state)
             records.append({**record, "state": state})
         if project.work_dir:

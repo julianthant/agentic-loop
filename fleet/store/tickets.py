@@ -1,13 +1,15 @@
 from dataclasses import dataclass
 
-from .authors import record_session_base
+from .authors import record_session_base, write_head_author
 from .errors import StoreError
 from .lease_rows import LeaseNotFound, SessionMismatch
+from .review_attempts import ReviewAttempts, migrate_attempts
+from .verdicts import VERDICT_STAGE, VerdictConflict, Verdicts, migrate_verdicts
 
 TICKETS_SCHEMA = """CREATE TABLE IF NOT EXISTS tickets (
     repository TEXT NOT NULL,
     issue INTEGER NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('coding', 'ci_pending', 'ci_failed', 'ci_green')),
+    state TEXT NOT NULL CHECK (state IN ('coding', 'ci_pending', 'ci_failed', 'ci_green', 'reviewing', 'fix', 'push')),
     head_sha TEXT,
     branch TEXT NOT NULL,
     worktree TEXT NOT NULL,
@@ -19,8 +21,25 @@ TICKETS_SCHEMA = """CREATE TABLE IF NOT EXISTS tickets (
     terminal TEXT NOT NULL,
     blocked TEXT,
     notes TEXT,
+    fix_rounds INTEGER NOT NULL DEFAULT 0,
+    coder_route TEXT,
+    source TEXT,
     PRIMARY KEY (repository, issue)
 )"""
+def migrate_tickets(connection):
+    columns = [row["name"] for row in connection.execute("PRAGMA table_info(tickets)")]
+    if columns and "source" not in columns:
+        connection.execute("ALTER TABLE tickets RENAME TO tickets_v1")
+        connection.execute(TICKETS_SCHEMA)
+        kept = ", ".join(columns)
+        connection.execute(f"INSERT INTO tickets ({kept}) SELECT {kept} FROM tickets_v1")
+        connection.execute("DROP TABLE tickets_v1")
+        connection.execute(
+            "UPDATE tickets SET coder_route = (SELECT route FROM coder_sessions WHERE coder_sessions.issue = tickets.issue "
+            "ORDER BY started_at DESC LIMIT 1) WHERE coder_route IS NULL")
+    connection.execute(TICKETS_SCHEMA)
+    migrate_verdicts(connection)
+    migrate_attempts(connection)
 
 
 @dataclass(frozen=True)
@@ -39,6 +58,9 @@ class TicketRound:
     terminal: str
     blocked: str | None
     notes: str | None
+    fix_rounds: int = 0
+    coder_route: str | None = None
+    source: str | None = None
 
     @property
     def key(self):
@@ -49,7 +71,7 @@ class RoundConflict(StoreError):
     pass
 
 
-class TicketRounds:
+class TicketRounds(ReviewAttempts, Verdicts):
     def ticket_round(self, repo, issue):
         row = self._connection.execute("SELECT * FROM tickets WHERE repository = ? AND issue = ?",
                                        (repo, issue)).fetchone()
@@ -81,13 +103,15 @@ class TicketRounds:
                 raise RoundConflict("This coder round is being released.")
             if previous and pushed and previous.head_sha == pushed:
                 raise RoundConflict("A new coding round must push a new head before handing off CI.")
-            if self._connection.execute("SELECT 1 FROM leases WHERE issue = ? AND role != 'coder'", (issue,)).fetchone():
+            if self._connection.execute("SELECT 1 FROM leases WHERE issue = ? AND role != 'coder' UNION ALL "
+                                        "SELECT 1 FROM review_attempts WHERE issue = ?", (issue, issue)).fetchone():
                 raise RoundConflict("Finish any reviewer or advisor lease before ending the coder round.")
-            rounds = previous.ci_rounds if previous and previous.tier == owner["tier"] else 0
+            same_tier = previous and previous.tier == owner["tier"]
             self._connection.execute(
-                "INSERT OR REPLACE INTO tickets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
-                (repo, issue, "ci_pending" if pushed else "coding", pushed, branch, worktree, rounds,
-                 owner["tier"], self._clock(), owner["host"], dispatch, terminal, blocked),
+                "INSERT OR REPLACE INTO tickets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL)",
+                (repo, issue, "ci_pending" if pushed else "coding", pushed, branch, worktree,
+                 previous.ci_rounds if same_tier else 0, owner["tier"], self._clock(), owner["host"], dispatch,
+                 terminal, blocked, previous.fix_rounds if same_tier else 0, owner["route"]),
             )
             self.delete_lease(issue, "coder", log=("ended", "handed off to loop"))
 
@@ -95,30 +119,144 @@ class TicketRounds:
         return (self.ticket_round(*current.key) == current and not self._connection.execute(
             "SELECT 1 FROM leases WHERE repository = ? AND issue = ?", current.key).fetchone())
 
-    def settle_round_ci(self, current, state, *, notes=None, blocked=None):
+    def settle_round_ci(self, current, state, *, notes=None, blocked=None, head=None, legacy=()):
         with self._transaction(immediate=True):
             if current.state != "ci_pending" or not self.match_unleased_round(current):
                 return False
+            stored = None
+            if state == "ci_green":
+                try:
+                    stored = self.adopt_legacy(*current.key, current.head_sha, current.tier, legacy)
+                except VerdictConflict as error:
+                    blocked = str(error)
+                if stored and head is None:
+                    return False
+                if stored and head != current.head_sha:
+                    blocked = moved(current, head)
             self._connection.execute(
                 "UPDATE tickets SET state = ?, ci_rounds = ci_rounds + ?, updated_at = ?, notes = ?, blocked = ? "
                 "WHERE repository = ? AND issue = ?",
                 (state, int(state == "ci_failed" and blocked is None), self._clock(), notes, blocked, *current.key),
             )
+            if stored and blocked is None:
+                self._route_verdict(*current.key, current.head_sha)
             return True
+
+    def block_round(self, current, reason):
+        with self._transaction(immediate=True):
+            if self.match_unleased_round(current):
+                self._connection.execute("UPDATE tickets SET blocked = ?, updated_at = ? WHERE repository = ? "
+                                         "AND issue = ?", (reason, self._clock(), *current.key))
 
     def open_round_lease(self, current, session, *, managed, base):
         with self._transaction(immediate=True):
-            if current.state != "ci_failed" or not self.match_unleased_round(current):
+            if current.state not in ("ci_failed", "fix") or not self.match_unleased_round(current):
                 return any(lease.issue == current.issue and lease.role == "coder" and lease.session == session
                            for lease in self.list_leases())
             self.open_lease(current.issue, "coder", repository=current.repository, stage="Coding", session=session,
                             managed=managed, log="started")
             record_session_base(self, current.issue, session.dispatch, base)
-            self._connection.execute("UPDATE tickets SET state = 'coding', updated_at = ? WHERE repository = ? AND issue = ?",
-                                     (self._clock(), *current.key))
+            self._connection.execute("UPDATE tickets SET state = 'coding', source = ?, updated_at = ? "
+                                     "WHERE repository = ? AND issue = ?",
+                                     ("review" if current.state == "fix" else "ci", self._clock(), *current.key))
             return True
+
+    def claim_loop_review(self, current, request, dead=None):
+        with self._transaction(immediate=True):
+            if self._can_review(current, dead):
+                return self._claim_attempt(current.issue, current.head_sha, request, dead and dead.dispatch)
+
+    def admit_loop_review(self, current, request, dead=None):
+        with self._transaction(immediate=True):
+            return self._can_review(current, dead) and self._admit_attempt(
+                current.issue, current.head_sha, request, dead and dead.dispatch)
+
+    def _can_review(self, current, dead):
+        if dead is not None:
+            return self.match_dead_review(current, dead)
+        return current.state == "ci_green" and self.match_unleased_round(current)
+
+    def open_review_lease(self, current, session, request, *, managed, fallback):
+        with self._transaction(immediate=True):
+            if (current.state != "ci_green" or not self.match_unleased_round(current)
+                    or not self.bind_attempt(current.issue, request, current.head_sha, session.dispatch)):
+                return any(lease.issue == current.issue and lease.role == "reviewer" and lease.session == session
+                           for lease in self.list_leases())
+            if current.coder_route:
+                write_head_author(self, current.issue, current.head_sha, current.coder_route)
+            self.open_lease(current.issue, "reviewer", repository=current.repository, stage="Reviewing",
+                            session=session, commit=current.head_sha, managed=managed, same_model_fallback=fallback,
+                            log=("reviewer_started", current.head_sha[:7]))
+            self._connection.execute("UPDATE tickets SET state = 'reviewing', updated_at = ? "
+                                     "WHERE repository = ? AND issue = ?", (self._clock(), *current.key))
+            return True
+
+    def match_dead_review(self, current, session):
+        if self.ticket_round(*current.key) != current or current.state != "reviewing":
+            return False
+        leases = [(lease.role, lease.session, lease.commit) for lease in self.list_leases()
+                  if lease.issue == current.issue]
+        return leases == [("reviewer", session, current.head_sha)]
+
+    def replace_review_lease(self, current, old, session, request, *, fallback):
+        with self._transaction(immediate=True):
+            if (not self.match_dead_review(current, old)
+                    or not self.bind_attempt(current.issue, request, current.head_sha, session.dispatch)):
+                return any(lease.issue == current.issue and lease.role == "reviewer" and lease.session == session
+                           for lease in self.list_leases())
+            self.replace_session(current.issue, "reviewer", session, previously=old, same_model_fallback=fallback,
+                                 log=("reviewer_started", current.head_sha[:7]))
+            self._connection.execute("UPDATE leases SET updated_at = ?, restarts = restarts + 1 WHERE issue = ? "
+                                     "AND role = 'reviewer'", (self._clock(), current.issue))
+            return True
+
+    def clear_review(self, current):
+        with self._transaction(immediate=True):
+            if current.state == "ci_green" and self.match_unleased_round(current):
+                self._connection.execute("UPDATE tickets SET state = 'push', updated_at = ? "
+                                         "WHERE repository = ? AND issue = ?", (self._clock(), *current.key))
+
+    def finish_verdict(self, repo, issue, session, head):
+        with self._transaction(immediate=True):
+            lease = self._connection.execute('SELECT stage, dispatch, terminal, "commit" FROM leases WHERE issue = ? '
+                                             "AND role = 'reviewer'", (issue,)).fetchone()
+            if not lease or lease["stage"] != VERDICT_STAGE or (lease["dispatch"], lease["terminal"]) != (
+                    session.dispatch, session.terminal):
+                return False
+            if self.answer_pending(issue, "reviewer"):
+                return False
+            current = self.ticket_round(repo, issue)
+            if current and current.state == "reviewing" and current.head_sha == lease["commit"]:
+                if head is None:
+                    return False
+                if head != current.head_sha:
+                    self.hold_round(current, moved(current, head))
+                else:
+                    self._route_verdict(repo, issue, current.head_sha)
+            self.delete_lease(issue, "reviewer", session=session, log=("ended", "verdict delivered"))
+            return True
+
+    def answer_pending(self, issue, role):
+        return self._connection.execute("SELECT 1 FROM questions WHERE issue = ? AND role = ? AND answer IS NOT NULL",
+                                        (issue, role)).fetchone() is not None
+
+    def recoverable_hold(self, issue):
+        return self.question_holds().get(issue) == "reviewer" and (issue, "reviewer") in self.answered_leases()
+
+    def hold_round(self, current, reason):
+        with self._transaction(immediate=True):
+            self._connection.execute("UPDATE tickets SET blocked = ?, updated_at = ? WHERE repository = ? AND issue = ? "
+                                     "AND head_sha = ? AND blocked IS NULL",
+                                     (reason, self._clock(), *current.key, current.head_sha))
 
     def forget_ticket_round(self, repo, issue):
         with self._transaction(immediate=True):
             self._connection.execute("DELETE FROM tickets WHERE repository = ? AND issue = ? "
                                      "AND NOT EXISTS (SELECT 1 FROM leases WHERE issue = ?)", (repo, issue, issue))
+            self._connection.execute("DELETE FROM review_attempts WHERE issue = ? AND owner = 'loop' AND NOT EXISTS "
+                                     "(SELECT 1 FROM tickets WHERE repository = ? AND issue = ?)", (issue, repo, issue))
+
+
+def moved(current, head):
+    return (f"{current.branch} moved from the handed-off {current.head_sha[:7]} to {head[:7]}. "
+            "Hand off the new head or requeue the ticket.")

@@ -52,7 +52,10 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
         with open_project(project.database, accounts=accounts) as store:
             leases = {lease.role: lease for lease in store.list_leases() if lease.issue == number}
             round_state = store.ticket_round(repo, number)
-        retrying = round_state and jobs.state((repo, "ci_retry", number, "coder", round_state.ci_rounds)) == "running"
+        retrying = round_state and any(jobs.state(key) == "running" for key in (
+            (repo, "ci_retry", number, "coder", round_state.ci_rounds),
+            (repo, "fix_round", number, "coder", round_state.fix_rounds),
+            (repo, "review", number, "reviewer", round_state.fix_rounds)))
         if retrying or jobs.state((repo, "start", number, "coder", 0)) == "running" or any(
             jobs.state((repo, "restart", number, lease.role, lease.restarts + 1)) == "running"
             for lease in leases.values()

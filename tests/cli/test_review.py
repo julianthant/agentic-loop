@@ -9,7 +9,6 @@ from email.message import Message
 from time import time
 from unittest.mock import patch
 from urllib.error import HTTPError
-
 from fleet.cli import main
 from fleet.orca import OrcaError
 from fleet.orca.adapter import retry_id
@@ -114,7 +113,7 @@ class FakeTracking:
                 row.update(escalations=body["number"], escalation_reason=body["reason"])
             if action == "promote":
                 row.update(session=body["session"], tier_started_at=time())
-        elif action == "delete":
+        elif action in {"delete", "verdict"}:
             self.leases.remove(row)
         return None
 
@@ -124,7 +123,8 @@ class FakeTracking:
 
 class FakeOrca:
     def __init__(self, fail_send=False):
-        self.starts, self.sent, self.calls, self.stopped = [], [], [], []
+        self.starts, self.sent, self.calls, self.stopped, self.closed = [], [], [], [], []
+        self.close_terminal = self.closed.append
         self.mail = {}
         self.fail_send = fail_send
 
@@ -256,9 +256,8 @@ class ReviewCommandTest(CommandCase):
             self.assertEqual(self.invoke("review", SHA)[0], 1)
         [original] = self.orca.starts
         self.tracking.accounts[0]["available"] = False
-        self.tracking.accounts.append(
-            self.tracking.accounts[1] | {"key": {"host": "mac", "agent": "antigravity", "account": "ag1"}}
-        )
+        self.tracking.accounts.append(self.tracking.accounts[1] | {"key": {"host": "mac", "agent": "antigravity",
+                                                                           "account": "ag1"}})
         retry_stopped = False
 
         def inspect(_, command, flag, value, *_rest):

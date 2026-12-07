@@ -24,7 +24,7 @@ from .events import LEASE_SCHEMA as EVENT_LEASE_SCHEMA, SCHEMA as EVENTS_SCHEMA
 from .questions import QUESTIONS_SCHEMA
 from .releases import RELEASES_SCHEMA
 from .seats import LEASE_SEAT_SCHEMA, displaced, prior_matches
-from .tickets import TICKETS_SCHEMA
+from .tickets import migrate_tickets
 
 from .activity import lease_activity as lease_activity, lease_occupied as lease_occupied
 from .errors import StoreError as StoreError
@@ -207,7 +207,7 @@ def open_project(path, *, clock=time, accounts=None):
                         connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
                 for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA,
                                   *QUESTIONS_SCHEMA, *LEASE_SEAT_SCHEMA, *EVENTS_SCHEMA, *EVENT_LEASE_SCHEMA,
-                                  *RELEASES_SCHEMA, TICKETS_SCHEMA):
+                                  *RELEASES_SCHEMA):
                     connection.execute(statement)
                 unconfirmed = connection.execute(
                     """SELECT issue, account, route FROM leases WHERE role = 'coder' AND account != ''
@@ -219,6 +219,7 @@ def open_project(path, *, clock=time, accounts=None):
                 if version < 4:
                     connection.execute("INSERT OR IGNORE INTO coder_routes SELECT issue, route FROM leases WHERE role = 'coder'")
                 create_authors(connection)
+                migrate_tickets(connection)
                 if version < 5:
                     if "harness" not in {row["name"] for row in connection.execute("PRAGMA table_info(leases)")}:
                         connection.execute("ALTER TABLE leases ADD COLUMN harness TEXT")

@@ -3,26 +3,40 @@
 from functools import partial
 from pathlib import Path
 
-from fleet.loop.decide import Action, held_or_nonwork
+from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, timestamp
-from fleet.loop.run import actions
+from fleet.loop.run import actions, settlement
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.custody import stop_confirmed, stop_reserved_worker
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.orca import OrcaError
-from fleet.store import open_project
+from fleet.store import lease_occupied, open_project
+from fleet.store.tickets import moved
+from fleet.store.verdicts import VERDICT_STAGE
 
 ROUND_LIMIT = 3
+FIX_LIMIT = 3
+ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review"})
 
 
-def plan(tickets, states, leases):
+def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=frozenset()):
     leased = {lease.issue for lease in leases}
     pending, planned, flags = [], [], []
     for issue, state in sorted(states.items()):
         ticket = tickets.get(issue)
-        if ticket is None or not ticket.open or issue in leased or held_or_nonwork(ticket):
+        if ticket is None or not ticket.open:
             continue
-        reason = state.blocked
+        held = held_or_nonwork(ticket)
+        if held and not (issue in recoverable and not held_or_nonwork(ticket, frozenset({issue}))):
+            continue
+        if issue in leased and not state.blocked:
+            dead = dead_reviewer(state, [lease for lease in leases if lease.issue == issue], now, issue in answered)
+            if dead and not ticket.open_blockers:
+                planned.append(Action("review", issue, "reviewer", state.fix_rounds, state.tier))
+            continue
+        if held:
+            continue
+        reason, condition = state.blocked, "ci-round"
         if state.state == "ci_pending":
             pending.append(state)
         elif state.state == "ci_failed" and not reason:
@@ -30,10 +44,29 @@ def plan(tickets, states, leases):
                 reason = f"stuck: {state.ci_rounds} red CI rounds"
             elif not ticket.open_blockers:
                 planned.append(Action("ci_retry", issue, "coder", state.ci_rounds, state.tier))
+        elif state.state == "ci_green" and not reason:
+            if not state.coder_route:
+                reason, condition = f"no recorded coder route for {state.head_sha[:7]}: choose its reviewer", "review"
+            elif not ticket.open_blockers:
+                planned.append(Action("review", issue, "reviewer", state.fix_rounds, state.tier))
+        elif state.state == "fix" and not reason:
+            if state.fix_rounds >= FIX_LIMIT:
+                reason, condition = f"stuck: {state.fix_rounds} FIX rounds", "fix-round"
+            elif not ticket.open_blockers:
+                planned.append(Action("fix_round", issue, "coder", state.fix_rounds, state.tier))
         if reason:
             flags.append({"repository": state.repository, "issue": issue, "tier": state.tier,
-                          "condition": "ci-round", "at": state.updated_at, "reason": reason})
+                          "condition": condition, "at": state.updated_at, "reason": reason})
     return pending, planned, flags
+
+
+def dead_reviewer(state, leases, now, answered=False):
+    if state.state != "reviewing" or len(leases) != 1:
+        return None
+    [lease] = leases
+    if (lease.role, lease.commit) != ("reviewer", state.head_sha) or lease.stage == VERDICT_STAGE and not answered:
+        return None
+    return None if lease_occupied(lease.harness, lease.updated_at, now, DEAD_AGE) else lease
 
 
 def watch_pending(loop, project, pending):
@@ -75,8 +108,10 @@ def check_ci(loop, project, state):
         current = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
         if current != run:
             return
+    head, legacy = settlement.green_evidence(loop.tracking, state) if conclusion == "success" else (None, ())
     with open_project(project.database) as store:
-        store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed", notes=notes, blocked=blocked)
+        store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed", notes=notes, blocked=blocked,
+                              head=head, legacy=legacy)
 
 
 def failed_jobs(tracking, repo, sha, run):
@@ -98,8 +133,14 @@ def failed_jobs(tracking, repo, sha, run):
         seen.add(cursor)
 
 
-def request_key(state):
-    return f"fleet:{state.repository}#{state.issue}:ci-retry:{state.dispatch}:{state.head_sha}:{state.ci_rounds}"
+def request_key(state, replacing=None):
+    target = f"fleet:{state.repository}#{state.issue}"
+    if state.state in ("ci_green", "reviewing"):
+        after = f":after:{replacing}" if replacing else ""
+        return f"{target}:loop-review:{state.head_sha}:{state.fix_rounds}{after}"
+    if state.state == "fix":
+        return f"{target}:fix-round:{state.dispatch}:{state.head_sha}:{state.fix_rounds}"
+    return f"{target}:ci-retry:{state.dispatch}:{state.head_sha}:{state.ci_rounds}"
 
 
 def start(loop, project, info, seat, action, state):
@@ -108,7 +149,7 @@ def start(loop, project, info, seat, action, state):
     if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or current_info.branch != state.branch:
         return
     with open_project(project.database) as store:
-        if not store.match_unleased_round(state):
+        if not store.match_unleased_round(state) or not current_head(store, state):
             return
     request = request_key(state)
     orca = loop.orcas[seat.host]
@@ -118,12 +159,21 @@ def start(loop, project, info, seat, action, state):
                                          round_state=state)
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
-            owned = store.open_round_lease(state, session, base=base,
-                                           managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES))
+            owned = current_head(store, state) and store.open_round_lease(
+                state, session, base=base, managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES))
     if not owned:
         stop_reserved_worker(orca, loop.accounts, request, session.dispatch, session.terminal)
         raise OrcaError("the ticket changed before the coder round could be leased")
     reconcile_card(loop.tracking, project, issue, session)
+
+
+def current_head(store, state):
+    head = settlement.fresh_head(state.repository, state.branch)
+    if head is None:
+        raise TrackingError(f"no fresh head for {state.branch}")
+    if head != state.head_sha:
+        store.hold_round(state, moved(state, head))
+    return head == state.head_sha
 
 
 def card_updates(ticket, info, lease):

@@ -3,6 +3,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from fleet.cli.track import TrackingError
+from fleet.github.client import GitHubError
 from tests.cli.test_review import SHA, CommandCase, FakeOrca, comment, lease_row
 
 REVIEWER = {"dispatch": "ctx_reviewer", "terminal": "pane-reviewer", "host": "mac", "account": "cl1",
@@ -22,10 +24,34 @@ class FakeGitHub:
         return "https://github.test/c/1"
 
 
+def record_verdicts(tracking, *, legacy=False):
+    write, canonical = tracking.write, {}
+
+    def recorded(body):
+        if body["action"] != "verdict":
+            return write(body)
+        owner = (body["dispatch"], body["terminal"])
+        if owner in canonical:
+            return canonical[owner]
+        row = tracking.lease("reviewer")
+        if row is None:
+            raise TrackingError("leases: HTTP 404 Unknown lease")
+        if (row["session"]["dispatch"], row["session"]["terminal"]) != owner:
+            raise PermissionError("Current session does not own the reviewer lease")
+        if legacy:
+            return {"legacy": True}
+        row["stage"] = "Verdict"
+        canonical[owner] = {"accepted": True, "verdict": body["verdict"], "sha": body["commit"], "url": None,
+                            "findings": body["findings"], "tier": row["session"]["tier"], "routed": False}
+        return canonical[owner]
+    tracking.write = recorded
+
+
 class VerdictCommandTest(CommandCase):
     def setUp(self):
         super().setUp()
         self.tracking.leases.append(lease_row("reviewer", REVIEWER, commit=SHA))
+        record_verdicts(self.tracking, legacy=True)
         self.github = FakeGitHub(self.tracking)
         findings = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False)
         findings.write("1. Rename the helper.\n")
@@ -39,7 +65,7 @@ class VerdictCommandTest(CommandCase):
         with patch("fleet.cli.verdict.GitHub", self.github):
             return self.invoke("verdict", kind, "--body-file", self.findings, *options, **session)
 
-    def test_posts_the_result_reports_once_and_deletes_the_row(self):
+    def test_legacy_verdict_posts_the_result_reports_once_and_deletes_the_row(self):
         self.assertEqual(self.deliver(), (0, "https://github.test/c/1\n"))
         self.assertEqual(self.github.posted, [
             ("team/project", 14, f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n1. Rename the helper."),
@@ -47,7 +73,7 @@ class VerdictCommandTest(CommandCase):
         self.assertEqual(self.orca.sent, [("pane-coder", f"REVIEW VERDICT: FIX {SHA} for #14: https://github.test/c/1")])
         self.assertIsNone(self.tracking.lease("reviewer"))
         code, output = self.deliver()
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 0, output)
         self.assertIn("already delivered", output)
         self.assertEqual((len(self.github.posted), len(self.orca.sent)), (1, 1))
 
@@ -96,15 +122,25 @@ class VerdictCommandTest(CommandCase):
         self.assertEqual(self.deliver("DIAGNOSIS", round_no=2)[0], 1)
         self.assertEqual(self.github.posted, [])
 
-    def test_a_failed_report_keeps_the_row_and_a_rerun_does_not_post_again(self):
+    def test_a_failed_legacy_report_keeps_the_row_and_a_rerun_does_not_post_again(self):
         self.orca = FakeOrca(fail_send=True)
-        self.assertEqual(self.deliver("PUSH")[0], 1)
+        code, output = self.deliver("PUSH")
+        self.assertEqual(code, 1, output)
         self.assertIsNotNone(self.tracking.lease("reviewer"))
         self.orca = FakeOrca()
         self.assertEqual(self.deliver("PUSH")[0], 0)
-        self.assertEqual(len(self.github.posted), 1)
-        self.assertEqual(len(self.orca.sent), 1)
+        self.assertEqual((len(self.github.posted), len(self.orca.sent)), (1, 1))
         self.assertIsNone(self.tracking.lease("reviewer"))
+
+    def test_a_comment_that_landed_with_a_lost_reply_is_reused(self):
+        def lost(*args):
+            FakeGitHub.comment(self.github, *args)
+            raise GitHubError("comment reply lost")
+        self.github.comment = lost
+        self.assertNotEqual(self.deliver()[0], 0)
+        del self.github.comment
+        self.assertEqual(self.deliver()[0], 0)
+        self.assertEqual(len(self.github.posted), 1)
 
     def test_another_session_cannot_deliver_the_verdict(self):
         code, output = self.deliver(dispatch="ctx_other")

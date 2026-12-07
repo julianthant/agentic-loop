@@ -29,9 +29,11 @@ OPERATIONS = {
     "ask": OWNER_FIELDS | {"question"},
     "asked": OWNER_FIELDS | {"question", "sent"},
     "done": OWNER_FIELDS | {"branch", "worktree"},
+    "verdict": OWNER_FIELDS | {"verdict", "findings", "log"},
 }
+FINDINGS_LIMIT = 65536
 PENDING_QUESTION = "ask:"
-LOGGED = {"open", "replace", "promote", "delete"}
+LOGGED = {"open", "replace", "promote", "delete", "verdict"}
 
 
 def lease_arguments(body):
@@ -48,6 +50,10 @@ def lease_arguments(body):
         optional |= {"stage", "commit", "author_route", "previously"}
     if role == "reviewer" and action in {"open", "replace"}:
         optional |= {"legacy_base", "same_model_fallback"}
+    if action == "verdict":
+        optional.add("commit")
+    if role == "advisor" and action == "replace":
+        optional |= {"stage", "commit"}
     if role in {"reviewer", "advisor"} and action in {"open", "replace"}:
         optional.add("spawned_by")
     if action in LOGGED:
@@ -56,6 +62,11 @@ def lease_arguments(body):
         raise APIError(400, "Unexpected or missing lease fields")
     if "same_model_fallback" in body and type(body["same_model_fallback"]) is not bool:
         raise APIError(400, "Expected a boolean same_model_fallback")
+    if action == "verdict" and (role != "reviewer" or body["verdict"] not in ("PUSH", "FIX")
+                                or "commit" in body and not COMMIT.fullmatch(str(body["commit"]))
+                                or not isinstance(body["findings"], str) or not body["findings"].strip()
+                                or len(body["findings"]) > FINDINGS_LIMIT or "\x00" in body["findings"]):
+        raise APIError(400, "Expected a reviewer PUSH or FIX verdict with a full commit SHA and findings")
     if action == "done":
         for key in body.keys() - {"action", "role"}:
             require_text(body[key], key)
@@ -69,7 +80,7 @@ def lease_arguments(body):
         require_text(body["commit"], "commit")
     evidence = body.keys() & {"author_route", "legacy_base"}
     if action == "replace" and (evidence or body.keys() & {"stage", "commit"}):
-        if not {"stage", "commit"} <= body.keys() or len(evidence) != 1:
+        if not {"stage", "commit"} <= body.keys() or len(evidence) != (role == "reviewer"):
             raise APIError(400, "Expected the stage, reviewed commit and author evidence together")
         require_text(body["stage"], "stage")
     if action == "replace" and "previously" in body and not (evidence and type(body["previously"]) is int
@@ -155,6 +166,10 @@ def write_lease(tracking, repo, number, body):
         )
     if action == "ask":
         return {"question": body["question"], "open": result}
+    if action == "verdict":
+        if result.get("accepted") and tracking.accounts is not None:
+            tracking.accounts.request_check("loop")
+        return result
     if action == "done":
         if tracking.accounts is not None:
             tracking.accounts.request_check("loop")
@@ -184,8 +199,7 @@ def apply_lease(store, repo, number, role, action, body):
     fallback = body.get("same_model_fallback", False)
     if action == "open":
         try:
-            with store._connection:
-                store._connection.execute("BEGIN IMMEDIATE")
+            with store._transaction(immediate=True):
                 if author:
                     write_head_author(store, number, body["commit"], author)
                 store.open_lease(number, role, repository=repo, stage=body["stage"], session=body["session"],
@@ -203,6 +217,9 @@ def apply_lease(store, repo, number, role, action, body):
                                         pushed=body.get("pushed"), blocked=body.get("blocked"), **owner)
         except RoundConflict as error:
             raise APIError(409, str(error)) from error
+    if action == "verdict":
+        return store.record_verdict(repo, number, body["verdict"], body.get("commit"), body["findings"],
+                                    log=body["log"], **owner)
     if action == "asked":
         if not store.finish_owned_question(body["question"], number, role, owner["dispatch"], owner["terminal"],
                                            body["sent"]):
@@ -225,6 +242,8 @@ def apply_lease(store, repo, number, role, action, body):
         elif action == "replace":
             if body.keys() & {"author_route", "legacy_base"}:
                 stage_reviewed_head(store, number, body["stage"], body["commit"], author, body.get("previously"))
+            elif "stage" in body:
+                store.set_stage(number, role, body["stage"], body["commit"])
             store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"), log=body.get("log"),
                                   same_model_fallback=fallback)
         elif action == "restart":

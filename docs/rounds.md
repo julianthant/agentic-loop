@@ -6,8 +6,7 @@ ticket worktree. Fleet checks that the note names the SHA and that GitHub shows
 it as the tip of the ticket branch. It releases the coder lease and closes
 the session. Repeating the same completion leaves the round as it is.
 
-The loop reads task CI for that SHA and branch. Green CI leaves the ticket
-ready for a later review step. Red CI starts another coder on the same tier
+The loop reads task CI for that SHA and branch. Red CI starts another coder on the same tier
 in the same worktree and includes the progress note and failed job errors in
 the brief. Three red rounds on the tier put the ticket on the decision list.
 Other completed runs that cannot clear CI, such as a cancelled run, put the
@@ -18,3 +17,53 @@ Run `fleet done --blocked <reason>` to end the session and put the reason on
 the decision list. A coder whose session disappears before `fleet done` can
 be restarted in the same round. Tickets using the existing workflow keep
 their coder lease until the coder explicitly hands off the round.
+
+## Loop-routed review
+
+Green task CI on the handed-off head starts one reviewer in the saved
+worktree on the same host once the coder lease is gone. The reviewer's model differs from the last coder's
+model unless no other seat is free, which is the same-model fallback. A UI ticket
+skips review: green CI marks it ready to land. The reviewer finishes with
+`fleet verdict PUSH|FIX --body-file <file>` to record the verdict. The loop
+publishes it and retires the reviewer.
+
+### Review attempts
+
+The loop claims a review after discovery. Before reserving the start, it checks
+the same round and request and any outgoing reviewer, then marks the attempt
+as starting. The store checks lease ownership at that point and again at bind.
+A refused start releases its claim. An uncertain start retries the same request
+to recover the worker Orca already started. Coder-started `fleet review` uses
+the coder's active lease and its existing review workflow.
+
+### Verdicts
+
+Fleet keeps one canonical verdict per SHA, accepted only from the reviewer lease
+reviewing that SHA. It stores the reviewer, the attempt, the tier and the findings.
+A submission for any other SHA is kept as evidence and never settles that SHA. A
+retry by the same reviewer returns the canonical verdict, including after
+retirement. The loop serializes publication and saves the comment URL. A definite
+refusal permits a retry. If the outcome is unclear, later ticks look for the
+complete verdict in trusted comments. After two minutes without a match, the
+round raises a decision and keeps the verdict and reviewer lease. A matching
+comment clears that publication hold and lets the loop route the verdict. A
+completed legacy verdict already on the issue can settle the same head at CI
+handoff. Conflicting comments hold that round for a decision.
+
+### Settlement
+
+The loop retires a reviewer only after Orca confirms it stopped and no saved
+answer to its questions is waiting for delivery. A live reviewer gets the answer
+first. A dead reviewer with such an answer, or a dead reviewer before its verdict,
+is replaced in place on the same head, so the answer reaches the replacement; a
+`Needs you` hold linked to that reviewer's answered question allows this, while
+operator holds and unanswered links do not. Retirement routes the canonical
+verdict once: FIX starts a coder round in the same worktree with `progress.md` and
+the findings, and PUSH marks the ticket ready to land. The third FIX round on a
+tier goes to the decision list instead.
+
+Every routing step reads the task branch head from GitHub first: reviewer
+admission and replacement, binding a reviewer after a slow start, UI clearance,
+consuming a verdict at green CI, verdict routing and starting a FIX or CI coder
+round. An unavailable head defers the step. A moved head holds the round with one
+decision, also while a reviewer lease exists, and keeps the reviewer's custody.

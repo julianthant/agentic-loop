@@ -34,7 +34,7 @@ class RoundPoller(FakePoller):
         return {"data": {101: run(sha)}, "stale": False, "error": None}
 
 
-class CodingRoundsTest(LoopCase):
+class RoundCase(LoopCase):
     def setUp(self):
         super().setUp()
         self.worktree = self.dir / "worktree"
@@ -103,6 +103,8 @@ class CodingRoundsTest(LoopCase):
     def starts(self):
         return [call for verb, call in self.orcas["mac"].calls if verb == "start_worker"]
 
+
+class CodingRoundsTest(RoundCase):
     def test_pushed_red_starts_one_round_in_the_same_worktree_with_failed_job_errors(self):
         self.push()
         self.assertEqual((self.ticket().state, self.leases()), ("ci_pending", []))
@@ -117,14 +119,6 @@ class CodingRoundsTest(LoopCase):
         self.assertEqual(self.reports, [(REPO, SHA)])
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("coding", 1))
         self.assertEqual(len(self.leases()), 1)
-
-    def test_pushed_green_starts_nothing_and_holds_no_lease(self):
-        self.push()
-        self.assertEqual((self.ticket().state, self.leases()), ("ci_pending", []))
-        self.runs(run(conclusion="success"))
-        for _ in range(3):
-            self.check()
-        self.assertEqual((self.ticket().state, self.leases(), self.starts()), ("ci_green", [], []))
 
     def test_cancelled_ci_without_another_attempt_raises_one_decision(self):
         self.push()

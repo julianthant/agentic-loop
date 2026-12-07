@@ -1,6 +1,6 @@
 from functools import partial
 
-from fleet.loop.run import actions, rounds, tells
+from fleet.loop.run import actions, reviews, rounds, tells
 from fleet.loop.run.harness import interrupt, restart_unless_live
 from fleet.loop.run.inputs import unknown_tier
 from fleet.loop.run.restart import restart
@@ -10,7 +10,8 @@ from fleet.store import Lease, LeaseSession
 
 def dispatch_action(loop, project, action, info, lease, seats, accounts, now, record, round_state=None):
     key = (project.repository, action.kind, action.issue, action.role, action.attempt)
-    if action.kind in {"start", "ci_retry"} and (reason := unknown_tier(action.tier, loop.machine["tiers"])):
+    starting = action.kind == "start" or action.kind in rounds.ROUND_KINDS
+    if starting and (reason := unknown_tier(action.tier, loop.machine["tiers"])):
         return f"waiting: {reason}"
     down = loop._down()
     claim = actions.read_claim(info.agent) if action.kind == "start" else None
@@ -32,19 +33,28 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
     if action.kind == "interrupt":
         return loop._submit(key, partial(loop._admit, project, lease, lambda _: interrupt(
             loop.orcas[host], project, lease, loop.clock, loop.machine["accounts"])))
-    saved = actions.saved_seat(loop.accounts, rounds.request_key(round_state)) if round_state else None
-    seat = saved or dispatch_seat(loop.accounts, loop.machine, project, action, info, claim, accounts, seats,
-                                  loop.orcas.keys() - down, host, now, lease)
+    if action.kind == "review" and info.kind.casefold() == "ui":
+        return loop._submit(key, partial(reviews.clear_ui, loop, project, round_state))
+    dead = lease if action.kind == "review" else None
+    request = rounds.request_key(round_state, dead and dead.session.dispatch) if round_state else None
+    saved = actions.saved_seat(loop.accounts, request) if round_state else None
+    if action.kind == "review":
+        seat = saved or reviews.pick(loop, info, round_state, seats, accounts, now)
+    else:
+        seat = saved or dispatch_seat(loop.accounts, loop.machine, project, action, info, claim, accounts, seats,
+                                      loop.orcas.keys() - down, host, now, lease)
     if isinstance(seat, str):
         return seat
     if seat.host in down:
         return "waiting: host down"
-    held = Lease(action.issue, "coder", project.repository, "Coding", None,
+    held = Lease(action.issue, action.role, project.repository, "Coding", None,
                  LeaseSession("pending", "pending", seat.host, seat.account, seat.route, seat.tier),
                  0, now, now, None, 0)
     seats.append(held)
     loop._in_flight[key] = held
     if round_state:
+        if action.kind == "review":
+            return loop._submit(key, partial(reviews.start, loop, project, info, seat, action, round_state, dead))
         return loop._submit(key, partial(rounds.start, loop, project, info, seat, action, round_state))
     orca = loop.orcas[seat.host]
     if action.kind == "start":

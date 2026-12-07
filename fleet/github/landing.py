@@ -1,0 +1,160 @@
+"""Git and GitHub operations for an unleased landing round."""
+
+import re
+from pathlib import Path
+
+from fleet.github.checkout import PINNED, _credentials, git
+from fleet.github.client import GitHub, GitHubError, gh
+from fleet.github.tickets import task_branch_problem
+from fleet.store.authors import COMMIT
+
+PULL_FIELDS = """
+    id number state isDraft body headRefOid headRefName baseRefName
+    autoMergeRequest { enabledAt }
+    headRepository { nameWithOwner }
+"""
+FIND_PULL = """
+query LandingPull($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 10, headRefName: $branch, states: [OPEN]) {
+      nodes { %s }
+      pageInfo { hasNextPage }
+    }
+  }
+}""" % PULL_FIELDS
+MAKE_DRAFT = """
+mutation LandingDraft($id: ID!) {
+  convertPullRequestToDraft(input: {pullRequestId: $id}) { pullRequest { isDraft } }
+}"""
+
+
+class LandingGit:
+    def __init__(self, orca, path, branch, base):
+        if task_branch_problem(branch) or branch == base:
+            raise GitHubError("landing requires the ticket's configured task branch")
+        self.orca, self.path, self.branch, self.base = orca, path, branch, base
+        self.local = getattr(orca, "environment", None) in (None, "local")
+
+    def run(self, *args):
+        if self.local:
+            credentials = _credentials() if args[0] == "push" else ()
+            return git(self.path, *credentials, *PINNED, *args)
+        return self.orca.terminal_output(["git", "-C", self.path, *PINNED, *args], self.orca.timeout)
+
+    def checked(self, *args):
+        code, output = self.run(*args)
+        if code:
+            raise GitHubError(f"git {args[0]} failed: {output}")
+        return output.strip()
+
+    def worktree_head(self):
+        top = self.checked("rev-parse", "--show-toplevel")
+        same_root = Path(top).resolve() == Path(self.path).resolve() if self.local else top == self.path
+        if not same_root or self.checked("symbolic-ref", "HEAD") != f"refs/heads/{self.branch}":
+            raise GitHubError("landing worktree does not match the ticket branch")
+        if self.checked("status", "--porcelain", "--ignore-submodules=none"):
+            raise GitHubError("landing worktree has local changes")
+        return self.checked("rev-parse", "HEAD")
+
+    def fetch_base(self, expected):
+        self.checked("fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", "origin", f"refs/heads/{self.base}")
+        if self.checked("rev-parse", "FETCH_HEAD") != expected:
+            raise GitHubError("landing base moved during fetch")
+
+    def merge_tree(self, reviewed, base):
+        code, output = self.run("merge-tree", "--write-tree", "--name-only", "--no-messages", reviewed, base)
+        tree, *paths = output.splitlines() or [""]
+        if code not in (0, 1) or not COMMIT.fullmatch(tree) or (code and not any(paths)):
+            raise GitHubError(f"could not preview the landing merge: {output}")
+        return tree, tuple(dict.fromkeys(filter(None, paths))) if code else ()
+
+    def prepare(self, reviewed, base):
+        local = self.worktree_head()
+        self.fetch_base(base)
+        tree, conflicts = self.merge_tree(reviewed, base)
+        if conflicts:
+            if local != reviewed:
+                raise GitHubError("landing worktree moved before conflict routing")
+            return None, conflicts
+        if local == reviewed:
+            self.checked("-c", "user.name=Fleet", "-c", "user.email=fleet@localhost",
+                         "-c", f"branch.{self.branch}.mergeOptions=", "merge", "--no-edit", "--no-ff", "--no-squash",
+                         "--no-autostash", "--no-overwrite-ignore", "--strategy=ort", base)
+            local = self.worktree_head()
+        if (self.checked("rev-parse", f"{local}^{{tree}}") != tree
+                or not self.ancestor(reviewed, local) or not self.ancestor(base, local)):
+            raise GitHubError("landing merge does not match the previewed tree or ancestry")
+        if local != reviewed and self.checked("show", "-s", "--format=%P", local).split() != [reviewed, base]:
+            raise GitHubError("landing worktree contains an unexpected commit")
+        return local, ()
+
+    def ancestor(self, base, head):
+        code, output = self.run("merge-base", "--is-ancestor", base, head)
+        if code not in (0, 1):
+            raise GitHubError(f"git merge-base failed: {output}")
+        return code == 0
+
+    def equivalent(self, reviewed, base, head, allowed):
+        if self.worktree_head() != head or not self.ancestor(base, head):
+            return False
+        origin = self.checked("merge-base", reviewed, base)
+        scope = ["--", ".", *(f":(top,exclude,literal){path}" for path in allowed)]
+        stages = self.checked("range-diff", "--no-color", "--no-patch", f"{origin}..{reviewed}", f"{base}..{head}",
+                              *scope)
+        if any(not re.match(r"^\s*\d+:\s+\S+\s+=\s+\d+:", line) for line in stages.splitlines()):
+            return False
+        tree, _ = self.merge_tree(reviewed, base)
+        # Range-diff skips merge commits, including edits made while resolving a conflict.
+        return not self.checked("diff", "--no-ext-diff", "--name-only", tree, head, *scope)
+
+    def push(self, prior, head):
+        ref = f"refs/heads/{self.branch}"
+        if self.worktree_head() != head or not self.ancestor(prior, head):
+            raise GitHubError("landing push no longer matches the prepared worktree")
+        self.checked("push", "--recurse-submodules=no", f"--force-with-lease={ref}:{prior}", "origin", f"{head}:{ref}")
+
+
+class LandingPulls:
+    def __init__(self, repo, branch, base):
+        self.repo, self.branch, self.base = repo, branch, base
+        self.github = GitHub()
+
+    def find(self):
+        owner, name = self.repo.split("/")
+        response = self.github.graphql(FIND_PULL, {"owner": owner, "name": name, "branch": self.branch})
+        query = response["repository"]["pullRequests"]
+        if query.get("pageInfo", {}).get("hasNextPage"):
+            raise GitHubError("incomplete pull request search for the ticket branch")
+        pulls = [pull for pull in query["nodes"]
+                 if ((pull.get("headRepository") or {}).get("nameWithOwner") or "").casefold() == self.repo.casefold()]
+        if len(pulls) > 1 or pulls and pulls[0]["baseRefName"] != self.base:
+            raise GitHubError("ticket branch has a pull request targeting a different base or more than one pull request")
+        return pulls[0] if pulls else None
+
+    def draft(self, pull):
+        if pull["autoMergeRequest"]:
+            raise GitHubError("the ticket pull request already has auto-merge enabled")
+        if not pull["isDraft"]:
+            self.github.graphql(MAKE_DRAFT, {"id": pull["id"]})
+
+    def create(self, title, issue):
+        return self.github.rest("POST", f"repos/{self.repo}/pulls",
+                                {"head": self.branch, "base": self.base, "title": title,
+                                 "draft": True, "body": f"Refs #{issue}"})["number"]
+
+    def enable(self, pull, head, body):
+        if pull["headRefOid"] != head:
+            raise GitHubError("pull request head changed before enabling landing")
+        number = pull["number"]
+        if pull["autoMergeRequest"]:
+            return
+        if pull["body"] != body:
+            self.github.rest("PATCH", f"repos/{self.repo}/pulls/{number}", {"body": body})
+        if pull["isDraft"]:
+            self.cli("ready", number)
+        self.cli("merge", number, "--auto", "--merge", "--match-head-commit", head)
+
+    def cli(self, verb, number, *args):
+        result = gh(["pr", verb, str(number), "--repo", self.repo, *args], None)
+        if result.returncode:
+            raise GitHubError(f"could not {verb} PR #{number}: {result.stderr.decode(errors='replace').strip()}")

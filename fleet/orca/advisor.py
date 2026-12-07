@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from fleet.orca.adapter import TERMINAL_GONE, OrcaError, run_command
+from fleet.store import open_project
 
 ADVISOR_MARKER = ".fleet-advisor"
 
@@ -23,6 +24,11 @@ def prepare_checkout(coder, path, commit):
             or git(path, "rev-parse", "--symbolic-full-name", "HEAD") != "HEAD"):
         raise OrcaError("the advisor checkout must be detached at the requested head")
     (path / ADVISOR_MARKER).touch()
+    ticket = path.parent
+    database = ticket.parent.parent / "project.sqlite3"
+    if ticket.parent.name == "tickets" and ticket.name.isdecimal() and database.is_file():
+        with open_project(database) as store:
+            store.record_owned(int(ticket.name), "advisor", "", str(path))
 
 
 def stop_advisor(orca, dispatch, terminal):

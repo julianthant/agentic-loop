@@ -19,7 +19,8 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
     target = f"{project.repository}#{info.issue}"
     goal = f"Implement {target} and merge it with green CI."
     if round_head:
-        work = "Address the review findings for" if round_head[1] else "Fix task CI for"
+        work = {"review": "Address the review findings for", "landing": "Resolve landing for",
+                "ci": "Fix task CI for"}[round_head[1]]
         goal = f"{work} {target} and hand off the pushed fix with fleet done."
     lines = [
         f"/goal {goal}",
@@ -34,8 +35,12 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         handoff = handoff_path(root, info.issue, "coder")
         lines.append(f"A session before you stopped: read {handoff} if it exists, then {progress}, "
                      "and continue from its next step.")
-    if round_head:
-        lines.append("After pushing your fix, record its full SHA in progress.md and run fleet done --pushed <sha>.")
+    lines.extend((
+        f"Keep the pull request body in {progress.with_name('pr-body.md')}.",
+        "After pushing, record the full SHA in progress.md. If task CI only runs for pull requests, make sure "
+        "there is a draft PR targeting the configured base without closing keywords. Then run fleet done --pushed <sha>.",
+        "The loop owns CI, review, landing and cleanup after that handoff.",
+    ))
     if answers:
         lines.append("It asked the orchestrator and ended before the answer came. Act on the answers below in order, "
                      "then run fleet track to set your card's stage and step back to the work you resume.")
@@ -63,6 +68,12 @@ def from_review(state):
 
 
 def round_notes(state, progress):
+    if landing_round(state):
+        return f"\n\nProgress from the previous round:\n{progress}\n\n{state.notes}"
     cause = (f"Review FIX on {state.head_sha}. Address each finding below."
              if from_review(state) else f"Task CI failed on {state.head_sha}.")
     return f"\n\nProgress from the previous round:\n{progress}\n\n{cause}\n{state.notes}"
+
+
+def landing_round(state):
+    return state.state == "landing_retry" or state.state == "coding" and state.source == "landing"

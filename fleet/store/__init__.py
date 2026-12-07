@@ -21,6 +21,7 @@ from .authors import (
 )
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
 from .events import LEASE_SCHEMA as EVENT_LEASE_SCHEMA, SCHEMA as EVENTS_SCHEMA
+from .owned import OWNED_SCHEMA
 from .questions import QUESTIONS_SCHEMA
 from .releases import RELEASES_SCHEMA
 from .seats import LEASE_SEAT_SCHEMA, displaced, prior_matches
@@ -207,7 +208,7 @@ def open_project(path, *, clock=time, accounts=None):
                         connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
                 for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA,
                                   *QUESTIONS_SCHEMA, *LEASE_SEAT_SCHEMA, *EVENTS_SCHEMA, *EVENT_LEASE_SCHEMA,
-                                  *RELEASES_SCHEMA):
+                                  *RELEASES_SCHEMA, *OWNED_SCHEMA):
                     connection.execute(statement)
                 unconfirmed = connection.execute(
                     """SELECT issue, account, route FROM leases WHERE role = 'coder' AND account != ''

@@ -14,7 +14,7 @@ from fleet.config.machine import orca_account
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
-from fleet.loop.run.briefs import from_review, goal_first_brief, progress_path, round_notes, worker_brief
+from fleet.loop.run.briefs import from_review, goal_first_brief, landing_round, progress_path, round_notes, worker_brief
 from fleet.loop.run.custody import (note_worker_refusal, replacement_lock, retire_restart_collision, saved_intent,
                                     stop_reserved_worker, worker_request, worker_start_key)
 from fleet.loop.run.harness import account_key, switch_reason as switch_reason
@@ -120,6 +120,8 @@ def launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, tit
         except OrcaError as error:
             if workspace and workspace.created and (error.refused or isinstance(error, AccountHeld)):
                 orca.remove_unlaunched_worktree(workspace.created)
+                with open_project(workspace.database) as store:
+                    store.forget_worktree(workspace.issue, workspace.host, workspace.created)
             raise
 
 
@@ -251,6 +253,9 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         elif found:
             accounts.record_unreachable(account_key(seat), at=found[1], kind=found[0])
         raise
+    if occupant and Path(occupant[0]).is_file():
+        with open_project(occupant[0]) as store:
+            store.record_owned(occupant[1], "terminal", seat.host, started["terminal"], started["dispatch"])
     if worker_request(accounts, request) != issued:
         raise OrcaError(seats.RETIRED)
     accounts.reservations(seats.note_dispatch, key, started["dispatch"], terminal=started["terminal"], host=seat.host,
@@ -268,6 +273,10 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
 @dataclass
 class NewWorktree:
     create: object
+    database: Path
+    issue: int
+    host: str
+    branch: str
     path: str | None = None
     created: str | None = None
 
@@ -278,16 +287,20 @@ class NewWorktree:
 
     def record_created(self, path):
         self.created = path
+        with open_project(self.database) as store:
+            store.own_worktree(self.issue, self.host, path, self.branch)
 
 
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None,
                  answers=(), fenced=lambda: True, round_state=None, replacement_locked=False):
     ensure = partial(orca.ensure_worktree, repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
-    workspace = NewWorktree(ensure) if action.kind == "start" else None
+    workspace = (NewWorktree(ensure, project.database, info.issue, seat.host, info.branch)
+                 if action.kind == "start" else None)
     path = round_state.worktree if round_state else None if workspace else ensure()
     remote = seat.host != machine["accounts"].get("local_host", "local")
     describe = partial(worker_brief, project, info, restarted=action.kind == "restart" or round_state is not None,
-                       answers=answers, round_head=round_state and (round_state.head_sha, from_review(round_state)))
+                       answers=answers, round_head=round_state and (round_state.head_sha,
+                           "landing" if landing_round(round_state) else "review" if from_review(round_state) else "ci"))
 
     def remote_brief(worktree):
         return describe(remote_worktree=worktree)

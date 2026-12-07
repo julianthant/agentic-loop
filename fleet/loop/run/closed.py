@@ -2,6 +2,7 @@ from functools import partial
 
 from fleet.finish import finish_card, finish_card_changes, merged
 from fleet.finish.cleanup import clean_worktrees, worktree_leftovers
+from fleet.finish.owned import clean_owned
 from fleet.loop.decide import decide, release_reason
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.inputs import TrackingError, read_ticket
@@ -18,12 +19,15 @@ def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pe
     with open_project(project.database, accounts=accounts) as store:
         forget_coder_sessions(store, closed)
         unseen = session_issues(store) - known
+        owned = store.owned_issues()
     candidates = {action.issue for action in actions if action.issue in closed}
     candidates.update(rounds.keys() - (known - closed))
     candidates.update(lease.issue for lease in leases if lease.issue not in known)
     candidates.update(row["number"] for row in rows if row["number"] in closed and needs_finish(row))
     candidates.update(number for repository, number in pending.copy() if repository == repo)
-    candidates.update(unseen)
+    candidates.update(unseen | (owned - known))
+    candidates.update(row["number"] for row in rows if row["number"] in owned & closed
+                      and merged(row.get("pull_request") or {}))
     records = []
     for number in sorted(candidates):
         key = (repo, "closed", number)
@@ -52,8 +56,12 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
         with open_project(project.database, accounts=accounts) as store:
             leases = {lease.role: lease for lease in store.list_leases() if lease.issue == number}
             round_state = store.ticket_round(repo, number)
+            resources = store.owned(number)
+            owned = bool(resources)
+            owned_worktrees = any(resource.kind in ("worktree", "pr") for resource in resources)
         retrying = round_state and any(jobs.state(key) == "running" for key in (
             (repo, "ci_retry", number, "coder", round_state.ci_rounds),
+            (repo, "landing_retry", number, "coder", round_state.ci_rounds),
             (repo, "fix_round", number, "coder", round_state.fix_rounds),
             (repo, "review", number, "reviewer", round_state.fix_rounds)))
         if retrying or jobs.state((repo, "start", number, "coder", 0)) == "running" or any(
@@ -62,7 +70,8 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
         ):
             pending.setdefault(key, set(project.hosts))
             return
-        if not leases and key not in pending and not needs_finish(row):
+        owned_merge = owned and merged(row.get("pull_request") or {})
+        if not leases and key not in pending and not needs_finish(row) and not owned_merge:
             with open_project(project.database, accounts=accounts) as store:
                 forget_coder_sessions(store, [number])
                 store.forget_ticket_round(repo, number)
@@ -82,7 +91,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
     pull = row.get("pull_request") or {}
     if merged(pull):
         try:
-            finish_closed(project, row, pull, tracking, orcas, down(), hosts, log)
+            finish_closed(project, row, pull, tracking, orcas, down(), hosts, log, owned=owned, owned_worktrees=owned_worktrees)
         except TrackingError as error:
             log(f"fleet loop: {repo}#{number}: {error}")
             raise
@@ -94,13 +103,22 @@ def needs_finish(row):
     return card is not None and merged(row.get("pull_request") or {}) and any(finish_card_changes(card))
 
 
-def finish_closed(project, row, pull, tracking, orcas, down, hosts, log):
+def finish_closed(project, row, pull, tracking, orcas, down, hosts, log, *, owned=False, owned_worktrees=False):
     repo, number = project.repository, row["number"]
     if (card := row.get("card")) is not None:
         finish_card(partial(tracking.write_card, repo, number), card)
     linked_repo = (pull.get("repository") or {}).get("nameWithOwner")
     if linked_repo and linked_repo.casefold() != repo.casefold():
         hosts.clear()
+    if owned and hosts:
+        selected = tracking.pulls(repo).get(str(pull["number"]), pull)
+        results = clean_owned(project, number, selected, orcas, down, act=True)
+        for message, _ in results:
+            log(f"fleet loop: {repo}#{number}: {message}")
+        if any(failed for _, failed in results):
+            raise OrcaError(f"owned resource cleanup pending for {repo}#{number}")
+        if owned_worktrees:
+            hosts.clear()
     if hosts:
         finish_worktrees(repo, number, pull, tracking, orcas, down, hosts, log)
     if hosts:

@@ -145,7 +145,7 @@ class AdviseCommandTest(AdviseCase):
         [promotion] = [body for body in self.tracking.writes if body.get("action") == "promote"]
         reservation = AccountsStore(self.root / "accounts.sqlite3").check_state(
             worker_start_key(self.orca.starts[-1]["request"]))["result"]
-        self.assertIsNone(reservation["base"])
+        self.assertEqual({name: value for name, value in reservation.items() if name == "base"}, {"base": None})
         self.assertNotIn("base", promotion)
 
     def test_fix_ruling_ends_the_post_diagnosis_promotion_count(self):

@@ -180,14 +180,16 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(reviewer.session.route, OPUS)
         self.assertNotEqual(reviewer.session.dispatch, "ctx_r")
 
-    def test_reviewer_handoff_waits_on_a_reroute_that_was_pending_before_the_upgrade(self):
+    def test_reviewer_handoff_waits_on_a_v3_reroute_that_was_pending_before_the_upgrade(self):
         coder = self.coder()
         with open_project(self.database) as store:
             with store._connection as old:
-                for trigger in ("confirm_first_coder_route", "confirm_next_coder_route",
-                                "release_confirmed_coder_route"):
+                for trigger in ("record_first_coder_route", "record_next_coder_route", "confirm_first_coder_route",
+                                "confirm_next_coder_route", "release_confirmed_coder_route"):
                     old.execute(f"DROP TRIGGER {trigger}")
+                old.execute("DROP TABLE coder_routes")
                 old.execute("DROP TABLE confirmed_coder_routes")
+                old.execute("PRAGMA user_version = 3")
             store.replace_session(7, "coder", replace(coder.session, account="acct-claude", route=OPUS))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
@@ -196,7 +198,9 @@ class HandoffTest(unittest.TestCase):
         code, out, err = self.handoff("reviewer", "ctx_r")
 
         self.assertEqual((code, out), (75, ""))
-        self.assertIn("same model as the coder", err)
+        self.assertIn("no started route on record", err)
+        self.assertEqual([lease.coder_routes for lease in self.leases() if lease.role == "coder"], [[OPUS]])
+        self.assertEqual(len(self.starts()), 1)
         reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
         self.assertEqual(reviewer.session.dispatch, "ctx_r")
 

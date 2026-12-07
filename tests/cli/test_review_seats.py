@@ -59,14 +59,18 @@ class ReviewerSeatTest(CommandCase):
         self.assertIn("same model as the coder", output)
         self.assertEqual(self.orca.starts, [])
 
-    def test_reviewer_excludes_every_coder_model_when_tracking_does_not_confirm_the_route(self):
-        self.pending_reroute(sorted([SONNET, CODER["route"]]))
-        self.tracking.accounts[1]["available"] = False
+    def test_reviewer_waits_when_tracking_does_not_confirm_the_running_route(self):
+        for coder_routes in (sorted([SONNET, CODER["route"]]), [SONNET], None):
+            with self.subTest(coder_routes=coder_routes):
+                self.pending_reroute(coder_routes)
+                if coder_routes is None:
+                    del self.tracking.lease("coder")["coder_routes"]
 
-        code, output = self.invoke("review", SHA)
+                code, output = self.invoke("review", SHA)
 
-        self.assertNotEqual(code, 0, output)
-        self.assertEqual(self.orca.starts, [])
+                self.assertEqual(code, 1, output)
+                self.assertIn("no started route on record", output)
+                self.assertEqual(self.orca.starts, [])
 
     def test_inactive_dispatch_releases_a_fresh_reviewer_lease(self):
         self.assertEqual(self.invoke("review", SHA)[0], 0)
@@ -82,8 +86,8 @@ class ReviewerSeatTest(CommandCase):
         with patch.object(self.tracking, "write", side_effect=ConnectionError("receipt lost")):
             self.assertEqual(self.invoke("review", SHA)[0], 1)
         coder = self.tracking.lease("coder")
-        coder["coder_routes"] = [CODER["route"]]
-        coder["session"]["route"] = "claude/claude-sonnet-5-5/medium"
+        coder["coder_routes"] = sorted([CODER["route"], SONNET]) + [SONNET]
+        coder["session"]["route"] = SONNET
         self.tracking.accounts.append(self.tracking.accounts[0] | {
             "key": {"host": "mac", "agent": "antigravity", "account": "ag1"},
         })

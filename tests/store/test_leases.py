@@ -126,13 +126,16 @@ class LeaseStoreTest(unittest.TestCase):
         self.assertEqual(reopened.coder_routes[-1], "codex/third/high")
         self.assertEqual(reopened.latest_coder_models, {"third"})
 
-    def test_a_reroute_pending_before_the_upgrade_excludes_every_coder_model_until_its_session_starts(self):
+    def test_a_coder_route_from_before_the_upgrade_is_unknown_until_a_session_takes_the_lease(self):
         self.session = replace(self.session, route="codex/sol/medium")
         self.add_lease()
         with self.store._connection as old:
-            for trigger in ("confirm_first_coder_route", "confirm_next_coder_route", "release_confirmed_coder_route"):
+            for trigger in ("record_first_coder_route", "record_next_coder_route", "confirm_first_coder_route",
+                            "confirm_next_coder_route", "release_confirmed_coder_route"):
                 old.execute(f"DROP TRIGGER {trigger}")
+            old.execute("DROP TABLE coder_routes")
             old.execute("DROP TABLE confirmed_coder_routes")
+            old.execute("PRAGMA user_version = 3")
         self.store.replace_session(42, "coder", replace(self.session, route="claude/opus/medium"))
 
         with open_project(self.path) as store:
@@ -140,8 +143,8 @@ class LeaseStoreTest(unittest.TestCase):
             store.restart_session(pending, replace(pending.session, dispatch="restart"))
             restarted, = store.list_leases()
 
-        self.assertEqual(sorted(pending.coder_routes), ["claude/opus/medium", "codex/sol/medium"])
-        self.assertEqual(pending.latest_coder_models, {"sol", "opus"})
+        self.assertEqual(pending.coder_routes, ["claude/opus/medium"])
+        self.assertIsNone(pending.latest_coder_models)
         self.assertEqual(restarted.latest_coder_models, {"opus"})
 
     def test_a_coder_lease_keeps_the_wire_fields_of_older_clients(self):

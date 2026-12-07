@@ -72,21 +72,26 @@ class ReviewerSeatTest(CommandCase):
                 self.assertIn("no started route on record", output)
                 self.assertEqual(self.orca.starts, [])
 
+    def seats_another_model(self, coder_routes):
+        coder = self.tracking.lease("coder")
+        coder["coder_routes"] = coder_routes
+        if coder_routes is None:
+            del coder["coder_routes"]
+
+        code, output = self.invoke("review", SHA)
+
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len(self.orca.starts), 1)
+        self.assertNotEqual(self.orca.starts[0]["model"], CODER["route"].split("/")[1])
+
     def test_a_first_session_coder_seats_a_reviewer_of_another_model(self):
-        for coder_routes in ([CODER["route"], CODER["route"]], [CODER["route"]], None):
-            with self.subTest(coder_routes=coder_routes):
-                coder = self.tracking.lease("coder")
-                coder["coder_routes"] = coder_routes
-                if coder_routes is None:
-                    del coder["coder_routes"]
-                self.tracking.leases = [coder]
-                self.orca.starts.clear()
+        self.seats_another_model([CODER["route"], CODER["route"]])
 
-                code, output = self.invoke("review", SHA)
+    def test_a_first_session_coder_listed_before_confirmations_seats_a_reviewer(self):
+        self.seats_another_model([CODER["route"]])
 
-                self.assertEqual(code, 0, output)
-                self.assertEqual(len(self.orca.starts), 1)
-                self.assertNotEqual(self.orca.starts[0]["model"], CODER["route"].split("/")[1])
+    def test_a_coder_lease_listed_without_routes_seats_a_reviewer(self):
+        self.seats_another_model(None)
 
     def test_inactive_dispatch_releases_a_fresh_reviewer_lease(self):
         self.assertEqual(self.invoke("review", SHA)[0], 0)

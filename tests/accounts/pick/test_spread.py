@@ -1,0 +1,55 @@
+import unittest
+from collections import Counter
+
+from fleet.accounts.pick import pick_seat
+from fleet.config.machine import DEFAULT_SESSIONS, DEFAULT_TIERS
+from fleet.store import Lease, LeaseSession
+from fleet.store.accounts import AccountKey, AccountUsage, UsageWindow
+
+NOW = 1_000
+
+
+def account(name, *, used=0):
+    return AccountUsage(AccountKey("host", "codex", name), True, None,
+                        (UsageWindow("session", used, None),), NOW, NOW, False, None)
+
+
+def seat_lease(issue, pick):
+    session = LeaseSession("pending", "pending", pick.account.host, pick.account.account, pick.route, "normal")
+    return Lease(issue, "coder", "owner/repo", "Coding", None, session, 0, NOW, NOW, None, 0)
+
+
+def batch(accounts, count, limits=None):
+    leases, picks = [], []
+    for issue in range(count):
+        pick = pick_seat("normal", "backend", "coder", DEFAULT_TIERS, accounts, leases, now=NOW, limits=limits)
+        picks.append(pick)
+        if pick.account is not None:
+            leases.append(seat_lease(issue, pick))
+    return picks, Counter(pick.account.account for pick in picks if pick.account is not None)
+
+
+class DefaultCapTests(unittest.TestCase):
+    def test_an_account_with_no_configured_cap_stops_at_the_default_ceiling(self):
+        picks, spread = batch([account("uncapped")], DEFAULT_SESSIONS + 3)
+        self.assertEqual(spread, {"uncapped": DEFAULT_SESSIONS})
+        self.assertEqual(picks[-1].wait_reasons, (f"{DEFAULT_TIERS['normal'][0]}: no free sessions",))
+
+    def test_a_configured_cap_still_wins_over_the_default(self):
+        _, spread = batch([account("raised")], DEFAULT_SESSIONS + 3, {"raised": {"sessions": DEFAULT_SESSIONS + 2}})
+        self.assertEqual(spread, {"raised": DEFAULT_SESSIONS + 2})
+
+
+class BatchSpreadTests(unittest.TestCase):
+    def test_a_batch_of_restarts_spreads_round_robin_over_equal_accounts(self):
+        _, spread = batch([account("a"), account("b"), account("c")], 6, {name: {"sessions": 10} for name in "abc"})
+        self.assertEqual(spread, {"a": 2, "b": 2, "c": 2})
+
+    def test_a_batch_weights_seats_by_remaining_usage(self):
+        limits = {name: {"sessions": 10} for name in ("fresh", "half")}
+        _, spread = batch([account("fresh", used=0), account("half", used=50)], 6, limits)
+        self.assertEqual(spread, {"fresh": 4, "half": 2})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -80,6 +80,8 @@ class BackstopTest(LoopCase):
         self.check()
         self.assertEqual([fields["message_id"] for name, fields in orca.calls if name == "reply"], ["worker-question"])
         self.assertEqual(decisions.list_decisions(), [stuck])
+        self.assertEqual([line for line in self.logs if "decision-answer" in line],
+                         ["fleet loop: mail decision-answer: ignored reply to a loop notification"])
         self.comment("Ruling: address the review findings\nResets: FIX count")
         self.assertEqual(self.flags(), [])
         self.assertEqual(decisions.list_decisions(), [])

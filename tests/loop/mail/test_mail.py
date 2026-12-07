@@ -64,7 +64,7 @@ class MailTest(TestCase):
 
     def test_a_forwarded_item_is_listed_and_sent_once(self):
         self.check(message("m1", "question"))
-        self.check(message("m1", "question"))  # Orca redelivers it
+        self.check(message("m1", "question"))
         self.check()
         self.assertEqual(len(self.store.list_decisions()), 1)
         self.assertEqual(len(self.calls("send_mail")), 1)
@@ -99,7 +99,7 @@ class MailTest(TestCase):
         self.orca.fail_next("reply")
         self.check(message("a1", "status", thread=forward_id, body="Yes"))
         self.assertEqual(self.store.list_decisions()[0].answer, "Yes")
-        restarted = FakeOrca()  # a new loop process: same store and same Orca request keys
+        restarted = FakeOrca()
         restarted.sent = self.orca.sent
         self.orca = restarted
         self.check()
@@ -116,7 +116,7 @@ class MailTest(TestCase):
         self.store.resolve = resolve
         self.check()
         requests = [reply["request"] for reply in self.calls("reply")]
-        self.assertEqual(len(set(requests)), 1)  # Orca replays a repeated key instead of replying twice
+        self.assertEqual(len(set(requests)), 1)
         self.assertEqual(self.store.list_decisions(), [])
 
     def test_a_crash_before_the_batch_is_stored_replays_it_on_the_next_check(self):
@@ -128,12 +128,12 @@ class MailTest(TestCase):
         with self.assertRaises(Crash):
             self.check(message("m1", "question"))
         self.store.add = add
-        restarted = FakeOrca()  # a new loop process: same store, same Orca with its read replays
+        restarted = FakeOrca()
         restarted.titles, restarted.reads = self.orca.titles, self.orca.reads
         self.orca = restarted
         self.check()
         self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m1"])
-        self.check(message("m2", "question"))  # once stored, the next check takes a fresh batch
+        self.check(message("m2", "question"))
         self.assertEqual(len(self.store.list_decisions()), 2)
         reads = [call["request"] for call in self.calls("read_mail")]
         self.assertEqual(len(reads), 2)

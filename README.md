@@ -66,8 +66,7 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
 - `fleet track --state <state> --step <text>` requires lease ownership and writes the lease stage, then
   the card's Agent state and Step through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`).
   The API writes the card on GitHub and streams it to the page. The orchestrator sets the `Needs you`
-  hold through the card API, naming the question when the hold waits on one. The asker's `fleet track` after
-  the answer clears that link; no other card write does. To request a decision, coders and reviewers keep their stage and use `fleet ask`.
+  hold through the card API, naming the question it waits on. Coders and reviewers request a decision with `fleet ask`.
 - `fleet watch ci <sha>` and `fleet watch -- <command>` open an Orca terminal in the worktree and return.
   The watcher reports when CI completes (green, or red with the failed runs and the two commands below; up
   to 3 hours) or the command exits, naming the terminal with its output. It exits quietly if the session is gone.
@@ -184,9 +183,7 @@ environment, so set those in the shell profile.
   Changing agents clears the roadmap account until seated. The store rejects a configured account paired with a route for another agent.
 - `fleet release <n> --reason <text>` posts the reason on the issue, releases its advisor (removing its
   detached checkout first), coder and reviewer sessions, then requeues the card: Step is the reason, Agent
-  state `Queued`, Status `Todo`, with no hold. The loop starts it again once it is ready. Fleet records the
-  release and its original sessions before acting; a rerun after a failure resumes that release, finds an
-  uncertain comment by its marker, closes only the original sessions and leaves a fresh claimant's lease and card alone.
+  state `Queued`, Status `Todo`, with no hold. A rerun after a failure resumes it and spares a fresh claimant.
 - `fleet plan start --issue <n>` starts a planner on `roles.planner`.
 - `fleet audit start` starts one lead on `roles.audit_lead` whose brief names the
   `roles.audit_workers` routes.
@@ -209,9 +206,7 @@ planner start for the same issue, or audit or ticket check on the same UTC day, 
 The loop starts an open Task or Bug in Todo with a milestone, no open blocker, no live lease and
 no over-ceiling file shared with a live ticket. Both the loop and `fleet start` skip other issue types.
 The `later` label and the `Needs you` Agent state hold a ticket. The orchestrator sets `Needs you` via
-the tracking card API. The loop skips held tickets and the roadmap shows them as Held.
-A `Needs you` linked to a question keeps its asker's lease until the asker's `fleet track` clears the link;
-the `later` label, an unlinked `Needs you` and a closed issue still release it.
+the tracking card API. The loop skips held tickets and the roadmap shows them as Held. A question-linked hold keeps its asker until that asker's `fleet track`.
 The active loop releases the advisor and then the coder on held or non-work issues. Otherwise, it
 acts on the lease's turn and process state. Legacy leases use 10-minute prompt and 15-minute restart thresholds.
 The loop rechecks mail and the lease before waking or replacing a coder. It holds the coder while a question is open.

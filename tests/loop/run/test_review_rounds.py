@@ -1,6 +1,9 @@
+import io
 import os
-from unittest.mock import patch
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import MagicMock, patch
 
+from fleet.cli import main
 from fleet.cli.track import api
 from fleet.store import LeaseSession, open_project
 
@@ -116,3 +119,41 @@ class ReviewRoundsTest(RoundCase):
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 3))
         self.assertEqual((self.leases(), self.coders()), ([], []))
         self.assertEqual([entry["reason"] for entry in result["decisions"]], ["stuck: 3 FIX rounds"])
+
+    def remote_verdict(self, verdict):
+        lease = self.reviewer()
+        findings = self.dir / "findings.md"
+        findings.write_text(FINDING, encoding="utf-8")
+        github = MagicMock()
+        github.return_value.comment.return_value = "https://github.test/c/1"
+        env = {"FLEET_REPO": REPO, "FLEET_ISSUE": "1", "FLEET_ROLE": "reviewer", "FLEET_API_URL": self.url,
+               "FLEET_DB": "", "FLEET_DISPATCH_ID": lease.session.dispatch,
+               "ORCA_TERMINAL_HANDLE": lease.session.terminal}
+        output = io.StringIO()
+        with (patch.dict(os.environ, env), patch("fleet.cli.verdict.GitHub", github),
+              patch("fleet.cli.verdict.Orca") as orca, redirect_stdout(output), redirect_stderr(output)):
+            code = main(["verdict", verdict, "--body-file", str(findings)])
+        return code, output.getvalue(), github, orca
+
+    def test_remote_verdict_over_tracking_records_routes_and_ends_the_session(self):
+        self.green()
+        terminal = self.reviewer().session.terminal
+        code, output, github, orca = self.remote_verdict("FIX")
+        self.assertEqual(code, 0, output)
+        [(_, posted)] = [call.args[1:] for call in github.return_value.comment.call_args_list]
+        self.assertTrue(posted.startswith(f"REVIEW VERDICT: FIX {SHA}"))
+        orca.return_value.close_terminal.assert_called_once_with(terminal)
+        orca.return_value.send_text.assert_not_called()
+        self.assertEqual([tuple(row) for row in self.recorded()], [(SHA, "FIX", FINDING)])
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
+        self.assertEqual([lease.role for lease in self.leases()], [])
+
+    def test_repeated_verdict_for_the_same_sha_records_and_routes_once(self):
+        self.green()
+        lease = self.reviewer()
+        self.assertEqual(self.verdict("FIX"), {"routed": True})
+        with open_project(self.project.database) as store:
+            store.open_lease(1, "reviewer", repository=REPO, stage="Reviewing", session=lease.session, commit=SHA)
+        self.assertEqual(self.verdict("FIX"), {"routed": False})
+        self.assertEqual([tuple(row) for row in self.recorded()], [(SHA, "FIX", FINDING)])
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))

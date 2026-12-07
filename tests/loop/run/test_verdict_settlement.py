@@ -2,7 +2,7 @@ import io
 import json
 import os
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
-from subprocess import CompletedProcess
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from fleet.cli import main
@@ -17,6 +17,7 @@ from .test_rounds import SHA, run
 
 NEXT = "2" * 40
 URL = "https://github.test/c/1"
+POSTED = SimpleNamespace(returncode=0, stdout=json.dumps({"html_url": URL}).encode(), stderr=b"")
 GITHUB_COMMENT = GitHub.comment
 
 
@@ -117,8 +118,7 @@ class VerdictSettlementTest(ReviewCase):
         self.assertTrue(self.verdict("FIX")["accepted"])
         error = GitHubError("gh could not start")
         error.__cause__ = FileNotFoundError("gh")
-        successful = CompletedProcess([], 0, f'{{"html_url":"{URL}"}}'.encode(), b"")
-        with self.transport([error, successful]) as command:
+        with self.transport([error, POSTED]) as command:
             self.check()
             self.clock.now += 61
             self.check()
@@ -128,9 +128,9 @@ class VerdictSettlementTest(ReviewCase):
     def test_a_definite_github_refusal_can_be_retried(self):
         self.green()
         self.assertTrue(self.verdict("FIX")["accepted"])
-        refused = CompletedProcess([], 1, b'{"message":"Forbidden","status":"403"}', b"gh: Forbidden (HTTP 403)\n")
-        successful = CompletedProcess([], 0, f'{{"html_url":"{URL}"}}'.encode(), b"")
-        with self.transport([refused, successful]) as command:
+        refused = SimpleNamespace(returncode=1, stdout=b'{"message":"Forbidden","status":"403"}',
+                                  stderr=b"gh: Forbidden (HTTP 403)\n")
+        with self.transport([refused, POSTED]) as command:
             self.check()
             self.clock.now += 61
             self.check()

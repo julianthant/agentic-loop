@@ -7,7 +7,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from fleet.store import open_project, review_author
+from fleet.store import LeaseSession, open_project, review_author
 from fleet.tracking.api import Project, Tracking, make_server
 from fleet.tracking.api.leases import apply_lease
 
@@ -186,6 +186,35 @@ class TrackingHTTPTest(TestCase):
         self.assertIsNone(self.author("c" * 40))
         self.assertEqual([row["commit"] for row in leases if row["role"] == "reviewer"], ["a" * 40])
         self.assertEqual(self.author("a" * 40), "codex/sol/high")
+
+    def test_a_reviewer_replacement_moves_session_head_and_author_together(self):
+        url = "/api/leases?repo=team/project&number=7"
+        coder, reviewer = self.lease_sessions()
+        owner = {"dispatch": "coder-dispatch", "terminal": "coder-terminal"}
+        self.request(url, {"role": "coder", "action": "open", "stage": "Coding", "session": coder})
+        self.request(url, {"role": "reviewer", "action": "open", "stage": "Reviewing", "session": reviewer,
+                           "commit": "a" * 40, "author_route": "codex/sol/high", "spawned_by": owner})
+        successor = reviewer | {"dispatch": "successor", "terminal": "successor-terminal", "route": "agy/gem/-"}
+        replace = {"role": "reviewer", "action": "replace", "dispatch": "reviewer-dispatch",
+                   "terminal": "reviewer-terminal", "session": successor, "spawned_by": owner,
+                   "stage": "Reviewing", "commit": "b" * 40, "author_route": "claude/opus/medium"}
+        partial = self.request(url, {key: value for key, value in replace.items() if key != "author_route"})[0]
+        with patch("fleet.store.leases.ProjectStore.replace_session", side_effect=RuntimeError("interrupted")):
+            with self.assertRaises(RuntimeError), open_project(self.tracking.project("team/project").database) as store:
+                apply_lease(store, "team/project", 7, "reviewer", "replace",
+                            replace | {"session": LeaseSession(**successor)})
+        kept = [(row["session"]["dispatch"], row["commit"]) for row in self.request(url)[1] if row["role"] == "reviewer"]
+        replaced = self.request(url, replace)[0]
+        replayed = self.request(url, replace)[0]
+        leases = self.request(url)[1]
+
+        self.assertEqual((partial, replaced, replayed), (400, 200, 409))
+        self.assertEqual(kept, [("reviewer-dispatch", "a" * 40)])
+        self.assertEqual([(row["session"]["dispatch"], row["commit"]) for row in leases if row["role"] == "reviewer"],
+                         [("successor", "b" * 40)])
+        self.assertEqual((self.author("a" * 40), self.author("b" * 40)), ("codex/sol/high", "claude/opus/medium"))
+        [coder_row] = [row for row in leases if row["role"] == "coder"]
+        self.assertEqual(sorted(entry["dispatch"] for entry in coder_row["spawned"]), ["reviewer-dispatch", "successor"])
 
     def test_lease_updates_require_the_current_session_and_survive_a_new_reader(self):
         url = "/api/leases?repo=team/project&number=7"

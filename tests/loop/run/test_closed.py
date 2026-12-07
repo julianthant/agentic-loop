@@ -1,3 +1,4 @@
+from fleet.loop.run.inputs import TrackingError
 from fleet.orca import Orca, OrcaError
 from fleet.store import LeaseSession, coder_sessions, open_project
 from tests.cli.test_finish import FakeOrcaCli
@@ -21,17 +22,48 @@ class ClosedTicketCase(LoopCase):
 
 
 class ClosedTicketTest(ClosedTicketCase):
+    def history(self, number=1):
+        with open_project(self.project.database) as store:
+            return [entry["dispatch"] for entry in coder_sessions(store, number)]
+
+    def looked_up(self, found):
+        def issue(repo, number):
+            if number not in found:
+                raise TrackingError(f"no tracking row for #{number}")
+            return found[number]
+        self.tracking.rows = []
+        self.tracking.issue = issue
+
     def test_coder_sessions_outlive_their_lease_and_go_when_the_issue_closes(self):
         self.close_ticket()
         with open_project(self.project.database) as store:
             store.delete_lease(1, "coder")
-            kept = coder_sessions(store, 1)
+        kept = self.history()
         self.check()
-        with open_project(self.project.database) as store:
-            closed = coder_sessions(store, 1)
 
-        self.assertEqual([entry["dispatch"] for entry in kept], ["ctx_old_1"])
-        self.assertEqual(closed, [])
+        self.assertEqual(kept, ["ctx_old_1"])
+        self.assertEqual(self.history(), [])
+
+    def test_closure_found_only_by_its_own_lookup_clears_history_once_the_lease_is_released(self):
+        closed = self.close_ticket()
+        self.looked_up({1: closed})
+        self.check()
+        self.check()
+
+        self.assertEqual(self.leases(), [])
+        self.assertEqual(self.history(), [])
+
+    def test_released_tickets_outside_the_sample_keep_history_until_closure_is_confirmed(self):
+        for number in (1, 2, 3):
+            self.open_lease(age=60, issue=number)
+            with open_project(self.project.database) as store:
+                store.delete_lease(number, "coder")
+        closed, still_open = row(1, status="Todo"), row(2, status="In Progress")
+        closed["state"] = "closed"
+        self.looked_up({1: closed, 2: still_open})
+        self.check()
+
+        self.assertEqual([self.history(number) for number in (1, 2, 3)], [[], ["ctx_old_2"], ["ctx_old_3"]])
 
     def test_closed_without_merge_stops_all_sessions_and_keeps_the_worktree(self):
         self.close_ticket()

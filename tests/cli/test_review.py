@@ -86,14 +86,14 @@ class FakeTracking:
     def write(self, body):
         role, action = body["role"], body["action"]
         row = next((row for row in self.leases if row["role"] == role), None)
+        self.authors[role] = body.get("author_route", self.authors.get(role))
         if action == "open":
             self.leases.append(lease_row(role, body["session"], commit=body["commit"]) | {"stage": body["stage"]})
-            self.authors[role] = body.get("author_route")
             return None
         if row is None or (row["session"]["dispatch"], row["session"]["terminal"]) != (body["dispatch"], body["terminal"]):
             raise PermissionError("Current session does not own the lease")
         if action == "replace":
-            row["session"] = dict(body["session"])
+            row.update(session=dict(body["session"]), **{key: body[key] for key in ("stage", "commit") if key in body})
         elif action == "stage":
             row.update(stage=body["stage"], commit=body["commit"])
         elif action == "update":

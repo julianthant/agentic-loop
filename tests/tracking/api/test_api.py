@@ -197,21 +197,31 @@ class TrackingHTTPTest(TestCase):
         successor = reviewer | {"dispatch": "successor", "terminal": "successor-terminal", "route": "agy/gem/-"}
         replace = {"role": "reviewer", "action": "replace", "dispatch": "reviewer-dispatch",
                    "terminal": "reviewer-terminal", "session": successor, "spawned_by": owner,
-                   "stage": "Reviewing", "commit": "b" * 40, "author_route": "claude/opus/medium"}
+                   "stage": "Reviewing", "commit": "b" * 40, "author_route": "claude/opus/medium", "previously": 0}
         partial = self.request(url, {key: value for key, value in replace.items() if key != "author_route"})[0]
         with patch("fleet.store.leases.ProjectStore.replace_session", side_effect=RuntimeError("interrupted")):
             with self.assertRaises(RuntimeError), open_project(self.tracking.project("team/project").database) as store:
                 apply_lease(store, "team/project", 7, "reviewer", "replace",
                             replace | {"session": LeaseSession(**successor)})
-        kept = [(row["session"]["dispatch"], row["commit"]) for row in self.request(url)[1] if row["role"] == "reviewer"]
+        [kept] = [row for row in self.request(url)[1] if row["role"] == "reviewer"]
+        self.assertIsNone(self.author("b" * 40))
         replaced = self.request(url, replace)[0]
         replayed = self.request(url, replace)[0]
+        stage = {"role": "reviewer", "action": "stage", "stage": "Reviewing", "commit": "b" * 40,
+                 "author_route": "claude/opus/medium", "dispatch": "successor", "terminal": "successor-terminal"}
+        stale = self.request(url, stage | {"dispatch": "reviewer-dispatch", "terminal": "reviewer-terminal"})[0]
+        conflicting = self.request(url, stage | {"author_route": "codex/sol/high", "stage": "Fixing"})[0]
+        paired = next(row for row in self.request(url)[1] if row["role"] == "reviewer")
+        same = self.request(url, stage)[0]
         leases = self.request(url)[1]
 
-        self.assertEqual((partial, replaced, replayed), (400, 200, 409))
-        self.assertEqual(kept, [("reviewer-dispatch", "a" * 40)])
-        self.assertEqual([(row["session"]["dispatch"], row["commit"]) for row in leases if row["role"] == "reviewer"],
-                         [("successor", "b" * 40)])
+        self.assertEqual((partial, replaced, replayed, stale, conflicting, same), (400, 200, 409, 409, 409, 200))
+        self.assertEqual((paired["stage"], paired["commit"], paired["restarts"]), ("Reviewing", "b" * 40, 1))
+        self.assertEqual((kept["session"]["dispatch"], kept["commit"], kept["restarts"]),
+                         ("reviewer-dispatch", "a" * 40, 0))
+        [reviewer_row] = [row for row in leases if row["role"] == "reviewer"]
+        self.assertEqual((reviewer_row["session"]["dispatch"], reviewer_row["commit"], reviewer_row["restarts"]),
+                         ("successor", "b" * 40, 1))
         self.assertEqual((self.author("a" * 40), self.author("b" * 40)), ("codex/sol/high", "claude/opus/medium"))
         [coder_row] = [row for row in leases if row["role"] == "coder"]
         self.assertEqual(sorted(entry["dispatch"] for entry in coder_row["spawned"]), ["reviewer-dispatch", "successor"])

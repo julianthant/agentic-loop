@@ -94,6 +94,11 @@ class FakeTracking:
             raise PermissionError("Current session does not own the lease")
         if action == "replace":
             row.update(session=dict(body["session"]), **{key: body[key] for key in ("stage", "commit") if key in body})
+            if "previously" in body:
+                row.update(updated_at=time(), restarts=row["restarts"] + (row["restarts"] == body["previously"]))
+            spawned = self.lease("coder").setdefault("spawned", [])
+            if body.get("spawned_by") and body["session"]["dispatch"] not in spawned:
+                spawned.append(body["session"]["dispatch"])
         elif action == "stage":
             row.update(stage=body["stage"], commit=body["commit"])
         elif action == "update":
@@ -295,20 +300,6 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual((row["session"]["dispatch"], row["restarts"]), ("ctx_reviewer2", 1))
         self.assertLess(time() - row["updated_at"], 60)
         self.assertEqual([r["role"] for r in self.tracking.leases].count("reviewer"), 1)
-
-    def test_a_crash_before_the_replacement_is_live_replays_the_same_start(self):
-        self.tracking.leases.append(lease_row("reviewer", CODER | {"dispatch": "ctx_old"}, commit=SHA, age=1000))
-        real_write = self.tracking.write
-
-        def crash_on_update(body):
-            if body["action"] == "update":
-                raise ConnectionError("crashed")
-            return real_write(body)
-
-        with patch.object(self.tracking, "write", crash_on_update):
-            self.assertEqual(self.invoke("review", SHA)[0], 1)
-        self.assertEqual(self.invoke("review", SHA)[0], 0)
-        self.assertEqual(len({start["request"] for start in self.orca.starts}), 1)
 
     def test_no_reviewer_without_green_task_ci(self):
         for status, conclusion in (("in_progress", None), ("completed", "failure")):

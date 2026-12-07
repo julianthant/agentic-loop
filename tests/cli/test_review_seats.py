@@ -225,6 +225,34 @@ class ReviewerSeatTest(CommandCase):
                          ("Reviewing", head, CODER["route"]))
         self.assertEqual(self.tracking.lease("reviewer")["commit"], head)
 
+    def test_a_reviewer_replacement_can_recover_a_lost_reply(self):
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                if self.tracking.lease("reviewer") is None:
+                    self.assertEqual(self.invoke("review", SHA)[0], 0)
+                previous = self.tracking.lease("reviewer")
+                previous["updated_at"] -= 1000
+                count = previous["restarts"]
+                starts = len(self.orca.starts)
+                write = self.tracking.write
+
+                def lose_reply(body):
+                    if committed:
+                        write(body)
+                    raise ConnectionError("reply lost")
+
+                with patch.object(self.tracking, "write", side_effect=lose_reply):
+                    code, output = self.invoke("review", SHA)
+                self.assertEqual(code, 1, output)
+                self.assertIn("reply lost", output)
+                code, output = self.invoke("review", SHA)
+                self.assertEqual(code, 0, output)
+                reviewer = self.tracking.lease("reviewer")
+                self.assertEqual(reviewer["restarts"], count + 1)
+                self.assertEqual(reviewer["commit"], SHA)
+                self.assertEqual(len({row["request"] for row in self.orca.starts[starts:]}), 1)
+                self.assertEqual(self.tracking.lease("coder")["spawned"].count(reviewer["session"]["dispatch"]), 1)
+
     def test_inactive_dispatch_releases_a_fresh_reviewer_lease(self):
         self.assertEqual(self.invoke("review", SHA)[0], 0)
         first = self.tracking.lease("reviewer")["session"]["dispatch"]

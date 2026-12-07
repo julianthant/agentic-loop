@@ -88,11 +88,11 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
   `roles.orchestrator` (a `claude` or `codex` route) with a prompt that names the handoff, then
   closes this session's tab (`--from`, default `ORCA_TERMINAL_HANDLE`).
 - `fleet review <sha> --db <project database>` (coder; `FLEET_DB` sets the default) starts the ticket's reviewer once task CI is green on that commit:
-  the next model of the coder's tier, on the coder's host and worktree, in a tab titled
-  `#<n> reviewer · <model>`, with a reviewer lease for the commit. The coder lease records the
-  spawned terminal. A live lease refuses a second start. Fleet releases a stopped reviewer and tries a fresh
-  request immediately. A commit with a verdict, or a UI ticket, starts nothing. Three FIX verdicts can raise
-  a decision for the orchestrator.
+  the next model of the coder's tier, on the coder's host and worktree, in a tab titled `#<n> reviewer · <model>`.
+  The reviewer lease names the commit and the coder lease records the terminal. A live reviewer lease blocks
+  a second start. Fleet replaces a stopped reviewer immediately. Existing verdicts and UI tickets skip
+  the reviewer. Three FIX verdicts can raise a decision for the orchestrator. Without a PR CI workflow,
+  review refuses heads outside `task/**` and `feasibility/**` when tracking identifies the branch.
 - `fleet escalate <n> --reason "<one line>"` asks the ticket's advisor at the
   current coder head and posts `Escalation <k>: <reason>` on the issue. Normal coders use hard advisors
   and hard coders use top advisors. The advisor uses a different model and has its own lease and detached
@@ -145,8 +145,8 @@ Run `fleet ticket --project <owner/name or name> --body-file <file>` to publish 
 The file starts with a `# <title>` line. Each of `Outcome:`, `Stop when:`, `Owned paths:`,
 `Branch:`, `Checks:`, `Skills:`, `Kind:`, `Tier:` and `Milestone:` occurs exactly once;
 `Parent:` and `Blocked by:` (comma-separated `owner/name#n` or `#n`, or `none`) are optional.
-The command reads the project and the open milestone by title from the tracking API
-(`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set), then
+The command requires a `Branch:` under `task/**` or `feasibility/**` and reads the project and open milestone
+by title from the tracking API (`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set), then
 uses `gh` to create the Task issue in that milestone, attach it to its parent, add its board
 card in Todo and add its blockers. It prints `{"number", "url"}`. A malformed body, an unknown
 milestone, parent or blocker is refused before anything is written. A failure after the issue

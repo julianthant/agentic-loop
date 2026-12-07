@@ -10,12 +10,12 @@ from fleet.accounts.usage import check_accounts
 from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
-from fleet.loop.run.actions import Seat, launch_worker
+from fleet.loop.run.actions import Seat, launch_worker, worktree_head
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.seating import seatable
 from fleet.orca.worker_environment import lease_environment
-from fleet.store import open_project, review_author, route_models
+from fleet.store import open_project, record_session_base, review_author, route_models
 
 
 def add_parser(verbs):
@@ -74,6 +74,7 @@ def ticket(c, number, role, dispatch, handoff):
     old = lease.session
     worktree = c.orca().ensure_worktree(repo=c.project.hosts[seat.host], branch=info.branch,
                                         base=c.project.base_branch)
+    base = worktree_head(c.orca(), worktree) if role == "coder" else None
     # Keyed by the old session, so a rerun of this handoff finds the first successor.
     start = review.start_reviewer if role == "reviewer" else launch_worker
     session = start(
@@ -85,6 +86,7 @@ def ticket(c, number, role, dispatch, handoff):
     with open_project(c.project.database) as store:
         store.replace_session(number, role, session, spawned_by=spawned_by)
         store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)
+        record_session_base(store, number, session.dispatch, base)
     if role == "coder":
         c.tracking.write_card(c.project.repository, number, "agent", session.route)
     if old.dispatch != session.dispatch:

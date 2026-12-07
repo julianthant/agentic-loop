@@ -3,10 +3,13 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from pathlib import Path
 from unittest import TestCase
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from fleet.store import open_project, review_author
 from fleet.tracking.api import Project, Tracking, make_server
+from fleet.tracking.api.leases import apply_lease
 
 
 class FakePoller:
@@ -128,24 +131,61 @@ class TrackingHTTPTest(TestCase):
         self.assertEqual(self.request(issue_url)[1]["data"]["card"]["stage"], {"name": "Done"})
         self.assertEqual(self.card_writes, [("card", "stage", "Coding")])
 
+    def lease_sessions(self):
+        coder = {key: f"coder-{key}" for key in ("dispatch", "terminal", "host", "account", "tier")}
+        reviewer = {key: f"reviewer-{key}" for key in ("dispatch", "terminal", "host", "account", "tier")}
+        return coder | {"route": "codex/sol/high"}, reviewer | {"route": "claude/opus/medium"}
+
+    def author(self, commit):
+        with open_project(self.tracking.project("team/project").database) as store:
+            return review_author(store, 7, commit)
+
     def test_an_issue_lists_coder_sessions_and_a_reviewer_row_keeps_its_wire_fields(self):
         url = "/api/leases?repo=team/project&number=7"
-        coder = {key: f"coder-{key}" for key in ("dispatch", "terminal", "host", "account", "route", "tier")}
-        reviewer = {key: f"reviewer-{key}" for key in ("dispatch", "terminal", "host", "account", "route", "tier")}
+        coder, reviewer = self.lease_sessions()
         self.assertEqual(self.request(url, {"role": "coder", "action": "open", "stage": "Coding", "session": coder})[0],
                          200)
+        malformed = [self.request(url, {"role": "reviewer", "action": "open", "stage": "Reviewing", "session": reviewer,
+                                        **fields})[0]
+                     for fields in ({"commit": "a" * 40, "author_route": "coder-route"},
+                                    {"commit": "a" * 40, "author_route": "codex/sol"},
+                                    {"author_route": "codex/sol/high"})]
         status, row = self.request(url, {"role": "reviewer", "action": "open", "stage": "Reviewing",
-                                         "session": reviewer, "commit": "a" * 40, "author_route": "coder-route"})
-        self.assertEqual(status, 200)
-        refused = self.request(url, {"role": "coder", "action": "stage", "stage": "Coding",
-                                     "author_route": "coder-route", "dispatch": "coder-dispatch",
+                                         "session": reviewer, "commit": "a" * 40, "author_route": "codex/sol/high"})
+        refused = self.request(url, {"role": "coder", "action": "stage", "stage": "Coding", "commit": "a" * 40,
+                                     "author_route": "codex/sol/high", "dispatch": "coder-dispatch",
                                      "terminal": "coder-terminal"})[0]
 
         issue = self.request("/api/issues?repo=team/project&number=7")[1]["data"]
 
-        self.assertEqual(refused, 400)
+        self.assertEqual(malformed, [400, 400, 400])
+        self.assertEqual((status, refused), (200, 400))
         self.assertNotIn("author_route", row)
-        self.assertEqual([entry["route"] for entry in issue["coder_sessions"]], ["coder-route"])
+        self.assertEqual(self.author("a" * 40), "codex/sol/high")
+        self.assertEqual([(entry["dispatch"], entry["route"], entry["base"]) for entry in issue["coder_sessions"]],
+                         [("coder-dispatch", "codex/sol/high", None)])
+
+    def test_a_reviewer_write_that_fails_keeps_no_author_for_its_head(self):
+        url = "/api/leases?repo=team/project&number=7"
+        coder, reviewer = self.lease_sessions()
+        self.request(url, {"role": "coder", "action": "open", "stage": "Coding", "session": coder})
+        self.request(url, {"role": "reviewer", "action": "open", "stage": "Reviewing", "session": reviewer,
+                           "commit": "a" * 40, "author_route": "codex/sol/high"})
+        conflict = self.request(url, {"role": "reviewer", "action": "open", "stage": "Reviewing",
+                                      "session": reviewer | {"dispatch": "other"}, "commit": "b" * 40,
+                                      "author_route": "codex/sol/high"})[0]
+        owner = {"dispatch": "reviewer-dispatch", "terminal": "reviewer-terminal"}
+        with patch("fleet.store.leases.ProjectStore.set_stage", side_effect=RuntimeError("interrupted")):
+            with self.assertRaises(RuntimeError), open_project(self.tracking.project("team/project").database) as store:
+                apply_lease(store, "team/project", 7, "reviewer", "stage",
+                            {"stage": "Reviewing", "commit": "c" * 40, "author_route": "codex/sol/high", **owner})
+        leases = self.request(url)[1]
+
+        self.assertEqual(conflict, 409)
+        self.assertIsNone(self.author("b" * 40))
+        self.assertIsNone(self.author("c" * 40))
+        self.assertEqual([row["commit"] for row in leases if row["role"] == "reviewer"], ["a" * 40])
+        self.assertEqual(self.author("a" * 40), "codex/sol/high")
 
     def test_lease_updates_require_the_current_session_and_survive_a_new_reader(self):
         url = "/api/leases?repo=team/project&number=7"

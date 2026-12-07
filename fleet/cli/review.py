@@ -34,6 +34,9 @@ from fleet.store.accounts import AccountsStore, AccountsStoreError
 SHA = re.compile(r"[0-9a-f]{40}")
 UNCONFIRMED = ("#{number}'s coder lease has no started route on record, so no reviewer model can be told apart "
                "from it; a reviewer can start once a coder session next takes the lease (restart or handoff)")
+UNAUTHORED = ("no recorded coder session of #{number} can be shown to have authored {commit}: a session's starting "
+              "HEAD is missing, Git cannot compare it, or {commit} predates every recorded session; the review waits "
+              "for a head pushed by a session whose start was recorded")
 
 
 def add_parser(verbs):
@@ -105,10 +108,12 @@ def review(args, owner):
             old = None
         elif lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE):
             return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
-    author = head_author(lease(coder), issue.get("coder_sessions"), commit_time(commit))
+    if "coder_sessions" not in issue:
+        return fail(f"tracking does not record who authored #{number}'s heads; update it before starting a reviewer")
+    author = head_author(issue["coder_sessions"], lambda base: contains(base, commit))
     excluded_models = route_models(author)
     if excluded_models is None:
-        return fail(UNCONFIRMED.format(number=number))
+        return fail(UNAUTHORED.format(number=number, commit=commit[:7]))
     check_accounts(store, machine)  # the pick uses Orca's usage as of now
     now = time()
     seat = pick_seat(
@@ -203,9 +208,9 @@ def lease(row):
     return Lease(**{**row, "session": LeaseSession(**row["session"])})
 
 
-def commit_time(commit):
-    code, output = git(worktree(), "show", "-s", "--format=%ct", commit)
-    return float(output) if code == 0 and output.isdigit() else None
+def contains(base, commit):
+    code, _ = git(worktree(), "merge-base", "--is-ancestor", commit, base)
+    return {0: True, 1: False}.get(code)
 
 
 def worktree():

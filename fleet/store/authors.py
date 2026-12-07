@@ -1,57 +1,84 @@
-"""Which coder session authored a head: sessions by start time, and the author kept for a reviewed head."""
+"""Which coder session authored a head: each session's starting HEAD, and the author kept for a reviewed head."""
+
+import re
 
 NOW = "(julianday('now') - 2440587.5) * 86400.0"
+ROUTE = re.compile(r"[^/\s]+/[^/\s]+/[^/\s]+")
+COMMIT = re.compile(r"[0-9a-f]{40}")
 
 AUTHORS_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS coder_sessions (
-        issue INTEGER NOT NULL, dispatch TEXT NOT NULL, route TEXT NOT NULL, started_at REAL NOT NULL,
+        issue INTEGER NOT NULL, dispatch TEXT NOT NULL, route TEXT NOT NULL, started_at REAL NOT NULL, base TEXT,
         PRIMARY KEY (issue, dispatch))""",
     f"""CREATE TRIGGER IF NOT EXISTS record_first_coder_session AFTER INSERT ON leases WHEN NEW.role = 'coder'
-    BEGIN INSERT OR IGNORE INTO coder_sessions VALUES (NEW.issue, NEW.dispatch, NEW.route, {NOW}); END""",
+    BEGIN INSERT OR IGNORE INTO coder_sessions VALUES (NEW.issue, NEW.dispatch, NEW.route, {NOW}, NULL); END""",
     f"""CREATE TRIGGER IF NOT EXISTS record_next_coder_session AFTER UPDATE OF dispatch, terminal ON leases
     WHEN NEW.role = 'coder' AND (NEW.dispatch != OLD.dispatch OR NEW.terminal != OLD.terminal)
-    BEGIN INSERT OR IGNORE INTO coder_sessions VALUES (NEW.issue, NEW.dispatch, NEW.route, {NOW}); END""",
-    """CREATE TRIGGER IF NOT EXISTS release_coder_sessions AFTER DELETE ON leases WHEN OLD.role = 'coder'
-    BEGIN DELETE FROM coder_sessions WHERE issue = OLD.issue; END""",
-    """CREATE TABLE IF NOT EXISTS review_authors (
-        issue INTEGER PRIMARY KEY, "commit" TEXT NOT NULL, route TEXT NOT NULL)""",
-    """CREATE TRIGGER IF NOT EXISTS release_review_author AFTER DELETE ON leases WHEN OLD.role = 'reviewer'
-    BEGIN DELETE FROM review_authors WHERE issue = OLD.issue; END""",
-    """INSERT OR IGNORE INTO coder_sessions
-       SELECT leases.issue, dispatch, confirmed.route, started_at
-       FROM leases JOIN confirmed_coder_routes AS confirmed ON confirmed.issue = leases.issue
-       WHERE role = 'coder' AND leases.issue NOT IN (SELECT issue FROM coder_sessions)""",
+    BEGIN INSERT OR IGNORE INTO coder_sessions VALUES (NEW.issue, NEW.dispatch, NEW.route, {NOW}, NULL); END""",
+    "DROP TRIGGER IF EXISTS release_coder_sessions",
+    "DROP TRIGGER IF EXISTS release_review_author",
+    "DROP TABLE IF EXISTS review_authors",
+    """CREATE TABLE IF NOT EXISTS head_authors (
+        issue INTEGER NOT NULL, "commit" TEXT NOT NULL, route TEXT NOT NULL, PRIMARY KEY (issue, "commit"))""",
+    """CREATE TRIGGER IF NOT EXISTS release_head_authors AFTER DELETE ON leases WHEN OLD.role = 'reviewer'
+    BEGIN DELETE FROM head_authors WHERE issue = OLD.issue; END""",
 )
 
 
+def create_authors(connection):
+    for statement in AUTHORS_SCHEMA[:1]:
+        connection.execute(statement)
+    if "base" not in {row["name"] for row in connection.execute("PRAGMA table_info(coder_sessions)")}:
+        connection.execute("ALTER TABLE coder_sessions ADD COLUMN base TEXT")
+    for statement in AUTHORS_SCHEMA[1:]:
+        connection.execute(statement)
+
+
+def valid_route(route):
+    return isinstance(route, str) and ROUTE.fullmatch(route) is not None
+
+
 def route_models(route):
-    return {route.split("/")[1]} if route else None
+    return {route.split("/")[1]} if valid_route(route) else None
 
 
-def started_route(coder):
-    *history, last = coder.coder_routes or [coder.session.route]
-    return last if last in history else None
-
-
-def head_author(coder, sessions, committed_at):
-    sessions = sorted(sessions or (), key=lambda entry: entry["started_at"])
-    if not sessions or committed_at is None:
-        return started_route(coder)
-    started = [entry for entry in sessions if entry["started_at"] <= committed_at]
-    return (started[-1] if started else sessions[0])["route"]
+def head_author(sessions, contains):
+    for session in sorted(sessions or (), key=lambda entry: entry["started_at"], reverse=True):
+        inside = contains(session["base"]) if session.get("base") else None
+        if inside is None:
+            return None
+        if not inside:
+            return session["route"]
+    return None
 
 
 def coder_sessions(store, issue):
     return [dict(row) for row in store._connection.execute(
-        "SELECT route, started_at FROM coder_sessions WHERE issue = ? ORDER BY started_at, rowid", (issue,))]
+        "SELECT dispatch, route, started_at, base FROM coder_sessions WHERE issue = ? ORDER BY started_at, rowid",
+        (issue,))]
+
+
+def record_session_base(store, issue, dispatch, base):
+    if base is None or COMMIT.fullmatch(base) is None:
+        return False
+    with store._connection:
+        return store._connection.execute(
+            "UPDATE coder_sessions SET base = ? WHERE issue = ? AND dispatch = ? AND base IS NULL",
+            (base, issue, dispatch)).rowcount == 1
+
+
+def forget_coder_sessions(store, issues):
+    with store._connection:
+        store._connection.executemany(
+            "DELETE FROM coder_sessions WHERE issue = ? AND issue NOT IN (SELECT issue FROM leases)",
+            [(issue,) for issue in issues])
 
 
 def review_author(store, issue, commit):
     row = store._connection.execute(
-        'SELECT route FROM review_authors WHERE issue = ? AND "commit" = ?', (issue, commit)).fetchone()
+        'SELECT route FROM head_authors WHERE issue = ? AND "commit" = ?', (issue, commit)).fetchone()
     return row["route"] if row else None
 
 
-def record_review_author(store, issue, commit, route):
-    with store._connection:
-        store._connection.execute("INSERT OR REPLACE INTO review_authors VALUES (?, ?, ?)", (issue, commit, route))
+def write_head_author(store, issue, commit, route):
+    store._connection.execute("INSERT OR REPLACE INTO head_authors VALUES (?, ?, ?)", (issue, commit, route))

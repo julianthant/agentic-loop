@@ -6,7 +6,7 @@ from time import time
 from unittest.mock import patch
 
 from fleet.accounts.usage import hold_for_quota
-from fleet.store import LeaseSession, open_project, record_review_author
+from fleet.store import LeaseSession, coder_sessions, open_project, write_head_author
 from fleet.store.accounts import AccountKey, AccountsStore
 from tests.cli import test_controls as controls
 
@@ -47,6 +47,18 @@ class HandoffTest(unittest.TestCase):
         self.assertIn(str(handoff), self.starts()[-1]["brief"])
         self.assertEqual(self.starts()[-1]["worktree"], self.starts()[0]["worktree"])
         self.assertEqual((self.starts()[-1]["run"], self.starts()[-1]["account"]), ("run_fleet", "provider-id"))
+
+    def test_each_coder_session_records_the_worktree_head_it_started_from(self):
+        with (patch("fleet.loop.run.actions.worktree_head", return_value="1" * 40),
+              patch("fleet.cli.handoff.worktree_head", return_value="2" * 40)):
+            first = self.coder()
+            self.assertEqual(self.handoff()[0], 0)
+        [lease] = self.leases()
+        with open_project(self.database) as store:
+            sessions = coder_sessions(store, 7)
+
+        self.assertEqual([(entry["dispatch"], entry["base"]) for entry in sessions],
+                         [(first.session.dispatch, "1" * 40), (lease.session.dispatch, "2" * 40)])
 
     def test_a_goal_first_coder_hands_off_from_its_agent_terminal_with_the_documented_command(self):
         config = self.config / "config.toml"
@@ -187,7 +199,8 @@ class HandoffTest(unittest.TestCase):
                                                       route=OPUS))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
-            record_review_author(store, 7, "abc123", coder.session.route)
+            with store._connection:
+                write_head_author(store, 7, "abc123", coder.session.route)
         hold_for_quota(self.accounts_store(), AccountKey("mac", "codex", "acct-codex"), resets_at=time() + 3600)
 
         code, _, err = self.handoff("reviewer", "ctx_r")

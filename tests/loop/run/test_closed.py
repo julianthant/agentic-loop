@@ -1,5 +1,5 @@
 from fleet.orca import Orca, OrcaError
-from fleet.store import LeaseSession, open_project
+from fleet.store import LeaseSession, coder_sessions, open_project
 from tests.cli.test_finish import FakeOrcaCli
 
 from .support import REPO, LoopCase, row
@@ -21,6 +21,18 @@ class ClosedTicketCase(LoopCase):
 
 
 class ClosedTicketTest(ClosedTicketCase):
+    def test_coder_sessions_outlive_their_lease_and_go_when_the_issue_closes(self):
+        self.close_ticket()
+        with open_project(self.project.database) as store:
+            store.delete_lease(1, "coder")
+            kept = coder_sessions(store, 1)
+        self.check()
+        with open_project(self.project.database) as store:
+            closed = coder_sessions(store, 1)
+
+        self.assertEqual([entry["dispatch"] for entry in kept], ["ctx_old_1"])
+        self.assertEqual(closed, [])
+
     def test_closed_without_merge_stops_all_sessions_and_keeps_the_worktree(self):
         self.close_ticket()
         with open_project(self.project.database) as store:

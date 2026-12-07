@@ -9,7 +9,7 @@ from fleet.cli.track import TrackingError, api
 from fleet.config.machine import config_dir, load_machine
 from fleet.github.client import GitHub
 from fleet.loop.escalation import AFTER_ADVICE, escalations, evidence, trusted
-from fleet.loop.run.actions import Seat, launch_worker, worker_request, worker_start_key
+from fleet.loop.run.actions import Seat, launch_worker, worker_request, worker_start_key, worktree_head
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import read_ticket, ticket_kind
@@ -90,6 +90,7 @@ def handoff(args, owner, issue, coder, *, locked=False):
         "Read roadmap's ticket progress.md and the full Diagnosis history on the issue before continuing.",
         *session_lines(),
     ])
+    base = worktree_head(orca, worktree()) if "coder_sessions" in issue else None
     started = launch_worker(orca, accounts, machine, seat, run=run, worktree=str(worktree()),
                             brief=brief, title=f"#{number} coder", request=key,
                             environment=lease_environment(repo, number, "coder", args.db))
@@ -102,7 +103,7 @@ def handoff(args, owner, issue, coder, *, locked=False):
         GitHub().comment(repo, number, f"Escalation {ordinal}: {reason}\n{TRANSITION}")
     try:
         api("leases", {"action": "promote", "role": "coder", "session": asdict(started),
-                       "number": ordinal, "reason": reason, **owner}, **where)
+                       "number": ordinal, "reason": reason, **({"base": base} if base else {}), **owner}, **where)
     except TrackingError:
         live = next((row["session"] for row in api("leases", **where) if row["role"] == "coder"), None)
         if live != asdict(started):

@@ -7,12 +7,15 @@ from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.release import release
 from fleet.orca import OrcaError
-from fleet.store import open_project
+from fleet.store import forget_coder_sessions, open_project
 
 
 def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pending, log, *, accounts):
     repo = project.repository
     closed = {row["number"] for row in rows if row.get("state") == "closed"}
+    if closed:
+        with open_project(project.database, accounts=accounts) as store:
+            forget_coder_sessions(store, closed)
     known = {row["number"] for row in rows}
     candidates = {action.issue for action in actions if action.issue in closed}
     candidates.update(lease.issue for lease in leases if lease.issue not in known)

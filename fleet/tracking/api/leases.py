@@ -2,8 +2,9 @@
 
 from dataclasses import asdict, fields
 
-from fleet.store import (LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, record_review_author,
-                         validate_lease_event)
+from fleet.store import (LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, record_session_base,
+                         valid_route, validate_lease_event, write_head_author)
+from fleet.store.authors import COMMIT
 
 from .state import APIError, stable_lease
 
@@ -30,15 +31,20 @@ def lease_arguments(body):
     optional = {"commit"} if action in {"open", "stage"} else {"event"} if action == "update" else set()
     if role == "reviewer" and action in {"open", "stage"}:
         optional.add("author_route")
+    if role == "coder" and action == "promote":
+        optional.add("base")
     if role in {"reviewer", "advisor"} and action in {"open", "replace"}:
         optional.add("spawned_by")
     if not required <= body.keys() <= required | optional:
         raise APIError(400, "Unexpected or missing lease fields")
     for key in required & (OWNER_FIELDS | {"stage"}):
         require_text(body[key], key)
-    for key in ("commit", "author_route"):
-        if body.get(key) is not None:
-            require_text(body[key], key)
+    if body.get("commit") is not None:
+        require_text(body["commit"], "commit")
+    if "author_route" in body and not (valid_route(body["author_route"]) and body.get("commit")):
+        raise APIError(400, "Expected an agent/model/effort author route with the reviewed commit")
+    if "base" in body and not (isinstance(body["base"], str) and COMMIT.fullmatch(body["base"])):
+        raise APIError(400, "Expected the full commit the successor starts from")
     if "event" in body:
         try:
             validate_lease_event(body["event"])
@@ -95,16 +101,15 @@ def write_lease(tracking, repo, number, body):
 
 
 def apply_lease(store, repo, number, role, action, body):
-    apply_action(store, repo, number, role, action, body)
-    if body.get("author_route") and body.get("commit"):
-        record_review_author(store, number, body["commit"], body["author_route"])
-
-
-def apply_action(store, repo, number, role, action, body):
+    author = body.get("author_route")
     if action == "open":
         try:
-            store.open_lease(number, role, repository=repo, stage=body["stage"],
-                             session=body["session"], commit=body.get("commit"), spawned_by=body.get("spawned_by"))
+            with store._connection:
+                store._connection.execute("BEGIN IMMEDIATE")
+                if author:
+                    write_head_author(store, number, body["commit"], author)
+                store.open_lease(number, role, repository=repo, stage=body["stage"], session=body["session"],
+                                 commit=body.get("commit"), spawned_by=body.get("spawned_by"))
         except LeaseExists:
             if not any(lease.issue == number and lease.role == role and lease.session == body["session"]
                        for lease in store.list_leases()):
@@ -117,6 +122,8 @@ def apply_action(store, repo, number, role, action, body):
         if action == "prompted":
             store.mark_prompted(number, role)
         elif action == "stage":
+            if author:
+                write_head_author(store, number, body["commit"], author)
             store.set_stage(number, role, body["stage"], body.get("commit", commit))
         elif action == "replace":
             store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"))
@@ -126,5 +133,6 @@ def apply_action(store, repo, number, role, action, body):
             store.record_escalation(number, body["number"], body["reason"])
         elif action == "promote":
             store.promote_coder(number, body["session"], body["number"], body["reason"])
+            record_session_base(store, number, body["session"].dispatch, body.get("base"))
         else:
             store.delete_lease(number, role)

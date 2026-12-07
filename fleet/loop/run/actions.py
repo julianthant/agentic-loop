@@ -8,13 +8,14 @@ from time import time
 from fleet.accounts.pick import account_limit, zero_sessions
 from fleet.accounts.usage import hold_for_quota, sign_in_refused
 from fleet.config.machine import orca_account
+from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
 from fleet.loop.run.briefs import goal_first_brief, handoff_path, worker_brief
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.launch import launch_operation, launched
 from fleet.orca.worker_environment import lease_environment, publish_environment
-from fleet.store import LeaseExists, LeaseSession, open_project
+from fleet.store import LeaseExists, LeaseSession, open_project, record_session_base
 from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey
 
 LIMIT_SCREEN = re.compile(r"usage limit|hit your limit|limit reached|quota exceeded|out of credits", re.IGNORECASE)
@@ -197,7 +198,8 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
     path = orca.ensure_worktree(repo=project.hosts[seat.host], branch=info.branch,
                                 base=project.base_branch)
     remote = seat.host != machine["accounts"].get("local_host", "local")
-    return launch_worker(
+    base = worktree_head(orca, path)
+    return base, launch_worker(
         orca, accounts, machine, seat, run=run, worktree=path,
         brief=worker_brief(project, info, restarted=action.kind == "restart", remote_worktree=path if remote else None),
         title=f"#{info.issue} coder", request=key,
@@ -211,8 +213,9 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     tracking.write_card(project.repository, action.issue, "stage", "Coding")
     remote = seat.host != machine["accounts"].get("local_host", "local")
     try:
-        session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, claim=seat.claim),
-                               run=run, machine=machine, tracking_url=tracking.url if remote else None)
+        base, session = start_worker(orca, accounts, project, info, seat, action,
+                                     request_key(project, action, claim=seat.claim),
+                                     run=run, machine=machine, tracking_url=tracking.url if remote else None)
     except OrcaError as error:
         if error.refused or isinstance(error, SignInRefused):
             tracking.write_card(project.repository, action.issue, "agent", None)
@@ -223,7 +226,17 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
                              session=session, managed=session.route.startswith(MANAGED_LEASE_ROUTES))
         except LeaseExists:
             pass
+        record_session_base(store, action.issue, session.dispatch, base)
     write_lease_card(tracking, project, action.issue, session.route)
+
+
+def worktree_head(orca, path):
+    if getattr(orca, "environment", None) in (None, "local"):
+        code, head = git(path, "rev-parse", "--verify", "HEAD")
+    else:
+        code, head = orca.terminal_output(["git", "-C", str(path), "rev-parse", "--verify", "HEAD"], orca.timeout)
+    head = (head or "").strip()
+    return head if code == 0 and re.fullmatch("[0-9a-f]{40}", head) else None
 
 
 def write_lease_card(tracking, project, issue, route):
@@ -246,13 +259,15 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
                 if (seat.host, seat.account, seat.route.split("/")[0]) == (
                         account.key.host, account.key.account, account.key.agent):
                     raise RuntimeError("the chosen account just reached its limit; the retry picks another")
-    session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, lease=lease),
-                           run=run, machine=machine, tracking_url=tracking_url)
+    base, session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, lease=lease),
+                                 run=run, machine=machine, tracking_url=tracking_url)
     with open_project(project.database, accounts=machine["accounts"]) as store:
         transferred = store.restart_session(lease, session, managed=session.route.startswith(MANAGED_LEASE_ROUTES))
         already_accepted = not transferred and any(
             row.issue == lease.issue and row.role == lease.role and row.session == session for row in store.list_leases()
         )
+        if transferred or already_accepted:
+            record_session_base(store, lease.issue, session.dispatch, base)
     if not transferred and not already_accepted:
         orca.stop_worker(session.dispatch, terminal=session.terminal)
         raise RuntimeError("the lease changed before the restart could finish")

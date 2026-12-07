@@ -49,8 +49,8 @@ def register_question(projects, log, question, sender):
 def answer_leases(projects, log, question, sender, answer):
     with question_lock(sender):
         if answer is None:
-            _each_project(projects, log, lambda store: store.question_delivered(question, sender))
-            return True
+            renewed, failed = _each_project(projects, log, lambda store: store.question_delivered(question, sender))
+            return any(renewed) or not failed
         taken, _ = _each_project(projects, log, lambda store: store.hold_answer(question, sender, answer))
     return any(taken)
 

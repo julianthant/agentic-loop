@@ -104,7 +104,7 @@ def review(args, owner):
             old = None
         elif old["age_seconds"] < LEASE_DEAD_AGE:
             return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
-    author = lease(coder).author_route_at(commit_time(commit))
+    author = lease(coder).head_author(issue.get("coder_sessions"), commit_time(commit))
     excluded_models = route_models(author)
     if excluded_models is None:
         return fail(UNCONFIRMED.format(number=number))

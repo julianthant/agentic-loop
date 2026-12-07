@@ -103,6 +103,10 @@ CODER_ROUTES_SCHEMA = (
         PRIMARY KEY (issue, dispatch))""",
     """CREATE TRIGGER IF NOT EXISTS release_coder_sessions AFTER DELETE ON leases WHEN OLD.role = 'coder'
     BEGIN DELETE FROM coder_sessions WHERE issue = OLD.issue; END""",
+    """CREATE TABLE IF NOT EXISTS review_authors (
+        issue INTEGER PRIMARY KEY, "commit" TEXT NOT NULL, route TEXT NOT NULL)""",
+    """CREATE TRIGGER IF NOT EXISTS release_review_author AFTER DELETE ON leases WHEN OLD.role = 'reviewer'
+    BEGIN DELETE FROM review_authors WHERE issue = OLD.issue; END""",
 )
 
 
@@ -155,8 +159,6 @@ class Lease:
     escalated_at: float | None = None
     tier_started_at: float | None = None
     coder_routes: list[str] = field(default_factory=list)
-    author_route: str | None = None
-    coder_sessions: list[dict] = field(default_factory=list)
 
     @property
     def coder_models(self):
@@ -171,8 +173,8 @@ class Lease:
     def latest_coder_models(self):
         return route_models(self.started_route)
 
-    def author_route_at(self, committed_at):
-        sessions = sorted(self.coder_sessions, key=lambda entry: entry["started_at"])
+    def head_author(self, sessions, committed_at):
+        sessions = sorted(sessions or (), key=lambda entry: entry["started_at"])
         if not sessions or committed_at is None:
             return self.started_route
         started = [entry for entry in sessions if entry["started_at"] <= committed_at]
@@ -233,9 +235,7 @@ class ProjectStore:
             )
             if not result.rowcount:
                 raise LeaseExists(f"Lease already exists for issue {issue} ({role}).")
-            if author_route is not None:
-                self._connection.execute("UPDATE leases SET author_route = ? WHERE issue = ? AND role = ?",
-                                         (author_route, issue, role))
+            self._record_author(issue, role, commit, author_route)
             if spawned_by is not None:
                 self._record_spawned(issue, session, spawned_by)
             self._record_coder_session(issue, role)
@@ -324,6 +324,19 @@ class ProjectStore:
                 self._record_coder_session(lease.issue, lease.role)
             return result.rowcount == 1
 
+    def coder_sessions(self, issue):
+        return [dict(row) for row in self._connection.execute(
+            "SELECT route, started_at FROM coder_sessions WHERE issue = ? ORDER BY started_at, rowid", (issue,))]
+
+    def review_author(self, issue, commit):
+        row = self._connection.execute(
+            'SELECT route FROM review_authors WHERE issue = ? AND "commit" = ?', (issue, commit)).fetchone()
+        return row["route"] if row else None
+
+    def _record_author(self, issue, role, commit, route):
+        if role == "reviewer" and commit and route:
+            self._connection.execute("INSERT OR REPLACE INTO review_authors VALUES (?, ?, ?)", (issue, commit, route))
+
     def _record_coder_session(self, issue, role):
         if role == "coder":
             self._connection.execute(
@@ -346,8 +359,9 @@ class ProjectStore:
             raise SessionMismatch(f"Current session does not own the coder lease for issue {issue}.")
 
     def set_stage(self, issue, role, stage, commit, author_route=None):
-        self._change(issue, role, 'stage = ?, "commit" = ?, author_route = COALESCE(?, author_route)',
-                     (stage, commit, author_route))
+        with self._connection:
+            self._change(issue, role, 'stage = ?, "commit" = ?', (stage, commit))
+            self._record_author(issue, role, commit, author_route)
 
     def raise_restarts(self, issue, role, *, previously):
         self._change(
@@ -404,12 +418,7 @@ class ProjectStore:
                        SELECT route, 0 AS confirmed FROM coder_routes WHERE issue = leases.issue
                        UNION ALL SELECT route, 1 FROM confirmed_coder_routes WHERE issue = leases.issue
                        ORDER BY confirmed, route
-                   )) ELSE '[]' END AS coder_routes,
-                   CASE WHEN role = 'coder' THEN (
-                   SELECT json_group_array(json_object('route', route, 'started_at', started_at)) FROM (
-                       SELECT route, started_at FROM coder_sessions WHERE issue = leases.issue
-                       ORDER BY started_at, rowid
-                   )) ELSE '[]' END AS coder_sessions
+                   )) ELSE '[]' END AS coder_routes
                FROM leases ORDER BY issue, role"""
         ).fetchall()
         spawned = {}
@@ -433,7 +442,6 @@ class ProjectStore:
     def _lease(self, row, now, spawned):
         fields = dict(row)
         fields["coder_routes"] = json.loads(fields["coder_routes"])
-        fields["coder_sessions"] = json.loads(fields["coder_sessions"])
         if self._account_mismatch(fields["account"], fields["route"]):
             fields["account"] = ""
         session = LeaseSession(**{

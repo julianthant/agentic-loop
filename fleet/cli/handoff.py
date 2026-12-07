@@ -61,7 +61,9 @@ def ticket(c, number, role, dispatch, handoff):
         if "coder" not in leases:
             raise Refused(f"#{number} has no coder lease, so a reviewer has no model to differ from")
         coder = leases["coder"]
-        excluded_models = route_models(lease.author_route) or coder.latest_coder_models
+        with open_project(c.project.database) as store:
+            author = store.review_author(number, lease.commit)
+        excluded_models = route_models(author) or coder.latest_coder_models
         if excluded_models is None:
             raise Waiting(review.UNCONFIRMED.format(number=number) + "; this session keeps running")
         if any(entry["dispatch"] == dispatch for entry in coder.spawned):

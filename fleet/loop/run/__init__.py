@@ -339,8 +339,9 @@ class Loop:
         coder = next((seat for seat in others
                       if (seat.repository, seat.issue, seat.role) == (lease.repository, lease.issue, "coder")), None)
         excluded = coder.latest_coder_models if coder else None
-        if lease.role == "reviewer" and lease.author_route:
-            excluded = route_models(lease.author_route)
+        if lease.role == "reviewer" and lease.commit:
+            with open_project(project.database) as store:
+                excluded = route_models(store.review_author(lease.issue, lease.commit)) or excluded
         if lease.role == "reviewer" and excluded is None:
             pick = SeatPick(wait_reasons=("no coder lease" if coder is None else "no started coder route on record",))
         else:

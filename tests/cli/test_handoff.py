@@ -194,7 +194,7 @@ class HandoffTest(unittest.TestCase):
 
         self.assertEqual((code, err), (0, ""))
         reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
-        self.assertEqual((reviewer.session.route, reviewer.author_route), (OPUS, coder.session.route))
+        self.assertEqual(reviewer.session.route, OPUS)
         self.assertNotEqual(reviewer.session.dispatch, "ctx_r")
 
     def test_reviewer_handoff_waits_on_a_v3_reroute_that_was_pending_before_the_upgrade(self):

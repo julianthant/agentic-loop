@@ -42,6 +42,7 @@ class FakeTracking:
 
     def __init__(self):
         self.leases = [lease_row("coder", CODER) | {"coder_routes": [CODER["route"], CODER["route"]]}]
+        self.coder_sessions, self.authors = [], {}
         self.comments = []
         self.body = "Kind: backend\nTier: normal"
         self.heads = {"task/14": SHA}
@@ -71,7 +72,8 @@ class FakeTracking:
         rows = [row | {"age_seconds": time() - row["updated_at"]} for row in self.leases]
         return {
             "issues": lambda: {"stale": False, "data": {"number": 14, "body": self.body, "leases": rows,
-                                                        "comments": self.comments}},
+                                                        "comments": self.comments,
+                                                        "coder_sessions": self.coder_sessions}},
             "projects": lambda: [{"repository": REPO, "task_ci_workflow": "ci.yml"} | self.project],
             "runs": lambda: {"stale": False, "data": {str(key): run for key, run in self.runs.items()}},
             "heads": lambda: {"stale": False, "data": self.heads},
@@ -83,8 +85,8 @@ class FakeTracking:
         role, action = body["role"], body["action"]
         row = next((row for row in self.leases if row["role"] == role), None)
         if action == "open":
-            self.leases.append(lease_row(role, body["session"], commit=body["commit"])
-                               | {"stage": body["stage"], "author_route": body.get("author_route")})
+            self.leases.append(lease_row(role, body["session"], commit=body["commit"]) | {"stage": body["stage"]})
+            self.authors[role] = body.get("author_route")
             return None
         if row is None or (row["session"]["dispatch"], row["session"]["terminal"]) != (body["dispatch"], body["terminal"]):
             raise PermissionError("Current session does not own the lease")

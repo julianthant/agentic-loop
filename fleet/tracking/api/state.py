@@ -73,6 +73,8 @@ class Tracking:
         leases = [lease for lease in self.leases(repo) if lease["issue"] == number]
         data = self.issue_row(repo, number, row, details, leases, sources["pulls"]["data"] or {},
                               tracked=tracked)
+        with open_project(self.project(repo).database) as store:
+            data["coder_sessions"] = store.coder_sessions(number)
         if comments:
             data["comments"] = self.poller.comments(repo, number)
         return sample | {"data": data}

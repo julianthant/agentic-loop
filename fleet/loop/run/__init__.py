@@ -58,15 +58,12 @@ class Loop:
         self.pulls = MainPulls(lambda root, branch: self.pull(root, branch), accounts.path, clock, self._submit)
         self.hosts_down = set()
         self._hosts_lock = Lock()
-        self.next_check_at = 0
-        self._tried_request = 0
+        self.next_check_at, self._tried_request = 0, 0
         self._sweeps = {}
-        self._released = []
-        self._closed_pending = {}
-        self._results_lock = Lock()
-        self._in_flight, self._live = {}, ()
-        self._moves = {}
-        self._last_calls = set()
+        self._released, self._closed_pending = [], {}
+        self._results_lock, self._seat_lock = Lock(), Lock()
+        self._in_flight, self._live, self._seats = {}, (), None
+        self._moves, self._last_calls = {}, set()
 
     def run(self, stop, poll=POLL):
         while not stop.is_set():
@@ -82,6 +79,11 @@ class Loop:
             stop.wait(poll)
 
     def check(self, request_id=0):
+        with self._seat_lock:
+            return self._check(request_id, [])
+
+    def _check(self, request_id, seats):
+        self._seats = seats
         now = self.clock()
         self.next_check_at = now + INTERVAL
         config_error = None
@@ -125,7 +127,7 @@ class Loop:
         self._live = tuple(lease for leases in project_leases.values() for lease in leases)
         self._in_flight = {key: seat for key, seat in self._in_flight.items() if self.jobs.state(key) != "idle"}
         live_seats = [lease for lease in self._live if not lease.exited]
-        seats = [*live_seats, *self._in_flight.values()]
+        seats.extend([*live_seats, *self._in_flight.values()])
         accounts = configured_usage(self.accounts, self.machine, now=now)
         over, extra, last = extra_sessions(accounts, live_seats, self.machine["limits"], now)
         moves = {(lease.repository, lease.issue, lease.role): reason for lease, reason in extra}
@@ -262,10 +264,8 @@ class Loop:
         if self.paused:
             return [], flags
         parking.maintain(self, project, parked, states, now)
-        rounds.watch_pending(self, project, pending)
-        reviews.settle_verdicts(self, project, leases)
         leases_by_key = {(lease.issue, lease.role): lease for lease in leases}
-        records = []
+        records, fresh_reviews = [], {}
         for lease in leases:
             info = infos.get(lease.issue)
             if lease.stage == WAKING_STAGE or lease.issue in switching or info and (
@@ -303,11 +303,15 @@ class Loop:
             lease = leases_by_key.get((action.issue, action.role))
             record = {"repository": project.repository, "issue": action.issue, "role": action.role,
                       "kind": action.kind, "attempt": action.attempt, "tier": action.tier}
-            state = dispatch_action(self, project, action, infos[action.issue], lease, seats, accounts, now, record,
-                                    states[action.issue] if action.kind in rounds.ROUND_KINDS else None,
-                                    parked.get(action.issue) if action.kind in rounds.ROUND_KINDS else None)
-            state += coders(action, self.machine, self._live, now, state)
-            records.append({**record, "state": state})
+            round_state = states[action.issue] if action.kind in rounds.ROUND_KINDS else None
+            dispatch = partial(dispatch_action, self, project, action, infos[action.issue], lease, seats, accounts, now,
+                               record, round_state, parked.get(action.issue) if round_state else None)
+            if action.kind == "review" and lease is None:
+                fresh_reviews[action.issue] = record, dispatch
+                continue
+            state = dispatch()
+            records.append({**record, "state": state + coders(action, self.machine, self._live, now, state)})
+        reviews.settle_verdicts(self, project, leases, states.values(), pending, fresh_reviews, seats)
         if project.work_dir:
             records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))
         return records, flags

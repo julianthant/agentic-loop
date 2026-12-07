@@ -3,15 +3,17 @@
 from functools import partial
 from pathlib import Path
 
+from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.run import actions, landing, parking, settlement
 from fleet.loop.run.advisor import advisor_lock
-from fleet.loop.run.custody import stop_confirmed, stop_reserved_worker
+from fleet.loop.run.custody import replacement_lock, stop_confirmed, stop_reserved_worker
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.orca import OrcaError
 from fleet.store import lease_occupied, open_project
-from fleet.store.tickets import moved
+from fleet.store.errors import StoreError
+from fleet.store.tickets import PUBLISHING, moved
 from fleet.store.verdicts import VERDICT_STAGE
 
 ROUND_LIMIT = 3
@@ -83,8 +85,8 @@ def watch_pending(loop, project, pending):
             work = reset_ci_rounds
         elif state.state == "fix":
             work = reset_fix_rounds
-        elif state.host in loop.orcas and state.host not in down:
-            work = landing.advance if state.state in landing.LANDING_STATES else check_ci
+        elif state.state in landing.LANDING_STATES and state.host in loop.orcas and state.host not in down:
+            work = landing.advance
         else:
             continue
         loop.jobs.submit((state.repository, "round " + state.state, state.issue),
@@ -136,7 +138,7 @@ def check_ci(loop, project, state):
     workflow = loop.tracking.task_workflow(repo)
     run = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
     if not run or run.get("status") != "completed":
-        return
+        return state
     conclusion = run.get("conclusion")
     notes = blocked = None
     if conclusion != "success" and conclusion not in RED:
@@ -146,11 +148,32 @@ def check_ci(loop, project, state):
         notes = failed_jobs(loop.tracking, repo, sha, run)
         current = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
         if current != run:
-            return
-    head, legacy = settlement.green_evidence(loop.tracking, state) if conclusion == "success" else (None, ())
+            return state
     with open_project(project.database) as store:
-        store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed", notes=notes, blocked=blocked,
-                              head=head, legacy=legacy)
+        if store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed",
+                                 notes=notes, blocked=blocked):
+            return store.ticket_round(*state.key)
+
+
+def reconcile_round(loop, project, state, watch_ci):
+    try:
+        with replacement_lock(project.database, state.issue, "reviewer", blocking=False):
+            if watch_ci:
+                try:
+                    state = check_ci(loop, project, state)
+                except (GitHubError, OrcaError, StoreError, TrackingError) as error:
+                    loop.log(f"fleet loop: #{state.issue} CI: {error}")
+            if state is None or state.state not in PUBLISHING:
+                return
+            fresh = loop.tracking.fresh_issue(*state.key)
+            ticket, _ = read_ticket(fresh, loop.machine["tiers"])
+            if ticket.open and not held_or_nonwork(ticket):
+                return settlement.reconcile(loop.tracking, project.database, state, loop.clock(),
+                                            comments=fresh.get("comments") or [])
+    except BlockingIOError:
+        return
+    except (GitHubError, StoreError, TrackingError) as error:
+        loop.log(f"fleet loop: #{state.issue} verdict reconciliation: {error}")
 
 
 def failed_jobs(tracking, repo, sha, run):

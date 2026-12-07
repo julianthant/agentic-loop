@@ -6,6 +6,7 @@ from fleet.loop.escalation import trusted
 from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
 from fleet.store import open_project
+from fleet.store.tickets import agrees
 from fleet.store.verdicts import legacy_verdicts, publication_hold, verdict_body
 
 VISIBILITY_SECONDS = 120
@@ -48,28 +49,57 @@ def publish(tracking, database, verdict, now):
     with host_lock(f"verdict-{retry_id(f'{repo.casefold()}#{issue}')}"):
         with open_project(database) as store:
             current = store.canonical_verdict(repo, issue, sha)
-        return bool(current.url) or publish_pending(tracking, database, current, now)
+        return publish_pending(tracking, database, current, now)
 
 
 def publish_pending(tracking, database, verdict, now):
     body = verdict_body(verdict)
     repo, issue, sha = verdict.repository, verdict.issue, verdict.sha
-    url = posted(tracking.fresh_issue(repo, issue).get("comments") or [], body)
+    seen = tracking.fresh_issue(repo, issue).get("comments") or []
+    comments = trusted(seen)
+    legacy = legacy_verdicts(comments, sha)
+    if verdict.url or not agrees(verdict, legacy):
+        return seen
+    url = posted(comments, body) or next((found for _, _, found in legacy if found), None)
     if not url and verdict.post_started:
         if now - verdict.post_started >= VISIBILITY_SECONDS:
-            with open_project(database) as store:
-                state = store.ticket_round(repo, issue)
-                if state and state.state == "reviewing" and state.head_sha == sha:
-                    store.hold_round(state, publication_hold(sha))
-        return False
-    if not url:
+            hold(database, repo, issue, sha, publication_hold(sha))
+        return seen
+    sent = not url
+    if sent:
         run = partial(comment_request, database, repo, issue, sha, now)
         url = GitHub(run=run).comment(repo, issue, body)
     with open_project(database) as store:
         store.publish_verdict(repo, issue, sha, url)
-    return True
+    if sent:
+        return tracking.fresh_issue(repo, issue).get("comments") or []
+    return seen
 
 
-def green_evidence(tracking, state):
-    comments = tracking.fresh_issue(state.repository, state.issue).get("comments") or []
-    return fresh_head(state.repository, state.branch), legacy_verdicts(trusted(comments), state.head_sha)
+def hold(database, repo, issue, sha, reason):
+    with open_project(database) as store:
+        state = store.ticket_round(repo, issue)
+        if state and state.state in ("ci_pending", "ci_green", "reviewing") and state.head_sha == sha:
+            store.hold_round(state, reason)
+
+
+def reconcile(tracking, database, state, now, *, session=None, sha=None, comments=None):
+    sha = sha or state.head_sha
+    if comments is None:
+        comments = tracking.fresh_issue(state.repository, state.issue).get("comments") or []
+    outcome = decide(database, state, None, comments, sha, session)
+    if outcome == "publish":
+        with open_project(database) as store:
+            verdict = store.canonical_verdict(state.repository, state.issue, sha)
+        if verdict:
+            comments = publish(tracking, database, verdict, now)
+            outcome = decide(database, state, None, comments, sha, session)
+    if outcome == "wait" and (head := fresh_head(state.repository, state.branch)):
+        outcome = decide(database, state, head, comments, sha, session)
+    return outcome
+
+
+def decide(database, state, head, comments, sha, session):
+    with open_project(database) as store:
+        return store.reconcile_verdict(state, head, legacy_verdicts(trusted(comments), sha), session)
+

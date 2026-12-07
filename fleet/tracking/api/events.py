@@ -63,7 +63,7 @@ class Observer:
     def _observe(self):
         while not self.stop.is_set():
             try:
-                self._tracking.drain_events()
+                self._tracking.publish_events()
             except StoreError:
                 pass
             revision = self._tracking.events.revision()

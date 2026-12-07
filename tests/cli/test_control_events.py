@@ -5,7 +5,7 @@ from unittest.mock import patch
 from fleet.orca import OrcaError
 from fleet.store import LeaseSession, open_project
 from tests.cli import test_controls as controls
-from tests.store.test_events import outbox
+from tests.store.test_events import logged
 
 
 class ControlEventTest(unittest.TestCase):
@@ -16,7 +16,7 @@ class ControlEventTest(unittest.TestCase):
     leases = controls.ControlsTest.leases
 
     def kinds(self):
-        return Counter((issue, role, kind) for issue, role, kind, *_ in outbox(self.database))
+        return Counter((issue, role, kind) for issue, role, kind, *_ in logged(self.database))
 
     def start(self):
         self.assertEqual(self.fleet("start", "7")[0], 0)
@@ -25,28 +25,28 @@ class ControlEventTest(unittest.TestCase):
 
     def test_a_start_logs_started_once_with_its_route_and_account(self):
         lease = self.start()
-        self.assertEqual(outbox(self.database), [(7, "coder", "started", controls.SOL, "acct-codex",
+        self.assertEqual(logged(self.database), [(7, "coder", "started", controls.SOL, "acct-codex",
                                                   lease.session.dispatch, "")])
 
     def test_a_failed_start_logs_no_started_event(self):
         with patch.object(self.orca, "start_worker", side_effect=OrcaError("launch failed")):
             self.assertNotEqual(self.fleet("start", "7")[0], 0)
         self.assertEqual(self.leases(), [])
-        self.assertEqual(outbox(self.database), [])
+        self.assertEqual(logged(self.database), [])
 
     def test_a_restart_logs_restarted_once_and_the_stopped_worker_exit_once(self):
         old = self.start()
         self.assertEqual(self.fleet("restart", "7")[0], 0)
         self.assertEqual(self.kinds(), Counter({(7, "coder", "started"): 1, (7, "coder", "restarted"): 1,
                                                 (7, "coder", "worker_exited"): 1}))
-        self.assertIn(old.session.dispatch, [row[5] for row in outbox(self.database) if row[2] == "worker_exited"])
+        self.assertIn(old.session.dispatch, [row[5] for row in logged(self.database) if row[2] == "worker_exited"])
 
     def test_a_reroute_logs_rerouted_once_and_no_restart(self):
         self.start()
         self.assertEqual(self.fleet("reroute", "7", "--tier", "hard")[0], 0)
         kinds = self.kinds()
         self.assertEqual((kinds[(7, "coder", "rerouted")], kinds[(7, "coder", "restarted")]), (1, 0))
-        [rerouted] = [row for row in outbox(self.database) if row[2] == "rerouted"]
+        [rerouted] = [row for row in logged(self.database) if row[2] == "rerouted"]
         self.assertEqual((rerouted[3], rerouted[6]), (controls.OPUS, "to hard"))
 
     def test_a_handoff_logs_handed_off_once(self):
@@ -56,7 +56,7 @@ class ControlEventTest(unittest.TestCase):
         code, _, err = self.fleet("handoff", "--file", str(path), "--issue", "7", "--role", "coder",
                                   "--dispatch", old.session.dispatch)
         self.assertEqual((code, err), (0, ""))
-        [handed] = [row for row in outbox(self.database) if row[2] == "handed_off"]
+        [handed] = [row for row in logged(self.database) if row[2] == "handed_off"]
         [lease] = self.leases()
         self.assertEqual((handed[5], handed[6]), (lease.session.dispatch, f"from {controls.SOL} on acct-codex"))
         self.assertEqual(self.kinds()[(7, "coder", "restarted")], 0)

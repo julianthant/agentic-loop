@@ -18,7 +18,7 @@ from .authors import (
     valid_route as valid_route,
     write_head_author as write_head_author,
 )
-from .events import OUTBOX_SCHEMA
+from .events import SCHEMA as EVENTS_SCHEMA
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
 from .seats import LEASE_SEAT_SCHEMA, displaced, prior_matches
 
@@ -189,7 +189,7 @@ def open_project(path, *, clock=time, accounts=None):
                                    "escalated_at REAL", "tier_started_at REAL"):
                         connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
                 for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA,
-                                  *LEASE_SEAT_SCHEMA, OUTBOX_SCHEMA):
+                                  *LEASE_SEAT_SCHEMA, *EVENTS_SCHEMA):
                     connection.execute(statement)
                 unconfirmed = connection.execute(
                     """SELECT issue, account, route FROM leases WHERE role = 'coder' AND account != ''

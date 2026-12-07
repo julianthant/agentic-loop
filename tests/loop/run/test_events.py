@@ -1,7 +1,7 @@
 from collections import Counter
 
 from fleet.loop.run import Loop
-from tests.store.test_events import outbox
+from tests.store.test_events import logged
 
 from . import test_switch, test_thresholds
 from .support import MACHINE, LoopCase, quiet_pull, row
@@ -11,7 +11,7 @@ class LoopEventTest(LoopCase):
     usage = test_switch.SwitchTest.usage
 
     def kinds(self):
-        return Counter((issue, role, kind) for issue, role, kind, *_ in outbox(self.project.database))
+        return Counter((issue, role, kind) for issue, role, kind, *_ in logged(self.project.database))
 
     def test_a_switch_logs_switched_account_once_and_no_plain_restart(self):
         self.tracking.rows = [row(1, status="In Progress")]
@@ -21,7 +21,7 @@ class LoopEventTest(LoopCase):
         self.check()
         kinds = self.kinds()
         self.assertEqual((kinds[(1, "coder", "switched_account")], kinds[(1, "coder", "restarted")]), (1, 0))
-        [switched] = [entry for entry in outbox(self.project.database) if entry[2] == "switched_account"]
+        [switched] = [entry for entry in logged(self.project.database) if entry[2] == "switched_account"]
         self.assertEqual(switched[4], "acct-mac-2")
         self.assertTrue(switched[6].startswith("from acct-mac: "), switched[6])
 
@@ -43,13 +43,13 @@ class MoveEventTest(LoopCase):
         self.usage("acct-plus", "acct-spare")
         self.check()
         self.check()
-        self.assertEqual([entry[:3] + entry[5:] for entry in outbox(self.project.database)],
+        self.assertEqual([entry[:3] + entry[5:] for entry in logged(self.project.database)],
                          [(2, "coder", "moved", "ctx_2", "acct-plus: one session at 5-hour 87% >= 85%")])
 
     def test_a_resting_session_logs_no_move_until_a_seat_frees(self):
         self.usage("acct-plus")
         self.check()
-        self.assertEqual(outbox(self.project.database), [])
+        self.assertEqual(logged(self.project.database), [])
         self.usage("acct-plus", "acct-spare")
         self.check()
-        self.assertEqual([entry[2] for entry in outbox(self.project.database)], ["moved"])
+        self.assertEqual([entry[2] for entry in logged(self.project.database)], ["moved"])

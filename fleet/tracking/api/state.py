@@ -7,7 +7,7 @@ from fleet.config.machine import WSL_HOST
 from fleet.github.cards import CARD_FIELDS, CardFieldError
 from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
-from fleet.store.events import PAGE_LIMIT, EventLog
+from fleet.store.events import PAGE_LIMIT, ProjectEvents
 from fleet.store.seats import serve as serve_projects
 
 from .cards import Cards
@@ -49,7 +49,9 @@ class Tracking:
         self.card_writer = card_writer
         self.accounts = AccountsStore(accounts_database) if accounts_database is not None else None
         self.decisions = DecisionsStore(accounts_database) if accounts_database is not None else None
-        self.event_log = EventLog(accounts_database) if accounts_database is not None else None
+        self.event_logs = {repo: ProjectEvents(project.database, repo) for repo, project in self.projects.items()}
+        self.event_marks = {repo: log.last_id() for repo, log in self.event_logs.items()}
+        self.events_pruned_at = None
 
     def register_projects(self):
         if self.accounts is not None:
@@ -191,21 +193,26 @@ class Tracking:
                     "usage": [asdict(row) for row in self.accounts.list_accounts() if row.key.host != WSL_HOST]}
         return self.accounts.check_state(kind)
 
-    def drain_events(self, now=None):
-        if self.event_log is None:
-            return
-        for repo, project in self.projects.items():
-            for event in self.event_log.drain(project.database, repo, time() if now is None else now):
-                self.events.publish("event", {"repository": repo, "data": event})
+    def publish_events(self, now=None):
+        now = time() if now is None else now
+        prune = self.events_pruned_at is None or now - self.events_pruned_at >= 3600
+        for repo, log in self.event_logs.items():
+            if prune:
+                log.prune(now)
+            while batch := log.page(self.event_marks[repo], PAGE_LIMIT):
+                for event in batch:
+                    self.events.publish("event", {"repository": repo, "data": event})
+                self.event_marks[repo] = batch[-1]["id"]
+        if prune:
+            self.events_pruned_at = now
 
-    def event_page(self, since, limit):
-        if self.event_log is None:
-            raise APIError(503, "Event log unavailable")
+    def event_page(self, repo, since, limit):
+        self.project(repo)
         if limit is None:
             limit = 100
         if not 0 < limit <= PAGE_LIMIT:
             raise APIError(400, f"Expected a limit from 1 to {PAGE_LIMIT}")
-        return self.event_log.page(since, limit)
+        return self.event_logs[repo].page(since, limit)
 
     def decision_list(self):
         return [] if self.decisions is None else [asdict(row) for row in self.decisions.list_decisions()]

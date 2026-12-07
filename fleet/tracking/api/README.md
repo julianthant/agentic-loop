@@ -38,7 +38,7 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/loop` | Loop check request and latest result |
 | `/api/accounts` | The last usage reading a pick took: per-account windows, Orca `observed_at`, Fleet's verdict and `last_checked_at` |
 | `/api/events` | Server-sent change events |
-| `/api/events?since=…&limit=…` | Session events after the `since` ID, oldest first, at most `limit` (default 100, at most 1,000). With `limit` alone, the newest events, still oldest first |
+| `/api/events?repo=…&since=…&limit=…` | The project's session events after the `since` ID, oldest first, at most `limit` (default 100, at most 1,000). With `limit` alone, the newest events, still oldest first |
 
 Poll samples contain `data`, `last_good_at`, `age_seconds`, `stale` and `error`.
 After a GitHub jobs API server error, the jobs route retries with smaller pages and then
@@ -89,9 +89,8 @@ as the lease change, so a refused change records none.
 
 ## Session events
 
-Each project database keeps an outbox of session events written with its lease changes. The service
-moves them into the machine's `accounts.sqlite3`, which gives every event an increasing `id`, and
-deletes events older than 7 days. An event has `id`, `at`, `repository`, `issue`, `role`, `kind`,
+Each project database keeps its own log of session events, written with its lease changes, and gives
+every event an increasing `id` within that project. The service deletes events older than 7 days. An event has `id`, `at`, `repository`, `issue`, `role`, `kind`,
 `route`, `account`, `dispatch` and `text`; the session fields name the session that started, or the
 one whose lease ended. The kinds are `started`, `ended`, `restarted`, `rerouted`, `handed_off`,
 `switched_account`, `moved`, `released`, `reviewer_started`, `verdict_posted` and `worker_exited`.
@@ -106,7 +105,7 @@ The `card` event also includes `number`. Its payload is the updated card, availa
 immediately after GitHub confirms the write. The next successful post-write card read
 supersedes the local projection. Lease and forced-check changes made through the API
 also publish immediately, via `leases` and `loop_check`. Each new session event publishes an `event`
-frame whose `data` is the event as the page route returns it. After a `reset`, page from the last
+frame tagged with its `repository`, whose `data` is the event as the page route returns it. After a `reset`, page from the last
 `id` read to fill the gap.
 
 The service emits changed issue lists, leases, milestones, pull requests, runs, heads,

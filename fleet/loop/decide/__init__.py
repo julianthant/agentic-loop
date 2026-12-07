@@ -47,7 +47,7 @@ def decide(tickets, leases, now, waiting=frozenset(), answered=frozenset(), *, g
     open_tickets = {ticket.issue: ticket for ticket in tickets if ticket.open}
     leases = [lease for lease in leases if lease.issue in open_tickets]
     live = {lease.issue for lease in leases
-            if lease_occupied(lease.harness, lease.updated_at, now, DEAD_AGE) or _waiting(lease, waiting)}
+            if lease_occupied(lease.harness, lease.updated_at, now, DEAD_AGE) or waiting_on(lease, waiting)}
     busy_files = set().union(*(open_tickets[issue].ceiling_files for issue in live))
     coders = [lease for lease in leases if lease.role == "coder"]
     advisors_to_release = [lease for lease in leases
@@ -84,7 +84,7 @@ def _coder_action(ticket, lease, now, waiting, answered, generating_cap):
         return _release_action(lease)
     if lease.issue in answered:
         return Action("restart", lease.issue, lease.role, lease.restarts + 1, lease.session.tier)
-    if _waiting(lease, waiting):
+    if waiting_on(lease, waiting):
         return None
     kind = liveness_action(lease, now, PROMPT_AGE, DEAD_AGE, generating_cap)
     if kind is None:
@@ -92,7 +92,7 @@ def _coder_action(ticket, lease, now, waiting, answered, generating_cap):
     return Action(kind, lease.issue, lease.role, lease.restarts + (kind == "restart"), lease.session.tier)
 
 
-def _waiting(lease, waiting):
+def waiting_on(lease, waiting):
     return bool({lease.session.dispatch, lease.session.terminal} & waiting)
 
 

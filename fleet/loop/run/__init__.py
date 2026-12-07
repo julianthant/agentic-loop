@@ -250,7 +250,7 @@ class Loop:
             tickets[ticket.issue], infos[ticket.issue] = ticket, info
         try:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, leases, now, self.log,
-                                   self.orcas if not self.paused else {}, self.progress_window)
+                                   self.orcas if not self.paused else {}, self.progress_window, self._waiting)
             publish_backstop(self.accounts, project.repository, flags)
         except (StoreError, AccountsStoreError) as error:
             self.log(f"fleet loop: {project.repository}: {error}")

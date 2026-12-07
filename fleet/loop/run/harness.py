@@ -34,9 +34,10 @@ def restart_unless_live(orca, project, lease, accounts, clock, restart, account_
         pass
     with open_project(project.database, accounts=account_config) as store:
         current = next((row for row in store.list_leases() if (row.issue, row.role) == (lease.issue, lease.role)), None)
+        answered = (lease.issue, lease.role) in store.answers()
     if current is None or current.session != lease.session:
         return None
-    if liveness_action(current, clock(), PROMPT_AGE, DEAD_AGE) != "restart":
+    if not answered and liveness_action(current, clock(), PROMPT_AGE, DEAD_AGE) != "restart":
         return None
     return restart()
 

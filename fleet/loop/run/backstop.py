@@ -1,4 +1,4 @@
-from fleet.loop.decide import PROMPT_AGE, held_or_nonwork
+from fleet.loop.decide import PROMPT_AGE, held_or_nonwork, waiting_on
 from fleet.loop.escalation import AFTER_ADVICE, evidence, trusted
 from fleet.loop.run.inputs import TrackingError
 from fleet.orca import OrcaError
@@ -20,13 +20,13 @@ def publish_backstop(accounts, repository, flags):
     ))
 
 
-def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, orcas, progress_window):
+def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, orcas, progress_window, waiting=frozenset()):
     active = [row for row in leases if row.role == "coder" and (ticket := tickets.get(row.issue)) and ticket.open
               and not held_or_nonwork(ticket)]
     if not active:
         return []
     jobs.submit((project.repository, "backstop"),
-                lambda: refresh(project, tracking, infos, active, now, log, orcas, progress_window))
+                lambda: refresh(project, tracking, infos, active, now, log, orcas, progress_window, waiting))
     with open_project(project.database) as store:
         return [
             {"repository": project.repository, "issue": row.issue, "tier": row.session.tier,
@@ -39,7 +39,7 @@ def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, or
         ]
 
 
-def refresh(project, tracking, infos, leases, now, log, orcas, progress_window):
+def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, waiting=frozenset()):
     repo = project.repository
     heads, runs, workflow = tracking.heads(repo), tracking.runs(repo), tracking.task_workflow(repo)
     for lease in leases:
@@ -53,7 +53,8 @@ def refresh(project, tracking, infos, leases, now, log, orcas, progress_window):
                 previous = store.backstop(lease.issue, lease.session.tier)
                 state = decide_backstop(previous, lease, heads.get(branch), comments, runs.values(), branch, workflow,
                                         now, card_stage, noted_at, progress_window)
-                if state.get("progress_prompt_due") and (orca := orcas.get(lease.session.host)):
+                if (state.get("progress_prompt_due") and not waiting_on(lease, waiting)
+                        and (orca := orcas.get(lease.session.host))):
                     orca.send_text(lease.session.terminal, PROGRESS_PROMPT)
                     state["progress_prompted_at"] = now
                     state["progress_prompt_due"] = False

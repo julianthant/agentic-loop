@@ -126,22 +126,70 @@ class LeaseStoreTest(unittest.TestCase):
         self.assertEqual(reopened.coder_routes[-1], "codex/third/high")
         self.assertEqual(reopened.latest_coder_models, {"third"})
 
-    def test_a_lease_listed_before_confirmations_counts_its_only_session_route_as_started(self):
+    def test_the_head_author_is_the_latest_session_started_before_the_commit(self):
         self.session = replace(self.session, route="codex/sol/medium")
         self.add_lease()
-        listed, = self.store.list_leases()
-        before_confirmations = replace(listed, coder_routes=["codex/sol/medium"])
-        unlisted = replace(listed, coder_routes=[])
-        cross_agent_pending = replace(listed, session=replace(listed.session, account="",
-                                                              route="claude/opus/medium"),
-                                      coder_routes=["claude/opus/medium"])
-        failed_reroute = replace(listed, session=replace(listed.session, route="codex/spark/medium"),
-                                 coder_routes=["codex/sol/medium", "codex/spark/medium"])
+        self.now = 2000
+        self.store.replace_session(42, "coder", replace(self.session, dispatch="takeover", route="claude/opus/medium"))
+        coder, = self.store.list_leases()
 
-        self.assertEqual(before_confirmations.latest_coder_models, {"sol"})
-        self.assertEqual(unlisted.latest_coder_models, {"sol"})
-        self.assertIsNone(cross_agent_pending.latest_coder_models)
-        self.assertIsNone(failed_reroute.latest_coder_models)
+        self.assertEqual(coder.author_route_at(1500), "codex/sol/medium")
+        self.assertEqual(coder.author_route_at(2500), "claude/opus/medium")
+        self.assertEqual(coder.author_route_at(500), "codex/sol/medium")
+        self.assertEqual(coder.author_route_at(None), "claude/opus/medium")
+        self.assertEqual(coder.latest_coder_models, {"opus"})
+
+    def test_a_pending_reroute_adds_no_coder_session(self):
+        self.session = replace(self.session, route="codex/sol/medium")
+        self.add_lease()
+        self.now = 2000
+        self.store.replace_session(42, "coder", replace(self.session, route="codex/spark/medium"))
+        pending, = self.store.list_leases()
+        self.now = 3000
+        self.store.replace_session(42, "coder", replace(pending.session, dispatch="restart"))
+        restarted, = self.store.list_leases()
+
+        self.assertEqual(pending.coder_sessions, [{"route": "codex/sol/medium", "started_at": 1000}])
+        self.assertEqual(pending.author_route_at(2500), "codex/sol/medium")
+        self.assertEqual(restarted.author_route_at(2500), "codex/sol/medium")
+        self.assertEqual(restarted.author_route_at(3500), "codex/spark/medium")
+
+    def test_a_lone_route_without_its_confirmation_names_no_started_coder(self):
+        self.add_lease()
+        listed, = self.store.list_leases()
+        for routes in ([self.session.route], []):
+            with self.subTest(routes=routes):
+                lease = replace(listed, coder_routes=routes, coder_sessions=[])
+                self.assertIsNone(lease.latest_coder_models)
+                self.assertIsNone(lease.author_route_at(1000))
+
+    def test_a_v4_lease_upgrades_to_one_session_on_its_confirmed_route(self):
+        self.session = replace(self.session, route="codex/sol/medium")
+        self.add_lease()
+        with self.store._connection as old:
+            old.execute("DROP TRIGGER release_coder_sessions")
+            old.execute("DROP TABLE coder_sessions")
+            old.execute("ALTER TABLE leases DROP COLUMN author_route")
+            old.execute("PRAGMA user_version = 4")
+        self.now = 5000
+
+        with open_project(self.path, clock=lambda: self.now) as store:
+            coder, = store.list_leases()
+
+        self.assertEqual(coder.coder_sessions, [{"route": "codex/sol/medium", "started_at": 1000}])
+        self.assertEqual(coder.author_route_at(4000), "codex/sol/medium")
+        self.assertIsNone(coder.author_route)
+
+    def test_a_reviewer_lease_keeps_the_author_route_it_was_opened_with(self):
+        self.store.open_lease(42, "reviewer", repository="example/project", stage="Reviewing", session=self.session,
+                              commit="a" * 40, author_route="codex/sol/medium")
+        self.store.set_stage(42, "reviewer", "Reviewing", "b" * 40)
+        kept, = self.store.list_leases()
+        self.store.set_stage(42, "reviewer", "Reviewing", "c" * 40, "claude/opus/medium")
+        moved, = self.store.list_leases()
+
+        self.assertEqual((kept.commit, kept.author_route), ("b" * 40, "codex/sol/medium"))
+        self.assertEqual((moved.commit, moved.author_route), ("c" * 40, "claude/opus/medium"))
 
     def test_a_reroute_pending_at_the_upgrade_stays_unknown_until_a_session_takes_the_lease(self):
         self.session = replace(self.session, route="codex/sol/medium")

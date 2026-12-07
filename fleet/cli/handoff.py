@@ -14,7 +14,7 @@ from fleet.loop.run.actions import Seat, launch_worker
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.seating import seatable
-from fleet.store import open_project
+from fleet.store import open_project, route_models
 
 
 def add_parser(verbs):
@@ -61,7 +61,7 @@ def ticket(c, number, role, dispatch, handoff):
         if "coder" not in leases:
             raise Refused(f"#{number} has no coder lease, so a reviewer has no model to differ from")
         coder = leases["coder"]
-        excluded_models = coder.latest_coder_models
+        excluded_models = route_models(lease.author_route) or coder.latest_coder_models
         if excluded_models is None:
             raise Waiting(review.UNCONFIRMED.format(number=number) + "; this session keeps running")
         if any(entry["dispatch"] == dispatch for entry in coder.spawned):

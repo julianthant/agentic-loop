@@ -27,14 +27,17 @@ def lease_arguments(body):
         raise APIError(400, "Expected a lease action and a coder, reviewer or advisor role")
     required = {"action", "role"} | OPERATIONS[action]
     optional = {"commit"} if action in {"open", "stage"} else set()
+    if role == "reviewer" and action in {"open", "stage"}:
+        optional.add("author_route")
     if role in {"reviewer", "advisor"} and action in {"open", "replace"}:
         optional.add("spawned_by")
     if not required <= body.keys() <= required | optional:
         raise APIError(400, "Unexpected or missing lease fields")
     for key in required & (OWNER_FIELDS | {"stage"}):
         require_text(body[key], key)
-    if body.get("commit") is not None:
-        require_text(body["commit"], "commit")
+    for key in ("commit", "author_route"):
+        if body.get(key) is not None:
+            require_text(body[key], key)
     if "spawned_by" in body:
         owner = body["spawned_by"]
         if not isinstance(owner, dict) or owner.keys() != OWNER_FIELDS:
@@ -89,7 +92,8 @@ def apply_lease(store, repo, number, role, action, body):
     if action == "open":
         try:
             store.open_lease(number, role, repository=repo, stage=body["stage"],
-                             session=body["session"], commit=body.get("commit"), spawned_by=body.get("spawned_by"))
+                             session=body["session"], commit=body.get("commit"), spawned_by=body.get("spawned_by"),
+                             author_route=body.get("author_route"))
         except LeaseExists:
             if not any(lease.issue == number and lease.role == role and lease.session == body["session"]
                        for lease in store.list_leases()):
@@ -102,7 +106,7 @@ def apply_lease(store, repo, number, role, action, body):
         if action == "prompted":
             store.mark_prompted(number, role)
         elif action == "stage":
-            store.set_stage(number, role, body["stage"], body.get("commit", commit))
+            store.set_stage(number, role, body["stage"], body.get("commit", commit), body.get("author_route"))
         elif action == "replace":
             store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"))
         elif action == "restart":

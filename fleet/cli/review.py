@@ -13,6 +13,7 @@ from fleet.cli import promote
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
+from fleet.github.checkout import git
 from fleet.github.client import GitHubError
 from fleet.github.tickets import TASK_BRANCHES, task_branch_problem
 from fleet.loop.escalation import trusted
@@ -26,7 +27,7 @@ from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
 from fleet.orca.failure import settled_worker_start, worker_settled
 from fleet.orca.launch import launched
-from fleet.store import Lease, LeaseSession
+from fleet.store import Lease, LeaseSession, route_models
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -103,7 +104,8 @@ def review(args, owner):
             old = None
         elif old["age_seconds"] < LEASE_DEAD_AGE:
             return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
-    excluded_models = lease(coder).latest_coder_models
+    author = lease(coder).author_route_at(commit_time(commit))
+    excluded_models = route_models(author)
     if excluded_models is None:
         return fail(UNCONFIRMED.format(number=number))
     check_accounts(store, machine)  # the pick uses Orca's usage as of now
@@ -130,15 +132,15 @@ def review(args, owner):
     session = asdict(started)
     if old is None:
         api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
-                       "session": session, "spawned_by": owner}, **where)
+                       "author_route": author, "session": session, "spawned_by": owner}, **where)
     else:
         mine = {key: session[key] for key in owner}
         if {key: old["session"][key] for key in owner} != mine:
             api("leases", {"action": "replace", "role": "reviewer",
                            **{key: old["session"][key] for key in owner}, "session": session, "spawned_by": owner},
                 **where)
-        api("leases", {"action": "stage", "role": "reviewer", "stage": "Reviewing", "commit": commit, **mine},
-            **where)
+        api("leases", {"action": "stage", "role": "reviewer", "stage": "Reviewing", "commit": commit,
+                       "author_route": author, **mine}, **where)
         # The new session has not run lease update yet; without this it would look dead at once.
         api("leases", {"action": "update", "role": "reviewer", **mine}, **where)
         api("leases", {"action": "restart", "role": "reviewer", "previously": old["restarts"], **mine}, **where)
@@ -197,6 +199,11 @@ def ci_problem(sample, workflows, commit):
 
 def lease(row):
     return Lease(**{**row, "session": LeaseSession(**row["session"])})
+
+
+def commit_time(commit):
+    code, output = git(worktree(), "show", "-s", "--format=%ct", commit)
+    return float(output) if code == 0 and output.isdigit() else None
 
 
 def worktree():

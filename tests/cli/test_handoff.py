@@ -180,6 +180,23 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(reviewer.session.route, OPUS)
         self.assertNotEqual(reviewer.session.dispatch, "ctx_r")
 
+    def test_reviewer_handoff_avoids_the_head_author_not_a_takeover_that_pushed_nothing(self):
+        coder = self.coder()
+        with open_project(self.database) as store:
+            store.replace_session(7, "coder", replace(coder.session, dispatch="ctx_opus", account="acct-claude",
+                                                      route=OPUS))
+            store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
+                             session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"),
+                             author_route=coder.session.route)
+        hold_for_quota(self.accounts_store(), AccountKey("mac", "codex", "acct-codex"), resets_at=time() + 3600)
+
+        code, _, err = self.handoff("reviewer", "ctx_r")
+
+        self.assertEqual((code, err), (0, ""))
+        reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
+        self.assertEqual((reviewer.session.route, reviewer.author_route), (OPUS, coder.session.route))
+        self.assertNotEqual(reviewer.session.dispatch, "ctx_r")
+
     def test_reviewer_handoff_waits_on_a_v3_reroute_that_was_pending_before_the_upgrade(self):
         coder = self.coder()
         with open_project(self.database) as store:

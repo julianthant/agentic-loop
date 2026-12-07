@@ -19,7 +19,7 @@ from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.release import release
 from fleet.loop.run.seating import dispatch_seat, seatable
 from fleet.loop.run.sweeps import check_sweep
-from fleet.store import Decision, DecisionsStore, Lease, LeaseSession, StoreError, open_project
+from fleet.store import Decision, DecisionsStore, Lease, LeaseSession, StoreError, open_project, route_models
 from fleet.store.accounts import AccountsStoreError
 
 INTERVAL = 60
@@ -339,6 +339,8 @@ class Loop:
         coder = next((seat for seat in others
                       if (seat.repository, seat.issue, seat.role) == (lease.repository, lease.issue, "coder")), None)
         excluded = coder.latest_coder_models if coder else None
+        if lease.role == "reviewer" and lease.author_route:
+            excluded = route_models(lease.author_route)
         if lease.role == "reviewer" and excluded is None:
             pick = SeatPick(wait_reasons=("no coder lease" if coder is None else "no started coder route on record",))
         else:

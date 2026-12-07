@@ -1,5 +1,3 @@
-"""Owns SQLite access for project and account data."""
-
 import sqlite3
 from contextlib import closing, contextmanager
 from time import time
@@ -21,8 +19,7 @@ SCHEMA_VERSION = 5
 
 
 @contextmanager
-def open_project(path, *, clock=time):
-    """Open the project store at path with a clock that returns Unix seconds."""
+def open_project(path, *, clock=time, accounts=None):
     try:
         with closing(sqlite3.connect(path)) as connection:
             connection.row_factory = sqlite3.Row
@@ -32,7 +29,6 @@ def open_project(path, *, clock=time):
                 if version == 0:
                     connection.execute(CREATE_LEASES)
                 elif version == 1:
-                    # Version 2 adds the advisor role; SQLite cannot alter a CHECK, so the table is rebuilt.
                     connection.execute("ALTER TABLE leases RENAME TO leases_v1")
                     connection.execute(CREATE_LEASES)
                     connection.execute("INSERT INTO leases SELECT * FROM leases_v1")
@@ -45,11 +41,19 @@ def open_project(path, *, clock=time):
                         connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
                 for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA):
                     connection.execute(statement)
+                unconfirmed = connection.execute(
+                    """SELECT issue, account, route FROM leases WHERE role = 'coder' AND account != ''
+                       AND issue NOT IN (SELECT issue FROM confirmed_coder_routes)""").fetchall()
+                if unconfirmed:
+                    store = ProjectStore(connection, clock)
+                    connection.executemany("INSERT INTO confirmed_coder_routes VALUES (?, ?)", [
+                        (row["issue"], row["route"]) for row in unconfirmed
+                        if not store._account_mismatch(row["account"], row["route"])])
                 if version < 4:
                     connection.execute("INSERT OR IGNORE INTO coder_routes SELECT issue, route FROM leases WHERE role = 'coder'")
                 if version < 5:
                     connection.execute("ALTER TABLE leases ADD COLUMN answer TEXT")
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            yield ProjectStore(connection, clock)
+            yield ProjectStore(connection, clock, accounts=accounts)
     except sqlite3.Error as error:
         raise StoreError(f"Project database error: {error}") from error

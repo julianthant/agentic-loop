@@ -6,6 +6,8 @@ failed partway resumes from the created issue number.
 
 from fleet.github.client import GitHubError
 
+TASK_BRANCHES = ("task/", "feasibility/")
+
 ISSUE_STATE = """id number url parent { id }
 projectItems(first: 50) { nodes { id project { id } } }
 blockedBy(first: 100) { nodes { id } }"""
@@ -40,6 +42,13 @@ class TicketFailed(RuntimeError):
         super().__init__(message)
         self.issue = issue
         self.done = done
+
+
+def task_branch_problem(branch):
+    if not branch.startswith(TASK_BRANCHES):
+        prefix, slash, _ = branch.partition("/")
+        covered = ", ".join(f"{name}**" for name in TASK_BRANCHES)
+        return f"branch prefix {prefix + slash!r} is outside task CI coverage ({covered})"
 
 
 def publish(github, repo, board, *, title, body, milestone, parent=None, blockers=(), resume=None):

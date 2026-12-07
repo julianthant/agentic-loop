@@ -47,7 +47,10 @@ class LoopStartupTest(unittest.TestCase):
                     self.assertEqual(last_run_command[last_run_command.index("--from") + 1],
                                      os.environ["ORCA_TERMINAL_HANDLE"])
                     self.assertEqual(loop.call_args.kwargs["run"], "run_fleet")
-                    self.assertTrue(loop.call_args.kwargs["paused"])
+                    if os.environ["ORCA_TERMINAL_HANDLE"] == "pane-first":
+                        self.assertTrue(loop.call_args.kwargs["paused"])
+                    else:
+                        self.assertTrue(loop.call_args.args[4]["paused"])
 
                 loop.return_value.run.side_effect = check
                 self.assertEqual(main(["loop", folder, "--paused"]), 0)

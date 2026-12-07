@@ -4,6 +4,7 @@ from .authors import record_session_base, write_head_author
 from .errors import StoreError
 from .landing import LandingRounds
 from .lease_rows import LeaseNotFound, SessionMismatch
+from .owned import OwnedResources
 from .review_attempts import ReviewAttempts, migrate_attempts
 from .verdicts import VERDICT_STAGE, VerdictConflict, Verdicts, migrate_verdicts
 
@@ -77,7 +78,7 @@ class RoundConflict(StoreError):
     pass
 
 
-class TicketRounds(ReviewAttempts, Verdicts, LandingRounds):
+class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources):
     def ticket_round(self, repo, issue):
         row = self._connection.execute("SELECT * FROM tickets WHERE repository = ? AND issue = ?",
                                        (repo, issue)).fetchone()

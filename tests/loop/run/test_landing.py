@@ -1,4 +1,4 @@
-from subprocess import CompletedProcess
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.github.checkout import git
@@ -120,7 +120,7 @@ class LandingTest(ReviewCase):
         self.assertTrue(self.pr["isDraft"])
         self.assertNotIn("Closes", self.pr["body"])
         self.runs(run(merged_head, conclusion="success", number=102))
-        with patch("fleet.github.landing.gh", return_value=CompletedProcess([], 0, b"[]", b"")) as gh:
+        with patch("fleet.github.landing.gh", return_value=SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")) as gh:
             self.check()
         self.assertEqual(self.pr["body"], "Closes #1\n\nReviewed task evidence.")
         self.assertEqual([call.args[0][1] for call in gh.call_args_list], ["checks", "ready", "merge"])
@@ -169,7 +169,7 @@ class LandingTest(ReviewCase):
         self.approve()
         self.runs(run(self.remote_sha(), conclusion="success"))
         payload = b'[{"bucket":"fail","name":"required check","link":"https://github.test/check"}]'
-        with patch("fleet.github.landing.gh", return_value=CompletedProcess([], 0, payload, b"")) as gh:
+        with patch("fleet.github.landing.gh", return_value=SimpleNamespace(returncode=0, stdout=payload, stderr=b"")) as gh:
             for _ in range(4):
                 self.check()
         [coder] = self.coders()

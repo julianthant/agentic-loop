@@ -3,6 +3,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from fleet.loop.run import Loop
+from fleet.loop.run.jobs import retry_delay
 from fleet.loop.run.tells import tell_to_hand_off
 from fleet.orca import OrcaError
 from fleet.store import open_project
@@ -143,6 +144,8 @@ class MoveEventTest(LoopCase):
         with patch.object(self.orcas["mac"], "send_text", side_effect=OrcaError("send refused")) as send:
             self.check()
         send.assert_called_once()
+        self.assertEqual(self.jobs.state(("resume", "ctx_2")), "waiting")
+        self.clock.now += retry_delay(1)
         self.assert_resume_retries_once()
 
     def test_a_worker_waiting_on_a_question_is_resumed_after_the_answer(self):

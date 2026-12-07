@@ -102,3 +102,80 @@ class MoveEventTest(LoopCase):
         self.assertEqual(self.requests(), {})
         self.accept_handoff(self.leases()[1])
         self.assertEqual([row[2] for row in logged(self.project.database)], ["handed_off"])
+
+    def recover_account(self):
+        self.usage("acct-plus", "acct-spare")
+        self.check()
+        self.assertIn("ctx_2", self.requests())
+        self.clock.now += 1
+        self.usage("acct-plus", "acct-spare", session=50)
+
+    def resume_targets(self):
+        return [fields["terminal"] for name, fields in self.orcas["mac"].calls
+                if name == "send_text" and "carry on working" in fields["text"]]
+
+    def assert_resume_retries_once(self):
+        self.assertIn("ctx_2", self.requests())
+        self.assertEqual(self.resume_targets(), [])
+        self.check()
+        self.check()
+        self.assertEqual(self.resume_targets(), ["term_2"])
+        self.assertEqual(self.requests(), {})
+
+    def test_a_paused_loop_keeps_the_resume_pending_until_unpaused(self):
+        self.recover_account()
+        self.loop.paused = True
+        self.check()
+        self.loop.paused = False
+        self.assert_resume_retries_once()
+
+    def test_a_down_host_keeps_the_resume_pending_until_reachable(self):
+        self.recover_account()
+        self.loop.hosts_down.add("mac")
+        self.orcas["mac"].down = True
+        self.check()
+        self.orcas["mac"].down = False
+        self.loop.hosts_down.clear()
+        self.assert_resume_retries_once()
+
+    def test_a_failed_resume_send_is_retried(self):
+        self.recover_account()
+        with patch.object(self.orcas["mac"], "send_text", side_effect=OrcaError("send refused")) as send:
+            self.check()
+        send.assert_called_once()
+        self.assert_resume_retries_once()
+
+    def test_a_worker_waiting_on_a_question_is_resumed_after_the_answer(self):
+        self.recover_account()
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.open_question("msg_q", "ctx_2"))
+        self.check()
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.question_delivered("msg_q", "ctx_2"), 1)
+        self.assert_resume_retries_once()
+
+    def test_a_handoff_while_the_resume_is_pending_logs_moved(self):
+        self.recover_account()
+        self.loop.paused = True
+        self.check()
+        self.accept_handoff(self.leases()[1])
+        self.orcas["mac"].harness["successor"] = LIVE
+        self.loop.paused = False
+        self.check()
+        self.assertEqual(self.requests(), {})
+        self.assertEqual(self.resume_targets(), [])
+        self.assertEqual([row[2] for row in logged(self.project.database)], ["moved"])
+
+    def test_an_account_over_its_threshold_again_needs_no_second_move_tell(self):
+        self.recover_account()
+        self.loop.paused = True
+        self.check()
+        self.clock.now += 1
+        self.usage("acct-plus", "acct-spare")
+        self.loop.paused = False
+        self.check()
+        tells = [fields["terminal"] for name, fields in self.orcas["mac"].calls
+                 if name == "send_text" and "fleet handoff" in fields["text"]]
+        self.assertEqual(tells, ["term_2"])
+        self.assertEqual(self.resume_targets(), [])
+        self.assertIn("ctx_2", self.requests())

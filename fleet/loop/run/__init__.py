@@ -125,9 +125,9 @@ class Loop:
             lease = live.get(dispatch)
             if lease is None or dispatch not in move_requests:
                 self._moves.pop(dispatch, None)
-            else:
-                orca = None if self.paused or lease.session.host in self._down() else self.orcas.get(lease.session.host)
-                self.jobs.submit(("resume", dispatch), partial(self._resume, orca, self._project(lease), lease))
+            elif not self.paused and lease.session.host not in self._down() and lease.session.host in self.orcas:
+                self.jobs.submit(("resume", dispatch), partial(
+                    self._resume, self.orcas[lease.session.host], self._project(lease), lease))
         with self._results_lock:
             records, self._released = self._released, []
         for project in self.projects:
@@ -368,11 +368,10 @@ class Loop:
         return {**record, "state": state}
 
     def _resume(self, orca, project, lease):
-        with open_project(project.database) as store:
-            canceled = store.forget_move(lease.session.dispatch)
-        self._moves.pop(lease.session.dispatch, None)
-        if canceled and orca is not None:
-            self._admit(project, lease, partial(tells.tell_to_resume, orca))
+        def tell(current):
+            tells.tell_to_resume(orca, current, database=project.database)
+            self._moves.pop(current.session.dispatch, None)
+        self._admit(project, lease, tell)
 
     def _last_call(self, project, lease, reason):
         host, dispatch = lease.session.host, lease.session.dispatch

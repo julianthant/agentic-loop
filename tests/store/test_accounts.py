@@ -34,5 +34,5 @@ class FailureReasonTest(TestCase):
         self.check(UsageReading(10, (UsageWindow("weekly", 20, 900),)), 20)
         hold_for_quota(self.store, KEY, resets_at=500, now=21)
         self.assertEqual("quota hold", self.check(UsageFailure("network"), 30).reason)
-        self.store.record_sign_in_hold(KEY, now=31)
+        self.store.record_sign_in_hold(KEY, at=31)
         self.assertEqual("sign-in required", self.check(UsageFailure("network"), 40).reason)

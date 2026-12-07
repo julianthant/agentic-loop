@@ -1,34 +1,64 @@
 import re
 from collections import defaultdict
 from functools import partial
+from math import inf, nextafter
 from time import time
 
-from fleet.accounts.usage.sources import UNREACHABLE_ERROR, OrcaUsage
+from fleet.accounts.usage.sources import SIGN_IN_REFUSAL, UNREACHABLE_ERROR, OrcaUsage, network_kind
 from fleet.config.project import ConfigError
 from fleet.orca.adapter import OrcaError
-from fleet.store.accounts import AccountKey, Unreachable
+from fleet.store.accounts import UNREACHABLE, AccountKey, Unreachable
 
 UNREACHABLE_BACKOFF = 60
 UNREACHABLE_BACKOFF_MAX = 15 * 60
-_SIGN_IN_REFUSAL = re.compile(
-    r"\b(?:sign[ _-]?in required|log[ _-]?in required|please (?:sign|log) in|not logged in|"
-    r"(?:please )?run /login|payment (?:is )?past due|payment required|billing (?:error|issue)|"
-    r"credit balance is too low|authentication (?:failed|required))\b",
-    re.IGNORECASE,
-)
 _PROVIDER_PREFIX = re.compile(r"(?:(?:API|fatal) )?error\b|account/read failed:|refresh failed:", re.IGNORECASE)
+_PROVIDER_FAILURE = re.compile(r"(?:account/read failed|refresh failed|API error):[^\n]*", re.IGNORECASE)
+_LAUNCH_FAILURE = re.compile(r"^(?:orchestration worker-start|agent launch) failed \(exit \d+\): ")
+_REQUEST_CONFLICTS = {"request_mismatch", "retry_not_replayable", "agent_session_operation_conflict"}
+_TRANSPORT_TIMEOUT = re.compile(r"\(exit 124\): invalid JSON")
 
 
 def sign_in_refused(text, *, screen=False):
-    return _refused(_SIGN_IN_REFUSAL, text, screen)
+    return _refused(SIGN_IN_REFUSAL, text, screen)
 
 
 def provider_unreachable(text, *, screen=False):
     return _refused(UNREACHABLE_ERROR, text, screen)
 
 
-def unreachable_line(screen):
-    return _refusal_line(UNREACHABLE_ERROR, screen)
+def launch_evidence(error):
+    chain = []
+    while isinstance(error, OrcaError) and error not in chain:
+        chain.append(error)
+        error = error.__cause__ or error.__context__
+    for found in chain:
+        if found.provider_diagnostic:
+            return _target_evidence(found.provider_diagnostic, found)
+    for found in chain:
+        if not isinstance(found.__cause__, OrcaError) and (prefix := _LAUNCH_FAILURE.match(message := str(found))):
+            if found.code in _REQUEST_CONFLICTS:
+                return None
+            code = (found.code or "").replace("_", " ")
+            if code and SIGN_IN_REFUSAL.match(code):
+                return "sign-in", found.observed_at
+            return _target_evidence(message[prefix.end():].removeprefix(f"{found.code}: " if found.code else ""), found)
+    return None
+
+
+def launch_outage(error):
+    evidence = launch_evidence(error)
+    return evidence[0] if evidence and evidence[0] != "sign-in" else None
+
+
+def _target_evidence(diagnostic, error):
+    if SIGN_IN_REFUSAL.match(diagnostic):
+        return "sign-in", error.observed_at
+    match = _PROVIDER_FAILURE.match(diagnostic)
+    return (kind := match and network_kind(match.group())) and (kind, error.observed_at)
+
+
+def unreachable_lines(screen):
+    return [found for line in screen.splitlines() if (found := _refusal_line(UNREACHABLE_ERROR, line))]
 
 
 def _refused(pattern, text, screen):
@@ -43,8 +73,9 @@ def _refusal_line(pattern, text):
     return None
 
 
-def check_accounts(store, machine, *, read_host=None, now=None):
-    now = time() if now is None else now
+def check_accounts(store, machine, *, read_host=None, now=None, clock=None):
+    clock = clock or (time if now is None else lambda: now)
+    now = clock() if now is None else now
     configured = _configured_accounts(machine)
     if read_host is None:
         read_host = OrcaUsage(machine)
@@ -59,18 +90,20 @@ def check_accounts(store, machine, *, read_host=None, now=None):
         if not due or _waiting(store, kind, now):
             continue
         try:
-            reading = read_host(host)
-        except (OSError, UnicodeError, OrcaError):
-            reading = None
-        backoffs.append((kind, partial(_settle_host, reading is None, now)))
+            reading, failure = read_host(host), None
+        except (OSError, UnicodeError, OrcaError) as error:
+            reading, failure = None, Unreachable(clock(), _failure_kind(error))
+        probed_at = failure.observed_at if failure else clock()
+        probed = [key for agent in due for key in groups[host, agent]]
+        backoffs.append((kind, partial(_settle, probed, partial(_transport_outage, failure is not None, probed), now, probed_at)))
         for agent in due:
             keys = groups[host, agent]
-            if reading is None:
-                found.update({key: Unreachable(now) for key in keys})
+            if failure:
+                found.update(dict.fromkeys(keys, failure))
                 continue
             rows = {key: reading.get((agent, configured[key])) for key in keys}
             found.update(rows)
-            backoffs.append((f"{kind}:{agent}", partial(_settle_group, rows, now)))
+            backoffs.append((f"{kind}:{agent}", partial(_settle, keys, partial(_outage, rows), now, probed_at)))
     store.record_pass(found, now=now, roster=configured, backoffs=backoffs)
 
 
@@ -79,21 +112,37 @@ def _waiting(store, kind, now):
     return bool(held.get("failures")) and now < held["until"]
 
 
-def _settle_group(rows, now, held, observed):
-    outage = all(isinstance(row, Unreachable) for row in rows.values())
-    if outage and any(observed.get(key) is not None and row.observed_at <= observed[key] for key, row in rows.items()):
+def _failure_kind(error):
+    timed_out = isinstance(error, TimeoutError) or _TRANSPORT_TIMEOUT.search(str(error))
+    return network_kind(str(error)) or ("timeout" if timed_out else UNREACHABLE)
+
+
+def _transport_outage(failed, keys, accepted):
+    return (any(accepted.get(key) for key in keys) or None) if failed else False
+
+
+def _outage(rows, accepted):
+    if not (taken := [key for key in rows if accepted.get(key)]):
         return None
-    return _settle_host(outage, now, held, observed)
+    return len(taken) == len(rows) and all(isinstance(row, Unreachable) for row in rows.values())
 
 
-def _settle_host(failed, now, held, observed):
+def _settle(keys, outage, now, probed_at, held, accepted, holds):
     if held.get("checked_at") == now:
         return None
-    if failed:
-        failures = held.get("failures", 0) + 1
-        until = now + min(UNREACHABLE_BACKOFF * 2 ** (failures - 1), UNREACHABLE_BACKOFF_MAX)
-        return {"failures": failures, "until": until, "checked_at": now}
-    return {"failures": 0, "until": now, "checked_at": now} if held.get("failures") else None
+    if (failed := outage(accepted)) is None:
+        return None
+    failures = held.get("failures", 0) + failed
+    if not failed and all(holds.get(key) is None for key in keys):
+        return {"failures": 0, "until": probed_at, "checked_at": _after(held, now)} if failures else None
+    if not failures:
+        return None
+    until = probed_at + (min(UNREACHABLE_BACKOFF * 2 ** (failures - 1), UNREACHABLE_BACKOFF_MAX) if failed else 0)
+    return {"failures": failures, "until": until, "checked_at": _after(held, now), "probed_at": probed_at}
+
+
+def _after(held, now):
+    return max(now, nextafter(held.get("checked_at", now), inf))
 
 
 def configured_usage(store, machine, *, now=None):

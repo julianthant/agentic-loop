@@ -154,7 +154,7 @@ class HandoffTest(unittest.TestCase):
             first = self.coder()
             self.orca.fail_next("stop_worker", code="runtime_timeout")
             with patch.dict(os.environ, {"FLEET_DISPATCH_ID": "ctx_orchestrator"}):
-                self.assertEqual(self.handoff(dispatch=first.session.dispatch)[::2], (1, "fleet handoff: no free sessions\n"))
+                self.assertEqual(self.handoff(dispatch=first.session.dispatch)[::2], (75, "fleet handoff: waiting: no free sessions\n"))
         with open_project(self.database) as store:
             self.assertEqual([entry["base"] for entry in coder_sessions(store, 7)], ["1" * 40])
         self.assertEqual((len(self.live_workers()), self.leases()[0].session), (1, first.session))
@@ -245,11 +245,11 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(self.starts()[-1]["title"], "#7 reviewer · opus")
         self.assertIn("reviewer skill", self.starts()[-1]["brief"])
 
-    def test_legacy_reviewer_handoff_excludes_the_coder_model(self):
+    def test_legacy_reviewer_handoff_can_seat_an_earlier_coder_model(self):
         self.coder()
-        with open_project(self.database) as store:
-            with store._connection as connection:
-                connection.execute("DELETE FROM coder_sessions WHERE issue = 7")
+        with open_project(self.database) as store, store._connection as connection:
+            connection.execute("DELETE FROM coder_sessions WHERE issue = 7")
+            connection.execute("INSERT INTO coder_routes VALUES (7, ?)", (OPUS,))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
         code, _, err = self.handoff("reviewer", "ctx_r")

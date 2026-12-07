@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 
 from fleet.loop.run import Loop
 from fleet.loop.run.harness import HUNG_PROMPT
@@ -22,6 +23,57 @@ class HarnessLivenessTest(LoopCase):
         with open_project(self.project.database, clock=lambda: self.clock.now - age) as store:
             store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1",
                                event={"kind": "tool-start", "id": "call", "timeout": timeout})
+
+    def test_live_model_drift_is_listed_once_without_session_actions(self):
+        self.tracking.rows[0]["card"]["status"]["name"] = "In Progress"
+        self.open_lease(age=60)
+        self.orcas["mac"].harness["ctx_old_1"] = shown(self.clock)
+        self.check()
+        self.report_model("gpt-luna")
+        first = self.check()
+        self.clock.now += 30
+        second = self.check()
+        [flag] = first["decisions"]
+        self.assertEqual(second["decisions"], [flag])
+        self.assertEqual((flag["kind"], flag["issue"], flag["role"]), ("model_drift", 1, "coder"))
+        self.assertEqual((flag["lease_model"], flag["session_model"]), ("gpt-sol", "gpt-luna"))
+        self.assertEqual(flag["at"], first["checked_at"])
+        self.assertEqual(first["actions"] + second["actions"], [])
+        self.assertEqual((self.orcas["mac"].workers, self.sent("stop_worker"), self.sent("send_text")), ([], [], []))
+        self.assertEqual(self.accounts.check_state("loop")["result"]["decisions"], [flag])
+
+    def report_model(self, model):
+        [lease] = self.leases()
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.update_lease(lease.issue, lease.role, dispatch=lease.session.dispatch, terminal=lease.session.terminal,
+                               event={"kind": "prompt", "model": model, "session_id": "lead-session"})
+
+    def test_unknown_model_and_matching_manual_reroute_clear_drift(self):
+        self.tracking.rows[0]["card"]["status"]["name"] = "In Progress"
+        self.open_lease(age=60)
+        self.orcas["mac"].harness["ctx_old_1"] = shown(self.clock)
+        self.assertEqual(self.check()["decisions"], [])
+        self.report_model("gpt-luna")
+        [first] = self.check()["decisions"]
+        self.report_model(None)
+        self.assertEqual(self.check()["decisions"], [])
+        self.clock.now += 20
+        self.report_model("gpt-luna")
+        [next_episode] = self.check()["decisions"]
+        self.assertGreater(next_episode["at"], first["at"])
+
+        [lease] = self.leases()
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.replace_session(1, "coder", replace(lease.session, dispatch="ctx_new", route="codex/gpt-luna/medium"))
+        self.orcas["mac"].harness["ctx_new"] = shown(self.clock)
+        self.assertEqual(self.check()["decisions"], [])
+        self.report_model("gpt-luna")
+        self.assertEqual(self.check()["decisions"], [])
+        self.report_model("gpt-sol")
+        self.assertEqual(len(self.check()["decisions"]), 1)
+        with open_project(self.project.database) as store:
+            store.delete_lease(1, "coder")
+        self.assertEqual(self.check()["decisions"], [])
 
     def test_a_live_worker_in_a_long_tool_call_keeps_its_lease_after_a_loop_reload(self):
         self.open_lease(age=40 * 60)

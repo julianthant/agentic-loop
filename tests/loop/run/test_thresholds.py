@@ -67,6 +67,7 @@ class ThresholdMoveTests(LoopCase):
     def test_a_resting_session_is_told_once_to_resume_when_its_account_drops_under_the_threshold(self):
         self.usage("acct-plus")
         self.check()
+        self.clock.now += 1
         self.usage("acct-plus", session=50)
         self.assertEqual(self.moves(self.check()), [])
         self.check()
@@ -197,10 +198,11 @@ class ReviewerMoveTests(LoopCase):
         self.assertEqual(role, "reviewer")
         self.assertTrue(state.startswith("resting:"), state)
 
-    def test_a_legacy_reviewer_can_move_to_a_model_outside_the_coder_history(self):
+    def test_a_legacy_reviewer_can_move_to_an_earlier_coder_model(self):
         with open_project(self.project.database) as store, store._connection as connection:
             connection.execute("DELETE FROM coder_sessions WHERE issue = 1")
             connection.execute("DELETE FROM head_authors WHERE issue = 1")
+            connection.execute("INSERT INTO coder_routes VALUES (1, ?)", (self.OPUS,))
         self.usage({AccountKey("mac", "codex", "acct-plus"): 87, AccountKey("mac", "codex", "acct-mac"): 100,
                     AccountKey("mac", "claude", "acct-claude"): 10})
 

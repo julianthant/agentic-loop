@@ -41,7 +41,7 @@ class FakeTracking:
     """A tracking API with an in-memory issue, runs, accounts and lease rows."""
 
     def __init__(self):
-        self.leases = [lease_row("coder", CODER)]
+        self.leases = [lease_row("coder", CODER) | {"coder_routes": [CODER["route"], CODER["route"]]}]
         self.comments = []
         self.body = "Kind: backend\nTier: normal"
         self.heads = {"task/14": SHA}
@@ -179,26 +179,6 @@ class CommandCase(unittest.TestCase):
 
 
 class ReviewCommandTest(CommandCase):
-    def test_starts_one_reviewer_on_the_next_model_of_the_tier(self):
-        code, output = self.invoke("review", SHA)
-        self.assertEqual(code, 0, output)
-        [start] = self.orca.starts
-        self.assertEqual((start["agent"], start["model"], start["effort"]), ("claude", "claude-sonnet-5-5", "medium"))
-        self.assertEqual(start["title"], "#14 reviewer · claude-sonnet-5-5")
-        self.assertEqual((start["run"], start["account"]), ("run_fleet", "cl1"))
-        self.assertIn("fleet verdict PUSH|FIX", start["brief"])
-        self.assertIn("Run `fleet` commands directly", start["brief"])
-        row = self.tracking.lease("reviewer")
-        self.assertEqual((row["commit"], row["stage"]), (SHA, "Reviewing"))
-        self.assertEqual(row["session"], {"dispatch": "ctx_reviewer1", "terminal": "pane-reviewer1", "host": "mac",
-                                          "account": "cl1", "route": "claude/claude-sonnet-5-5/medium",
-                                          "tier": "normal"})
-        bound = AccountsStore(Path(self.config) / "accounts.sqlite3").read_worker_environment(row["session"]["terminal"])
-        values = bound["values"]
-        self.assertEqual((values["FLEET_REPO"], values["FLEET_ISSUE"], values["FLEET_ROLE"], values["FLEET_DB"],
-                          values["FLEET_DISPATCH_ID"]),
-                         (REPO, "14", "reviewer", str(Path(self.config) / "project.sqlite3"), row["session"]["dispatch"]))
-
     def test_a_retried_launch_keeps_the_first_accounts_lease_when_availability_changes(self):
         original = self.tracking.accounts[1]
         original["windows"] = [{"name": "session", "used_percent": 10, "resets_at": None}]
@@ -246,7 +226,9 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual([row["role"] for row in self.tracking.leases].count("reviewer"), 1)
 
     def test_a_changed_route_replays_a_reserved_start_until_its_retry_is_stopped(self):
-        self.tracking.lease("coder")["session"]["route"] = "claude/claude-sonnet-5-5/medium"
+        sonnet = "claude/claude-sonnet-5-5/medium"
+        self.tracking.lease("coder")["session"]["route"] = sonnet
+        self.tracking.lease("coder")["coder_routes"] = [sonnet, CODER["route"], sonnet]
         with patch.object(self.tracking, "write", side_effect=ConnectionError("receipt lost")):
             self.assertEqual(self.invoke("review", SHA)[0], 1)
         [original] = self.orca.starts

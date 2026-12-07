@@ -76,18 +76,21 @@ BACKSTOP_SCHEMA = (
 
 CODER_ROUTES_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS coder_routes (
-        issue INTEGER NOT NULL, route TEXT NOT NULL, PRIMARY KEY (issue, route)
-    )""",
-    """CREATE TRIGGER IF NOT EXISTS record_first_coder_route AFTER INSERT ON leases
-    WHEN NEW.role = 'coder' BEGIN
-        INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route);
-    END""",
+        issue INTEGER NOT NULL, route TEXT NOT NULL, PRIMARY KEY (issue, route))""",
+    """CREATE TRIGGER IF NOT EXISTS record_first_coder_route AFTER INSERT ON leases WHEN NEW.role = 'coder'
+    BEGIN INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route); END""",
     """CREATE TRIGGER IF NOT EXISTS record_next_coder_route AFTER UPDATE OF route ON leases
-    WHEN NEW.role = 'coder' AND NEW.route != OLD.route BEGIN
-        INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route);
-    END""",
+    WHEN NEW.role = 'coder' AND NEW.route != OLD.route
+    BEGIN INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route); END""",
+    """CREATE TABLE IF NOT EXISTS confirmed_coder_routes (issue INTEGER PRIMARY KEY, route TEXT NOT NULL)""",
+    """CREATE TRIGGER IF NOT EXISTS confirm_first_coder_route AFTER INSERT ON leases WHEN NEW.role = 'coder'
+    BEGIN INSERT OR REPLACE INTO confirmed_coder_routes VALUES (NEW.issue, NEW.route); END""",
+    """CREATE TRIGGER IF NOT EXISTS confirm_next_coder_route AFTER UPDATE OF dispatch, terminal ON leases
+    WHEN NEW.role = 'coder' AND (NEW.dispatch != OLD.dispatch OR NEW.terminal != OLD.terminal)
+    BEGIN INSERT OR REPLACE INTO confirmed_coder_routes VALUES (NEW.issue, NEW.route); END""",
+    """CREATE TRIGGER IF NOT EXISTS release_confirmed_coder_route AFTER DELETE ON leases WHEN OLD.role = 'coder'
+    BEGIN DELETE FROM confirmed_coder_routes WHERE issue = OLD.issue; END""",
 )
-
 
 def validate_lease_event(event):
     if not isinstance(event, dict):
@@ -111,6 +114,7 @@ def open_project(path, *, clock=time, accounts=None):
     try:
         with closing(sqlite3.connect(path)) as connection:
             connection.row_factory = sqlite3.Row
+            store = ProjectStore(connection, clock, accounts=accounts)
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
@@ -129,12 +133,19 @@ def open_project(path, *, clock=time, accounts=None):
                         connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
                 for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA):
                     connection.execute(statement)
+                unconfirmed = connection.execute(
+                    """SELECT issue, account, route FROM leases WHERE role = 'coder' AND account != ''
+                       AND issue NOT IN (SELECT issue FROM confirmed_coder_routes)""").fetchall()
+                if unconfirmed:
+                    connection.executemany("INSERT INTO confirmed_coder_routes VALUES (?, ?)", [
+                        (row["issue"], row["route"]) for row in unconfirmed
+                        if not store._account_mismatch(row["account"], row["route"])])
                 if version < 4:
                     connection.execute("INSERT OR IGNORE INTO coder_routes SELECT issue, route FROM leases WHERE role = 'coder'")
                 if version < 5:
                     if "harness" not in {row["name"] for row in connection.execute("PRAGMA table_info(leases)")}:
                         connection.execute("ALTER TABLE leases ADD COLUMN harness TEXT")
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            yield ProjectStore(connection, clock, accounts=accounts)
+            yield store
     except sqlite3.Error as error:
         raise StoreError(f"Project database error: {error}") from error

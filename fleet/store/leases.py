@@ -116,6 +116,11 @@ class Lease:
     def coder_models(self):
         return {route.split("/")[1] for route in (self.session.route, *self.coder_routes)}
 
+    @property
+    def latest_coder_models(self):
+        *history, last = self.coder_routes or [self.session.route]
+        return {last.split("/")[1]} if last in history else None
+
 
 class ProjectStore:
     def __init__(self, connection, clock, *, accounts=None):
@@ -361,7 +366,9 @@ class ProjectStore:
         rows = self._connection.execute(
             """SELECT leases.*, CASE WHEN role = 'coder' THEN (
                    SELECT json_group_array(route) FROM (
-                       SELECT route FROM coder_routes WHERE issue = leases.issue ORDER BY route
+                       SELECT route, 0 AS confirmed FROM coder_routes WHERE issue = leases.issue
+                       UNION ALL SELECT route, 1 FROM confirmed_coder_routes WHERE issue = leases.issue
+                       ORDER BY confirmed, route
                    )) ELSE '[]' END AS coder_routes
                FROM leases ORDER BY issue, role"""
         ).fetchall()

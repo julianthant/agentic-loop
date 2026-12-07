@@ -90,8 +90,8 @@ def handoff(args, owner, issue, coder, *, locked=False):
         "Read roadmap's ticket progress.md and the full Diagnosis history on the issue before continuing.",
         *session_lines(),
     ])
-    quiet = "coder_sessions" in issue and seat.host == coder["session"]["host"]
-    base = reserved_base(accounts, orca, worktree(), key) if quiet else None
+    base = reserved_base(accounts, orca, worktree(), key, fenced=seat.host == coder["session"]["host"])
+    base = base if "coder_sessions" in issue else None
     started = launch_worker(orca, accounts, machine, seat, run=run, worktree=str(worktree()),
                             brief=brief, title=f"#{number} coder", request=key,
                             environment=lease_environment(repo, number, "coder", args.db))

@@ -7,6 +7,8 @@ from unittest.mock import patch
 from fleet.github.client import GitHubError
 from fleet.loop.run import actions
 from fleet.loop.run.actions import Seat, claim_text, note_worker_refusal, pr_mid_merge, worker_request, worker_start_key
+from fleet.orca import OrcaError
+from fleet.store import LeaseSession, head_author
 from fleet.store.accounts import AccountsStore
 
 from .support import REPO, ROUTE
@@ -45,7 +47,7 @@ class StartingHeadTest(unittest.TestCase):
 
     def base(self, head, request="fleet:team/project#7:coder:claim-1"):
         with patch("fleet.loop.run.actions.worktree_head", return_value=head):
-            return actions.reserved_base(self.accounts, self.orca, "/worktree", request)
+            return actions.reserved_base(self.accounts, self.orca, "/worktree", request, fenced=True)
 
     def test_a_replayed_launch_keeps_the_head_it_sampled_before_the_first_attempt(self):
         first = self.base("b" * 40)
@@ -67,12 +69,48 @@ class StartingHeadTest(unittest.TestCase):
 
         self.assertEqual(self.base("c" * 40), "c" * 40)
 
-    def test_a_handover_keeps_the_head_only_when_the_old_writer_stopped_and_nothing_moved(self):
-        def over(head, quiet, base="b" * 40):
-            with patch("fleet.loop.run.actions.worktree_head", return_value=head):
-                return actions.handed_over(base, self.orca, "/worktree", quiet)
+    def test_starting_heads_are_captured_once_and_only_behind_a_fence_on_every_path(self):
+        incumbent = LeaseSession("ctx_old", "term_old", "mac", "acct", ROUTE, "normal")
 
-        self.assertEqual(over("b" * 40, True), "b" * 40)
-        self.assertIsNone(over("h" * 40, True))
-        self.assertIsNone(over("b" * 40, False))
-        self.assertIsNone(over("b" * 40, True, base=None))
+        def stopper(error=None):
+            def stop(*_args, **_kwargs):
+                if error:
+                    raise error
+            return SimpleNamespace(stop_worker=stop)
+
+        table = (
+            ("start", True, "b" * 40),
+            ("restart, incumbent stopped", actions.fence(stopper(), incumbent), "b" * 40),
+            ("restart, incumbent already gone",
+             actions.fence(stopper(OrcaError("gone", code="dispatch_not_found")), incumbent), "b" * 40),
+            ("restart, stop unconfirmed", actions.fence(stopper(OrcaError("slow", code="runtime_timeout")), incumbent),
+             None),
+            ("restart, incumbent host down", actions.fence(None, incumbent), None),
+            ("handoff by the departing session", True, "b" * 40),
+            ("handoff run for another session", False, None),
+            ("promote on the coder's host", True, "b" * 40),
+            ("promote on another host", False, None),
+        )
+        incumbent_head, successor_head = "b" * 40, "s" * 40
+        ancestry = {("0" * 40, incumbent_head): False, ("b" * 40, incumbent_head): True,
+                    ("0" * 40, successor_head): False, ("b" * 40, successor_head): False}
+        for path, fenced, expected in table:
+            with self.subTest(path):
+                request = f"fleet:team/project#7:coder:{path}"
+                with patch("fleet.loop.run.actions.worktree_head", return_value=incumbent_head):
+                    first = actions.reserved_base(self.accounts, self.orca, "/worktree", request, fenced=fenced)
+                self.accounts.record_check(worker_start_key(worker_request(self.accounts, request)),
+                                           {"run": "run", "checked_at": 1.0})
+                with patch("fleet.loop.run.actions.worktree_head", return_value=successor_head):
+                    replayed = actions.reserved_base(self.accounts, self.orca, "/worktree", request, fenced=True)
+                sessions = [{"route": "codex/sol/medium", "base": "0" * 40},
+                            {"route": "claude/opus/medium", "base": replayed}]
+
+                def author(head):
+                    return head_author(sessions, lambda base: ancestry.get((base, head)))
+
+                self.assertEqual((first, replayed), (expected, expected))
+                self.assertEqual(author(incumbent_head), "codex/sol/medium" if expected else None)
+                self.assertEqual(author(successor_head), "claude/opus/medium" if expected else None)
+        legacy = [{"route": "codex/sol/medium", "base": None}, {"route": "claude/opus/medium", "base": "b" * 40}]
+        self.assertIsNone(head_author(legacy, lambda base: False))

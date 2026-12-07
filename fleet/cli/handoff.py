@@ -76,8 +76,8 @@ def ticket(c, number, role, dispatch, handoff):
     worktree = c.orca().ensure_worktree(repo=c.project.hosts[seat.host], branch=info.branch,
                                         base=c.project.base_branch)
     request = f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}"
-    quiet = os.environ.get("FLEET_DISPATCH_ID") == old.dispatch and seat.host == old.host
-    base = reserved_base(c.accounts, c.orca(), worktree, request) if role == "coder" and quiet else None
+    fenced = os.environ.get("FLEET_DISPATCH_ID") == old.dispatch and seat.host == old.host
+    base = reserved_base(c.accounts, c.orca(), worktree, request, fenced=fenced) if role == "coder" else None
     start = review.start_reviewer if role == "reviewer" else launch_worker
     session = start(
         c.orca(), c.accounts, c.machine, seat, run=run, worktree=worktree,

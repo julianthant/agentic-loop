@@ -60,6 +60,20 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual([(entry["dispatch"], entry["base"]) for entry in sessions],
                          [(first.session.dispatch, "1" * 40), (lease.session.dispatch, "2" * 40)])
 
+    def test_a_restart_stops_the_incumbent_before_it_samples_the_successors_head(self):
+        with patch("fleet.loop.run.actions.worktree_head", side_effect=["1" * 40, "2" * 40]):
+            first = self.coder()
+            self.assertEqual(self.fleet("restart", "7")[0], 0)
+        [lease] = self.leases()
+        with open_project(self.database) as store:
+            sessions = coder_sessions(store, 7)
+        calls = [(name, fields.get("dispatch")) for name, fields in self.orca.calls
+                 if name in ("stop_worker", "start_worker")]
+
+        self.assertEqual([calls[1], calls[2][0]], [("stop_worker", first.session.dispatch), "start_worker"])
+        self.assertEqual([(entry["dispatch"], entry["base"]) for entry in sessions],
+                         [(first.session.dispatch, "1" * 40), (lease.session.dispatch, "2" * 40)])
+
     def test_a_handoff_run_for_another_session_cannot_prove_the_handover(self):
         with patch("fleet.loop.run.actions.worktree_head", return_value="1" * 40):
             first = self.coder()

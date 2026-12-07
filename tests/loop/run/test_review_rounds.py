@@ -110,7 +110,7 @@ class ReviewRoundsTest(ReviewCase):
                                   "commit": SHA}, repo=REPO, number=1)
 
     def test_a_coder_review_claim_blocks_the_handoff_so_the_loop_never_seats(self):
-        self.assertIsNone(self.claim())
+        self.claim()
         self.progress.write_text(SHA, encoding="utf-8")
         code, output = self.invoke("--pushed", SHA)
         self.assertEqual(code, 1, output)

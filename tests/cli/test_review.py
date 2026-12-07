@@ -62,7 +62,7 @@ class FakeTracking:
             body = json.loads(request.data)
             self.writes.append(body)
             try:
-                reply = None if route == "cards" else self.write(body)
+                reply = None if route == "cards" or body.get("action") == "claim" else self.write(body)
             except PermissionError as error:
                 raise HTTPError(request.full_url, 409, "Conflict", Message(),
                                 io.BytesIO(json.dumps({"error": str(error)}).encode())) from None

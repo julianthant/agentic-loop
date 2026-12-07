@@ -314,7 +314,12 @@ class ReviewCommandTest(CommandCase):
             self.assertEqual(code, 1)
             self.assertIn("ci.yml", output)
         self.tracking.runs.clear()
-        self.assertEqual(self.invoke("review", SHA)[0], 1)
+        for branch in ("task/14", "feasibility/14"):
+            with self.subTest(branch=branch):
+                self.tracking.heads = {branch: SHA}
+                code, output = self.invoke("review", SHA)
+                self.assertEqual(code, 1)
+                self.assertIn("no ci.yml run for aaaaaaa yet", output)
         self.assertEqual(self.orca.starts, [])
 
     def test_review_refuses_a_fix_branch_with_no_pr_workflow(self):
@@ -327,6 +332,7 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual(self.orca.starts, [])
 
     def test_a_pr_workflow_run_clears_a_fix_branch(self):
+        self.tracking.heads = {"fix/14": SHA}
         self.tracking.runs[1].update(path=".github/workflows/pr.yml", head_branch="fix/14")
         self.assertEqual(self.invoke("review", SHA)[0], 1)
         self.tracking.project = {"pr_ci_workflow": "pr.yml"}

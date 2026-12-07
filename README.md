@@ -37,16 +37,14 @@ per red staging or production run; `fleet install` writes its launchd entry. See
 
 ## Lease heartbeat
 
-Run `fleet lease update` from a Fleet session to refresh its lease. It reads `FLEET_DB`, `FLEET_ISSUE`, `FLEET_ROLE`,
-`FLEET_DISPATCH_ID` and Orca's `ORCA_TERMINAL_HANDLE`; `--db`, `--issue` or `--role` override them. The session must own the row.
-A hook can pass a lifecycle event to `fleet lease update --event`. A submitted prompt or completed tool starts a
-generating interval. It stays fresh for 15 minutes by default (`FLEET_GENERATING_CAP_SECONDS`). New terminal output
-extends an active generating interval. A tool start records its deadline. The loop sends Escape and a prompt after
-that deadline. A turn end leaves an idle lease that the loop prompts once.
+Provision host-managed Claude Code and Codex hooks with `fleet install --worker-hooks` on each worker host.
+Remove them with `fleet uninstall --worker-hooks`. In Codex use `fleet bounded SECONDS -- COMMAND` for a long
+shell call so the hook sees its deadline. An overdue tool gets Escape and a prompt. A turn end leaves an idle
+lease that the loop prompts once. Generation stays fresh for 15 minutes (`FLEET_GENERATING_CAP_SECONDS`),
+extended by advancing terminal output.
 
-Each loop check records `orca orchestration worker-show --full` on the lease's `harness` field, displayed on the roadmap.
-The loop requests another check as soon as it observes an exited worker or a released terminal. Every Orca, tracking,
-GitHub and git call times out.
+`fleet lease update` also accepts a manual renewal from the owning session. The roadmap shows Orca's process
+observation. An exited worker requests another loop check. Orca, tracking, GitHub and git calls time out.
 
 ## Session commands
 

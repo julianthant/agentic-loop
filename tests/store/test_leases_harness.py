@@ -1,4 +1,3 @@
-import sqlite3
 import tempfile
 import unittest
 from dataclasses import replace
@@ -70,6 +69,17 @@ class HarnessLeaseTest(unittest.TestCase):
         self.store.mark_interrupted(self.lease())
         self.assertEqual(self.lease().harness["turn"]["interrupted_at"], 1000)
 
+    def test_a_long_tool_keeps_its_test_slot_until_its_deadline(self):
+        owner = {"dispatch": "start", "terminal": "pane-one"}
+        self.event("tool-start", id="long", timeout=3600)
+        self.now = 2000
+        self.assertTrue(self.store.change_test_slot(42, action="take", owner=owner, capacity=True, cutoff=1100))
+        self.store.expire_test_slots(1100)
+        self.assertEqual([row["issue"] for row in self.store.list_test_slots()], [42])
+        self.now = 4600
+        self.store.expire_test_slots(3700)
+        self.assertEqual(self.store.list_test_slots(), [])
+
     def test_every_session_change_forgets_the_old_observation(self):
         transfers = {
             "replace": lambda lease: self.store.replace_session(42, "coder", replace(self.session, dispatch="r")),
@@ -86,11 +96,11 @@ class HarnessLeaseTest(unittest.TestCase):
     def test_a_version_four_database_gains_the_harness_column(self):
         self.store = None
         path = self.path.parent / "old.sqlite3"
-        with open_project(path):
-            pass
-        with sqlite3.connect(path) as connection:
+        with open_project(path) as fresh:
+            connection = fresh._connection
             connection.execute("ALTER TABLE leases DROP COLUMN harness")
             connection.execute("PRAGMA user_version = 4")
+            connection.commit()
         with open_project(path) as store:
             store.open_lease(1, "coder", repository="example/project", stage="coding", session=self.session)
             self.assertIsNone(store.list_leases()[0].harness)

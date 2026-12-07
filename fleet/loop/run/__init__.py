@@ -8,7 +8,6 @@ from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
 from fleet.accounts.usage import check_accounts, configured_usage
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork
-from fleet.loop.decide.liveness import GENERATING_CAP
 from fleet.loop.mail import check_mail
 from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
@@ -21,7 +20,7 @@ from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.release import release
 from fleet.loop.run.seating import dispatch_seat, seatable
 from fleet.loop.run.sweeps import check_sweep
-from fleet.store import Decision, DecisionsStore, Lease, LeaseSession, StoreError, open_project
+from fleet.store import Decision, DecisionsStore, Lease, LeaseSession, StoreError, lease_activity, open_project
 from fleet.store.accounts import AccountsStoreError
 
 INTERVAL = 60
@@ -43,7 +42,6 @@ class Loop:
         self.run_id = run
         self.paused = paused
         self.clock = clock
-        self.generating_cap = max(1, int(environ.get("FLEET_GENERATING_CAP_SECONDS", GENERATING_CAP)))
         self.progress_window = max(1, int(environ.get("FLEET_PROGRESS_WINDOW_SECONDS", STUCK_SECONDS)))
         self.jobs = jobs or Jobs()
         self.log = log
@@ -166,8 +164,9 @@ class Loop:
                     or session.host in self._down() or session.host not in self.orcas or session.host not in project.hosts):
                 continue
             account = next((a for a in accounts if a.key == actions.account_key(session)), None)
+            life = lease_activity(lease.harness, now)
             reason = actions.switch_reason(self.orcas[session.host], self.accounts, lease, account, now,
-                                           dead=now - lease.updated_at >= DEAD_AGE)
+                                           dead=life == "dead" or (life is None and now - lease.updated_at >= DEAD_AGE))
             if reason:
                 accounts[:] = configured_usage(self.accounts, self.machine, now=now)
                 records.append(self._switch(project, lease, info, reason, seats, accounts, now))
@@ -258,7 +257,7 @@ class Loop:
                 records.append(self._move(project, lease, info, reason, seats, accounts, now))
             if info and (reason := last_calls.get((lease.repository, lease.issue, lease.role))):
                 records.append(self._last_call(project, lease, reason))
-        planned = decide(tickets.values(), leases, now, generating_cap=self.generating_cap)
+        planned = decide(tickets.values(), leases, now)
         closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
                                         self.orcas, self._down, self._closed_pending, self.log)
         records += outcomes
@@ -323,7 +322,7 @@ class Loop:
                        run=self.run_id, machine=self.machine,
                        tracking_url=self.tracking.url if host != self.local_host else None)
         return self._submit(key, partial(restart_unless_live, self.orcas[host], project, lease, self.accounts,
-                                         self.clock, work, self.generating_cap))
+                                         self.clock, work))
 
     def _move(self, project, lease, info, reason, seats, accounts, now):
         record = {"repository": project.repository, "issue": lease.issue, "role": lease.role, "kind": "move",

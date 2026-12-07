@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -118,6 +119,11 @@ class PickSeatTests(unittest.TestCase):
         self.assertEqual(first.route, SOL)
         self.assertEqual(choose([lease(1, first, age=899, role="reviewer")]).route, SONNET)
         self.assertEqual(choose([lease(1, first, age=900)]).route, SOL)
+        active = replace(lease(1, first, age=950, role="reviewer"),
+                         harness={"turn": {"phase": "generating", "at": 50, "tools": {"tool": NOW + 1}}})
+        self.assertEqual(choose([active]).route, SONNET)
+        expired = replace(active, harness={"turn": {"phase": "generating", "at": 50, "tools": {"tool": NOW}}})
+        self.assertEqual(choose([expired]).route, SOL)
 
     def test_opus_override_and_zero_limit_apply_to_each_account(self):
         opus = "claude/claude-opus-example/medium"

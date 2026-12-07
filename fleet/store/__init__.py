@@ -6,7 +6,8 @@ from time import time
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
 
 from .leases import (
-    CREATE_LEASES, SPAWNED_SCHEMA, TEST_SLOTS_SCHEMA, ProjectStore,
+    CREATE_LEASES, ProjectStore,
+    lease_activity as lease_activity, lease_fresh as lease_fresh,
     AccountAgentMismatch as AccountAgentMismatch,
     Lease as Lease,
     LeaseExists as LeaseExists,
@@ -17,6 +18,47 @@ from .leases import (
 )
 
 SCHEMA_VERSION = 5
+
+SPAWNED_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS spawned (
+        issue INTEGER NOT NULL,
+        dispatch TEXT NOT NULL,
+        terminal TEXT NOT NULL,
+        host TEXT NOT NULL,
+        done INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (issue, dispatch)
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS lease_handover AFTER UPDATE OF dispatch ON leases
+    WHEN OLD.dispatch != NEW.dispatch
+    BEGIN
+        INSERT OR IGNORE INTO spawned (issue, dispatch, terminal, host, done)
+        SELECT OLD.issue, OLD.dispatch, OLD.terminal, OLD.host, 1 WHERE OLD.role = 'coder';
+        UPDATE spawned SET done = 1 WHERE issue = OLD.issue AND dispatch = OLD.dispatch;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS lease_release AFTER DELETE ON leases
+    BEGIN
+        UPDATE spawned SET done = 1 WHERE issue = OLD.issue AND dispatch = OLD.dispatch;
+        DELETE FROM spawned WHERE issue = OLD.issue AND OLD.role = 'coder';
+    END""",
+)
+
+
+TEST_SLOTS_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS test_slots (
+        issue INTEGER PRIMARY KEY,
+        taken_at REAL NOT NULL
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS delete_coder_test_slot AFTER DELETE ON leases
+    WHEN OLD.role = 'coder'
+    BEGIN
+        DELETE FROM test_slots WHERE issue = OLD.issue;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS replace_coder_test_slot AFTER UPDATE OF dispatch, terminal ON leases
+    WHEN OLD.role = 'coder' AND (OLD.dispatch != NEW.dispatch OR OLD.terminal != NEW.terminal)
+    BEGIN
+        DELETE FROM test_slots WHERE issue = OLD.issue;
+    END""",
+)
 
 BACKSTOP_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS backstop (

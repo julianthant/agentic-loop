@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr
@@ -61,6 +62,32 @@ class LeaseCommandTest(unittest.TestCase):
         self.assertEqual(coder.harness["turn"]["tools"], {"long-tool": coder.updated_at + 3600})
         self.assertIsNone(reviewer.harness)
 
+    def test_hook_is_quiet_outside_a_fleet_session_and_uses_its_real_owner_inside(self):
+        self.add_leases()
+        env = self.env | {"FLEET_REPO": "example/project", "FLEET_ISSUE": "42", "FLEET_ROLE": "coder"}
+        payload = {"hook_event_name": "PreToolUse", "tool_use_id": "codex-call",
+                   "tool_input": {"command": "fleet bounded 3600 -- ./verify"}}
+        with patch.dict(os.environ, {}, clear=True), patch("sys.stdin", io.StringIO("not JSON")):
+            self.assertEqual(main(["lease", "hook"]), 0)
+        with patch.dict(os.environ, env, clear=True), patch("sys.stdin", io.StringIO(json.dumps(payload))):
+            self.assertEqual(main(["lease", "hook"]), 0)
+        coder, reviewer = self.store.list_leases()
+        self.assertEqual(coder.harness["turn"]["tools"], {"codex-call": coder.updated_at + 3600})
+        self.assertIsNone(reviewer.harness)
+
+    def test_native_claude_timeout_and_tool_failure_events(self):
+        self.add_leases()
+        env = self.env | {"FLEET_REPO": "example/project", "FLEET_ISSUE": "42", "FLEET_ROLE": "coder"}
+        payload = {"hook_event_name": "PreToolUse", "tool_use_id": "claude-call", "tool_input": {"timeout": 3600000}}
+        with patch.dict(os.environ, env, clear=True), patch("sys.stdin", io.StringIO(json.dumps(payload))):
+            self.assertEqual(main(["lease", "hook"]), 0)
+        [coder, _] = self.store.list_leases()
+        self.assertEqual(coder.harness["turn"]["tools"], {"claude-call": coder.updated_at + 3600})
+        payload["hook_event_name"] = "PostToolUseFailure"
+        with patch.dict(os.environ, env, clear=True), patch("sys.stdin", io.StringIO(json.dumps(payload))):
+            self.assertEqual(main(["lease", "hook"]), 0)
+        self.assertEqual(self.store.list_leases()[0].harness["turn"]["tools"], {})
+
     def test_remote_heartbeat_posts_the_owner_without_opening_local_sqlite(self):
         self.add_leases()
         with patch("fleet.cli.track.urlopen") as open_url:
@@ -91,3 +118,9 @@ class LeaseCommandTest(unittest.TestCase):
         self.assertNotEqual(result, 0)
         self.assertEqual(error, "Current session does not own the lease for issue 42 (reviewer).\n")
         self.assertEqual(self.store.list_leases()[1].updated_at, 1000)
+
+
+class BoundedCommandTest(unittest.TestCase):
+    def test_bounded_command_preserves_exit_status_and_times_out(self):
+        self.assertEqual(main(["bounded", "5", "--", sys.executable, "-c", "raise SystemExit(17)"]), 17)
+        self.assertEqual(main(["bounded", "1", "--", sys.executable, "-c", "import time; time.sleep(20)"]), 124)

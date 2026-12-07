@@ -86,6 +86,8 @@ def main(argv=None):
         return args.run_serve(args)
     if args.verb == "loop":
         return args.run_loop(args)
+    if hasattr(args, "run_lease"):
+        return args.run_lease(args)
     if args.verb == "lease":
         return lease.update(args)
     if args.verb == "ticket":

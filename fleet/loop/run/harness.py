@@ -1,11 +1,11 @@
 from functools import partial
 
 from fleet.loop.decide import DEAD_AGE, PROMPT_AGE
-from fleet.loop.decide.liveness import harness_state, liveness_action
+from fleet.loop.decide.liveness import liveness_action
 from fleet.orca.adapter import OrcaError
 from fleet.orca.harness import read_harness
 from fleet.orca.launch import launched
-from fleet.store import open_project
+from fleet.store import lease_activity, open_project
 
 HUNG_PROMPT = ("The loop interrupted your last tool call after its declared deadline. Rerun it with a "
                "timeout, or run a long command through fleet watch -- <command> and end your turn.")
@@ -24,11 +24,11 @@ def observe(orca, project, lease, accounts, clock):
     now = harness["observed_at"]
     with open_project(project.database) as store:
         store.record_harness(lease, harness)
-    if harness_state(harness, now) == "dead" and harness_state(lease.harness, now) != "dead":
+    if lease_activity(harness, now) == "dead" and lease_activity(lease.harness, now) != "dead":
         accounts.request_check("loop")
 
 
-def restart_unless_live(orca, project, lease, accounts, clock, restart, generating_cap):
+def restart_unless_live(orca, project, lease, accounts, clock, restart):
     try:
         observe(orca, project, lease, accounts, clock)
     except OrcaError:
@@ -37,7 +37,7 @@ def restart_unless_live(orca, project, lease, accounts, clock, restart, generati
         current = next((row for row in store.list_leases() if (row.issue, row.role) == (lease.issue, lease.role)), None)
     if current is None or current.session != lease.session:
         return None
-    if liveness_action(current, clock(), PROMPT_AGE, DEAD_AGE, generating_cap) != "restart":
+    if liveness_action(current, clock(), PROMPT_AGE, DEAD_AGE) != "restart":
         return None
     return restart()
 

@@ -2,6 +2,7 @@ import json
 from contextlib import contextmanager
 from dataclasses import astuple, dataclass, field
 from functools import cached_property
+from os import environ
 
 from fleet.config.machine import load_machine
 
@@ -27,46 +28,37 @@ CREATE TABLE leases (
 )
 """
 
-SPAWNED_SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS spawned (
-        issue INTEGER NOT NULL,
-        dispatch TEXT NOT NULL,
-        terminal TEXT NOT NULL,
-        host TEXT NOT NULL,
-        done INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (issue, dispatch)
-    )""",
-    """CREATE TRIGGER IF NOT EXISTS lease_handover AFTER UPDATE OF dispatch ON leases
-    WHEN OLD.dispatch != NEW.dispatch
-    BEGIN
-        INSERT OR IGNORE INTO spawned (issue, dispatch, terminal, host, done)
-        SELECT OLD.issue, OLD.dispatch, OLD.terminal, OLD.host, 1 WHERE OLD.role = 'coder';
-        UPDATE spawned SET done = 1 WHERE issue = OLD.issue AND dispatch = OLD.dispatch;
-    END""",
-    """CREATE TRIGGER IF NOT EXISTS lease_release AFTER DELETE ON leases
-    BEGIN
-        UPDATE spawned SET done = 1 WHERE issue = OLD.issue AND dispatch = OLD.dispatch;
-        DELETE FROM spawned WHERE issue = OLD.issue AND OLD.role = 'coder';
-    END""",
-)
+HARNESS_FRESH = 3 * 60
 
 
-TEST_SLOTS_SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS test_slots (
-        issue INTEGER PRIMARY KEY,
-        taken_at REAL NOT NULL
-    )""",
-    """CREATE TRIGGER IF NOT EXISTS delete_coder_test_slot AFTER DELETE ON leases
-    WHEN OLD.role = 'coder'
-    BEGIN
-        DELETE FROM test_slots WHERE issue = OLD.issue;
-    END""",
-    """CREATE TRIGGER IF NOT EXISTS replace_coder_test_slot AFTER UPDATE OF dispatch, terminal ON leases
-    WHEN OLD.role = 'coder' AND (OLD.dispatch != NEW.dispatch OR OLD.terminal != NEW.terminal)
-    BEGIN
-        DELETE FROM test_slots WHERE issue = OLD.issue;
-    END""",
-)
+def lease_activity(harness, now, generating_cap=None):
+    harness = harness or {}
+    observation = harness.get("observed_at")
+    observed = observation is not None and 0 <= now - observation <= HARNESS_FRESH
+    if observed and (harness.get("liveness") in ("exited", "dead") or
+                     harness.get("terminal_state") in ("exited", "released")):
+        return "dead"
+    turn = harness.get("turn")
+    if turn is None:
+        return "live" if observed and harness.get("liveness") == "live" else None
+    if turn["phase"] == "idle":
+        return "idle"
+    if turn["tools"]:
+        return "tool" if all(now < deadline for deadline in turn["tools"].values()) else "hung"
+    if generating_cap is None:
+        generating_cap = max(1, int(environ.get("FLEET_GENERATING_CAP_SECONDS", "900")))
+    start = turn["at"]
+    if observed and start <= (output := harness.get("output_at") or 0) <= now:
+        start = output
+    return "generating" if now - start < generating_cap else "stale"
+
+
+def lease_fresh(harness, updated_at, now, legacy_lifetime):
+    state = lease_activity(harness, now)
+    if state in ("live", None):
+        return now - updated_at < legacy_lifetime
+    return state in ("generating", "tool")
+
 
 class StoreError(RuntimeError):
     pass
@@ -325,13 +317,14 @@ class ProjectStore:
             return self._connection.execute(f"DELETE FROM leases WHERE {match}", values).rowcount == 1
 
     def expire_test_slots(self, cutoff):
+        now = self._clock()
         with self._connection:
-            self._connection.execute(
-                """DELETE FROM test_slots WHERE issue IN (
-                    SELECT issue FROM leases WHERE role = 'coder' AND updated_at <= ?
-                )""",
-                (cutoff,),
-            )
+            self._connection.execute("BEGIN IMMEDIATE")
+            rows = self._connection.execute("""SELECT leases.issue, updated_at, harness FROM leases
+                JOIN test_slots USING (issue) WHERE role = 'coder'""").fetchall()
+            expired = [(row["issue"],) for row in rows if not lease_fresh(
+                json.loads(row["harness"] or "null"), row["updated_at"], now, now - cutoff)]
+            self._connection.executemany("DELETE FROM test_slots WHERE issue = ?", expired)
 
     def list_test_slots(self):
         return [dict(row) for row in self._connection.execute(
@@ -346,9 +339,10 @@ class ProjectStore:
                 self._connection.execute("DELETE FROM test_slots WHERE issue = ?", (issue,))
                 return True
             lease = self._connection.execute(
-                "SELECT updated_at FROM leases WHERE issue = ? AND role = 'coder'", (issue,)
+                "SELECT updated_at, harness FROM leases WHERE issue = ? AND role = 'coder'", (issue,)
             ).fetchone()
-            if lease["updated_at"] <= cutoff:
+            now = self._clock()
+            if not lease_fresh(json.loads(lease["harness"] or "null"), lease["updated_at"], now, now - cutoff):
                 raise SessionMismatch("The coder lease has expired.")
             existing = self._connection.execute("SELECT 1 FROM test_slots WHERE issue = ?", (issue,)).fetchone()
             if capacity:

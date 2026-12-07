@@ -1,9 +1,10 @@
 import json
 import os
 import sys
-from argparse import ArgumentTypeError
+from argparse import REMAINDER, ArgumentTypeError, Namespace
 from pathlib import Path
 
+from fleet.orca.lease_hook import bounded_duration, lifecycle_event, run_bounded
 from fleet.store import StoreError, open_project, validate_lease_event
 
 
@@ -18,6 +19,12 @@ def add_parser(verbs):
     update.add_argument("--issue", type=_issue_number, default=issue, required=issue is None)
     update.add_argument("--role", type=_role, default=role, required=role is None)
     update.add_argument("--event", type=_event, help="record a worker lifecycle hook event")
+    hook = actions.add_parser("hook", help="handle one agent lifecycle event from standard input")
+    hook.set_defaults(run_lease=run_hook, role=role)
+    bounded = verbs.add_parser("bounded", help="run a command with an explicit worker deadline")
+    bounded.add_argument("seconds", type=bounded_duration)
+    bounded.add_argument("command", nargs=REMAINDER)
+    bounded.set_defaults(run_lease=bounded_command)
 
 
 def update(args):
@@ -31,6 +38,35 @@ def update(args):
         print(error, file=sys.stderr)
         return 1
     return 0
+
+
+def run_hook(_args):
+    if not all(os.environ.get(key) for key in ("FLEET_REPO", "FLEET_ISSUE", "FLEET_ROLE", "FLEET_DISPATCH_ID",
+                                               "ORCA_TERMINAL_HANDLE")):
+        return 0
+    try:
+        event = lifecycle_event(json.load(sys.stdin))
+        if event is None:
+            return 0
+        issue, role = _issue_number(os.environ["FLEET_ISSUE"]), _role(os.environ["FLEET_ROLE"])
+        event = validate_lease_event(event)
+    except (ArgumentTypeError, ValueError) as error:
+        print(f"fleet lease hook: {error}", file=sys.stderr)
+        return 1
+    return update(Namespace(issue=issue, role=role, db=os.environ.get("FLEET_DB") or None, event=event))
+
+
+def bounded_command(args):
+    command = args.command
+    if not command or command[0] != "--" or len(command) < 2:
+        print("fleet bounded: expected <seconds> -- <command>", file=sys.stderr)
+        return 2
+    try:
+        code = run_bounded(command[1:], args.seconds)
+    except (OSError, RuntimeError) as error:
+        print(f"fleet bounded: {error}", file=sys.stderr)
+        return 1
+    return code if code >= 0 else 128 - code
 
 
 def update_remote(args, owner):

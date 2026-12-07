@@ -53,11 +53,9 @@ def lease_activity(harness, now, generating_cap=None):
     return "generating" if now - start < generating_cap else "stale"
 
 
-def lease_fresh(harness, updated_at, now, legacy_lifetime):
+def lease_occupied(harness, updated_at, now, legacy_lifetime):
     state = lease_activity(harness, now)
-    if state in ("live", None):
-        return now - updated_at < legacy_lifetime
-    return state in ("generating", "tool")
+    return state != "dead" and (state in ("generating", "tool") or now - updated_at < legacy_lifetime)
 
 
 class StoreError(RuntimeError):
@@ -213,8 +211,9 @@ class ProjectStore:
         if tools and "interrupted_at" in previous and kind != "tool-start":
             turn["interrupted_at"] = previous["interrupted_at"]
         self._connection.execute("""UPDATE leases SET harness = json_set(COALESCE(harness, '{}'), '$.turn', json(?)),
-                                 updated_at = ?, prompted_at = NULL WHERE issue = ? AND role = ?""",
-                                 (json.dumps(turn), now, issue, role))
+                                 updated_at = ?, prompted_at = CASE WHEN ? THEN NULL ELSE prompted_at END
+                                 WHERE issue = ? AND role = ?""",
+                                 (json.dumps(turn), now, kind in ("tool-start", "tool-end"), issue, role))
 
     def mark_prompted(self, issue, role):
         self._change(issue, role, "prompted_at = COALESCE(prompted_at, ?)", (self._clock(),))
@@ -332,7 +331,7 @@ class ProjectStore:
             self._connection.execute("BEGIN IMMEDIATE")
             rows = self._connection.execute("""SELECT leases.issue, updated_at, harness FROM leases
                 JOIN test_slots USING (issue) WHERE role = 'coder'""").fetchall()
-            expired = [(row["issue"],) for row in rows if not lease_fresh(
+            expired = [(row["issue"],) for row in rows if not lease_occupied(
                 json.loads(row["harness"] or "null"), row["updated_at"], now, now - cutoff)]
             self._connection.executemany("DELETE FROM test_slots WHERE issue = ?", expired)
 
@@ -352,7 +351,7 @@ class ProjectStore:
                 "SELECT updated_at, harness FROM leases WHERE issue = ? AND role = 'coder'", (issue,)
             ).fetchone()
             now = self._clock()
-            if not lease_fresh(json.loads(lease["harness"] or "null"), lease["updated_at"], now, now - cutoff):
+            if not lease_occupied(json.loads(lease["harness"] or "null"), lease["updated_at"], now, now - cutoff):
                 raise SessionMismatch("The coder lease has expired.")
             existing = self._connection.execute("SELECT 1 FROM test_slots WHERE issue = ?", (issue,)).fetchone()
             if capacity:

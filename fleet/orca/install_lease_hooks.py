@@ -1,5 +1,3 @@
-"""Install the host-managed hook entries owned by Fleet."""
-
 import json
 import os
 import shlex

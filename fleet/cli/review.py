@@ -26,7 +26,7 @@ from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
 from fleet.orca.failure import settled_worker_start, worker_settled
 from fleet.orca.launch import launched
-from fleet.store import Lease, LeaseSession, lease_fresh
+from fleet.store import Lease, LeaseSession, lease_occupied
 from fleet.orca.worker_environment import lease_environment
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
@@ -102,7 +102,7 @@ def review(args, owner):
                 store.record_check(retirement_key, retired)
             api("leases", {"action": "delete", "role": "reviewer", "dispatch": dispatch, "terminal": terminal}, **where)
             old = None
-        elif lease_fresh(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE):
+        elif lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE):
             return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
     excluded_models = lease(coder).latest_coder_models
     if excluded_models is None:

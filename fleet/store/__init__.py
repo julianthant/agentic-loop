@@ -7,7 +7,7 @@ from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
 
 from .leases import (
     CREATE_LEASES, ProjectStore,
-    lease_activity as lease_activity, lease_fresh as lease_fresh,
+    lease_activity as lease_activity, lease_occupied as lease_occupied,
     AccountAgentMismatch as AccountAgentMismatch,
     Lease as Lease,
     LeaseExists as LeaseExists,

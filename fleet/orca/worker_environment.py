@@ -1,5 +1,3 @@
-"""Bind Fleet's launch receipt to the Orca terminal on its execution host."""
-
 from os import environ
 from pathlib import Path
 from time import time

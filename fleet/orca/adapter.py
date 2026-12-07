@@ -370,7 +370,6 @@ class Orca:
         try:
             self.call(*create)
         except OrcaError as error:
-            # Orca replays only a request id it issued; a fresh create here could make a second worktree.
             if error.request is None:
                 raise
             try:

@@ -1,5 +1,3 @@
-"""Translate a Claude Code or Codex lifecycle hook into a Fleet lease event."""
-
 import os
 import shlex
 import signal

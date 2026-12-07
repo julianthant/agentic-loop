@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 from fleet.loop.decide.liveness import liveness_action
-from fleet.store import lease_fresh
+from fleet.store import lease_occupied
 
 PROMPT_AGE = 10 * 60
 DEAD_AGE = 15 * 60
@@ -46,7 +46,7 @@ def decide(tickets, leases, now, *, generating_cap=None):
                for lease in leases if lease.issue in closed and lease.role == role]
     open_tickets = {ticket.issue: ticket for ticket in tickets if ticket.open}
     leases = [lease for lease in leases if lease.issue in open_tickets]
-    live = {lease.issue for lease in leases if lease_fresh(lease.harness, lease.updated_at, now, DEAD_AGE)}
+    live = {lease.issue for lease in leases if lease_occupied(lease.harness, lease.updated_at, now, DEAD_AGE)}
     busy_files = set().union(*(open_tickets[issue].ceiling_files for issue in live))
     coders = [lease for lease in leases if lease.role == "coder"]
     advisors_to_release = [lease for lease in leases

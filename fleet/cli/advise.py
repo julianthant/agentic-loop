@@ -23,8 +23,8 @@ from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import ticket_kind
 from fleet.orca import Orca, OrcaError
 from fleet.orca.advisor import git, prepare_checkout, stop_advisor
-from fleet.store import lease_fresh
 from fleet.orca.worker_environment import lease_environment
+from fleet.store import lease_occupied
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 WAITING = 75
@@ -89,9 +89,9 @@ def advise(args, owner):
     comments = trusted(issue.get("comments") or [])
     closing = old is not None and old["stage"] == "Releasing"
     round_no = next_round(comments, args.reason, args.commit, retry=old is not None and not closing)
-    if (old and not closing and lease_fresh(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE)
+    if (old and not closing and lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE)
             and old["session"]["route"].split("/")[1] not in excluded_models):
-        pending_file.unlink(missing_ok=True)  # an earlier start may have opened the lease before its reply was lost
+        pending_file.unlink(missing_ok=True)
         url = escalate(repo, number, comments, round_no, args.reason, args.commit)
         record(where, owner, round_no, args.reason)
         session = old["session"]

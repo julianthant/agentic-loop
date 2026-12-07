@@ -1,5 +1,3 @@
-"""Build Fleet session briefs and their lease-command prefixes."""
-
 from pathlib import Path
 
 
@@ -31,5 +29,4 @@ def worker_brief(project, info, *, restarted, remote_worktree=None):
 
 
 def goal_first_brief(brief):
-    """Goal-first workers use Fleet's Run through their terminal binding."""
     return brief + "\nUse fleet ask for decisions and send no Orca orchestration mail."

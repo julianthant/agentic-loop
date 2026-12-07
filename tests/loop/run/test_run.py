@@ -8,6 +8,7 @@ from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.jobs import Jobs, retry_delay
 from fleet.loop.run.sweeps import check_sweep, run_sweep
 from fleet.orca.fake import FakeOrca
+from fleet.orca.failure import CODEX_DISCOVERY_TIMEOUT, OrcaError
 from fleet.store import DecisionsStore
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
@@ -25,6 +26,14 @@ class CrashAfterStart(FakeOrca):
             self.crashed = True
             raise RuntimeError("crashed after start")
         return started
+
+
+class ConfirmedDiscoveryTimeout(FakeOrca):
+    def start_worker(self, **fields):
+        self.record("start_worker", request=fields["request"])
+        error = OrcaError("orchestration worker-start failed (exit 1): codex's turn start was not observed")
+        error.refused, error.provider_diagnostic = True, CODEX_DISCOVERY_TIMEOUT
+        raise error
 
 
 class HangingOrca(FakeOrca):
@@ -77,8 +86,7 @@ class StartTest(LoopCase):
         self.assertIsNone(self.tracking.cards[-1][2])
 
     def test_a_discovery_timeout_holds_the_account_as_unreachable_before_another_attempt(self):
-        orca = self.orcas["mac"]
-        orca.fail_next("start_worker", code="workspace routing discovery timed out")
+        self.loop.orcas["mac"] = self.orcas["mac"] = ConfirmedDiscoveryTimeout()
         self.check()
         self.assertEqual(self.accounts.list_accounts()[0].reason, "unreachable")
         self.assertEqual(self.leases(), [])

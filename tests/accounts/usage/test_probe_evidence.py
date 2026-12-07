@@ -199,3 +199,25 @@ class FailureEntryPointTest(TestCase):
         machine = {"accounts": {"local_host": "this-machine"}}
         reading = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")[("claude", "idle")]
         self.assertEqual((reading, getattr(reading, "observed_at", None)), (UsageFailure("stale-token"), 16))
+
+
+class RejectedTransportOutageTest(TestCase):
+    def test_a_timeout_older_than_a_committed_good_reading_schedules_no_host_backoff(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        store = AccountsStore(Path(directory.name) / "accounts.sqlite3")
+        machine = {"accounts": {"example": {"agent": "codex", "hosts": ["local"]}}}
+        seen = []
+
+        def older_pass_commits_first(host):
+            check_accounts(store, machine, read_host=lambda host: {("codex", "example"): good(140)}, now=90)
+            seen.append(store.check_state("usage_unreachable:local")["result"])
+            raise TimeoutError("timed out")
+
+        check_accounts(store, machine, read_host=older_pass_commits_first, now=100, clock=Clock(130))
+        row, = store.list_accounts(now=150)
+        self.assertTrue(row.available, row.reason)
+        self.assertEqual(store.check_state("usage_unreachable:local")["result"], seen[0])
+        reads = []
+        check_accounts(store, machine, read_host=lambda host: reads.append(host) or {}, now=150)
+        self.assertEqual(reads, ["local"])

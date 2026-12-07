@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from fleet.accounts.usage import launch_outage
 from fleet.orca import Orca, OrcaError
 from fleet.orca.launch import launch_dispatch, launch_operation, launched
 from tests.orca.support import Runner, ok
@@ -117,11 +118,21 @@ class WorkerStartRefusalTest(unittest.TestCase):
         runner = Runner(active(), unobserved_start(), DISCOVERY_SCREEN, ok(STOPPED),
                         unobserved_start("second-dispatch", "second-pane"), DISCOVERY_SCREEN,
                         ok(STOPPED | {"dispatchId": "second-dispatch"}))
-        with patch("time.sleep"), self.assertRaisesRegex(OrcaError, "turn start was not observed"):
+        with patch("time.sleep"), self.assertRaisesRegex(OrcaError, "turn start was not observed") as caught:
             self.start(runner)
+        self.assertEqual(getattr(caught.exception, "provider_diagnostic", None),
+                         "account/read failed: workspace routing discovery timed out (code -32603)")
         self.assertEqual([argv[4] for argv in runner.calls if argv[2] == "worker-stop"],
                          ["failed-dispatch", "second-dispatch"])
         self.assertEqual(sum(argv[2] == "worker-start" for argv in runner.calls), 2)
+
+    def test_a_refused_request_conflict_quoting_a_provider_diagnostic_is_no_outage(self):
+        runner = Runner(active(), (1, json.dumps({"ok": False, "error": {
+            "code": "retry_not_replayable", "message": "prior attempt reported Refresh failed: RPC timeout"}})))
+        with self.assertRaises(OrcaError) as caught:
+            self.start(runner)
+        self.assertTrue(caught.exception.refused)
+        self.assertIsNone(launch_outage(caught.exception))
 
     def test_a_paired_start_replays_the_retry_using_the_run_hosts_stop_receipt(self):
         stop_record = ok({"state": "completed", "method": "orchestration.workerStop", "receipt": STOPPED})

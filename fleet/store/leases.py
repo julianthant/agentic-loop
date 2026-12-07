@@ -158,7 +158,8 @@ class Lease:
     @property
     def latest_coder_models(self):
         *history, last = self.coder_routes or [self.session.route]
-        return {last.split("/")[1]} if last in history else None
+        only_session = not history and last == self.session.route and self.session.account
+        return {last.split("/")[1]} if last in history or only_session else None
 
 
 class ProjectStore:

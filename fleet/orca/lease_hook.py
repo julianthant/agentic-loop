@@ -4,6 +4,8 @@ import signal
 import subprocess
 from pathlib import PurePath
 
+from .harness import reported_model
+
 DEFAULT_TOOL_TIMEOUT = 120
 MAX_TOOL_TIMEOUT = 24 * 3600
 EVENTS = ("UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop")
@@ -27,6 +29,13 @@ def tool_timeout(tool):
 def lifecycle_event(payload):
     if not isinstance(payload, dict):
         return None
+    event = _event(payload)
+    if event is not None and ("transcript_path" in payload or "model" in payload):
+        event["model"] = reported_model(payload)
+    return event
+
+
+def _event(payload):
     name = payload.get("hook_event_name")
     if name == "UserPromptSubmit":
         return {"kind": "prompt"}

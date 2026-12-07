@@ -88,6 +88,29 @@ class LeaseCommandTest(unittest.TestCase):
             self.assertEqual(main(["lease", "hook"]), 0)
         self.assertEqual(self.store.list_leases()[0].harness["turn"]["tools"], {})
 
+    def test_hook_reads_the_latest_model_from_the_session_transcript(self):
+        self.add_leases()
+        env = self.env | {"FLEET_REPO": "example/project", "FLEET_ISSUE": "42", "FLEET_ROLE": "coder"}
+        transcript = self.path.with_name("session.jsonl")
+        contexts = [
+            {"type": "turn_context", "payload": {"model": "gpt-sol"}},
+            {"type": "event_msg", "payload": {"type": "thread_settings_applied",
+                                             "thread_settings": {"model": "gpt-luna"}}},
+        ]
+        claude = [
+            {"type": "assistant", "message": {"model": "claude-opus"}},
+            {"type": "assistant", "message": {"model": "<synthetic>"}},
+            {"type": "assistant", "isSidechain": True, "message": {"model": "claude-haiku"}},
+        ]
+        for records, model in [(contexts, "gpt-luna"), (contexts[::-1], "gpt-sol"), (claude, "claude-opus")]:
+            with self.subTest(model=model):
+                tail = json.dumps({"type": "tool_result", "output": "x" * 70_000})
+                transcript.write_text("\n".join([*(json.dumps(row) for row in records), tail, "{partial"]))
+                payload = {"hook_event_name": "PreToolUse", "tool_use_id": model, "transcript_path": str(transcript)}
+                with patch.dict(os.environ, env, clear=True), patch("sys.stdin", io.StringIO(json.dumps(payload))):
+                    self.assertEqual(main(["lease", "hook"]), 0)
+                self.assertEqual(self.store.list_leases()[0].harness["model"], model)
+
     def test_remote_heartbeat_posts_the_owner_without_opening_local_sqlite(self):
         self.add_leases()
         with patch("fleet.cli.track.urlopen") as open_url:

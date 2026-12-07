@@ -56,15 +56,21 @@ class Claimed(Exception):
 def _hold_write(tracking, store, repo, number, value, begin):
     pending = {}
 
-    def settle(landed):
-        with store() as current:
-            current.settle_hold(number, pending["id"], landed)
-
     def before(card):
+        with store() as current:
+            pending["previous"] = current.hold(number)
         pending["id"] = begin()
-        return lambda: settle(False)
+        return rejected
 
-    return tracking.write_card(repo, number, "stage", value, before=before, after=lambda: settle(True))
+    def rejected():
+        with store() as current:
+            current.put_hold(number, pending["previous"])
+
+    def landed():
+        with store() as current:
+            current.settle_hold(number, pending["id"], True)
+
+    return tracking.write_card(repo, number, "stage", value, before=before, after=landed)
 
 
 def _begin_link(tracking, store, number, question):

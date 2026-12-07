@@ -98,12 +98,14 @@ def _local(db, dispatch, pending):
 
 
 def _remote(args, role, dispatch, pending):
-    repo, terminal = os.environ.get("FLEET_REPO"), os.environ.get("ORCA_TERMINAL_HANDLE")
+    repo, terminal = os.environ.get("FLEET_REPO"), args.sender
     if not (args.issue and role and dispatch):
         return None
-    if not (repo and terminal and os.environ.get("FLEET_API_URL")):
-        raise TrackingError("a managed remote ask needs FLEET_REPO, FLEET_API_URL and ORCA_TERMINAL_HANDLE to "
-                            "register its wait; nothing was sent")
+    if not (repo and os.environ.get("FLEET_API_URL")):
+        raise TrackingError("a managed remote ask needs FLEET_REPO and FLEET_API_URL to register its wait; "
+                            "nothing was sent")
+    if terminal != os.environ.get("ORCA_TERMINAL_HANDLE"):
+        raise TrackingError("a managed remote ask is sent from its own session's terminal; nothing was sent")
     where = {"repo": repo, "number": args.issue}
     owner = {"role": role, "dispatch": dispatch, "terminal": terminal, "question": pending}
 

@@ -72,6 +72,8 @@ def lease_arguments(body):
             raise APIError(400, "Expected a pending ask: question id and the sent message id or null")
         if action == "asked" and body["sent"] is not None:
             require_text(body["sent"], "sent")
+            if body["sent"].startswith(PENDING_QUESTION):
+                raise APIError(400, "Expected the sent message id, not a pending ask: id")
     if "event" in body:
         try:
             validate_lease_event(body["event"])

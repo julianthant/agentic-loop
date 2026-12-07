@@ -1,4 +1,6 @@
+import io
 import json
+from contextlib import redirect_stderr
 from unittest.mock import patch
 
 from fleet.loop.run.inputs import TrackingError
@@ -7,7 +9,8 @@ from fleet.tracking.api import holds
 from tests.cli.controls_support import OPUS, REPO, ControlsCase
 
 REQUEUED = [(7, "step", "Waiting for operator availability"), (7, "stage", "Queued"), (7, "status", "Todo")]
-ARGS = ("release", "7", "--reason", "Waiting for operator availability")
+BASE = ("release", "7", "--reason", "Waiting for operator availability")
+ARGS = (*BASE, "--request", "orchestrator-7")
 
 
 class ReleaseTest(ControlsCase):
@@ -30,7 +33,7 @@ class ReleaseTest(ControlsCase):
             self.assertEqual((code, error, json.loads(out)["released"]), (0, "", []))
             self.assertEqual(self.fleet(*ARGS)[0], 0)
         github.return_value.comment.assert_not_called()
-        self.assertEqual(self.tracking.cards, REQUEUED * 2)
+        self.assertEqual(self.tracking.cards, REQUEUED)
 
     def test_a_retry_finishes_the_card_after_a_failed_write(self):
         self.assertEqual(self.fleet("start", "7")[0], 0)
@@ -84,7 +87,7 @@ class ReleaseTest(ControlsCase):
         self.assertEqual([lease.session for lease in self.leases()], [coder.session])
         self.assertNotIn((7, "status", "Todo"), self.tracking.cards)
 
-        code, out, error = self.fleet("release", "7", "--reason", "A different reason")
+        code, out, error = self.fleet("release", "7", "--reason", "A different reason", "--request", "orchestrator-7")
         self.assertEqual((code, error), (0, ""))
         self.assertEqual(json.loads(out)["released"], ["coder"])
         self.assertEqual(comment.call_count, 1)
@@ -142,10 +145,10 @@ class ReleaseTest(ControlsCase):
 
     def test_a_new_release_after_a_finished_one_posts_again_even_with_the_same_reason(self):
         comment = self.posting()
-        for _ in range(2):
+        for request in ("first", "second"):
             self.assertEqual(self.fleet("start", "7")[0], 0)
             self.tracking.rows[0]["card"]["status"] = {"name": "In Progress"}
-            self.assertEqual(self.fleet(*ARGS)[0], 0)
+            self.assertEqual(self.fleet(*BASE, "--request", request)[0], 0)
         self.assertEqual(comment.call_count, 2)
         self.assertEqual(len({call.args[2] for call in comment.call_args_list}), 2)
 
@@ -170,16 +173,40 @@ class ReleaseTest(ControlsCase):
         self.assertEqual(self.fleet("start", "7")[0], 0)
         self.posting()
         self.orca.fail_next("stop_worker")
-        self.assertNotEqual(self.fleet(*ARGS, "--request", "first")[0], 0)
-        code, _, error = self.fleet(*ARGS, "--request", "second")
+        self.assertNotEqual(self.fleet(*BASE, "--request", "first")[0], 0)
+        code, _, error = self.fleet(*BASE, "--request", "second")
         self.assertNotEqual(code, 0)
         self.assertIn("--request first", error)
-        self.assertEqual(self.fleet(*ARGS, "--request", "first")[0], 0)
+        self.assertEqual(self.fleet(*BASE, "--request", "first")[0], 0)
         self.assertEqual(self.tracking.cards[-3:], REQUEUED)
 
-    def test_the_original_coders_leftover_claim_still_requeues(self):
+    def test_the_original_coders_leftover_claim_is_cancelled_before_the_card_is_requeued(self):
         self.assertEqual(self.fleet("start", "7")[0], 0)
+        [first] = self.starts()
+        [original] = self.leases()
+        [claim] = [value for number, field, value in self.tracking.cards if field == "agent" and value.startswith("claim ")]
+        self.tracking.write_card(REPO, 7, "agent", claim)
         self.posting()
-        self.tracking.write_card(REPO, 7, "agent", "claim leftover mac route tag")
         self.assertEqual(self.fleet(*ARGS)[0], 0)
-        self.assertEqual((self.leases(), self.tracking.cards[-3:]), ([], REQUEUED))
+        self.assertEqual(self.leases(), [])
+        self.assertEqual(self.tracking.cards[-4:], [*REQUEUED[:2], (7, "agent", None), REQUEUED[2]])
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        [_, second] = self.starts()
+        self.assertNotEqual(second["request"], first["request"])
+        [lease] = self.leases()
+        self.assertNotEqual(lease.session.dispatch, original.session.dispatch)
+
+    def test_a_release_without_a_request_id_does_nothing(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        comment = self.posting()
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            self.fleet(*BASE)
+        self.assertEqual((len(self.leases()), comment.call_count), (1, 0))
+
+    def test_a_finished_receipt_replays_after_the_issue_closes_or_tracking_is_down(self):
+        self.posting()
+        self.assertEqual(self.fleet(*ARGS)[0], 0)
+        self.tracking.rows[0]["state"] = "closed"
+        self.tracking.issues = lambda repo: (_ for _ in ()).throw(TrackingError("tracking API unavailable"))
+        code, out, _ = self.fleet(*ARGS)
+        self.assertEqual((code, json.loads(out)["operation"]), (0, "orchestrator-7"))

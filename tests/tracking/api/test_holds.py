@@ -209,3 +209,25 @@ class QuestionHoldTest(TestCase):
         with self.store() as store:
             store.open_question("ask:theirs", OWNER["dispatch"])
         self.assertEqual(self.request(LEASES, ask | {"question": "ask:theirs"})[0], 409)
+
+    def test_a_failed_link_write_can_be_repeated_after_its_question_is_delivered(self):
+        self.open_lease()
+        self.ask()
+        self.fail_source_once()
+        self.assertGreaterEqual(self.request(CARDS, HOLD | {"question": "msg_1"})[0], 500)
+        self.deliver()
+        self.assertEqual(self.track(), (409, None))
+        self.ask("msg_2")
+        self.reject_next_write()
+        self.assertEqual(self.request(CARDS, HOLD | {"question": "msg_2"})[0], 400)
+        self.assertEqual(self.request(CARDS, HOLD | {"question": "msg_1"})[0], 200)
+        self.assertEqual(self.holds(), {7: "msg_1"})
+        self.assertEqual(self.track(), (200, 200))
+        self.assertEqual(self.holds(), {})
+
+    def test_a_pending_ask_id_is_not_a_sent_id(self):
+        self.open_lease()
+        ask = {"role": "coder", "action": "ask", **OWNER, "question": "ask:one"}
+        self.request(LEASES, ask)
+        self.assertEqual(self.request(LEASES, ask | {"action": "asked", "sent": "ask:one"})[0], 400)
+        self.assertIn("ask:one", self.questions())

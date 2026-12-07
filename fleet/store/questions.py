@@ -200,6 +200,9 @@ class QuestionLeases(Releases):
 
     def begin_link(self, issue, question):
         with self.question_admission():
+            hold = self.hold(issue)
+            if hold is not None and hold["pending"] == question:
+                return hold["pending_role"]
             row = self._connection.execute(
                 "SELECT role, dispatch FROM questions WHERE id = ? AND issue = ? AND id NOT LIKE ?",
                 (question, issue, PROVISIONAL)).fetchone()
@@ -215,6 +218,14 @@ class QuestionLeases(Releases):
         with self._connection:
             self._connection.execute("INSERT OR IGNORE INTO question_holds (issue) VALUES (?)", (issue,))
             self._connection.execute("UPDATE question_holds SET pending = '' WHERE issue = ?", (issue,))
+
+    def put_hold(self, issue, hold):
+        with self._connection:
+            self._connection.execute("DELETE FROM question_holds WHERE issue = ?", (issue,))
+            if hold is not None:
+                self._connection.execute(
+                    "INSERT INTO question_holds VALUES (:issue, :role, :question, :dispatch, :restored, :pending, "
+                    ":pending_role, :pending_dispatch)", hold)
 
     def settle_hold(self, issue, pending, landed):
         with self._connection:
@@ -261,7 +272,7 @@ class QuestionLeases(Releases):
     def question_holds(self):
         return {row["issue"]: row["pending_role"] if row["pending"] else row["role"]
                 for row in self._connection.execute("SELECT * FROM question_holds")
-                if row["pending"] or row["pending"] is None and row["question"] is not None}
+                if row["pending"] or row["question"] is not None}
 
     def _fenced(self, issue, role):
         fences = self._connection.execute(
@@ -274,12 +285,12 @@ class QuestionLeases(Releases):
                                      (issue, role, live[0]["pid"] if live else -1))
         return bool(live)
 
-    def fence_release(self, lease, known):
+    def fence_release(self, lease, reason):
         with self.question_admission():
             current = self._connection.execute(
                 "SELECT 1 FROM leases WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?",
                 (lease.issue, lease.role, lease.session.dispatch, lease.session.terminal)).fetchone()
-            if current is None or not known and lease.issue in self.question_holds():
+            if current is None or reason is None or reason != "hold" and lease.issue in self.question_holds():
                 return False
             self._fenced(lease.issue, lease.role)
             self._connection.execute("INSERT OR REPLACE INTO release_fences VALUES (?, ?, ?, ?, ?)",
@@ -341,11 +352,11 @@ def _alive(pid):
 
 
 @contextmanager
-def release_fence(database, lease, known):
+def release_fence(database, lease, reason):
     from . import open_project
 
     with open_project(database) as store:
-        admitted = store.fence_release(lease, known)
+        admitted = store.fence_release(lease, reason)
     try:
         yield admitted
     finally:

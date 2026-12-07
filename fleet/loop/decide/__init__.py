@@ -82,6 +82,12 @@ def held_or_nonwork(ticket, linked=frozenset()):
             or ticket.agent_state == HOLD_STATE and ticket.issue not in linked)
 
 
+def release_reason(ticket):
+    if not ticket.open or ticket.type not in TICKET_TYPES or HOLD_LABEL in ticket.labels:
+        return "hold"
+    return "needs you" if ticket.agent_state == HOLD_STATE else None
+
+
 def _coder_action(ticket, lease, now, waiting, answered, generating_cap, linked):
     if held_or_nonwork(ticket, linked):
         return _release_action(lease)

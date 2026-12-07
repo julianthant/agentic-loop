@@ -181,9 +181,9 @@ environment, so set those in the shell profile.
   the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the change on the lease and any new route on the card, then restarts the coder.
   Changing agents clears the roadmap account until seated. The store rejects a configured account paired with a route for another agent.
-- `fleet release <n> --reason <text>` posts the reason on the issue, releases its advisor (removing its
+- `fleet release <n> --reason <text> --request <id>` posts the reason on the issue, releases its advisor (removing its
   detached checkout first), coder and reviewer sessions, then requeues the card: Step is the reason, Agent
-  state `Queued`, Status `Todo`, with no hold. A rerun with the same `--request <id>` resumes or replays it.
+  state `Queued`, Status `Todo`, with no hold or leftover claim. Rerunning the same request resumes or replays it.
 - `fleet plan start --issue <n>` starts a planner on `roles.planner`.
 - `fleet audit start` starts one lead on `roles.audit_lead` whose brief names the
   `roles.audit_workers` routes.

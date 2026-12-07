@@ -21,7 +21,7 @@ class Releases:
             if self.release_operation(issue) is None and self.release_receipt(operation) is None:
                 hold = self._connection.execute("SELECT question, pending FROM question_holds WHERE issue = ?",
                                                 (issue,)).fetchone()
-                holds = [] if hold is None else [value for value in (hold["question"], hold["pending"]) if value]
+                holds = None if hold is None else {"question": hold["question"], "pending": hold["pending"]}
                 self._connection.execute(
                     "INSERT INTO release_operations (id, issue, reason, targets, claim, holds) VALUES (?, ?, ?, ?, ?, ?)",
                     (operation, issue, reason, json.dumps(targets), claim, json.dumps(holds)))
@@ -58,8 +58,19 @@ class Releases:
                                            (operation,)).fetchone()
             if row is None:
                 return
-            for question in json.loads(row["holds"]):
-                self._connection.execute(
-                    "DELETE FROM question_holds WHERE issue = ? AND (question = ? OR pending = ?)",
-                    (row["issue"], question, question))
+            holds = json.loads(row["holds"])
+            if holds is not None:
+                self._cancel_hold(row["issue"], holds["question"], holds["pending"])
             self._connection.execute("UPDATE release_operations SET finished = 1 WHERE id = ?", (operation,))
+
+    def _cancel_hold(self, issue, question, pending):
+        if question is not None:
+            self._connection.execute(
+                "UPDATE question_holds SET question = NULL, role = NULL, dispatch = NULL, restored = 0 "
+                "WHERE issue = ? AND question = ?", (issue, question))
+        if pending is not None:
+            self._connection.execute(
+                "UPDATE question_holds SET pending = NULL, pending_role = NULL, pending_dispatch = NULL "
+                "WHERE issue = ? AND pending = ?", (issue, pending))
+        self._connection.execute(
+            "DELETE FROM question_holds WHERE issue = ? AND question IS NULL AND pending IS NULL", (issue,))

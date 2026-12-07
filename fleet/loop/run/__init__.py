@@ -7,7 +7,7 @@ from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
 from fleet.accounts.usage import check_accounts, configured_usage
 from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
-from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
+from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, release_reason, waiting_on
 from fleet.loop.decide.model_drift import model_drift
 from fleet.loop.run import actions, tells
 from fleet.loop.run.actions import Project, Seat
@@ -270,8 +270,9 @@ class Loop:
             records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))
         return records, flags
 
-    def _release(self, project, lease, accounts, known):
-        with advisor_lock(project.repository, lease.issue), release_fence(project.database, lease, known) as admitted:
+    def _release(self, project, lease, accounts):
+        reason = release_reason(read_ticket(self.tracking.issue(project.repository, lease.issue), self.machine["tiers"])[0])
+        with advisor_lock(project.repository, lease.issue), release_fence(project.database, lease, reason) as admitted:
             released = admitted and release(self.orcas[lease.session.host], project, lease, accounts=accounts)
         if released:
             with self._results_lock:
@@ -296,8 +297,7 @@ class Loop:
             restart_key = (project.repository, "restart", lease.issue, lease.role, lease.restarts + 1)
             if self.jobs.state(restart_key) == "running":
                 return "waiting: restart in progress"
-            known = lease.issue in self._linked.get(project.repository, ())
-            return self._submit(key, partial(self._release, project, lease, self.machine["accounts"], known))
+            return self._submit(key, partial(self._release, project, lease, self.machine["accounts"]))
         if action.kind == "prompt":
             return self._submit(key, partial(self._admit, project, lease,
                                              lambda current: tells.prompt(self.orcas[host], project, action, current)))

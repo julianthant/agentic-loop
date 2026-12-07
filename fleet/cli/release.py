@@ -6,7 +6,6 @@ from argparse import ArgumentTypeError
 from dataclasses import asdict
 from urllib.parse import urlencode
 from urllib.request import Request
-from uuid import uuid4
 
 from fleet.cli.lease import _issue_number
 from fleet.cli.start import Refused, add_common, find_ticket
@@ -18,40 +17,49 @@ from fleet.store import LeaseSession, open_project
 
 QUEUED_STATE = "Queued"
 ROLE_ORDER = ("advisor", "reviewer", "coder")
-CARD_STEPS = ("step", "stage", "status")
+CARD_STEPS = ("step", "stage", "agent", "status")
+CLAIM = "claim "
 
 
 def add_parser(verbs):
     parser = verbs.add_parser("release", help="requeue a ticket and release its coder, reviewer and advisor sessions")
     parser.add_argument("issue", type=_issue_number)
     parser.add_argument("--reason", required=True, type=_text, help="reason to post on the issue")
-    parser.add_argument("--request", type=_request, help="caller's ID for this release; repeat it to retry safely")
+    parser.add_argument("--request", type=_request, required=True,
+                        help="caller's ID for this release; repeat the same ID to retry or replay it safely")
     add_common(parser, lambda args, c: release_ticket(c, args.issue, args.reason, args.request))
 
 
-def release_ticket(c, number, reason, request=None):
-    repo = c.project.repository
-    _, info = find_ticket(c, number)
-    with advisor_lock(repo, number):
-        with open_project(c.project.database) as store:
-            receipt = store.release_receipt(request) if request else None
-            if receipt is not None and receipt["issue"] != number:
-                raise Refused(f"release request {request} belongs to #{receipt['issue']}")
-            if receipt is not None and receipt["finished"]:
-                return _result(receipt)
-            operation = store.release_operation(number)
-            if operation is not None and request and operation["id"] != request:
-                raise Refused(f"#{number} has an unfinished release {operation['id']}; rerun with --request {operation['id']}")
-            if operation is None:
-                leases = sorted((lease for lease in store.list_leases() if lease.issue == number),
-                                key=lambda lease: ROLE_ORDER.index(lease.role))
-                targets = [{"role": lease.role, "session": asdict(lease.session)} for lease in leases]
-                operation = store.begin_release(number, request or uuid4().hex, reason.strip(), targets, info.agent)
-                if not leases:
-                    store.release_step_done(operation["id"], "comment")
-                    operation["done"].append("comment")
-        Release(c, number, operation).run()
+def release_ticket(c, number, reason, request):
+    with advisor_lock(c.project.repository, number):
+        operation = _operation(c, number, reason, request)
+        if not operation["finished"]:
+            Release(c, number, operation).run()
     return _result(operation)
+
+
+def _operation(c, number, reason, request):
+    with open_project(c.project.database) as store:
+        receipt = store.release_receipt(request)
+        unfinished = store.release_operation(number)
+    if receipt is not None:
+        if receipt["issue"] != number:
+            raise Refused(f"release request {request} belongs to #{receipt['issue']}")
+        return receipt
+    if unfinished is not None:
+        raise Refused(f"#{number} has an unfinished release {unfinished['id']}; rerun with --request {unfinished['id']}")
+    _, info = find_ticket(c, number)
+    with open_project(c.project.database) as store:
+        leases = sorted((lease for lease in store.list_leases() if lease.issue == number),
+                        key=lambda lease: ROLE_ORDER.index(lease.role))
+        targets = [{"role": lease.role, "session": asdict(lease.session)} for lease in leases]
+        operation = store.begin_release(number, request, reason.strip(), targets, info.agent)
+        if operation is None or operation["id"] != request:
+            raise Refused(f"#{number} has another unfinished release; rerun this command")
+        if not leases:
+            store.release_step_done(request, "comment")
+            operation["done"].append("comment")
+    return operation
 
 
 def _request(value):
@@ -79,9 +87,10 @@ class Release:
         for target in self.operation["targets"]:
             if target["role"] not in self.operation["done"]:
                 self._close(target)
-        values = {"step": self.operation["reason"], "stage": QUEUED_STATE, "status": "Todo"}
+        values = {"step": self.operation["reason"], "stage": QUEUED_STATE, "agent": None, "status": "Todo"}
+        claimed = (self.operation["claim"] or "").startswith(CLAIM)
         for field in CARD_STEPS:
-            if field in self.operation["done"]:
+            if field in self.operation["done"] or field == "agent" and not claimed:
                 continue
             if write_card(self.c.tracking, self.repo, self.number, field, values[field], self.operation["id"]):
                 break

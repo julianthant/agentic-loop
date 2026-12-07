@@ -168,7 +168,9 @@ class AskCommandTest(unittest.TestCase):
                           "question": None, "sent": None})
 
     def test_a_managed_remote_ask_sends_nothing_without_an_affirmative_registration(self):
-        for replies in ([{"open": False}], [HTTPError("u", 409, "Conflict", Message(), io.BytesIO(b'{"error": "moved"}'))]):
+        conflict = HTTPError("u", 409, "Conflict", Message(), io.BytesIO(b'{"error": "moved"}'))
+        self.addCleanup(conflict.close)
+        for replies in ([{"open": False}], [conflict]):
             with self.subTest(replies=replies):
                 code, err, events = self.remote(Runner(ok({"messageId": "msg_1"})), replies)
                 self.assertEqual(code, 1)
@@ -180,3 +182,12 @@ class AskCommandTest(unittest.TestCase):
         code, _, err = self.invoke(runner, "Merge?", **env)
         self.assertEqual((code, runner.calls), (1, []))
         self.assertIn("nothing was sent", err)
+
+    def test_a_managed_remote_ask_from_another_terminal_sends_nothing(self):
+        env = {"FLEET_DB": "", "FLEET_REPO": "example/project", "FLEET_ISSUE": "13", "FLEET_ROLE": "coder",
+               "FLEET_DISPATCH_ID": "ctx_one", "FLEET_API_URL": "https://tracking.example", "FLEET_API_TOKEN": "t"}
+        runner = Runner(ok({"messageId": "msg_1"}))
+        with patch("fleet.cli.track.urlopen") as open_url:
+            code, _, err = self.invoke(runner, "Merge?", "--from", "pane-two", **env)
+        self.assertEqual((code, runner.calls, open_url.called), (1, [], False))
+        self.assertIn("own session's terminal", err)

@@ -82,6 +82,40 @@ class ReleaseTest(LoopCase):
         self.check()
         self.assertEqual(self.leases(), [])
 
+    def test_a_label_release_queued_over_a_link_is_dropped_once_the_label_is_removed(self):
+        self.needs_you()
+        self.link()
+        self.tracking.rows[0]["labels"] = [{"name": "later"}]
+        release, entered, go = Loop._release, Event(), Event()
+
+        def queued(loop, *args):
+            entered.set()
+            go.wait(5)
+            return release(loop, *args)
+
+        with patch.object(Loop, "_release", queued):
+            self.loop.check(0)
+            self.assertTrue(entered.wait(5))
+            self.tracking.rows[0]["labels"] = []
+            go.set()
+            self.jobs.wait(5)
+        self.assertEqual([lease.session.dispatch for lease in self.leases()], ["ctx_old_1"])
+        self.assertFalse(any(name == "stop_worker" for name, _ in self.orcas["mac"].calls))
+
+    def test_a_pending_operator_hold_keeps_the_confirmed_link_until_it_lands(self):
+        self.needs_you()
+        self.link()
+        with open_project(self.project.database) as store:
+            store.begin_operator_hold(1)
+        self.check()
+        self.check()
+        self.assertEqual([lease.session.dispatch for lease in self.leases()], ["ctx_old_1"])
+        with open_project(self.project.database) as store:
+            store.settle_hold(1, "", True)
+        self.check()
+        self.check()
+        self.assertEqual(self.leases(), [])
+
     def test_release_retries_a_failed_stop_and_keeps_the_lease_until_it_can_close(self):
         self.tracking.rows[0]["labels"] = [{"name": "later"}]
         self.open_lease(age=16 * 60)

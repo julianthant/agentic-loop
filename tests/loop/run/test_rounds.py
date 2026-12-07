@@ -1,0 +1,170 @@
+import io
+import os
+from contextlib import redirect_stderr, redirect_stdout
+from threading import Thread
+from unittest.mock import patch
+
+from fleet.cli import main
+from fleet.github.checkout import git
+from fleet.store import open_project
+from fleet.tracking.api import Project as TrackedProject, Tracking, make_server
+from tests.tracking.api.test_api import FakePoller
+
+from .support import REPO, LoopCase, row
+
+SHA = "1" * 40
+BRANCH = "task/a"
+FAILURE = "AssertionError: expected the saved value"
+
+
+def run(sha=SHA, branch=BRANCH, conclusion="failure", number=101, **fields):
+    return {"id": number, "run_number": number, "run_attempt": 1, "head_sha": sha, "head_branch": branch,
+            "path": ".github/workflows/ci.yml", "status": "completed", "conclusion": conclusion} | fields
+
+
+class RoundPoller(FakePoller):
+    def issue(self, repository, number):
+        return row(number, status="In Progress"), {"cards": []}
+
+
+class CodingRoundsTest(LoopCase):
+    def setUp(self):
+        super().setUp()
+        self.worktree = self.dir / "worktree"
+        self.worktree.mkdir()
+        self.assertEqual(git(self.worktree, "init", "-b", BRANCH)[0], 0)
+        self.orcas["mac"].worktrees[BRANCH] = str(self.worktree)
+        self.progress = self.project.root / "roadmap" / "tickets" / "1" / "progress.md"
+        self.progress.parent.mkdir(parents=True)
+        self.tracking.rows = [row(status="In Progress")]
+        self.open_lease(age=0)
+        self.tracking.commit_runs = lambda repo, sha: self.tracking.workflow_runs
+        self.tracking.ci_errors = self.ci_errors
+        self.reports = []
+        self.remote_head = self.enterContext(patch("fleet.github.client.GitHub.branch_head", return_value=SHA))
+        server = make_server(("127.0.0.1", 0), Tracking({REPO: TrackedProject(self.project.database)}, RoundPoller()))
+        self.addCleanup(server.server_close)
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}"
+
+    def ci_errors(self, repo, sha, cursor=None):
+        self.reports.append((repo, sha))
+        return {"next": None, "incomplete": [], "jobs": [
+            {"run_id": 101, "name": "checks", "errors": [FAILURE], "error": None},
+            {"run_id": 201, "name": "unrelated", "errors": ["wrong branch error"], "error": None},
+        ]}
+
+    def invoke(self, *args, owner=None):
+        dispatch, terminal = owner or ("ctx_old_1", "term_old_1")
+        env = {"FLEET_REPO": REPO, "FLEET_ISSUE": "1", "FLEET_ROLE": "coder", "FLEET_API_URL": self.url,
+               "FLEET_PROJECT": str(self.project.root), "FLEET_DISPATCH_ID": dispatch,
+               "ORCA_TERMINAL_HANDLE": terminal, "FLEET_DB": ""}
+        output = io.StringIO()
+        with (patch.dict(os.environ, env), patch("pathlib.Path.cwd", return_value=self.worktree),
+              patch("fleet.orca.Orca.close_terminal", side_effect=self.orcas["mac"].close_terminal),
+              redirect_stdout(output), redirect_stderr(output)):
+            try:
+                code = main(["done", *args])
+            except SystemExit as error:
+                code = error.code
+        return code, output.getvalue()
+
+    def push(self, sha=SHA, *, owner=None):
+        self.progress.write_text(f"Resume the tests here. Pushed `{sha}`.\n", encoding="utf-8")
+        self.remote_head.return_value = sha
+        code, output = self.invoke("--pushed", sha, owner=owner)
+        self.assertEqual(code, 0, output)
+
+    def ticket(self):
+        with open_project(self.project.database) as store:
+            return store.ticket_rounds(REPO)[1]
+
+    def runs(self, *runs):
+        self.tracking.workflow_runs = {str(item["id"]): item for item in runs}
+
+    def starts(self):
+        return [call for verb, call in self.orcas["mac"].calls if verb == "start_worker"]
+
+    def test_pushed_red_starts_one_round_in_the_same_worktree_with_failed_job_errors(self):
+        self.push()
+        self.assertEqual((self.ticket().state, self.leases()), ("ci_pending", []))
+        self.runs(run(), run(branch="feasibility/a", number=201))
+        for _ in range(4):
+            self.check()
+        [started] = self.starts()
+        self.assertEqual(started["worktree"], str(self.worktree))
+        self.assertIn("Resume the tests here", started["brief"])
+        self.assertIn(FAILURE, started["brief"])
+        self.assertNotIn("wrong branch error", started["brief"])
+        self.assertEqual(self.reports, [(REPO, SHA)])
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("coding", 1))
+        self.assertEqual(len(self.leases()), 1)
+
+    def test_pushed_green_starts_nothing_and_holds_no_lease(self):
+        self.push()
+        self.assertEqual((self.ticket().state, self.leases()), ("ci_pending", []))
+        self.runs(run(conclusion="success"))
+        for _ in range(3):
+            self.check()
+        self.assertEqual((self.ticket().state, self.leases(), self.starts()), ("ci_green", [], []))
+
+    def test_repeating_done_does_not_rewind_settled_ci_or_increase_rounds(self):
+        self.push()
+        before = self.ticket()
+        self.push()
+        self.assertEqual(self.ticket(), before)
+        self.runs(run(conclusion="success"))
+        self.check()
+        self.push()
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds, self.leases()), ("ci_green", 0, []))
+
+    def test_other_branch_same_sha_and_older_workflow_attempt_do_not_settle_ci(self):
+        self.push()
+        self.runs(run(branch="feasibility/a", conclusion="success"), run(number=102),
+                  run(number=103, status="queued", conclusion=None),
+                  run(number=104, path=".github/workflows/other.yml", conclusion="success"))
+        self.check()
+        self.assertEqual((self.ticket().state, self.leases(), self.starts()), ("ci_pending", [], []))
+
+    def test_live_legacy_coder_lease_blocks_loop_ci(self):
+        self.push()
+        self.open_lease(age=0)
+        self.runs(run())
+        self.check()
+        self.assertEqual((self.ticket().state, len(self.leases()), self.starts()), ("ci_pending", 1, []))
+        self.assertEqual(self.reports, [])
+
+    def test_three_red_rounds_create_one_decision_and_no_fourth_coder(self):
+        owner = None
+        for index in range(1, 4):
+            sha = str(index) * 40
+            self.push(sha, owner=owner)
+            self.runs(run(sha))
+            for _ in range(3):
+                result = self.check()
+            if index < 3:
+                [lease] = self.leases()
+                owner = (lease.session.dispatch, lease.session.terminal)
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_failed", 3))
+        self.assertEqual((self.leases(), len(self.starts())), ([], 2))
+        self.assertEqual([entry["reason"] for entry in result["decisions"]], ["stuck: 3 red CI rounds"])
+
+    def test_done_refuses_unrecorded_sha_and_nonremote_head(self):
+        self.assertEqual(self.invoke("--pushed", SHA)[0], 1)
+        self.progress.write_text(SHA, encoding="utf-8")
+        self.remote_head.return_value = "2" * 40
+        self.assertEqual(self.invoke("--pushed", SHA)[0], 1)
+        self.assertEqual(len(self.leases()), 1)
+        self.assertFalse(self.starts())
+
+    def test_done_blocked_releases_owner_and_surfaces_reason_once(self):
+        reason = "Waiting for the dependency owner"
+        code, output = self.invoke("--blocked", reason)
+        self.assertEqual(code, 0, output)
+        for _ in range(3):
+            result = self.check()
+        self.assertEqual((self.leases(), self.starts()), ([], []))
+        self.assertEqual([entry["reason"] for entry in result["decisions"]], [reason])

@@ -75,9 +75,9 @@ def tracking_request(route, body=None, **query):
                    data=None if body is None else json.dumps(body).encode())
 
 
-def api(route, body=None, **query):
+def api(route, body=None, *, timeout=TIMEOUT, **query):
     """GET (no body) or POST one tracking API route and return its JSON reply."""
-    return call(route, tracking_request(route, body, **query), json.load)
+    return call(route, tracking_request(route, body, **query), json.load, timeout)
 
 
 def call(route, request, read, timeout=TIMEOUT):

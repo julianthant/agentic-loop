@@ -133,11 +133,25 @@ class RepositoryReads:
             raise RestError(reply.status, path)
         return reply.data
 
-    def annotations(self, job_id):
-        return self._rows(f"check-runs/{job_id}/annotations", max_pages=1)
+    def commit_runs(self, sha):
+        return {row["id"]: row for row in self._rows("actions/runs", key="workflow_runs", max_pages=1, head_sha=sha)}
 
-    def artifacts(self, run_id):
-        return self._rows(f"actions/runs/{run_id}/artifacts", key="artifacts", max_pages=1)
+    def annotations(self, job_id, wanted=20, max_pages=10):
+        """Return up to `wanted` failure annotations, reading pages until they are found or the list ends."""
+        found, page = [], 1
+        while True:
+            path = f"{self._root}/check-runs/{job_id}/annotations?{urlencode({'per_page': 100, 'page': page})}"
+            batch = self._page(path, demand=True)
+            if not isinstance(batch, list) or any(not isinstance(row, dict) for row in batch):
+                raise PollUnavailable("GitHub REST returned an invalid list for annotations")
+            found.extend(row for row in batch if row.get("annotation_level") == "failure")
+            if len(found) >= wanted or len(batch) < 100 or page == max_pages:
+                return found[:wanted]
+            page += 1
+
+    def artifacts(self, run_id, name=None):
+        return self._rows(f"actions/runs/{run_id}/artifacts", key="artifacts", max_pages=10,
+                          **({"name": name} if name else {}))
 
     def artifact(self, artifact_id):
         """Return the artifact zip as a file, or None when GitHub has no such artifact."""

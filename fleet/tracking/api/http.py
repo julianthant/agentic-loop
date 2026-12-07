@@ -16,7 +16,7 @@ from fleet.store.accounts import AccountsStoreError
 from fleet.tracking.poller.quota import PollUnavailable
 
 from .checks import check_result
-from .ci_errors import ci_errors, commit_sha
+from .ci_errors import artifact_name, ci_errors, commit_sha, start_index
 from .events import Observer
 from .leases import write_lease
 from .state import APIError
@@ -24,7 +24,8 @@ from .test_slots import write_test_slot
 
 JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
 PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", "ci-errors", "artifact", *JOB_READS}
-QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha"}}
+QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha", "from"},
+           "artifacts": {"repo", "number", "name"}}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slots"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
 
@@ -37,7 +38,7 @@ def parse_target(target):
     if path.scheme or path.netloc or not path.path.startswith("/api/"):
         raise APIError(404, "Unknown route")
     try:
-        query = parse_qs(path.query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
+        query = parse_qs(path.query, keep_blank_values=True, strict_parsing=True, max_num_fields=3)
     except ValueError:
         raise APIError(400, "Invalid repo or number query") from None
     route = path.path.removeprefix("/api/")
@@ -216,7 +217,12 @@ def make_server(address, tracking, *, token=None, host_names=()):
                 return self.send_file(file)
             if route == "ci-errors" and repo:
                 tracking.project(repo)
-                return self.send_json(ci_errors(tracking.poller, repo, commit_sha(params.get("sha"))))
+                return self.send_json(ci_errors(tracking.poller, repo, commit_sha(params.get("sha")),
+                                                start_index(params.get("from"))))
+            if route == "artifacts" and repo:
+                tracking.project(repo)
+                return self.send_json(tracking.poller.artifacts(repo, issue_number(raw_number, "Run ID"),
+                                                                artifact_name(params.get("name"))))
             if route not in PROJECT_READS | GLOBAL_READS:
                 raise APIError(404, "Unknown route")
             if route in PROJECT_READS and not repo:

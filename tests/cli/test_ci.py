@@ -48,12 +48,12 @@ class CICommandTest(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def test_errors_print_each_failed_job_with_its_first_error_lines(self):
-        self.replies = [{"sha": SHA, "pending": 0, "omitted": 0, "jobs": [JOB]}]
+        self.replies = [{"sha": SHA, "pending": 0, "total": 1, "next": None, "incomplete": [], "jobs": [JOB]}]
 
         code, out, _ = self.invoke("errors", SHA)
 
         self.assertEqual(code, 0)
-        self.assertEqual(self.calls, [("ci-errors", {"repo": "team/project", "sha": SHA})])
+        self.assertEqual(self.calls, [("ci-errors", {"repo": "team/project", "sha": SHA, "timeout": 90})])
         self.assertEqual(out.splitlines(), [
             "CI f5fb577: 1 failed job",
             "",
@@ -63,12 +63,14 @@ class CICommandTest(unittest.TestCase):
         ])
 
     def test_errors_name_unread_logs_unfinished_runs_and_a_clean_head(self):
-        self.replies = [{"sha": SHA, "pending": 1, "omitted": 2,
-                         "jobs": [JOB | {"errors": [], "error": "GitHub REST returned HTTP 410"}]}]
-        out = self.invoke("errors", SHA)[1]
-        self.assertIn("  (errors unread: GitHub REST returned HTTP 410)", out)
-        self.assertIn("1 run still running; 2 more failed jobs not shown", out)
-        self.replies = [{"sha": SHA, "pending": 0, "omitted": 0, "jobs": []}]
+        self.replies = [{"sha": SHA, "pending": 1, "total": 13, "next": 11, "incomplete": ["run list is stale"],
+                         "jobs": [JOB | {"errors": [], "error": "log: GitHub REST returned HTTP 410"}]}]
+        out = self.invoke("errors", SHA, "--from", "10")[1]
+        self.assertEqual(self.calls[-1][1]["from"], 10)
+        self.assertTrue(out.startswith("CI f5fb577: 13 failed jobs (showing 11 to 11)\n"))
+        self.assertIn("  (errors incomplete: log: GitHub REST returned HTTP 410)", out)
+        self.assertTrue(out.endswith(f"\nrun list is stale\n1 run still running\nmore: fleet ci errors {SHA} --from 11\n"))
+        self.replies = [{"sha": SHA, "pending": 0, "total": 0, "next": None, "incomplete": [], "jobs": []}]
         self.assertEqual(self.invoke("errors", SHA)[1].strip(), "CI f5fb577: no failed jobs")
 
     def test_errors_report_an_unreachable_tracking_service(self):
@@ -86,7 +88,7 @@ class CICommandTest(unittest.TestCase):
         code, out, _ = self.invoke("artifact", "71", "trace", "--to", str(target))
 
         self.assertEqual(code, 0)
-        self.assertEqual(self.calls, [("artifacts", {"repo": "team/project", "number": 71}),
+        self.assertEqual(self.calls, [("artifacts", {"repo": "team/project", "number": 71, "name": "trace"}),
                                       ("artifact", {"repo": "team/project", "number": 9})])
         self.assertEqual((target / "trace.zip").read_bytes(), b"zip")
         self.assertEqual((target / "logs" / "run.txt").read_bytes(), b"log")
@@ -105,3 +107,38 @@ class CICommandTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("unsafe path", err)
         self.assertFalse((target / "escape.txt").exists())
+
+    def test_artifact_reports_an_unread_or_out_of_date_list(self):
+        target = Path(self.enterContext(tempfile.TemporaryDirectory())) / "out"
+        self.replies = [{"data": None, "error": "GitHub rest polling budget reached"}]
+        err = self.invoke("artifact", "71", "trace", "--to", str(target))[2]
+        self.assertIn("could not list the artifacts of run 71: GitHub rest polling budget reached", err)
+        self.replies = [{"data": [], "error": "GitHub REST returned HTTP 502"}]
+        err = self.invoke("artifact", "71", "trace", "--to", str(target))[2]
+        self.assertIn("(have: none); the list may be out of date: GitHub REST returned HTTP 502", err)
+        self.assertEqual(self.downloads, [])
+
+    def test_a_failed_unzip_leaves_no_partial_output_and_never_touches_a_used_folder(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        used = root / "used"
+        used.mkdir()
+        (used / "keep.txt").write_bytes(b"mine")
+        listed = {"data": [{"id": 9, "name": "trace", "expired": False}]}
+        cases = [(used, archive(**{"keep.txt": b"theirs"}), "already exists"),
+                 (root / "escape", archive(**{"good.txt": b"ok", "..__bad.txt": b"x"}), "unsafe path"),
+                 (root / "large", archive(**{"big.bin": b"x" * 64}), "expands past")]
+        for target, data, message in cases:
+            with self.subTest(message=message), patch("fleet.cli.ci.UNZIPPED_LIMIT", 32):
+                self.replies, self.downloads = [listed], [data]
+                code, _, err = self.invoke("artifact", "71", "trace", "--to", str(target))
+                self.assertEqual(code, 1)
+                self.assertIn(message, err)
+        self.assertEqual((used / "keep.txt").read_bytes(), b"mine")
+        self.assertEqual(sorted(path.name for path in root.iterdir()), ["used"])
+
+    def test_artifact_fills_an_existing_empty_folder(self):
+        target = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.replies = [{"data": [{"id": 9, "name": "trace", "expired": False}]}]
+        self.downloads = [archive(**{"trace.zip": b"zip"})]
+        self.assertEqual(self.invoke("artifact", "71", "trace", "--to", str(target))[0], 0)
+        self.assertEqual((target / "trace.zip").read_bytes(), b"zip")

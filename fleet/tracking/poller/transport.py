@@ -19,16 +19,20 @@ TEST_FAILURE = re.compile(
 STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ")
 LIMIT = 40
 ARTIFACT_LIMIT = 512 * 1024 * 1024
+LOG_LIMIT = 64 * 1024 * 1024
 
 
 def failure_lines(log):
-    """Return [position, rank, line] for up to 40 failure lines of each rank.
+    """Return [position, rank, line] for up to 40 failure lines of each rank in the log's first 64 MiB.
 
     Rank 0 is a ##[error] line, 1 a test failure and 2 any other match. The first 40 by position
     are the first 40 matching lines of the log, as every rank keeps its first 40.
     """
-    ranked = ([], [], [])
+    ranked, size = ([], [], []), 0
     for position, raw in enumerate(log):
+        size += len(raw)
+        if size > LOG_LIMIT:
+            break
         line = ANSI.sub("", raw.decode("utf-8", errors="replace")).rstrip("\r\n")
         if not FAILURE.search(line):
             continue

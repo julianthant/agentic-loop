@@ -51,6 +51,7 @@ class ProjectPoll:
         self.log_samples = OrderedDict()
         self.annotation_samples = OrderedDict()
         self.artifact_samples = OrderedDict()
+        self.commit_samples = OrderedDict()
         self.card_requests = {}
         self.card_revision = 0
         self.details = IssueDetails(project, transport, quota)
@@ -139,9 +140,14 @@ class Poller:
         project = self._projects[repository]
         return self._job_sample(project, project.annotation_samples, job_id, project.demand.annotations, once=True)
 
-    def artifacts(self, repository, run_id):
+    def artifacts(self, repository, run_id, name=None):
         project = self._projects[repository]
-        return self._job_sample(project, project.artifact_samples, run_id, project.demand.artifacts)
+        return self._job_sample(project, project.artifact_samples, (run_id, name),
+                                lambda key: project.demand.artifacts(*key))
+
+    def commit_runs(self, repository, sha):
+        project = self._projects[repository]
+        return self._job_sample(project, project.commit_samples, sha, project.demand.commit_runs)
 
     def artifact(self, repository, artifact_id):
         return self._projects[repository].demand.artifact(artifact_id)

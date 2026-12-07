@@ -6,7 +6,6 @@ from os import environ
 
 from fleet.config.machine import load_machine
 
-
 CREATE_LEASES = """
 CREATE TABLE leases (
     issue INTEGER NOT NULL CHECK (issue > 0),

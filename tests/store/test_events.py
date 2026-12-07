@@ -1,8 +1,10 @@
 import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Barrier
 
 from fleet.store import LeaseExists, LeaseSession, SessionMismatch, open_project, seats
 from fleet.store.accounts import AccountsStore
@@ -79,6 +81,27 @@ class EventLogTest(unittest.TestCase):
         with self.assertRaises(ValueError), self.store.owned_lease(7, "coder", dispatch="one", terminal="pane-one"):
             self.store.replace_session(7, "coder", successor, log="bogus")
         self.assertEqual(self.store.list_leases()[0].session, self.session)
+
+    def test_two_identical_reroute_requests_log_once_when_the_worker_is_replaced(self):
+        self.open()
+        old = self.session
+        target = replace(old, tier="hard")
+        ready = Barrier(2, timeout=5)
+
+        def reroute():
+            with open_project(self.database) as store:
+                ready.wait()
+                return store.replace_session(7, "coder", target, previously=old, log=("rerouted", "to hard"))
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            requests = [workers.submit(reroute) for _ in range(2)]
+            self.assertCountEqual([request.result() for request in requests], [True, False])
+        self.assertEqual([row[2] for row in logged(self.database)], ["started"])
+        [lease] = self.store.list_leases()
+        successor = replace(target, dispatch="successor", terminal="successor-pane")
+        self.assertTrue(self.store.restart_session(lease, successor, log="restarted"))
+        self.assertEqual([(row[2], row[5]) for row in logged(self.database)], [
+            ("started", "one"), ("rerouted", "successor")])
 
     def test_a_requested_move_logs_moved_once_when_the_handoff_is_accepted(self):
         self.open()

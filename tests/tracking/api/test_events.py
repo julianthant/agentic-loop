@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest import TestCase
 from urllib.request import urlopen
 
@@ -73,6 +74,25 @@ class EventLogHTTPTest(TestCase):
 
 
 class EventIsolationTest(TestCase):
+    def test_a_project_recovering_from_an_initial_read_failure_resets_the_stream(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        database = directory / "project.sqlite3"
+        broken = b"not a database " * 100
+        database.write_bytes(broken)
+        tracking = Tracking({REPO: Project(database)}, test_api.FakePoller())
+        stream = tracking.events.stream(Event())
+        self.assertTrue(next(stream).startswith(b"event: reset\n"))
+        database.unlink()
+        with open_project(database) as store:
+            for issue in (7, 8):
+                session = LeaseSession(f"worker-{issue}", f"pane-{issue}", "mac", "", "claude/opus/medium", "normal")
+                store.open_lease(issue, "coder", repository=REPO, stage="Coding", log="started", session=session)
+                tracking.publish_events()
+                if issue == 7:
+                    self.assertTrue(next(stream).startswith(b"event: reset\n"))
+                    self.assertEqual([row["issue"] for row in tracking.event_page(REPO, 0, 10)], [7])
+        self.assertTrue(next(stream).startswith(b"event: event\n"))
+
     def test_an_unreadable_project_does_not_stop_another_projects_events(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
         broken, good = directory / "broken.sqlite3", directory / "good.sqlite3"

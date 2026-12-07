@@ -49,7 +49,22 @@ class ControlEventTest(unittest.TestCase):
         [rerouted] = [row for row in logged(self.database) if row[2] == "rerouted"]
         self.assertEqual((rerouted[3], rerouted[6]), (controls.SOL, "to hard"))
 
-    def test_a_refused_reroute_logs_the_routing_change_it_kept_once(self):
+    def test_the_same_route_still_logs_restarted_for_a_new_worker(self):
+        old = self.start()
+        self.assertEqual(self.fleet("reroute", "7", "--route", controls.SOL)[0], 0)
+        [new] = self.leases()
+        self.assertNotEqual(new.session.dispatch, old.session.dispatch)
+        records = [row for row in logged(self.database) if row[2] in ("rerouted", "restarted")]
+        self.assertEqual([(row[2], row[5]) for row in records], [("restarted", new.session.dispatch)])
+
+    def test_a_cross_provider_reroute_is_attributed_to_the_successor(self):
+        self.start()
+        self.assertEqual(self.fleet("reroute", "7", "--route", controls.OPUS)[0], 0)
+        [new] = self.leases()
+        [event] = [row for row in logged(self.database) if row[2] == "rerouted"]
+        self.assertEqual(event[3:6], (controls.OPUS, "acct-claude", new.session.dispatch))
+
+    def test_a_refused_reroute_logs_only_when_a_later_restart_accepts_a_successor(self):
         for target in (("--tier", "hard"), ("--route", controls.OPUS)):
             with self.subTest(target=target):
                 self.setUp()
@@ -59,9 +74,11 @@ class ControlEventTest(unittest.TestCase):
                         self.assertNotEqual(self.fleet("reroute", "7", *target)[0], 0)
                 [lease] = self.leases()
                 self.assertEqual((lease.session.tier, lease.session.route)[target[0] == "--route"], target[1])
-                self.assertEqual(self.kinds()[(7, "coder", "rerouted")], 1)
-                self.fleet("restart", "7")
-                self.assertEqual(self.kinds()[(7, "coder", "rerouted")], 1)
+                self.assertEqual(self.kinds()[(7, "coder", "rerouted")], 0)
+                self.assertEqual(self.fleet("restart", "7")[0], 0)
+                [new] = self.leases()
+                records = [row for row in logged(self.database) if row[2] in ("rerouted", "restarted")]
+                self.assertEqual([(row[2], row[5]) for row in records], [("rerouted", new.session.dispatch)])
 
     def test_a_handoff_logs_handed_off_once(self):
         old = self.start()

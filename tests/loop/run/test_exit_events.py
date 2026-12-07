@@ -1,10 +1,14 @@
-from fleet.loop.run.custody import reconcile
+from time import time
+from unittest.mock import patch
+
+from fleet.loop.run.custody import reconcile, stop_confirmed
 from fleet.loop.run.harness import observe
 from fleet.store import open_project, seats
+from fleet.store.events import RETENTION, ProjectEvents
 from tests.store.test_events import logged
 
 from .support import MACHINE
-from .test_custody import EXITED, LIVE, CustodyCase
+from .test_custody import CAP_ONE, EXITED, LIVE, CustodyCase, StaleHandleOrca
 
 
 class ExitEventTest(CustodyCase):
@@ -46,6 +50,79 @@ class ExitEventTest(CustodyCase):
         observe(self.orca, self.project, lease, self.accounts, self.clock)
         observe(self.orca, self.project, lease, self.accounts, self.clock)
         self.assertEqual(self.exits(), [lease.session.dispatch])
+
+    def test_held_leases_log_scoped_exits_without_a_dead_projection(self):
+        cases = ({}, {"worker": {"state": "stopped"}}, {"terminalResource": {"releaseState": "released"}})
+        for issue, response in enumerate(cases, 1):
+            self.open_lease(age=60, issue=issue)
+            if response:
+                self.orca.harness[f"ctx_old_{issue}"] = response
+        self.reconcile()
+        self.reconcile()
+        self.assertCountEqual(self.exits(), ["ctx_old_1", "ctx_old_2", "ctx_old_3"])
+
+    def test_a_launch_pane_under_a_replacement_handle_has_not_exited(self):
+        orca = self.orcas["mac"] = StaleHandleOrca()
+        session = self.launch(7, orca=orca, machine=CAP_ONE | {"goal_first": ["codex"]})
+        with open_project(self.project.database) as store:
+            store.open_lease(7, "coder", repository=self.project.repository, stage="Coding", session=session)
+        [lease] = self.leases()
+        orca.harness[session.dispatch] = EXITED
+        observe(orca, self.project, lease, self.accounts, self.clock)
+        self.reconcile()
+        self.assertEqual(self.exits(), [])
+
+    def test_pruning_the_feed_does_not_repeat_a_held_workers_exit(self):
+        self.open_lease(age=60, issue=3)
+        [lease] = self.leases()
+        self.orca.harness[lease.session.dispatch] = EXITED
+        observe(self.orca, self.project, lease, self.accounts, self.clock)
+        self.reconcile()
+        self.assertEqual(self.exits(), [lease.session.dispatch])
+        ProjectEvents(self.project.database, self.project.repository).prune(time() + RETENTION + 1)
+        self.assertEqual(self.exits(), [])
+        observe(self.orca, self.project, lease, self.accounts, self.clock)
+        self.reconcile()
+        self.assertEqual(self.exits(), [])
+
+    def test_an_unconfirmed_retired_worker_can_exit_after_a_week_of_host_outage(self):
+        self.open_lease(age=60, issue=8)
+        with open_project(self.project.database) as store:
+            store.delete_lease(8, "coder")
+        with patch("fleet.loop.run.custody.time", return_value=time() + RETENTION + 5):
+            reconcile(self.orcas, self.accounts, MACHINE["accounts"], down=("mac",))
+            self.assertEqual(self.exits(), [])
+            self.reconcile()
+            self.reconcile()
+        self.assertEqual(self.exits(), ["ctx_old_8"])
+
+    def test_a_broken_project_cannot_prevent_a_healthy_project_exit(self):
+        broken = self.project.database.with_name("a-broken.sqlite3")
+        broken.write_bytes(b"not a database " * 100)
+        self.accounts.reservations(seats.serve, [broken, self.project.database])
+        self.open_lease(age=60, issue=9)
+        with open_project(self.project.database) as store:
+            store.delete_lease(9, "coder")
+        self.reconcile()
+        self.assertEqual(self.exits(), ["ctx_old_9"])
+
+    def test_an_event_write_failure_keeps_confirmed_seat_settlement_and_retries(self):
+        session = self.launch(10)
+        with open_project(self.project.database) as store:
+            store.open_lease(10, "coder", repository=self.project.repository, stage="Coding", session=session)
+            store._connection.execute(
+                "CREATE TRIGGER block_exits BEFORE INSERT ON events "
+                "WHEN NEW.kind = 'worker_exited' BEGIN SELECT RAISE(ABORT, 'blocked'); END")
+        self.assertTrue(stop_confirmed(self.orca, self.accounts, session.dispatch, session.terminal))
+        self.assertIn(session.dispatch, self.accounts.reservations(seats.exits))
+        self.assertNotIn(session.dispatch, self.accounts.reservations(seats.unresolved))
+        self.reconcile()
+        self.assertEqual(self.exits(), [])
+        with open_project(self.project.database) as store:
+            store._connection.execute("DROP TRIGGER block_exits")
+        self.reconcile()
+        self.reconcile()
+        self.assertEqual(self.exits(), [session.dispatch])
 
     def test_an_exit_retried_after_an_accounts_rollback_logs_once(self):
         session = self.launch(7)

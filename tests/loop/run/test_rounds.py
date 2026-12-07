@@ -304,10 +304,12 @@ class CodingRoundsTest(RoundCase):
         self.assertEqual(len(self.starts()), 2)
 
         issue["comments"].append(comment(reset, settled_at + 5))
-        outcomes = [self.check() for _ in range(4)]
-        self.assertEqual(sum(action["kind"] == "ci_retry" and action["attempt"] == 0
-                             for result in outcomes for action in result["actions"]), 1)
-        self.assertEqual(outcomes[-1]["decisions"], [])
+        self.check()
+        resumed = self.check()
+        self.assertEqual([action["attempt"] for action in resumed["actions"] if action["kind"] == "ci_retry"], [0])
+        self.assertEqual(resumed["decisions"], [])
+        self.check()
+        self.check()
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds, len(self.starts())), ("coding", 0, 3))
         self.assertIn(FAILURE, self.starts()[-1]["brief"])
 

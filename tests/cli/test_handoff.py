@@ -154,7 +154,7 @@ class HandoffTest(unittest.TestCase):
             first = self.coder()
             self.orca.fail_next("stop_worker", code="runtime_timeout")
             with patch.dict(os.environ, {"FLEET_DISPATCH_ID": "ctx_orchestrator"}):
-                self.assertEqual(self.handoff(dispatch=first.session.dispatch)[::2], (1, "fleet handoff: no free sessions\n"))
+                self.assertEqual(self.handoff(dispatch=first.session.dispatch)[::2], (75, "fleet handoff: waiting: no free sessions\n"))
         with open_project(self.database) as store:
             self.assertEqual([entry["base"] for entry in coder_sessions(store, 7)], ["1" * 40])
         self.assertEqual((len(self.live_workers()), self.leases()[0].session), (1, first.session))

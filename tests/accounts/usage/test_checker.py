@@ -50,7 +50,7 @@ def failing_list(failing_top, other="stale-token", other_updated=NOW - 3 * 3600,
             "usageMetadata": {"failureKind": failure_kind, "readingAccount": {"accountId": "idle"}},
         }
 
-    failure, idle = row("network", failure_updated), row(other, other_updated)
+    failure, idle = row("auth", failure_updated), row(other, other_updated)
     top, listed = (failure, idle) if failing_top else (idle, failure)
     return {"claude": {}, "rateLimits": {
         "claude": top, "inactiveClaudeAccounts": [{"accountId": "idle", "rateLimits": listed}],
@@ -201,10 +201,10 @@ class CheckerTest(TestCase):
         self.assertTrue(rows[IDLE].available, rows[IDLE].reason)
 
     def test_failed_claude_read_still_marks_the_account_unavailable_with_its_reason(self):
-        rows = check_claude(self.store, idle_failure="network")
+        rows = check_claude(self.store, idle_failure="auth")
         self.assertTrue(rows[ACTIVE].available)
         self.assertFalse(rows[IDLE].available)
-        self.assertEqual("usage read failed: network", rows[IDLE].reason)
+        self.assertEqual("usage read failed: auth", rows[IDLE].reason)
 
     def test_idle_reading_never_clears_a_sign_in_hold(self):
         check_claude(self.store)
@@ -275,7 +275,7 @@ class CheckerTest(TestCase):
                 row = check_claude(self.store, now=NOW + 60, data=failing_list(failing_top))[IDLE]
                 self.assertFalse(row.available)
                 self.assertTrue(row.stale)
-                self.assertEqual("usage read failed: network", row.reason)
+                self.assertEqual("usage read failed: auth", row.reason)
 
     def test_a_recent_idle_snapshot_replayed_after_its_last_reset_goes_stale(self):
         for used, first in ((100, "quota exhausted"), (40, None)):
@@ -320,10 +320,10 @@ class CheckerTest(TestCase):
         row = check_claude(self.store, now=NOW + 60, data=data)[IDLE]
         self.assertFalse(row.available)
         self.assertTrue(row.stale)
-        self.assertEqual("usage read failed: network", row.reason)
+        self.assertEqual("usage read failed: auth", row.reason)
         check_accounts(self.store, CLAUDE, read_host=lambda host: {}, now=NOW + 90)
         row = {row.key: row for row in self.store.list_accounts(now=NOW + 90)}[IDLE]
-        self.assertEqual("usage read failed: network", row.reason)
+        self.assertEqual("usage read failed: auth", row.reason)
         row = check_claude(self.store, now=NOW + 120)[IDLE]
         self.assertIsNone(row.failure)
         self.assertTrue(row.available, row.reason)

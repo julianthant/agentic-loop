@@ -236,15 +236,17 @@ class QuestionTest(LoopCase):
         self.assertEqual(self.admit(queued), ("ran", ["ctx_old_1"]))
         self.assertEqual(self.calls("send_text"), [])
 
-    def test_a_question_registration_failure_holds_only_its_sender(self):
+    def test_a_question_or_escalation_registration_failure_holds_only_its_sender(self):
         self.open_lease(age=60)
         self.open_lease(age=60, issue=2)
         first, second = self.leases()
         broken = SimpleNamespace(repository="example-org/broken", database=self.dir)
-        self.orca.inbox = [{"id": "msg_q", "type": "question", "subject": "#1: Merge?", "body": "#1: Merge?",
-                            "from_handle": first.session.terminal}]
-        self.assertEqual(self.admit(second, [broken, self.project]), ("ran", ["ctx_old_2"]))
-        self.assertEqual(self.admit(first, [broken, self.project]), (None, []))
+        for kind in ("question", "escalation"):
+            with self.subTest(kind=kind):
+                self.orca.inbox = [{"id": f"msg_{kind}", "type": kind, "subject": "#1: Merge?",
+                                    "body": "#1: Merge?", "from_handle": first.session.terminal}]
+                self.assertEqual(self.admit(second, [broken, self.project]), ("ran", ["ctx_old_2"]))
+                self.assertEqual(self.admit(first, [broken, self.project]), (None, []))
 
     def test_an_admitted_action_does_not_block_unrelated_mail_or_work(self):
         self.open_lease(age=60)

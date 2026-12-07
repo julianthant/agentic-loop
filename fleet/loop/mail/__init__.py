@@ -14,7 +14,7 @@ SUPERSEDES = ("The orchestrator's answer to your question follows. It replaces a
               "after Orca said your coordinator stopped: act on it and undo what it contradicts. Run fleet track "
               "now to set your card's stage and step back to the work you resume.")
 
-__all__ = ["ORCHESTRATOR_TAB", "check_mail", "sender_of", "sort_mail"]
+__all__ = ["ORCHESTRATOR_TAB", "QUESTION_TYPES", "check_mail", "sender_of", "sort_mail"]
 
 
 def _payload(message):

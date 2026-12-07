@@ -2,6 +2,7 @@ import ast
 from itertools import product
 from pathlib import Path
 from threading import Event, get_ident
+from time import monotonic, sleep
 from unittest.mock import patch
 
 from fleet.github.client import GitHubError
@@ -113,17 +114,18 @@ class VerdictReconciliationTest(VerdictCase):
         self.publication_read_alone_sees(f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n1. Another finding.")
 
     def test_a_ticket_with_a_public_verdict_never_reaches_seat_selection(self):
-        self.handed_off_green()
+        self.push()
         self.thread.append(trusted(READY))
-        pick = reviews.pick
-        with patch("fleet.loop.run.reviews.pick", side_effect=pick) as seat:
+        self.runs(run(conclusion="success"))
+        with patch("fleet.loop.run.reviews.pick", side_effect=reviews.pick) as seat:
             self.ticks()
         seat.assert_not_called()
         self.settled(state="push", fix_rounds=0)
         self.assertEqual(self.orcas["mac"].workers, [])
 
     def test_a_slow_reconciliation_read_neither_blocks_the_check_nor_frees_a_seat(self):
-        self.handed_off_green()
+        self.push()
+        self.runs(run(conclusion="success"))
         read, entered, release = reviews.read_ticket, Event(), Event()
 
         def slow(row, tiers):
@@ -134,7 +136,12 @@ class VerdictReconciliationTest(VerdictCase):
                 patch("fleet.loop.run.reviews.pick", side_effect=reviews.pick) as seat:
             self.loop.check(0)
             self.assertTrue(entered.wait(5))
-            self.assertEqual(self.jobs.state((REPO, "verdict", 1, "reviewer", SHA)), "running")
+            deadline = monotonic() + 5
+            while self.ticket().state != "ci_green" and monotonic() < deadline:
+                sleep(0.01)
+            self.loop.check(0)
+            self.assertEqual((self.ticket().state, self.jobs.state((REPO, "verdict", 1, "reviewer", SHA))),
+                             ("ci_green", "running"))
             seat.assert_not_called()
             release.set()
             self.jobs.wait(5)
@@ -214,7 +221,9 @@ class VerdictReconciliationTest(VerdictCase):
             return started
         with patch.object(orca, "start_worker", side_effect=start):
             self.handed_off_green()
-            self.check()
+            for _ in range(4):
+                if self.attempt() is None:
+                    self.check()
         self.assertEqual(self.attempt().phase, "starting")
         [worker] = orca.workers
         [issued] = orca.starts

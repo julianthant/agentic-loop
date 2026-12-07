@@ -2,6 +2,7 @@ import io
 import json
 import os
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from threading import Thread
 from unittest.mock import patch
 
@@ -262,7 +263,7 @@ class CodingRoundsTest(RoundCase):
         self.assertEqual((self.ticket().state, len(self.leases()), self.starts()), ("ci_pending", 1, []))
         self.assertEqual(self.reports, [])
 
-    def test_three_red_rounds_create_one_decision_and_no_fourth_coder(self):
+    def stop_at_three_red_rounds(self):
         owner = None
         for index in range(1, 4):
             sha = str(index) * 40
@@ -276,6 +277,37 @@ class CodingRoundsTest(RoundCase):
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_failed", 3))
         self.assertEqual((self.leases(), len(self.starts())), ([], 2))
         self.assertEqual([entry["reason"] for entry in result["decisions"]], ["stuck: 3 red CI rounds"])
+
+    def test_three_red_rounds_create_one_decision_and_no_fourth_coder(self):
+        self.stop_at_three_red_rounds()
+
+    def test_later_trusted_ci_ruling_starts_one_retry_and_clears_the_decision(self):
+        self.stop_at_three_red_rounds()
+        issue = self.tracking.rows[0]
+        settled_at = int(self.ticket().updated_at)
+        reset = "Ruling: retry after correcting the CI environment\nResets: CI count"
+        def comment(body, at, author="OWNER"):
+            return {"body": body, "author_association": author,
+                    "created_at": datetime.fromtimestamp(at, timezone.utc).isoformat()}
+
+        issue["comments"] = [
+            comment(reset, settled_at - 1),
+            comment(reset, settled_at + 1, "NONE"),
+            comment("Ruling: retry when ready", settled_at + 2),
+            comment("Ruling: reset FIX rounds\nResets: FIX count", settled_at + 3),
+            comment("Ruling: retry when ready\nScope only\nResets: CI count", settled_at + 4),
+        ]
+        self.clock.now = settled_at + 6
+        self.check()
+        self.assertEqual([item["reason"] for item in self.check()["decisions"]], ["stuck: 3 red CI rounds"])
+        self.assertEqual(len(self.starts()), 2)
+
+        issue["comments"].append(comment(reset, settled_at + 5))
+        outcomes = [self.check() for _ in range(4)]
+        self.assertEqual(sum(action["kind"] == "ci_retry" and action["attempt"] == 0
+                             for result in outcomes for action in result["actions"]), 1)
+        self.assertEqual(outcomes[-1]["decisions"], [])
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds, len(self.starts())), ("coding", 0, 3))
 
     def test_done_refuses_unrecorded_sha_and_nonremote_head(self):
         self.assertEqual(self.invoke("--pushed", SHA)[0], 1)

@@ -4,11 +4,12 @@ from threading import Event, Timer
 from unittest.mock import patch
 
 from fleet.loop.run import Project, questions
+from fleet.loop.run.actions import Seat, launch_worker
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers
 from fleet.orca import OrcaError
 from fleet.store.accounts import AccountsStoreError
 from fleet.store import Decision, DecisionsStore, LeaseSession, StoreError, open_project
-from tests.loop.run.support import ROUTE, AskerCase, drain_relays
+from tests.loop.run.support import MACHINE, ROUTE, AskerCase, drain_relays
 from tests.loop.run.test_isolation import question, reply, until
 
 OTHER = "example-org/other-app"
@@ -45,6 +46,26 @@ class HandoverTest(AskerCase):
 
     def park_first_project(self):
         return self.park_on(questions, "open_project", lambda path, *rest, **_: path == self.project.database)
+
+    def test_a_lease_free_planners_question_and_failed_report_are_forwarded(self):
+        planner = launch_worker(
+            self.orca, self.accounts, MACHINE, Seat("mac", "acct-mac", ROUTE, "normal"),
+            run="run_fleet", worktree=str(self.project.root), brief="Plan the ticket.",
+            title="planner", request="fleet:example-org/example-app#1:planner",
+        )
+        self.orca.inbox = [
+            question("msg_plan", f"dispatch:{planner.dispatch}"),
+            {"id": "msg_plan_failed", "type": "worker_done", "from_handle": planner.terminal,
+             "payload": {"outcome": "failed"}, "body": "The draft could not be saved."},
+        ]
+        self.poll()
+        drain_relays()
+
+        self.assertNotIn(planner.dispatch, {lease.session.dispatch for lease in self.leases()})
+        self.assertEqual({row.message_id: row.kind for row in self.decisions.list_decisions()},
+                         {"msg_plan": "question", "msg_plan_failed": "failed report"})
+        self.assertEqual(len(self.calls("send_mail")), 2)
+        self.assertEqual(self.decisions.journaled(), [])
 
     def test_an_intake_failure_still_relays_a_durable_answer(self):
         self.ask(self.second.session.dispatch, "msg_b", answer="Rebase first.")

@@ -3,14 +3,16 @@
 from functools import partial
 from pathlib import Path
 
+from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run import actions, landing, parking, settlement
 from fleet.loop.run.advisor import advisor_lock
-from fleet.loop.run.custody import stop_confirmed, stop_reserved_worker
+from fleet.loop.run.custody import replacement_lock, stop_confirmed, stop_reserved_worker
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.orca import OrcaError
 from fleet.store import lease_occupied, open_project
+from fleet.store.errors import StoreError
 from fleet.store.tickets import moved
 from fleet.store.verdicts import VERDICT_STAGE
 
@@ -118,7 +120,32 @@ def check_ci(loop, project, state):
         if current != run:
             return
     with open_project(project.database) as store:
-        store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed", notes=notes, blocked=blocked)
+        green = store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed", notes=notes,
+                                      blocked=blocked) and conclusion == "success"
+        current = green and store.ticket_round(*state.key)
+    if current:
+        reconcile_round(loop, project, current)
+
+
+def reconcile_round(loop, project, state):
+    outcome = "skipped"
+    try:
+        with replacement_lock(project.database, state.issue, "reviewer", blocking=False):
+            fresh = loop.tracking.fresh_issue(*state.key)
+            ticket, _ = read_ticket(fresh, loop.machine["tiers"])
+            if ticket.open and not held_or_nonwork(ticket):
+                outcome = settlement.reconcile(loop.tracking, project.database, state, loop.clock(),
+                                               comments=fresh.get("comments") or [])
+    except BlockingIOError:
+        return
+    except (GitHubError, StoreError, TrackingError) as error:
+        outcome = "error"
+        loop.log(f"fleet loop: #{state.issue} verdict reconciliation: {error}")
+    loop.verdicts[state.key] = (state, outcome)
+
+
+def reconciled(loop, state):
+    return loop.verdicts.get(state.key) == (state, "none")
 
 
 def failed_jobs(tracking, repo, sha, run):

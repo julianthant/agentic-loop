@@ -304,7 +304,7 @@ class Loop:
             lease = leases_by_key.get((action.issue, action.role))
             record = {"repository": project.repository, "issue": action.issue, "role": action.role,
                       "kind": action.kind, "attempt": action.attempt, "tier": action.tier}
-            if action.kind == "review" and lease is None and not reviews.reconciled(self, states[action.issue]):
+            if action.kind == "review" and lease is None and not rounds.reconciled(self, states[action.issue]):
                 records.append({**record, "state": "waiting: verdict reconciliation"})
                 continue
             state = dispatch_action(self, project, action, infos[action.issue], lease, seats, accounts, now, record,

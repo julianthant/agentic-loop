@@ -4,7 +4,6 @@ from functools import partial
 
 from fleet.accounts.pick import pick_seat
 from fleet.config.machine import orca_account
-from fleet.github.client import GitHubError
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import trusted
 from fleet.loop.run import actions, rounds, settlement
@@ -12,12 +11,11 @@ from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import reviewer_brief
 from fleet.loop.run.custody import (exited, note_worker_refusal, recover_start, replacement_lock, saved_intent,
                                     stop_confirmed, stop_reserved_worker, worker_request, worker_start_key)
-from fleet.loop.run.inputs import TrackingError, read_ticket
+from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
 from fleet.orca.worker_environment import lease_environment
 from fleet.store import open_project, seats
-from fleet.store.errors import StoreError
 from fleet.store.tickets import PUBLISHING
 from fleet.store.verdicts import VERDICT_STAGE, legacy_verdicts
 
@@ -224,34 +222,13 @@ def settle_verdicts(loop, project, leases):
                          partial(reconcile_start, loop, project, issue))
     for state in waiting:
         loop.jobs.submit((project.repository, "verdict", state.issue, "reviewer", state.head_sha),
-                         partial(reconcile_round, loop, project, state))
+                         partial(rounds.reconcile_round, loop, project, state))
     down = loop._down()
     for lease in leases:
         if lease.role == "reviewer" and lease.stage == VERDICT_STAGE and lease.session.host in loop.orcas \
                 and lease.session.host not in down:
             loop.jobs.submit((project.repository, "verdict stop", lease.issue, "reviewer", lease.session.dispatch),
                              partial(finish, loop, project, lease))
-
-
-def reconcile_round(loop, project, state):
-    outcome = "skipped"
-    try:
-        with replacement_lock(project.database, state.issue, "reviewer", blocking=False):
-            fresh = loop.tracking.fresh_issue(*state.key)
-            ticket, _ = read_ticket(fresh, loop.machine["tiers"])
-            if ticket.open and not held_or_nonwork(ticket):
-                outcome = settlement.reconcile(loop.tracking, project.database, state, loop.clock(),
-                                               comments=fresh.get("comments") or [])
-    except BlockingIOError:
-        return
-    except (GitHubError, StoreError, TrackingError) as error:
-        outcome = "error"
-        loop.log(f"fleet loop: #{state.issue} verdict reconciliation: {error}")
-    loop.verdicts[state.key] = (state, outcome)
-
-
-def reconciled(loop, state):
-    return loop.verdicts.get(state.key) == (state, "none")
 
 
 def finish(loop, project, lease):

@@ -1,8 +1,7 @@
-"""fleet verdict: the reviewer posts and records its verdict and ends its session."""
+"""fleet verdict: submit a review verdict or an advisor diagnosis."""
 
 import os
 import sys
-from types import SimpleNamespace
 from pathlib import Path
 
 from fleet.cli.lease import _issue_number
@@ -10,13 +9,11 @@ from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.github.client import GitHub, GitHubError
 from fleet.loop.escalation import escalations, trusted
 from fleet.loop.run.advisor import advisor_lock
-from fleet.loop.run.settlement import posted
 from fleet.orca import Orca, OrcaError
-from fleet.store.verdicts import verdict_body
 
 
 def add_parser(verbs):
-    parser = verbs.add_parser("verdict", help="post the review verdict, report it to the coder and end the lease")
+    parser = verbs.add_parser("verdict", help="submit a review verdict or advisor diagnosis")
     parser.add_argument("verdict", choices=("PUSH", "FIX", "DIAGNOSIS"))
     parser.add_argument("--round", type=_issue_number, help="the Escalation round named in the advisor request")
     parser.add_argument("--body-file", type=Path, required=True, help="the findings, posted under the verdict line")
@@ -49,7 +46,7 @@ def deliver(repo, number, verdict, findings, owner, *, round_no=None):
     issue = api("issues", repo=repo, number=number)["data"]
     leases = {row["role"]: row for row in issue.get("leases") or []}
     if verdict != "DIAGNOSIS":
-        return deliver_review(repo, number, verdict, findings, owner, leases)
+        return deliver_review(repo, number, verdict, findings, owner, leases, issue.get("comments") or [])
     mine = leases.get("advisor")
     if mine is None:
         print(f"#{number} has no advisor lease: its diagnosis was already delivered")
@@ -75,42 +72,39 @@ def deliver(repo, number, verdict, findings, owner, *, round_no=None):
     return 0
 
 
-def deliver_review(repo, number, verdict, findings, owner, leases):
+def deliver_review(repo, number, verdict, findings, owner, leases, comments):
     mine = leases.get("reviewer")
+    if mine and {key: mine["session"][key] for key in owner} != owner:
+        return fail(f"this session does not hold the reviewer lease for #{number}")
     body = {"action": "verdict", "role": "reviewer", **owner, "verdict": verdict, "findings": findings,
             "log": {"kind": "verdict_posted", "text": f"REVIEW VERDICT: {verdict}"}}
-    if mine and {key: mine["session"][key] for key in owner} == owner:
+    if mine:
         if not mine["commit"]:
             return fail(f"the reviewer lease for #{number} names no commit")
         body.update(commit=mine["commit"], log={"kind": "verdict_posted", "text": f"REVIEW VERDICT: {verdict} {mine['commit']}"})
     try:
         stored = api("leases", body, repo=repo, number=number)
     except TrackingError as error:
-        if mine is None and "HTTP 404" in str(error):
+        if mine is None and leases.get("coder") and "HTTP 404" in str(error):
             print(f"#{number} has no reviewer lease: its verdict was already delivered")
             return 0
         raise
+    if stored.get("legacy"):
+        heading = f"REVIEW VERDICT: {verdict} {mine['commit']}"
+        existing = next((c for c in trusted(comments) if c["body"].split("\n", 1)[0].strip() == heading), None)
+        url = existing.get("html_url") if existing else GitHub().comment(
+            repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}")
+        if coder := leases.get("coder"):
+            Orca(timeout=10).send_text(coder["session"]["terminal"], f"{heading} for #{number}: {url}")
+        api("leases", {"action": "delete", "role": "reviewer", **owner, "log": body["log"]}, repo=repo, number=number)
+        print(url)
+        return 0
     if not stored["accepted"]:
         return fail(f"the reviewer lease for #{number} reviews {(stored.get('reviewed') or '')[:7]}, not "
                     f"{(stored['sha'] or '')[:7]}: the verdict was kept as evidence only")
-    text = verdict_body(SimpleNamespace(**stored))
-    url = stored["url"]
-    if not url:
-        url = posted(api("issues", repo=repo, number=number)["data"].get("comments") or [], text)
-        url = url or GitHub().comment(repo, number, text)
-        api("leases", {"action": "published", "role": "reviewer", **owner, "commit": stored["sha"], "url": url},
-            repo=repo, number=number)
     if (stored["verdict"], stored["findings"]) != (verdict, findings):
         print(f"{stored['sha'][:7]} already has the recorded verdict {stored['verdict']}; it was kept")
-    if coder := leases.get("coder"):
-        try:
-            Orca(timeout=10).send_mail(
-                to=coder["session"]["terminal"], kind="status", subject=f"REVIEW VERDICT: {stored['verdict']} for #{number}",
-                body=url, request=f"fleet:{repo}#{number}:verdict:{stored['sha']}:{coder['session']['dispatch']}")
-        except OrcaError as error:
-            print(f"could not notify the coder: {error}", file=sys.stderr)
-    print(url, flush=True)
-    Orca(timeout=10).close_terminal(owner["terminal"])
+    print(stored["url"] or f"Recorded {stored['verdict']} for {stored['sha'][:7]}. Fleet will publish it.")
     return 0
 
 

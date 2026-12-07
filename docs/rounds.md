@@ -21,37 +21,32 @@ their coder lease until the coder explicitly hands off the round.
 ## Loop-routed review
 
 Green task CI on the handed-off head starts one reviewer in the saved
-worktree on the same host. The reviewer's model differs from the last coder's
+worktree on the same host once the coder lease is gone. The reviewer's model differs from the last coder's
 model unless no other seat is free, which is the same-model fallback. A UI ticket
 skips review: green CI marks it ready to land. The reviewer finishes with
-`fleet verdict PUSH|FIX --body-file <file>`, which records the verdict, posts it
-and ends the reviewer session.
+`fleet verdict PUSH|FIX --body-file <file>` to record the verdict. The loop
+publishes it and retires the reviewer.
 
 ### Review attempts
 
-Each ticket has at most one unsettled review attempt. The project store keeps its
-head, the Orca request key, its owner (the coder's `fleet review` or the loop),
-the outgoing reviewer it replaces, and whether a reviewer is bound to it. Both
-paths claim the attempt before launching and bind the reviewer lease to it in
-the same write. A retry adopts the attempt and replays its request, so a start
-whose reply was lost binds the worker Orca already started. A proven refusal
-releases only its own attempt. An attempt whose start may still be live survives
-coder replacement, deletion and handoff, and `fleet done` waits for it. A delayed
-caller whose attempt was replaced cannot bind its worker; it stops it instead.
+The loop claims a review after discovery. Before reserving the start, it checks
+the same round and request and any outgoing reviewer, then marks the attempt
+as starting. The store checks lease ownership at that point and again at bind.
+A refused start releases its claim. An uncertain start retries the same request
+to recover the worker Orca already started. Coder-started `fleet review` uses
+the coder's active lease and its existing review workflow.
 
 ### Verdicts
 
 Fleet keeps one canonical verdict per SHA, accepted only from the reviewer lease
 reviewing that SHA. It stores the reviewer, the attempt, the tier and the findings.
 A submission for any other SHA is kept as evidence and never settles that SHA. A
-retry by the same reviewer returns the canonical verdict, also after retirement
-and without a branch lookup, and only that verdict is ever posted. Before the
-first acceptance, trusted `REVIEW VERDICT` comments for the SHA from older Fleet
-versions are adopted with their findings and URL; comments that disagree hold the
-round for a decision. The canonical verdict is committed before it is posted. If
-the reviewer dies before posting, the loop posts it after the reviewer stops,
-reusing a matching comment that already landed. A coder that still holds its lease
-gets one Orca mail per verdict; a failed mail never blocks recording.
+retry by the same reviewer returns the canonical verdict, including after
+retirement. The loop claims publication and saves the comment URL. If a reply
+is lost, later ticks look for the complete verdict in trusted comments before
+routing. A matching comment can settle publication without another POST. A
+completed legacy verdict already on the issue can settle the same head at CI
+handoff. Conflicting comments hold that round for a decision.
 
 ### Settlement
 

@@ -7,7 +7,7 @@ from fleet.cli import main
 from fleet.cli.track import api
 from fleet.store import LeaseSession, open_project
 
-from .support import MACHINE, REPO, ROUTE
+from .support import MACHINE, REPO
 from .test_rounds import SHA, RoundCase, run
 
 OTHER = "codex/gpt-astra/medium"
@@ -68,13 +68,6 @@ class ReviewCase(RoundCase):
         return code, output.getvalue(), github, orca
 
 
-    def claim(self, owner=("ctx_old_1", "term_old_1"), request="fleet:coder-review", commit=SHA, action="claim"):
-        body = {"commit": commit} if action == "claim" else {}
-        with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
-            return api("leases", {"action": action, "role": "coder", "dispatch": owner[0], "terminal": owner[1],
-                                  "request": request, **body}, repo=REPO, number=1)
-
-
 class ReviewRoundsTest(ReviewCase):
     def test_green_head_starts_exactly_one_reviewer_on_another_model(self):
         self.green()
@@ -113,8 +106,12 @@ class ReviewRoundsTest(ReviewCase):
         self.assertEqual(self.recorded(), [])
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds, self.coders()), ("reviewing", 0, []))
 
-    def test_a_coder_review_claim_blocks_the_handoff_so_the_loop_never_seats(self):
-        self.assertTrue(self.claim()["admitted"])
+    def test_a_legacy_reviewer_keeps_its_lease_and_blocks_the_coder_handoff(self):
+        session = LeaseSession("ctx_legacy", "term_legacy", "mac", "acct-mac", OTHER, "normal")
+        with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
+            api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": SHA,
+                           "session": session.__dict__,
+                           "spawned_by": {"dispatch": "ctx_old_1", "terminal": "term_old_1"}}, repo=REPO, number=1)
         self.progress.write_text(SHA, encoding="utf-8")
         code, output = self.invoke("--pushed", SHA)
         self.assertEqual(code, 1, output)
@@ -122,16 +119,23 @@ class ReviewRoundsTest(ReviewCase):
         self.runs(run(conclusion="success"))
         for _ in range(3):
             self.check()
-        self.assertEqual((self.reviewers(), [lease.role for lease in self.leases()]), ([], ["coder"]))
+        self.assertEqual(self.reviewers(), [])
+        self.assertEqual(self.reviewer().session, session)
+        self.assertEqual(self.verdict("PUSH"), {"legacy": True})
+        self.assertEqual(self.recorded(), [])
 
-    def test_a_loop_review_claim_refuses_a_coder_started_review(self):
-        self.green()
-        session = LeaseSession("ctx_late", "term_late", "mac", "acct-mac", ROUTE, "normal")
+    def test_the_loop_does_not_claim_a_green_round_while_a_coder_is_leased(self):
+        self.push()
+        self.runs(run(conclusion="success"))
+        self.check()
+        self.assertEqual(self.ticket().state, "ci_green")
+        self.open_lease(age=0)
+        self.check()
         with open_project(self.project.database) as store:
-            store.open_lease(1, "coder", repository=REPO, stage="Reviewing", session=session)
-        reply = self.claim(("ctx_late", "term_late"))
-        self.assertEqual((reply["admitted"], reply["attempt"]["owner"], reply["attempt"]["phase"]),
-                         (False, "loop", "bound"))
+            self.assertIsNone(store.review_attempt(1))
+            store.delete_lease(1, "coder")
+        self.assertEqual(self.reviewers(), [])
+        self.check()
         self.assertEqual(len(self.reviewers()), 1)
 
     def test_third_fix_round_raises_needs_a_decision(self):
@@ -148,19 +152,22 @@ class ReviewRoundsTest(ReviewCase):
 
     def test_remote_verdict_over_tracking_records_routes_and_ends_the_session(self):
         self.green()
-        terminal = self.reviewer().session.terminal
+        session = self.reviewer().session
         code, output, github, orca = self.remote_verdict("FIX")
         self.assertEqual(code, 0, output)
-        [(_, posted)] = [call.args[1:] for call in github.return_value.comment.call_args_list]
-        self.assertTrue(posted.startswith(f"REVIEW VERDICT: FIX {SHA}"))
-        orca.return_value.close_terminal.assert_called_once_with(terminal)
+        self.assertIn("Fleet will publish it", output)
+        github.return_value.comment.assert_not_called()
+        orca.return_value.close_terminal.assert_not_called()
         orca.return_value.send_text.assert_not_called()
+        orca.return_value.send_mail.assert_not_called()
         self.assertEqual([tuple(row) for row in self.recorded()], [(SHA, "FIX", FINDING)])
         self.assertEqual([(lease.role, lease.stage) for lease in self.leases()], [("reviewer", "Verdict")])
         self.check()
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
         self.assertEqual((self.leases(), self.coders()), ([], []))
-        self.comment.assert_not_called()
+        self.assertEqual(self.orcas["mac"].workers[0]["dispatchId"], session.dispatch)
+        self.assertEqual(self.orcas["mac"].workers[0]["state"], "stopped")
+        self.comment.assert_called_once_with(REPO, 1, f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}")
 
     def test_repeated_verdict_for_the_same_sha_records_and_routes_once(self):
         self.green()

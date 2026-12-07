@@ -67,8 +67,12 @@ class ReviewVerdictTest(ReviewCase):
         session = LeaseSession("ctx_legacy", "term_legacy", "mac", "acct-mac", OTHER, "normal")
         with open_project(self.project.database) as store:
             store.open_lease(1, "reviewer", repository=REPO, stage="Reviewing", session=session, commit=SHA)
-        self.verdict("FIX")
-        self.check()
+        code, output, github, orca = self.remote_verdict("FIX")
+        self.assertEqual(code, 0, output)
+        [(_, _, body)] = [call.args for call in github.return_value.comment.call_args_list]
+        self.tracking.rows[0]["comments"] = [{"body": body, "author_association": "OWNER", "html_url": output.strip()}]
+        orca.return_value.send_text.assert_called_once()
+        self.assertEqual([lease.role for lease in self.leases()], ["coder"])
         self.push()
         self.runs(run(conclusion="success"))
         for _ in range(3):
@@ -159,14 +163,12 @@ class ReviewVerdictTest(ReviewCase):
                 if verb in ("send_mail", "send_text") and "use the saved value" in call.get("body", call.get("text", ""))}
 
     def test_an_answer_committed_before_reviewer_retirement_reaches_the_successor(self):
-        self.green()
-        old = self.reviewer().session
+        old = LeaseSession("ctx_legacy", "term_legacy", "mac", "acct-mac", OTHER, "normal")
+        with open_project(self.project.database) as store:
+            store.open_lease(1, "reviewer", repository=REPO, stage="Reviewing", session=old, commit=SHA)
         self.answered("reviewer", old.dispatch, "ask:7")
         new = LeaseSession("ctx_next", "term_next", "mac", "acct-mac", OTHER, "normal")
-        with open_project(self.project.database) as store:
-            store.claim_loop_review(self.ticket(), "fleet:replace", old)
-        self.replace("reviewer", old, new, stage="Reviewing", commit=SHA, author_route=ROUTE, previously=0,
-                     attempt="fleet:replace")
+        self.replace("reviewer", old, new, stage="Reviewing", commit=SHA, author_route=ROUTE, previously=0)
         self.assertEqual(self.delivered_to(), {"term_next"})
 
     def test_an_advisor_replacement_delivers_the_pending_answer_to_the_new_advisor(self):

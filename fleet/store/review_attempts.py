@@ -8,7 +8,7 @@ ATTEMPTS_SCHEMA = (
         owner TEXT NOT NULL CHECK (owner IN ('coder', 'loop')),
         expected TEXT,
         dispatch TEXT,
-        phase TEXT NOT NULL CHECK (phase IN ('claimed', 'bound'))
+        phase TEXT NOT NULL CHECK (phase IN ('claimed', 'starting', 'bound'))
     )""",
     "DROP TRIGGER IF EXISTS release_review_claims",
     """CREATE TRIGGER IF NOT EXISTS settle_review_attempts AFTER DELETE ON leases
@@ -20,14 +20,24 @@ ATTEMPTS_SCHEMA = (
 
 
 def migrate_attempts(connection):
+    table = connection.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'review_attempts'").fetchone()
+    upgrade = table and "'starting'" not in table["sql"]
+    if upgrade:
+        connection.execute("DROP TRIGGER IF EXISTS settle_review_attempts")
+        connection.execute("ALTER TABLE review_attempts RENAME TO review_attempts_v1")
     for statement in ATTEMPTS_SCHEMA:
         connection.execute(statement)
+    if upgrade:
+        connection.execute(
+            "INSERT INTO review_attempts SELECT issue, sha, request, owner, expected, dispatch, "
+            "CASE phase WHEN 'claimed' THEN 'starting' ELSE phase END FROM review_attempts_v1 WHERE owner = 'loop'")
+        connection.execute("DROP TABLE review_attempts_v1")
     if connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'review_claims'").fetchone():
         connection.execute(
             """INSERT OR IGNORE INTO review_attempts
-               SELECT claims.issue, claims.sha, 'legacy:' || claims.owner || ':' || claims.sha,
-                      CASE WHEN claims.owner = 'loop' THEN 'loop' ELSE 'coder' END, NULL, leases.dispatch, 'bound'
-               FROM review_claims AS claims JOIN leases ON leases.issue = claims.issue AND leases.role = 'reviewer'""")
+               SELECT claims.issue, claims.sha, 'legacy:loop:' || claims.sha, 'loop', NULL, leases.dispatch, 'bound'
+               FROM review_claims AS claims JOIN leases ON leases.issue = claims.issue AND leases.role = 'reviewer'
+               WHERE claims.owner = 'loop'""")
         connection.execute("DROP TABLE review_claims")
 
 
@@ -47,40 +57,28 @@ class ReviewAttempts:
         row = self._connection.execute("SELECT * FROM review_attempts WHERE issue = ?", (issue,)).fetchone()
         return ReviewAttempt(**row) if row else None
 
-    def _claim_attempt(self, issue, sha, request, owner, expected=None):
+    def _claim_attempt(self, issue, sha, request, expected):
         current = self.review_attempt(issue)
-        if current is not None:
-            if current.phase == "claimed" and (current.owner, current.sha) == (owner, sha):
-                self._connection.execute("UPDATE review_attempts SET expected = ? WHERE issue = ?", (expected, issue))
-                return self.review_attempt(issue)
-            if not (current.phase == "bound" and expected is not None and current.dispatch == expected):
-                return None
-        elif expected is None and self._connection.execute(
-                "SELECT 1 FROM leases WHERE issue = ? AND role = 'reviewer'", (issue,)).fetchone():
+        if current is not None and current.phase == "starting":
+            return current if (current.sha, current.request, current.expected) == (sha, request, expected) else None
+        if current is not None and current.phase == "bound" and current.dispatch != expected:
             return None
-        self._connection.execute("INSERT OR REPLACE INTO review_attempts VALUES (?, ?, ?, ?, ?, NULL, 'claimed')",
-                                 (issue, sha, request, owner, expected))
+        self._connection.execute("INSERT OR REPLACE INTO review_attempts VALUES (?, ?, ?, 'loop', ?, NULL, 'claimed')",
+                                 (issue, sha, request, expected))
         return self.review_attempt(issue)
 
-    def claim_coder_review(self, issue, sha, request, *, dispatch, terminal, expected=None):
-        with self._transaction(immediate=True):
-            with self.owned_lease(issue, "coder", dispatch=dispatch, terminal=terminal):
-                pass
-            if expected is not None and not self._connection.execute(
-                    "SELECT 1 FROM leases WHERE issue = ? AND role = 'reviewer' AND dispatch = ?",
-                    (issue, expected)).fetchone():
-                return None
-            return self._claim_attempt(issue, sha, request, "coder", expected)
+    def _admit_attempt(self, issue, sha, request, expected):
+        return self._connection.execute(
+            "UPDATE review_attempts SET phase = 'starting' WHERE issue = ? AND sha = ? AND request = ? "
+            "AND expected IS ? AND phase IN ('claimed', 'starting')", (issue, sha, request, expected)).rowcount == 1
 
-    def release_attempt(self, issue, request):
+    def release_attempt(self, issue, request, *, settled=False):
         with self._transaction(immediate=True):
             return self._connection.execute(
-                "DELETE FROM review_attempts WHERE issue = ? AND request = ? AND phase = 'claimed'",
-                (issue, request)).rowcount == 1
+                "DELETE FROM review_attempts WHERE issue = ? AND request = ? AND "
+                "(phase = 'claimed' OR (phase = 'starting' AND ?))", (issue, request, settled)).rowcount == 1
 
     def bind_attempt(self, issue, request, sha, dispatch):
-        if request is None:
-            return self.review_attempt(issue) is None
         return self._connection.execute(
             "UPDATE review_attempts SET phase = 'bound', dispatch = ? WHERE issue = ? AND request = ? AND sha = ? "
-            "AND phase = 'claimed'", (dispatch, issue, request, sha)).rowcount == 1
+            "AND phase = 'starting'", (dispatch, issue, request, sha)).rowcount == 1

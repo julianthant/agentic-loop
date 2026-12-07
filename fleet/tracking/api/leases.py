@@ -11,8 +11,6 @@ from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSessio
 from fleet.store.authors import COMMIT
 from fleet.store.events import checked
 from fleet.store.tickets import RoundConflict
-from fleet.store.verdicts import VerdictConflict, legacy_verdicts
-from fleet.loop.escalation import trusted
 
 from .state import APIError, stable_lease
 
@@ -32,9 +30,6 @@ OPERATIONS = {
     "asked": OWNER_FIELDS | {"question", "sent"},
     "done": OWNER_FIELDS | {"branch", "worktree"},
     "verdict": OWNER_FIELDS | {"verdict", "findings", "log"},
-    "published": OWNER_FIELDS | {"commit", "url"},
-    "claim": OWNER_FIELDS | {"commit", "request"},
-    "unclaim": OWNER_FIELDS | {"request"},
 }
 FINDINGS_LIMIT = 65536
 PENDING_QUESTION = "ask:"
@@ -55,10 +50,6 @@ def lease_arguments(body):
         optional |= {"stage", "commit", "author_route", "previously"}
     if role == "reviewer" and action in {"open", "replace"}:
         optional |= {"legacy_base", "same_model_fallback"}
-    if role == "reviewer" and action in {"open", "replace"}:
-        optional.add("attempt")
-    if action == "claim":
-        optional.add("expected")
     if action == "verdict":
         optional.add("commit")
     if role == "advisor" and action == "replace":
@@ -71,17 +62,6 @@ def lease_arguments(body):
         raise APIError(400, "Unexpected or missing lease fields")
     if "same_model_fallback" in body and type(body["same_model_fallback"]) is not bool:
         raise APIError(400, "Expected a boolean same_model_fallback")
-    if action == "claim" and (role != "coder" or not isinstance(body["commit"], str)
-                              or not COMMIT.fullmatch(body["commit"])):
-        raise APIError(400, "Expected the coder session and a full commit SHA to claim its review")
-    for key in ("request", "attempt", "expected"):
-        if key in body:
-            require_text(body[key], key)
-    if action == "unclaim" and role != "coder":
-        raise APIError(400, "Expected the coder session to release its review attempt")
-    if action == "published" and (role != "reviewer" or not COMMIT.fullmatch(str(body["commit"]))
-                                  or not str(body["url"]).startswith("https://")):
-        raise APIError(400, "Expected the reviewer session, a full commit SHA and the comment URL")
     if action == "verdict" and (role != "reviewer" or body["verdict"] not in ("PUSH", "FIX")
                                 or "commit" in body and not COMMIT.fullmatch(str(body["commit"]))
                                 or not isinstance(body["findings"], str) or not body["findings"].strip()
@@ -172,20 +152,13 @@ def write_lease(tracking, repo, number, body):
     if action == "done":
         validate_round_head(tracking, repo, number, body)
     with tracking.lease_locks[repo]:
-        if action == "verdict":
-            with open_project(project.database) as store:
-                replay = store.replay_verdict(repo, number, body.get("commit"), dispatch=body["dispatch"],
-                                              terminal=body["terminal"])
-            if replay:
-                return replay
-            body["legacy"] = legacy_comments(tracking, repo, number, body.get("commit"))
         with open_project(project.database) as store:
             try:
                 result = apply_lease(store, repo, number, role, action, body)
             except LeaseNotFound as error:
                 if action != "delete":
                     raise APIError(404, "Unknown lease") from error
-            except (SessionMismatch, LeaseExists, AuthorMismatch, VerdictConflict) as error:
+            except (SessionMismatch, LeaseExists, AuthorMismatch) as error:
                 raise APIError(409, str(error)) from error
             rows = [asdict(lease) for lease in store.list_leases()]
         tracking.events.publish(
@@ -193,28 +166,15 @@ def write_lease(tracking, repo, number, body):
         )
     if action == "ask":
         return {"question": body["question"], "open": result}
-    if action in {"claim", "unclaim"}:
-        return result
     if action == "verdict":
-        if result["accepted"] and tracking.accounts is not None:
+        if result.get("accepted") and tracking.accounts is not None:
             tracking.accounts.request_check("loop")
-        return result
-    if action == "published":
         return result
     if action == "done":
         if tracking.accounts is not None:
             tracking.accounts.request_check("loop")
         return {"completed": True}
     return next((row for row in rows if row["issue"] == number and row["role"] == role), None)
-
-
-def legacy_comments(tracking, repo, number, commit):
-    if not commit:
-        return ()
-    sample = tracking.issue(repo, number, fresh=True)
-    if sample.get("stale") or not isinstance(sample.get("data"), dict):
-        raise APIError(503, "Ticket comments unavailable")
-    return legacy_verdicts(trusted(sample["data"].get("comments") or []), commit)
 
 
 def validate_round_head(tracking, repo, number, body):
@@ -245,9 +205,6 @@ def apply_lease(store, repo, number, role, action, body):
                 store.open_lease(number, role, repository=repo, stage=body["stage"], session=body["session"],
                                  commit=body.get("commit"), spawned_by=body.get("spawned_by"), log=body.get("log"),
                                  same_model_fallback=fallback)
-                if role == "reviewer" and not store.bind_attempt(number, body.get("attempt"), body.get("commit"),
-                                                                 body["session"].dispatch):
-                    raise APIError(409, "This review attempt no longer holds the ticket")
         except LeaseExists:
             if not any(lease.issue == number and lease.role == role and lease.session == body["session"]
                        for lease in store.list_leases()):
@@ -260,19 +217,9 @@ def apply_lease(store, repo, number, role, action, body):
                                         pushed=body.get("pushed"), blocked=body.get("blocked"), **owner)
         except RoundConflict as error:
             raise APIError(409, str(error)) from error
-    if action == "claim":
-        attempt = store.claim_coder_review(number, body["commit"], body["request"], expected=body.get("expected"),
-                                           **owner)
-        current = attempt or store.review_attempt(number)
-        return {"admitted": attempt is not None, "attempt": current and asdict(current)}
-    if action == "unclaim":
-        with store.owned_lease(number, "coder", **owner):
-            return {"released": store.release_attempt(number, body["request"])}
     if action == "verdict":
         return store.record_verdict(repo, number, body["verdict"], body.get("commit"), body["findings"],
-                                    log=body["log"], legacy=body["legacy"], **owner)
-    if action == "published":
-        return store.publish_verdict(repo, number, body["commit"], body["url"], **owner)
+                                    log=body["log"], **owner)
     if action == "asked":
         if not store.finish_owned_question(body["question"], number, role, owner["dispatch"], owner["terminal"],
                                            body["sent"]):
@@ -293,9 +240,6 @@ def apply_lease(store, repo, number, role, action, body):
                 write_head_author(store, number, body["commit"], author)
             store.set_stage(number, role, body["stage"], body.get("commit", commit))
         elif action == "replace":
-            if role == "reviewer" and not store.bind_attempt(number, body.get("attempt"), body.get("commit", commit),
-                                                             body["session"].dispatch):
-                raise APIError(409, "This review attempt no longer holds the ticket")
             if body.keys() & {"author_route", "legacy_base"}:
                 stage_reviewed_head(store, number, body["stage"], body["commit"], author, body.get("previously"))
             elif "stage" in body:

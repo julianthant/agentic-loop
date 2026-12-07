@@ -3,7 +3,7 @@ from time import time
 
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.custody import host_lock
-from fleet.orca.failure import opened_terminals, settled_worker_start
+from fleet.orca.failure import settled_worker_start
 from fleet.orca.harness import read_harness
 from fleet.orca.launch import absent, launched, stopped
 from fleet.store import StoreError, displaced_workers, events, open_project, seats
@@ -114,21 +114,6 @@ def stop_reserved_worker(orca, accounts, request, dispatch, terminal):
         return False
     note_worker_refusal(accounts, request, worker_request(accounts, request), dispatch=dispatch)
     return True
-
-
-def settle_start(orca, accounts, request):
-    issued = worker_request(accounts, request)
-    if accounts.check_state(worker_start_key(issued))["result"] is None:
-        return True
-    if settled_worker_start(orca, retry_id(issued)):
-        note_worker_refusal(accounts, request, issued)
-        return True
-    status = orca.call("orchestration", "request-show", "--request", retry_id(issued), "--full")
-    receipt = status.get("receipt") or {}
-    terminals = opened_terminals(receipt)
-    if status.get("state") != "completed" or not receipt.get("dispatchId") or len(terminals) != 1:
-        return False
-    return stop_reserved_worker(orca, accounts, request, receipt["dispatchId"], terminals[0])
 
 
 def fence(orca, accounts, session):

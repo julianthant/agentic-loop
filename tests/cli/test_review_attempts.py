@@ -5,10 +5,6 @@ from tests.cli.test_review import SHA, CommandCase
 
 
 class ReviewAttemptCommandTest(CommandCase):
-    def attempts(self):
-        return [(body["action"], body["request"]) for body in self.tracking.writes
-                if body.get("action") in ("claim", "unclaim")]
-
     def failing_start(self, *, refused, lands):
         original, failed = self.orca.start_worker, []
 
@@ -25,22 +21,21 @@ class ReviewAttemptCommandTest(CommandCase):
             raise error
         return patch.object(self.orca, "start_worker", side_effect=start)
 
-    def test_a_proven_refusal_releases_the_claim_it_took(self):
+    def test_a_proven_legacy_refusal_opens_no_reviewer_lease(self):
         with self.failing_start(refused=True, lands=False):
             code, output = self.invoke("review", SHA)
         self.assertNotEqual(code, 0, output)
-        [(_, request)] = [entry for entry in self.attempts() if entry[0] == "claim"]
-        self.assertEqual(self.attempts(), [("claim", request), ("unclaim", request)])
+        self.assertEqual(self.tracking.writes, [])
         self.assertIsNone(self.tracking.lease("reviewer"))
 
-    def test_a_lost_start_reply_keeps_the_claim_and_the_retry_binds_the_same_worker(self):
+    def test_a_lost_legacy_start_reply_replays_the_request_and_binds_the_same_worker(self):
         with self.failing_start(refused=False, lands=True):
             self.assertNotEqual(self.invoke("review", SHA)[0], 0)
             code, output = self.invoke("review", SHA)
         self.assertEqual(code, 0, output)
-        requests = {request for _, request in self.attempts()}
-        self.assertEqual(([action for action, _ in self.attempts()], len(requests)), (["claim", "claim"], 1))
+        self.assertEqual(len({call["request"] for call in self.orca.starts}), 1)
         row = self.tracking.lease("reviewer")
         self.assertEqual(row["session"]["dispatch"], "ctx_reviewer1")
-        [opened] = [body for body in self.tracking.writes if body.get("action") == "open" and body["role"] == "reviewer"]
-        self.assertEqual(opened["attempt"], requests.pop())
+        [opened] = self.tracking.writes
+        self.assertEqual((opened["action"], opened["role"]), ("open", "reviewer"))
+        self.assertNotIn("attempt", opened)

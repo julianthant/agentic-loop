@@ -18,10 +18,17 @@ def posted(comments, body):
 
 def publish(tracking, database, verdict):
     body = verdict_body(verdict)
-    url = posted(tracking.fresh_issue(verdict.repository, verdict.issue).get("comments") or [], body)
-    url = url or GitHub().comment(verdict.repository, verdict.issue, body)
+    repo, issue, sha = verdict.repository, verdict.issue, verdict.sha
+    url = posted(tracking.fresh_issue(repo, issue).get("comments") or [], body)
+    if not url:
+        with open_project(database) as store:
+            claimed = store.claim_verdict_publication(repo, issue, sha)
+        if not claimed:
+            return False
+        url = GitHub().comment(repo, issue, body)
     with open_project(database) as store:
-        return store.publish_verdict(verdict.repository, verdict.issue, verdict.sha, url)
+        store.publish_verdict(repo, issue, sha, url)
+    return True
 
 
 def green_evidence(tracking, state):

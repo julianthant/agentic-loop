@@ -18,6 +18,7 @@ VERDICTS_SCHEMA = (
         request TEXT,
         url TEXT,
         routed INTEGER NOT NULL DEFAULT 0,
+        post_started INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (repository, issue, sha)
     )""",
     """CREATE TABLE IF NOT EXISTS verdict_evidence (
@@ -46,6 +47,8 @@ def migrate_verdicts(connection):
         connection.execute("INSERT INTO verdict_evidence (repository, issue, sha, verdict, findings, recorded_at) "
                            "SELECT repository, issue, sha, verdict, findings, recorded_at FROM verdicts_v1")
         connection.execute("DROP TABLE verdicts_v1")
+    elif columns and "post_started" not in columns:
+        connection.execute("ALTER TABLE verdicts ADD COLUMN post_started INTEGER NOT NULL DEFAULT 0")
 
 
 def legacy_verdicts(comments, sha):
@@ -81,6 +84,7 @@ class Verdict:
     request: str | None
     url: str | None
     routed: int
+    post_started: int
 
     def reply(self, accepted=True):
         return {"accepted": accepted, "verdict": self.verdict, "sha": self.sha, "findings": self.findings,
@@ -117,11 +121,11 @@ class Verdicts:
             raise VerdictConflict(f"Trusted comments disagree on the verdict for {sha[:7]}: choose one.")
         verdict, findings, url = legacy[0]
         self._connection.execute(
-            "INSERT INTO verdicts VALUES (?, ?, ?, ?, ?, ?, ?, 'legacy', NULL, NULL, NULL, ?, 0)",
+            "INSERT INTO verdicts VALUES (?, ?, ?, ?, ?, ?, ?, 'legacy', NULL, NULL, NULL, ?, 0, 0)",
             (repo, issue, sha, verdict, findings, self._clock(), tier, url))
         return self.canonical_verdict(repo, issue, sha)
 
-    def record_verdict(self, repo, issue, verdict, commit, findings, *, dispatch, terminal, log, legacy=()):
+    def record_verdict(self, repo, issue, verdict, commit, findings, *, dispatch, terminal, log):
         with self._transaction(immediate=True):
             if replay := self.replay_verdict(repo, issue, commit, dispatch=dispatch, terminal=terminal):
                 return replay
@@ -131,39 +135,36 @@ class Verdicts:
                 raise LeaseNotFound(f"No reviewer lease for issue {issue}.")
             if (lease["dispatch"], lease["terminal"]) != (dispatch, terminal):
                 raise SessionMismatch(f"Current session does not own the reviewer lease for issue {issue}.")
-            if commit and lease["commit"] == commit and (stored := self.canonical_verdict(repo, issue, commit)):
-                return stored.reply()
+            attempt = self.review_attempt(issue)
+            if not attempt or (attempt.phase, attempt.dispatch, attempt.sha) != ("bound", dispatch, lease["commit"]):
+                current = self.ticket_round(repo, issue)
+                if current and current.state == "reviewing" and current.head_sha == lease["commit"]:
+                    raise SessionMismatch(f"This loop reviewer has no bound review attempt for issue {issue}.")
+                return {"legacy": True}
             if not commit or lease["commit"] != commit or lease["stage"] == VERDICT_STAGE:
                 self._connection.execute(
                     "INSERT INTO verdict_evidence (repository, issue, sha, verdict, findings, reviewer, reviewed, "
                     "recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (repo, issue, commit or "", verdict, findings, dispatch, lease["commit"], self._clock()))
                 return {"accepted": False, "verdict": verdict, "sha": commit, "reviewed": lease["commit"]}
-            stored = self.adopt_legacy(repo, issue, commit, lease["tier"], legacy)
-            if stored is None:
-                attempt = self._connection.execute("SELECT request FROM review_attempts WHERE issue = ? AND "
-                                                   "dispatch = ?", (issue, dispatch)).fetchone()
-                self._connection.execute(
-                    "INSERT INTO verdicts VALUES (?, ?, ?, ?, ?, ?, ?, 'review', ?, ?, ?, NULL, 0)",
-                    (repo, issue, commit, verdict, findings, self._clock(), lease["tier"], dispatch, terminal,
-                     attempt and attempt["request"]))
-            else:
-                self._connection.execute("UPDATE verdicts SET reviewer = ?, terminal = ? WHERE repository = ? "
-                                         "AND issue = ? AND sha = ? AND reviewer IS NULL",
-                                         (dispatch, terminal, repo, issue, commit))
+            self._connection.execute(
+                "INSERT OR IGNORE INTO verdicts VALUES (?, ?, ?, ?, ?, ?, ?, 'review', ?, ?, ?, NULL, 0, 0)",
+                (repo, issue, commit, verdict, findings, self._clock(), lease["tier"], dispatch, terminal, attempt.request))
             self.set_stage(issue, "reviewer", VERDICT_STAGE, commit)
             session = next(row.session for row in self.list_leases() if row.issue == issue and row.role == "reviewer")
             self._write_event(issue, "reviewer", session, log)
             return self.canonical_verdict(repo, issue, commit).reply()
 
-    def publish_verdict(self, repo, issue, sha, url, *, dispatch=None, terminal=None):
+    def claim_verdict_publication(self, repo, issue, sha):
         with self._transaction(immediate=True):
-            stored = self.canonical_verdict(repo, issue, sha)
-            if stored is None or dispatch is not None and (stored.reviewer, stored.terminal) != (dispatch, terminal):
-                raise SessionMismatch(f"This session did not record the verdict for {sha[:7]}.")
+            return self._connection.execute(
+                "UPDATE verdicts SET post_started = 1 WHERE repository = ? AND issue = ? AND sha = ? "
+                "AND url IS NULL AND post_started = 0", (repo, issue, sha)).rowcount == 1
+
+    def publish_verdict(self, repo, issue, sha, url):
+        with self._transaction(immediate=True):
             self._connection.execute("UPDATE verdicts SET url = ? WHERE repository = ? AND issue = ? AND sha = ? "
                                      "AND url IS NULL", (url, repo, issue, sha))
-            return self.canonical_verdict(repo, issue, sha).reply()
 
     def _route_verdict(self, repo, issue, sha):
         stored = self.canonical_verdict(repo, issue, sha)

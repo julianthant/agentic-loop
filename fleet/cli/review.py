@@ -17,11 +17,9 @@ from fleet.github.checkout import git
 from fleet.github.client import GitHubError
 from fleet.github.tickets import TASK_BRANCHES, task_branch_problem
 from fleet.loop.escalation import trusted
-from fleet.loop.run.actions import (Seat, launch_worker, note_worker_refusal, saved_seat, stop_reserved_worker,
-                                    worker_request, worker_start_key)
-from fleet.loop.run.custody import settle_start
+from fleet.loop.run.actions import Seat, launch_worker, note_worker_refusal, saved_seat, worker_request, worker_start_key
 from fleet.loop.run.binding import require_run
-from fleet.loop.run.briefs import reviewer_brief as brief
+from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import _branch, ticket_kind
 from fleet.loop.run.seating import seatable
 from fleet.orca import Orca, OrcaError
@@ -133,12 +131,7 @@ def review(args, owner):
             return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
     attempt = old["restarts"] + 1 if old else 0
     epoch = f":after:{retired['dispatch']}" if retired else ""
-    run_id = require_run(store)
-    claimed = claim(orca, store, where, owner, commit, f"fleet:{repo}#{number}:reviewer:{commit}:{attempt}{epoch}",
-                    old and old["session"]["dispatch"])
-    if isinstance(claimed, int):
-        return claimed
-    request = claimed
+    request = f"fleet:{repo}#{number}:reviewer:{commit}:{attempt}{epoch}"
     retire_settled_start(orca, store, request)
     if not (seat := saved_seat(store, request)):
         check_accounts(store, machine)
@@ -150,64 +143,30 @@ def review(args, owner):
             limits=machine["limits"], host=coder["session"]["host"], author_models=excluded_models,
         )
         if pick.route is None:
-            unclaim(where, owner, request)
             return fail("no free reviewer route: " + "; ".join(pick.wait_reasons), code=75)
         seat = Seat(pick.account.host, pick.account.account, pick.route, tier, same_model_fallback=pick.same_model_fallback)
-    try:
-        started = start_reviewer(
-            orca, store, machine, seat, run=run_id, worktree=str(worktree()), excluded_models=excluded_models,
-            brief=brief(repo, number, commit, args.db), title=f"#{number} reviewer",
-            environment=lease_environment(repo, number, "reviewer", args.db), request=request,
-        )
-    except OrcaError as error:
-        if getattr(error, "refused", False):
-            unclaim(where, owner, request)
-        raise
+    started = start_reviewer(
+        orca, store, machine, seat, run=require_run(store), worktree=str(worktree()), excluded_models=excluded_models,
+        brief=brief(repo, number, commit, args.db), title=f"#{number} reviewer",
+        environment=lease_environment(repo, number, "reviewer", args.db), request=request,
+    )
     session = asdict(started)
     fallback = {"same_model_fallback": True} if started.route.split("/")[1] in excluded_models else {}
     store.record_check(pending_key, {"review": [session["dispatch"], session["terminal"], commit, receipt],
                                      "checked_at": time()})
-    try:
-        if old is None:
-            api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
-                           "session": session, "spawned_by": owner, "attempt": request,
-                           "log": {"kind": "reviewer_started", "text": commit[:7]},
-                           **(attribution if receipt else {}), **fallback}, **where)
-        else:
-            api("leases", {"action": "replace", "role": "reviewer", **{key: old["session"][key] for key in owner},
-                           "session": session, "spawned_by": owner, "previously": old["restarts"], "stage": "Reviewing",
-                           "commit": commit, "attempt": request, "log": {"kind": "reviewer_started", "text": commit[:7]},
-                           **attribution, **fallback}, **where)
-    except TrackingError as error:
-        if "no longer holds" in str(error) and stop_reserved_worker(orca, store, request, session["dispatch"],
-                                                                    session["terminal"]):
-            unclaim(where, owner, request)
-        raise
+    if old is None:
+        api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
+                       "session": session, "spawned_by": owner, "log": {"kind": "reviewer_started", "text": commit[:7]},
+                       **(attribution if receipt else {}), **fallback}, **where)
+    else:
+        api("leases", {"action": "replace", "role": "reviewer", **{key: old["session"][key] for key in owner},
+                       "session": session, "spawned_by": owner, "previously": old["restarts"], "stage": "Reviewing",
+                       "commit": commit, "log": {"kind": "reviewer_started", "text": commit[:7]},
+                       **attribution, **fallback}, **where)
     store.record_check(pending_key, {"checked_at": time()})
     model = started.route.split("/")[1]
     print(f"#{number} reviewer · {model} started for {commit[:7]} ({session['dispatch']})")
     return 0
-
-
-def claim(orca, store, where, owner, commit, request, expected):
-    body = {"action": "claim", "role": "coder", **owner, "commit": commit, "request": request,
-            **({"expected": expected} if expected else {})}
-    reply = api("leases", body, **where)
-    current = reply["attempt"]
-    if not reply["admitted"] and current and (current["owner"], current["phase"]) == ("coder", "claimed"):
-        if not settle_start(orca, store, current["request"]):
-            return fail(f"the review attempt for {current['sha'][:7]} may still be starting; retry later", code=75)
-        unclaim(where, owner, current["request"])
-        reply = api("leases", body, **where)
-        current = reply["attempt"]
-    if not reply["admitted"]:
-        held = f"the {current['owner']} review attempt for {current['sha'][:7]}" if current else "a live reviewer"
-        return fail(f"{held} holds #{where['number']}", code=75)
-    return current["request"]
-
-
-def unclaim(where, owner, request):
-    api("leases", {"action": "unclaim", "role": "coder", **owner, "request": request}, **where)
 
 
 def retire_settled_start(orca, store, request):
@@ -274,6 +233,17 @@ def contains(base, commit):
 def worktree():
     here = Path.cwd()
     return next((path for path in (here, *here.parents) if (path / ".git").exists()), here)
+
+
+def brief(repo, number, commit, db):
+    return "\n".join([
+        f"/goal Review {repo}#{number} at {commit} and deliver the verdict.",
+        "Role: load the reviewer skill.",
+        f"You are the reviewer for {repo}#{number} at commit {commit}, in its coder's worktree. Edit nothing.",
+        *session_lines(),
+        "Finish with one command, which posts the verdict, tells the coder and ends your lease: "
+        "fleet verdict PUSH|FIX --body-file <findings file>",
+    ])
 
 
 def fail(message, *, code=1):

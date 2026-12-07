@@ -21,7 +21,6 @@ CODER = {"dispatch": "ctx_coder", "terminal": "pane-coder", "host": "mac", "acco
          "route": "codex/gpt-6.2-sol/medium", "tier": "normal"}
 SESSION = {"FLEET_API_URL": "http://tracking.test"}
 BASE = "0" * 40
-ATTEMPT = {"claim": lambda body: {"admitted": True, "attempt": {"request": body["request"]}}, "unclaim": dict}
 
 
 def lease_row(role, session, *, commit=None, age=0, restarts=0):
@@ -62,7 +61,7 @@ class FakeTracking:
             body = json.loads(request.data)
             self.writes.append(body)
             try:
-                reply = None if route == "cards" else ATTEMPT.get(body.get("action"), self.write)(body)
+                reply = None if route == "cards" else self.write(body)
             except PermissionError as error:
                 raise HTTPError(request.full_url, 409, "Conflict", Message(),
                                 io.BytesIO(json.dumps({"error": str(error)}).encode())) from None

@@ -163,17 +163,22 @@ class TicketRounds(ReviewAttempts, Verdicts):
 
     def claim_loop_review(self, current, request, dead=None):
         with self._transaction(immediate=True):
-            if dead is not None:
-                if not self.match_dead_review(current, dead):
-                    return None
-            elif current.state not in ("ci_green", "reviewing") or not self.match_unleased_round(current):
-                return None
-            return self._claim_attempt(current.issue, current.head_sha, request, "loop",
-                                       dead.dispatch if dead is not None else None)
+            if self._can_review(current, dead):
+                return self._claim_attempt(current.issue, current.head_sha, request, dead and dead.dispatch)
+
+    def admit_loop_review(self, current, request, dead=None):
+        with self._transaction(immediate=True):
+            return self._can_review(current, dead) and self._admit_attempt(
+                current.issue, current.head_sha, request, dead and dead.dispatch)
+
+    def _can_review(self, current, dead):
+        if dead is not None:
+            return self.match_dead_review(current, dead)
+        return current.state == "ci_green" and self.match_unleased_round(current)
 
     def open_review_lease(self, current, session, request, *, managed, fallback):
         with self._transaction(immediate=True):
-            if (current.state not in ("ci_green", "reviewing") or not self.match_unleased_round(current)
+            if (current.state != "ci_green" or not self.match_unleased_round(current)
                     or not self.bind_attempt(current.issue, request, current.head_sha, session.dispatch)):
                 return any(lease.issue == current.issue and lease.role == "reviewer" and lease.session == session
                            for lease in self.list_leases())
@@ -187,9 +192,11 @@ class TicketRounds(ReviewAttempts, Verdicts):
             return True
 
     def match_dead_review(self, current, session):
-        return self.ticket_round(*current.key) == current and current.state == "reviewing" and any(
-            lease.issue == current.issue and lease.role == "reviewer" and lease.session == session
-            and lease.commit == current.head_sha for lease in self.list_leases())
+        if self.ticket_round(*current.key) != current or current.state != "reviewing":
+            return False
+        leases = [(lease.role, lease.session, lease.commit) for lease in self.list_leases()
+                  if lease.issue == current.issue]
+        return leases == [("reviewer", session, current.head_sha)]
 
     def replace_review_lease(self, current, old, session, request, *, fallback):
         with self._transaction(immediate=True):

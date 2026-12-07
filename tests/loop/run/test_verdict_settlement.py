@@ -7,10 +7,10 @@ from fleet.cli import main
 from fleet.cli import verdict as verdict_cli
 from fleet.cli.track import TrackingError
 from fleet.github.client import GitHubError
-from fleet.store import LeaseSession, open_project
+from fleet.store import open_project
 
 from .support import REPO
-from .test_review_rounds import FINDING, OTHER, ReviewCase
+from .test_review_rounds import FINDING, ReviewCase
 from .test_rounds import SHA, run
 
 NEXT = "2" * 40
@@ -96,22 +96,24 @@ class VerdictSettlementTest(ReviewCase):
             self.assertEqual(self.cli("FIX", session)[0], 1)
         code, output = self.cli("PUSH", session, "1. Edited.")
         self.assertEqual(code, 0, output)
-        self.assertEqual(self.bodies(), [f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}"])
+        self.assertEqual(self.bodies(), [])
+        self.comment.side_effect = self.post
         self.check()
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds, self.leases()), ("fix", 1, []))
         self.remote_head.side_effect = GitHubError("GitHub is down")
         code, output = self.cli("PUSH", session, "1. Edited again.")
         self.assertEqual((code, output.splitlines()[-1]), (0, URL), output)
-        self.assertEqual((len(self.bodies()), self.ticket().fix_rounds), (1, 1))
+        self.assertEqual((len(self.bodies()), self.ticket().fix_rounds), (0, 1))
+        self.comment.assert_called_once_with(REPO, 1, f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}")
 
     def test_a_comment_that_landed_before_its_reply_was_lost_is_reused_by_the_loop(self):
         self.green()
-        session = self.reviewer().session
-        self.github.return_value.comment.side_effect = self.post_then_fail
-        self.assertEqual(self.cli("FIX", session)[0], 1)
-        with patch("fleet.github.client.GitHub.comment") as loop_comment:
-            self.check()
-        loop_comment.assert_not_called()
+        self.assertTrue(self.verdict("FIX")["accepted"])
+        self.comment.side_effect = self.post_then_fail
+        self.check()
+        self.clock.now += 600
+        self.check()
+        self.comment.assert_called_once()
         with open_project(self.project.database) as store:
             self.assertEqual(store.canonical_verdict(REPO, 1, SHA).url, URL)
         self.assertEqual((len(self.thread), self.ticket().state), (1, "fix"))
@@ -129,22 +131,19 @@ class VerdictSettlementTest(ReviewCase):
             self.assertEqual(store.canonical_verdict(REPO, 1, SHA).url, "https://github.test/c/verdict")
 
     def test_a_trusted_pre_upgrade_comment_is_adopted_with_its_findings(self):
-        self.green()
         self.thread.append(trusted(f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n1. The original finding."))
-        code, output = self.cli("PUSH", self.reviewer().session, "1. Something else.")
-        self.assertEqual(code, 0, output)
-        self.assertEqual(self.bodies(), [])
-        self.check()
-        self.assertEqual((self.ticket().state, self.ticket().notes), ("fix", "1. The original finding."))
+        self.green()
+        self.assertEqual(self.reviewers(), [])
+        [coder] = self.coders()
+        self.assertIn("1. The original finding.", coder["brief"])
+        self.comment.assert_not_called()
 
     def test_conflicting_trusted_comments_hold_the_round_for_a_decision(self):
-        self.green()
         self.thread += [trusted(f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n1. Fix."),
                         trusted(f"REVIEW VERDICT: PUSH {SHA}\nTier: normal\n\nFine.")]
-        code, output = self.cli("PUSH", self.reviewer().session)
-        self.assertEqual(code, 1, output)
-        self.assertIn("disagree", output)
-        self.assertEqual((self.recorded(), self.ticket().state), ([], "reviewing"))
+        self.green()
+        self.assertIn("disagree", self.ticket().blocked)
+        self.assertEqual((self.recorded(), self.ticket().state, self.reviewers()), ([], "ci_green", []))
 
     def test_a_submission_for_another_head_never_settles_that_head_later(self):
         self.green()
@@ -166,11 +165,7 @@ class VerdictSettlementTest(ReviewCase):
         self.assertEqual(self.ticket().state, "push")
 
     def test_a_branch_moved_before_green_settlement_consumes_no_prior_verdict(self):
-        session = LeaseSession("ctx_legacy", "term_legacy", "mac", "acct-mac", OTHER, "normal")
-        with open_project(self.project.database) as store:
-            store.open_lease(1, "reviewer", repository=REPO, stage="Reviewing", session=session, commit=SHA)
-        self.assertTrue(self.verdict("PUSH")["accepted"])
-        self.check()
+        self.thread.append(trusted(f"REVIEW VERDICT: PUSH {SHA}\nTier: normal\n\nReady."))
         self.push()
         self.remote_head.return_value = NEXT
         self.runs(run(conclusion="success"))

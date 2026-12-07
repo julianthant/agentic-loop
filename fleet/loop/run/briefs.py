@@ -47,13 +47,13 @@ def goal_first_brief(brief):
     return brief + "\nUse fleet ask for decisions and send no Orca orchestration mail."
 
 
-def reviewer_brief(repo, number, commit, db):
+def reviewer_brief(repo, number, commit):
     return "\n".join([
         f"/goal Review {repo}#{number} at {commit} and deliver the verdict.",
         "Role: load the reviewer skill.",
         f"You are the reviewer for {repo}#{number} at commit {commit}, in its coder's worktree. Edit nothing.",
         *session_lines(),
-        "Finish with one command, which posts and records the verdict and ends your session: "
+        "Finish with one command, which records the verdict for the loop to publish and ends your work: "
         "fleet verdict PUSH|FIX --body-file <findings file>",
     ])
 

@@ -94,8 +94,10 @@ class FakeTracking:
             raise PermissionError("Current session does not own the lease")
         if action == "replace":
             row.update(session=dict(body["session"]), **{key: body[key] for key in ("stage", "commit") if key in body})
+            if "stage" in body:
+                row["updated_at"] = time()
             if "previously" in body:
-                row.update(updated_at=time(), restarts=row["restarts"] + (row["restarts"] == body["previously"]))
+                row["restarts"] += row["restarts"] == body["previously"]
             spawned = self.lease("coder").setdefault("spawned", [])
             if body.get("spawned_by") and body["session"]["dispatch"] not in spawned:
                 spawned.append(body["session"]["dispatch"])

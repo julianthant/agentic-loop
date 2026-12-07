@@ -124,7 +124,11 @@ class AdviseCommandTest(AdviseCase):
         }
         self.tracking.heads["task/14"] = "c" * 40
         coder["restarts"] = 5
-        write = self.tracking.write
+        write, start_worker = self.tracking.write, self.orca.start_worker
+
+        def lose_launch_reply(**fields):
+            start_worker(**fields)
+            raise OrcaError("launch reply lost", code="runtime_timeout")
 
         def lose_promotion_reply(body):
             reply = write(body)
@@ -134,6 +138,12 @@ class AdviseCommandTest(AdviseCase):
 
         with (patch("fleet.cli.promote.GitHub", self.github), chdir(self.coder),
               patch.object(self.tracking, "write", side_effect=lose_promotion_reply)):
+            with patch.object(self.orca, "start_worker", side_effect=lose_launch_reply):
+                code, output = self.invoke("review", "c" * 40)
+            self.assertEqual(code, 1, output)
+            self.assertIn("launch reply lost", output)
+            self.assertEqual(coder["session"]["tier"], "normal")
+            git(self.coder, "commit", "--allow-empty", "-qm", "Incumbent committed during promotion")
             code, output = self.invoke("review", "c" * 40)
         self.assertEqual(code, 0, output)
         self.assertEqual((coder["session"]["tier"], coder["escalations"], coder["restarts"]), ("hard", 2, 5))
@@ -142,6 +152,7 @@ class AdviseCommandTest(AdviseCase):
         self.assertIsNone(self.tracking.lease("advisor"))
         self.assertIsNone(self.tracking.lease("reviewer"))
         self.assertIn("ctx_coder", self.orca.stopped)
+        self.assertEqual(self.orca.starts[-2]["request"], self.orca.starts[-1]["request"])
         [promotion] = [body for body in self.tracking.writes if body.get("action") == "promote"]
         reservation = AccountsStore(self.root / "accounts.sqlite3").check_state(
             worker_start_key(self.orca.starts[-1]["request"]))["result"]

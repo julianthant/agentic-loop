@@ -9,10 +9,10 @@ from fleet.cli import main
 from fleet.cli import verdict as verdict_cli
 from fleet.cli.track import TrackingError
 from fleet.github.client import GitHub, GitHubError
-from fleet.store import open_project
+from fleet.store import LeaseSession, open_project
 
 from .support import REPO
-from .test_review_rounds import FINDING, ReviewCase
+from .test_review_rounds import FINDING, OTHER, ReviewCase
 from .test_rounds import SHA, run
 
 NEXT = "2" * 40
@@ -253,3 +253,60 @@ class VerdictSettlementTest(ReviewCase):
             evidence = store._connection.execute("SELECT sha, verdict FROM verdict_evidence").fetchall()
         self.assertEqual(([tuple(row) for row in evidence], self.recorded()), ([(SHA, "PUSH")], []))
         self.assertEqual(self.ticket().state, "reviewing")
+
+    def open_legacy_reviewer(self, commit=SHA):
+        session = LeaseSession("ctx_legacy", "term_legacy", "mac", "acct-mac", OTHER, "normal")
+        with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
+            verdict_cli.api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
+                                       "session": session.__dict__}, repo=REPO, number=1)
+        return session
+
+    def handed_off_green(self):
+        self.push()
+        self.runs(run(conclusion="success"))
+        self.check()
+        self.assertEqual((self.ticket().state, self.reviewers()), ("ci_green", []))
+
+    def test_a_late_legacy_verdict_settles_the_handed_off_head_once_without_a_second_reviewer(self):
+        self.handed_off_green()
+        session = self.open_legacy_reviewer()
+        with self.lose_reply("verdict"):
+            self.assertEqual(self.cli("FIX", session)[0], 1)
+        code, output = self.cli("FIX", session)
+        self.assertEqual(code, 0, output)
+        for _ in range(3):
+            self.check()
+        self.assertEqual(self.bodies(), [f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}"])
+        self.assertEqual(self.reviewers(), [])
+        [coder] = self.coders()
+        self.assertIn(FINDING, coder["brief"])
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("coding", 1))
+        self.assertEqual([tuple(row) for row in self.recorded()], [(SHA, "FIX", FINDING)])
+        self.comment.assert_not_called()
+
+    def test_a_late_legacy_push_lets_the_handed_off_head_land_without_review(self):
+        self.handed_off_green()
+        code, output = self.cli("PUSH", self.open_legacy_reviewer(), "Ready.")
+        self.assertEqual(code, 0, output)
+        for _ in range(3):
+            self.check()
+        self.assertEqual((self.reviewers(), self.coders(), self.leases()), ([], [], []))
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("push", 0))
+
+    def test_a_late_legacy_verdict_for_an_older_head_settles_nothing(self):
+        self.handed_off_green()
+        code, output = self.cli("PUSH", self.open_legacy_reviewer(NEXT), "Ready.")
+        self.assertEqual(code, 0, output)
+        self.check()
+        self.assertEqual((self.recorded(), len(self.reviewers())), ([], 1))
+        self.assertEqual(self.ticket().state, "reviewing")
+
+    def test_a_late_legacy_retry_with_another_verdict_posts_nothing(self):
+        self.handed_off_green()
+        session = self.open_legacy_reviewer()
+        with self.lose_reply("verdict"):
+            self.assertEqual(self.cli("FIX", session)[0], 1)
+        code, output = self.cli("PUSH", session, "Ready.")
+        self.assertEqual(code, 1, output)
+        self.assertIn("already has the recorded verdict FIX", output)
+        self.assertEqual((self.bodies(), self.ticket().state, self.ticket().fix_rounds), ([], "fix", 1))

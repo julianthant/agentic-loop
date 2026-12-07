@@ -236,6 +236,32 @@ class TicketRounds(ReviewAttempts, Verdicts):
             self.delete_lease(issue, "reviewer", session=session, log=("ended", "verdict delivered"))
             return True
 
+    def record_verdict(self, repo, issue, verdict, commit, findings, *, dispatch, terminal, log):
+        with self._transaction(immediate=True):
+            stored = self.canonical_verdict(repo, issue, commit) if commit else None
+            if stored and stored.source == "legacy" and (stored.reviewer, stored.terminal) == (dispatch, terminal):
+                if (stored.verdict, stored.findings) != (verdict, findings):
+                    raise SessionMismatch(f"{commit[:7]} already has the recorded verdict {stored.verdict}.")
+                return {"legacy": True}
+            reply = super().record_verdict(repo, issue, verdict, commit, findings, dispatch=dispatch,
+                                           terminal=terminal, log=log)
+            if reply.get("legacy"):
+                self._settle_late_legacy(repo, issue, verdict, commit, findings, dispatch, terminal)
+            return reply
+
+    def _settle_late_legacy(self, repo, issue, verdict, commit, findings, dispatch, terminal):
+        current = self.ticket_round(repo, issue)
+        lease = self._connection.execute('SELECT "commit" FROM leases WHERE issue = ? AND role = \'reviewer\'',
+                                         (issue,)).fetchone()
+        if (not commit or not current or current.head_sha != commit or lease["commit"] != commit
+                or current.state not in ("ci_pending", "ci_green")):
+            return
+        self._connection.execute(
+            "INSERT OR IGNORE INTO verdicts VALUES (?, ?, ?, ?, ?, ?, ?, 'legacy', ?, ?, NULL, NULL, 0, 0)",
+            (repo, issue, commit, verdict, findings, self._clock(), current.tier, dispatch, terminal))
+        if current.state == "ci_green" and current.blocked is None:
+            self._route_verdict(repo, issue, commit)
+
     def answer_pending(self, issue, role):
         return self._connection.execute("SELECT 1 FROM questions WHERE issue = ? AND role = ? AND answer IS NOT NULL",
                                         (issue, role)).fetchone() is not None

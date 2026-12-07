@@ -6,6 +6,7 @@ from fleet.loop.run import actions
 from fleet.loop.run.actions import AccountHeld, Seat
 from fleet.loop.run.custody import reconcile, restart_request_key, worker_start_key
 from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import dispatch_seat
 from fleet.orca.adapter import OrcaError
 from fleet.orca.fake import FakeOrca
@@ -64,9 +65,9 @@ class CustodyCase(LoopCase):
         return lease, read_ticket(self.tracking.rows[0], MACHINE["tiers"])[1]
 
     def restart(self, lease, info, account):
-        return actions.restart(self.orca, self.orca, self.accounts, self.project, info,
-                               Seat("mac", account, ROUTE, "normal"), Action("restart", lease.issue, "coder", 1, "normal"),
-                               lease, run="run_fleet", machine=CAP_ONE)
+        return restart(self.orca, self.orca, self.accounts, self.project, info,
+                       Seat("mac", account, ROUTE, "normal"), Action("restart", lease.issue, "coder", 1, "normal"),
+                       lease, run="run_fleet", machine=CAP_ONE)
 
 
 class IncumbentTest(CustodyCase):

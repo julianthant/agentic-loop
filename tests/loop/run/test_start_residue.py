@@ -35,3 +35,10 @@ class StartResidueTest(LoopCase):
         self.assertEqual(orca.worktrees, {})
         self.assertEqual(self.leases(), [])
         self.assertIsNone(self.tracking.rows[0]["card"]["agent"])
+
+    def test_a_refused_start_keeps_an_existing_worktree(self):
+        orca = self.orcas["mac"]
+        orca.worktrees["task/a"] = "/existing"
+        orca.fail_next("start_worker")
+        self.check()
+        self.assertEqual(orca.worktrees, {"task/a": "/existing"})

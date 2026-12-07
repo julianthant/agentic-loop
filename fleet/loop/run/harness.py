@@ -7,7 +7,7 @@ from fleet.accounts.usage import hold_for_screen_quota, sign_in_refused, unreach
 from fleet.accounts.usage.sources import network_kind
 from fleet.loop.decide import DEAD_AGE, PROMPT_AGE
 from fleet.loop.decide.liveness import liveness_action
-from fleet.loop.run.custody import GONE
+from fleet.loop.run.custody import GONE, recover_idle_replacement
 from fleet.orca.adapter import OrcaError
 from fleet.orca.harness import read_harness
 from fleet.store import lease_activity, open_project
@@ -28,6 +28,8 @@ def observations(project, leases, orcas, down, accounts, clock):
 
 
 def observe(orca, project, lease, accounts, clock):
+    if lease.role == "coder":
+        recover_idle_replacement(orca, accounts, project.database, lease)
     try:
         result = orca.worker_state(lease.session.dispatch, terminal=lease.session.terminal)
     except OrcaError as error:

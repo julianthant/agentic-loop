@@ -9,6 +9,7 @@ from fleet.loop.decide import Action
 from fleet.loop.run import actions
 from fleet.loop.run.actions import AccountHeld, Seat, claim_text, worker_start_key
 from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.restart import restart
 from fleet.orca.adapter import OrcaError
 from fleet.orca.fake import FakeOrca
 from fleet.store import open_project
@@ -27,9 +28,9 @@ class TurnsUnreachable(FakeOrca):
         self.accounts, self.clock = accounts, clock
         self.change = change or (lambda: self.accounts.record_unreachable(MAC, at=self.clock.now + 1))
 
-    def ensure_worktree(self, **fields):
+    def start_worker(self, **fields):
         self.change()
-        return super().ensure_worktree(**fields)
+        return super().start_worker(**fields)
 
 
 class ClaimAdmissionTest(LoopCase):
@@ -123,16 +124,16 @@ class SeatRaceTest(LoopCase):
             return transfer(store, *args, **kwargs)
 
         with ThreadPoolExecutor() as pool, patch.object(store_type, "restart_session", pause_transfer):
-            restart = pool.submit(actions.restart, self.orcas["mac"], None, self.accounts, self.project, info,
-                                  Seat("mac", "acct-mac", ROUTE, "normal"), action, predecessor,
-                                  run="run_fleet", machine=machine)
+            replacement = pool.submit(restart, self.orcas["mac"], None, self.accounts, self.project, info,
+                                      Seat("mac", "acct-mac", ROUTE, "normal"), action, predecessor,
+                                      run="run_fleet", machine=machine)
             at_transfer.wait(5)
             try:
                 with self.assertRaisesRegex(AccountHeld, "no free sessions"):
                     self.launch(3)
             finally:
                 contender_done.wait(5)
-                successor = restart.result(timeout=5)
+                successor = replacement.result(timeout=5)
         self.assertEqual(self.leases()[0].session, successor)
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):
             self.launch(3)

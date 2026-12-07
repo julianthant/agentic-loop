@@ -6,9 +6,10 @@ import sys
 from argparse import ArgumentTypeError
 from urllib.parse import urlsplit
 
-from fleet.cli.review import SHA, TASK_BRANCHES
+from fleet.cli.review import SHA
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.github.client import GitHub, GitHubError
+from fleet.github.tickets import task_branch_problem
 from fleet.loop.escalation import RED, trusted
 from fleet.loop.run.inputs import read_ticket
 from fleet.orca.adapter import retry_id
@@ -75,7 +76,7 @@ def rerun(args, owner, github):
     marker = f"CI rerun reserved: {commit}"
     if any(comment["body"].splitlines()[0] == marker for comment in trusted(issue.get("comments") or [])):
         raise TrackingError(f"{commit} already has a logged CI rerun")
-    if not info.branch.startswith(TASK_BRANCHES) or github.branch_head(repo, info.branch) != commit:
+    if task_branch_problem(info.branch) or github.branch_head(repo, info.branch) != commit:
         raise TrackingError(f"{commit} is not the pushed task head of #{number}")
 
     workflow = project["task_ci_workflow"]

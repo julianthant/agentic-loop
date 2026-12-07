@@ -88,8 +88,7 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
   `roles.orchestrator` (a `claude` or `codex` route) with a prompt that names the handoff, then
   closes this session's tab (`--from`, default `ORCA_TERMINAL_HANDLE`).
 - `fleet ci rerun <sha> --reason <issue-or-url>` gives the current coder one failed-job rerun for the pushed task head after an upstream outage or recorded flake.
-  Use a full SHA and `'#123'`, `owner/repo#123` or an outage URL. Fleet logs the reservation on the ticket before contacting Actions, so an uncertain response uses the allowance.
-  Set `allow_ci_rerun = false` in the tracking service's project `fleet.toml` to disable this command.
+  Use a full SHA and `'#123'`, `owner/repo#123` or an outage URL. Fleet reserves the rerun on the ticket before contacting Actions, so an uncertain response uses the allowance. Set `allow_ci_rerun = false` in the tracking service's project `fleet.toml` to disable it.
 - `fleet review <sha> --db <project database>` (default `FLEET_DB`) starts the next reviewer model in the coder's tier once task CI is green on that commit.
   Fleet opens a `#<n> reviewer · <model>` tab on the coder's host and worktree, leases the commit to the reviewer and records the terminal on the coder lease.
   Fleet replaces a stopped reviewer and skips a live reviewer, existing verdict or UI ticket. Three FIX verdicts can raise an orchestrator decision.

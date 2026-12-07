@@ -111,10 +111,10 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
   ([coding rounds](docs/rounds.md)). A coder-started reviewer publishes its result, reports to its coder and releases its lease. `fleet verdict DIAGNOSIS --round <k> --body-file <file>`
   posts `Diagnosis: round <k>` with the cause, fix plan and tests that must fail first. The advisor uses
   the round from its request. Fleet tells the coder once per round and keeps the advisor lease for follow-ups.
-- `fleet close-spawned <n> [--all]` closes the ticket's recorded, done terminals by handle, on
+- Legacy coders can use `fleet close-spawned <n> [--all]` to close the ticket's recorded, done terminals by handle, on
   each terminal's original host. Only the current coder can run it. `--all` also closes live
   spawned sessions. The ledger follows the coder lease across session replacements.
-- `fleet finish [--task-id <id>]` ends a ticket after its pull request merges. Until tracking
+- Legacy coders use `fleet finish [--task-id <id>]` to end a ticket after its pull request merges. Until tracking
   shows the merge it refuses and changes nothing. It closes the coder's recorded terminals,
   then deletes the session's coder lease,
   sets the card's Status to Done and clears Agent state (the claim), Agent and Step, and sends
@@ -131,9 +131,9 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
   `sweep` action. The sweep uses tracking's title-prefix lookup, including issues outside the recent page.
   It deletes an evidence folder only when every matching issue closed more than 24 hours ago.
   Loose paths are reported.
-- `fleet cleanup [--branch <name>] [--act]` lists the worktrees whose branch has a merged pull
-  request, as left by a session that died after its merge; `--act` removes them with their
-  local branches. Either command removes a worktree only when its head is the merged pull
+- `fleet cleanup [--branch <name>] [--act]` lists merged ticket resources from the project ledger
+  and finds published legacy worktrees. With `--act` it removes the listed resources.
+  Legacy cleanup removes a worktree only when its head is the merged pull
   request's head or the branch head on GitHub; any other worktree is kept and reported, and
   Orca keeps one with local changes.
 

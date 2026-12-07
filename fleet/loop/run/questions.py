@@ -2,7 +2,7 @@ from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
-from fleet.loop.mail import SUPERSEDES, check_mail, intake_mail, sender_of
+from fleet.loop.mail import QUESTION_TYPES, SUPERSEDES, check_mail, intake_mail, sender_of
 from fleet.loop.run.relays import RELAY_WAIT, relay_each, start_relays
 from fleet.orca import OrcaError
 from fleet.store import DecisionsStore, StoreError, open_project
@@ -139,7 +139,7 @@ def _asking(orca, path, log, aliases, carried):
     while True:
         request, questions, journal = store.custody()
         questions.extend((message["id"], sender_of(message)) for message in journal
-                         if message.get("type") == "question")
+                         if message.get("type") in QUESTION_TYPES)
         if any(sender in aliases and question not in carried for question, sender in questions):
             return True
         if request is None:

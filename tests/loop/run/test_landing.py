@@ -1,0 +1,252 @@
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fleet.github.checkout import git
+from fleet.orca.advisor import prepare_checkout
+from fleet.store import open_project
+
+from .support import REPO
+from .test_review_rounds import ReviewCase
+from .test_rounds import BRANCH, run
+
+
+class LandingTest(ReviewCase):
+    def setUp(self):
+        super().setUp()
+        self.remote = self.dir / "remote"
+        self.remote.mkdir()
+        self.command("init", "--bare", "-b", "main", path=self.remote)
+        self.command("config", "user.name", "Fleet Tests")
+        self.command("config", "user.email", "fleet@localhost")
+        self.command("remote", "add", "origin", str(self.remote))
+        self.command("switch", "-c", "main")
+        self.commit_file("shared.txt", "base\n")
+        self.command("switch", "-c", BRANCH)
+        self.reviewed = self.commit_file("task.txt", "reviewed task\n")
+        self.command("push", "origin", BRANCH)
+        self.command("switch", "main")
+        self.base = self.commit_file("shared.txt", "advanced base\n")
+        self.command("push", "origin", "main")
+        self.command("switch", BRANCH)
+        self.body = self.progress.with_name("pr-body.md")
+        self.body.write_text("Reviewed task evidence.\n", encoding="utf-8")
+        self.command("init", "-b", "main", path=self.project.root)
+        self.command("remote", "add", "origin", str(self.remote), path=self.project.root)
+        self.pr = None
+        self.created = 0
+        self.writes = []
+        self.enterContext(patch("fleet.github.client.GitHub.graphql", side_effect=self.github_query))
+        self.enterContext(patch("fleet.github.client.GitHub.rest", side_effect=self.github_rest))
+        self.remote_head.side_effect = lambda repo, branch: self.remote_sha(branch)
+
+    def command(self, *args, path=None):
+        code, output = git(path or self.worktree, *args)
+        self.assertEqual(code, 0, output)
+        return output
+
+    def commit_file(self, name, body):
+        (self.worktree / name).write_text(body, encoding="utf-8")
+        self.command("add", name)
+        self.command("commit", "-m", f"Update {name}")
+        return self.command("rev-parse", "HEAD")
+
+    def remote_sha(self, branch=BRANCH):
+        return self.command("rev-parse", f"refs/heads/{branch}", path=self.remote)
+
+    def approve(self):
+        self.push(self.reviewed)
+        self.runs(run(self.reviewed, conclusion="success"))
+        for _ in range(3):
+            self.check()
+        self.assertTrue(self.verdict("PUSH", self.reviewed)["accepted"])
+        for _ in range(4):
+            self.check()
+
+    def github_query(self, query, variables):
+        if "convertPullRequestToDraft" in query:
+            self.pr["isDraft"] = True
+            return {"convertPullRequestToDraft": {"pullRequest": {"isDraft": True}}}
+        pull = self.pr and self.pr | {"headRefOid": self.remote_sha()}
+        return {"repository": {"pullRequests": {"nodes": [pull] if pull else []}}}
+
+    def github_rest(self, method, path, fields):
+        self.writes.append((method, path, fields))
+        if method == "POST":
+            self.created += 1
+            self.pr = {"number": 16, "id": "PR_16", "isDraft": fields["draft"], "body": fields["body"],
+                       "headRefName": BRANCH, "baseRefName": "main", "autoMergeRequest": None,
+                       "headRepository": {"nameWithOwner": REPO}}
+        else:
+            self.pr["body"] = fields["body"]
+        return self.pr
+
+    def conflict(self):
+        self.reviewed = self.commit_file("shared.txt", "task edits the same line\n")
+        self.command("push", "origin", BRANCH)
+
+    def resolve(self, *, change_task=False):
+        [coder] = self.leases()
+        self.assertEqual(git(self.worktree, "merge", "--no-edit", self.base)[0], 1)
+        (self.worktree / "shared.txt").write_text("combined resolution\n", encoding="utf-8")
+        self.command("add", "shared.txt")
+        if change_task:
+            (self.worktree / "task.txt").write_text("unreviewed task\n", encoding="utf-8")
+            self.command("add", "task.txt")
+        self.command("commit", "-m", "Resolve base merge")
+        self.command("push", "origin", BRANCH)
+        head = self.remote_sha()
+        self.push(head, owner=(coder.session.dispatch, coder.session.terminal))
+        self.runs()
+        self.check()
+        return head
+
+    def allow_resolution(self):
+        (self.project.root / "fleet.toml").write_text(
+            'repository = "example-org/example-app"\nboard = 1\nbase_branch = "main"\n'
+            'task_ci_workflow = "ci.yml"\nrelease_workflow = "ci.yml"\nstaging_branch = "main"\n'
+            'production_branch = "main"\nlanding_allow_paths = ["shared.txt"]\n[hosts.mac]\ncheckout = "."\n',
+            encoding="utf-8",
+        )
+
+    def test_clean_merge_carries_review_without_a_coder_and_opens_one_draft(self):
+        self.approve()
+        merged_head = self.remote_sha()
+        self.assertNotEqual(merged_head, self.reviewed)
+        self.command("merge-base", "--is-ancestor", self.base, merged_head)
+        self.command("merge-base", "--is-ancestor", self.reviewed, merged_head)
+        self.assertEqual(self.command("diff", "--name-only", self.base, merged_head), "task.txt")
+        self.assertEqual((self.ticket().state, self.leases(), self.coders()), ("landing", [], []))
+        self.assertEqual(self.created, 1)
+        self.assertTrue(self.pr["isDraft"])
+        self.assertNotIn("Closes", self.pr["body"])
+        self.runs(run(merged_head, conclusion="success", number=102))
+        with patch("fleet.github.landing.gh", return_value=SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")) as gh:
+            self.check()
+        self.assertEqual(self.pr["body"], "Closes #1\n\nReviewed task evidence.")
+        self.assertEqual([call.args[0][1] for call in gh.call_args_list], ["checks", "ready", "merge"])
+        self.assertEqual(gh.call_args.args[0][-2:], ["--match-head-commit", merged_head])
+
+    def test_conflict_starts_one_coder_with_conflicting_paths_and_progress(self):
+        self.conflict()
+        self.approve()
+        [coder] = self.coders()
+        self.assertIn("shared.txt", coder["brief"])
+        self.assertIn("Resume the tests here", coder["brief"])
+        self.assertEqual(self.remote_sha(), self.reviewed)
+        self.assertEqual(self.created, 0)
+
+    def test_landing_conflict_wakes_parked_coder_with_conflicting_paths(self):
+        original = self.make_parkable()
+        self.conflict()
+        self.approve()
+        for _ in range(2):
+            self.check()
+        [mail] = [fields for verb, fields in self.orcas["mac"].calls if verb == "send_mail"]
+        self.assertEqual(mail["to"], original.terminal)
+        self.assertIn("shared.txt", mail["body"])
+        self.assertIn("Merge base", mail["body"])
+        self.assertEqual([lease.session for lease in self.leases()], [original])
+        self.assertEqual(self.coders(), [])
+
+    def test_allowed_path_only_resolution_carries_push(self):
+        self.conflict()
+        self.allow_resolution()
+        self.approve()
+        self.resolve()
+        self.assertEqual(self.ticket().state, "landing")
+        self.assertEqual(len(self.reviewers()), 1)
+
+    def test_unreviewed_merge_resolution_returns_to_ci_and_review(self):
+        self.conflict()
+        self.allow_resolution()
+        self.approve()
+        head = self.resolve(change_task=True)
+        self.assertEqual(self.ticket().state, "ci_pending")
+        self.runs(run(head, conclusion="success"))
+        for _ in range(3):
+            self.check()
+        self.assertEqual(self.reviewer().commit, head)
+        self.assertEqual(len(self.reviewers()), 2)
+
+    def test_red_ci_after_base_merge_starts_one_landing_coder(self):
+        self.approve()
+        self.runs(run(self.remote_sha()))
+        for _ in range(4):
+            self.check()
+        [coder] = self.coders()
+        self.assertIn("Landing CI failed", coder["brief"])
+        self.assertIn("expected the saved value", coder["brief"])
+        self.assertTrue(self.pr["isDraft"])
+
+    def test_required_check_failure_holds_ready_and_starts_a_coder_even_with_green_workflow(self):
+        self.approve()
+        self.runs(run(self.remote_sha(), conclusion="success"))
+        payload = b'[{"bucket":"fail","name":"required check","link":"https://github.test/check"}]'
+        with patch("fleet.github.landing.gh", return_value=SimpleNamespace(returncode=0, stdout=payload, stderr=b"")) as gh:
+            for _ in range(4):
+                self.check()
+        [coder] = self.coders()
+        self.assertIn("required check", coder["brief"])
+        self.assertTrue(self.pr["isDraft"])
+        self.assertEqual([call.args[0][1] for call in gh.call_args_list], ["checks"])
+
+    def test_repeated_red_landing_rounds_stop_at_the_retry_limit(self):
+        self.allow_resolution()
+        self.approve()
+        for attempt in range(1, 4):
+            self.runs(run(self.remote_sha()))
+            for _ in range(4):
+                result = self.check()
+            if attempt == 3:
+                break
+            [coder] = self.leases()
+            head = self.commit_file("shared.txt", f"permitted CI fix {attempt}\n")
+            self.command("push", "origin", BRANCH)
+            self.push(head, owner=(coder.session.dispatch, coder.session.terminal))
+            self.runs()
+            self.check()
+            self.assertEqual(self.ticket().state, "landing")
+        self.assertEqual(len(self.coders()), 2)
+        self.assertEqual(self.leases(), [])
+        [decision] = result["decisions"]
+        self.assertEqual(decision["reason"], "stuck: 3 CI or landing rounds")
+
+    def test_landing_closes_parked_coder(self):
+        self.approve()
+        close = ("close_terminal", {"terminal": "term_old_1"})
+        self.assertNotIn(close, self.orcas["mac"].calls)
+        sha = self.remote_sha()
+        self.tracking.rows[0].update(state="closed", pull_request={"number": 16, "state": "MERGED", "head": {
+            "ref": self.ticket().branch, "sha": sha, "repo": {"full_name": REPO},
+        }})
+        self.check()
+        self.assertIn(close, self.orcas["mac"].calls)
+
+    def test_merge_clears_owned_worktree_entry_branch_and_terminals(self):
+        self.approve()
+        sha = self.remote_sha()
+        pull = {"number": 16, "state": "MERGED", "head": {
+            "ref": BRANCH, "sha": sha, "repo": {"full_name": REPO},
+        }}
+        self.command("fetch", "origin", BRANCH, path=self.project.root)
+        self.command("update-ref", "refs/heads/main", sha, path=self.project.root)
+        self.command("branch", BRANCH, sha, path=self.project.root)
+        advisor = self.project.database.parent / "tickets" / "1" / "advisor"
+        prepare_checkout(self.worktree, advisor, sha)
+        ticket = self.tracking.rows[0]
+        ticket.update(state="closed", pull_request=None)
+        self.tracking.pull_requests["16"] = pull
+        orca = self.orcas["mac"]
+        orca.call = lambda *args: {"worktree": {
+            "projectId": f"github:{REPO}", "branch": BRANCH, "head": sha,
+        }}
+        for _ in range(3):
+            self.check()
+        self.assertEqual(ticket["card"]["status"], {"name": "Done"})
+        self.assertNotIn(BRANCH, orca.worktrees)
+        self.assertEqual(self.command("branch", "--list", BRANCH, path=self.project.root), "")
+        self.assertFalse(advisor.exists())
+        self.assertEqual(self.command("ls-remote", "origin", f"refs/heads/{BRANCH}"), "")
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.owned(1), [])
+        self.assertIn(("close_terminal", {"terminal": "term_1"}), orca.calls)

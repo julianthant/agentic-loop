@@ -253,6 +253,7 @@ class ForceCheckTest(LoopCase):
         stop = threading.Event()
         runner = threading.Thread(target=loop.run, args=(stop,), kwargs={"poll": 0.01})
         runner.start()
+        self.addCleanup(loop.jobs.wait, 5)
         self.addCleanup(runner.join)
         self.addCleanup(stop.set)
         deadline = time.monotonic() + 5

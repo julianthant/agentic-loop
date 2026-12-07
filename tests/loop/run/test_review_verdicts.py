@@ -96,7 +96,7 @@ class ReviewVerdictTest(ReviewCase):
         self.assertNotIn("Task CI failed", second["brief"])
 
     def test_upgraded_rounds_recover_the_coder_route_or_raise_a_decision(self):
-        with open_project(self.project.database) as store:
+        with open_project(self.project.database) as store, store._transaction(immediate=True):
             store._connection.execute("DROP TABLE tickets")
             store._connection.execute(V205)
             store._connection.executemany("INSERT INTO tickets VALUES (?, ?, ?, ?, 'task/a', ?, 0, 'normal', 1, 'mac', "
@@ -104,7 +104,6 @@ class ReviewVerdictTest(ReviewCase):
                                           [(REPO, 1, "ci_green", SHA, str(self.worktree)),
                                            (REPO, 2, "ci_pending", SHA, str(self.worktree))])
             store._connection.execute("INSERT INTO coder_sessions VALUES (1, 'ctx_route', 'codex/gpt-sol/medium', 5, NULL)")
-            store._connection.commit()
         with open_project(self.project.database) as store:
             rounds = store.ticket_rounds(REPO)
         self.assertEqual((rounds[1].coder_route, rounds[2].coder_route), ("codex/gpt-sol/medium", None))

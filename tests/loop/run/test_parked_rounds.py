@@ -1,0 +1,207 @@
+import os
+from dataclasses import replace
+from unittest.mock import patch
+
+from fleet.cli.track import api
+from fleet.orca import OrcaError
+from fleet.store import open_project
+from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
+
+from .support import REPO, row
+from .test_rounds import FAILURE, SHA, RoundCase, run
+
+
+class ParkedRoundsTest(RoundCase):
+    def setUp(self):
+        super().setUp()
+        self.orca = self.orcas["mac"]
+        self.original = self.make_parkable()
+
+    def mails(self):
+        return [fields for verb, fields in self.orca.calls if verb == "send_mail"]
+
+    def closed(self):
+        return ("close_terminal", {"terminal": self.original.terminal}) in self.orca.calls
+
+    def test_red_ci_wakes_the_same_session_with_the_failed_job(self):
+        self.push()
+        self.runs(run())
+        self.clock.now += 30
+        reports = [action for _ in range(4) for action in self.check()["actions"] if action["kind"] == "wake"]
+        [report] = reports
+        self.assertEqual((report["repository"], report["issue"]), (REPO, 1))
+        self.assertRegex(report["state"], r"woke after (2[89]|30) seconds parked")
+        self.assertEqual(self.starts(), [])
+        self.assertEqual(len(self.mails()), 1)
+        [mail] = self.mails()
+        self.assertEqual(mail["to"], self.original.terminal)
+        self.assertIn(FAILURE, mail["body"])
+        self.assertEqual([lease.session for lease in self.leases()], [self.original])
+        self.assertFalse(self.closed())
+
+    def test_woken_coder_cannot_hand_back_the_previous_head(self):
+        self.push()
+        self.runs(run())
+        for _ in range(4):
+            self.check()
+        code, output = self.invoke("--pushed", SHA)
+        self.assertEqual(code, 1, output)
+        self.assertIn("must push a new head", output)
+        self.assertEqual([(lease.session, lease.stage) for lease in self.leases()], [(self.original, "Coding")])
+        self.assertEqual((self.ticket().state, self.ticket().source), ("coding", "ci"))
+        self.assertFalse(self.closed())
+
+    def test_restarting_a_waking_lease_keeps_the_new_coder_and_round(self):
+        self.push()
+        self.runs(run())
+        self.check()
+        self.check()
+        [waking] = self.leases()
+        self.assertEqual(waking.stage, "Waking")
+        replacement = replace(self.original, dispatch="ctx_replacement", terminal="term_replacement")
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.restart_session(waking, replacement))
+        self.check()
+        self.assertEqual([(lease.session, lease.stage) for lease in self.leases()], [(replacement, "Coding")])
+        self.assertEqual((self.ticket().state, self.ticket().source), ("coding", "ci"))
+        self.assertTrue(self.closed())
+        self.assertEqual(self.mails(), [])
+
+    def test_replacement_owning_the_same_terminal_keeps_it_open(self):
+        self.push()
+        self.runs(run())
+        self.check()
+        self.check()
+        replacement = replace(self.original, dispatch="ctx_replacement")
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.replace_session(1, "coder", replacement, previously=self.original))
+        self.check()
+        self.assertEqual([(lease.session, lease.stage) for lease in self.leases()], [(replacement, "Coding")])
+        self.assertEqual((self.ticket().state, self.ticket().source), ("coding", "ci"))
+        self.assertFalse(self.closed())
+        self.assertEqual(self.mails(), [])
+
+    def test_wake_that_never_delivered_expires_and_starts_cold(self):
+        self.loop.machine = self.loop.machine | {"park_minutes": {"codex": 1}}
+        self.push()
+        self.runs(run())
+        self.check()
+        self.check()
+        self.clock.now += 90
+        for _ in range(4):
+            self.check()
+        self.assertTrue(self.closed())
+        self.assertEqual(self.mails(), [])
+        self.assertEqual(len(self.starts()), 1)
+
+    def test_expired_terminal_is_closed_and_the_round_starts_cold(self):
+        self.push()
+        self.assertFalse(self.closed())
+        self.clock.now += 23 * 3600 + 1
+        self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(self.clock.now, ())},
+                                  now=self.clock.now)
+        self.runs(run())
+        for _ in range(4):
+            self.check()
+        self.assertTrue(self.closed())
+        self.assertEqual(len(self.starts()), 1)
+        self.assertEqual(self.mails(), [])
+
+    def test_exhausted_account_closes_parked_terminal_and_starts_cold(self):
+        old = AccountKey("mac", "codex", "acct-mac")
+        spare = replace(old, account="acct-spare")
+        self.clock.now += 1
+        exhausted = UsageWindow("session", 100, self.clock.now + 3600)
+        self.accounts.record_pass({old: UsageReading(self.clock.now, (exhausted,)),
+                                   spare: UsageReading(self.clock.now, ())}, now=self.clock.now)
+        self.push()
+        self.assertFalse(self.closed())
+        self.runs(run())
+        for _ in range(4):
+            self.check()
+        self.assertTrue(self.closed())
+        self.assertEqual(len(self.starts()), 1)
+        self.assertEqual([lease.session.account for lease in self.leases()], ["acct-spare"])
+        self.assertEqual(self.mails(), [])
+
+    def test_parked_session_gets_no_prompts_or_seat(self):
+        self.push()
+        self.assertEqual(self.leases(), [])
+        self.assertFalse(self.closed())
+        self.clock.now += 12 * 60
+        self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(self.clock.now, ())},
+                                  now=self.clock.now)
+        self.tracking.rows.append(row(2, body="Tier: normal\nKind: backend\nBranch: `task/b`"))
+        self.loop.machine = self.loop.machine | {"limits": {"acct-mac": {"sessions": 1}}}
+        for _ in range(3):
+            self.check()
+        self.assertTrue(all(lease.issue == 2 for lease in self.leases()))
+        self.assertEqual(len(self.leases()), 1)
+        self.assertFalse(any(verb == "send_text" and fields["terminal"] == self.original.terminal
+                             for verb, fields in self.orca.calls))
+        self.assertEqual(self.mails(), [])
+        self.assertFalse(self.closed())
+
+    def test_post_handoff_stop_hook_accepts_the_parked_owner_without_refreshing_a_lease(self):
+        self.push()
+        with open_project(self.project.database) as store:
+            before = store.parked_coder(1)
+        with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
+            result = api("leases", {"action": "update", "role": "coder", "dispatch": self.original.dispatch,
+                                    "terminal": self.original.terminal, "event": {"kind": "stop"}}, repo=REPO, number=1)
+        self.assertIsNone(result)
+        self.assertEqual(self.leases(), [])
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.parked_coder(1), before)
+
+    def test_context_at_handoff_threshold_starts_cold(self):
+        self.write_context(350_000)
+        self.push()
+        self.runs(run())
+        for _ in range(4):
+            self.check()
+        self.assertTrue(self.closed())
+        self.assertEqual(len(self.starts()), 1)
+        self.assertEqual(self.mails(), [])
+
+    def test_expiry_closes_without_another_round(self):
+        self.push()
+        self.loop.machine = self.loop.machine | {"park_minutes": {"codex": 1}}
+        self.clock.now += 61
+        self.check()
+        self.assertTrue(self.closed())
+        self.assertEqual((self.leases(), self.starts(), self.mails()), ([], [], []))
+
+    def test_lost_mail_receipt_retries_the_same_request(self):
+        self.push()
+        self.runs(run())
+        self.check()
+        self.check()
+        send = self.orca.send_mail
+
+        def lose_receipt(**arguments):
+            send(**arguments)
+            raise OrcaError("mail response lost")
+
+        with patch.object(self.orca, "send_mail", side_effect=lose_receipt):
+            self.check()
+        self.assertEqual(len(self.orca.woken), 1)
+        self.clock.now += 61
+        for _ in range(2):
+            self.check()
+        first, retry = self.mails()
+        self.assertEqual(first["request"], retry["request"])
+        self.assertEqual(len(self.orca.woken), 1)
+        self.assertEqual([lease.session for lease in self.leases()], [self.original])
+        self.assertEqual(self.starts(), [])
+
+    def test_context_from_another_provider_session_cannot_authorize_a_wake(self):
+        self.write_context(None)
+        self.write_context(10_000, provider_session="different-session")
+        self.push()
+        self.runs(run())
+        for _ in range(4):
+            self.check()
+        self.assertTrue(self.closed())
+        self.assertEqual(len(self.starts()), 1)
+        self.assertEqual(self.mails(), [])

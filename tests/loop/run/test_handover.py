@@ -176,6 +176,19 @@ class HandoverTest(AskerCase):
         with patch.object(questions, "_claim", claim_then_journal):
             self.assertEqual(self.admit(self.first), (None, []))
 
+    def test_an_escalation_journaled_after_the_claim_stops_the_wake(self):
+        claim = questions._claim
+        terminal = self.first.session.terminal
+
+        def claim_then_journal(*args):
+            result = claim(*args)
+            request = self.decisions.read_request("fleet:mail:read:test")
+            self.decisions.journal(request, [{**question("msg_e", terminal), "type": "escalation"}])
+            return result
+
+        with patch.object(questions, "_claim", claim_then_journal):
+            self.assertEqual(self.admit(self.first), (None, []))
+
     def test_a_parked_project_does_not_hold_an_old_terminal_question_for_another_project(self):
         other = self.other()
         with open_project(other.database) as store, store.question_admission():

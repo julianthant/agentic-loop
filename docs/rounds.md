@@ -1,12 +1,29 @@
 # Loop-owned task CI
 
+For projects whose task CI runs on pull requests, open a draft PR without closing keywords before handing off.
+Save the PR description as `roadmap/tickets/<n>/pr-body.md`.
 After pushing the task branch, record the full commit SHA and next step in
 `roadmap/tickets/<n>/progress.md`. Run `fleet done --pushed <sha>` from the
 ticket worktree. Fleet checks that the note names the SHA and that GitHub shows
-it as the tip of the ticket branch. It releases the coder lease and closes
-the session. Repeating the same completion leaves the round as it is.
+it as the tip of the ticket branch. It releases the coder lease and parks the terminal.
+A parked coder uses no Fleet seat and receives no renewal or progress prompts. Repeating
+the same completion leaves the round as it is.
 
-The loop reads task CI for that SHA and branch. Red CI starts another coder on the same tier
+On red CI, a FIX verdict or a landing retry, the loop restores the parked
+coder's lease and mails it the progress and current findings. The same terminal
+can resume while it is live, inside its agent's parking window, below the
+350,000-token handoff threshold and eligible for a seat on its original account.
+Otherwise the loop closes the terminal before starting a fresh coder. The loop
+records how long the coder was parked at wake or cold start, and closes parked
+terminals when their window expires or their ticket closes or lands.
+
+Set a window in minutes with `[loop.park_minutes]` in the machine config.
+Claude defaults to 55 minutes, Codex to 1,380 minutes, and other agents to zero.
+Set an agent's window to zero to disable reuse. Fleet's lifecycle hook reads
+context usage from the Claude or Codex provider transcript for the current lease.
+A missing session or token reading causes a cold start.
+
+The loop reads task CI for that SHA and branch. Red CI returns to a coder on the same tier
 in the same worktree and includes the progress note and failed job errors in
 the brief. Three red rounds on the tier put the ticket on the decision list.
 Other completed runs that cannot clear CI, such as a cancelled run, put the
@@ -67,3 +84,21 @@ admission and replacement, binding a reviewer after a slow start, UI clearance,
 consuming a verdict at green CI, verdict routing and starting a FIX or CI coder
 round. An unavailable head defers the step. A moved head holds the round with one
 decision, also while a reviewer lease exists, and keeps the reviewer's custody.
+
+## Landing and cleanup
+
+After PUSH, the loop verifies the reviewed remote head and merges the current
+base in the ticket worktree. A clean merge carries the verdict. A conflict starts
+one landing coder with the pinned base, conflicting paths and saved progress.
+The coder fixes and pushes the branch, then hands it back with `fleet done`.
+The loop compares the two ranges and the resulting tree outside the project's
+`landing_allow_paths` list. Other changes need task CI and a fresh review.
+
+The loop opens or reuses a draft PR for landing CI. Red landing CI starts a
+landing coder with the failed checks. Once the landing head is green, the loop
+adds the saved PR body and closing keyword, marks the PR ready and requests
+auto-merge for that exact head.
+
+After a merge, the loop completes the card and removes the ticket's recorded
+terminals, advisor checkout, Orca worktrees and branches. Failed removals stay
+in the project database for a retry. `fleet cleanup` reads the same records.

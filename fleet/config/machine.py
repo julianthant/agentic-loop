@@ -7,6 +7,7 @@ from fleet.config.project import ConfigError, read_toml
 WSL_HOST = "wsl"
 CONFIG_DIR_VARIABLE = "FLEET_CONFIG_DIR"
 DEFAULT_SESSIONS = 4
+DEFAULT_PARK_MINUTES = {"claude": 55, "codex": 23 * 60}
 
 DEFAULT_TIERS = {
     "normal": [
@@ -123,7 +124,12 @@ def load_machine(environ=os.environ):
     if "goal_first" in config and (not isinstance(goal_first, list) or not all(
             isinstance(agent, str) and agent in agents for agent in goal_first)):
         raise ConfigError(f"{path}: 'goal_first' must list agents that a tier or role route names: {sorted(agents)}")
-    paused = config.get("loop", {}).get("paused", False)
+    loop = config.get("loop", {})
+    parking = loop.get("park_minutes", {})
+    if not isinstance(parking, dict) or not all(
+            agent in agents and type(minutes) is int and minutes >= 0 for agent, minutes in parking.items()):
+        raise ConfigError(f"{path}: 'loop.park_minutes' must map configured agents to nonnegative minutes")
+    paused = loop.get("paused", False)
     if type(paused) is not bool:
         raise ConfigError(f"{path}: 'loop.paused' must be a boolean")
     accounts = config.get("accounts", {})
@@ -169,6 +175,7 @@ def load_machine(environ=os.environ):
         "accounts": accounts,
         "limits": limits,
         "paused": paused,
+        "park_minutes": DEFAULT_PARK_MINUTES | parking,
         "hosts": hosts,
         "goal_first": goal_first,
     }

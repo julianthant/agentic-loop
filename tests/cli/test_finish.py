@@ -93,6 +93,12 @@ class FakeOrcaCli:
         if verb == "orchestration worker-stop" and self.refuse_stop:
             self.refuse_stop = False
             return 1, json.dumps({"ok": False, "error": {"code": "runtime_unavailable"}})
+        if verb == "worktree show":
+            path = argv[argv.index("--worktree") + 1].removeprefix("path:")
+            row = next((entry for entry in self.worktrees if entry["path"] == path), None)
+            if row:
+                return ok({"worktree": row})
+            return 1, json.dumps({"ok": False, "error": {"code": "selector_not_found"}})
         if verb == "worktree rm":
             if self.refuse_rm:
                 return 1, json.dumps({"ok": False, "error": {"code": "git_failed", "message": self.refuse_rm}})

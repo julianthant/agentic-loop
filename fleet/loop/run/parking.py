@@ -1,0 +1,174 @@
+"""Expire parked terminals and resume eligible sessions with the next round's brief."""
+
+from functools import partial
+from pathlib import Path
+
+from fleet.accounts.pick import LEASE_DEAD_AGE, account_route, seat_blocker
+from fleet.config.machine import DEFAULT_PARK_MINUTES
+from fleet.loop.decide import held_or_nonwork
+from fleet.loop.run.advisor import advisor_lock
+from fleet.loop.run.briefs import round_brief
+from fleet.loop.run.custody import GONE
+from fleet.loop.run.harness import account_key
+from fleet.loop.run.inputs import TrackingError, read_ticket
+from fleet.loop.run.settlement import fresh_head
+from fleet.orca import OrcaError
+from fleet.orca.failure import TERMINAL_GONE
+from fleet.orca.harness import read_harness
+from fleet.store import open_project
+from fleet.store.parked import HANDOFF_TOKENS, seat_while
+from fleet.store.tickets import moved
+
+
+def age(parked, now):
+    return max(0, int(now - parked.parked_at))
+
+
+def expired(machine, parked, now):
+    agent = parked.session.route.split("/")[0]
+    windows = machine.get("park_minutes", DEFAULT_PARK_MINUTES)
+    return age(parked, now) >= 60 * windows.get(agent, 0)
+
+
+def owns_round(store, state):
+    parked = store.parked_coder(state.issue)
+    return parked is not None and parked.session.dispatch == state.dispatch
+
+
+def close(store, orca, parked):
+    if not parked.closed:
+        orca.close_terminal(parked.session.terminal)
+        store.mark_parked_closed(parked)
+
+
+def maintain(loop, project, parked_coders, states, now):
+    down = loop._down()
+    for issue, parked in parked_coders.items():
+        host = parked.session.host
+        if host not in project.hosts or host not in loop.orcas or host in down:
+            continue
+        state = states.get(issue)
+        if not parked.closed and parked.wake_request and state and state.state == "coding":
+            key = (project.repository, "wake delivery", issue, parked.wake_request)
+            report = {"repository": project.repository, "issue": issue, "role": "coder", "kind": "wake",
+                      "attempt": state.ci_rounds or state.fix_rounds, "tier": parked.session.tier}
+            loop.jobs.submit(key, partial(deliver, loop, project, parked), report=report, retry=True)
+        elif state is None or not parked.closed and expired(loop.machine, parked, now):
+            key = (project.repository, "expire parked coder", issue)
+            loop.jobs.submit(key, partial(expire, loop, project, parked))
+
+
+def expire(loop, project, parked):
+    with advisor_lock(project.repository, parked.issue), open_project(project.database) as store:
+        if store.parked_coder(parked.issue) != parked:
+            return
+        state = store.ticket_round(project.repository, parked.issue)
+        if not parked.closed and parked.wake_request and state and state.state == "coding":
+            return
+        close(store, loop.orcas[parked.session.host], parked)
+        if state is None:
+            store.forget_parked_coder(parked)
+
+
+def ineligible(loop, parked):
+    if expired(loop.machine, parked, loop.clock()):
+        return "parking window elapsed"
+    if parked.context_tokens is None or parked.context_tokens >= HANDOFF_TOKENS:
+        return "context usage unavailable or at the handoff limit"
+    session = parked.session
+    key = account_key(session)
+    config = loop.machine["accounts"].get(key.account)
+    rule = loop.machine["limits"].get(key.account, {})
+    if not config or config.get("agent") != key.agent or key.host not in config.get("hosts", ()):
+        return "account no longer configured for the parked session"
+    if account_route(session.route, rule) != session.route:
+        return "account route changed"
+    try:
+        status = loop.orcas[session.host].worker_state(session.dispatch, terminal=session.terminal)
+    except OrcaError as error:
+        if error.code in GONE | TERMINAL_GONE:
+            return "parked terminal is gone"
+        raise
+    if read_harness(status, loop.clock())["liveness"] != "live":
+        return "parked terminal is not live"
+    return None
+
+
+def wake_or_close(loop, project, state, request, current_head, *, managed):
+    repo, issue = state.key
+    with advisor_lock(repo, issue), open_project(project.database, accounts=loop.machine["accounts"]) as store:
+        parked = store.parked_coder(issue)
+        if parked is None:
+            return None
+        if not store.match_unleased_round(state) or not current_head(store, state):
+            return "ticket changed"
+        if parked.closed:
+            return None
+        reason = ineligible(loop, parked)
+        if reason is None:
+            reason = admit(loop, project, store, state, parked, request, managed=managed)
+        if reason is not None:
+            close(store, loop.orcas[parked.session.host], parked)
+            return None
+        return "waking"
+
+
+def admit(loop, project, store, state, parked, request, *, managed):
+    session, now = parked.session, loop.clock()
+    slot = (str(Path(project.database).resolve()), parked.issue, "coder")
+    key = f"{request}:wake"
+    return seat_while(
+        loop.accounts, key, account_key(session), session.route, now=now, slot=slot,
+        accounts=loop.machine["accounts"], lifetime=LEASE_DEAD_AGE,
+        decide=lambda usage, occupied: seat_blocker(usage, session.route, occupied, loop.machine["limits"], now),
+        bind=lambda: store.begin_parked_wake(state, parked, key, managed=managed),
+    )
+
+
+def deliver(loop, project, parked):
+    repo, issue = project.repository, parked.issue
+    with advisor_lock(repo, issue), open_project(project.database) as store:
+        if store.parked_coder(issue) != parked:
+            return
+        session = parked.session
+        orca = loop.orcas[session.host]
+        current = next((lease.session for lease in store.list_leases() if lease.issue == issue and lease.role == "coder"), None)
+        if current is None or current.worker_identity != session.worker_identity:
+            if current is None or (current.host, current.terminal) != (session.host, session.terminal):
+                orca.close_terminal(session.terminal)
+            store.finish_parked_wake(parked, cancelled=True)
+            return "wake cancelled: former lease no longer owns the round"
+        if expired(loop.machine, parked, loop.clock()):
+            status = orca.mail_receipt(parked.wake_request)
+            if status.get("state") == "absent":
+                orca.close_terminal(session.terminal)
+                store.finish_parked_wake(parked, cancelled=True)
+                return "wake cancelled: parking window elapsed"
+            if (status.get("receipt") or {}).get("messageId"):
+                store.finish_parked_wake(parked)
+                return f"woke after {age(parked, loop.clock())} seconds parked"
+            raise OrcaError("waiting for the wake delivery receipt")
+        state = store.ticket_round(repo, issue)
+        ticket, info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
+        if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or state.branch != info.branch:
+            return
+        head = fresh_head(repo, state.branch)
+        if head is None:
+            raise TrackingError(f"no fresh head for {state.branch}")
+        if head != state.head_sha:
+            store.hold_round(state, moved(state, head))
+            orca.close_terminal(session.terminal)
+            store.finish_parked_wake(parked, cancelled=True)
+            return "wake cancelled: task branch moved"
+        brief = round_brief(orca, project, info, state, remote=session.host != loop.local_host, resumed=True)
+        try:
+            orca.send_mail(to=session.terminal, kind="handoff", subject=f"Resume #{issue}", body=brief,
+                           request=parked.wake_request)
+        except OrcaError as error:
+            if error.code not in GONE | TERMINAL_GONE:
+                raise
+            orca.close_terminal(session.terminal)
+            store.finish_parked_wake(parked, cancelled=True)
+            return "wake cancelled: terminal gone"
+        store.finish_parked_wake(parked)
+    return f"woke after {age(parked, loop.clock())} seconds parked"

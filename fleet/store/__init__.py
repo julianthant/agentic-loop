@@ -21,6 +21,7 @@ from .authors import (
 )
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
 from .events import LEASE_SCHEMA as EVENT_LEASE_SCHEMA, SCHEMA as EVENTS_SCHEMA
+from .owned import OWNED_SCHEMA, backfill_owned
 from .questions import QUESTIONS_SCHEMA
 from .releases import RELEASES_SCHEMA
 from .seats import LEASE_SEAT_SCHEMA, displaced, prior_matches
@@ -128,7 +129,11 @@ def validate_lease_event(event):
         raise ValueError("Expected a valid session identifier or null")
     if model is not None and not valid_model_id(session_id):
         raise ValueError("A model observation needs its session identifier")
-    fields = event.keys() - {"model", "session_id"}
+    context = event.get("context_tokens")
+    if "context_tokens" in event and ("model" not in event or not valid_model_id(session_id)
+                                       or context is not None and (type(context) is not int or not 0 <= context < 2**31)):
+        raise ValueError("Expected a session-bound context token count or null")
+    fields = event.keys() - {"model", "session_id", "context_tokens"}
     kind = event.get("kind")
     if kind in ("prompt", "stop") and fields == {"kind"}:
         return event
@@ -205,9 +210,10 @@ def open_project(path, *, clock=time, accounts=None):
                     for column in ("escalations INTEGER NOT NULL DEFAULT 0", "escalation_reason TEXT",
                                    "escalated_at REAL", "tier_started_at REAL"):
                         connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
+                have_owned = connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'owned'").fetchone()
                 for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA,
                                   *QUESTIONS_SCHEMA, *LEASE_SEAT_SCHEMA, *EVENTS_SCHEMA, *EVENT_LEASE_SCHEMA,
-                                  *RELEASES_SCHEMA):
+                                  *RELEASES_SCHEMA, *OWNED_SCHEMA):
                     connection.execute(statement)
                 unconfirmed = connection.execute(
                     """SELECT issue, account, route FROM leases WHERE role = 'coder' AND account != ''
@@ -220,6 +226,8 @@ def open_project(path, *, clock=time, accounts=None):
                     connection.execute("INSERT OR IGNORE INTO coder_routes SELECT issue, route FROM leases WHERE role = 'coder'")
                 create_authors(connection)
                 migrate_tickets(connection)
+                if not have_owned:
+                    backfill_owned(connection)
                 if version < 5:
                     if "harness" not in {row["name"] for row in connection.execute("PRAGMA table_info(leases)")}:
                         connection.execute("ALTER TABLE leases ADD COLUMN harness TEXT")

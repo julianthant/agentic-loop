@@ -264,12 +264,11 @@ class VerdictSettlementTest(VerdictCase):
         self.assertIn("moved from the handed-off", result["decisions"][0]["reason"])
 
     def test_pre_upgrade_verdict_rows_become_evidence_and_route_nothing(self):
-        with open_project(self.project.database) as store:
+        with open_project(self.project.database) as store, store._transaction(immediate=True):
             store._connection.execute("DROP TABLE verdicts")
             store._connection.execute("CREATE TABLE verdicts (repository TEXT, issue INTEGER, sha TEXT, verdict TEXT, "
                                       "findings TEXT, recorded_at REAL)")
             store._connection.execute("INSERT INTO verdicts VALUES (?, 1, ?, 'PUSH', 'old', 1)", (REPO, SHA))
-            store._connection.commit()
         self.green()
         with open_project(self.project.database) as store:
             evidence = store._connection.execute("SELECT sha, verdict FROM verdict_evidence").fetchall()

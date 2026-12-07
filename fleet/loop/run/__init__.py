@@ -9,7 +9,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, reviews, rounds, tells
+from fleet.loop.run import actions, parking, reviews, rounds, tells
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
@@ -28,6 +28,7 @@ from fleet.loop.run.sweeps import check_sweep
 from fleet.store import Lease, LeaseSession, StoreError, lease_activity, open_project
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.authors import reviewer_exclusions
+from fleet.store.parked import WAKING_STAGE
 from fleet.store.questions import release_fence
 
 INTERVAL = 60
@@ -117,7 +118,8 @@ class Loop:
                     self._waiting |= store.waiting_dispatches()
             except StoreError as error:
                 self.log(f"fleet loop: {project.repository}: {error}")
-            for key, work in observations(project, project_leases.get(project.repository, ()), self.orcas,
+            for key, work in observations(project, (row for row in project_leases.get(project.repository, ())
+                                                         if row.stage != WAKING_STAGE), self.orcas,
                                           self._down(), self.accounts, self.clock):
                 self.jobs.submit(key, work)
         self.jobs.submit(("seats",), partial(reconcile, self.orcas, self.accounts, self.machine["accounts"], self._down()))
@@ -188,7 +190,8 @@ class Loop:
         for lease in leases:
             ticket, info = entries.get(lease.issue, (None, None))
             session = lease.session
-            if (lease.role != "coder" or ticket is None or not ticket.open or held_or_nonwork(ticket) or self._held(lease)
+            if (lease.role != "coder" or lease.stage == WAKING_STAGE or ticket is None or not ticket.open
+                    or held_or_nonwork(ticket) or self._held(lease)
                     or session.host in self._down() or session.host not in self.orcas or session.host not in project.hosts):
                 continue
             account = next((a for a in accounts if a.key == actions.account_key(session)), None)
@@ -241,10 +244,12 @@ class Loop:
         try:
             with open_project(project.database, accounts=self.machine["accounts"]) as store:
                 states = store.ticket_rounds(project.repository)
+                parked = store.parked_coders()
         except StoreError as error:
             self.log(f"fleet loop: {project.repository}: {error}")
             return [], []
-        active = [lease for lease in leases if lease.issue not in states or states[lease.issue].state == "coding"]
+        active = [lease for lease in leases if lease.stage != WAKING_STAGE
+                  and (lease.issue not in states or states[lease.issue].state == "coding")]
         pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now,
                                                            *self._reviewer_answers.get(project.repository, ((), ())))
         try:
@@ -257,13 +262,15 @@ class Loop:
             flags = round_flags
         if self.paused:
             return [], flags
+        parking.maintain(self, project, parked, states, now)
         rounds.watch_pending(self, project, pending)
         reviews.settle_verdicts(self, project, leases)
         leases_by_key = {(lease.issue, lease.role): lease for lease in leases}
         records = []
         for lease in leases:
             info = infos.get(lease.issue)
-            if lease.issue in switching or info and (not tickets[lease.issue].open or held_or_nonwork(tickets[lease.issue])):
+            if lease.stage == WAKING_STAGE or lease.issue in switching or info and (
+                    not tickets[lease.issue].open or held_or_nonwork(tickets[lease.issue])):
                 continue
             round_state = states.get(lease.issue)
             if lease.role == "coder" and info and round_state and round_state.state == "coding":
@@ -285,7 +292,8 @@ class Loop:
         planned = decide(tickets.values(), leases, now, self._waiting, self._answered.get(project.repository, set()),
                          linked=self._linked.get(project.repository, frozenset()))
         planned = [action for action in planned if action.issue not in states or action.kind == "release"
-                   or action.kind != "start" and states[action.issue].state == "coding"] + planned_rounds
+                   or action.kind != "start" and states[action.issue].state == "coding"
+                   and leases_by_key[action.issue, action.role].stage != WAKING_STAGE] + planned_rounds
         closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
                                         self.orcas, self._down, self._closed_pending, self.log,
                                         accounts=self.machine["accounts"], rounds=states)
@@ -300,7 +308,8 @@ class Loop:
                 records.append({**record, "state": "waiting: verdict reconciliation"})
                 continue
             state = dispatch_action(self, project, action, infos[action.issue], lease, seats, accounts, now, record,
-                                    states[action.issue] if action.kind in rounds.ROUND_KINDS else None)
+                                    states[action.issue] if action.kind in rounds.ROUND_KINDS else None,
+                                    parked.get(action.issue) if action.kind in rounds.ROUND_KINDS else None)
             state += coders(action, self.machine, self._live, now, state)
             records.append({**record, "state": state})
         if project.work_dir:

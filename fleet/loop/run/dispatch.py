@@ -8,7 +8,7 @@ from fleet.loop.run.seating import coders, dispatch_seat
 from fleet.store import Lease, LeaseSession
 
 
-def dispatch_action(loop, project, action, info, lease, seats, accounts, now, record, round_state=None):
+def dispatch_action(loop, project, action, info, lease, seats, accounts, now, record, round_state=None, parked=None):
     key = (project.repository, action.kind, action.issue, action.role, action.attempt)
     starting = action.kind == "start" or action.kind in rounds.ROUND_KINDS
     if starting and (reason := unknown_tier(action.tier, loop.machine["tiers"])):
@@ -44,6 +44,10 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
         seat = saved or dispatch_seat(loop.accounts, loop.machine, project, action, info, claim, accounts, seats,
                                       loop.orcas.keys() - down, host, now, lease)
     if isinstance(seat, str):
+        if parked is not None and not parked.closed and round_state and action.role == "coder":
+            return "started" if loop.jobs.submit(
+                key, partial(rounds.start, loop, project, info, seat, action, round_state, parked),
+                report=record, retry=True) else loop.jobs.state(key)
         return seat
     if seat.host in down:
         return "waiting: host down"
@@ -55,7 +59,10 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
     if round_state:
         if action.kind == "review":
             return loop._submit(key, partial(reviews.start, loop, project, info, seat, action, round_state, dead))
-        return loop._submit(key, partial(rounds.start, loop, project, info, seat, action, round_state))
+        work = partial(rounds.start, loop, project, info, seat, action, round_state, parked)
+        if parked is not None:
+            return "started" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key)
+        return loop._submit(key, work)
     orca = loop.orcas[seat.host]
     if action.kind == "start":
         return loop._submit(key, partial(actions.start, loop.tracking, orca, loop.accounts, project, info, seat, action,

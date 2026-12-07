@@ -80,7 +80,6 @@ class ReviewerSeatTest(CommandCase):
 
     def test_reviewer_waits_when_no_recorded_session_can_be_shown_to_have_authored_the_head(self):
         cases = {
-            "no sessions": ((), {}),
             "a session without its starting head": (((CODER["route"], None),), {}),
             "a later session without its starting head": (((CODER["route"], BASE), (SONNET, None)), {}),
             "git cannot compare": (((CODER["route"], BASE),), {BASE: {SHA: None}}),

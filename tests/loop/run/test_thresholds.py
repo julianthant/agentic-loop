@@ -191,6 +191,15 @@ class ReviewerMoveTests(LoopCase):
         self.assertEqual(role, "reviewer")
         self.assertTrue(state.startswith("resting:"), state)
 
+    def test_a_legacy_reviewer_can_move_to_a_model_outside_the_coder_history(self):
+        with open_project(self.project.database) as store, store._connection as connection:
+            connection.execute("DELETE FROM coder_sessions WHERE issue = 1")
+            connection.execute("DELETE FROM head_authors WHERE issue = 1")
+        self.usage({AccountKey("mac", "codex", "acct-plus"): 87, AccountKey("mac", "codex", "acct-mac"): 100,
+                    AccountKey("mac", "codex", "acct-spare"): 100, AccountKey("mac", "claude", "acct-claude"): 10})
+
+        self.assertEqual(self.moves(self.check()), [("reviewer", "moving: acct-plus: one session at 5-hour 87% >= 85%")])
+
     def test_a_reviewer_lease_without_a_recorded_author_rests_even_with_free_seats(self):
         with open_project(self.project.database) as store, store._connection as connection:
             connection.execute("DELETE FROM head_authors")

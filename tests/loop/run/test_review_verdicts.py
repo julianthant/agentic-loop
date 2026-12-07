@@ -1,5 +1,6 @@
 import sqlite3
 from dataclasses import replace
+from unittest.mock import patch
 
 from fleet.loop.decide import Ticket
 from fleet.loop.run.rounds import plan as rounds_plan
@@ -103,3 +104,15 @@ class ReviewVerdictTest(ReviewCase):
         _, planned, flags = rounds_plan({2: ticket}, {2: replace(rounds[2], state="ci_green")}, [])
         self.assertEqual(planned, [])
         self.assertIn("no recorded coder route", flags[0]["reason"])
+
+    def test_no_fix_coder_starts_until_the_reviewer_stop_is_confirmed(self):
+        self.green()
+        self.verdict("FIX")
+        with patch("fleet.loop.run.reviews.stop_confirmed", return_value=False):
+            for _ in range(3):
+                self.check()
+        self.assertEqual(([lease.stage for lease in self.leases()], self.coders()), (["Verdict"], []))
+        for _ in range(3):
+            self.check()
+        self.assertEqual([lease.role for lease in self.leases()], ["coder"])
+        self.assertEqual(len(self.coders()), 1)

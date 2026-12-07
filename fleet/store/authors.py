@@ -42,14 +42,8 @@ def route_models(route):
     return {route.split("/")[1]} if valid_route(route) else None
 
 
-def legacy_coder_models(routes):
-    excluded = set()
-    for route in routes or ():
-        models = route_models(route)
-        if models is None:
-            return None
-        excluded.update(models)
-    return excluded or None
+def legacy_coder_models(routes, session_route):
+    return route_models((routes or [session_route])[-1])
 
 
 def head_author(sessions, contains):
@@ -103,7 +97,7 @@ def reviewer_exclusions(store, issue, commit, coder):
         author = review_author(store, issue, commit)
         if author is None or author != sessions[0]["base"]:
             return route_models(author)
-    return legacy_coder_models(coder.coder_routes) if coder else None
+    return legacy_coder_models(coder.coder_routes, coder.session.route) if coder else None
 
 
 class AuthorMismatch(Exception):

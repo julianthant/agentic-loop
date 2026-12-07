@@ -99,7 +99,7 @@ def review(args, owner):
     base = sessions[0].get("base") if sessions else None
     legacy_base = base if author is None and base and contains(base, commit) is True else None
     legacy = sessions == [] or legacy_base is not None
-    excluded_models = legacy_coder_models(coder.get("coder_routes")) if legacy else route_models(author)
+    excluded_models = legacy_coder_models(coder.get("coder_routes"), coder["session"]["route"]) if legacy else route_models(author)
     attribution = {"legacy_base": legacy_base} if legacy_base else {"author_route": author}
     receipt = author or legacy_base
     if excluded_models is None:

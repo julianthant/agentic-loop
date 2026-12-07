@@ -70,21 +70,25 @@ def _route(message, forwarded, awaiting):
     return pile, sender_of(message)
 
 
+def _receipt(pile, message, now, log):
+    if pile == "forward":
+        kind = "question" if message.get("type") == "question" else "failed report"
+        return {"decision": Decision(message["id"], kind, sender_of(message), message.get("subject") or "",
+                                     message.get("body") or "", now())}
+    if pile == "answer":
+        return {"thread": message["thread_id"], "answer": message.get("body") or ""}
+    if pile == "notice":
+        log(f"fleet loop: mail {message['id']}: ignored reply to a loop notification")
+    else:
+        log(f"fleet loop: mail {message['id']} ({message.get('type')} from {sender_of(message)}): dropped")
+    return {}
+
+
 def _receipts(store, log, now, messages):
     clean = True
     for pile, message in messages:
         try:
-            if pile == "forward":
-                kind = "question" if message.get("type") == "question" else "failed report"
-                store.add(Decision(message["id"], kind, sender_of(message), message.get("subject") or "",
-                                   message.get("body") or "", now()))
-            elif pile == "answer":
-                store.record_answer(message["thread_id"], message.get("body") or "")
-            elif pile == "notice":
-                log(f"fleet loop: mail {message['id']}: ignored reply to a loop notification")
-            else:
-                log(f"fleet loop: mail {message['id']} ({message.get('type')} from {sender_of(message)}): dropped")
-            store.settle(message["id"])
+            store.receive(message["id"], **_receipt(pile, message, now, log))
         except Exception as error:
             clean = False
             log(f"fleet loop: mail {message['id']}: {type(error).__name__}: {error}")

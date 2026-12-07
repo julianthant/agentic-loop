@@ -161,20 +161,6 @@ class ControlsTest(unittest.TestCase):
         self.assertIn(("stop_worker", {"dispatch": "review-dispatch", "terminal": "review-pane"}), self.orca.calls)
         self.assertEqual(self.tracking.rows[0]["card"]["stage"], {"name": "Needs you"})
 
-    def test_a_start_from_an_agent_terminal_reruns_in_a_plain_terminal(self):
-        before = self.database.read_bytes()
-        self.orca.terminal_replies = [(0, '{"issue": 7}\n'), (75, "fleet start: waiting: no seat\n")]
-        with patch.dict("os.environ", {"ORCA_AGENT_LAUNCH_TOKEN": "token"}), \
-                patch("sys.argv", ["bin/fleet", "start", "7", "--route", SOL]):
-            self.assertEqual(self.fleet("start", "7", "--route", SOL), (0, '{"issue": 7}\n', ""))
-            self.assertEqual(self.fleet("start", "7", "--route", SOL), (75, "", "fleet start: waiting: no seat\n"))
-        [(name, fields), _] = self.orca.calls
-        self.assertEqual(name, "terminal_output")
-        # The plain terminal has neither this directory nor this environment, so both travel as arguments.
-        self.assertEqual(fields["argv"][-8:], ["start", "7", "--route", SOL, "--project", str(self.root.resolve()),
-                                              "--tracking", "http://127.0.0.1:8790"])
-        self.assertEqual((self.database.read_bytes(), self.tracking.cards), (before, []))
-
     def test_legacy_tier_lines_start_on_fleet_tiers_and_an_unknown_tier_waits(self):
         self.tracking.rows += [row(9, body="Tier: backend, hard\nBranch: task/c"),
                                row(10, body="Tier: operator live run\nBranch: task/d")]

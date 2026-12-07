@@ -311,21 +311,17 @@ project stores. A coder takes the first route in tier order with a free seat. Re
 
 Tracking records the head author with the reviewer lease. Replacements also record the new SHA, stage, and restart count in that transaction. A repeated author is accepted and a conflicting route is rejected. Reviewer handoff and the loop's reviewer move use the saved author for that SHA and wait if it is unavailable. Advisors skip every recorded model. UI tickets use the tier's Claude routes and skip review. An explicit route replaces the tier routes and must satisfy the ticket's role and kind.
 
-Within a route, the picker gives a seat to an account with no live lease first, then to the account with the fewest live leases per percent of usage left in its
-tightest active window, across projects and hosts. A batch of starts or restarts in one check counts each seat it takes, so it reaches every eligible account
-and then favors those with most usage left. Grouped windows (such as Antigravity's Gemini and Claude/GPT buckets) are judged only for the route's model family,
-so exhaustion in one bucket does not block routes in another. Leases expire for seat counting after 15 minutes. In the machine config,
-`limits.<account>.sessions` caps live sessions: an integer across every model (`0` disables the account), or a table keyed by model family (for example `{
-gemini = 2, claude = 1 }`, unlisted families `0`). An account with no cap takes `seats.default_sessions` (default 4). `limits.<account>.opus_as` can give Claude
-Opus requests a different `model/effort` on that account. Admission, Orca, and the lease all use the effective route. Tracking registers the projects it
-serves at startup. Every fresh Orca request is admitted in one account-store transaction that counts their live leases and pending reservations. A
-reservation holds the seat until the matching dispatch takes its lease slot or Orca confirms refusal or stop. An ambiguous start keeps its seat and
-replays the issued request. An account whose reading is over 10 minutes old takes no new seat (`usage read
-failing: <age>`). A network failure (timeout, unreachable provider, Codex discovery timeout) in an Orca reading, a start error or a new session screen tail
-holds the account `unreachable` until a reading newer than the failure, never sign-in required or quota exhausted. A host whose Orca read fails, or whose
-accounts of one agent all read newly unreachable, is not read for 1, 2, 4, 8, then 15 minutes, its accounts unreachable meanwhile. If every eligible route is blocked,
-the picker returns one reason per route. Seat choice reads the stores and makes no provider calls. The account checker removes stored rows for accounts deleted
-from machine config.
+Within a route, each eligible account gets a turn per start or restart batch. The picker then favors fewer live leases per percent of usage left in the
+tightest active window, across projects and hosts. Grouped windows apply to their model family. Leases expire for seat counting after 15 minutes.
+`limits.<account>.sessions` caps all models for an integer, or each family for a table such as `{ gemini = 2, claude = 1 }`. Zero disables seating, and
+unlisted families in a table default to zero. An account without a configured cap uses `seats.default_sessions` (default 4). Admission, Orca, and the
+lease use the effective route after applying `limits.<account>.opus_as`.
+
+Tracking registers its projects at startup. Each fresh request counts their live leases and pending reservations in one account-store transaction.
+A reservation holds the seat until the matching dispatch takes the lease slot or Orca confirms refusal or stop. An ambiguous start replays its issued
+request and keeps its seat. Readings over ten minutes old block fresh seats with `usage read failing: <age>`. Network evidence in an Orca reading, start
+error, or terminal tail marks the account `unreachable` until a newer good reading. A host read failure or new outage across one provider's accounts
+backs off in 1, 2, 4, 8, then 15 minute steps. The picker reads the stores and returns a reason per blocked route. The checker removes rows deleted from config.
 
 Usage thresholds read the checker's last reading of each window, `session` (the 5-hour window)
 and `weekly`, given as percentages until the window resets. `session` or `weekly` applies at or

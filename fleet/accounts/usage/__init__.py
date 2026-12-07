@@ -1,6 +1,7 @@
 import re
 from collections import defaultdict
 from functools import partial
+from math import inf, nextafter
 from time import time
 
 from fleet.accounts.usage.sources import SIGN_IN_REFUSAL, UNREACHABLE_ERROR, OrcaUsage, network_kind
@@ -25,25 +26,35 @@ def provider_unreachable(text, *, screen=False):
     return _refused(UNREACHABLE_ERROR, text, screen)
 
 
+def launch_evidence(error):
+    chain = []
+    while isinstance(error, OrcaError) and error not in chain:
+        chain.append(error)
+        error = error.__cause__ or error.__context__
+    for found in chain:
+        if found.provider_diagnostic:
+            return _target_evidence(found.provider_diagnostic, found)
+    for found in chain:
+        if not isinstance(found.__cause__, OrcaError) and (prefix := _LAUNCH_FAILURE.match(message := str(found))):
+            if found.code in _REQUEST_CONFLICTS:
+                return None
+            code = (found.code or "").replace("_", " ")
+            if code and SIGN_IN_REFUSAL.match(code):
+                return "sign-in", found.observed_at
+            return _target_evidence(message[prefix.end():].removeprefix(f"{found.code}: " if found.code else ""), found)
+    return None
+
+
 def launch_outage(error):
-    match = _PROVIDER_FAILURE.match(_launch_diagnostic(error))
-    return match and network_kind(match.group())
+    evidence = launch_evidence(error)
+    return evidence[0] if evidence and evidence[0] != "sign-in" else None
 
 
-def launch_signed_out(error):
-    if error.code in _REQUEST_CONFLICTS:
-        return False
-    return bool(SIGN_IN_REFUSAL.match((error.code or "").replace("_", " ")) or SIGN_IN_REFUSAL.match(_launch_diagnostic(error)))
-
-
-def _launch_diagnostic(error):
-    if error.code in _REQUEST_CONFLICTS:
-        return ""
-    if error.provider_diagnostic:
-        return error.provider_diagnostic
-    if not (prefix := _LAUNCH_FAILURE.match(message := str(error))):
-        return ""
-    return message[prefix.end():].removeprefix(f"{error.code}: " if error.code else "")
+def _target_evidence(diagnostic, error):
+    if SIGN_IN_REFUSAL.match(diagnostic):
+        return "sign-in", error.observed_at
+    match = _PROVIDER_FAILURE.match(diagnostic)
+    return (kind := match and network_kind(match.group())) and (kind, error.observed_at)
 
 
 def unreachable_lines(screen):
@@ -111,7 +122,9 @@ def _transport_outage(failed, keys, accepted):
 
 
 def _outage(rows, accepted):
-    return all(isinstance(row, Unreachable) for row in rows.values()) and (any(accepted.get(key) for key in rows) or None)
+    if not (taken := [key for key in rows if accepted.get(key)]):
+        return None
+    return len(taken) == len(rows) and all(isinstance(row, Unreachable) for row in rows.values())
 
 
 def _settle(keys, outage, now, probed_at, held, accepted, holds):
@@ -121,11 +134,15 @@ def _settle(keys, outage, now, probed_at, held, accepted, holds):
         return None
     failures = held.get("failures", 0) + failed
     if not failed and all(holds.get(key) is None for key in keys):
-        return {"failures": 0, "until": probed_at, "checked_at": now} if failures else None
+        return {"failures": 0, "until": probed_at, "checked_at": _after(held, now)} if failures else None
     if not failures:
         return None
     until = probed_at + (min(UNREACHABLE_BACKOFF * 2 ** (failures - 1), UNREACHABLE_BACKOFF_MAX) if failed else 0)
-    return {"failures": failures, "until": until, "checked_at": now, "probed_at": probed_at}
+    return {"failures": failures, "until": until, "checked_at": _after(held, now), "probed_at": probed_at}
+
+
+def _after(held, now):
+    return max(now, nextafter(held.get("checked_at", now), inf))
 
 
 def configured_usage(store, machine, *, now=None):

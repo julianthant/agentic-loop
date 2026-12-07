@@ -8,7 +8,7 @@ from pathlib import Path
 from time import time
 
 from fleet.accounts.pick import LEASE_DEAD_AGE, account_limit, account_route, seat_blocker, zero_sessions
-from fleet.accounts.usage import hold_for_quota, launch_outage, launch_signed_out, sign_in_refused, unreachable_lines
+from fleet.accounts.usage import hold_for_quota, launch_evidence, sign_in_refused, unreachable_lines
 from fleet.accounts.usage.sources import network_kind
 from fleet.config.machine import orca_account
 from fleet.github.checkout import git
@@ -193,10 +193,10 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         error.fleet_issued = issued
         if error.refused:
             error.refused = note_worker_refusal(accounts, request, issued, unissued=not reserved_here)
-        if outage := not isinstance(error, AccountHeld) and launch_outage(error):
-            accounts.record_unreachable(account_key(seat), at=error.observed_at, kind=outage)
-        elif error.refused and not isinstance(error, AccountHeld) and launch_signed_out(error):
-            accounts.record_sign_in_hold(account_key(seat), until=time() + SIGN_IN_COOLDOWN)
+        if (found := not isinstance(error, AccountHeld) and launch_evidence(error)) and found[0] == "sign-in":
+            accounts.record_sign_in_hold(account_key(seat), at=found[1], until=time() + SIGN_IN_COOLDOWN)
+        elif found:
+            accounts.record_unreachable(account_key(seat), at=found[1], kind=found[0])
         raise
     if worker_request(accounts, request) != issued:
         raise OrcaError(seats.RETIRED)
@@ -277,7 +277,6 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
     old = lease.session
     stopped = screen_stop(old_orca, lease, accounts, now) if old_orca is not None else None
     if stopped == SIGN_IN_REQUIRED:
-        accounts.record_sign_in_hold(account_key(old), now=now())
         if account_key(seat) == account_key(old):
             raise SignInRefused(SIGN_IN_REQUIRED)
     elif stopped == UNREACHABLE:
@@ -332,7 +331,7 @@ def screen_stop(orca, lease, accounts, clock):
     if lines:
         return None
     if sign_in_refused(screen, screen=True):
-        return SIGN_IN_REQUIRED
+        return SIGN_IN_REQUIRED if accounts.record_sign_in_hold(account_key(lease.session), at=at) else None
     return "usage-limit stop on the session" if LIMIT_SCREEN.search(screen) else None
 
 
@@ -344,7 +343,6 @@ def switch_reason(orca, store, lease, account, now, *, dead, clock=time):
     reason = account and account_limit(account, lease.session.route, now)
     stopped = screen_stop(orca, lease, store, clock) if not reason and not dead else None
     if stopped == SIGN_IN_REQUIRED:
-        store.record_sign_in_hold(account_key(lease.session), now=now)
         return stopped
     if stopped == UNREACHABLE:
         return stopped

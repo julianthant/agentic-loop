@@ -158,9 +158,10 @@ def stop_discovery_timeout(orca, error, request, evidence):
             return False
         stop = status.get("receipt") or {}
     else:
+        seen = time.time()
         if CODEX_DISCOVERY_TIMEOUT not in "\n".join(tail):
             return False
-        evidence.append((CODEX_DISCOVERY_TIMEOUT, time.time()))
+        evidence.append((CODEX_DISCOVERY_TIMEOUT, seen))
         stop = orca.call("orchestration", "worker-stop", "--dispatch", dispatch, "--retry-request", stop_key, "--full")
     return (stop.get("dispatchId") == dispatch and stop.get("state") == "stopped"
             and stop.get("processAction") == "closed_agent_terminal")

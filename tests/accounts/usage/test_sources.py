@@ -1,6 +1,6 @@
 from unittest import TestCase
 
-from fleet.accounts.usage.sources import OrcaUsage
+from fleet.accounts.usage.sources import UNREACHABLE_READ, OrcaUsage
 from fleet.store.accounts import UsageReading, UsageWindow
 from tests.orca.support import PairedRunner, ok
 
@@ -182,3 +182,20 @@ class OrcaUsageTest(TestCase):
         }
         machine = {"accounts": {"local_host": "this-machine"}}
         self.assertEqual({}, OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine"))
+
+    def test_a_network_failure_reads_as_unreachable_and_a_good_reading_wins(self):
+        failed = {"status": "error", "updatedAt": 15000,
+                  "error": "account/read failed: workspace routing discovery timed out"}
+        data = {"rateLimits": {"inactiveCodexAccounts": [
+            {"accountId": "down", "rateLimits": failed},
+            {"accountId": "signed-out", "rateLimits": {"status": "error", "updatedAt": 15000,
+                                                       "error": "Not signed in"}},
+            {"accountId": "both", "rateLimits": failed},
+            {"accountId": "both", "rateLimits": {"status": "ok", "updatedAt": 12000,
+                                                 "session": {"usedPercent": 5, "resetsAt": None}}},
+        ]}}
+        machine = {"accounts": {"local_host": "this-machine"}}
+        readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
+        self.assertIs(readings[("codex", "down")], UNREACHABLE_READ)
+        self.assertNotIn(("codex", "signed-out"), readings)
+        self.assertEqual(readings[("codex", "both")], UsageReading(12, (UsageWindow("session", 5, None),)))

@@ -41,6 +41,19 @@ class SwitchTest(LoopCase):
         [lease] = self.leases()
         self.assertEqual(lease.session.account, "acct-mac-2")
 
+    def test_an_unreachable_provider_on_the_screen_moves_the_lease_and_holds_the_account_as_unreachable(self):
+        self.tracking.rows = [row(1, status="In Progress")]
+        self.usage()
+        self.open_lease(age=60)
+        self.orcas["mac"].screens["term_old_1"] = [
+            "■ stream disconnected before completion: error sending request for url (https://chatgpt.com/)"]
+        [record] = self.check()["actions"]
+        self.assertEqual(record["kind"], "switch")
+        self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
+        held = next(account for account in self.accounts.list_accounts() if account.key.account == "acct-mac")
+        self.assertEqual(held.reason, "unreachable")
+        self.assertIsNone(held.quota_until)
+
     def test_sign_in_or_billing_refusals_switch_a_new_coder_and_hold_the_seat(self):
         self.tracking.rows = [row(1, status="In Progress")]
         self.usage()

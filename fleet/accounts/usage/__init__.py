@@ -3,26 +3,36 @@
 import re
 from time import time
 
-from fleet.accounts.usage.sources import OrcaUsage
+from fleet.accounts.usage.sources import UNREACHABLE_ERROR, UNREACHABLE_READ, OrcaUsage
 from fleet.config.project import ConfigError
 from fleet.orca.adapter import OrcaError
 from fleet.store.accounts import AccountKey
 
+UNREACHABLE_BACKOFF = 60
+UNREACHABLE_BACKOFF_MAX = 15 * 60
 _SIGN_IN_REFUSAL = re.compile(
     r"\b(?:sign[ _-]?in required|log[ _-]?in required|please (?:sign|log) in|not logged in|"
     r"(?:please )?run /login|payment (?:is )?past due|payment required|billing (?:error|issue)|"
-    r"credit balance is too low|authentication (?:failed|required)|workspace routing discovery timed out)\b",
+    r"credit balance is too low|authentication (?:failed|required))\b",
     re.IGNORECASE,
 )
 
 
 def sign_in_refused(text, *, screen=False):
+    return _refused(_SIGN_IN_REFUSAL, text, screen)
+
+
+def provider_unreachable(text, *, screen=False):
+    return _refused(UNREACHABLE_ERROR, text, screen)
+
+
+def _refused(pattern, text, screen):
     if not screen:
-        return bool(_SIGN_IN_REFUSAL.search(text))
+        return bool(pattern.search(text))
     for line in text.splitlines():
-        line = re.sub(r"\x1b\[[0-9;]*m", "", line).lstrip(" │!✗❌")
-        if _SIGN_IN_REFUSAL.match(line) or (
-            re.match(r"(?:(?:API|fatal) )?error\b", line, re.IGNORECASE) and _SIGN_IN_REFUSAL.search(line)
+        line = re.sub(r"\x1b\[[0-9;]*m", "", line).lstrip(" │!✗❌■⚠")
+        if pattern.match(line) or (
+            re.match(r"(?:(?:API|fatal) )?error\b", line, re.IGNORECASE) and pattern.search(line)
         ):
             return True
     return False
@@ -34,15 +44,34 @@ def check_accounts(store, machine, *, read_host=None, now=None):
     configured = _configured_accounts(machine)
     if read_host is None:
         read_host = OrcaUsage(machine)
-    readings = {}
+    readings, unreachable = {}, {}
     for host in sorted({key.host for key in configured}):
-        try:
-            readings[host] = read_host(host)
-        except (OSError, UnicodeError, OrcaError):
-            readings[host] = {}
-    store.record_pass({
-        key: readings[key.host].get((key.agent, orca_id)) for key, orca_id in configured.items()
-    }, now=now)
+        readings[host], unreachable[host] = _read_or_back_off(store, host, read_host, now)
+    found = {key: readings[key.host].get((key.agent, orca_id)) for key, orca_id in configured.items()}
+    store.record_pass({key: None if reading is UNREACHABLE_READ else reading for key, reading in found.items()},
+                      now=now)
+    for key, reading in found.items():
+        if unreachable[key.host] is not None:
+            store.record_unreachable(key, until=unreachable[key.host], now=now)
+        elif reading is UNREACHABLE_READ:
+            store.record_unreachable(key, until=now + UNREACHABLE_BACKOFF, now=now)
+
+
+def _read_or_back_off(store, host, read_host, now):
+    kind = f"usage_unreachable:{host}"
+    held = store.check_state(kind)["result"]
+    if held and held["failures"] and now < held["until"]:
+        return {}, held["until"]
+    try:
+        reading = read_host(host)
+    except (OSError, UnicodeError, OrcaError):
+        failures = (held or {}).get("failures", 0) + 1
+        until = now + min(UNREACHABLE_BACKOFF * 2 ** (failures - 1), UNREACHABLE_BACKOFF_MAX)
+        store.record_check(kind, {"failures": failures, "until": until, "checked_at": now})
+        return {}, until
+    if held and held["failures"]:
+        store.record_check(kind, {"failures": 0, "until": now, "checked_at": now})
+    return reading, None
 
 
 def configured_usage(store, machine, *, now=None):

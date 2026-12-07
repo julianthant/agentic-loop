@@ -2,7 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from fleet.accounts.usage import check_accounts, hold_for_quota
+from fleet.accounts.usage import UNREACHABLE_READ, check_accounts, hold_for_quota
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
 
 
@@ -44,7 +44,7 @@ class CheckerTest(TestCase):
         check_accounts(self.store, self.config, read_host=read, now=30)
         remote, local = self.store.list_accounts(now=30)
         self.assertFalse(local.available)
-        self.assertEqual("usage stale: 0m", local.reason)
+        self.assertEqual("unreachable", local.reason)
         self.assertTrue(local.stale)
         self.assertEqual(reading.windows, local.windows)
         self.assertEqual(10, local.observed_at)
@@ -127,3 +127,53 @@ class CheckerTest(TestCase):
         self.assertEqual("sign-in required", self.store.list_accounts(now=49)[0].reason)
         read(51)
         self.assertTrue(self.store.list_accounts(now=51)[0].available)
+
+
+class UnreachableHostTest(TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = AccountsStore(Path(directory.name) / "accounts.sqlite3")
+        self.config = {"accounts": {"example": {"agent": "codex", "hosts": ["local"]}}}
+        self.calls = []
+        self.up = False
+
+    def read(self, host):
+        self.calls.append(host)
+        if not self.up:
+            raise TimeoutError("chatgpt.com unreachable")
+        return {("codex", "example"): UsageReading(self.now, (UsageWindow("session", 10, None),))}
+
+    def check(self, now):
+        self.now = now
+        check_accounts(self.store, self.config, read_host=self.read, now=now)
+        row, = self.store.list_accounts(now=now)
+        return row
+
+    def test_an_unreachable_host_backs_off_and_its_accounts_stay_unavailable_but_not_exhausted(self):
+        row = self.check(100)
+        self.assertEqual(1, len(self.calls))
+        self.assertEqual("unreachable", row.reason)
+        self.assertIsNone(row.quota_until)
+        self.check(159)
+        self.assertEqual(1, len(self.calls))
+        self.check(160)
+        self.assertEqual(2, len(self.calls))
+        self.assertEqual("unreachable", self.check(279).reason)
+        self.assertEqual(2, len(self.calls))
+        self.up = True
+        row = self.check(280)
+        self.assertEqual(3, len(self.calls))
+        self.assertTrue(row.available)
+        self.check(281)
+        self.assertEqual(4, len(self.calls))
+
+    def test_an_account_whose_orca_read_failed_on_the_network_is_unreachable_until_it_reads_again(self):
+        self.up = True
+        self.check(100)
+        self.read = lambda host: {("codex", "example"): UNREACHABLE_READ}
+        row = self.check(200)
+        self.assertEqual("unreachable", row.reason)
+        self.assertIsNone(row.quota_until)
+        self.read = lambda host: {("codex", "example"): UsageReading(201, (UsageWindow("session", 10, None),))}
+        self.assertTrue(self.check(201).available)

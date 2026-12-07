@@ -355,6 +355,7 @@ class ReviewerSeatTest(CommandCase):
             self.assertEqual(coder.coder_routes, [CODER["route"], CODER["route"]])
             store.replace_session(14, "coder", replace(coder.session, dispatch="ctx_takeover", account="cl1",
                                                        route="claude/claude-sonnet-5-5/medium"))
+            record_session_base(store, 14, CODER["dispatch"], BASE)
             record_session_base(store, 14, "ctx_takeover", SOL_HEAD)
             self.tracking.coder_sessions = coder_sessions(store, 14)
         self.tracking.ancestry = {SOL_HEAD: {SHA: False}}

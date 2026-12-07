@@ -164,6 +164,8 @@ class ReviewRoundsTest(ReviewCase):
         self.assertEqual((self.leases(), self.coders()), ([], []))
         self.assertEqual([entry["reason"] for entry in result["decisions"]], ["stuck: 3 FIX rounds"])
 
+        with open_project(self.project.database) as store:
+            reviewed_at = int(store.canonical_verdict(REPO, 1, SHA).recorded_at)
         settled_at = int(self.ticket().updated_at)
         ruling = "Ruling: address the findings"
         reset = f"{ruling}\nResets: FIX count"
@@ -172,14 +174,15 @@ class ReviewRoundsTest(ReviewCase):
             return {"body": body, "author_association": author,
                     "created_at": datetime.fromtimestamp(at, timezone.utc).isoformat()}
 
-        comments = self.tracking.rows[0]["comments"] = [
-            comment(reset, settled_at - 1),
+        comments = [
+            comment(reset, reviewed_at - 1),
             comment(ruling, settled_at + 1),
             comment(reset, settled_at + 2, "NONE"),
             comment(f"{ruling}\nScope only\nResets: FIX count", settled_at + 3),
             comment(f"{ruling}\nResets: CI count", settled_at + 4),
             comment(reset + " ", settled_at + 5),
         ]
+        self.tracking.rows[0]["comments"] = comments
         self.clock.now = settled_at + 7
         self.check()
         held = self.check()

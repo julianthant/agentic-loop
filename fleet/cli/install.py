@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fleet.config.machine import config_dir
 from fleet.config.project import ConfigError, load_project
+from fleet.orca.install_lease_hooks import install_worker_hooks
 
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / "packaging" / "launchd" / "fleet-serve.plist"
@@ -14,12 +15,14 @@ TEMPLATE = ROOT / "packaging" / "launchd" / "fleet-serve.plist"
 
 def add_parser(verbs):
     install = verbs.add_parser("install", help="write the launchd entry for fleet serve and print how to load it")
-    install.add_argument("roots", nargs="+", type=Path, metavar="PROJECT_ROOT")
+    install.add_argument("roots", nargs="*", type=Path, metavar="PROJECT_ROOT")
     install.add_argument("--bind", help="IPv4 address for fleet serve to bind")
     install.add_argument("--port", type=int, help="HTTP port for fleet serve")
     install.add_argument("--host-name", action="append", default=[], help="additional permitted HTTP hostname")
+    install.add_argument("--worker-hooks", action="store_true", help="install managed lifecycle hooks on this host")
     install.set_defaults(run_install=run_install)
     uninstall = verbs.add_parser("uninstall", help="remove the launchd entry for fleet serve")
+    uninstall.add_argument("--worker-hooks", action="store_true", help="remove managed lifecycle hooks from this host")
     uninstall.set_defaults(run_install=run_uninstall)
 
 
@@ -40,6 +43,14 @@ def entry(plist_label, home):
 
 
 def run_install(args, *, environ=os.environ, home=None, uid=None):
+    if getattr(args, "worker_hooks", False):
+        if args.roots or args.bind or args.port or args.host_name:
+            print("fleet install: use --worker-hooks separately from launchd options", file=sys.stderr)
+            return 1
+        return worker_hooks(remove=False)
+    if not args.roots:
+        print("fleet install: give a project checkout or --worker-hooks", file=sys.stderr)
+        return 1
     try:
         roots = [root.resolve() for root in args.roots]
         for root in roots:
@@ -69,7 +80,18 @@ def run_install(args, *, environ=os.environ, home=None, uid=None):
     return 0
 
 
+def worker_hooks(*, remove):
+    try:
+        install_worker_hooks(ROOT / "bin" / "fleet", remove=remove)
+    except (OSError, ValueError) as error:
+        print(f"fleet worker hooks: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def run_uninstall(args, *, home=None, uid=None):
+    if getattr(args, "worker_hooks", False):
+        return worker_hooks(remove=True)
     label = plistlib.loads(TEMPLATE.read_bytes())["Label"]
     path = entry(label, home or Path.home())
     try:

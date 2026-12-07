@@ -63,14 +63,15 @@ class GoalFirstTest(LoopCase):
     def starts(self):
         return [fields for name, fields in self.orcas["mac"].calls if name == "start_worker"]
 
-    def test_a_goal_first_agent_is_launched_with_its_lease_identity_in_the_brief(self):
+    def test_a_goal_first_agent_binds_its_lease_identity_to_the_launched_terminal(self):
         self.check()
         [start] = self.starts()
         [lease] = self.leases()
         self.assertTrue(start["goal_first"])
         self.assertTrue(lease.session.dispatch.startswith("launch-"))
         self.assertTrue(start["brief"].startswith("/goal "))
-        self.assertIn(f"FLEET_DISPATCH_ID={lease.session.dispatch} FLEET_RUN=run_fleet", start["brief"])
+        bound = self.accounts.read_worker_environment(lease.session.terminal)["values"]
+        self.assertEqual((bound["FLEET_DISPATCH_ID"], bound["FLEET_RUN"]), (lease.session.dispatch, "run_fleet"))
         self.assertNotIn("<your Dispatch ID>", start["brief"])
         with open_project(self.project.database) as store:
             store.update_lease(1, "coder", dispatch=lease.session.dispatch, terminal=lease.session.terminal)
@@ -96,7 +97,9 @@ class GoalFirstTest(LoopCase):
         self.assertNotEqual(first["operation"], second["operation"])
         self.assertTrue(second["reselect"])
         self.assertTrue(second["brief"].startswith("/goal "))
-        self.assertIn(f"FLEET_DISPATCH_ID={running['dispatchId']} ", second["brief"])
+        bound = self.accounts.read_worker_environment(running["terminal"])["values"]
+        self.assertEqual(bound["FLEET_DISPATCH_ID"], running["dispatchId"])
+        self.assertIsNone(self.accounts.read_worker_environment(stopped["terminal"]))
         self.assertEqual(self.leases()[0].session.dispatch, running["dispatchId"])
 
     def test_a_retry_replays_the_saved_launch_whatever_the_config_and_title_now_say(self):
@@ -146,7 +149,8 @@ class GoalFirstTest(LoopCase):
         self.assertTrue(start["goal_first"] and start["brief"].startswith("/goal "))
         [lease] = self.leases()
         self.assertEqual(lease.restarts, 1)
-        self.assertIn(f"FLEET_DISPATCH_ID={lease.session.dispatch} ", start["brief"])
+        bound = self.accounts.read_worker_environment(lease.session.terminal)["values"]
+        self.assertEqual(bound["FLEET_DISPATCH_ID"], lease.session.dispatch)
 
     def test_other_agents_keep_the_supervised_worker_start(self):
         self.loop.machine = MACHINE

@@ -1,0 +1,76 @@
+import unittest
+
+from fleet.loop.run import Loop
+from fleet.loop.run.harness import HUNG_PROMPT
+from fleet.store import open_project
+
+from .support import MACHINE, LoopCase, quiet_pull
+
+
+def shown(clock, verdict="live", activity="working", output_ago=20):
+    return {"dispatch": {"progressUpdatedAt": None},
+            "projection": {"liveness": {"verdict": verdict}, "stage": {"activity": activity},
+                           "resource": {"terminalState": "active"}},
+            "terminal": {"connected": True, "lastOutputAt": (clock.now - output_ago) * 1000, "agentWait": None}}
+
+
+class HarnessLivenessTest(LoopCase):
+    def sent(self, name):
+        return [fields for called, fields in self.orcas["mac"].calls if called == name]
+
+    def start_tool(self, age, timeout):
+        with open_project(self.project.database, clock=lambda: self.clock.now - age) as store:
+            store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1",
+                               event={"kind": "tool-start", "id": "call", "timeout": timeout})
+
+    def test_a_live_worker_in_a_long_tool_call_keeps_its_lease_after_a_loop_reload(self):
+        self.open_lease(age=40 * 60)
+        self.start_tool(40 * 60, 60 * 60)
+        self.orcas["mac"].harness["ctx_old_1"] = shown(self.clock, output_ago=40 * 60)
+        self.loop = Loop([self.project], self.tracking, self.orcas, self.accounts, MACHINE, run="run_fleet",
+                         clock=self.clock, jobs=self.jobs, log=self.logs.append, read_usage=self.read_usage, pull=quiet_pull)
+        self.check()
+        self.check()
+        [lease] = self.leases()
+        self.assertEqual((lease.session.dispatch, lease.restarts), ("ctx_old_1", 0))
+        self.assertAlmostEqual(lease.updated_at, self.clock.now - 40 * 60, places=3)
+        self.assertEqual(lease.harness["activity"], "working")
+        self.assertEqual((self.orcas["mac"].workers, self.sent("stop_worker"), self.sent("send_text")), ([], [], []))
+
+    def test_a_killed_worker_restarts_on_the_check_its_observation_requests(self):
+        self.open_lease(age=60)
+        self.orcas["mac"].harness["ctx_old_1"] = shown(self.clock, verdict="exited")
+        self.check()
+        self.assertEqual(self.orcas["mac"].workers, [])
+        self.assertTrue(self.accounts.check_state("loop")["pending"])
+        self.check()
+        [lease] = self.leases()
+        self.assertEqual(lease.restarts, 1)
+        self.assertNotEqual(lease.session.dispatch, "ctx_old_1")
+        self.assertIn({"dispatch": "ctx_old_1", "terminal": "term_old_1"}, self.sent("stop_worker"))
+
+    def test_a_hung_tool_call_is_interrupted_and_prompted_not_restarted(self):
+        self.open_lease(age=40 * 60)
+        self.start_tool(40 * 60, 35 * 60)
+        self.orcas["mac"].harness["ctx_old_1"] = shown(self.clock, output_ago=1)
+        self.clock.now += 1
+        self.check()
+        self.assertEqual(self.sent("interrupt"), [{"terminal": "term_old_1"}])
+        self.assertEqual(self.sent("send_text"), [{"terminal": "term_old_1", "text": HUNG_PROMPT}])
+        [lease] = self.leases()
+        self.assertEqual((lease.session.dispatch, lease.restarts, lease.harness["turn"]["interrupted_at"]),
+                         ("ctx_old_1", 0, self.clock.now))
+        self.check()
+        self.assertEqual(len(self.sent("interrupt")), 1)
+        self.assertEqual(self.orcas["mac"].workers, [])
+
+    def test_an_unobservable_worker_falls_back_to_lease_age(self):
+        self.open_lease(age=16 * 60)
+        self.check()
+        [lease] = self.leases()
+        self.assertEqual(lease.restarts, 1)
+        self.assertEqual(lease.harness, {"managed": True})
+
+
+if __name__ == "__main__":
+    unittest.main()

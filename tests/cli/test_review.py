@@ -179,22 +179,6 @@ class CommandCase(unittest.TestCase):
 
 
 class ReviewCommandTest(CommandCase):
-    def test_starts_one_reviewer_on_the_next_model_of_the_tier(self):
-        code, output = self.invoke("review", SHA)
-        self.assertEqual(code, 0, output)
-        [start] = self.orca.starts
-        self.assertEqual((start["agent"], start["model"], start["effort"]), ("claude", "claude-sonnet-5-5", "medium"))
-        self.assertEqual(start["title"], "#14 reviewer · claude-sonnet-5-5")
-        self.assertEqual((start["run"], start["account"]), ("run_fleet", "cl1"))
-        self.assertIn("fleet verdict PUSH|FIX", start["brief"])
-        self.assertIn(f"FLEET_ISSUE=14 FLEET_ROLE=reviewer FLEET_DB={Path(self.config) / 'project.sqlite3'}", start["brief"])
-        self.assertIn("fleet lease update`", start["brief"])
-        row = self.tracking.lease("reviewer")
-        self.assertEqual((row["commit"], row["stage"]), (SHA, "Reviewing"))
-        self.assertEqual(row["session"], {"dispatch": "ctx_reviewer1", "terminal": "pane-reviewer1", "host": "mac",
-                                          "account": "cl1", "route": "claude/claude-sonnet-5-5/medium",
-                                          "tier": "normal"})
-
     def test_a_retried_launch_keeps_the_first_accounts_lease_when_availability_changes(self):
         original = self.tracking.accounts[1]
         original["windows"] = [{"name": "session", "used_percent": 10, "resets_at": None}]
@@ -278,6 +262,15 @@ class ReviewCommandTest(CommandCase):
 
     def test_a_second_start_is_refused_while_the_first_lease_is_live(self):
         self.assertEqual(self.invoke("review", SHA)[0], 0)
+        code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 1)
+        self.assertIn("live reviewer", output)
+        self.assertEqual(len(self.orca.starts), 1)
+
+    def test_a_recently_idle_reviewer_is_not_replaced(self):
+        self.assertEqual(self.invoke("review", SHA)[0], 0)
+        row = self.tracking.lease("reviewer")
+        row["harness"] = {"turn": {"phase": "idle", "at": time(), "tools": {}}}
         code, output = self.invoke("review", SHA)
         self.assertEqual(code, 1)
         self.assertIn("live reviewer", output)

@@ -1,11 +1,13 @@
 import sqlite3
 from contextlib import closing, contextmanager
+from math import isfinite
 from time import time
 
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
 
 from .leases import (
-    BACKSTOP_SCHEMA, CODER_ROUTES_SCHEMA, CREATE_LEASES, SPAWNED_SCHEMA, TEST_SLOTS_SCHEMA, ProjectStore,
+    CREATE_LEASES, ProjectStore,
+    lease_activity as lease_activity, lease_occupied as lease_occupied,
     AccountAgentMismatch as AccountAgentMismatch,
     Lease as Lease,
     LeaseExists as LeaseExists,
@@ -15,7 +17,96 @@ from .leases import (
     StoreError as StoreError,
 )
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+
+SPAWNED_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS spawned (
+        issue INTEGER NOT NULL,
+        dispatch TEXT NOT NULL,
+        terminal TEXT NOT NULL,
+        host TEXT NOT NULL,
+        done INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (issue, dispatch)
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS lease_handover AFTER UPDATE OF dispatch ON leases
+    WHEN OLD.dispatch != NEW.dispatch
+    BEGIN
+        INSERT OR IGNORE INTO spawned (issue, dispatch, terminal, host, done)
+        SELECT OLD.issue, OLD.dispatch, OLD.terminal, OLD.host, 1 WHERE OLD.role = 'coder';
+        UPDATE spawned SET done = 1 WHERE issue = OLD.issue AND dispatch = OLD.dispatch;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS lease_release AFTER DELETE ON leases
+    BEGIN
+        UPDATE spawned SET done = 1 WHERE issue = OLD.issue AND dispatch = OLD.dispatch;
+        DELETE FROM spawned WHERE issue = OLD.issue AND OLD.role = 'coder';
+    END""",
+)
+
+
+TEST_SLOTS_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS test_slots (
+        issue INTEGER PRIMARY KEY,
+        taken_at REAL NOT NULL
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS delete_coder_test_slot AFTER DELETE ON leases
+    WHEN OLD.role = 'coder'
+    BEGIN
+        DELETE FROM test_slots WHERE issue = OLD.issue;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS replace_coder_test_slot AFTER UPDATE OF dispatch, terminal ON leases
+    WHEN OLD.role = 'coder' AND (OLD.dispatch != NEW.dispatch OR OLD.terminal != NEW.terminal)
+    BEGIN
+        DELETE FROM test_slots WHERE issue = OLD.issue;
+    END""",
+)
+
+BACKSTOP_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS backstop (
+        issue INTEGER NOT NULL,
+        tier TEXT NOT NULL,
+        state TEXT NOT NULL,
+        PRIMARY KEY (issue, tier)
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS delete_coder_backstop AFTER DELETE ON leases
+    WHEN OLD.role = 'coder'
+    BEGIN
+        DELETE FROM backstop WHERE issue = OLD.issue;
+    END""",
+)
+
+CODER_ROUTES_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS coder_routes (
+        issue INTEGER NOT NULL, route TEXT NOT NULL, PRIMARY KEY (issue, route))""",
+    """CREATE TRIGGER IF NOT EXISTS record_first_coder_route AFTER INSERT ON leases WHEN NEW.role = 'coder'
+    BEGIN INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route); END""",
+    """CREATE TRIGGER IF NOT EXISTS record_next_coder_route AFTER UPDATE OF route ON leases
+    WHEN NEW.role = 'coder' AND NEW.route != OLD.route
+    BEGIN INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route); END""",
+    """CREATE TABLE IF NOT EXISTS confirmed_coder_routes (issue INTEGER PRIMARY KEY, route TEXT NOT NULL)""",
+    """CREATE TRIGGER IF NOT EXISTS confirm_first_coder_route AFTER INSERT ON leases WHEN NEW.role = 'coder'
+    BEGIN INSERT OR REPLACE INTO confirmed_coder_routes VALUES (NEW.issue, NEW.route); END""",
+    """CREATE TRIGGER IF NOT EXISTS confirm_next_coder_route AFTER UPDATE OF dispatch, terminal ON leases
+    WHEN NEW.role = 'coder' AND (NEW.dispatch != OLD.dispatch OR NEW.terminal != OLD.terminal)
+    BEGIN INSERT OR REPLACE INTO confirmed_coder_routes VALUES (NEW.issue, NEW.route); END""",
+    """CREATE TRIGGER IF NOT EXISTS release_confirmed_coder_route AFTER DELETE ON leases WHEN OLD.role = 'coder'
+    BEGIN DELETE FROM confirmed_coder_routes WHERE issue = OLD.issue; END""",
+)
+
+def validate_lease_event(event):
+    if not isinstance(event, dict):
+        raise ValueError("Expected a lifecycle event object")
+    kind = event.get("kind")
+    if kind in ("prompt", "stop") and event.keys() == {"kind"}:
+        return event
+    ident = event.get("id")
+    if isinstance(ident, str) and 0 < len(ident) <= 256 and "\x00" not in ident:
+        if kind == "tool-end" and event.keys() == {"kind", "id"}:
+            return event
+        if kind == "tool-start" and event.keys() == {"kind", "id", "timeout"}:
+            timeout = event["timeout"]
+            if type(timeout) in (int, float) and 0 < timeout <= 2**31 and isfinite(timeout):
+                return event
+    raise ValueError("Expected a prompt, stop, or tool lifecycle event with a valid id and start timeout")
 
 
 @contextmanager
@@ -23,6 +114,7 @@ def open_project(path, *, clock=time, accounts=None):
     try:
         with closing(sqlite3.connect(path)) as connection:
             connection.row_factory = sqlite3.Row
+            store = ProjectStore(connection, clock, accounts=accounts)
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
@@ -33,7 +125,7 @@ def open_project(path, *, clock=time, accounts=None):
                     connection.execute(CREATE_LEASES)
                     connection.execute("INSERT INTO leases SELECT * FROM leases_v1")
                     connection.execute("DROP TABLE leases_v1")
-                elif version not in (2, 3, SCHEMA_VERSION):
+                elif version not in (2, 3, 4, SCHEMA_VERSION):
                     raise StoreError(f"Unsupported project database schema version {version}.")
                 if version < 3:
                     for column in ("escalations INTEGER NOT NULL DEFAULT 0", "escalation_reason TEXT",
@@ -45,13 +137,15 @@ def open_project(path, *, clock=time, accounts=None):
                     """SELECT issue, account, route FROM leases WHERE role = 'coder' AND account != ''
                        AND issue NOT IN (SELECT issue FROM confirmed_coder_routes)""").fetchall()
                 if unconfirmed:
-                    store = ProjectStore(connection, clock)
                     connection.executemany("INSERT INTO confirmed_coder_routes VALUES (?, ?)", [
                         (row["issue"], row["route"]) for row in unconfirmed
                         if not store._account_mismatch(row["account"], row["route"])])
                 if version < 4:
                     connection.execute("INSERT OR IGNORE INTO coder_routes SELECT issue, route FROM leases WHERE role = 'coder'")
+                if version < 5:
+                    if "harness" not in {row["name"] for row in connection.execute("PRAGMA table_info(leases)")}:
+                        connection.execute("ALTER TABLE leases ADD COLUMN harness TEXT")
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            yield ProjectStore(connection, clock, accounts=accounts)
+            yield store
     except sqlite3.Error as error:
         raise StoreError(f"Project database error: {error}") from error

@@ -23,7 +23,7 @@ from fleet.orca.adapter import OrcaError
 from fleet.orca.launch import launch_operation, launched
 from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, record_session_base, seats
-from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
+from fleet.store.accounts import SIGN_IN_REQUIRED
 
 SIGN_IN_COOLDOWN = 30 * 60
 MANAGED_LEASE_ROUTES = ("claude/", "codex/")

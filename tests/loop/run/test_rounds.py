@@ -10,6 +10,7 @@ from fleet.cli.track import api
 from fleet.github.checkout import git
 from fleet.loop.run.inputs import TrackingClient, TrackingError
 from fleet.orca import OrcaError
+from fleet.orca.lease_hook import lifecycle_event
 from fleet.store import open_project
 from fleet.tracking.api import Project as TrackedProject, Tracking, make_server
 from tests.tracking.api.test_api import FakePoller
@@ -77,24 +78,21 @@ class RoundCase(LoopCase):
             return self.worker_state(dispatch, terminal=terminal)
 
         orca.worker_state.side_effect = status
-        provider_home = self.dir / "codex"
-        self.transcript = provider_home / "sessions" / "rollout-synthetic-provider-session.jsonl"
-        self.transcript.parent.mkdir(parents=True)
-        self.enterContext(patch.dict(os.environ, {"CODEX_HOME": str(provider_home)}))
+        self.transcript = self.dir / "provider-session.jsonl"
         self.write_context(tokens)
-        self.bind_provider_session(original)
         return original
 
-    def bind_provider_session(self, session):
-        with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
-            api("leases", {"action": "update", "role": "coder", "dispatch": session.dispatch, "terminal": session.terminal,
-                           "event": {"kind": "prompt", "model": session.route.split("/")[1],
-                                     "session_id": "provider-session"}}, repo=REPO, number=1)
-
-    def write_context(self, tokens):
+    def write_context(self, tokens, provider_session="provider-session"):
         usage = {"last_token_usage": {"input_tokens": tokens}}
         self.transcript.write_text(json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": usage}})
                                    + "\n", encoding="utf-8")
+        [lease] = self.leases()
+        session = lease.session
+        event = lifecycle_event({"hook_event_name": "UserPromptSubmit", "model": session.route.split("/")[1],
+                                 "session_id": provider_session, "transcript_path": str(self.transcript)})
+        with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
+            api("leases", {"action": "update", "role": "coder", "dispatch": session.dispatch,
+                           "terminal": session.terminal, "event": event}, repo=REPO, number=1)
 
     def ci_errors(self, repo, sha, cursor=None):
         self.reports.append((repo, sha))

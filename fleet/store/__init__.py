@@ -129,14 +129,12 @@ def validate_lease_event(event):
         raise ValueError("Expected a valid session identifier or null")
     if model is not None and not valid_model_id(session_id):
         raise ValueError("A model observation needs its session identifier")
-    kind = event.get("kind")
-    if kind == "context":
-        count = event.get("context_tokens")
-        if (event.keys() == {"kind", "session_id", "context_tokens"} and valid_model_id(session_id)
-                and (count is None or type(count) is int and 0 <= count < 2**31)):
-            return event
+    context = event.get("context_tokens")
+    if "context_tokens" in event and ("model" not in event or not valid_model_id(session_id)
+                                       or context is not None and (type(context) is not int or not 0 <= context < 2**31)):
         raise ValueError("Expected a session-bound context token count or null")
-    fields = event.keys() - {"model", "session_id"}
+    fields = event.keys() - {"model", "session_id", "context_tokens"}
+    kind = event.get("kind")
     if kind in ("prompt", "stop") and fields == {"kind"}:
         return event
     ident = event.get("id")

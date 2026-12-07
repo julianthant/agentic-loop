@@ -41,13 +41,6 @@ class ParkedCoder:
 
 
 class ParkedCoders:
-    def record_park_context(self, issue, role, event):
-        self._connection.execute(
-            """UPDATE leases SET harness = json_set(harness, '$.context_tokens', ?)
-               WHERE issue = ? AND role = 'coder' AND role = ? AND json_extract(harness, '$.model_session_id') = ?""",
-            (event["context_tokens"], issue, role, event["session_id"]),
-        )
-
     def park_coder(self, owner, at, context_tokens):
         self._connection.execute(
             "INSERT OR REPLACE INTO parked_coders VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)",

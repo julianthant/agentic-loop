@@ -1,10 +1,11 @@
+import json
 import os
 import shlex
 import signal
 import subprocess
-from pathlib import PurePath
+from pathlib import Path, PurePath
 
-from .harness import reported_model
+from .harness import _recent_lines, reported_model
 
 DEFAULT_TOOL_TIMEOUT = 120
 MAX_TOOL_TIMEOUT = 24 * 3600
@@ -35,7 +36,51 @@ def lifecycle_event(payload):
             and ("transcript_path" in payload or "model" in payload)):
         event["model"] = reported_model(payload)
         event["session_id"] = session
+        if "transcript_path" in payload:
+            event["context_tokens"] = transcript_context(payload["transcript_path"])
     return event
+
+
+def transcript_context(path):
+    if not isinstance(path, str) or not path:
+        return None
+    try:
+        with Path(path).open("rb") as stream:
+            for line in _recent_lines(stream):
+                if (tokens := context_record(line)) is not None:
+                    return tokens
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def context_record(line):
+    if b'"token_count"' not in line and b'"usage"' not in line:
+        return None
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    if record.get("type") == "event_msg":
+        payload = record.get("payload")
+        if not isinstance(payload, dict) or payload.get("type") != "token_count":
+            return None
+        info = payload.get("info")
+        usage = info.get("last_token_usage") if isinstance(info, dict) else None
+        keys = ("input_tokens",)
+    elif record.get("type") == "assistant" and not record.get("isSidechain"):
+        message = record.get("message")
+        usage = message.get("usage") if isinstance(message, dict) else None
+        keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+    else:
+        return None
+    if isinstance(usage, dict) and "input_tokens" in usage:
+        values = [usage.get(key, 0) for key in keys]
+        if all(type(value) is int and 0 <= value < 2**31 for value in values) and sum(values) < 2**31:
+            return sum(values)
+    return None
 
 
 def _event(payload):

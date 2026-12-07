@@ -19,8 +19,8 @@ terminals when their window expires or their ticket closes or lands.
 
 Set a window in minutes with `[loop.park_minutes]` in the machine config.
 Claude defaults to 55 minutes, Codex to 1,380 minutes, and other agents to zero.
-Set an agent's window to zero to disable reuse. At handoff, Fleet reads the
-Claude or Codex transcript for the provider session bound to the coder lease.
+Set an agent's window to zero to disable reuse. Fleet's lifecycle hook reads
+context usage from the Claude or Codex provider transcript for the current lease.
 A missing session or token reading causes a cold start.
 
 The loop reads task CI for that SHA and branch. Red CI returns to a coder on the same tier

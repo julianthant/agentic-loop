@@ -182,7 +182,8 @@ class ParkedRoundsTest(RoundCase):
         self.assertEqual(self.starts(), [])
 
     def test_context_from_another_provider_session_cannot_authorize_a_wake(self):
-        self.transcript.rename(self.transcript.with_name("rollout-synthetic-different-session.jsonl"))
+        self.write_context(None)
+        self.write_context(10_000, provider_session="different-session")
         self.push()
         self.runs(run())
         for _ in range(4):

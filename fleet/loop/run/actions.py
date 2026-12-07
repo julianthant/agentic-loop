@@ -256,6 +256,10 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     write_lease_card(tracking, project, action.issue, session.route)
 
 
+def seat_full(error):
+    return "no free sessions" in str(error)
+
+
 def worktree_head(orca, path):
     if getattr(orca, "environment", None) in (None, "local"):
         code, head = git(path, "rev-parse", "--verify", "HEAD")
@@ -289,11 +293,16 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
                         account.key.host, account.key.account, account.key.agent):
                     raise RuntimeError("the chosen account just reached its limit; the retry picks another")
     request = request_key(project, action, lease=lease)
-    fenced_first = account_key(seat) == account_key(old)
-    stopped_first = fenced_first and fence(old_orca, accounts, old)
-    session, base = start_worker(
-        orca, accounts, project, info, seat, action, request, run=run, machine=machine, tracking_url=tracking_url,
-        fenced=lambda: old.host == seat.host and (stopped_first if fenced_first else fence(old_orca, accounts, old)))
+    launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,
+                     tracking_url=tracking_url)
+    try:
+        session, base = launch(fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
+        stopped_first = False
+    except AccountHeld as error:
+        stopped_first = account_key(seat) == account_key(old) and seat_full(error) and fence(old_orca, accounts, old)
+        if not stopped_first:
+            raise
+        session, base = launch(fenced=lambda: old.host == seat.host)
     with open_project(project.database, accounts=machine["accounts"]) as store:
         transferred = store.restart_session(lease, session, managed=session.route.startswith(MANAGED_LEASE_ROUTES))
         already_accepted = not transferred and any(

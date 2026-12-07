@@ -10,7 +10,7 @@ from fleet.accounts.usage import check_accounts
 from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
-from fleet.loop.run.actions import Seat, launch_with_base, saved_seat, worktree_head
+from fleet.loop.run.actions import AccountHeld, Seat, launch_with_base, saved_seat, seat_full, worktree_head
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.custody import fence, stop_confirmed
@@ -76,22 +76,27 @@ def ticket(c, number, role, dispatch, handoff):
     fenceable = os.environ.get("FLEET_DISPATCH_ID") != old.dispatch
     seat = saved_seat(c.accounts, request) or successor_seat(c, lease, info.kind, excluded_models, departing=fenceable)
     run = require_run(c.accounts)
-    fenced_first = fenceable and seat.host == old.host and seat.account == old.account
-    stopped_first = fenced_first and fence(c.orca(old.host), c.accounts, old)
     worktree = c.orca().ensure_worktree(repo=c.project.hosts[seat.host], branch=info.branch,
                                         base=c.project.base_branch)
     orca = c.orca(seat.host)
     launch = dict(run=run, worktree=worktree, brief=successor_brief(c.project, info, lease, path),
                   title=f"#{number} {role}", request=request, excluded_models=excluded_models,
                   environment=lease_environment(c.project.repository, number, role, c.project.database))
-    if role == "coder":
-        session, base = launch_with_base(orca, c.accounts, c.machine, seat, **launch,
-                                         prepare=lambda: worktree_head(orca, worktree)
-                                         if fenceable and seat.host == old.host
-                                         and (stopped_first if fenced_first else fence(orca, c.accounts, old))
-                                         else None)
-    else:
-        session, base = review.start_reviewer(orca, c.accounts, c.machine, seat, **launch), None
+    def successor(fenced):
+        if role != "coder":
+            return review.start_reviewer(orca, c.accounts, c.machine, seat, **launch), None
+        return launch_with_base(orca, c.accounts, c.machine, seat, **launch,
+                                prepare=lambda: worktree_head(orca, worktree) if fenced() else None)
+
+    same_host = fenceable and seat.host == old.host
+    try:
+        session, base = successor(lambda: same_host and fence(orca, c.accounts, old))
+        stopped_first = False
+    except AccountHeld as error:
+        stopped_first = same_host and seat.account == old.account and seat_full(error) and fence(orca, c.accounts, old)
+        if not stopped_first:
+            raise
+        session, base = successor(lambda: True)
     with open_project(c.project.database) as store:
         store.replace_session(number, role, session, spawned_by=spawned_by)
         store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)

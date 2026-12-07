@@ -45,7 +45,7 @@ def stop_confirmed(orca, accounts, dispatch, terminal):
                 orca.stop_worker(dispatch, terminal=terminal)
             except OrcaError:
                 pass
-            proven = bool(known.get("worktree")) and stopped(
+            proven = bool(known.get("worktree") and known.get("pane")) and stopped(
                 orca, known["worktree"], terminal, known.get("pane"), known.get("execution_host"))
         else:
             try:

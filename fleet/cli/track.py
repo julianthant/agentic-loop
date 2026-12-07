@@ -56,9 +56,8 @@ def run(args):
         return 1
     where = {"repo": args.repo, "number": args.issue}
     try:
-        # The lease write proves this session owns the ticket before its card changes.
         api("leases", {"action": "stage", "role": args.role, "stage": args.state, **owner}, **where)
-        api("cards", {"field": "stage", "value": args.state}, **where)
+        api("cards", {"field": "stage", "value": args.state, "owner": {"role": args.role, **owner}}, **where)
         api("cards", {"field": "step", "value": args.step}, **where)
     except TrackingError as error:
         print(f"fleet track: {error}", file=sys.stderr)

@@ -121,6 +121,21 @@ class DecideTest(unittest.TestCase):
         held = decide([ticket(card="Coding", agent_state="Needs you")], fresh, NOW, frozenset(), {1})
         self.assertEqual(held, [Action("release", 1, "coder", 0, "normal")])
 
+    def test_a_question_linked_hold_keeps_its_asker_while_other_holds_release_it(self):
+        fresh, waiting = [lease(age=MINUTE)], {SESSION.dispatch}
+        needs_you = ticket(card="Coding", agent_state="Needs you")
+        release = [Action("release", 1, "coder", 0, "normal")]
+        self.assertEqual(decide([needs_you], fresh, NOW, waiting, linked={1}), [])
+        self.assertEqual(decide([needs_you], fresh, NOW, frozenset(), {1}, linked={1}),
+                         [Action("restart", 1, "coder", 1, "normal")])
+        self.assertEqual(decide([needs_you], fresh, NOW, waiting), release)
+        self.assertEqual(decide([needs_you], fresh, NOW, waiting, linked={2}), release)
+        labelled = ticket(card="Coding", agent_state="Needs you", labels=frozenset({"later"}))
+        self.assertEqual(decide([labelled], fresh, NOW, waiting, linked={1}), release)
+        self.assertEqual(decide([ticket(agent_state="Needs you")], [], NOW, linked={1}), [])
+        advisor = lease(role="advisor", age=MINUTE)
+        self.assertEqual(decide([needs_you], [advisor, *fresh], NOW, waiting, linked={1}), [])
+
     def test_restarts_never_change_the_tier(self):
         dead = 15 * MINUTE
         cases = (("normal", 0, None, None), ("normal", 2, None, None), ("normal", 2, "abc", "abc"),

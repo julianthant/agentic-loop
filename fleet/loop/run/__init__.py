@@ -92,7 +92,7 @@ class Loop:
             self.jobs.submit(("ping", host), partial(ping_host, host, orca, self.hosts_down, self._hosts_lock, self.log))
         self.read_usage()
         self.jobs.submit(("seats",), partial(reconcile, self.orcas, self.accounts, self.machine["accounts"], self._down()))
-        self._waiting, self._answered = set(waiting_sessions(self.accounts.path, self.log)), {}
+        self._waiting, self._answered, self._linked = set(waiting_sessions(self.accounts.path, self.log)), {}, {}
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), mail_job(self.orcas[self.local_host], self.accounts.path, self.log, self.projects))
         self.jobs.submit(("late answers",), partial(relay_late_answers, self.projects, self.orcas, self.log,
@@ -104,6 +104,7 @@ class Loop:
                     store.expire_test_slots(now - DEAD_AGE)
                     project_leases[project.repository] = store.list_leases()
                     self._answered[project.repository] = {issue for issue, role in store.answered_leases() if role == "coder"}
+                    self._linked[project.repository] = frozenset(store.question_holds())
                     self._waiting |= store.waiting_dispatches()
             except StoreError as error:
                 self.log(f"fleet loop: {project.repository}: {error}")
@@ -251,7 +252,8 @@ class Loop:
                 records.append(self._move(project, lease, info, reason, seats, accounts, now))
             if info and (reason := last_calls.get((lease.repository, lease.issue, lease.role))):
                 records.append(self._last_call(project, lease, reason))
-        planned = decide(tickets.values(), leases, now, self._waiting, self._answered.get(project.repository, set()))
+        planned = decide(tickets.values(), leases, now, self._waiting, self._answered.get(project.repository, set()),
+                         linked=self._linked.get(project.repository, frozenset()))
         closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
                                         self.orcas, self._down, self._closed_pending, self.log,
                                         accounts=self.machine["accounts"])

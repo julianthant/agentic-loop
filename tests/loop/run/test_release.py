@@ -27,6 +27,23 @@ class ReleaseTest(LoopCase):
                          {f"term_old_{number}" for number in range(1, 5)})
         self.assertFalse(any(name in ("send_text", "start_worker", "read_tail") for name, _ in calls))
 
+    def test_a_question_linked_needs_you_keeps_its_waiting_asker_until_an_operator_hold_replaces_it(self):
+        self.tracking.rows[0]["status"] = "In Progress"
+        self.tracking.rows[0]["card"] |= {"status": {"name": "In Progress"}, "stage": {"name": "Needs you"}}
+        self.open_lease(age=60)
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.open_question("msg_1", "ctx_old_1"))
+            self.assertEqual(store.link_hold(1, "msg_1"), "coder")
+        self.check()
+        self.check()
+        self.assertEqual([lease.session.dispatch for lease in self.leases()], ["ctx_old_1"])
+        self.assertFalse(any(name == "stop_worker" for name, _ in self.orcas["mac"].calls))
+        with open_project(self.project.database) as store:
+            store.drop_hold(1)
+        self.check()
+        self.check()
+        self.assertEqual(self.leases(), [])
+
     def test_release_retries_a_failed_stop_and_keeps_the_lease_until_it_can_close(self):
         self.tracking.rows[0]["labels"] = [{"name": "later"}]
         self.open_lease(age=16 * 60)

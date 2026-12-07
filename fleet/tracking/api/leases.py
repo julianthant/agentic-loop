@@ -20,7 +20,10 @@ OPERATIONS = {
     "escalate": OWNER_FIELDS | {"number", "reason"},
     "promote": OWNER_FIELDS | {"number", "reason", "session"},
     "delete": OWNER_FIELDS,
+    "ask": OWNER_FIELDS | {"question"},
+    "asked": OWNER_FIELDS | {"question", "sent"},
 }
+PENDING_QUESTION = "ask:"
 
 
 def lease_arguments(body):
@@ -58,6 +61,13 @@ def lease_arguments(body):
     if "legacy_base" in body and not (evidence == {"legacy_base"} and body.get("commit")
                                      and isinstance(body["legacy_base"], str) and COMMIT.fullmatch(body["legacy_base"])):
         raise APIError(400, "Expected a full legacy base SHA with the reviewed commit")
+    if action in {"ask", "asked"}:
+        require_text(body["question"], "question")
+        if not body["question"].startswith(PENDING_QUESTION) or (
+                action == "asked" and body["sent"] is not None and not isinstance(body["sent"], str)):
+            raise APIError(400, "Expected a pending ask: question id and the sent message id or null")
+        if action == "asked" and body["sent"] is not None:
+            require_text(body["sent"], "sent")
     if "event" in body:
         try:
             validate_lease_event(body["event"])
@@ -100,7 +110,7 @@ def write_lease(tracking, repo, number, body):
     with tracking.lease_locks[repo]:
         with open_project(project.database) as store:
             try:
-                apply_lease(store, repo, number, role, action, body)
+                result = apply_lease(store, repo, number, role, action, body)
             except LeaseNotFound as error:
                 if action != "delete":
                     raise APIError(404, "Unknown lease") from error
@@ -110,6 +120,8 @@ def write_lease(tracking, repo, number, body):
         tracking.events.publish(
             "leases", {"repository": repo, "data": [stable_lease(row) for row in rows]}, immediate=True
         )
+    if action == "ask":
+        return {"question": body["question"], "open": result}
     return next((row for row in rows if row["issue"] == number and row["role"] == role), None)
 
 
@@ -129,6 +141,14 @@ def apply_lease(store, repo, number, role, action, body):
                 raise
         return
     owner = {key: body[key] for key in OWNER_FIELDS}
+    if action == "asked":
+        if body["sent"]:
+            return store.rename_question(body["question"], body["sent"])
+        return store.drop_question(body["question"])
+    if action == "ask":
+        with store.owned_lease(number, role, **owner):
+            pass
+        return store.open_question(body["question"], owner["dispatch"])
     if action == "update":
         return store.update_lease(number, role, **owner, event=body.get("event"))
     with store.owned_lease(number, role, **owner) as commit:

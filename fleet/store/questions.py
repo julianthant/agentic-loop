@@ -1,6 +1,8 @@
 from contextlib import contextmanager
 from os import getpid, kill
 
+from .releases import Releases
+
 
 QUESTIONS_SCHEMA = (
     "DROP TRIGGER IF EXISTS delete_lease_answer",
@@ -27,6 +29,15 @@ QUESTIONS_SCHEMA = (
         token TEXT NOT NULL
     )""",
     "CREATE TABLE IF NOT EXISTS closed_questions (id TEXT PRIMARY KEY)",
+    """CREATE TABLE IF NOT EXISTS question_holds (
+        issue INTEGER PRIMARY KEY,
+        role TEXT NOT NULL,
+        question TEXT NOT NULL
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS cancel_question_holds AFTER DELETE ON leases
+    BEGIN
+        DELETE FROM question_holds WHERE issue = OLD.issue AND role = OLD.role;
+    END""",
     """CREATE TRIGGER IF NOT EXISTS cancel_lease_questions AFTER DELETE ON leases
     BEGIN
         DELETE FROM questions WHERE issue = OLD.issue AND role = OLD.role;
@@ -51,7 +62,7 @@ PROVISIONAL = "ask:%"
 PROVISIONAL_SECONDS = 10 * 60
 
 
-class QuestionLeases:
+class QuestionLeases(Releases):
     @contextmanager
     def question_admission(self):
         with self._connection:
@@ -162,3 +173,28 @@ class QuestionLeases:
     def bind_launch(self, launch, dispatch):
         with self._connection:
             self._connection.execute("UPDATE question_launches SET dispatch = ? WHERE launch = ?", (dispatch, launch))
+
+    def link_hold(self, issue, question):
+        with self._connection:
+            row = self._connection.execute(
+                "SELECT role FROM questions WHERE id = ? AND issue = ?", (question, issue)).fetchone()
+            if row is None:
+                return None
+            self._connection.execute("INSERT OR REPLACE INTO question_holds VALUES (?, ?, ?)",
+                                     (issue, row["role"], question))
+            return row["role"]
+
+    def drop_hold(self, issue):
+        with self._connection:
+            self._connection.execute("DELETE FROM question_holds WHERE issue = ?", (issue,))
+
+    def resume_hold(self, issue, role, *, dispatch, terminal):
+        with self._connection:
+            return self._connection.execute(
+                """DELETE FROM question_holds WHERE issue = ? AND role = ?
+                   AND question NOT IN (SELECT id FROM questions)
+                   AND EXISTS (SELECT 1 FROM leases WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?)""",
+                (issue, role, issue, role, dispatch, terminal)).rowcount == 1
+
+    def question_holds(self):
+        return {row["issue"]: row["role"] for row in self._connection.execute("SELECT issue, role FROM question_holds")}

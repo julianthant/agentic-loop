@@ -94,3 +94,45 @@ class QuestionStoreTest(unittest.TestCase):
         self.store.hold_answer("msg_2", "start", "Merge.")
         self.store.delete_lease(42, "coder")
         self.assertEqual(self.rows(), {})
+
+
+class QuestionHoldStoreTest(unittest.TestCase):
+    setUp = QuestionStoreTest.setUp
+    add_lease = QuestionStoreTest.add_lease
+
+    def owner(self, **changes):
+        return {"dispatch": "start", "terminal": "pane-one"} | changes
+
+    def test_a_hold_follows_its_question_across_transfer_and_clears_on_the_owners_resume(self):
+        self.add_lease()
+        self.assertIsNone(self.store.link_hold(42, "msg_1"))
+        self.store.open_question("msg_1", "start")
+        self.assertIsNone(self.store.link_hold(41, "msg_1"))
+        self.assertEqual(self.store.link_hold(42, "msg_1"), "coder")
+        self.assertFalse(self.store.resume_hold(42, "coder", **self.owner()))
+        self.store.hold_answer("msg_1", "start", "Merge.")
+        self.assertFalse(self.store.resume_hold(42, "coder", **self.owner()))
+        self.store.replace_session(42, "coder", replace(self.session, dispatch="next", terminal="pane-two"))
+        self.store.question_delivered("msg_1", "next")
+        self.assertFalse(self.store.resume_hold(42, "coder", **self.owner()))
+        self.assertFalse(self.store.resume_hold(42, "reviewer", **self.owner(dispatch="next", terminal="pane-two")))
+        self.assertEqual(self.store.question_holds(), {42: "coder"})
+        self.assertTrue(self.store.resume_hold(42, "coder", **self.owner(dispatch="next", terminal="pane-two")))
+        self.assertEqual(self.store.question_holds(), {})
+
+    def test_a_released_lease_and_a_finished_release_cancel_the_link(self):
+        self.add_lease()
+        self.store.open_question("msg_1", "start")
+        self.store.link_hold(42, "msg_1")
+        self.store.delete_lease(42, "coder")
+        self.assertEqual(self.store.question_holds(), {})
+        self.add_lease()
+        self.store.open_question("msg_2", "start")
+        self.store.link_hold(42, "msg_2")
+        operation = self.store.begin_release(42, "op", "Waiting", [])
+        self.assertEqual(self.store.begin_release(42, "other", "Waiting", []), operation)
+        self.store.release_step_done(42, "op", "comment")
+        self.store.release_step_done(42, "op", "comment")
+        self.assertEqual(self.store.release_operation(42)["done"], ["comment"])
+        self.store.finish_release(42, "op")
+        self.assertEqual((self.store.question_holds(), self.store.release_operation(42)), ({}, None))

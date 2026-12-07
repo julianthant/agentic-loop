@@ -107,10 +107,60 @@ class AskCommandTest(unittest.TestCase):
                "FLEET_DISPATCH_ID": "ctx_one", "FLEET_API_URL": "https://tracking.example",
                "FLEET_API_TOKEN": "test-token"}
         with patch("fleet.cli.track.urlopen") as open_url:
-            open_url.return_value.__enter__.return_value = io.StringIO("{}")
+            open_url.return_value.__enter__.side_effect = lambda: io.StringIO('{"open": true}')
             code, _, err = self.invoke(Runner(ok({"messageId": "msg_1"})), "Merge?", **env)
         self.assertEqual((code, err), (0, ""))
         request = open_url.call_args.args[0]
         self.assertEqual(request.full_url, "https://tracking.example/api/leases?repo=example%2Fproject&number=13")
         self.assertEqual(json.loads(request.data),
                          {"action": "update", "role": "coder", "dispatch": "ctx_one", "terminal": "pane-one"})
+
+    def remote(self, runner, replies):
+        env = {"FLEET_DB": "", "FLEET_REPO": "example/project", "FLEET_ISSUE": "13", "FLEET_ROLE": "coder",
+               "FLEET_DISPATCH_ID": "ctx_one", "FLEET_API_URL": "https://tracking.example",
+               "FLEET_API_TOKEN": "test-token"}
+        events = []
+
+        def answer(request, timeout):
+            body = json.loads(request.data)
+            events.append(("tracking", body))
+            reply = replies.pop(0) if body["action"] == "ask" else {}
+            if isinstance(reply, Exception):
+                raise reply
+            return io.BytesIO(json.dumps(reply).encode())
+
+        class Recording(type(runner)):
+            def __call__(self, argv, timeout):
+                events.append(("orca", argv[2]))
+                return super().__call__(argv, timeout)
+
+        runner.__class__ = Recording
+        with patch("fleet.cli.track.urlopen", answer), patch("fleet.cli.ask.WAKE_POLL", 0):
+            code, out, err = self.invoke(runner, "Merge?", **env)
+        return code, err, events
+
+    def test_a_remote_question_registers_its_wait_through_tracking_before_the_mail_is_sent(self):
+        code, err, events = self.remote(Runner(ok({"messageId": "msg_1"})), [{"open": None}, {"open": True}])
+        self.assertEqual((code, err), (0, ""))
+        kinds = [kind if kind == "orca" else body["action"] for kind, body in events]
+        self.assertEqual(kinds, ["ask", "ask", "orca", "asked", "update"])
+        pending = events[0][1]["question"]
+        self.assertTrue(pending.startswith("ask:"))
+        self.assertEqual(events[0][1], {"action": "ask", "role": "coder", "dispatch": "ctx_one",
+                                        "terminal": "pane-one", "question": pending})
+        self.assertEqual(events[3][1]["sent"], "msg_1")
+
+    def test_a_remote_question_that_cannot_register_is_not_sent(self):
+        from urllib.error import URLError
+        runner = Runner(ok({"messageId": "msg_1"}))
+        code, err, events = self.remote(runner, [URLError("refused")])
+        self.assertEqual(code, 1)
+        self.assertIn("tracking API unavailable", err)
+        self.assertFalse(any(kind == "orca" for kind, _ in events))
+
+    def test_a_refused_remote_send_drops_its_pending_wait(self):
+        code, _, events = self.remote(Runner((1, json.dumps({"ok": False, "error": "no run"}))), [{"open": True}])
+        self.assertEqual(code, 1)
+        self.assertEqual(events[-1][1] | {"question": None},
+                         {"action": "asked", "role": "coder", "dispatch": "ctx_one", "terminal": "pane-one",
+                          "question": None, "sent": None})

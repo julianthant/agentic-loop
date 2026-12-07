@@ -20,8 +20,86 @@ class ReleaseTest(ControlsCase):
             self.assertEqual((code, error), (0, ""))
             self.assertEqual(json.loads(out)["released"], ["coder", "reviewer"])
             self.assertEqual(self.fleet(*ARGS)[0], 0)
-            github.return_value.comment.assert_called_once_with(REPO, 7, "Fleet release: Waiting for operator availability")
+            github.return_value.comment.assert_called_once()
+            self.assertTrue(github.return_value.comment.call_args.args[2].startswith(
+                "Fleet release: Waiting for operator availability\n\n<!-- fleet-release "))
         self.assertEqual(self.leases(), [])
         self.assertEqual(self.live_workers(), [])
         self.assertIn(("stop_worker", {"dispatch": "review-dispatch", "terminal": "review-pane"}), self.orca.calls)
         self.assertEqual(self.tracking.cards[-3:], REQUEUED)
+
+    def posting(self):
+        github = self.enterContext(patch("fleet.cli.release.GitHub", autospec=True))
+        issue = self.tracking.rows[0]
+        issue["comments"] = []
+        github.return_value.comment.side_effect = lambda repo, number, body: issue["comments"].append({"body": body})
+        return github.return_value.comment
+
+    def test_a_cleanup_failure_after_the_comment_resumes_in_a_fresh_command_without_a_second_comment(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        [coder] = self.leases()
+        comment = self.posting()
+        self.orca.fail_next("stop_worker")
+        self.assertNotEqual(self.fleet(*ARGS)[0], 0)
+        self.assertEqual([lease.session for lease in self.leases()], [coder.session])
+        self.assertNotIn((7, "status", "Todo"), self.tracking.cards)
+
+        code, out, error = self.fleet("release", "7", "--reason", "A different reason")
+        self.assertEqual((code, error), (0, ""))
+        self.assertEqual(json.loads(out)["released"], ["coder"])
+        self.assertEqual(comment.call_count, 1)
+        self.assertEqual(self.leases(), [])
+        self.assertEqual(self.tracking.cards[-3:], REQUEUED)
+        with open_project(self.database) as store:
+            self.assertIsNone(store.release_operation(7))
+
+    def test_a_comment_whose_reply_was_lost_is_found_by_its_marker(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        comment = self.posting()
+        landed = comment.side_effect
+
+        def lost(*args):
+            landed(*args)
+            raise OSError("connection reset")
+
+        comment.side_effect = lost
+        self.assertNotEqual(self.fleet(*ARGS)[0], 0)
+        comment.side_effect = landed
+        self.assertEqual(self.fleet(*ARGS)[0], 0)
+        self.assertEqual(len(self.tracking.rows[0]["comments"]), 1)
+        self.assertEqual(self.leases(), [])
+
+    def test_a_lost_todo_reply_then_a_fresh_claimant_keeps_the_new_lease_and_its_card(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        comment = self.posting()
+        write = self.tracking.write_card
+
+        def lost_todo(repo, number, field, value):
+            write(repo, number, field, value)
+            if field == "status":
+                raise OSError("reply lost")
+
+        self.tracking.write_card = lost_todo
+        self.assertNotEqual(self.fleet(*ARGS)[0], 0)
+        self.tracking.write_card = write
+        self.assertEqual(self.leases(), [])
+        claimant = LeaseSession("fresh-dispatch", "fresh-pane", "mac", "acct-claude", OPUS, "normal")
+        with open_project(self.database) as store:
+            store.open_lease(7, "coder", repository=REPO, stage="Coding", session=claimant)
+        self.tracking.write_card(REPO, 7, "stage", "Coding")
+        writes = len(self.tracking.cards)
+
+        self.assertEqual(self.fleet(*ARGS)[0], 0)
+        self.assertEqual([lease.session for lease in self.leases()], [claimant])
+        self.assertEqual(len(self.tracking.cards), writes)
+        self.assertEqual(comment.call_count, 1)
+        self.assertNotIn(("stop_worker", {"dispatch": "fresh-dispatch", "terminal": "fresh-pane"}), self.orca.calls)
+
+    def test_a_new_release_after_a_finished_one_posts_again_even_with_the_same_reason(self):
+        comment = self.posting()
+        for _ in range(2):
+            self.assertEqual(self.fleet("start", "7")[0], 0)
+            self.tracking.rows[0]["card"]["status"] = {"name": "In Progress"}
+            self.assertEqual(self.fleet(*ARGS)[0], 0)
+        self.assertEqual(comment.call_count, 2)
+        self.assertEqual(len({call.args[2] for call in comment.call_args_list}), 2)

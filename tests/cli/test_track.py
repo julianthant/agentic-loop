@@ -46,7 +46,8 @@ class TrackCommandTest(unittest.TestCase):
         self.assertEqual(tracking.requests, [
             ("POST", where.format("leases"), {"action": "stage", "role": "coder", "stage": "CI running",
                                               "dispatch": "ctx_one", "terminal": "pane-one"}),
-            ("POST", where.format("cards"), {"field": "stage", "value": "CI running"}),
+            ("POST", where.format("cards"), {"field": "stage", "value": "CI running",
+                                             "owner": {"role": "coder", "dispatch": "ctx_one", "terminal": "pane-one"}}),
             ("POST", where.format("cards"), {"field": "step", "value": "Waiting for CI on abc1234"}),
         ])
 

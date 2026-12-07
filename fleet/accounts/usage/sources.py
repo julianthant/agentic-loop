@@ -1,5 +1,3 @@
-"""Read Orca's account usage snapshot on the host that owns it."""
-
 import re
 from time import time
 
@@ -13,6 +11,15 @@ UNREACHABLE_ERROR = re.compile(
     r"could not resolve host|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN)\b",
     re.IGNORECASE,
 )
+_TIMEOUT = re.compile(r"\b(?:timed out|timeout|ETIMEDOUT)\b", re.IGNORECASE)
+
+
+def network_kind(text):
+    if not UNREACHABLE_ERROR.search(text):
+        return None
+    if re.search(r"\bdiscovery timed out\b", text, re.IGNORECASE):
+        return "discovery timed out"
+    return "timeout" if _TIMEOUT.search(text) else "unreachable"
 
 
 class OrcaUsage:
@@ -151,9 +158,11 @@ def _evidence(raw, probed_at):
         updated = row.get("updatedAt")
         observed = updated / 1000 if _number(updated) and updated else None
         error = row.get("error")
-        if isinstance(error, str) and UNREACHABLE_ERROR.search(error):
-            return (1, observed or float("inf"), 0), Unreachable(observed or probed_at)
-        return (1, observed or float("inf"), 0), UsageFailure(_failure_kind(row))
+        kind = network_kind(error) if isinstance(error, str) else None
+        failure = _failure_kind(row)
+        if kind or failure == "network":
+            return (1, observed or float("inf"), 0), Unreachable(observed or probed_at, kind or "unreachable")
+        return (1, observed or float("inf"), 0), UsageFailure(failure, observed or probed_at)
     return (1, reading.observed_at, 1), reading
 
 

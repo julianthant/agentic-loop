@@ -1,7 +1,8 @@
 import json
 import sqlite3
 from contextlib import closing, contextmanager
-from dataclasses import astuple, dataclass, replace
+from dataclasses import astuple, dataclass, field, replace
+from math import inf
 from pathlib import Path
 from time import time
 
@@ -39,11 +40,13 @@ class UsageReading:
 @dataclass(frozen=True)
 class UsageFailure:
     kind: str
+    observed_at: float | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
 class Unreachable:
     observed_at: float
+    kind: str = field(default=UNREACHABLE, compare=False)
 
 
 @dataclass(frozen=True)
@@ -58,6 +61,7 @@ class AccountUsage:
     quota_until: float | None
     confirmed_at: float | None = None
     failure: str | None = None
+    unreachable_kind: str | None = None
 
     def fresh_at(self, now, windows=None):
         if self.confirmed_at is not None and self._open(now, windows):
@@ -76,6 +80,7 @@ class AccountUsage:
 
 _ADDED_COLUMNS = {
     "quota_held_at": "REAL", "sign_in_held_at": "REAL", "unreachable_at": "REAL", "confirmed_at": "REAL", "failure": "TEXT",
+    "unreachable_kind": "TEXT",
 }
 
 
@@ -94,19 +99,10 @@ class AccountsStore:
                 connection.row_factory = sqlite3.Row
                 connection.execute("""
                     CREATE TABLE IF NOT EXISTS accounts (
-                        host TEXT NOT NULL,
-                        agent TEXT NOT NULL,
-                        account TEXT NOT NULL,
-                        observed_at REAL,
-                        windows TEXT NOT NULL DEFAULT '[]',
-                        checked_at REAL NOT NULL,
-                        stale INTEGER NOT NULL DEFAULT 1,
-                        quota_until REAL,
-                        quota_held_at REAL,
-                        sign_in_held_at REAL,
-                        unreachable_at REAL,
-                        confirmed_at REAL,
-                        failure TEXT,
+                        host TEXT NOT NULL, agent TEXT NOT NULL, account TEXT NOT NULL, observed_at REAL,
+                        windows TEXT NOT NULL DEFAULT '[]', checked_at REAL NOT NULL, stale INTEGER NOT NULL DEFAULT 1,
+                        quota_until REAL, quota_held_at REAL, sign_in_held_at REAL, unreachable_at REAL,
+                        confirmed_at REAL, failure TEXT, unreachable_kind TEXT,
                         PRIMARY KEY (host, agent, account)
                     )
                 """)
@@ -254,18 +250,17 @@ class AccountsStore:
                 (held, held, *astuple(key)),
             )
 
-    def record_unreachable(self, key, *, at, occurrence=None):
-        with self._connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            if occurrence is not None:
-                _create_checks(connection)
-                kind, digest = occurrence
-                prior = self._check_row(connection, kind)["result"] or {}
-                if prior.get("digest") == digest:
+    def record_unreachable(self, key, *, at, kind=UNREACHABLE, screen=None):
+        with self._check_state(write=True) as connection:
+            if screen is not None:
+                name, digest = screen
+                prior = self._check_row(connection, name)["result"] or {}
+                if at <= prior.get("checked_at", -inf) or digest == prior.get("digest"):
                     return False
-                _write_check(connection, kind, {"digest": digest, "checked_at": max(at, prior.get("checked_at", at) + 1)})
-            _hold_unreachable(connection, astuple(key), at)
-            return True
+                _write_check(connection, name, {"digest": digest, "checked_at": at})
+                if digest is None:
+                    return False
+            return _hold_unreachable(connection, astuple(key), Unreachable(at, kind))
 
 
 def _create_checks(connection):
@@ -300,46 +295,49 @@ def _last_checked_at(connection):
     return row[0] if row else None
 
 
-def _hold_unreachable(connection, identity, at):
-    connection.execute(
-        """UPDATE accounts SET unreachable_at = MAX(COALESCE(unreachable_at, ?), ?), stale = 1
+def _hold_unreachable(connection, identity, outage):
+    at = outage.observed_at
+    return connection.execute(
+        """UPDATE accounts SET unreachable_at = MAX(COALESCE(unreachable_at, ?), ?), unreachable_kind = ?, stale = 1
            WHERE (host, agent, account) = (?, ?, ?) AND (observed_at IS NULL OR observed_at < ?)""",
-        (at, at, *identity, at),
-    )
+        (at, at, outage.kind, *identity, at),
+    ).rowcount == 1
 
 
 def _record_reading(connection, key, reading, now):
     identity = astuple(key)
     connection.execute(
-        """
-        INSERT INTO accounts (host, agent, account, checked_at)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT (host, agent, account) DO UPDATE SET checked_at = excluded.checked_at,
-            stale = CASE WHEN ? THEN stale ELSE 1 END
-        """,
-        (*identity, now, isinstance(reading, Unreachable)),
+        """INSERT INTO accounts (host, agent, account, checked_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT (host, agent, account) DO UPDATE SET checked_at = excluded.checked_at""",
+        (*identity, now),
     )
+    if reading is None or isinstance(reading, UsageReading) and reading.idle:
+        connection.execute("UPDATE accounts SET stale = 1 WHERE (host, agent, account) = (?, ?, ?)", identity)
+    if reading is None:
+        return
     if isinstance(reading, Unreachable):
-        _hold_unreachable(connection, identity, reading.observed_at)
+        _hold_unreachable(connection, identity, reading)
     elif isinstance(reading, UsageFailure):
         connection.execute(
-            "UPDATE accounts SET failure = ? WHERE (host, agent, account) = (?, ?, ?)", (reading.kind, *identity),
+            """UPDATE accounts SET failure = ?, stale = 1
+               WHERE (host, agent, account) = (?, ?, ?) AND (? IS NULL OR observed_at IS NULL OR observed_at < ?)""",
+            (reading.kind, *identity, reading.observed_at, reading.observed_at),
         )
-    elif reading is not None and reading.idle:
+    elif reading.idle:
         _confirm_idle(connection, key, reading, now)
-    elif reading is not None:
-        connection.execute(
+    elif connection.execute(
             """
             UPDATE accounts SET observed_at = ?, windows = ?, stale = 0, confirmed_at = NULL, failure = NULL,
                 sign_in_held_at = CASE WHEN sign_in_held_at < ? THEN NULL ELSE sign_in_held_at END,
+                unreachable_kind = CASE WHEN unreachable_at < ? THEN NULL ELSE unreachable_kind END,
                 unreachable_at = CASE WHEN unreachable_at < ? THEN NULL ELSE unreachable_at END
             WHERE (host, agent, account) = (?, ?, ?) AND (observed_at IS NULL OR observed_at <= ?)
             """,
             (
                 reading.observed_at, json.dumps([astuple(window) for window in reading.windows]),
-                reading.observed_at, reading.observed_at, *identity, reading.observed_at,
+                reading.observed_at, reading.observed_at, reading.observed_at, *identity, reading.observed_at,
             ),
-        )
+    ).rowcount:
         if not any(window.exhausted(now) for window in reading.windows):
             connection.execute(
                 """
@@ -381,7 +379,7 @@ def _account_usage(row, now):
     usage = AccountUsage(
         AccountKey(row["host"], row["agent"], row["account"]), True, None, windows,
         row["observed_at"], row["checked_at"], bool(row["stale"]), quota_until, row["confirmed_at"],
-        row["failure"],
+        row["failure"], row["unreachable_kind"],
     )
     stale = not usage.current(now)
     if reason is None and stale:

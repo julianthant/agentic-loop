@@ -8,7 +8,8 @@ from pathlib import Path
 from time import time
 
 from fleet.accounts.pick import LEASE_DEAD_AGE, account_limit, account_route, seat_blocker, zero_sessions
-from fleet.accounts.usage import hold_for_quota, provider_unreachable, sign_in_refused, unreachable_line
+from fleet.accounts.usage import hold_for_quota, provider_outage, sign_in_refused, unreachable_line
+from fleet.accounts.usage.sources import network_kind
 from fleet.config.machine import orca_account
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
@@ -192,12 +193,12 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         error.fleet_issued = issued
         if error.refused:
             error.refused = note_worker_refusal(accounts, request, issued, unissued=not reserved_here)
-        if error.refused:
-            text = f"{error} {(error.code or '').replace('_', ' ')}"
-            if provider_unreachable(text):
-                accounts.record_unreachable(account_key(seat), at=time())
-            elif sign_in_refused(text):
-                accounts.record_sign_in_hold(account_key(seat), until=time() + SIGN_IN_COOLDOWN)
+        text = f"{error} {(error.code or '').replace('_', ' ')}"
+        outage = not isinstance(error, AccountHeld) and provider_outage(text, refused=error.refused)
+        if outage:
+            accounts.record_unreachable(account_key(seat), at=time(), kind=outage)
+        elif error.refused and sign_in_refused(text):
+            accounts.record_sign_in_hold(account_key(seat), until=time() + SIGN_IN_COOLDOWN)
         raise
     if worker_request(accounts, request) != issued:
         raise OrcaError(seats.RETIRED)
@@ -323,10 +324,13 @@ def screen_stop(orca, lease, accounts, at):
         screen = "\n".join(orca.read_tail(lease.session.terminal, lines=LIMIT_LINES))
     except Exception:
         return None
-    if line := unreachable_line(screen):
-        occurrence = (f"unreachable_screen:{lease.session.dispatch}", hashlib.sha256(line.encode()).hexdigest())
-        return UNREACHABLE if accounts.record_unreachable(account_key(lease.session), at=at, occurrence=occurrence) \
-            else None
+    line = unreachable_line(screen)
+    screen_line = (f"unreachable_screen:{lease.session.dispatch}", line and hashlib.sha256(line.encode()).hexdigest())
+    if accounts.record_unreachable(account_key(lease.session), at=at, kind=network_kind(line or "") or UNREACHABLE,
+                                   screen=screen_line):
+        return UNREACHABLE
+    if line:
+        return None
     if sign_in_refused(screen, screen=True):
         return SIGN_IN_REQUIRED
     return "usage-limit stop on the session" if LIMIT_SCREEN.search(screen) else None

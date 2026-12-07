@@ -2,8 +2,9 @@
 
 A question or a failed final report is re-sent to the orchestrator's tab and listed; the
 orchestrator's reply comes back to this Run, so the loop relays it to the sender and the item
-leaves the list. Everything else is logged and dropped. Each send carries a retry-request key
-derived from the original message, so a repeat after a crash or restart replays it instead.
+leaves the list. Loop decisions are sent as notifications and stay listed until their conditions
+clear. Other mail is logged and dropped. Each send carries a retry-request key derived from the
+decision ID, so a repeat after a crash or restart replays it instead.
 """
 
 import json
@@ -15,6 +16,7 @@ from fleet.store import Decision
 from fleet.store.accounts import AccountsStoreError
 
 ORCHESTRATOR_TAB = "orchestrator"
+WORKER_MAIL_KINDS = ("question", "failed report")
 # Orca tells an asking worker to decide for itself once the question is read by a tab that runs no agent,
 # as the loop's tab is, and has no setting to stop it; so the relayed answer says it wins.
 SUPERSEDES = ("The orchestrator's answer to your question follows. It replaces any decision you made yourself "
@@ -55,17 +57,18 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB):
     # stored, so a crash in between replays the same batch on the next check.
     request = store.read_request(f"fleet:mail:read:{uuid4()}")
     batch = orca.read_mail(request=request)
-    forward_ids = {decision.forward_id for decision in store.list_decisions() if decision.forward_id}
+    forwarded_kinds = {decision.forward_id: decision.kind for decision in store.list_decisions() if decision.forward_id}
     stored = True
     for message in batch:
         try:
-            pile = sort_mail(message, forward_ids)
+            pile = sort_mail(message, forwarded_kinds)
             if pile == "forward":
                 kind = "question" if message.get("type") == "question" else "failed report"
                 store.add(Decision(message["id"], kind, _sender(message), message.get("subject") or "",
                                    message.get("body") or "", now()))
             elif pile == "answer":
-                store.record_answer(message["thread_id"], message.get("body") or "")
+                if forwarded_kinds[message["thread_id"]] in WORKER_MAIL_KINDS:
+                    store.record_answer(message["thread_id"], message.get("body") or "")
             else:
                 log(f"fleet loop: mail {message.get('id')} ({message.get('type')} from {_sender(message)}): dropped")
         except Exception as error:  # one message's failure never loses the rest of the batch
@@ -78,6 +81,8 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB):
     for decision in store.list_decisions():
         try:
             if decision.answer is not None:
+                if decision.kind not in WORKER_MAIL_KINDS:
+                    continue
                 try:
                     orca.reply(decision.message_id, f"{SUPERSEDES}\n\n{decision.answer}",
                                request=f"fleet:mail:relay:{decision.message_id}")

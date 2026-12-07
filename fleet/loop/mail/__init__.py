@@ -85,11 +85,11 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answer
     except AccountsStoreError as error:
         log(f"fleet loop: mail read failed: {error}")
         return None
-    orchestrator = None
+    orchestrator, unstored = None, frozenset(affected)
     for decision in pending:
         worker = decision.kind in WORKER_MAIL_KINDS
         sender = decision.sender.removeprefix("dispatch:") if worker else None
-        if decision.answer is not None and not worker:
+        if sender in unstored or decision.answer is not None and not worker:
             continue
         try:
             if (asked and decision.kind == "question" and decision.forward_id is None and decision.answer is None

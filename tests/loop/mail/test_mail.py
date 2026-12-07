@@ -118,6 +118,17 @@ class MailTest(TestCase):
         self.assertEqual(self.logs, [])
         self.assertEqual(self.store.list_decisions(), [decision])
 
+    def test_a_notice_is_logged_only_by_the_relay_that_consumes_its_receipt(self):
+        self.store.add(Decision("stuck", "stuck", "team/project", "#7 stuck", "", 1, forward_id="notification"))
+        self.orca.inbox = [message("notice", "status", thread="notification")]
+
+        def overlap(works):
+            check_mail(self.orca, self.store, self.logs.append)
+            return {asker for asker, work in works.items() if not work()}
+
+        check_mail(self.orca, self.store, self.logs.append, relay=overlap)
+        self.assertEqual(self.logs, ["fleet loop: mail notice: ignored reply to a loop notification"])
+
     def test_restart_after_a_failed_relay_neither_drops_nor_repeats_it(self):
         self.check(message("m1", "question"))
         forward_id = self.store.list_decisions()[0].forward_id

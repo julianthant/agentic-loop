@@ -165,9 +165,9 @@ class QuestionTest(LoopCase):
             store.bind_launch("launch", "ctx_new")
             store.restart_session(old, replace(old.session, dispatch="ctx_new", terminal="term_new"))
         self.check()
-        [sent] = [call for call in self.calls("send_text") if "After the brief." in call["text"]]
-        self.assertEqual(sent["terminal"], "term_new")
-        self.assertNotIn("In the brief.", sent["text"])
+        [sent] = [call for call in self.calls("send_mail") if "After the brief." in call["body"]]
+        self.assertEqual(sent["to"], "term_new")
+        self.assertNotIn("In the brief.", sent["body"])
         self.assertEqual(self.answers(), {})
 
     def test_a_queued_wake_does_nothing_once_a_question_is_registered(self):

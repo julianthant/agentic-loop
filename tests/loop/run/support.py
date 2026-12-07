@@ -1,4 +1,5 @@
 import tempfile
+from dataclasses import replace
 import unittest
 from pathlib import Path
 from threading import Event
@@ -7,7 +8,7 @@ from unittest.mock import patch
 
 from fleet.github.checkout import PullResult
 from fleet.loop.run import Loop, Project, relays
-from fleet.loop.run.questions import admit
+from fleet.loop.run.questions import admit, relay_late_answers
 from fleet.loop.run.jobs import Jobs
 from fleet.orca.fake import FakeOrca
 from fleet.store import Decision, DecisionsStore, LeaseSession, open_project
@@ -164,7 +165,7 @@ class AskerCase(LoopCase):
         parked, release, original = Event(), Event(), getattr(target, method)
 
         def held(*args, **kwargs):
-            if blocked(*args):
+            if blocked(*args, **kwargs):
                 parked.set()
                 if not release.wait(10):
                     raise AssertionError("the parked call was never released")
@@ -177,3 +178,18 @@ class AskerCase(LoopCase):
     def drain(self, release):
         release.set()
         drain_relays()
+
+    def late(self):
+        with open_project(self.project.database) as store:
+            store.hold_answer("msg_1", self.first.session.dispatch, "Answer 1.")
+            store.restart_session(self.first, replace(self.first.session, dispatch="ctx_new_1", terminal="term_new_1"))
+
+    def relay_late(self):
+        relay_late_answers([self.project], self.orcas, self.logs.append, self.accounts.path)
+        drain_relays()
+
+    def sent_to(self):
+        return [call["to"] for call in self.calls("send_mail")]
+
+    def delivered(self):
+        return {(call["to"], call["request"]) for call in self.calls("send_mail")}

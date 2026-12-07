@@ -1,0 +1,212 @@
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from threading import Event, Timer
+from unittest.mock import patch
+
+from fleet.loop.run import Project, questions
+from fleet.loop.run.questions import admit, mail_job, relay_late_answers
+from fleet.orca import OrcaError
+from fleet.store import Decision, DecisionsStore, LeaseSession, open_project
+from tests.loop.run.support import ROUTE, AskerCase, drain_relays
+from tests.loop.run.test_isolation import question, reply, until
+
+OTHER = "example-org/other-app"
+
+
+class HandoverTest(AskerCase):
+    def setUp(self):
+        super().setUp()
+        self.orca.titles["term_orchestrator"] = "orchestrator"
+        self.poll = mail_job(self.orca, self.accounts.path, self.logs.append, [self.project])
+
+    def replied(self):
+        return [call["message_id"] for call in self.calls("reply")]
+
+    def other(self, *, answer=None):
+        other = Project(OTHER, self.dir, self.dir / "other.sqlite3", "main", {"mac": "/checkouts/mac"})
+        with open_project(other.database) as store:
+            store.open_lease(5, "coder", repository=OTHER, stage="Coding",
+                             session=LeaseSession("ctx_other", "term_other", "mac", "acct-mac", ROUTE, "normal"))
+            if answer:
+                store.hold_answer("msg_o", "ctx_other", answer)
+            [lease] = store.list_leases()
+            store.restart_session(lease, replace(lease.session, dispatch="ctx_other_new", terminal="term_other_new"))
+        return other
+
+    def other_lease(self, other):
+        with open_project(other.database) as store:
+            [lease] = store.list_leases()
+        return lease
+
+    def other_questions(self, other):
+        with open_project(other.database) as store:
+            return {row["id"]: row["dispatch"] for row in store._connection.execute("SELECT id, dispatch FROM questions")}
+
+    def park_first_project(self):
+        return self.park_on(questions, "open_project", lambda path, *rest, **_: path == self.project.database)
+
+    def test_a_question_read_after_the_targeted_poll_stops_the_wake(self):
+        claim = questions._claim
+        parked, release = self.park_on(DecisionsStore, "journal", lambda *args, **_: "msg_a" in repr(args[1:]))
+        with ThreadPoolExecutor(1) as executor:
+            def read_then_claim(*args):
+                self.orca.inbox = [question("msg_a", self.first.session.terminal)]
+                executor.submit(self.poll)
+                self.assertTrue(parked.wait(5))
+                Timer(0.2, release.set).start()
+                return claim(*args)
+
+            with patch.object(questions, "_claim", read_then_claim):
+                self.assertEqual(self.admit(self.first), (None, []))
+
+    def test_a_question_moving_between_stores_during_the_final_check_stops_the_wake(self):
+        claim, armed = questions._claim, []
+        terminal = self.first.session.terminal
+
+        def claim_then_journal(*args):
+            result = claim(*args)
+            self.decisions.journal("fleet:mail:read:test", [question("msg_a", terminal)])
+            armed.append(True)
+            return result
+
+        def moving(original):
+            def read(store, *args):
+                rows = original(store, *args)
+                if armed:
+                    armed.clear()
+                    store.receive("msg_a", Decision("msg_a", "question", terminal, "#1: Merge?", "Merge?", 0))
+                return rows
+            return read
+
+        for name in ("list_decisions", "journaled"):
+            self.enterContext(patch.object(DecisionsStore, name, moving(getattr(DecisionsStore, name))))
+        with patch.object(questions, "_claim", claim_then_journal):
+            self.assertEqual(self.admit(self.first), (None, []))
+
+    def test_a_parked_project_does_not_hold_an_old_terminal_question_for_another_project(self):
+        other = self.other()
+        self.orca.inbox = [question("msg_o", "term_other")]
+        parked, release = self.park_first_project()
+        projects = [self.project, other]
+        with ThreadPoolExecutor(2) as executor:
+            executor.submit(mail_job(self.orca, self.accounts.path, self.logs.append, projects))
+            self.assertTrue(parked.wait(5))
+            self.assertTrue(until(lambda: self.other_questions(other) == {"msg_o": "ctx_other"}))
+            wake = executor.submit(admit, self.orca, self.accounts.path, self.logs.append, projects, other,
+                                   self.other_lease(other), lambda current: "ran")
+            self.assertIsNone(wake.result(timeout=5))
+            release.set()
+
+    def test_a_parked_project_does_not_hold_another_projects_late_answer(self):
+        other = self.other(answer="Go ahead.")
+        parked, release = self.park_first_project()
+        with ThreadPoolExecutor(1) as executor:
+            executor.submit(relay_late_answers, [self.project, other], self.orcas, self.logs.append,
+                            self.accounts.path)
+            self.assertTrue(parked.wait(5))
+            self.assertTrue(until(lambda: self.sent_to() == ["term_other_new"]))
+            release.set()
+
+    def test_a_poll_resumed_from_a_stale_journal_snapshot_does_not_reopen_a_finished_question(self):
+        self.orca.inbox = [question("msg_b", self.second.session.terminal)]
+        original, snapshots, resume = DecisionsStore.journaled, [], Event()
+        self.addCleanup(resume.set)
+        taken = Event()
+
+        def snapshot(store):
+            rows = original(store)
+            if not snapshots:
+                snapshots.append(rows)
+                taken.set()
+                resume.wait(10)
+            return rows
+
+        self.enterContext(patch.object(DecisionsStore, "journaled", snapshot))
+        with ThreadPoolExecutor(1) as executor:
+            stale = executor.submit(self.poll)
+            self.assertTrue(taken.wait(5))
+            self.poll()
+            drain_relays()
+            [sent] = self.calls("send_mail")
+            self.orca.inbox = [reply("reply_b", self.orca.sent[sent["request"]], "Rebase first.")]
+            self.poll()
+            drain_relays()
+            self.assertEqual((self.replied(), self.decisions.list_decisions()), (["msg_b"], []))
+            resume.set()
+            stale.result(timeout=5)
+        drain_relays()
+        self.assertEqual((self.replied(), self.decisions.list_decisions()), (["msg_b"], []))
+        self.assertEqual(len(self.calls("send_mail")), 1)
+        self.assertEqual(self.questions(), {})
+
+    def test_a_closed_question_does_not_reopen_its_wait(self):
+        with open_project(self.project.database) as store:
+            store.open_question("msg_1", self.first.session.dispatch)
+            store.question_delivered("msg_1", self.first.session.dispatch)
+            self.assertTrue(store.open_question("msg_1", self.first.session.dispatch))
+            self.assertEqual(store.waiting_dispatches(), set())
+        self.assertEqual(self.questions(), {})
+
+    def test_a_stop_after_the_late_claim_still_sends_the_answer(self):
+        self.late()
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.take_late("msg_1")[:2], ("ctx_new_1", "term_new_1"))
+        self.relay_late()
+        self.assertEqual(self.delivered(), {("term_new_1", "fleet:mail:late:msg_1:ctx_new_1")})
+        self.assertEqual(self.questions(), {})
+
+    def test_a_lost_send_response_retries_the_same_delivery(self):
+        self.late()
+        original, lost = self.orca.send_mail, []
+
+        def lost_response(**fields):
+            receipt = original(**fields)
+            if not lost:
+                lost.append(receipt)
+                raise OrcaError("send_mail timed out")
+            return receipt
+
+        with patch.object(self.orca, "send_mail", lost_response):
+            self.relay_late()
+            self.assertEqual(self.questions(), {"msg_1": "ctx_old_1"})
+            self.relay_late()
+        self.assertEqual(len(self.calls("send_mail")), 2)
+        self.assertEqual(self.delivered(), {("term_new_1", "fleet:mail:late:msg_1:ctx_new_1")})
+        self.assertEqual(self.questions(), {})
+
+    def test_a_transfer_during_the_late_send_leaves_custody_with_the_new_successor(self):
+        self.late()
+        parked, release = self.park("send_mail", lambda **fields: fields["to"] == "term_new_1")
+        with ThreadPoolExecutor(1) as executor:
+            sending = executor.submit(self.relay_late)
+            self.assertTrue(parked.wait(5))
+            [successor, _] = self.leases()
+            with open_project(self.project.database) as store:
+                store.restart_session(successor, replace(successor.session, dispatch="ctx_newer_1",
+                                                         terminal="term_newer_1"))
+            release.set()
+            sending.result(timeout=10)
+        self.assertEqual(self.questions(), {"msg_1": "ctx_old_1"})
+        self.relay_late()
+        self.assertEqual(self.sent_to(), ["term_new_1", "term_newer_1"])
+        self.assertEqual(self.questions(), {})
+
+    def test_a_launch_freezing_the_answer_during_the_late_send_keeps_it_for_the_launch(self):
+        self.late()
+        parked, release = self.park("send_mail", lambda **fields: fields["to"] == "term_new_1")
+        with ThreadPoolExecutor(1) as executor:
+            sending = executor.submit(self.relay_late)
+            self.assertTrue(parked.wait(5))
+            [successor, _] = self.leases()
+            with open_project(self.project.database) as store:
+                frozen = store.freeze_brief(successor, "fleet:launch:1")
+            release.set()
+            sending.result(timeout=10)
+        self.assertEqual(frozen, [("msg_1", "Answer 1.")])
+        self.assertEqual(self.questions(), {"msg_1": "ctx_old_1"})
+        self.relay_late()
+        self.assertEqual(self.sent_to(), ["term_new_1"])
+        with open_project(self.project.database) as store:
+            store.bind_launch("fleet:launch:1", "ctx_launch")
+            store.restart_session(successor, replace(successor.session, dispatch="ctx_launch", terminal="term_launch"))
+        self.assertEqual(self.questions(), {})

@@ -43,7 +43,7 @@ class AskerCustodyTest(AskerCase):
     def test_a_parked_receipt_write_for_one_asker_does_not_delay_another_askers_answer_or_wake(self):
         self.ask(self.second.session.dispatch, "msg_b", forward_id="fwd_b")
         self.orca.inbox = [question("msg_a2", self.first.session.terminal), reply("reply_b", "fwd_b", "Rebase first.")]
-        parked, release = self.park_on(DecisionsStore, "add", lambda store, decision: decision.message_id == "msg_a2")
+        parked, release = self.park_on(DecisionsStore, "receive", lambda store, message_id, *rest, **_: message_id == "msg_a2")
         with ThreadPoolExecutor(2) as executor:
             executor.submit(self.poll)
             self.assertTrue(parked.wait(5))
@@ -59,7 +59,7 @@ class AskerCustodyTest(AskerCase):
                              session=LeaseSession("ctx_other", "term_other", "mac", "acct-mac", ROUTE, "normal"))
         self.ask("ctx_other", "msg_o", forward_id="fwd_o")
         self.orca.inbox = [reply("reply_o", "fwd_o", "Go ahead.")]
-        parked, release = self.park_on(questions, "open_project", lambda path, *rest: path == self.project.database)
+        parked, release = self.park_on(questions, "open_project", lambda path, *rest, **_: path == self.project.database)
         projects = [self.project, other]
         with ThreadPoolExecutor(2) as executor:
             executor.submit(mail_job(self.orca, self.accounts.path, self.logs.append, projects))
@@ -74,7 +74,7 @@ class AskerCustodyTest(AskerCase):
 
     def test_a_failed_receipt_survives_a_loop_restart(self):
         self.orca.inbox = [question("msg_a2", self.first.session.terminal)]
-        with patch.object(DecisionsStore, "add", side_effect=AccountsStoreError("database is locked")):
+        with patch.object(DecisionsStore, "receive", side_effect=AccountsStoreError("database is locked")):
             self.poll()
             drain_relays()
         self.forget_process()
@@ -85,7 +85,7 @@ class AskerCustodyTest(AskerCase):
 
     def test_a_reply_read_while_its_forward_is_being_recorded_is_relayed_once(self):
         self.orca.inbox = [question("msg_b", self.second.session.terminal)]
-        parked, release = self.park_on(DecisionsStore, "mark_forwarded", lambda *args: True)
+        parked, release = self.park_on(DecisionsStore, "mark_forwarded", lambda *args, **_: True)
         self.poll()
         self.assertTrue(parked.wait(5))
         [sent] = self.calls("send_mail")
@@ -134,8 +134,7 @@ class AskerCustodyTest(AskerCase):
 
     def test_a_question_read_before_publication_stops_its_askers_wake(self):
         self.orca.inbox = [question("msg_a", self.first.session.terminal)]
-        publish = "journal" if hasattr(DecisionsStore, "journal") else "add"
-        parked, release = self.park_on(DecisionsStore, publish, lambda *args: "msg_a" in repr(args[1:]))
+        parked, release = self.park_on(DecisionsStore, "journal", lambda *args, **_: "msg_a" in repr(args[1:]))
         with ThreadPoolExecutor(2) as executor:
             executor.submit(self.poll)
             self.assertTrue(parked.wait(5))
@@ -151,7 +150,7 @@ class AskerCustodyTest(AskerCase):
             self.assertTrue(store.hold_answer("msg_old", "term_old_1", "Yes, merge it."))
         relay_late_answers([self.project], self.orcas, self.logs.append, self.accounts.path)
         drain_relays()
-        self.assertEqual([call["terminal"] for call in self.calls("send_text")], ["term_new_1"])
+        self.assertEqual([call["to"] for call in self.calls("send_mail")], ["term_new_1"])
         self.assertEqual(self.questions(), {})
 
     def test_registering_one_question_keeps_another_questions_pre_send_wait(self):
@@ -167,46 +166,39 @@ class AskerCustodyTest(AskerCase):
         self.assertEqual(self.replied(), ["msg_q1"])
         self.assertEqual(self.admit(self.leases()[0]), (None, []))
 
-    def late(self):
-        with open_project(self.project.database) as store:
-            store.hold_answer("msg_1", self.first.session.dispatch, "Answer 1.")
-            store.restart_session(self.first, replace(self.first.session, dispatch="ctx_new_1", terminal="term_new_1"))
-
-    def relay_late(self):
-        relay_late_answers([self.project], self.orcas, self.logs.append, self.accounts.path)
-        drain_relays()
-
-    def sent_to(self):
-        return [call["terminal"] for call in self.calls("send_text")]
-
     def test_a_late_answer_whose_settlement_was_lost_is_not_sent_again(self):
         self.late()
-        delivered, calls = QuestionLeases.question_delivered, []
+        settle, calls = QuestionLeases.settle_late, []
 
-        def lost(store, question, sender):
+        def lost(store, question, dispatch):
             calls.append(question)
             if len(calls) == 1:
                 raise StoreError("database is locked")
-            return delivered(store, question, sender)
+            return settle(store, question, dispatch)
 
-        with patch.object(QuestionLeases, "question_delivered", lost):
+        with patch.object(QuestionLeases, "settle_late", lost):
             self.relay_late()
             self.relay_late()
-        self.assertEqual(self.sent_to(), ["term_new_1"])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.delivered(), {("term_new_1", "fleet:mail:late:msg_1:ctx_new_1")})
         self.assertEqual(self.questions(), {})
 
     def test_a_late_answer_goes_to_the_current_successor(self):
         self.late()
-        original = questions.relay_each
+        original, moved = questions.relay_each, []
 
-        def replaced_first(scope, works, *args):
-            with open_project(self.project.database) as store:
-                lease = next(row for row in store.list_leases() if row.issue == 1)
-                store.restart_session(lease, replace(lease.session, dispatch="ctx_newer_1", terminal="term_newer_1"))
+        def replaced_before_the_send(scope, works, *args):
+            if scope == str(self.accounts.path) and not moved:
+                moved.append(scope)
+                with open_project(self.project.database) as store:
+                    lease = next(row for row in store.list_leases() if row.issue == 1)
+                    store.restart_session(lease, replace(lease.session, dispatch="ctx_newer_1",
+                                                         terminal="term_newer_1"))
             return original(scope, works, *args)
 
-        with patch.object(questions, "relay_each", replaced_first):
+        with patch.object(questions, "relay_each", replaced_before_the_send):
             self.relay_late()
+        self.assertEqual(moved, [str(self.accounts.path)])
         self.assertEqual(self.sent_to(), ["term_newer_1"])
         self.assertEqual(self.questions(), {})
 

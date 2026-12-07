@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, timestamp
-from fleet.loop.run import actions, settlement
+from fleet.loop.run import actions, landing, settlement
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.custody import stop_confirmed, stop_reserved_worker
 from fleet.loop.run.inputs import TrackingError, read_ticket
@@ -16,7 +16,7 @@ from fleet.store.verdicts import VERDICT_STAGE
 
 ROUND_LIMIT = 3
 FIX_LIMIT = 3
-ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review"})
+ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry"})
 
 
 def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=frozenset()):
@@ -37,8 +37,14 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
         if held:
             continue
         reason, condition = state.blocked, "ci-round"
-        if state.state == "ci_pending":
-            pending.append(state)
+        if state.state == "ci_pending" or state.state in landing.LANDING_STATES and not reason:
+            if state.state == "ci_pending" or not ticket.open_blockers:
+                pending.append(state)
+        elif state.state == "landing_retry" and not reason:
+            if state.ci_rounds >= ROUND_LIMIT:
+                reason, condition = f"stuck: {state.ci_rounds} CI or landing rounds", "landing-round"
+            elif not ticket.open_blockers:
+                planned.append(Action("landing_retry", issue, "coder", state.ci_rounds, state.tier))
         elif state.state == "ci_failed" and not reason:
             if state.ci_rounds >= ROUND_LIMIT:
                 reason = f"stuck: {state.ci_rounds} red CI rounds"
@@ -73,7 +79,9 @@ def watch_pending(loop, project, pending):
     down = loop._down()
     for state in pending:
         if state.host in loop.orcas and state.host not in down:
-            loop.jobs.submit((state.repository, "round CI", state.issue), partial(check_ci, loop, project, state))
+            work = landing.advance if state.state in landing.LANDING_STATES else check_ci
+            loop.jobs.submit((state.repository, "round " + state.state, state.issue),
+                             partial(work, loop, project, state))
 
 
 def latest_run(runs, state, workflow):
@@ -138,6 +146,8 @@ def request_key(state, replacing=None):
     if state.state in ("ci_green", "reviewing"):
         after = f":after:{replacing}" if replacing else ""
         return f"{target}:loop-review:{state.head_sha}:{state.fix_rounds}{after}"
+    if state.state == "landing_retry":
+        return f"{target}:landing:{state.dispatch}:{state.head_sha}:{state.updated_at}"
     if state.state == "fix":
         return f"{target}:fix-round:{state.dispatch}:{state.head_sha}:{state.fix_rounds}"
     return f"{target}:ci-retry:{state.dispatch}:{state.head_sha}:{state.ci_rounds}"

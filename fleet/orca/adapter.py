@@ -350,7 +350,7 @@ class Orca:
             self.call("account", "list", timeout=timeout)
         return status
 
-    def ensure_worktree(self, *, repo, branch, base, on_create=None):
+    def ensure_worktree(self, *, repo, branch, base, on_create=None, on_receipt=None):
         try:
             return self._ticket_worktree(branch)
         except OrcaError as error:
@@ -380,7 +380,10 @@ class Orca:
                 return self._ticket_worktree(branch)
         if on_create and (worktree := created.get("worktree")) and (path := worktree.get("path")):
             on_create(path)
-            if str(worktree.get("branch") or "").removeprefix("refs/heads/") not in ("", branch):
+            actual = str(worktree.get("branch") or "").removeprefix("refs/heads/")
+            if on_receipt:
+                on_receipt(path, actual or branch, worktree.get("head"))
+            if actual not in ("", branch):
                 error = OrcaError(f"Orca allocated a different branch for {branch}")
                 error.refused = True
                 raise error

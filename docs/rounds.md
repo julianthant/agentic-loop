@@ -1,5 +1,7 @@
 # Loop-owned task CI
 
+For projects whose task CI runs on pull requests, open a draft PR without closing keywords before handing off.
+Save the PR description as `roadmap/tickets/<n>/pr-body.md`.
 After pushing the task branch, record the full commit SHA and next step in
 `roadmap/tickets/<n>/progress.md`. Run `fleet done --pushed <sha>` from the
 ticket worktree. Fleet checks that the note names the SHA and that GitHub shows
@@ -67,3 +69,21 @@ admission and replacement, binding a reviewer after a slow start, UI clearance,
 consuming a verdict at green CI, verdict routing and starting a FIX or CI coder
 round. An unavailable head defers the step. A moved head holds the round with one
 decision, also while a reviewer lease exists, and keeps the reviewer's custody.
+
+## Landing and cleanup
+
+After PUSH, the loop verifies the reviewed remote head and merges the current
+base in the ticket worktree. A clean merge carries the verdict. A conflict starts
+one landing coder with the pinned base, conflicting paths and saved progress.
+The coder fixes and pushes the branch, then hands it back with `fleet done`.
+The loop compares the two ranges and the resulting tree outside the project's
+`landing_allow_paths` list. Other changes need task CI and a fresh review.
+
+The loop opens or reuses a draft PR for landing CI. Red landing CI starts a
+landing coder with the failed checks. Once the landing head is green, the loop
+adds the saved PR body and closing keyword, marks the PR ready and requests
+auto-merge for that exact head.
+
+After a merge, the loop completes the card and removes the ticket's recorded
+terminals, advisor checkout, Orca worktrees and branches. Failed removals stay
+in the project database for a retry. `fleet cleanup` reads the same records.

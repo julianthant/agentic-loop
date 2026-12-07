@@ -2,6 +2,7 @@ from unittest.mock import patch
 
 from fleet.loop.run.custody import worker_start_key
 from fleet.orca import OrcaError
+from fleet.store import open_project
 from fleet.store.accounts import AccountKey, UsageReading
 
 from .support import LoopCase
@@ -29,13 +30,18 @@ class StartResidueTest(LoopCase):
 
         def refuse(*, before_start, request, **fields):
             before_start()
-            launches.append((dict(orca.worktrees), self.accounts.check_state(worker_start_key(request))["result"]))
+            with open_project(self.project.database) as store:
+                owned = {entry.kind: entry.identity for entry in store.owned(1)}
+            launches.append((dict(orca.worktrees), self.accounts.check_state(worker_start_key(request))["result"], owned))
             raise failure
 
         with patch.object(orca, "start_worker", refuse):
             self.check()
-        [(worktrees, intent)] = launches
+        [(worktrees, intent, owned)] = launches
         self.assertIn("task/a", worktrees)
+        self.assertEqual(owned, {"worktree": worktrees["task/a"], "local_branch": "task/a"})
+        with open_project(self.project.database) as store:
+            self.assertEqual([(entry.kind, entry.identity) for entry in store.owned(1)], [("local_branch", "task/a")])
         self.assertIs(intent["prepare_base"], False)
         self.assertEqual(orca.worktrees, {})
         self.assertEqual(self.leases(), [])

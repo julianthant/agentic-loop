@@ -27,6 +27,14 @@ QUESTIONS_SCHEMA = (
         token TEXT NOT NULL
     )""",
     "CREATE TABLE IF NOT EXISTS closed_questions (id TEXT PRIMARY KEY)",
+    "CREATE TABLE IF NOT EXISTS question_deliveries (id TEXT PRIMARY KEY, dispatch TEXT NOT NULL)",
+    """CREATE TABLE IF NOT EXISTS question_seats (
+        issue INTEGER NOT NULL, role TEXT NOT NULL, dispatch TEXT NOT NULL, terminal TEXT NOT NULL,
+        PRIMARY KEY (issue, role, dispatch)
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS remember_question_seat AFTER UPDATE OF dispatch ON leases
+    WHEN OLD.dispatch != NEW.dispatch
+    BEGIN INSERT OR IGNORE INTO question_seats VALUES (OLD.issue, OLD.role, OLD.dispatch, OLD.terminal); END""",
     """CREATE TRIGGER IF NOT EXISTS cancel_lease_questions AFTER DELETE ON leases
     BEGIN
         DELETE FROM questions WHERE issue = OLD.issue AND role = OLD.role;
@@ -46,6 +54,10 @@ OWNER = f"""SELECT issue, role, dispatch FROM (
     SELECT seat.issue, seat.role, seat.dispatch, 1 FROM prior_lease_seats AS seat JOIN leases
         ON leases.issue = seat.issue AND leases.role = seat.role
         WHERE ? IN (seat.dispatch, 'dispatch:' || seat.dispatch)
+    UNION ALL
+    SELECT seat.issue, seat.role, seat.dispatch, 1 FROM question_seats AS seat JOIN leases
+        ON leases.issue = seat.issue AND leases.role = seat.role
+        WHERE ? IN (seat.dispatch, seat.terminal, 'dispatch:' || seat.dispatch)
 ) ORDER BY rank, role != 'coder' LIMIT 1"""
 PROVISIONAL = "ask:%"
 PROVISIONAL_SECONDS = 10 * 60
@@ -78,24 +90,26 @@ class QuestionLeases:
         self._connection.execute("INSERT OR REPLACE INTO question_claims VALUES (?, ?, ?, ?)",
                                  (lease.session.dispatch, lease.session.terminal, getpid(), token))
 
-    def release_wakes(self, mine):
+    def release_wake(self, token):
         with self._connection:
-            self._connection.execute(
-                f"DELETE FROM question_claims WHERE pid = ? AND token NOT IN ({', '.join('?' * len(mine))})",
-                (getpid(), *mine))
+            self._connection.execute("DELETE FROM question_claims WHERE token = ?", (token,))
+
+    def release_wakes(self, active):
+        with self.question_admission():
+            claimed = {row["token"] for row in self._connection.execute(
+                "SELECT token FROM question_claims WHERE pid = ?", (getpid(),))}
+            self._connection.executemany("DELETE FROM question_claims WHERE token = ?",
+                                         ((token,) for token in claimed - set(active)))
 
     def open_question(self, question, sender, mine=None):
         with self.question_admission():
             if self.wake_in_progress(sender, mine):
                 return None
-            owner = self._connection.execute(OWNER, (sender, sender)).fetchone()
+            owner = self._connection.execute(OWNER, (sender, sender, sender)).fetchone()
             if owner is None:
                 return False
             self._connection.execute("INSERT OR IGNORE INTO questions (id, issue, role, dispatch, asked_at) "
                                      "VALUES (?, ?, ?, ?, ?)", (question, *owner, self._clock()))
-            if not question.startswith("ask:"):
-                self._connection.execute("DELETE FROM questions WHERE dispatch = ? AND id LIKE ? AND answer IS NULL",
-                                         (owner["dispatch"], PROVISIONAL))
             return True
 
     def rename_question(self, old, new):
@@ -112,11 +126,13 @@ class QuestionLeases:
 
     def hold_answer(self, question, sender, answer):
         with self._connection:
+            if self._connection.execute("SELECT 1 FROM closed_questions WHERE id = ?", (question,)).fetchone():
+                return True
             if self._connection.execute("SELECT 1 FROM questions WHERE id = ?", (question,)).fetchone():
                 self._connection.execute("UPDATE questions SET answer = COALESCE(answer, ?) WHERE id = ?",
                                          (answer, question))
                 return True
-            owner = self._connection.execute(OWNER, (sender, sender)).fetchone()
+            owner = self._connection.execute(OWNER, (sender, sender, sender)).fetchone()
             if owner is not None:
                 self._connection.execute("INSERT INTO questions (id, issue, role, dispatch, answer, asked_at) "
                                          "VALUES (?, ?, ?, ?, ?, ?)", (question, *owner, answer, self._clock()))
@@ -125,6 +141,7 @@ class QuestionLeases:
     def question_delivered(self, question, sender):
         with self._connection:
             self._connection.execute("DELETE FROM questions WHERE id = ?", (question,))
+            self._connection.execute("DELETE FROM question_deliveries WHERE id = ?", (question,))
             self._connection.execute("INSERT OR IGNORE INTO closed_questions VALUES (?)", (question,))
             return self._connection.execute(
                 f"UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE {ASKER}", (self._clock(), sender),
@@ -147,6 +164,28 @@ class QuestionLeases:
                ON leases.issue = questions.issue AND leases.role = questions.role
                AND leases.dispatch != questions.dispatch
                WHERE questions.answer IS NOT NULL ORDER BY questions.asked_at, questions.id""")]
+
+    def take_late(self, question):
+        with self.question_admission():
+            row = self._connection.execute(
+                """SELECT questions.launch, leases.dispatch, leases.terminal, leases.host FROM questions JOIN leases
+                   ON leases.issue = questions.issue AND leases.role = questions.role
+                   AND leases.dispatch != questions.dispatch
+                   WHERE questions.id = ? AND questions.answer IS NOT NULL""", (question,)).fetchone()
+            if row is None or row["launch"] is not None:
+                return None
+            sent = self._connection.execute("SELECT dispatch FROM question_deliveries WHERE id = ?",
+                                            (question,)).fetchone()
+            if sent is not None and sent["dispatch"] == row["dispatch"]:
+                return row["dispatch"], row["terminal"], row["host"], True
+            self._connection.execute("INSERT OR REPLACE INTO question_deliveries VALUES (?, ?)",
+                                     (question, row["dispatch"]))
+            return row["dispatch"], row["terminal"], row["host"], False
+
+    def return_late(self, question, dispatch):
+        with self._connection:
+            self._connection.execute("DELETE FROM question_deliveries WHERE id = ? AND dispatch = ?",
+                                     (question, dispatch))
 
     def freeze_brief(self, lease, launch):
         with self._connection:

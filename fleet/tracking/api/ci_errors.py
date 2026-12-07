@@ -1,5 +1,10 @@
+import json
 import re
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+from binascii import Error as Base64Error
 from time import monotonic
+
+from fleet.tracking.poller.deadline import Deadline
 
 from .state import APIError
 
@@ -8,7 +13,11 @@ JOB_LIMIT = 10
 LINE_LIMIT = 20
 LINE_CHARS = 300
 BUDGET_SECONDS = 40
+RESERVE_SECONDS = 5
+ARTIFACTS_BUDGET_SECONDS = 8
+ARTIFACT_BUDGET_SECONDS = 100
 STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ")
+FULL_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def commit_sha(raw):
@@ -18,10 +27,29 @@ def commit_sha(raw):
 
 
 def cursor(raw):
-    match = re.fullmatch(r"(0|[1-9][0-9]{0,18}):(0|[1-9][0-9]{0,18})", raw or "")
-    if raw is not None and not match:
-        raise APIError(400, "Expected after to be a run:job cursor")
-    return (int(match[1]), int(match[2])) if match else (0, 0)
+    if raw is None:
+        return None
+    try:
+        if len(raw) > 65536 or not re.fullmatch(r"[A-Za-z0-9_-]+", raw):
+            raise ValueError
+        state = json.loads(urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+        if not (isinstance(state, dict) and state.keys() == {"sha", "done", "at"}
+                and isinstance(state["sha"], str) and FULL_SHA.fullmatch(state["sha"])
+                and isinstance(state["done"], list) and all(ids(pair, 2) for pair in state["done"])
+                and (state["at"] is None or ids(state["at"], 3))):
+            raise ValueError
+    except (ValueError, UnicodeError, Base64Error):
+        raise APIError(400, "Expected cursor to be the next value of an earlier reply") from None
+    return state
+
+
+def ids(value, length):
+    return isinstance(value, list) and len(value) == length and all(
+        type(item) is int and 0 < item < 2 ** 63 for item in value)
+
+
+def encode(state):
+    return urlsafe_b64encode(json.dumps(state, separators=(",", ":")).encode()).decode().rstrip("=")
 
 
 def artifact_name(raw):
@@ -30,71 +58,100 @@ def artifact_name(raw):
     return raw
 
 
-def ci_errors(poller, repo, sha, after=(0, 0)):
-    deadline = monotonic() + BUDGET_SECONDS
-    rows, incomplete = commit_runs(poller, repo, sha, deadline)
-    pending = sum(row.get("status") != "completed" for row in rows)
-    report, last, done = [], after, True
-    for run in rows:
-        if run["id"] < after[0] or run.get("status") != "completed" or run.get("conclusion") in PASSED:
-            continue
-        if monotonic() >= deadline:
-            done = False
-            break
-        sample = poller.jobs(repo, run["id"], deadline)
-        if sample["error"]:
-            kept = "; showing the last list read" if sample["data"] is not None else ""
-            incomplete.append(f"jobs of run {run['id']} unread: {sample['error']}{kept}")
-        failed = sorted((job for job in sample["data"] or []
-                         if job.get("status") == "completed" and job.get("conclusion") not in PASSED
-                         and (run["id"], job["id"]) > after), key=lambda job: job["id"])
-        for job in failed:
-            if len(report) == JOB_LIMIT or monotonic() >= deadline:
-                done = False
-                break
-            notes = poller.annotations(repo, job["id"], deadline)
-            log = poller.job_errors(repo, job["id"], ranked=True, deadline=deadline)
-            report.append(entry(run, job, notes, log))
-            last = run["id"], job["id"]
-        if not done:
-            break
-    if not done and not report:
-        incomplete.append("the time budget ran out before any job was read; continue to retry")
-    return {"sha": sha, "pending": pending, "next": None if done else f"{last[0]}:{last[1]}",
-            "incomplete": incomplete, "jobs": report}
-
-
-def commit_runs(poller, repo, sha, deadline):
-    if len(sha) == 40:
-        sample = poller.commit_runs(repo, sha, deadline)
-        if sample["data"] is not None:
-            sample = sample | {"data": sample["data"]["runs"], "truncated": sample["data"]["truncated"]}
-    else:
-        sample = poller.snapshot(repo)["runs"]
-    incomplete = []
-    if sample["error"] or sample["data"] is None:
-        incomplete.append(f"run list unread: {sample['error'] or 'no read yet'}")
-    elif len(sha) < 40 and sample["stale"]:
-        incomplete.append("run list is stale")
-    if sample.get("truncated"):
-        incomplete.append("the commit has more workflow runs than the 1,000 read")
-    rows = sorted((row for row in (sample["data"] or {}).values()
-                   if isinstance(row, dict) and str(row.get("head_sha", "")).startswith(sha)),
+def ci_errors(poller, repo, sha, resume=None, clock=monotonic):
+    deadline = Deadline(BUDGET_SECONDS, RESERVE_SECONDS, clock)
+    if resume is not None and not resume["sha"].startswith(sha):
+        raise APIError(400, "The cursor belongs to another commit")
+    full, incomplete = (resume["sha"], []) if resume else full_sha(poller, repo, sha, deadline)
+    if full is None:
+        return {"sha": sha, "pending": 0, "next": None, "incomplete": incomplete, "jobs": []}
+    done = {tuple(pair) for pair in resume["done"]} if resume else set()
+    at = tuple(resume["at"]) if resume and resume["at"] else None
+    runs = poller.commit_runs(repo, full, deadline)
+    if runs["error"]:
+        kept = "; using the last list read" if runs["data"] is not None else ""
+        incomplete.append(f"run list unread: {runs['error']}{kept}")
+    rows = sorted((row for row in (runs["data"] or {}).values() if isinstance(row, dict)),
                   key=lambda row: row.get("id") or 0)
-    if not rows and len(sha) < 40:
-        incomplete.append("no run for this short SHA among the recent runs; pass the full SHA")
-    return rows, incomplete
+    pending = sum(row.get("status") != "completed" for row in rows)
+    report, stop, retry = [], None, bool(runs["error"]) or runs["data"] is None
+    for run in rows:
+        if run.get("status") != "completed" or run.get("conclusion") in PASSED:
+            continue
+        if (run["id"], run.get("run_attempt")) in done:
+            continue
+        if deadline.expired:
+            stop = "the time budget ran out"
+            break
+        sample = poller.attempt_jobs(repo, run["id"], run.get("run_attempt"), deadline)
+        if sample["error"] or sample["data"] is None:
+            if deadline.expired:
+                stop = "the time budget ran out"
+                break
+            incomplete.append(f"jobs of run {run['id']} unread: {sample['error']}")
+            retry = True
+            continue
+        key = run["id"], sample["data"]["attempt"]
+        if key[1] != run.get("run_attempt"):
+            pending += 1
+            continue
+        skip = at[2] if at and at[:2] == key else 0
+        failed = sorted((job for job in sample["data"]["jobs"] if job.get("status") == "completed"
+                         and job.get("conclusion") not in PASSED and job["id"] > skip), key=lambda job: job["id"])
+        for job in failed:
+            stop = "the reply holds its 10 jobs" if len(report) == JOB_LIMIT else job_stop(deadline)
+            notes = None if stop else poller.annotations(repo, job["id"], deadline)
+            if notes and notes["error"] and deadline.expired:
+                stop = "the time budget ran out"
+            log = None if stop else poller.job_errors(repo, job["id"], ranked=True, deadline=deadline)
+            if log and log["data"] is None and deadline.expired:
+                stop = "the time budget ran out"
+            if stop:
+                break
+            report.append(entry(run, job, notes, log))
+            at = (*key, job["id"])
+        if stop:
+            break
+        done.add(key)
+        at = None if at and at[:2] == key else at
+    incomplete += [f"job {job['job_id']}: {job['error']}" for job in report if job["error"]]
+    if stop:
+        incomplete.append(f"{stop} before every failed job was read; continue with next")
+    more = stop is not None or retry
+    return {"sha": full, "pending": pending, "incomplete": incomplete, "jobs": report,
+            "next": encode({"sha": full, "done": sorted(done), "at": at}) if more else None}
+
+
+def job_stop(deadline):
+    return "the time budget ran out" if deadline.expired else None
+
+
+def full_sha(poller, repo, sha, deadline):
+    if len(sha) == 40:
+        return sha, []
+    recent = {row.get("head_sha") for row in (poller.snapshot(repo)["runs"]["data"] or {}).values()
+              if isinstance(row, dict) and str(row.get("head_sha", "")).startswith(sha)}
+    if len(recent) == 1 and FULL_SHA.fullmatch(str(*recent)):
+        return recent.pop(), []
+    sample = poller.commit(repo, sha, deadline)
+    if sample["data"]:
+        return sample["data"], []
+    return None, [f"commit {sha} unread: {sample['error']}; run the command again" if sample["error"]
+                  else f"no commit {sha} in the repository"]
 
 
 def entry(run, job, notes, log):
     problems = [f"{name}: {sample['error']}" for name, sample in (("annotations", notes), ("log", log))
                 if sample["error"]]
-    found = notes["data"] or {"failures": [], "truncated": False}
-    if found["truncated"]:
-        problems.append("annotations: more than 1,000 read without enough failures")
+    found = notes["data"] or {"failures": [], "page": 1}
+    if found["page"] is not None:
+        problems.append(f"annotations: read stopped before page {found['page']}")
+    lines = log["data"] or {"lines": [], "stopped": None}
+    if lines["stopped"]:
+        problems.append(f"log: {lines['stopped']}")
     return {"run_id": run.get("id"), "run": run.get("name"), "job_id": job.get("id"), "name": job.get("name"),
             "conclusion": job.get("conclusion"), "html_url": job.get("html_url"),
-            "errors": first_lines(found["failures"], log["data"] or []), "error": "; ".join(problems) or None}
+            "errors": first_lines(found["failures"], lines["lines"]), "error": "; ".join(problems) or None}
 
 
 def first_lines(annotations, log):

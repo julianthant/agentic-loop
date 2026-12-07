@@ -22,7 +22,7 @@ class FakeGitHub:
         self.graph_calls = []
         self.replies = {}
 
-    def rest(self, path, etag):
+    def rest(self, path, etag, deadline=None):
         self.rest_calls.append((path, etag))
         if path in self.replies:
             return self.replies[path](etag)

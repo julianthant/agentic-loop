@@ -4,10 +4,11 @@ from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from http.client import HTTPException
-from threading import Lock, Thread
-from time import monotonic, time
+from threading import TIMEOUT_MAX, Lock, Thread
+from time import time
 
 from .cards import CardScan
+from .deadline import UNBOUNDED, DeadlineReached
 from .details import CARD_FIELD, IssueDetails
 from .lookup import IssueLookup, issue_summary
 from .quota import PollUnavailable, Quota
@@ -22,6 +23,12 @@ CARD_SCAN_INTERVAL = 30
 STALE_AFTER = 30
 SOURCES = ("issues", "pulls", "heads", "runs", "milestones")
 READ_ERRORS = (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError)
+
+
+def read_error(error):
+    if isinstance(error, (PollUnavailable, TimeoutError)):
+        return str(error) or type(error).__name__
+    return type(error).__name__
 
 
 @dataclass(frozen=True)
@@ -52,6 +59,8 @@ class ProjectPoll:
         self.job_samples = OrderedDict()
         self.log_samples = OrderedDict()
         self.annotation_samples = OrderedDict()
+        self.attempt_samples = OrderedDict()
+        self.commit_shas = OrderedDict()
         self.artifact_samples = OrderedDict()
         self.commit_samples = OrderedDict()
         self.card_requests = {}
@@ -125,59 +134,98 @@ class Poller:
         with project.demand_lock:
             return project.demand.comments(number)
 
-    def jobs(self, repository, run_id, deadline=None):
+    def jobs(self, repository, run_id):
         project = self._projects[repository]
-        return self._job_sample(project, project.job_samples, run_id, project.ci.jobs, deadline=deadline)
+        return self._sample(project, project.job_samples, run_id, project.ci.jobs)
 
-    def job_errors(self, repository, job_id, *, ranked=False, deadline=None):
+    def attempt_jobs(self, repository, run_id, attempt, deadline):
         project = self._projects[repository]
-        sample = self._job_sample(project, project.log_samples, job_id, project.ci.job_errors, once=True,
-                                  deadline=deadline)
-        if sample["data"] is None:
+        return self._sample(project, project.attempt_samples, run_id,
+                            lambda number: project.ci.attempt_jobs(number, deadline), deadline,
+                            fresh=lambda data: data["attempt"] == attempt)
+
+    def job_errors(self, repository, job_id, *, ranked=False, deadline=UNBOUNDED):
+        project = self._projects[repository]
+        sample = self._sample(project, project.log_samples, (job_id, ranked),
+                              lambda key: project.ci.job_errors(job_id, deadline, first=not ranked), deadline,
+                              fresh=lambda data: True, keep=lambda data: data["final"])
+        data = sample["data"]
+        if data is None:
             return sample
         if ranked:
-            return sample | {"data": [line for _, _, line in sorted(sample["data"], key=lambda row: (row[1], row[0]))]}
-        return sample | {"data": [line for _, _, line in sample["data"]][:40]}
+            return sample | {"data": data | {"lines": [line for _, _, line in sorted(
+                data["lines"], key=lambda row: (row[1], row[0]))]}}
+        return sample | {"data": [line for _, _, line in data["lines"]][:40], "incomplete": data["stopped"]}
 
-    def annotations(self, repository, job_id, deadline=None):
+    def annotations(self, repository, job_id, deadline):
         project = self._projects[repository]
-        return self._job_sample(project, project.annotation_samples, job_id, project.ci.annotations, once=True,
-                                deadline=deadline)
-
-    def artifacts(self, repository, run_id, name=None):
-        project = self._projects[repository]
-        return self._job_sample(project, project.artifact_samples, (run_id, name),
-                                lambda key: project.ci.artifacts(*key))
-
-    def commit_runs(self, repository, sha, deadline=None):
-        project = self._projects[repository]
-        return self._job_sample(project, project.commit_samples, sha, project.ci.commit_runs, deadline=deadline)
-
-    def artifact(self, repository, artifact_id):
-        return self._projects[repository].ci.artifact(artifact_id)
-
-    def _job_sample(self, project, samples, number, read, *, once=False, deadline=None):
-        wait = -1 if deadline is None else max(0, deadline - monotonic())
-        if not project.ci_lock.acquire(timeout=wait):
-            return replace(samples.get(number, Sample()), error="time budget reached waiting for another CI read").snapshot(
-                self._clock())
+        samples = project.annotation_samples
+        if error := self._acquire(project, deadline):
+            return replace(samples.get(job_id, Sample()), error=error).snapshot(self._clock())
         try:
-            before = samples.get(number, Sample())
-            if once and before.last_good_at is not None:
-                samples.move_to_end(number)
+            before = samples.get(job_id, Sample({"failures": [], "page": 1}))
+            progress = deepcopy(before.data)
+            error = None
+            if progress["page"] is not None:
+                try:
+                    project.ci.annotations(job_id, progress, deadline)
+                except READ_ERRORS as caught:
+                    error = read_error(caught)
+            self._store(samples, job_id, Sample(progress, self._clock()))
+            return Sample(progress, self._clock(), error).snapshot(self._clock())
+        finally:
+            project.ci_lock.release()
+
+    def artifacts(self, repository, run_id, name, deadline):
+        project = self._projects[repository]
+        return self._sample(project, project.artifact_samples, (run_id, name),
+                            lambda key: project.ci.artifacts(*key, deadline=deadline), deadline)
+
+    def commit(self, repository, sha, deadline):
+        project = self._projects[repository]
+        return self._sample(project, project.commit_shas, sha, lambda key: project.ci.commit(key, deadline), deadline,
+                            fresh=lambda data: True, keep=lambda data: data is not None)
+
+    def commit_runs(self, repository, sha, deadline):
+        project = self._projects[repository]
+        return self._sample(project, project.commit_samples, sha,
+                            lambda key: project.ci.commit_runs(key, deadline), deadline)
+
+    def artifact(self, repository, artifact_id, deadline):
+        return self._projects[repository].ci.artifact(artifact_id, deadline)
+
+    def _acquire(self, project, deadline):
+        try:
+            wait = deadline.timeout("waiting for another CI read", TIMEOUT_MAX)
+        except DeadlineReached as error:
+            return str(error)
+        if not project.ci_lock.acquire(timeout=wait):
+            return "time budget reached waiting for another CI read"
+        return None
+
+    def _sample(self, project, samples, key, read, deadline=UNBOUNDED, *, fresh=None, keep=None):
+        if error := self._acquire(project, deadline):
+            return replace(samples.get(key, Sample()), error=error).snapshot(self._clock())
+        try:
+            before = samples.get(key, Sample())
+            if fresh and before.last_good_at is not None and fresh(before.data):
+                samples.move_to_end(key)
                 return before.snapshot(self._clock())
             try:
-                sample = Sample(read(number), self._clock())
+                sample = Sample(read(key), self._clock())
             except READ_ERRORS as error:
-                message = str(error) if isinstance(error, PollUnavailable) else type(error).__name__
-                return replace(before, error=message).snapshot(self._clock())
-            samples[number] = sample
-            samples.move_to_end(number)
-            if len(samples) > 128:
-                samples.popitem(last=False)
+                return replace(before, error=read_error(error)).snapshot(self._clock())
+            if keep is None or keep(sample.data):
+                self._store(samples, key, sample)
             return sample.snapshot(self._clock())
         finally:
             project.ci_lock.release()
+
+    def _store(self, samples, key, sample):
+        samples[key] = sample
+        samples.move_to_end(key)
+        if len(samples) > 128:
+            samples.popitem(last=False)
 
     def card_field(self, item, field):
         return self._quota.request("graphql", lambda: self._transport.graphql(

@@ -112,7 +112,7 @@ class JobReadsTest(TestCase):
 
         self.assertEqual(status, 200)
         self.assertEqual(sample, {"data": lines[:40], "last_good_at": 100, "age_seconds": 0,
-                                  "stale": False, "error": None})
+                                  "stale": False, "error": None, "incomplete": None})
         self.now += 30
         self.assertEqual(self.request(path), (200, sample | {"age_seconds": 30, "stale": True}))
         self.assertEqual(self.poller.status()["rest"]["counted_last_hour"], 1)

@@ -3,7 +3,7 @@ import sys
 import zipfile
 from pathlib import Path
 from shutil import copyfileobj, rmtree
-from tempfile import TemporaryFile, mkdtemp
+from tempfile import TemporaryFile
 
 from fleet.cli.track import TrackingError, api, call, tracking_request
 
@@ -15,7 +15,7 @@ UNZIPPED_LIMIT = 2 * 1024 * 1024 * 1024
 def add_commands(commands):
     errors = commands.add_parser("errors", help="print the first error lines of every failed job for a commit")
     errors.add_argument("sha")
-    errors.add_argument("--after", help="continue after this run:job cursor from an earlier reply")
+    errors.add_argument("--from", dest="cursor", help="continue from the cursor an earlier reply printed")
     artifact = commands.add_parser("artifact", help="download a run's artifact and unzip it into a new folder")
     artifact.add_argument("run", type=int)
     artifact.add_argument("name")
@@ -35,11 +35,11 @@ def run(args, action):
 
 
 def show_errors(args):
-    query = {"repo": args.repo, "sha": args.sha} | ({"after": args.after} if args.after else {})
+    query = {"repo": args.repo, "sha": args.sha} | ({"cursor": args.cursor} if args.cursor else {})
     report = api("ci-errors", timeout=ERRORS_TIMEOUT, **query)
     jobs = report["jobs"]
     count = f"{len(jobs)} failed job{'s' * (len(jobs) != 1)}" if jobs else "no failed jobs"
-    print(f"CI {args.sha[:7]}: {count}{' after ' + args.after if args.after else ''}")
+    print(f"CI {args.sha[:7]}: {count}{' (continued)' if args.cursor else ''}")
     for job in jobs:
         print(f"\n{job['run']} / {job['name']}: {job['conclusion']} (run {job['run_id']}, job {job['job_id']}) "
               f"{job['html_url']}")
@@ -51,7 +51,7 @@ def show_errors(args):
     if report["pending"]:
         notes.append(f"{report['pending']} run{'s' * (report['pending'] != 1)} still running")
     if report["next"] is not None:
-        notes.append(f"more: fleet ci errors {args.sha} --after {report['next']}")
+        notes.append(f"more: fleet ci errors {report['sha']} --from {report['next']}")
     for number, note in enumerate(notes):
         print(f"\n{note}" if number == 0 else note)
     return 0
@@ -63,11 +63,9 @@ def fetch_artifact(args):
     sample = api("artifacts", repo=args.repo, number=args.run, name=args.name)
     if sample["data"] is None:
         return fail(f"could not list the artifacts of run {args.run}: {sample.get('error') or 'no read yet'}")
-    warnings = [f"the artifact list could not be refreshed and is from an earlier read: {sample['error']}"
-                if sample.get("error") else "",
-                "the run has more than the 1,000 artifacts read" if sample["data"]["truncated"] else ""]
-    for warning in filter(None, warnings):
-        print(f"fleet ci: warning: {warning}", file=sys.stderr)
+    if sample.get("error"):
+        print(f"fleet ci: warning: the artifact list could not be refreshed and is from an earlier read: "
+              f"{sample['error']}", file=sys.stderr)
     named = [row for row in sample["data"]["artifacts"] if row.get("name") == args.name]
     found = [row for row in named if not row.get("expired")]
     if not found:
@@ -90,16 +88,18 @@ def download(route, target, **query):
 
 def unzip(file, folder):
     folder = folder.absolute()
-    if folder.exists():
-        raise ValueError(f"{folder} already exists")
     folder.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(mkdtemp(prefix=".fleet-artifact-", dir=folder.parent)).resolve()
+    try:
+        folder.mkdir()
+    except FileExistsError:
+        raise ValueError(f"{folder} already exists") from None
+    root = folder.resolve()
     try:
         with zipfile.ZipFile(file) as bundle:
             written = 0
             for member in bundle.infolist():
-                target = (staging / member.filename).resolve()
-                if target == staging or not target.is_relative_to(staging):
+                target = (root / member.filename).resolve()
+                if target == root or not target.is_relative_to(root):
                     raise ValueError(f"unsafe path {member.filename}")
                 if member.is_dir():
                     target.mkdir(parents=True, exist_ok=True)
@@ -111,11 +111,8 @@ def unzip(file, folder):
                         if written > UNZIPPED_LIMIT:
                             raise ValueError("artifact expands past 2 GiB")
                         out.write(chunk)
-        if folder.exists():
-            raise ValueError(f"{folder} appeared while unzipping")
-        staging.rename(folder)
     except BaseException:
-        rmtree(staging, ignore_errors=True)
+        rmtree(root, ignore_errors=True)
         raise
 
 

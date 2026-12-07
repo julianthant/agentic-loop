@@ -71,7 +71,8 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
   and return. That watcher texts the session one line when every workflow run for the commit has completed
   (green, or red with the failed runs and the two commands below; it stops after 3 hours) or when the
   command exits, naming the terminal that holds its output. A watcher whose session is gone exits quietly.
-- `fleet ci errors <sha>` prints each failed job's first errors (annotations, `##[error]`, then test failures).
+- `fleet ci errors <sha>` prints each failed job's first errors (annotations, `##[error]`, then test failures);
+  a reply cut short by its time or job limit prints the `--from <cursor>` command that continues it.
   `fleet ci artifact <run> <name> --to <dir>` unzips the run's artifact into a new folder.
 - `fleet ask <question>` sends the question to the orchestrator through Orca, prefixed with the
   issue number, where it is listed for a decision. Orca wakes the session with the answer.

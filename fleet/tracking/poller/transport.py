@@ -1,5 +1,3 @@
-"""Authenticated HTTP transport for the GitHub poller."""
-
 import json
 import re
 from dataclasses import dataclass
@@ -7,6 +5,8 @@ from tempfile import SpooledTemporaryFile
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from .deadline import UNBOUNDED, DeadlineReached
 
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[@-Z\\-_])")
 FAILURE = re.compile(
@@ -18,30 +18,79 @@ TEST_FAILURE = re.compile(
 )
 STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ")
 LIMIT = 40
+CHUNK = 64 * 1024
+LINE_BYTES = 64 * 1024
 ARTIFACT_LIMIT = 512 * 1024 * 1024
 LOG_LIMIT = 64 * 1024 * 1024
+STOPS = (DeadlineReached, TimeoutError)
 
 
-def failure_lines(log):
-    ranked, size = ([], [], []), 0
-    for position, raw in enumerate(log):
-        size += len(raw)
+def chunks(response, deadline):
+    socket = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+    while True:
+        seconds = deadline.timeout("the next read")
+        if socket is not None and socket.fileno() >= 0:
+            socket.settimeout(seconds)
+        chunk = response.read1(CHUNK)
+        if not chunk:
+            return
+        yield chunk
+
+
+def log_lines(stream):
+    size, buffer = 0, b""
+    for chunk in stream:
+        size += len(chunk)
         if size > LOG_LIMIT:
-            break
-        line = ANSI.sub("", raw.decode("utf-8", errors="replace")).rstrip("\r\n")
+            chunk = chunk[:len(chunk) - (size - LOG_LIMIT)]
+        parts = (buffer + chunk).split(b"\n")
+        buffer = parts.pop()[:LINE_BYTES]
+        yield from (part[:LINE_BYTES] for part in parts)
+        if size > LOG_LIMIT:
+            raise OverflowError
+    if buffer:
+        yield buffer
+
+
+class LogScan:
+    def __init__(self, first):
+        self.first, self.ranked, self.seen = first, ([], [], []), (set(), set(), set())
+        self.matched = 0
+
+    def add(self, position, raw):
+        line = ANSI.sub("", raw.decode("utf-8", errors="replace")).rstrip("\r")
         text = STAMP.sub("", line)
         rank = 0 if text.startswith("##[error]") else 1 if TEST_FAILURE.search(text) else 2
         if rank == 2 and not FAILURE.search(line):
-            continue
-        if len(ranked[rank]) < LIMIT:
-            ranked[rank].append([position, rank, line])
-    return sorted(entry for entries in ranked for entry in entries)
+            return False
+        if self.first:
+            self.ranked[0].append([position, rank, line])
+            return len(self.ranked[0]) == LIMIT
+        key = text.removeprefix("##[error]").strip()
+        if key not in self.seen[rank] and len(self.ranked[rank]) < LIMIT:
+            self.seen[rank].add(key)
+            self.ranked[rank].append([position, rank, line])
+        return all(len(entries) == LIMIT for entries in self.ranked)
 
 
-def spool(response):
+def failure_lines(stream, first=False):
+    scan, stopped, final = LogScan(first), None, True
+    try:
+        for position, raw in enumerate(log_lines(stream)):
+            if scan.add(position, raw):
+                break
+    except OverflowError:
+        stopped = f"log longer than {LOG_LIMIT // 1024 // 1024} MiB; only its start was read"
+    except STOPS as error:
+        stopped, final = f"log read stopped early: {error or type(error).__name__}", False
+    return {"lines": sorted(entry for entries in scan.ranked for entry in entries), "stopped": stopped,
+            "final": final}
+
+
+def spool(stream):
     file = SpooledTemporaryFile(max_size=16 * 1024 * 1024)
     size = 0
-    while chunk := response.read(1024 * 1024):
+    for chunk in stream:
         size += len(chunk)
         if size > ARTIFACT_LIMIT:
             file.close()
@@ -95,47 +144,46 @@ class GitHubTransport:
         }
         self._opener = build_opener(NoRedirects())
 
-    def rest(self, path, etag):
+    def rest(self, path, etag, deadline=UNBOUNDED):
         headers = {"If-None-Match": etag} if etag else {}
-        return self._request(path, headers)
+        return self._request(path, headers, deadline=deadline)
 
     def graphql(self, query, variables):
         body = json.dumps({"query": query, "variables": variables}).encode()
         return self._request("/graphql", {"Content-Type": "application/json"}, body)
 
-    def job_log(self, path):
-        return self._download(path, failure_lines)
+    def job_log(self, path, deadline=UNBOUNDED, first=False):
+        return self._download(path, lambda response: failure_lines(chunks(response, deadline), first), deadline)
 
-    def artifact(self, path):
-        return self._download(path, spool)
+    def artifact(self, path, deadline=UNBOUNDED):
+        return self._download(path, lambda response: spool(chunks(response, deadline)), deadline)
 
-    def _download(self, path, consume):
+    def _download(self, path, consume, deadline):
         request = Request("https://api.github.com" + path, headers=self._headers)
-        with self._open(request) as response:
+        with self._open(request, deadline) as response:
             status, headers = response.code, dict(response.headers.items())
             if status == 200:
                 return Response(200, headers, consume(response))
             if status != 302:
-                return Response(status, headers, json_data(response.read()))
+                return Response(status, headers, json_data(b"".join(chunks(response, deadline))))
             location = response.headers.get("Location", "")
         if not log_download_url(location):
             return Response(502, headers, None)
         # The signed URL supplies its own credentials. Never send the API token to it.
-        with self._open(Request(location)) as download:
+        with self._open(Request(location), deadline) as download:
             if download.code != 200:
                 return Response(502, headers, None)
             return Response(200, headers, consume(download))
 
-    def _request(self, path, headers, body=None):
+    def _request(self, path, headers, body=None, deadline=UNBOUNDED):
         request = Request("https://api.github.com" + path, body, self._headers | headers)
-        response = self._open(request)
-        with response:
+        with self._open(request, deadline) as response:
             status, headers = response.code, dict(response.headers.items())
-            data = None if status == 304 else json_data(response.read())
+            data = None if status == 304 else json_data(b"".join(chunks(response, deadline)))
         return Response(status, headers, data)
 
-    def _open(self, request):
+    def _open(self, request, deadline):
         try:
-            return self._opener.open(request, timeout=5)
+            return self._opener.open(request, timeout=deadline.timeout("connecting to GitHub"))
         except HTTPError as error:
             return error

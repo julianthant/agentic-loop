@@ -54,13 +54,15 @@ def publish(tracking, database, verdict, now):
 def publish_pending(tracking, database, verdict, now):
     body = verdict_body(verdict)
     repo, issue, sha = verdict.repository, verdict.issue, verdict.sha
-    url = posted(tracking.fresh_issue(repo, issue).get("comments") or [], body)
+    comments = tracking.fresh_issue(repo, issue).get("comments") or []
+    if any((found, findings) != (verdict.verdict, verdict.findings.strip())
+           for found, findings, _ in legacy_verdicts(trusted(comments), sha)):
+        hold(database, repo, issue, sha, f"Trusted comments disagree on the verdict for {sha[:7]}: choose one.")
+        return False
+    url = posted(comments, body)
     if not url and verdict.post_started:
         if now - verdict.post_started >= VISIBILITY_SECONDS:
-            with open_project(database) as store:
-                state = store.ticket_round(repo, issue)
-                if state and state.state == "reviewing" and state.head_sha == sha:
-                    store.hold_round(state, publication_hold(sha))
+            hold(database, repo, issue, sha, publication_hold(sha))
         return False
     if not url:
         run = partial(comment_request, database, repo, issue, sha, now)
@@ -68,6 +70,13 @@ def publish_pending(tracking, database, verdict, now):
     with open_project(database) as store:
         store.publish_verdict(repo, issue, sha, url)
     return True
+
+
+def hold(database, repo, issue, sha, reason):
+    with open_project(database) as store:
+        state = store.ticket_round(repo, issue)
+        if state and state.state in ("ci_pending", "ci_green", "reviewing") and state.head_sha == sha:
+            store.hold_round(state, reason)
 
 
 def green_evidence(tracking, state):

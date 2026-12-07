@@ -129,7 +129,7 @@ class TicketRounds(ReviewAttempts, Verdicts):
                     stored = self.adopt_legacy(*current.key, current.head_sha, current.tier, legacy)
                 except VerdictConflict as error:
                     blocked = str(error)
-                if stored and head is None:
+                if stored and (head is None or not stored.url):
                     return False
                 if stored and head != current.head_sha:
                     blocked = moved(current, head)
@@ -226,7 +226,7 @@ class TicketRounds(ReviewAttempts, Verdicts):
             if self.answer_pending(issue, "reviewer"):
                 return False
             current = self.ticket_round(repo, issue)
-            if current and current.state == "reviewing" and current.head_sha == lease["commit"]:
+            if current and current.state in ("reviewing", "ci_green") and current.head_sha == lease["commit"]:
                 if head is None:
                     return False
                 if head != current.head_sha:
@@ -238,29 +238,23 @@ class TicketRounds(ReviewAttempts, Verdicts):
 
     def record_verdict(self, repo, issue, verdict, commit, findings, *, dispatch, terminal, log):
         with self._transaction(immediate=True):
-            stored = self.canonical_verdict(repo, issue, commit) if commit else None
-            if stored and stored.source == "legacy" and (stored.reviewer, stored.terminal) == (dispatch, terminal):
-                if (stored.verdict, stored.findings) != (verdict, findings):
-                    raise SessionMismatch(f"{commit[:7]} already has the recorded verdict {stored.verdict}.")
-                return {"legacy": True}
             reply = super().record_verdict(repo, issue, verdict, commit, findings, dispatch=dispatch,
                                            terminal=terminal, log=log)
-            if reply.get("legacy"):
-                self._settle_late_legacy(repo, issue, verdict, commit, findings, dispatch, terminal)
-            return reply
-
-    def _settle_late_legacy(self, repo, issue, verdict, commit, findings, dispatch, terminal):
-        current = self.ticket_round(repo, issue)
-        lease = self._connection.execute('SELECT "commit" FROM leases WHERE issue = ? AND role = \'reviewer\'',
-                                         (issue,)).fetchone()
-        if (not commit or not current or current.head_sha != commit or lease["commit"] != commit
-                or current.state not in ("ci_pending", "ci_green")):
-            return
-        self._connection.execute(
-            "INSERT OR IGNORE INTO verdicts VALUES (?, ?, ?, ?, ?, ?, ?, 'legacy', ?, ?, NULL, NULL, 0, 0)",
-            (repo, issue, commit, verdict, findings, self._clock(), current.tier, dispatch, terminal))
-        if current.state == "ci_green" and current.blocked is None:
-            self._route_verdict(repo, issue, commit)
+            if not reply.get("legacy"):
+                return reply
+            lease = self._connection.execute('SELECT "commit" FROM leases WHERE issue = ? AND role = \'reviewer\'',
+                                             (issue,)).fetchone()
+            current = self.ticket_round(repo, issue)
+            if (not commit or lease["commit"] != commit or not current or current.head_sha != commit
+                    or current.state not in ("ci_pending", "ci_green") or self.canonical_verdict(repo, issue, commit)):
+                return reply
+            self._connection.execute(
+                "INSERT INTO verdicts VALUES (?, ?, ?, ?, ?, ?, ?, 'legacy', ?, ?, NULL, NULL, 0, 0)",
+                (repo, issue, commit, verdict, findings, self._clock(), current.tier, dispatch, terminal))
+            self.set_stage(issue, "reviewer", VERDICT_STAGE, commit)
+            session = next(row.session for row in self.list_leases() if row.issue == issue and row.role == "reviewer")
+            self._write_event(issue, "reviewer", session, log)
+            return self.canonical_verdict(repo, issue, commit).reply()
 
     def answer_pending(self, issue, role):
         return self._connection.execute("SELECT 1 FROM questions WHERE issue = ? AND role = ? AND answer IS NOT NULL",

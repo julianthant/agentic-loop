@@ -267,22 +267,25 @@ class VerdictSettlementTest(ReviewCase):
         self.check()
         self.assertEqual((self.ticket().state, self.reviewers()), ("ci_green", []))
 
-    def test_a_late_legacy_verdict_settles_the_handed_off_head_once_without_a_second_reviewer(self):
+    def settled(self, *, state, fix_rounds):
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds, self.reviewers()), (state, fix_rounds, []))
+
+    def test_a_late_legacy_fix_is_published_and_routed_once_by_the_loop_without_a_second_reviewer(self):
         self.handed_off_green()
         session = self.open_legacy_reviewer()
         with self.lose_reply("verdict"):
             self.assertEqual(self.cli("FIX", session)[0], 1)
-        code, output = self.cli("FIX", session)
-        self.assertEqual(code, 0, output)
+        for findings in (FINDING, "1. Edited."):
+            code, output = self.cli("FIX", session, findings)
+            self.assertEqual(code, 0, output)
+        self.assertEqual(self.bodies(), [])
         for _ in range(3):
             self.check()
-        self.assertEqual(self.bodies(), [f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}"])
-        self.assertEqual(self.reviewers(), [])
+        self.comment.assert_called_once_with(REPO, 1, f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}")
+        self.settled(state="coding", fix_rounds=1)
         [coder] = self.coders()
         self.assertIn(FINDING, coder["brief"])
-        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("coding", 1))
         self.assertEqual([tuple(row) for row in self.recorded()], [(SHA, "FIX", FINDING)])
-        self.comment.assert_not_called()
 
     def test_a_late_legacy_push_lets_the_handed_off_head_land_without_review(self):
         self.handed_off_green()
@@ -290,8 +293,75 @@ class VerdictSettlementTest(ReviewCase):
         self.assertEqual(code, 0, output)
         for _ in range(3):
             self.check()
-        self.assertEqual((self.reviewers(), self.coders(), self.leases()), ([], [], []))
-        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("push", 0))
+        self.settled(state="push", fix_rounds=0)
+        self.assertEqual((self.coders(), self.leases(), self.bodies()), ([], [], []))
+
+    def test_a_late_legacy_retry_with_another_verdict_keeps_the_recorded_one(self):
+        self.handed_off_green()
+        session = self.open_legacy_reviewer()
+        with self.lose_reply("verdict"):
+            self.assertEqual(self.cli("FIX", session)[0], 1)
+        code, output = self.cli("PUSH", session, "Ready.")
+        self.assertEqual(code, 0, output)
+        self.assertIn("already has the recorded verdict FIX", output)
+        self.check()
+        self.assertEqual(self.bodies(), [])
+        self.comment.assert_called_once_with(REPO, 1, f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}")
+        self.assertEqual(self.ticket().fix_rounds, 1)
+
+    def test_a_late_legacy_verdict_waits_for_the_branch_and_holds_a_moved_head(self):
+        self.handed_off_green()
+        session = self.open_legacy_reviewer()
+        self.remote_head.side_effect = GitHubError("GitHub is down")
+        self.assertEqual(self.cli("PUSH", session, "Ready.")[0], 0)
+        self.check()
+        self.settled(state="ci_green", fix_rounds=0)
+        self.assertEqual(self.reviewer().session, session)
+        self.remote_head.side_effect = None
+        self.remote_head.return_value = NEXT
+        for _ in range(3):
+            result = self.check()
+        self.settled(state="ci_green", fix_rounds=0)
+        self.assertIn("moved from the handed-off", self.ticket().blocked)
+        self.assertIn("moved from the handed-off", result["decisions"][0]["reason"])
+        self.assertEqual((self.leases(), self.coders()), ([], []))
+
+    def test_a_late_legacy_verdict_routes_only_after_its_comment_is_confirmed(self):
+        self.handed_off_green()
+        session = self.open_legacy_reviewer()
+        self.assertEqual(self.cli("FIX", session)[0], 0)
+        body = f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}"
+        with self.transport(GitHubError("comment reply lost")) as command:
+            self.check()
+            self.clock.now += 600
+            result = self.check()
+        command.assert_called_once()
+        self.settled(state="ci_green", fix_rounds=0)
+        self.assertIn("publication", result["decisions"][0]["reason"])
+        self.assertEqual(self.reviewer().session, session)
+        self.thread.append(trusted(body, URL))
+        for _ in range(3):
+            self.check()
+        self.settled(state="coding", fix_rounds=1)
+        self.assertEqual((len(self.thread), self.bodies()), (1, []))
+        self.comment.assert_not_called()
+
+    def disagree(self, existing):
+        self.handed_off_green()
+        self.thread.append(trusted(existing))
+        self.assertEqual(self.cli("FIX", self.open_legacy_reviewer())[0], 0)
+        for _ in range(3):
+            result = self.check()
+        self.settled(state="ci_green", fix_rounds=0)
+        self.assertIn("disagree", result["decisions"][0]["reason"])
+        self.assertEqual((self.coders(), self.bodies(), len(self.thread)), ([], [], 1))
+        self.comment.assert_not_called()
+
+    def test_a_late_legacy_fix_whose_findings_differ_from_a_trusted_fix_holds_for_a_decision(self):
+        self.disagree(f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n1. Another finding.")
+
+    def test_a_late_legacy_fix_after_a_trusted_push_holds_for_a_decision(self):
+        self.disagree(f"REVIEW VERDICT: PUSH {SHA}\nTier: normal\n\nReady.")
 
     def test_a_late_legacy_verdict_for_an_older_head_settles_nothing(self):
         self.handed_off_green()
@@ -300,13 +370,3 @@ class VerdictSettlementTest(ReviewCase):
         self.check()
         self.assertEqual((self.recorded(), len(self.reviewers())), ([], 1))
         self.assertEqual(self.ticket().state, "reviewing")
-
-    def test_a_late_legacy_retry_with_another_verdict_posts_nothing(self):
-        self.handed_off_green()
-        session = self.open_legacy_reviewer()
-        with self.lose_reply("verdict"):
-            self.assertEqual(self.cli("FIX", session)[0], 1)
-        code, output = self.cli("PUSH", session, "Ready.")
-        self.assertEqual(code, 1, output)
-        self.assertIn("already has the recorded verdict FIX", output)
-        self.assertEqual((self.bodies(), self.ticket().state, self.ticket().fix_rounds), ([], "fix", 1))

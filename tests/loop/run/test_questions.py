@@ -10,7 +10,7 @@ from unittest.mock import patch
 from fleet.cli import ask
 from fleet.loop.run.harness import restart_unless_live
 from fleet.loop.run.questions import admit, answer_leases
-from fleet.store import Decision, DecisionsStore, open_project
+from fleet.store import Decision, DecisionsStore, StoreError, open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 from tests.loop.run.support import LoopCase, row
 from tests.loop.run.test_harness import shown
@@ -59,6 +59,25 @@ class QuestionTest(LoopCase):
         self.assertLess(lease.age_seconds, 60)
         self.check()
         self.assertEqual((self.calls("start_worker"), self.leases()[0].restarts), ([], 0))
+
+    def test_live_reply_keeps_its_decision_until_the_wait_can_be_cleared(self):
+        self.open_lease(age=60)
+        self.ask(answer="Yes, merge it.")
+        with open_project(self.project.database) as store:
+            store.open_question("msg_q", "ctx_old_1")
+        with patch("fleet.store.questions.QuestionLeases.question_delivered", side_effect=StoreError("write failed")):
+            self.check()
+        self.assertEqual([decision.message_id for decision in self.decisions.list_decisions()], ["msg_q"])
+        self.assertEqual(self.answers(), {"msg_q": None})
+
+        self.check()
+        self.assertEqual(self.decisions.list_decisions(), [])
+        self.assertEqual(self.answers(), {})
+        [lease] = self.leases()
+        self.assertEqual((lease.session.dispatch, lease.restarts), ("ctx_old_1", 0))
+        self.assertLess(lease.age_seconds, 60)
+        first, retry = self.calls("reply")
+        self.assertEqual(first["request"], retry["request"])
 
     def test_an_answer_for_an_ended_session_restarts_it_with_the_answer(self):
         self.open_lease(age=60)

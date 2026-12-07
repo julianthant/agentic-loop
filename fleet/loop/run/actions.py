@@ -133,9 +133,7 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
                                        title=title, request=request, attempt=attempt, excluded_models=excluded_models)
         if session is not None:
             if environment is not None:
-                remote = session.host != machine["accounts"].get("local_host", "local")
-                publish_environment(orca, accounts, session, environment, remote=remote,
-                                    run=run if launched(session.dispatch) else None)
+                publish_environment(orca, accounts, session, environment, run=run if launched(session.dispatch) else None)
             return session
     failure = OrcaError("Fleet could not verify the leased account for either worker. Both workers were stopped.")
     failure.refused = True

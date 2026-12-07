@@ -23,11 +23,11 @@ def lease_environment(repo, issue, role, db, *, remote_worktree=None, tracking_u
     return values
 
 
-def publish_environment(orca, accounts, session, values, *, remote, run=None):
+def publish_environment(orca, accounts, session, values, *, run=None):
     values = values | {"FLEET_DISPATCH_ID": session.dispatch}
     if run:
         values["FLEET_RUN"] = run
-    if not remote:
+    if values["FLEET_DB"]:
         write_environment(accounts, session.terminal, values)
         return
     orca.bind_worker_environment(session.terminal, values)

@@ -55,7 +55,6 @@ def recover_replacement(orca, accounts, database, lease):
             return
         issued = worker_request(accounts, request)
         intent = accounts.check_state(worker_start_key(issued))["result"]
-        # The launcher clears prepare_base before it invokes Orca.
         if intent is not None and intent.get("prepare_base") is not True:
             return
         known = accounts.reservations(seats.custody, old.dispatch) | {"terminal": old.terminal}

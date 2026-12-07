@@ -1,5 +1,3 @@
-"""Serialize launches per Orca host while its provider account selection is borrowed."""
-
 import json
 import os
 from contextlib import contextmanager
@@ -18,7 +16,6 @@ def host_lock(name, *, blocking=True):
 
 
 def remember_selection(lock, agent, account):
-    # Keep the previous selection recoverable if a launcher dies before restoring it.
     json.dump([agent, account], lock)
     lock.flush()
     os.fsync(lock.fileno())

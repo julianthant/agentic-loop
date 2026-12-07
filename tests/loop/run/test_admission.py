@@ -154,7 +154,6 @@ class SeatRaceTest(LoopCase):
         self.accounts.record_pass({MAC: UsageReading(later, ())}, now=later)
         with patch.object(actions, "time", return_value=later):
             try:
-                # The replay must recover the original receipt even if the cap is now full.
                 with self.assertRaisesRegex(AccountHeld, "no free sessions"):
                     self.launch(2)
             finally:

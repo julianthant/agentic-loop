@@ -81,12 +81,14 @@ class OrcaOutageTest(TestCase):
                                      "down-2": {"agent": "codex", "hosts": ["mac"]},
                                      "fine": {"agent": "codex", "hosts": ["pc"]}}}
         self.rows = {}
+        self.reads = []
 
     def orca(self, host, names, row):
         self.rows[host] = {"rateLimits": {"inactiveCodexAccounts": [
             {"accountId": name, "rateLimits": row} for name in names]}}
 
     def read(self, host):
+        self.reads.append(host)
         return OrcaUsage(self.machine, runner=lambda argv, timeout: ok(self.rows[host]))("mac")
 
     def check(self, now, *, down_ok=False):
@@ -114,6 +116,81 @@ class OrcaOutageTest(TestCase):
             self.assertEqual(rows["down-1"].reason, "unreachable")
             now = held["until"]
         self.assertEqual(waits, [60, 120, 240, 480, 900, 900])
+        self.assertEqual(self.reads, ["mac", "pc", "pc"] * 6)
         rows, held = self.check(now, down_ok=True)
         self.assertTrue(rows["down-1"].available, rows["down-1"].reason)
         self.assertEqual(held["failures"], 0)
+        self.assertEqual(self.reads[-2:], ["mac", "pc"])
+
+    def test_a_mixed_host_is_read_for_its_due_provider_and_keeps_the_held_one_unreachable(self):
+        self.machine["accounts"]["claude-mac"] = {"agent": "claude", "hosts": ["mac"]}
+        claude = {"inactiveClaudeAccounts": [{"accountId": "claude-mac", "rateLimits": {
+            "status": "ok", "updatedAt": 0, "session": {"usedPercent": 5, "resetsAt": None}}}]}
+
+        def read(host):
+            self.reads.append(host)
+            if host == "mac":
+                claude["inactiveClaudeAccounts"][0]["rateLimits"]["updatedAt"] = self.now * 1000
+                self.rows["mac"]["rateLimits"].update(claude)
+            return OrcaUsage(self.machine, runner=lambda argv, timeout: ok(self.rows[host]))("mac")
+
+        self.read = read
+        self.now = 1000
+        rows, held = self.check(1000)
+        self.assertEqual(rows["down-1"].reason, "unreachable")
+        self.now = 1030
+        rows, _ = self.check(1030, down_ok=True)
+        self.assertEqual(self.reads, ["mac", "pc", "mac", "pc"])
+        self.assertEqual(rows["down-1"].reason, "unreachable")
+        self.assertTrue(rows["claude-mac"].available, rows["claude-mac"].reason)
+        self.assertEqual(rows["claude-mac"].observed_at, 1030)
+
+
+class OrderedOutageTest(TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = AccountsStore(Path(directory.name) / "accounts.sqlite3")
+        self.machine = {"accounts": {"example": {"agent": "codex", "hosts": ["local"]}}}
+        self.key = AccountKey("local", "codex", "example")
+        self.reads = []
+
+    def check(self, now, reading):
+        def read(host):
+            self.reads.append(now)
+            return reading() if callable(reading) else {("codex", "example"): reading}
+
+        check_accounts(self.store, self.machine, read_host=read, now=now)
+        row, = self.store.list_accounts(now=now)
+        return row, self.store.check_state("usage_unreachable:local:codex")["result"]
+
+    def test_a_failed_pass_that_finishes_after_a_healthy_one_writes_no_backoff(self):
+        def failing_while_a_newer_check_runs():
+            self.check(110, UsageReading(110, (UsageWindow("session", 5, None),)))
+            return {("codex", "example"): Unreachable(100)}
+
+        self.check(100, failing_while_a_newer_check_runs)
+        row, held = self.check(120, UsageReading(120, (UsageWindow("session", 5, None),)))
+        self.assertEqual(self.reads, [100, 110, 120])
+        self.assertIsNone(held)
+        self.assertTrue(row.available, row.reason)
+
+    def test_a_good_reading_after_the_failure_recovers_even_though_skips_came_later(self):
+        row, held = self.check(100, Unreachable(100))
+        self.assertEqual(held["until"], 160)
+        row, _ = self.check(130, Unreachable(130))
+        self.assertEqual(self.reads, [100])
+        self.assertEqual(row.reason, "unreachable")
+        row, held = self.check(160, UsageReading(120, (UsageWindow("session", 5, None),)))
+        self.assertEqual(self.reads, [100, 160])
+        self.assertTrue(row.available, row.reason)
+        self.assertEqual(held["failures"], 0)
+
+    def test_a_cached_error_older_than_a_good_reading_keeps_it_usable_and_starts_no_backoff(self):
+        self.check(150, UsageReading(150, (UsageWindow("session", 5, None),)))
+        row, held = self.check(160, Unreachable(140))
+        self.assertTrue(row.available, row.reason)
+        self.assertFalse(row.stale)
+        self.assertIsNone(held)
+        self.check(170, UsageReading(170, (UsageWindow("session", 5, None),)))
+        self.assertEqual(self.reads, [150, 160, 170])

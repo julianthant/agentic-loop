@@ -1,5 +1,3 @@
-"""SQLite account readings and quota holds: the last reading each pick took, shared by the picker and the page."""
-
 import json
 import sqlite3
 from contextlib import closing, contextmanager
@@ -133,15 +131,7 @@ class AccountsStore:
         with self._connect() as connection:
             if write:
                 connection.execute("BEGIN IMMEDIATE")
-            connection.execute("""
-                CREATE TABLE IF NOT EXISTS fleet_checks (
-                    kind TEXT PRIMARY KEY,
-                    requested INTEGER NOT NULL DEFAULT 0,
-                    completed INTEGER NOT NULL DEFAULT 0,
-                    checked_at REAL,
-                    result TEXT
-                )
-            """)
+            _create_checks(connection)
             yield connection
 
     def check_state(self, kind):
@@ -173,14 +163,7 @@ class AccountsStore:
             request_id = result.get("request_id") or 0
             if request_id > current["request_id"]:
                 raise ValueError("Unknown force-check request")
-            connection.execute("""
-                INSERT INTO fleet_checks (kind, completed, checked_at, result) VALUES (?, ?, ?, ?)
-                ON CONFLICT (kind) DO UPDATE SET
-                    completed = MAX(completed, excluded.completed),
-                    checked_at = MAX(COALESCE(checked_at, excluded.checked_at), excluded.checked_at),
-                    result = CASE WHEN checked_at IS NULL OR excluded.checked_at > checked_at
-                                  THEN excluded.result ELSE result END
-            """, (kind, request_id, result["checked_at"], json.dumps(result, allow_nan=False)))
+            _write_check(connection, kind, result, request_id)
             return self._check_row(connection, kind)
 
     @staticmethod
@@ -197,24 +180,36 @@ class AccountsStore:
         with self._connect() as connection:
             return _last_checked_at(connection)
 
-    def record_pass(self, readings, *, now):
-        """Publish the configured roster and one reading or source failure per account."""
+    def record_pass(self, readings, *, now, roster=None, backoffs=()):
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             last = _last_checked_at(connection)
             if last is not None and now < last:
-                return
-            for row in connection.execute("SELECT host, agent, account FROM accounts").fetchall():
-                if AccountKey(*row) not in readings:
-                    connection.execute(
-                        "DELETE FROM accounts WHERE (host, agent, account) = (?, ?, ?)", tuple(row)
-                    )
+                return False
+            roster = set(readings) if roster is None else set(roster)
+            observed = {}
+            for row in connection.execute("SELECT host, agent, account, observed_at FROM accounts").fetchall():
+                key = AccountKey(*tuple(row)[:3])
+                if key in roster:
+                    observed[key] = row["observed_at"]
+                else:
+                    connection.execute("DELETE FROM accounts WHERE (host, agent, account) = (?, ?, ?)", astuple(key))
+            for key in roster - set(readings):
+                connection.execute(
+                    "INSERT OR IGNORE INTO accounts (host, agent, account, checked_at) VALUES (?, ?, ?, ?)",
+                    (*astuple(key), now),
+                )
             for key, reading in readings.items():
                 _record_reading(connection, key, reading, now)
+            _create_checks(connection)
+            for kind, decide in backoffs:
+                result = decide(self._check_row(connection, kind)["result"] or {}, observed)
+                if result is not None:
+                    _write_check(connection, kind, result)
             connection.execute("INSERT OR REPLACE INTO account_check VALUES (1, ?)", (now,))
+            return True
 
     def record_quota_hold(self, key, *, resets_at, now=None):
-        """Extend a configured account's hold and report whether the account exists."""
         with self._connect() as connection:
             updated = connection.execute(
                 """
@@ -226,14 +221,12 @@ class AccountsStore:
             return updated.rowcount == 1
 
     def list_accounts(self, *, now=None):
-        """Return the last reading's accounts with availability evaluated at the supplied Unix time."""
         now = time() if now is None else now
         with self._connect() as connection:
             rows = connection.execute("SELECT * FROM accounts ORDER BY host, agent, account").fetchall()
         return [_account_usage(row, now) for row in rows]
 
     def record_sign_in_hold(self, key, *, now=None, until=None):
-        """Clear the sign-in hold on a successful reading observed after the supplied cutoff."""
         held = until if until is not None else (time() if now is None else now)
         with self._connect() as connection:
             connection.execute(
@@ -247,6 +240,29 @@ class AccountsStore:
             _hold_unreachable(connection, astuple(key), at)
 
 
+def _create_checks(connection):
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS fleet_checks (
+            kind TEXT PRIMARY KEY,
+            requested INTEGER NOT NULL DEFAULT 0,
+            completed INTEGER NOT NULL DEFAULT 0,
+            checked_at REAL,
+            result TEXT
+        )
+    """)
+
+
+def _write_check(connection, kind, result, request_id=0):
+    connection.execute("""
+        INSERT INTO fleet_checks (kind, completed, checked_at, result) VALUES (?, ?, ?, ?)
+        ON CONFLICT (kind) DO UPDATE SET
+            completed = MAX(completed, excluded.completed),
+            checked_at = MAX(COALESCE(checked_at, excluded.checked_at), excluded.checked_at),
+            result = CASE WHEN checked_at IS NULL OR excluded.checked_at > checked_at
+                          THEN excluded.result ELSE result END
+    """, (kind, request_id, result["checked_at"], json.dumps(result, allow_nan=False)))
+
+
 def _columns(connection):
     return {row[1] for row in connection.execute("PRAGMA table_info(accounts)")}
 
@@ -258,7 +274,7 @@ def _last_checked_at(connection):
 
 def _hold_unreachable(connection, identity, at):
     connection.execute(
-        """UPDATE accounts SET unreachable_at = MAX(COALESCE(unreachable_at, ?), ?)
+        """UPDATE accounts SET unreachable_at = MAX(COALESCE(unreachable_at, ?), ?), stale = 1
            WHERE (host, agent, account) = (?, ?, ?) AND (observed_at IS NULL OR observed_at < ?)""",
         (at, at, *identity, at),
     )
@@ -270,9 +286,10 @@ def _record_reading(connection, key, reading, now):
         """
         INSERT INTO accounts (host, agent, account, checked_at)
         VALUES (?, ?, ?, ?)
-        ON CONFLICT (host, agent, account) DO UPDATE SET checked_at = excluded.checked_at, stale = 1
+        ON CONFLICT (host, agent, account) DO UPDATE SET checked_at = excluded.checked_at,
+            stale = CASE WHEN ? THEN stale ELSE 1 END
         """,
-        (*identity, now),
+        (*identity, now, isinstance(reading, Unreachable)),
     )
     if isinstance(reading, Unreachable):
         _hold_unreachable(connection, identity, reading.observed_at)
@@ -349,7 +366,6 @@ def failure_reason(kind):
 
 
 def stale_reason(observed_at, now):
-    """Why an account with no fresh Orca reading is unavailable, naming how old its last reading is."""
     if observed_at is None:
         return "usage stale: never read"
     minutes = max(0, int((now - observed_at) // 60))

@@ -1,7 +1,6 @@
-"""Read Orca's account usage just in time and record quota failures."""
-
 import re
 from collections import defaultdict
+from functools import partial
 from time import time
 
 from fleet.accounts.usage.sources import UNREACHABLE_ERROR, OrcaUsage
@@ -40,7 +39,6 @@ def _refused(pattern, text, screen):
 
 
 def check_accounts(store, machine, *, read_host=None, now=None):
-    """Read Orca now on every configured host and record it as the reading the next pick uses."""
     now = time() if now is None else now
     configured = _configured_accounts(machine)
     if read_host is None:
@@ -48,56 +46,57 @@ def check_accounts(store, machine, *, read_host=None, now=None):
     groups = defaultdict(list)
     for key in configured:
         groups[key.host, key.agent].append(key)
-    found = {}
+    found, backoffs = {}, []
     for host in sorted({key.host for key in configured}):
         kind = f"usage_unreachable:{host}"
-        held, waiting = _backoff(store, kind, now)
-        reading = None
-        if not waiting:
-            try:
-                reading = read_host(host)
-            except (OSError, UnicodeError, OrcaError):
-                reading = None
-            _settle(store, kind, held, reading is None, now)
-        for (group_host, agent), keys in groups.items():
-            if group_host == host:
-                found.update(_agent_rows(store, f"{kind}:{agent}", reading, agent, keys, configured, now))
-    store.record_pass(found, now=now)
+        due = [agent for group_host, agent in sorted(groups) if group_host == host
+               and not _waiting(store, f"{kind}:{agent}", now)]
+        if not due or _waiting(store, kind, now):
+            continue
+        try:
+            reading = read_host(host)
+        except (OSError, UnicodeError, OrcaError):
+            reading = None
+        backoffs.append((kind, partial(_settle_host, reading is None, now)))
+        for agent in due:
+            keys = groups[host, agent]
+            if reading is None:
+                found.update({key: Unreachable(now) for key in keys})
+                continue
+            rows = {key: reading.get((agent, configured[key])) for key in keys}
+            found.update(rows)
+            backoffs.append((f"{kind}:{agent}", partial(_settle_group, rows, now)))
+    store.record_pass(found, now=now, roster=configured, backoffs=backoffs)
 
 
-def _agent_rows(store, kind, reading, agent, keys, configured, now):
-    if reading is None:
-        return {key: Unreachable(now) for key in keys}
-    held, waiting = _backoff(store, kind, now)
-    if waiting:
-        return {key: Unreachable(now) for key in keys}
-    rows = {key: reading.get((agent, configured[key])) for key in keys}
-    _settle(store, kind, held, all(isinstance(row, Unreachable) for row in rows.values()), now)
-    return rows
-
-
-def _backoff(store, kind, now):
+def _waiting(store, kind, now):
     held = store.check_state(kind)["result"] or {}
-    return held, bool(held.get("failures")) and now < held["until"]
+    return bool(held.get("failures")) and now < held["until"]
 
 
-def _settle(store, kind, held, failed, now):
+def _settle_group(rows, now, held, observed):
+    outage = all(isinstance(row, Unreachable) for row in rows.values())
+    if outage and any(observed.get(key) is not None and row.observed_at <= observed[key] for key, row in rows.items()):
+        return None
+    return _settle_host(outage, now, held, observed)
+
+
+def _settle_host(failed, now, held, observed):
+    if held.get("checked_at") == now:
+        return None
     if failed:
         failures = held.get("failures", 0) + 1
         until = now + min(UNREACHABLE_BACKOFF * 2 ** (failures - 1), UNREACHABLE_BACKOFF_MAX)
-        store.record_check(kind, {"failures": failures, "until": until, "checked_at": now})
-    elif held.get("failures"):
-        store.record_check(kind, {"failures": 0, "until": now, "checked_at": now})
+        return {"failures": failures, "until": until, "checked_at": now}
+    return {"failures": 0, "until": now, "checked_at": now} if held.get("failures") else None
 
 
 def configured_usage(store, machine, *, now=None):
-    """Usage for this machine's configured accounts, even while the store awaits a fresh check."""
     roster = _configured_accounts(machine)
     return [row for row in store.list_accounts(now=now) if row.key in roster]
 
 
 def hold_for_quota(store, key, *, resets_at, now=None):
-    """Keep a known account out through a confirmed quota reset, in Unix seconds."""
     now = time() if now is None else now
     return now < resets_at and store.record_quota_hold(key, resets_at=resets_at, now=now)
 

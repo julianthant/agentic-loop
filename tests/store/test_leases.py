@@ -167,6 +167,27 @@ class LeaseStoreTest(unittest.TestCase):
         self.assertEqual(started.latest_coder_models, {"sol"})
         self.assertEqual(pending.latest_coder_models, {"sol"})
 
+    def test_a_legacy_reroute_that_kept_the_old_agents_account_stays_unknown_after_the_upgrade(self):
+        config = self.path.parent / "config.toml"
+        config.write_text('[accounts.seat-one]\nagent = "codex"\nhosts = ["host-one"]\n', encoding="utf-8")
+        self.enterContext(patch.dict("os.environ", {"FLEET_CONFIG_DIR": str(config.parent)}))
+        self.session = replace(self.session, route="codex/sol/medium")
+        self.add_lease()
+        with self.store._connection as old:
+            for trigger in ("record_first_coder_route", "record_next_coder_route", "confirm_first_coder_route",
+                            "confirm_next_coder_route", "release_confirmed_coder_route"):
+                old.execute(f"DROP TRIGGER {trigger}")
+            old.execute("DROP TABLE coder_routes")
+            old.execute("DROP TABLE confirmed_coder_routes")
+            old.execute("UPDATE leases SET route = 'claude/opus/medium' WHERE issue = 42")
+            old.execute("PRAGMA user_version = 3")
+
+        with open_project(self.path) as store:
+            pending, = store.list_leases()
+
+        self.assertEqual(pending.coder_routes, ["claude/opus/medium"])
+        self.assertIsNone(pending.latest_coder_models)
+
     def test_a_coder_lease_keeps_the_wire_fields_of_older_clients(self):
         self.add_lease()
         self.store.replace_session(42, "coder", replace(self.session, dispatch="restart"))

@@ -309,7 +309,7 @@ reachable `FLEET_API_URL` in the remote worker environment. The brief uses a non
 
 `fleet.accounts.pick.pick_from_stores` reads account availability and the leases from the supplied
 project stores. A coder takes the first route in tier order with a free seat. Reviewers skip only the model of the last coder session that took the coder lease (a `fleet reroute` route counts once its session starts);
-`coder_routes` lists the sorted history, then repeats that confirmed route last. The upgrade confirms each existing coder's own route unless a reroute to another agent is still pending (blank account). Without the repeat (that pending lease, an older tracking service) the running route is unknown and no reviewer starts until a coder session next takes the lease (restart or handoff). Advisors skip every recorded model. Migration records the current route of each existing coder. UI tickets use the tier's Claude routes and skip
+`coder_routes` lists the sorted history, then repeats that confirmed route last. The upgrade confirms each existing coder's own route unless a reroute to another agent is still pending (a blank account, or one of the old agent). Without the repeat (that pending lease, an older tracking service) the running route is unknown and no reviewer starts until a coder session next takes the lease (restart or handoff). Advisors skip every recorded model. Migration records the current route of each existing coder. UI tickets use the tier's Claude routes and skip
 review. An explicit route replaces the tier routes and must satisfy the ticket's role and kind.
 
 Within a route, the picker favors the account with the fewest live leases across projects and hosts,

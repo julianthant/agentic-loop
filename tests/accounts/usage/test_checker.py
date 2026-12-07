@@ -182,8 +182,8 @@ class CheckerTest(TestCase):
                            read_host=lambda host: {("codex", "example"): UsageReading(at, ())}, now=at)
 
         read(20)
-        self.store.record_sign_in_hold(self.key, now=21, until=50)
-        self.store.record_sign_in_hold(self.key, now=30)
+        self.store.record_sign_in_hold(self.key, at=21, until=50)
+        self.store.record_sign_in_hold(self.key, at=30)
         read(49)
         self.assertEqual("sign-in required", self.store.list_accounts(now=49)[0].reason)
         read(51)
@@ -209,7 +209,7 @@ class CheckerTest(TestCase):
 
     def test_idle_reading_never_clears_a_sign_in_hold(self):
         check_claude(self.store)
-        self.store.record_sign_in_hold(IDLE, now=NOW + 1)
+        self.store.record_sign_in_hold(IDLE, at=NOW + 1)
         rows = check_claude(self.store, now=NOW + 60)
         self.assertEqual("sign-in required", rows[IDLE].reason)
 
@@ -243,7 +243,7 @@ class CheckerTest(TestCase):
         reader = OrcaUsage(CLAUDE, runner=PairedRunner(ok(claude_list())))
 
         def read(host):
-            self.store.record_sign_in_hold(IDLE, now=NOW + 10)
+            self.store.record_sign_in_hold(IDLE, at=NOW + 10)
             hold_for_quota(self.store, IDLE, resets_at=NOW + 7200, now=NOW + 10)
             return reader(host)
 

@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from fleet.accounts.usage import launch_outage
+from fleet.accounts.usage import launch_evidence, launch_outage
 from fleet.orca import Orca, OrcaError
 from tests.orca.support import Runner, ok
 from tests.orca.test_worker_start import DISCOVERY_SCREEN, STOPPED, active, unobserved_start
@@ -113,3 +113,57 @@ class DiscoveryEvidenceTest(unittest.TestCase):
         self.assertIn("account select", str(restoring))
         self.assertIsNone(launch_outage(selecting))
         self.assertIsNone(launch_outage(restoring))
+
+    def test_a_request_conflict_on_the_stop_keeps_the_first_diagnostic(self):
+        error = self.start(active(), unobserved_start(), DISCOVERY_SCREEN, refusal("request_mismatch", "stop key reused"))
+        self.assertEqual(launch_evidence(error), ("discovery timed out", 100))
+
+    def test_a_request_conflict_on_the_second_start_keeps_the_first_diagnostic(self):
+        error = self.start(active(), unobserved_start(), DISCOVERY_SCREEN, ok(STOPPED),
+                           refusal("retry_not_replayable", "prior attempt reported Refresh failed: RPC timeout"))
+        self.assertEqual(launch_evidence(error), ("discovery timed out", 100))
+
+    def test_a_failing_restore_keeps_the_first_diagnostic(self):
+        error = self.start(active(), ok({}), ok({"codex": {"activeAccountId": "other"}}), unobserved_start(),
+                           DISCOVERY_SCREEN, ok(STOPPED), refusal("worktree_missing", "no worktree at /w"),
+                           refusal("internal", "Refresh failed: RPC timeout"), account="other")
+        self.assertIn("account select", str(error))
+        self.assertEqual(launch_evidence(error), ("discovery timed out", 100))
+
+    def test_a_cleanup_timeout_never_turns_a_non_network_failure_into_a_timeout(self):
+        error = self.start(active(), (1, json.dumps({"ok": True, "result": {
+            "state": "starting", "dispatchId": "d", "lastError": {"code": "internal", "message": "Refresh failed: token revoked"}}})),
+            refusal("internal", "worker-stop timed out"))
+        self.assertIn("could not close the failed launch shell", str(error))
+        self.assertIsNone(launch_evidence(error))
+
+    def test_the_tail_is_timestamped_when_it_is_read(self):
+        self.clock = Clock(100)
+        screen = [DISCOVERY_SCREEN]
+
+        class Tail(list):
+            def __iter__(tail):
+                self.clock.now += 30
+                return super().__iter__()
+
+        def read_tail(orca, terminal, lines=None):
+            return Tail(json.loads(screen[0][1])["result"]["terminal"]["tail"])
+
+        self.enterContext(patch.object(Orca, "read_tail", read_tail))
+        error = self.start(active(), unobserved_start(), ok(STOPPED | {"state": "running"}))
+        self.assertEqual(launch_evidence(error), ("discovery timed out", 100))
+
+
+class SignInLaunchTest(unittest.TestCase):
+    def test_a_sign_in_code_from_account_select_is_no_launch_evidence(self):
+        error = OrcaError("account select failed (exit 1): sign_in_required: log in again", "sign_in_required")
+        error.refused = True
+        self.assertIsNone(launch_evidence(error))
+
+    def test_a_sign_in_refusal_from_the_worker_start_is_target_evidence_whatever_the_outcome(self):
+        error = OrcaError("orchestration worker-start failed (exit 1): sign_in_required: log in", "sign_in_required")
+        error.observed_at = 140
+        self.assertEqual(launch_evidence(error), ("sign-in", 140))
+        error = OrcaError("orchestration worker-start failed (exit 1): internal: Not logged in. Please run /login", "internal")
+        error.observed_at = 150
+        self.assertEqual(launch_evidence(error), ("sign-in", 150))

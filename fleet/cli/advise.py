@@ -22,7 +22,7 @@ from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import ticket_kind
 from fleet.orca import Orca, OrcaError
-from fleet.orca.advisor import git, prepare_checkout
+from fleet.orca.advisor import git, prepare_checkout, remove_checkout, stop_advisor
 from fleet.orca.worker_environment import lease_environment
 from fleet.store import lease_occupied
 from fleet.store.accounts import AccountsStore, AccountsStoreError
@@ -102,8 +102,12 @@ def advise(args, owner):
         )
         print(f"#{number} advisor asked again: {url}")
         return 0
-    if old:
+    if closing:
         release(Orca(timeout=10), old, args.db, where)
+        old = None
+    elif old:
+        stop_advisor(Orca(timeout=10), old["session"]["dispatch"], old["session"]["terminal"])
+        remove_checkout(checkout)
 
     pending = read_pending(pending_file)
     if pending and (pending["commit"], pending["reason"]) != (args.commit, args.reason):
@@ -138,9 +142,16 @@ def advise(args, owner):
         )
         session = pending["session"] = asdict(started)
         save_pending(pending_file, pending)
-    api("leases", {"action": "open", "role": "advisor", "stage": "Advising", "commit": args.commit,
-                   "session": session, "spawned_by": owner,
-                   "log": {"kind": "started", "text": f"Escalation {pending['round']}"}}, **where)
+    started_log = {"kind": "started", "text": f"Escalation {pending['round']}"}
+    if old:
+        outgoing = {key: old["session"][key] for key in ("dispatch", "terminal")}
+        api("leases", {"action": "replace", "role": "advisor", **outgoing, "session": session, "spawned_by": owner,
+                       "log": started_log}, **where)
+        api("leases", {"action": "stage", "role": "advisor", **{key: session[key] for key in outgoing},
+                       "stage": "Advising", "commit": args.commit}, **where)
+    else:
+        api("leases", {"action": "open", "role": "advisor", "stage": "Advising", "commit": args.commit,
+                       "session": session, "spawned_by": owner, "log": started_log}, **where)
     pending_file.unlink()
     print(f"#{number} advisor · {session['route'].split('/')[1]} started ({session['dispatch']}): {pending['url']}")
     return 0

@@ -186,7 +186,7 @@ class CIReadsTest(TestCase):
         [job] = report["jobs"]
         self.assertEqual(job["errors"], ["FAIL: first"])
         self.assertIn("log longer than", job["error"])
-        self.assertIn(f"job 85: log: log longer than", report["incomplete"][0])
+        self.assertIn("job 85: log: log longer than", report["incomplete"][0])
 
         broken = reply(b"".join(b"FAIL: case %d\n" % number for number in range(50)))
         reads = iter([broken.getvalue()])

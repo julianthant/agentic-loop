@@ -9,7 +9,8 @@ from fleet.store import Lease, LeaseSession
 
 def dispatch_action(loop, project, action, info, lease, seats, accounts, now, round_state=None):
     key = (project.repository, action.kind, action.issue, action.role, action.attempt)
-    if (action.kind == "start" or action.kind in rounds.ROUND_KINDS) and (reason := unknown_tier(action.tier, loop.machine["tiers"])):
+    starting = action.kind == "start" or action.kind in rounds.ROUND_KINDS
+    if starting and (reason := unknown_tier(action.tier, loop.machine["tiers"])):
         return f"waiting: {reason}"
     down = loop._down()
     claim = actions.read_claim(info.agent) if action.kind == "start" else None
@@ -38,7 +39,7 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, ro
         seat = saved or reviews.pick(loop, info, round_state, seats, accounts, now)
     else:
         seat = saved or dispatch_seat(loop.accounts, loop.machine, project, action, info, claim, accounts, seats,
-                                      loop.orcas, host, now, lease)
+                                      loop.orcas.keys() - down, host, now, lease)
     if isinstance(seat, str):
         return seat
     if seat.host in down:

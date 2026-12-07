@@ -3,6 +3,7 @@
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from functools import partial
 from time import time
 
 from fleet.config.machine import DEFAULT_SESSIONS
@@ -13,6 +14,7 @@ LEASE_DEAD_AGE = 15 * 60
 READ_FAILING_AGE = 10 * 60
 WINDOW_NAMES = {"session": "5-hour", "weekly": "weekly"}
 LAST_CALL = {"session": 98, "weekly": 98}
+FREE_SEAT_CAP = 8
 _FAMILY_ALIASES = {
     "opus": "claude",
     "sonnet": "claude",
@@ -28,6 +30,7 @@ class SeatPick:
     account: AccountKey | None = None
     wait_reasons: tuple[str, ...] = ()
     same_model_fallback: bool = False
+    split: tuple[tuple[str, int], ...] = ()
 
 
 def pick_seat(
@@ -69,6 +72,7 @@ def pick_seat(
                if lease.session.dispatch == "pending" and lease.started_at == now}
     candidates = [account for account in accounts if host is None or account.key.host == host]
     limits = limits or {}
+    eligible = []
     for same_model_fallback in ((False, True) if role == "reviewer" else (False,)):
         reasons = []
         blocked = blocked_models if same_model_fallback else blocked_models | author_models
@@ -79,10 +83,41 @@ def pick_seat(
             seat, effective, blockers = _pick_account(
                 route, candidates, sessions, family_sessions, limits, now, blocked, reached,
             )
-            if seat is not None:
+            if seat is None:
+                reasons.append(f"{route}: {blockers}")
+            elif role == "coder":
+                eligible.append((route.split("/")[0], effective, seat))
+            else:
                 return SeatPick(effective, seat, same_model_fallback=same_model_fallback)
-            reasons.append(f"{route}: {blockers}")
-    return SeatPick(wait_reasons=tuple(reasons))
+    if not eligible:
+        return SeatPick(wait_reasons=tuple(reasons))
+    split = coder_split(routes, live, now)
+    admit = partial(_pick_account, accounts=candidates, limits=limits, now=now, blocked_models=blocked,
+                    reached=reached)
+    load = dict(split)
+    capacity = {agent: _free_seats([r for r in routes if r.split("/")[0] == agent], sessions, family_sessions, admit)
+                for agent in {option[0] for option in eligible}}
+    _, effective, seat = min(eligible, key=lambda option: load[option[0]] / capacity[option[0]])
+    return SeatPick(effective, seat, split=split)
+
+
+def _free_seats(routes, sessions, family_sessions, admit):
+    sessions = defaultdict(list, {key: list(held) for key, held in sessions.items()})
+    family_sessions = Counter(family_sessions)
+    for granted in range(FREE_SEAT_CAP):
+        grants = (admit(route, sessions=sessions, family_sessions=family_sessions) for route in routes)
+        seat, effective, _ = next((grant for grant in grants if grant[0] is not None), (None, None, None))
+        if seat is None:
+            return granted
+        sessions[seat.agent, seat.account].append(effective)
+        family_sessions[seat.agent, seat.account, model_family(effective)] += 1
+    return FREE_SEAT_CAP
+
+
+def coder_split(routes, leases, now):
+    load = Counter(lease.session.route.split("/")[0] for lease in leases if lease.role == "coder"
+                   and lease_occupied(lease.harness, lease.updated_at, now, LEASE_DEAD_AGE))
+    return tuple((agent, load[agent]) for agent in dict.fromkeys(route.split("/")[0] for route in routes))
 
 
 def account_limit(account, route, now):

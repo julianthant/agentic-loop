@@ -47,7 +47,9 @@ def lease_arguments(body):
     if action == "replace" and "previously" in body and not ("author_route" in body and type(body["previously"]) is int
                                                             and 0 <= body["previously"] < 2**63 - 1):
         raise APIError(400, "Expected a nonnegative restart count with the reviewed head")
-    if "author_route" in body and not (valid_route(body["author_route"]) and body.get("commit")):
+    author = body.get("author_route")
+    if "author_route" in body and not (body.get("commit") and (
+            valid_route(author) or (action == "replace" and author is None))):
         raise APIError(400, "Expected an agent/model/effort author route with the reviewed commit")
     if "event" in body:
         try:
@@ -130,7 +132,7 @@ def apply_lease(store, repo, number, role, action, body):
                 write_head_author(store, number, body["commit"], author)
             store.set_stage(number, role, body["stage"], body.get("commit", commit))
         elif action == "replace":
-            if author:
+            if "author_route" in body:
                 stage_reviewed_head(store, number, body["stage"], body["commit"], author, body.get("previously"))
             store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"))
         elif action == "restart":

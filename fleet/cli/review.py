@@ -30,6 +30,7 @@ from fleet.orca.launch import launched
 from fleet.store import Lease, LeaseSession, head_author, lease_occupied, route_models
 from fleet.orca.worker_environment import lease_environment
 from fleet.store.accounts import AccountsStore, AccountsStoreError
+from fleet.store.authors import legacy_coder_models
 
 SHA = re.compile(r"[0-9a-f]{40}")
 UNAUTHORED = ("no recorded coder session of #{number} can be shown to have authored {commit}: a session's starting "
@@ -92,8 +93,9 @@ def review(args, owner):
         return 0
     if "coder_sessions" not in issue:
         return fail(f"tracking does not record who authored #{number}'s heads; update it before starting a reviewer")
-    author = head_author(issue["coder_sessions"], lambda base: contains(base, commit))
-    excluded_models = route_models(author)
+    sessions = issue["coder_sessions"]
+    author = head_author(sessions, lambda base: contains(base, commit))
+    excluded_models = legacy_coder_models(coder.get("coder_routes")) if sessions == [] else route_models(author)
     if excluded_models is None:
         return fail(UNAUTHORED.format(number=number, commit=commit[:7]))
 
@@ -116,7 +118,8 @@ def review(args, owner):
             old = None
         elif lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE):
             pending = store.check_state(pending_key)["result"] or {}
-            if old["commit"] == commit and pending.get("review") == [dispatch, terminal, commit, author]:
+            if (old["commit"] == commit and pending.get("review") == [dispatch, terminal, commit, author]
+                    and old["session"]["route"].split("/")[1] not in excluded_models):
                 store.record_check(pending_key, {"checked_at": time()})
                 print(f"#{number} reviewer already started for {commit[:7]} ({dispatch})")
                 return 0
@@ -145,7 +148,8 @@ def review(args, owner):
                                      "checked_at": time()})
     if old is None:
         api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
-                       "author_route": author, "session": session, "spawned_by": owner}, **where)
+                       "session": session, "spawned_by": owner,
+                       **({"author_route": author} if author else {})}, **where)
     else:
         api("leases", {"action": "replace", "role": "reviewer", **{key: old["session"][key] for key in owner},
                        "session": session, "spawned_by": owner, "previously": old["restarts"], "stage": "Reviewing",

@@ -13,6 +13,7 @@ from fleet.cli import promote
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
+from fleet.github.checkout import git
 from fleet.github.client import GitHubError
 from fleet.github.tickets import TASK_BRANCHES, task_branch_problem
 from fleet.loop.escalation import trusted
@@ -26,13 +27,14 @@ from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
 from fleet.orca.failure import settled_worker_start, worker_settled
 from fleet.orca.launch import launched
-from fleet.store import Lease, LeaseSession, lease_occupied
+from fleet.store import Lease, LeaseSession, head_author, lease_occupied, route_models
 from fleet.orca.worker_environment import lease_environment
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 SHA = re.compile(r"[0-9a-f]{40}")
-UNCONFIRMED = ("#{number}'s coder lease has no started route on record, so no reviewer model can be told apart "
-               "from it; a reviewer can start once a coder session next takes the lease (restart or handoff)")
+UNAUTHORED = ("no recorded coder session of #{number} can be shown to have authored {commit}: a session's starting "
+              "HEAD is missing, Git cannot compare it, or {commit} predates every recorded session; the review waits "
+              "for a head pushed by a session whose start was recorded")
 
 
 def add_parser(verbs):
@@ -84,13 +86,23 @@ def review(args, owner):
     workflows = [w for w in (project["task_ci_workflow"], project.get("pr_ci_workflow")) if w]
     if problem := ci_problem(api("runs", repo=repo), workflows, commit):
         return fail(problem)
-
     kind = ticket_kind(issue.get("body"))
+    if kind.casefold() == "ui":
+        print(f"#{number} is a UI ticket: it has no reviewer; green task CI clears it")
+        return 0
+    if "coder_sessions" not in issue:
+        return fail(f"tracking does not record who authored #{number}'s heads; update it before starting a reviewer")
+    author = head_author(issue["coder_sessions"], lambda base: contains(base, commit))
+    excluded_models = route_models(author)
+    if excluded_models is None:
+        return fail(UNAUTHORED.format(number=number, commit=commit[:7]))
+
     machine = load_machine()
     store = AccountsStore(config_dir() / "accounts.sqlite3")
     orca = Orca(environment="local", timeout=60)
     where = {"repo": repo, "number": number}
     retirement_key = f"reviewer_retired:{repo.casefold()}#{number}"
+    pending_key = f"reviewer_pending:{repo.casefold()}#{number}"
     retired = store.check_state(retirement_key)["result"] or {}
     old = leases.get("reviewer")
     if old:
@@ -103,10 +115,12 @@ def review(args, owner):
             api("leases", {"action": "delete", "role": "reviewer", "dispatch": dispatch, "terminal": terminal}, **where)
             old = None
         elif lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE):
+            pending = store.check_state(pending_key)["result"] or {}
+            if old["commit"] == commit and pending.get("review") == [dispatch, terminal, commit, author]:
+                store.record_check(pending_key, {"checked_at": time()})
+                print(f"#{number} reviewer already started for {commit[:7]} ({dispatch})")
+                return 0
             return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
-    excluded_models = lease(coder).latest_coder_models
-    if excluded_models is None:
-        return fail(UNCONFIRMED.format(number=number))
     check_accounts(store, machine)  # the pick uses Orca's usage as of now
     now = time()
     seat = pick_seat(
@@ -114,9 +128,6 @@ def review(args, owner):
         [lease(row) for p in projects for row in api("leases", repo=p["repository"])], now=now,
         limits=machine["limits"], host=coder["session"]["host"], excluded_models=excluded_models,
     )
-    if seat.route is None and not seat.wait_reasons:
-        print(f"#{number} is a UI ticket: it has no reviewer; green task CI clears it")
-        return 0
     if seat.route is None:
         return fail("no free reviewer route: " + "; ".join(seat.wait_reasons))
 
@@ -130,20 +141,16 @@ def review(args, owner):
         request=f"fleet:{repo}#{number}:reviewer:{commit}:{attempt}{epoch}",
     )
     session = asdict(started)
+    store.record_check(pending_key, {"review": [session["dispatch"], session["terminal"], commit, author],
+                                     "checked_at": time()})
     if old is None:
         api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
-                       "session": session, "spawned_by": owner}, **where)
+                       "author_route": author, "session": session, "spawned_by": owner}, **where)
     else:
-        mine = {key: session[key] for key in owner}
-        if {key: old["session"][key] for key in owner} != mine:
-            api("leases", {"action": "replace", "role": "reviewer",
-                           **{key: old["session"][key] for key in owner}, "session": session, "spawned_by": owner},
-                **where)
-        api("leases", {"action": "stage", "role": "reviewer", "stage": "Reviewing", "commit": commit, **mine},
-            **where)
-        # The new session has not run lease update yet; without this it would look dead at once.
-        api("leases", {"action": "update", "role": "reviewer", **mine}, **where)
-        api("leases", {"action": "restart", "role": "reviewer", "previously": old["restarts"], **mine}, **where)
+        api("leases", {"action": "replace", "role": "reviewer", **{key: old["session"][key] for key in owner},
+                       "session": session, "spawned_by": owner, "previously": old["restarts"], "stage": "Reviewing",
+                       "commit": commit, "author_route": author}, **where)
+    store.record_check(pending_key, {"checked_at": time()})
     model = started.route.split("/")[1]
     print(f"#{number} reviewer · {model} started for {commit[:7]} ({session['dispatch']})")
     return 0
@@ -199,6 +206,11 @@ def ci_problem(sample, workflows, commit):
 
 def lease(row):
     return Lease(**{**row, "session": LeaseSession(**row["session"])})
+
+
+def contains(base, commit):
+    code, _ = git(worktree(), "merge-base", "--is-ancestor", commit, base)
+    return {0: True, 1: False}.get(code)
 
 
 def worktree():

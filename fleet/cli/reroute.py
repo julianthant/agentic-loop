@@ -36,4 +36,4 @@ def reroute(c, number, *, tier=None, route=None):
         store.replace_session(number, "coder", session, previously=old, log=("rerouted", f"to {route or session.tier}"))
     if route is not None:
         c.tracking.write_card(c.project.repository, number, "agent", route)
-    return restart(c, number, override=route, log=None)
+    return restart(c, number, override=route)

@@ -38,13 +38,15 @@ class ProjectStore:
         self._open = False
 
     @contextmanager
-    def _transaction(self):
+    def _transaction(self, *, immediate=False):
         if self._open:
             yield
             return
         self._open = True
         try:
             with self._connection:
+                if immediate:
+                    self._connection.execute("BEGIN IMMEDIATE")
                 yield
         finally:
             self._open = False
@@ -65,8 +67,7 @@ class ProjectStore:
 
     @contextmanager
     def owned_lease(self, issue, role, *, dispatch, terminal):
-        with self._transaction():
-            self._connection.execute("BEGIN IMMEDIATE")
+        with self._transaction(immediate=True):
             row = self._connection.execute(
                 'SELECT dispatch, terminal, "commit" FROM leases WHERE issue = ? AND role = ?', (issue, role)
             ).fetchone()
@@ -175,12 +176,15 @@ class ProjectStore:
 
     def replace_session(self, issue, role, session, *, previously=None, spawned_by=None, log=None):
         self._validate_account(session)
-        with self._transaction():
-            match = ()
+        with self._transaction(immediate=True):
+            current = self._session(issue, role)
+            if current is None:
+                raise LeaseNotFound(f"No lease for issue {issue} ({role}).")
             if previously is not None:
-                if self._session(issue, role) == session:
+                if current == session:
                     return False
-                match = (previously.dispatch, previously.terminal)
+                if current != previously:
+                    raise SessionMismatch(f"Current session does not own the lease for issue {issue} ({role}).")
                 if previously.dispatch != session.dispatch:
                     move = self._connection.execute("DELETE FROM move_requests WHERE dispatch = ? RETURNING reason",
                                                     (previously.dispatch,)).fetchone()
@@ -188,17 +192,23 @@ class ProjectStore:
                         log = ("moved", move["reason"])
             if spawned_by is not None:
                 self._record_spawned(issue, session, spawned_by)
-            result = self._connection.execute(
+            self._connection.execute(
                 "UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?, "
                 "harness = NULL, tier_started_at = CASE WHEN tier != ? THEN ? ELSE tier_started_at END "
-                f"WHERE issue = ? AND role = ?{' AND dispatch = ? AND terminal = ?' if match else ''}",
-                (*astuple(session), session.tier, self._clock(), issue, role, *match))
-            if not result.rowcount:
-                if self._session(issue, role) is None:
-                    raise LeaseNotFound(f"No lease for issue {issue} ({role}).")
-                raise SessionMismatch(f"Current session does not own the lease for issue {issue} ({role}).")
-            self._write_event(issue, role, session, log)
+                "WHERE issue = ? AND role = ?",
+                (*astuple(session), session.tier, self._clock(), issue, role))
+            if previously is not None and current.dispatch == session.dispatch and log and events.checked(log)[0] == "rerouted":
+                _, reason = events.checked(log)
+                route = session.route if current.route != session.route else None
+                self._connection.execute("INSERT OR REPLACE INTO event_intents VALUES (?, 'rerouted', ?, ?)",
+                                         (session.dispatch, reason, route))
+            else:
+                self._write_event(issue, role, session, log)
         return True
+
+    def reroute_route(self, dispatch):
+        intent = events.reroute_intent(self._connection, dispatch)
+        return intent["route"] if intent else None
 
     def _session(self, issue, role):
         row = self._connection.execute("SELECT dispatch, terminal, host, account, route, tier FROM leases "
@@ -256,7 +266,10 @@ class ProjectStore:
     def restart_session(self, lease, session, *, managed=False, log=None):
         self._validate_account(session)
         harness = MANAGED_HARNESS if managed else None
-        with self._transaction():
+        with self._transaction(immediate=True):
+            if self._session(lease.issue, lease.role) != lease.session:
+                return False
+            reroute = events.reroute_intent(self._connection, lease.session.dispatch)
             result = self._connection.execute(
                 """UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?,
                        restarts = restarts + 1, updated_at = ?, prompted_at = NULL, harness = ?
@@ -265,6 +278,8 @@ class ProjectStore:
                  lease.session.terminal, lease.restarts),
             )
             if result.rowcount == 1:
+                if log == "restarted" and reroute and reroute["route"] in (None, session.route):
+                    log = ("rerouted", reroute["text"])
                 self._write_event(lease.issue, lease.role, session, log)
             return result.rowcount == 1
 

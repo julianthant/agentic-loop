@@ -27,12 +27,18 @@ LEASE_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS move_requests (
         dispatch TEXT PRIMARY KEY, issue INTEGER NOT NULL, role TEXT NOT NULL, reason TEXT NOT NULL
     )""",
+    """CREATE TABLE IF NOT EXISTS event_intents (
+        dispatch TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, route TEXT,
+        PRIMARY KEY (dispatch, kind)
+    )""",
     f"""CREATE TRIGGER IF NOT EXISTS watch_opened_worker AFTER INSERT ON leases BEGIN {WATCH}; END""",
     f"""CREATE TRIGGER IF NOT EXISTS watch_new_worker AFTER UPDATE OF dispatch ON leases
     WHEN OLD.dispatch != NEW.dispatch
-    BEGIN {WATCH}; DELETE FROM move_requests WHERE dispatch = OLD.dispatch; END""",
-    """CREATE TRIGGER IF NOT EXISTS forget_closed_worker_move AFTER DELETE ON leases
-    BEGIN DELETE FROM move_requests WHERE dispatch = OLD.dispatch; END""",
+    BEGIN {WATCH}; DELETE FROM event_intents WHERE dispatch = OLD.dispatch;
+        DELETE FROM move_requests WHERE dispatch = OLD.dispatch; END""",
+    """CREATE TRIGGER IF NOT EXISTS forget_closed_worker_intents AFTER DELETE ON leases
+    BEGIN DELETE FROM event_intents WHERE dispatch = OLD.dispatch;
+        DELETE FROM move_requests WHERE dispatch = OLD.dispatch; END""",
     """INSERT OR IGNORE INTO worker_exits (dispatch, issue, role, terminal, host, account, route)
     SELECT dispatch, issue, role, terminal, host, account, route FROM leases""",
 )
@@ -54,6 +60,11 @@ def write(connection, at, issue, role, session, log):
     kind, text = checked((kind, " ".join(text.split())[:200]))
     connection.execute(INSERT,
                        (at, issue, role, kind, session.route, session.account, session.dispatch, text))
+
+
+def reroute_intent(connection, dispatch):
+    return connection.execute(
+        "SELECT text, route FROM event_intents WHERE dispatch = ? AND kind = 'rerouted'", (dispatch,)).fetchone()
 
 
 @contextmanager

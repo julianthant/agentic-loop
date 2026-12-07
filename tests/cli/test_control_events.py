@@ -51,7 +51,7 @@ class ControlEventTest(unittest.TestCase):
         kinds = self.kinds()
         self.assertEqual((kinds[(7, "coder", "rerouted")], kinds[(7, "coder", "restarted")]), (1, 0))
         [rerouted] = [row for row in logged(self.database) if row[2] == "rerouted"]
-        self.assertEqual((rerouted[3], rerouted[6]), (controls.SOL, "to hard"))
+        self.assertEqual((rerouted[3], rerouted[6]), (controls.OPUS, "to hard"))
 
     def test_the_same_route_still_logs_restarted_for_a_new_worker(self):
         old = self.start()
@@ -81,6 +81,7 @@ class ControlEventTest(unittest.TestCase):
                 self.assertEqual(self.kinds()[(7, "coder", "rerouted")], 0)
                 self.assertEqual(self.fleet("restart", "7")[0], 0)
                 [new] = self.leases()
+                self.assertEqual(new.session.route, controls.OPUS)
                 records = [row for row in logged(self.database) if row[2] in ("rerouted", "restarted")]
                 self.assertEqual([(row[2], row[5]) for row in records], [("rerouted", new.session.dispatch)])
 

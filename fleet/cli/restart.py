@@ -4,6 +4,7 @@ from fleet.cli.start import Refused, add_common, coder_lease, find_ticket, pick
 from fleet.loop.decide import Action
 from fleet.loop.run import actions
 from fleet.loop.run.binding import require_run
+from fleet.store import open_project
 
 
 def add_parser(verbs):
@@ -12,7 +13,7 @@ def add_parser(verbs):
     add_common(parser, lambda args, c: restart(c, args.issue))
 
 
-def restart(c, number, *, override=None, log="restarted"):
+def restart(c, number, *, override=None):
     """Start the new coder on the lease's tier, or only on override, then stop the old one."""
     _, info = find_ticket(c, number)
     lease = coder_lease(c, number)
@@ -21,10 +22,12 @@ def restart(c, number, *, override=None, log="restarted"):
     tier = lease.session.tier
     action = Action("restart", number, "coder", lease.restarts + 1, tier)
     request = actions.request_key(c.project, action, lease=lease)
+    with open_project(c.project.database) as store:
+        override = override or store.reroute_route(lease.session.dispatch)
     seat = actions.saved_seat(c.accounts, request) or pick(c, tier, info.kind, override=override,
                                                            replacing=(number, "coder"))
     session = actions.restart(c.orca(), c.orca(lease.session.host), c.accounts, c.project, info, seat, action, lease,
-                    run=require_run(c.accounts), machine=c.machine, log=log)
+                    run=require_run(c.accounts), machine=c.machine)
     c.tracking.write_card(c.project.repository, number, "agent", session.route)
     lease = coder_lease(c, number)
     return {"issue": number, "route": session.route, "account": session.account, "dispatch": lease.session.dispatch,

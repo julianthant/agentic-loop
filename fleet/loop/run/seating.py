@@ -5,6 +5,7 @@ import secrets
 from fleet.accounts.pick import pick_seat
 from fleet.loop.run.actions import (Seat, claimed_seat, off_loop_host, request_key, saved_seat, worker_request,
                                     worker_start_key)
+from fleet.store import open_project
 
 
 def seatable(accounts, machine):
@@ -41,13 +42,16 @@ def dispatch_seat(store, machine, project, action, info, claim, accounts, seats,
         pick = pick_seat(action.tier, info.kind, "coder", machine["tiers"], claimed, seats, now=now,
                          limits=machine["limits"], override=seat.route)
         return seat if pick.route is not None else "waiting: the claimed seat: " + "; ".join(pick.wait_reasons)
-    if action.kind == "restart" and lease is not None and (
-            saved := saved_seat(store, request_key(project, action, lease=lease))):
-        return saved
+    override = None
+    if action.kind == "restart" and lease is not None:
+        if saved := saved_seat(store, request_key(project, action, lease=lease)):
+            return saved
+        with open_project(project.database) as project_store:
+            override = project_store.reroute_route(lease.session.dispatch)
     free = [account for account in seatable(accounts, machine)
             if account.key.host in project.hosts and account.key.host in hosts]
     pick = pick_seat(action.tier, info.kind, "coder", machine["tiers"], free, seats, now=now,
-                     limits=machine["limits"], host=host)
+                     limits=machine["limits"], host=host, override=override)
     if pick.route is None:
         return "waiting: " + "; ".join(pick.wait_reasons)
     token = secrets.token_hex(6) if action.kind == "start" else ""

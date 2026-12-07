@@ -1,12 +1,15 @@
 """Validate and apply lease operations from a session."""
 
+import json
 from dataclasses import asdict, fields
 from pathlib import PurePosixPath
 
 from fleet.github.client import GitHub, GitHubError
+from fleet.github.landing import LandingPulls
 from fleet.github.tickets import task_branch_problem
 from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.rounds import METADATA_CHECK, metadata_failed_at
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
                          valid_route, validate_lease_event, write_head_author)
 from fleet.store.authors import COMMIT
@@ -37,16 +40,7 @@ OPERATIONS = {
 FINDINGS_LIMIT = 65536
 PENDING_QUESTION = "ask:"
 LOGGED = {"open", "replace", "promote", "delete", "verdict"}
-METADATA_CHECK = "PR metadata"
 RECHECK_SECONDS = 8
-PULL_EDITS = """
-query PullEdits($owner: String!, $name: String!, $branch: String!) {
-  repository(owner: $owner, name: $name) {
-    pullRequests(first: 10, headRefName: $branch, states: [OPEN]) {
-      nodes { headRefOid lastEditedAt headRepository { nameWithOwner } }
-    }
-  }
-}"""
 
 
 def lease_arguments(body):
@@ -162,7 +156,7 @@ def write_lease(tracking, repo, number, body):
     action, role = lease_arguments(body)
     if action == "open":
         tracking.issue(repo, number, comments=False)
-    recheck = False
+    recheck = None
     if action == "done":
         validate_round_head(tracking, repo, number, body)
         recheck = metadata_recheck(tracking, repo, number, body)
@@ -213,28 +207,37 @@ def metadata_recheck(tracking, repo, number, body):
     with open_project(tracking.project(repo).database) as store:
         current = store.ticket_round(repo, number)
     sha, branch = body.get("pushed"), body["branch"]
-    if not (current and sha and current.head_sha == sha and current.state == "coding"
-            and current.source in ("ci", "landing")):
-        return False
-    deadline = Deadline(RECHECK_SECONDS)
-    runs = readable(tracking.poller.commit_runs(repo, sha, deadline))
-    red = []
-    for run in runs.values():
-        if run.get("head_branch") == branch and run.get("conclusion") not in PASSED:
-            sample = tracking.poller.attempt_jobs(repo, run["id"], run.get("run_attempt"), deadline)
-            red += [job for job in readable(sample)["jobs"] if job.get("conclusion") in RED]
-    if not red or any(job.get("name") != METADATA_CHECK for job in red):
-        return False
-    owner, name = repo.split("/")
+    if not (current and current.failure and sha and (current.head_sha, current.branch) == (sha, branch)
+            and current.state == "coding" and current.source in ("ci", "landing")):
+        return None
+    failure = json.loads(current.failure)
+    if failure["head"] != sha or not failure["pulls"]:
+        return None
+    failed_at = metadata_failed_at(failure["checks"] if "checks" in failure
+                                   else failed_jobs(tracking, repo, *failure["run"]))
+    if failed_at is None:
+        return None
+    pulls = LandingPulls(repo, branch, failure["base"])
     try:
-        found = GitHub().graphql(PULL_EDITS, {"owner": owner, "name": name, "branch": branch})
+        edited = [pull for pull in pulls.listed()
+                  if pull["number"] in failure["pulls"]
+                  and (pull["headRefOid"], pull["baseRefName"]) == (sha, failure["base"])
+                  and timestamp(pull.get("lastEditedAt")) > failed_at]
+        if len(edited) != 1 or any(
+                row["bucket"] in ("fail", "cancel") and (row["name"], row["bucket"]) != (METADATA_CHECK, "fail")
+                for row in pulls.required_checks(edited[0])[1]):
+            return None
     except GitHubError as error:
         raise APIError(503, "Pull request unavailable") from error
-    failed_at = max(timestamp(job.get("completed_at")) for job in red)
-    return any(pull["headRefOid"] == sha
-               and ((pull.get("headRepository") or {}).get("nameWithOwner") or "").casefold() == repo.casefold()
-               and timestamp(pull.get("lastEditedAt")) > failed_at
-               for pull in found["repository"]["pullRequests"]["nodes"])
+    return json.dumps(failure | {"admitted": True, "at": failed_at})
+
+
+def failed_jobs(tracking, repo, run_id, attempt):
+    sample = readable(tracking.poller.attempt_jobs(repo, run_id, attempt, Deadline(RECHECK_SECONDS)))
+    if sample["attempt"] != attempt:
+        return []
+    return [(job.get("name"), job.get("conclusion") in RED, job.get("completed_at"))
+            for job in sample["jobs"] if job.get("conclusion") not in PASSED]
 
 
 def readable(sample):
@@ -243,7 +246,7 @@ def readable(sample):
     return sample["data"]
 
 
-def apply_lease(store, repo, number, role, action, body, recheck=False):
+def apply_lease(store, repo, number, role, action, body, recheck=None):
     author = body.get("author_route", body.get("legacy_base"))
     fallback = body.get("same_model_fallback", False)
     if action == "open":

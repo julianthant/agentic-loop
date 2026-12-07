@@ -1,5 +1,6 @@
 """Follow exact-head CI and start the next coder round from the saved worktree."""
 
+import json
 from functools import partial
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from fleet.store.verdicts import VERDICT_STAGE
 
 ROUND_LIMIT = 3
 FIX_LIMIT = 3
+METADATA_CHECK = "PR metadata"
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry"})
 
 
@@ -113,6 +115,32 @@ def latest_run(runs, state, workflow):
     )
 
 
+def failure_record(state, base, pulls, **evidence):
+    return json.dumps({"head": state.head_sha, "base": base, "pulls": pulls} | evidence)
+
+
+def admitted_failure(state):
+    failure = json.loads(state.failure) if state.failure else {}
+    return failure if failure.get("admitted") else None
+
+
+def stale_run(state, run):
+    failure = admitted_failure(state)
+    return bool(failure) and failure.get("run") == [run["id"], run.get("run_attempt")]
+
+
+def stale_check(failure, row):
+    return bool(failure) and row["name"] == METADATA_CHECK and row["bucket"] == "fail" and (
+        0 < timestamp(row.get("completedAt")) <= failure["at"])
+
+
+def metadata_failed_at(failures):
+    times = [timestamp(at) for name, failed, at in failures if name == METADATA_CHECK and failed]
+    if not failures or len(times) != len(failures) or min(times) <= 0:
+        return None
+    return max(times)
+
+
 def check_ci(loop, project, state):
     with open_project(project.database) as store:
         if not store.match_unleased_round(state):
@@ -123,10 +151,10 @@ def check_ci(loop, project, state):
     repo, sha = state.repository, state.head_sha
     workflow = loop.tracking.task_workflow(repo)
     run = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
-    if not run or run.get("status") != "completed":
+    if not run or run.get("status") != "completed" or stale_run(state, run):
         return
     conclusion = run.get("conclusion")
-    notes = blocked = None
+    notes = blocked = failure = None
     if conclusion != "success" and conclusion not in RED:
         reference = run.get("html_url") or f"Actions run {run['id']}"
         blocked = f"Task CI ended with {conclusion or 'no conclusion'} ({reference}). Resolve CI and requeue the ticket."
@@ -135,10 +163,14 @@ def check_ci(loop, project, state):
         current = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
         if current != run:
             return
+    if conclusion in RED:
+        pulls = [pull["number"] for pull in run.get("pull_requests") or []
+                 if (pull.get("base") or {}).get("ref") == project.base_branch]
+        failure = failure_record(state, project.base_branch, pulls, run=[run["id"], run.get("run_attempt")])
     head, legacy = settlement.green_evidence(loop.tracking, state) if conclusion == "success" else (None, ())
     with open_project(project.database) as store:
         store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed", notes=notes, blocked=blocked,
-                              head=head, legacy=legacy)
+                              head=head, legacy=legacy, failure=failure)
 
 
 def failed_jobs(tracking, repo, sha, run):

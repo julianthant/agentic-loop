@@ -31,6 +31,7 @@ TICKETS_SCHEMA = """CREATE TABLE IF NOT EXISTS tickets (
     source TEXT,
     reviewed_sha TEXT,
     landing_base TEXT,
+    failure TEXT,
     PRIMARY KEY (repository, issue)
 )"""
 def migrate_tickets(connection):
@@ -45,6 +46,8 @@ def migrate_tickets(connection):
             "UPDATE tickets SET coder_route = (SELECT route FROM coder_sessions WHERE coder_sessions.issue = tickets.issue "
             "ORDER BY started_at DESC LIMIT 1) WHERE coder_route IS NULL")
     connection.execute(TICKETS_SCHEMA)
+    if "failure" not in [row["name"] for row in connection.execute("PRAGMA table_info(tickets)")]:
+        connection.execute("ALTER TABLE tickets ADD COLUMN failure TEXT")
     connection.execute(PARKED_SCHEMA)
     connection.execute(RESET_WAKING_STAGE)
     migrate_verdicts(connection)
@@ -72,6 +75,7 @@ class TicketRound:
     source: str | None = None
     reviewed_sha: str | None = None
     landing_base: str | None = None
+    failure: str | None = None
 
     @property
     def key(self):
@@ -92,7 +96,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
         return {row["issue"]: TicketRound(**row) for row in self._connection.execute(
             "SELECT * FROM tickets WHERE repository = ?", (repo,))}
 
-    def complete_round(self, repo, issue, *, dispatch, terminal, branch, worktree, pushed=None, blocked=None, recheck=False):
+    def complete_round(self, repo, issue, *, dispatch, terminal, branch, worktree, pushed=None, blocked=None, recheck=None):
         with self._transaction(immediate=True):
             previous = self.ticket_round(repo, issue)
             owner = self._connection.execute(
@@ -124,11 +128,12 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             if repeated and landing:
                 next_state = "push"
             self._connection.execute(
-                "INSERT OR REPLACE INTO tickets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?)",
+                "INSERT OR REPLACE INTO tickets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?, ?)",
                 (repo, issue, next_state, pushed, branch, worktree,
                  previous.ci_rounds if same_tier else 0, owner["tier"], self._clock(), owner["host"], dispatch,
                  terminal, blocked, previous.fix_rounds if same_tier else 0, owner["route"],
-                 previous.reviewed_sha if landing else None, previous.landing_base if landing and not repeated else None),
+                 previous.reviewed_sha if landing else None, previous.landing_base if landing and not repeated else None,
+                 recheck if repeated else None),
             )
             self.own_worktree(issue, owner["host"], worktree, branch)
             if pushed:
@@ -148,7 +153,8 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                 self._connection.execute("UPDATE tickets SET ci_rounds = 0, updated_at = ?, notes = ? "
                                          "WHERE repository = ? AND issue = ?", (self._clock(), notes, *current.key))
 
-    def settle_round_ci(self, current, state, *, notes=None, blocked=None, head=None, legacy=()):
+    def settle_round_ci(self, current, state, *, notes=None, blocked=None, head=None, legacy=(),
+                        failure=None):
         with self._transaction(immediate=True):
             if current.state != "ci_pending" or not self.match_unleased_round(current):
                 return False
@@ -163,9 +169,10 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                 if stored and head != current.head_sha:
                     blocked = moved(current, head)
             self._connection.execute(
-                "UPDATE tickets SET state = ?, ci_rounds = ci_rounds + ?, updated_at = ?, notes = ?, blocked = ? "
+                "UPDATE tickets SET state = ?, ci_rounds = ci_rounds + ?, updated_at = ?, notes = ?, blocked = ?, failure = ? "
                 "WHERE repository = ? AND issue = ?",
-                (state, int(state == "ci_failed" and blocked is None), self._clock(), notes, blocked, *current.key),
+                (state, int(state == "ci_failed" and blocked is None), self._clock(), notes, blocked,
+                 failure if state == "ci_failed" else current.failure, *current.key),
             )
             if stored and blocked is None:
                 self._route_verdict(*current.key, current.head_sha)

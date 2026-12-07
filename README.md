@@ -31,6 +31,7 @@ one process. See the [tracking API](fleet/tracking/api/README.md) for setup, rou
 Use `/api/issue-lookup` to read issue state by number or exact title, including issues outside the recent list.
 For a red run, read its jobs through `/api/jobs`, a job's first log errors through `/api/job-errors`,
 a commit's failed-job errors through `/api/ci-errors` and its artifacts through `/api/artifact(s)`.
+Page the 7-day session event log (starts, restarts, handoffs, releases, verdicts, exits) with `/api/events?since=<id>`.
 The service reopens the `fleet loop` tab when the loop stops checking and wakes the orchestrator once
 per red staging or production run; `fleet install` writes its launchd entry. See [install](docs/install.md).
 

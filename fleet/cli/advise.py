@@ -139,7 +139,8 @@ def advise(args, owner):
         session = pending["session"] = asdict(started)
         save_pending(pending_file, pending)
     api("leases", {"action": "open", "role": "advisor", "stage": "Advising", "commit": args.commit,
-                   "session": session, "spawned_by": owner}, **where)
+                   "session": session, "spawned_by": owner,
+                   "log": {"kind": "started", "text": f"Escalation {pending['round']}"}}, **where)
     pending_file.unlink()
     print(f"#{number} advisor · {session['route'].split('/')[1]} started ({session['dispatch']}): {pending['url']}")
     return 0
@@ -180,7 +181,7 @@ def release(orca, advisor, db, where):
 
     return release_advisor(orca, db, where["number"], lease(advisor) if advisor else None,
                            mark=lambda row: write(row, "stage", stage="Releasing", commit=row.commit),
-                           delete=lambda row: write(row, "delete"))
+                           delete=lambda row: write(row, "delete", log={"kind": "ended", "text": ""}))
 
 
 def record(where, owner, number, reason):

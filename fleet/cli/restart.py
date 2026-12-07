@@ -12,7 +12,7 @@ def add_parser(verbs):
     add_common(parser, lambda args, c: restart(c, args.issue))
 
 
-def restart(c, number, *, override=None):
+def restart(c, number, *, override=None, log="restarted"):
     """Start the new coder on the lease's tier, or only on override, then stop the old one."""
     _, info = find_ticket(c, number)
     lease = coder_lease(c, number)
@@ -24,7 +24,7 @@ def restart(c, number, *, override=None):
     seat = actions.saved_seat(c.accounts, request) or pick(c, tier, info.kind, override=override,
                                                            replacing=(number, "coder"))
     session = actions.restart(c.orca(), c.orca(lease.session.host), c.accounts, c.project, info, seat, action, lease,
-                    run=require_run(c.accounts), machine=c.machine)
+                    run=require_run(c.accounts), machine=c.machine, log=log)
     c.tracking.write_card(c.project.repository, number, "agent", session.route)
     lease = coder_lease(c, number)
     return {"issue": number, "route": session.route, "account": session.account, "dispatch": lease.session.dispatch,

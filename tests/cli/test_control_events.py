@@ -1,0 +1,74 @@
+import unittest
+from collections import Counter
+from unittest.mock import patch
+
+from fleet.orca import OrcaError
+from fleet.store import LeaseSession, open_project
+from tests.cli import test_controls as controls
+from tests.store.test_events import outbox
+
+
+class ControlEventTest(unittest.TestCase):
+    setUp = controls.ControlsTest.setUp
+    orca_at = controls.ControlsTest.orca_at
+    read_usage = controls.ControlsTest.read_usage
+    fleet = controls.ControlsTest.fleet
+    leases = controls.ControlsTest.leases
+
+    def kinds(self):
+        return Counter((issue, role, kind) for issue, role, kind, *_ in outbox(self.database))
+
+    def start(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        [lease] = self.leases()
+        return lease
+
+    def test_a_start_logs_started_once_with_its_route_and_account(self):
+        lease = self.start()
+        self.assertEqual(outbox(self.database), [(7, "coder", "started", controls.SOL, "acct-codex",
+                                                  lease.session.dispatch, "")])
+
+    def test_a_failed_start_logs_no_started_event(self):
+        with patch.object(self.orca, "start_worker", side_effect=OrcaError("launch failed")):
+            self.assertNotEqual(self.fleet("start", "7")[0], 0)
+        self.assertEqual(self.leases(), [])
+        self.assertEqual(outbox(self.database), [])
+
+    def test_a_restart_logs_restarted_once_and_the_stopped_worker_exit_once(self):
+        old = self.start()
+        self.assertEqual(self.fleet("restart", "7")[0], 0)
+        self.assertEqual(self.kinds(), Counter({(7, "coder", "started"): 1, (7, "coder", "restarted"): 1,
+                                                (7, "coder", "worker_exited"): 1}))
+        self.assertIn(old.session.dispatch, [row[5] for row in outbox(self.database) if row[2] == "worker_exited"])
+
+    def test_a_reroute_logs_rerouted_once_and_no_restart(self):
+        self.start()
+        self.assertEqual(self.fleet("reroute", "7", "--tier", "hard")[0], 0)
+        kinds = self.kinds()
+        self.assertEqual((kinds[(7, "coder", "rerouted")], kinds[(7, "coder", "restarted")]), (1, 0))
+        [rerouted] = [row for row in outbox(self.database) if row[2] == "rerouted"]
+        self.assertEqual((rerouted[3], rerouted[6]), (controls.OPUS, "to hard"))
+
+    def test_a_handoff_logs_handed_off_once(self):
+        old = self.start()
+        path = self.root.parent / "handoff.md"
+        path.write_text("next: push the fix\n", encoding="utf-8")
+        code, _, err = self.fleet("handoff", "--file", str(path), "--issue", "7", "--role", "coder",
+                                  "--dispatch", old.session.dispatch)
+        self.assertEqual((code, err), (0, ""))
+        [handed] = [row for row in outbox(self.database) if row[2] == "handed_off"]
+        [lease] = self.leases()
+        self.assertEqual((handed[5], handed[6]), (lease.session.dispatch, f"from {controls.SOL} on acct-codex"))
+        self.assertEqual(self.kinds()[(7, "coder", "restarted")], 0)
+
+    def test_a_release_logs_released_once_per_lease(self):
+        self.start()
+        with open_project(self.database) as store:
+            store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing",
+                             session=LeaseSession("review-dispatch", "review-pane", "mac", "acct-claude",
+                                                  controls.OPUS, "normal"))
+        with patch("fleet.cli.release.GitHub", autospec=True):
+            for _ in range(2):
+                self.assertEqual(self.fleet("release", "7", "--reason", "Operator away")[0], 0)
+        kinds = self.kinds()
+        self.assertEqual((kinds[(7, "coder", "released")], kinds[(7, "reviewer", "released")]), (1, 1))

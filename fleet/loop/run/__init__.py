@@ -10,7 +10,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork
 from fleet.loop.mail import check_mail
-from fleet.loop.run import actions
+from fleet.loop.run import actions, tells
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
@@ -216,7 +216,7 @@ class Loop:
         def switch():
             actions.record_switch(self.accounts, project, lease, reason, seat, now, local=session.host == self.local_host)
             actions.restart(self.orcas[session.host], self.orcas[session.host], self.accounts, project, info, seat,
-                            action, lease, run=self.run_id, machine=machine,
+                            action, lease, run=self.run_id, machine=machine, log=("switched_account", f"from {session.account}: {reason}"),
                             tracking_url=self.tracking.url if session.host != self.local_host else None)
         return {**record, "state": self._submit(key, switch) + f": {reason}, to {seat.account}"}
 
@@ -319,7 +319,7 @@ class Loop:
                 return "waiting: restart in progress"
             return self._submit(key, partial(self._release, project, lease, self.machine["accounts"]))
         if action.kind == "prompt":
-            return self._submit(key, partial(actions.prompt, self.orcas[host], project, action, lease))
+            return self._submit(key, partial(tells.prompt, self.orcas[host], project, action, lease))
         if action.kind == "interrupt":
             return self._submit(key, partial(interrupt, self.orcas[host], project, lease, self.clock, self.machine["accounts"]))
         seat = dispatch_seat(self.accounts, self.machine, project, action, info, claim, accounts, seats, self.orcas,
@@ -369,13 +369,13 @@ class Loop:
             self._moves[dispatch] = False
         elif dispatch not in self._moves or (free and not self._moves[dispatch]):
             def tell():
-                actions.tell_to_hand_off(self.orcas[host], lease, reason)
+                tells.tell_to_hand_off(self.orcas[host], lease, reason, database=project.database if free else None)
                 self._moves[dispatch] = free
             self._submit((project.repository, "move", lease.issue, lease.role, dispatch), tell)
         return {**record, "state": state}
 
     def _resume(self, orca, lease):
-        actions.tell_to_resume(orca, lease)
+        tells.tell_to_resume(orca, lease)
         self._moves.pop(lease.session.dispatch, None)
 
     def _last_call(self, project, lease, reason):
@@ -385,7 +385,7 @@ class Loop:
             state = "skipped: host down"
         elif dispatch not in self._last_calls:
             def tell():
-                actions.tell_to_write_handoff(self.orcas[host], lease, reason)
+                tells.tell_to_write_handoff(self.orcas[host], lease, reason)
                 self._last_calls.add(dispatch)
             self._submit((project.repository, "last call", lease.issue, lease.role, dispatch), tell)
         return {"repository": project.repository, "issue": lease.issue, "role": lease.role, "kind": "last call",

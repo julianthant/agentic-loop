@@ -56,7 +56,7 @@ class AskerIsolationTest(AskerCase):
         self.assertEqual([reply["message_id"] for reply in self.calls("reply")], ["msg_a"])
 
     def test_a_persistent_receipt_failure_for_one_asker_does_not_stop_new_mail_for_another(self):
-        self.ask(f"dispatch:{self.first.session.dispatch}", "msg_a", answer="Yes, merge it.")
+        self.ask(f"dispatch:{self.first.session.dispatch}", "msg_a", forward_id="fwd_a")
         self.ask(self.second.session.dispatch, "msg_b", forward_id="fwd_b")
         receive = DecisionsStore.receive
 
@@ -70,6 +70,7 @@ class AskerIsolationTest(AskerCase):
             self.orca.inbox = [{"id": "msg_a2", "type": "question", "subject": "#1: Again?", "body": "Again?",
                                 "from_handle": self.first.session.terminal}]
             poll()
+            self.assertTrue(self.decisions.record_answer("fwd_a", "Yes, merge it."))
             self.orca.inbox = [{"id": "reply_b", "type": "status", "thread_id": "fwd_b", "body": "Rebase first.",
                                 "from_handle": "term_orchestrator"}]
             poll()

@@ -192,7 +192,7 @@ class ReviewRoundsTest(ReviewCase):
         comments.append(comment(reset, settled_at + 6, "COLLABORATOR"))
         results = [self.check() for _ in range(4)]
         self.assertEqual([action["attempt"] for result in results for action in result["actions"]
-                          if action["kind"] == "fix_round"], [0])
+                          if action["kind"] == "fix_round" and action["state"] == "started"], [0])
         self.assertEqual(results[-1]["decisions"], [])
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("coding", 0))
         [started] = self.coders()

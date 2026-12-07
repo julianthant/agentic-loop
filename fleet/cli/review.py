@@ -125,7 +125,8 @@ def review(args, owner):
         elif lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE):
             pending = store.check_state(pending_key)["result"] or {}
             if (old["commit"] == commit and pending.get("review") == [dispatch, terminal, commit, receipt]
-                    and old["session"]["route"].split("/")[1] not in excluded_models):
+                    and (old["session"]["route"].split("/")[1] in excluded_models)
+                    == old.get("same_model_fallback", False)):
                 store.record_check(pending_key, {"checked_at": time()})
                 print(f"#{number} reviewer already started for {commit[:7]} ({dispatch})")
                 return 0
@@ -140,27 +141,29 @@ def review(args, owner):
         pick = pick_seat(
             tier, kind, "reviewer", machine["tiers"], seatable(store.list_accounts(now=now), machine),
             [lease(row) for p in projects for row in api("leases", repo=p["repository"])], now=now,
-            limits=machine["limits"], host=coder["session"]["host"], excluded_models=excluded_models,
+            limits=machine["limits"], host=coder["session"]["host"], author_models=excluded_models,
         )
         if pick.route is None:
-            return fail("no free reviewer route: " + "; ".join(pick.wait_reasons))
-        seat = Seat(pick.account.host, pick.account.account, pick.route, tier)
+            return fail("no free reviewer route: " + "; ".join(pick.wait_reasons), code=75)
+        seat = Seat(pick.account.host, pick.account.account, pick.route, tier, same_model_fallback=pick.same_model_fallback)
     started = start_reviewer(
         orca, store, machine, seat, run=require_run(store), worktree=str(worktree()), excluded_models=excluded_models,
         brief=brief(repo, number, commit, args.db), title=f"#{number} reviewer",
         environment=lease_environment(repo, number, "reviewer", args.db), request=request,
     )
     session = asdict(started)
+    fallback = {"same_model_fallback": True} if started.route.split("/")[1] in excluded_models else {}
     store.record_check(pending_key, {"review": [session["dispatch"], session["terminal"], commit, receipt],
                                      "checked_at": time()})
     if old is None:
         api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
-                       "session": session, "spawned_by": owner,
-                       **(attribution if receipt else {})}, **where)
+                       "session": session, "spawned_by": owner, "log": {"kind": "reviewer_started", "text": commit[:7]},
+                       **(attribution if receipt else {}), **fallback}, **where)
     else:
         api("leases", {"action": "replace", "role": "reviewer", **{key: old["session"][key] for key in owner},
                        "session": session, "spawned_by": owner, "previously": old["restarts"], "stage": "Reviewing",
-                       "commit": commit, **attribution}, **where)
+                       "commit": commit, "log": {"kind": "reviewer_started", "text": commit[:7]},
+                       **attribution, **fallback}, **where)
     store.record_check(pending_key, {"checked_at": time()})
     model = started.route.split("/")[1]
     print(f"#{number} reviewer · {model} started for {commit[:7]} ({session['dispatch']})")
@@ -244,6 +247,6 @@ def brief(repo, number, commit, db):
     ])
 
 
-def fail(message):
+def fail(message, *, code=1):
     print(f"fleet review: {message}", file=sys.stderr)
-    return 1
+    return code

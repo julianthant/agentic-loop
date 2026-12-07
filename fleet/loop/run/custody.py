@@ -1,9 +1,10 @@
 from time import time
 
 from fleet.orca.adapter import OrcaError, retry_id
+from fleet.orca.failure import settled_worker_start
 from fleet.orca.harness import read_harness
 from fleet.orca.launch import absent, launched, stopped
-from fleet.store import StoreError, displaced_workers, seats
+from fleet.store import StoreError, displaced_workers, events, seats
 
 GONE = {"dispatch_not_found", "dispatch_inactive"}
 
@@ -16,12 +17,30 @@ def worker_start_key(issued):
     return f"worker_start:{retry_id(issued)}"
 
 
+def restart_request_key(accounts, project, action, lease):
+    legacy = f"fleet:{project.repository}#{action.issue}:{action.role}:{lease.started_at!r}:{action.attempt}"
+    if (accounts.check_state(worker_start_key(legacy))["result"] is not None
+            or accounts.check_state(seats.refusal_kind(legacy))["result"] is not None):
+        return legacy
+    return f"{legacy}:after:{lease.session.dispatch}"
+
+
 def saved_intent(accounts, request):
     return accounts.check_state(worker_start_key(worker_request(accounts, request)))["result"]
 
 
 def note_worker_refusal(accounts, request, issued, **proof):
     return accounts.retire_start(request, issued, worker_start_key(issued), time(), **proof)
+
+
+def retire_restart_collision(orca, accounts, request, issued, *, fresh):
+    if not fresh:
+        try:
+            if not settled_worker_start(orca, retry_id(issued)):
+                return False
+        except (OrcaError, OSError):
+            return False
+    return note_worker_refusal(accounts, request, issued)
 
 
 def exited(orca, dispatch, terminal):
@@ -85,6 +104,17 @@ def gone(orca, dispatch, known):
 def reconcile(orcas, accounts, configured, down=()):
     databases = accounts.reservations(seats.served)
     proven = accounts.reservations(seats.exits)
+    settled = settle_displaced(orcas, accounts, configured, databases, proven, down)
+    proven.update(settled)
+    for database in databases:
+        try:
+            watch_exits(orcas, accounts, database, proven, down)
+        except StoreError:
+            continue
+    return settled
+
+
+def settle_displaced(orcas, accounts, configured, databases, proven, down):
     try:
         moved, held = displaced_workers(databases, configured, proven)
     except StoreError:
@@ -99,3 +129,13 @@ def reconcile(orcas, accounts, configured, down=()):
             accounts.reservations(seats.record_exit, dispatch, time())
             settled.append(dispatch)
     return settled
+
+
+def watch_exits(orcas, accounts, database, proven, down):
+    now = time()
+    for known in events.watched(database):
+        dispatch, host = known["dispatch"], known["host"]
+        if dispatch in proven or (host in orcas and host not in down and gone(
+                orcas[host], dispatch, {**accounts.reservations(seats.custody, dispatch), **known})):
+            events.confirm_exit(database, dispatch, now)
+    events.forget_confirmed_exits(database)

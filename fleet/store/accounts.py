@@ -223,8 +223,21 @@ class AccountsStore:
             return seats.retire(connection, request, issued, key, now,
                                 read_check=self._check_row, write_check=_write_check, **proof)
 
-    def record_quota_hold(self, key, *, resets_at, now=None):
-        with self._connect() as connection:
+    def record_quota_hold(self, key, *, resets_at, now=None, screen=None):
+        with (self._check_state(write=True) if screen is not None else self._connect()) as connection:
+            if screen is not None:
+                name, result, recovered = screen
+                prior = self._check_row(connection, name)["result"] or {}
+                if result["checked_at"] <= prior.get("checked_at", -inf):
+                    return False
+                if prior or result["digests"]:
+                    _write_check(connection, name, result)
+                latest = result["latest"]
+                if latest is None or result["digests"].count(latest) <= prior.get("digests", []).count(latest):
+                    return False
+                row = connection.execute("SELECT * FROM accounts WHERE (host, agent, account) = (?, ?, ?)", astuple(key)).fetchone()
+                if row is None or (row["quota_held_at"] or -inf) >= now or recovered(_account_usage(row, now)):
+                    return False
             return connection.execute(
                 """UPDATE accounts SET quota_until = MAX(COALESCE(quota_until, ?), ?), quota_held_at = ?
                    WHERE (host, agent, account) = (?, ?, ?)""",

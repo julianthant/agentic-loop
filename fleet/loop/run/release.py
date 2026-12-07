@@ -36,4 +36,4 @@ def stop_lease(orca, db, lease):
 
 def delete_lease(db, lease):
     with open_project(db) as store:
-        return store.delete_lease(lease.issue, lease.role, session=lease.session)
+        return store.delete_lease(lease.issue, lease.role, session=lease.session, log="released")

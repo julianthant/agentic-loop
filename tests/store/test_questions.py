@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import unittest.mock
 from dataclasses import replace
 from pathlib import Path
 
@@ -94,3 +95,144 @@ class QuestionStoreTest(unittest.TestCase):
         self.store.hold_answer("msg_2", "start", "Merge.")
         self.store.delete_lease(42, "coder")
         self.assertEqual(self.rows(), {})
+
+
+class QuestionHoldStoreTest(unittest.TestCase):
+    setUp = QuestionStoreTest.setUp
+    add_lease = QuestionStoreTest.add_lease
+    rows = QuestionStoreTest.rows
+
+    def owner(self, **changes):
+        return {"dispatch": "start", "terminal": "pane-one"} | changes
+
+    def link(self, question, issue=42):
+        op = self.store.begin_link(issue, question)
+        if op is not None:
+            self.store.settle_hold(issue, op, True)
+        return op
+
+    def owner_question(self):
+        hold = self.store.hold(42)
+        return None if hold is None else (hold["kind"], hold["question"])
+
+    def test_a_hold_follows_its_question_across_transfer_and_retires_only_after_the_same_sessions_stage(self):
+        self.add_lease()
+        self.assertIsNone(self.link("msg_1"))
+        self.store.open_question("msg_1", "start")
+        self.assertIsNone(self.link("msg_1", issue=41))
+        op = self.link("msg_1")
+        self.assertEqual(self.store.hold_state(42, "coder", **self.owner()), "held")
+        self.store.replace_session(42, "coder", replace(self.session, dispatch="next", terminal="pane-two"))
+        self.store.question_delivered("msg_1", "next")
+        successor = self.owner(dispatch="next", terminal="pane-two")
+        self.assertEqual(self.store.hold_state(42, "coder", **self.owner()), "held")
+        self.assertEqual(self.store.hold_state(42, "reviewer", **successor), "held")
+        self.assertEqual(self.store.hold_state(42, "coder", **successor), "resolved")
+        self.assertFalse(self.store.retire_hold(42, op, role="coder", **successor))
+        self.store.restore_hold(42, op, **successor)
+        self.store.replace_session(42, "coder", replace(self.session, dispatch="third", terminal="pane-three"))
+        self.assertFalse(self.store.retire_hold(42, op, role="coder", dispatch="third", terminal="pane-three"))
+        self.store.replace_session(42, "coder", replace(self.session, dispatch="next", terminal="pane-two"))
+        self.assertTrue(self.store.retire_hold(42, op, role="coder", **successor))
+        self.assertIsNone(self.store.hold_state(42, "coder", **successor))
+
+    def test_writes_in_flight_never_hide_or_transfer_the_confirmed_owner(self):
+        self.add_lease()
+        for question in ("msg_1", "msg_2"):
+            self.store.open_question(question, "start")
+        uncertain = self.store.begin_link(42, "msg_1")
+        self.store.settle_hold(42, uncertain, None)
+        operator = self.store.begin_operator_hold(42)
+        self.assertEqual(self.store.question_holds(), {42: "coder"})
+        self.store.settle_hold(42, operator, False)
+        self.assertEqual(self.store.question_holds(), {42: "coder"})
+        self.assertEqual(self.store.hold_state(42, "coder", **self.owner()), "unsettled")
+        self.assertEqual(self.store.begin_link(42, "msg_1"), uncertain)
+        self.store.question_delivered("msg_1", "start")
+        self.assertEqual(self.store.begin_link(42, "msg_1"), uncertain)
+        self.store.settle_hold(42, uncertain, True)
+        self.assertEqual(self.owner_question(), ("question", "msg_1"))
+        operator = self.store.begin_operator_hold(42)
+        self.store.settle_hold(42, operator, True)
+        self.assertEqual((self.owner_question(), self.store.question_holds()), (("operator", None), {}))
+        pending = self.store.begin_link(42, "msg_2")
+        self.assertEqual(self.store.question_holds(), {})
+        self.store.settle_hold(42, pending, True)
+        self.assertEqual(self.store.question_holds(), {42: "coder"})
+
+    def test_a_cancelled_lease_drops_its_in_flight_links_and_a_late_outcome_changes_nothing(self):
+        self.add_lease()
+        self.store.open_question("msg_1", "start")
+        op = self.store.begin_link(42, "msg_1")
+        self.store.delete_lease(42, "coder")
+        self.assertFalse(self.store.settle_hold(42, op, True))
+        self.assertFalse(self.store.settle_hold(42, op, False))
+        self.assertEqual((self.store.hold(42), self.store.hold_operations(42)), (None, []))
+        self.add_lease()
+        self.assertEqual(self.store.question_holds(), {})
+
+    def test_a_hold_binds_only_a_confirmed_question(self):
+        self.add_lease()
+        self.store.open_question("ask:1", "start")
+        self.assertIsNone(self.link("ask:1"))
+
+    def test_a_provisional_wait_is_cleared_only_by_its_own_receipt(self):
+        self.add_lease()
+        self.store.open_question("ask:1", "start")
+        self.store.open_question("ask:2", "start")
+        self.store.open_question("msg_1", "start")
+        self.store.rename_question("ask:1", "msg_1")
+        self.store.question_delivered("msg_1", "start")
+        self.assertEqual(set(self.rows()), {"ask:2"})
+        self.assertEqual(self.store.waiting_dispatches(), {"start"})
+
+    def test_an_owned_receipt_admits_and_finishes_only_for_its_exact_session(self):
+        self.add_lease()
+        owner = self.owner()
+        self.assertFalse(self.store.open_owned_question("ask:1", 42, "coder", **self.owner(terminal="other")))
+        self.assertTrue(self.store.open_owned_question("ask:1", 42, "coder", **owner))
+        self.assertTrue(self.store.open_owned_question("ask:1", 42, "coder", **owner))
+        self.store.open_question("msg_9", "start")
+        self.assertFalse(self.store.open_owned_question("msg_9", 42, "coder", **owner))
+        self.assertFalse(self.store.finish_owned_question("ask:1", 42, "coder", "start", "other", "msg_1"))
+        self.assertFalse(self.store.finish_owned_question("ask:1", 42, "reviewer", "start", "pane-one", "msg_1"))
+        self.assertIn("ask:1", self.rows())
+        self.assertTrue(self.store.finish_owned_question("ask:1", 42, "coder", "start", "pane-one", "msg_1"))
+        self.assertEqual(set(self.rows()), {"msg_1", "msg_9"})
+
+    def test_a_release_fence_refuses_new_links_until_released_or_abandoned(self):
+        self.add_lease()
+        [lease] = self.store.list_leases()
+        self.store.open_question("msg_1", "start")
+        self.assertFalse(self.store.fence_release(replace(lease, session=replace(lease.session, terminal="x")), "hold"))
+        self.assertFalse(self.store.fence_release(lease, None))
+        self.assertTrue(self.store.fence_release(lease, "needs you"))
+        self.assertIsNone(self.link("msg_1"))
+        with self.store._connection:
+            self.store._connection.execute("UPDATE release_fences SET pid = ?", (2**22 + 12345,))
+        with unittest.mock.patch("fleet.store.questions.kill", side_effect=ProcessLookupError):
+            self.assertIsNotNone(self.link("msg_1"))
+        self.assertFalse(self.store.fence_release(lease, "needs you"))
+        self.assertTrue(self.store.fence_release(lease, "hold"))
+        self.store.unfence_release(lease)
+        self.store.replace_session(42, "coder", replace(self.session, dispatch="next", terminal="pane-two"))
+        with self.store._connection:
+            self.store._connection.execute("INSERT INTO release_fences VALUES (42, 'coder', 'start', 'pane-one', 1)")
+        self.store.open_question("msg_2", "next")
+        self.assertIsNotNone(self.link("msg_2"))
+
+    def test_a_finished_release_cancels_exactly_the_hold_operations_it_journaled(self):
+        self.add_lease()
+        self.store.open_question("msg_1", "start")
+        uncertain = self.store.begin_link(42, "msg_1")
+        self.store.begin_release(42, "op", "Waiting", [], None)
+        self.store.settle_hold(42, uncertain, True)
+        newer = self.store.begin_operator_hold(42)
+        self.store.finish_release("op")
+        self.assertEqual((self.store.hold(42), [row["id"] for row in self.store.hold_operations(42)]), (None, [newer]))
+        self.assertTrue(self.store.release_receipt("op")["finished"])
+        operator = self.store.begin_operator_hold(42)
+        self.store.begin_release(42, "lease-free", "Waiting", [], None)
+        self.store.finish_release("lease-free")
+        self.assertEqual(self.store.hold_operations(42), [])
+        self.assertIsNotNone(operator)

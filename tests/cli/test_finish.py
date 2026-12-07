@@ -162,7 +162,8 @@ class FinishCommandTest(unittest.TestCase):
         code, out, err = self.finish(tracking, orca, "--task-id", "task_one")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(tracking.writes[0], ("leases", {"action": "delete", "role": "coder",
-                                                         "dispatch": "ctx_one", "terminal": "pane-one"}))
+                                                         "dispatch": "ctx_one", "terminal": "pane-one",
+                                                         "log": {"kind": "ended", "text": "finished"}}))
         self.assertEqual(tracking.card, {"status": "Done", "stage": None, "agent": None, "step": None})
         self.assertEqual(orca.verbs(),
                          ["worktree list", "orchestration send", "worktree list", "terminal create", "terminal close"])

@@ -20,22 +20,24 @@ from .authors import (
     write_head_author as write_head_author,
 )
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
+from .events import LEASE_SCHEMA as EVENT_LEASE_SCHEMA, SCHEMA as EVENTS_SCHEMA
 from .questions import QUESTIONS_SCHEMA
+from .releases import RELEASES_SCHEMA
 from .seats import LEASE_SEAT_SCHEMA, displaced, prior_matches
 
-from .leases import (
-    CREATE_LEASES, ProjectStore,
-    lease_activity as lease_activity, lease_occupied as lease_occupied,
+from .activity import lease_activity as lease_activity, lease_occupied as lease_occupied
+from .errors import StoreError as StoreError
+from .leases import CREATE_LEASES, ProjectStore
+from .lease_rows import (
     AccountAgentMismatch as AccountAgentMismatch,
     Lease as Lease,
     LeaseExists as LeaseExists,
     LeaseNotFound as LeaseNotFound,
     LeaseSession as LeaseSession,
     SessionMismatch as SessionMismatch,
-    StoreError as StoreError,
 )
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SPAWNED_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS spawned (
@@ -196,14 +198,15 @@ def open_project(path, *, clock=time, accounts=None):
                     connection.execute(CREATE_LEASES)
                     connection.execute("INSERT INTO leases SELECT * FROM leases_v1")
                     connection.execute("DROP TABLE leases_v1")
-                elif version not in (2, 3, 4, SCHEMA_VERSION):
+                elif version not in (2, 3, 4, 5, SCHEMA_VERSION):
                     raise StoreError(f"Unsupported project database schema version {version}.")
                 if version < 3:
                     for column in ("escalations INTEGER NOT NULL DEFAULT 0", "escalation_reason TEXT",
                                    "escalated_at REAL", "tier_started_at REAL"):
                         connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
                 for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA,
-                                  *QUESTIONS_SCHEMA, *LEASE_SEAT_SCHEMA):
+                                  *QUESTIONS_SCHEMA, *LEASE_SEAT_SCHEMA, *EVENTS_SCHEMA, *EVENT_LEASE_SCHEMA,
+                                  *RELEASES_SCHEMA):
                     connection.execute(statement)
                 unconfirmed = connection.execute(
                     """SELECT issue, account, route FROM leases WHERE role = 'coder' AND account != ''
@@ -218,6 +221,10 @@ def open_project(path, *, clock=time, accounts=None):
                 if version < 5:
                     if "harness" not in {row["name"] for row in connection.execute("PRAGMA table_info(leases)")}:
                         connection.execute("ALTER TABLE leases ADD COLUMN harness TEXT")
+                if version < 6 and "same_model_fallback" not in {
+                        row["name"] for row in connection.execute("PRAGMA table_info(leases)")}:
+                    connection.execute("ALTER TABLE leases ADD COLUMN same_model_fallback INTEGER NOT NULL DEFAULT 0")
+                if version < SCHEMA_VERSION:
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             yield store
     except sqlite3.Error as error:

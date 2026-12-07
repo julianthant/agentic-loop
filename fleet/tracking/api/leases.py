@@ -5,6 +5,7 @@ from dataclasses import asdict, fields
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
                          valid_route, validate_lease_event, write_head_author)
 from fleet.store.authors import COMMIT
+from fleet.store.events import checked
 
 from .state import APIError, stable_lease
 
@@ -20,7 +21,11 @@ OPERATIONS = {
     "escalate": OWNER_FIELDS | {"number", "reason"},
     "promote": OWNER_FIELDS | {"number", "reason", "session"},
     "delete": OWNER_FIELDS,
+    "ask": OWNER_FIELDS | {"question"},
+    "asked": OWNER_FIELDS | {"question", "sent"},
 }
+PENDING_QUESTION = "ask:"
+LOGGED = {"open", "replace", "promote", "delete"}
 
 
 def lease_arguments(body):
@@ -34,11 +39,15 @@ def lease_arguments(body):
     if role == "reviewer" and action == "replace":
         optional |= {"stage", "commit", "author_route", "previously"}
     if role == "reviewer" and action in {"open", "replace"}:
-        optional.add("legacy_base")
+        optional |= {"legacy_base", "same_model_fallback"}
     if role in {"reviewer", "advisor"} and action in {"open", "replace"}:
         optional.add("spawned_by")
+    if action in LOGGED:
+        optional.add("log")
     if not required <= body.keys() <= required | optional:
         raise APIError(400, "Unexpected or missing lease fields")
+    if "same_model_fallback" in body and type(body["same_model_fallback"]) is not bool:
+        raise APIError(400, "Expected a boolean same_model_fallback")
     for key in required & (OWNER_FIELDS | {"stage"}):
         require_text(body[key], key)
     if body.get("commit") is not None:
@@ -58,9 +67,26 @@ def lease_arguments(body):
     if "legacy_base" in body and not (evidence == {"legacy_base"} and body.get("commit")
                                      and isinstance(body["legacy_base"], str) and COMMIT.fullmatch(body["legacy_base"])):
         raise APIError(400, "Expected a full legacy base SHA with the reviewed commit")
+    if action in {"ask", "asked"}:
+        require_text(body["question"], "question")
+        if not body["question"].startswith(PENDING_QUESTION) or (
+                action == "asked" and body["sent"] is not None and not isinstance(body["sent"], str)):
+            raise APIError(400, "Expected a pending ask: question id and the sent message id or null")
+        if action == "asked" and body["sent"] is not None:
+            require_text(body["sent"], "sent")
+            if body["sent"].startswith(PENDING_QUESTION):
+                raise APIError(400, "Expected the sent message id, not a pending ask: id")
     if "event" in body:
         try:
             validate_lease_event(body["event"])
+        except ValueError as error:
+            raise APIError(400, str(error)) from None
+    if "log" in body:
+        entry = body["log"]
+        try:
+            if not isinstance(entry, dict) or entry.keys() != {"kind", "text"}:
+                raise ValueError("Expected an event log with a kind and a text")
+            body["log"] = checked((entry["kind"], entry["text"]))
         except ValueError as error:
             raise APIError(400, str(error)) from None
     if "spawned_by" in body:
@@ -100,7 +126,7 @@ def write_lease(tracking, repo, number, body):
     with tracking.lease_locks[repo]:
         with open_project(project.database) as store:
             try:
-                apply_lease(store, repo, number, role, action, body)
+                result = apply_lease(store, repo, number, role, action, body)
             except LeaseNotFound as error:
                 if action != "delete":
                     raise APIError(404, "Unknown lease") from error
@@ -110,11 +136,14 @@ def write_lease(tracking, repo, number, body):
         tracking.events.publish(
             "leases", {"repository": repo, "data": [stable_lease(row) for row in rows]}, immediate=True
         )
+    if action == "ask":
+        return {"question": body["question"], "open": result}
     return next((row for row in rows if row["issue"] == number and row["role"] == role), None)
 
 
 def apply_lease(store, repo, number, role, action, body):
     author = body.get("author_route", body.get("legacy_base"))
+    fallback = body.get("same_model_fallback", False)
     if action == "open":
         try:
             with store._connection:
@@ -122,13 +151,24 @@ def apply_lease(store, repo, number, role, action, body):
                 if author:
                     write_head_author(store, number, body["commit"], author)
                 store.open_lease(number, role, repository=repo, stage=body["stage"], session=body["session"],
-                                 commit=body.get("commit"), spawned_by=body.get("spawned_by"))
+                                 commit=body.get("commit"), spawned_by=body.get("spawned_by"), log=body.get("log"),
+                                 same_model_fallback=fallback)
         except LeaseExists:
             if not any(lease.issue == number and lease.role == role and lease.session == body["session"]
                        for lease in store.list_leases()):
                 raise
         return
     owner = {key: body[key] for key in OWNER_FIELDS}
+    if action == "asked":
+        if not store.finish_owned_question(body["question"], number, role, owner["dispatch"], owner["terminal"],
+                                           body["sent"]):
+            raise APIError(409, "No pending question from this session")
+        return None
+    if action == "ask":
+        admitted = store.open_owned_question(body["question"], number, role, **owner)
+        if admitted is False:
+            raise SessionMismatch(f"This session cannot register question {body['question']} on issue {number} ({role}).")
+        return admitted
     if action == "update":
         return store.update_lease(number, role, **owner, event=body.get("event"))
     with store.owned_lease(number, role, **owner) as commit:
@@ -141,12 +181,13 @@ def apply_lease(store, repo, number, role, action, body):
         elif action == "replace":
             if body.keys() & {"author_route", "legacy_base"}:
                 stage_reviewed_head(store, number, body["stage"], body["commit"], author, body.get("previously"))
-            store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"))
+            store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"), log=body.get("log"),
+                                  same_model_fallback=fallback)
         elif action == "restart":
             store.raise_restarts(number, role, previously=body["previously"])
         elif action == "escalate":
             store.record_escalation(number, body["number"], body["reason"])
         elif action == "promote":
-            store.promote_coder(number, body["session"], body["number"], body["reason"])
+            store.promote_coder(number, body["session"], body["number"], body["reason"], log=body.get("log"))
         else:
-            store.delete_lease(number, role)
+            store.delete_lease(number, role, log=body.get("log"))

@@ -198,7 +198,7 @@ class LeaseTest(LoopCase):
         self.assertIsNotNone(self.leases()[0].prompted_at)
 
     def test_a_dead_coder_restarts_in_its_worktree_and_a_usage_limit_holds_its_account(self):
-        self.accounts.record_pass({AccountKey("mac", "codex", name): UsageReading(time.time(), ())
+        self.accounts.record_pass({AccountKey("mac", "codex", name): UsageReading(self.clock.now - 30, ())
                                    for name in ("acct-mac", "acct-mac-2")}, now=time.time())
         self.open_lease(age=16 * 60)
         self.orcas["mac"].screens["term_old_1"] = ["You've hit your usage limit."]
@@ -206,8 +206,10 @@ class LeaseTest(LoopCase):
         orca = self.orcas["mac"]
         self.assertEqual(orca.workers, [])
         self.assertEqual([account.reason for account in self.accounts.list_accounts()], ["quota hold", None])
+        hold = self.accounts.list_accounts()[0].quota_until
         self.clock.now += 61
         self.check()
+        self.assertEqual(self.accounts.list_accounts()[0].quota_until, hold)
         self.assertIn(("stop_worker", {"dispatch": "ctx_old_1", "terminal": "term_old_1"}), orca.calls)
         [lease] = self.leases()
         self.assertEqual((lease.restarts, lease.session.dispatch), (1, "ctx_1"))

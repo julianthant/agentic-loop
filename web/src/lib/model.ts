@@ -1,4 +1,4 @@
-import type { AccountsState, LoopState, Mail, Run, Status } from './panels.ts'
+import { mergeEvents, type AccountsState, type LoopState, type Mail, type Run, type SessionEvent, type Status } from './panels.ts'
 export type Ref = { number: number; state: string; repository?: { nameWithOwner: string } }
 export type Session = { host?: string | null; route?: string | null; account?: string | null }
 export type Harness = {
@@ -6,7 +6,7 @@ export type Harness = {
   waiting?: boolean; output_at?: number | null; progress_at?: number | null;
   turn?: { phase: 'generating' | 'idle'; at: number; tools: Record<string, number> };
 }
-export type Lease = { role: string; stage: string; restarts: number; escalations?: number; updated_at: number; session?: Session | null; harness?: Harness | null }
+export type Lease = { role: string; stage: string; restarts: number; escalations?: number; updated_at: number; session?: Session | null; harness?: Harness | null; same_model_fallback?: boolean }
 export type Pull = { number: number; title?: string; html_url?: string; url?: string; draft?: boolean; merged_at?: string | null; state?: string }
 export type Card = { status?: { name: string } | null; stage?: { name: string } | null; step?: { text: string } | null } | null
 export type Row = {
@@ -21,11 +21,12 @@ export type TestSlots = {
 }
 export type Store = {
   issues: Record<string, Row[]>; milestones: Record<string, Milestone[]>; runs: Record<string, Run[]>
+  events: Record<string, SessionEvent[]>
   loop: LoopState | null; accounts: AccountsState | null; status: Status | null; decisions: Mail[] | null; testSlots: TestSlots | null
 }
 export type Ticket = { row: Row; stage: string; step: string | null; lease: { role: string; age: number; restarts: number } | null }
 
-export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, loop: null, accounts: null, status: null, decisions: null, testSlots: null }
+export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, events: {}, loop: null, accounts: null, status: null, decisions: null, testSlots: null }
 const byNumber = (a: { number: number }, b: { number: number }) => a.number - b.number
 const toList = (data: unknown): Milestone[] => Object.values((data ?? {}) as Record<string, Milestone>).sort(byNumber)
 
@@ -35,6 +36,10 @@ export function apply(store: Store, name: string, repo: string | null, data: unk
   if ((name === 'loop' || name === 'loop_check') && data) return { ...store, loop: data as LoopState }
   if (name === 'accounts' && data) return { ...store, accounts: data as AccountsState }
   if (name === 'runs' && repo && data) return { ...store, runs: { ...store.runs, [repo]: Object.values(data as Record<string, Run>) } }
+  if ((name === 'events' || name === 'event') && repo && data) {
+    const incoming = (Array.isArray(data) ? data : [data]) as SessionEvent[]
+    return { ...store, events: { ...store.events, [repo]: mergeEvents(store.events[repo] ?? [], incoming) } }
+  }
   if (name === 'status' && data) return { ...store, status: data as Status }
   if (name === 'test-slots' && data) return { ...store, testSlots: data as TestSlots }
   if (name === 'decisions' && Array.isArray(data)) return { ...store, decisions: data as Mail[] }

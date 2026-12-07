@@ -29,12 +29,13 @@ class SeatPick:
     route: str | None = None
     account: AccountKey | None = None
     wait_reasons: tuple[str, ...] = ()
+    same_model_fallback: bool = False
     split: tuple[tuple[str, int], ...] = ()
 
 
 def pick_seat(
     tier, kind, role, tiers, accounts, leases, *, now, limits=None,
-    host=None, coder_route=None, override=None, excluded_models=(),
+    host=None, coder_route=None, override=None, excluded_models=(), author_models=(),
 ):
     """Return a seat, a wait with reasons, or an empty result for UI review."""
     if role not in {"coder", "reviewer", "advisor"}:
@@ -43,11 +44,12 @@ def pick_seat(
     if ui and role == "reviewer":
         return SeatPick()
     blocked_models = set(excluded_models)
+    author_models = set(author_models)
     if role in {"reviewer", "advisor"}:
-        if coder_route is None and not blocked_models:
+        if coder_route is None and not (author_models if role == "reviewer" else blocked_models):
             raise ValueError("Reviewer or advisor seat choice requires the coder route")
         if coder_route is not None:
-            blocked_models.add(coder_route.split("/")[1])
+            (author_models if role == "reviewer" else blocked_models).add(coder_route.split("/")[1])
 
     if role == "coder" and tier == "top":
         return SeatPick(wait_reasons=("the top tier only advises: no coder starts on it",))
@@ -70,24 +72,27 @@ def pick_seat(
                if lease.session.dispatch == "pending" and lease.started_at == now}
     candidates = [account for account in accounts if host is None or account.key.host == host]
     limits = limits or {}
-    reasons, eligible = [], []
-    for route in routes:
-        if ui and not route.startswith("claude/"):
-            reasons.append(f"{route}: UI requires a Claude route")
-            continue
-        seat, effective, blockers = _pick_account(
-            route, candidates, sessions, family_sessions, limits, now, blocked_models, reached,
-        )
-        if seat is None:
-            reasons.append(f"{route}: {blockers}")
-        elif role != "coder":
-            return SeatPick(effective, seat)
-        else:
-            eligible.append((route.split("/")[0], effective, seat))
+    eligible = []
+    for same_model_fallback in ((False, True) if role == "reviewer" else (False,)):
+        reasons = []
+        blocked = blocked_models if same_model_fallback else blocked_models | author_models
+        for route in routes:
+            if ui and not route.startswith("claude/"):
+                reasons.append(f"{route}: UI requires a Claude route")
+                continue
+            seat, effective, blockers = _pick_account(
+                route, candidates, sessions, family_sessions, limits, now, blocked, reached,
+            )
+            if seat is None:
+                reasons.append(f"{route}: {blockers}")
+            elif role == "coder":
+                eligible.append((route.split("/")[0], effective, seat))
+            else:
+                return SeatPick(effective, seat, same_model_fallback=same_model_fallback)
     if not eligible:
         return SeatPick(wait_reasons=tuple(reasons))
     split = coder_split(routes, live, now)
-    admit = partial(_pick_account, accounts=candidates, limits=limits, now=now, blocked_models=blocked_models,
+    admit = partial(_pick_account, accounts=candidates, limits=limits, now=now, blocked_models=blocked,
                     reached=reached)
     load = dict(split)
     capacity = {agent: _free_seats([r for r in routes if r.split("/")[0] == agent], sessions, family_sessions, admit)

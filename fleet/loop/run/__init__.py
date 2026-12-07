@@ -9,14 +9,14 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions
+from fleet.loop.run import actions, tells
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
 from fleet.loop.run.custody import reconcile
 from fleet.loop.run.harness import interrupt, observations, ping_host, restart_unless_live
-from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
+from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now, unknown_tier
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.pulls import MainPulls
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers, waiting_sessions
@@ -26,6 +26,7 @@ from fleet.loop.run.sweeps import check_sweep
 from fleet.store import Lease, LeaseSession, StoreError, lease_activity, open_project
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.authors import reviewer_exclusions
+from fleet.store.questions import release_fence
 
 INTERVAL = 60
 POLL = 1
@@ -92,18 +93,20 @@ class Loop:
             self.jobs.submit(("ping", host), partial(ping_host, host, orca, self.hosts_down, self._hosts_lock, self.log))
         self.read_usage()
         self.jobs.submit(("seats",), partial(reconcile, self.orcas, self.accounts, self.machine["accounts"], self._down()))
-        self._waiting, self._answered = set(waiting_sessions(self.accounts.path, self.log)), {}
+        self._waiting, self._answered, self._linked = set(waiting_sessions(self.accounts.path, self.log)), {}, {}
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), mail_job(self.orcas[self.local_host], self.accounts.path, self.log, self.projects))
         self.jobs.submit(("late answers",), partial(relay_late_answers, self.projects, self.orcas, self.log,
                                                             self.accounts.path))
-        project_leases = {}
+        project_leases, move_requests = {}, set()
         for project in self.projects:
             try:
                 with open_project(project.database, accounts=self.machine["accounts"]) as store:
                     store.expire_test_slots(now - DEAD_AGE)
                     project_leases[project.repository] = store.list_leases()
+                    move_requests.update(store.move_requests())
                     self._answered[project.repository] = {issue for issue, role in store.answered_leases() if role == "coder"}
+                    self._linked[project.repository] = frozenset(store.question_holds())
                     self._waiting |= store.waiting_dispatches()
             except StoreError as error:
                 self.log(f"fleet loop: {project.repository}: {error}")
@@ -119,9 +122,9 @@ class Loop:
         last_calls = {(lease.repository, lease.issue, lease.role): reason for lease, reason in last}
         self._last_calls &= {lease.session.dispatch for lease, _ in last}
         live = {lease.session.dispatch: lease for leases in project_leases.values() for lease in leases}
-        for dispatch in self._moves.keys() - {lease.session.dispatch for lease, _ in extra}:
+        for dispatch in (self._moves.keys() | move_requests) - {lease.session.dispatch for lease, _ in extra}:
             lease = live.get(dispatch)
-            if lease is None:
+            if lease is None or dispatch not in move_requests:
                 self._moves.pop(dispatch, None)
             elif not self.paused and lease.session.host not in self._down() and lease.session.host in self.orcas:
                 self.jobs.submit(("resume", dispatch), partial(
@@ -209,13 +212,12 @@ class Loop:
                      0, now, now, None, 0)
         seats[:] = [*others, held]
         self._in_flight[key] = held
-
         machine = self.machine
 
         def switch(current):
             actions.record_switch(self.accounts, project, lease, reason, seat, now, local=session.host == self.local_host)
             actions.restart(self.orcas[session.host], self.orcas[session.host], self.accounts, project, info, seat,
-                            action, lease, run=self.run_id, machine=machine,
+                            action, lease, run=self.run_id, machine=machine, log=("switched_account", f"from {session.account}: {reason}"),
                             tracking_url=self.tracking.url if session.host != self.local_host else None)
         return {**record, "state": self._submit(key, partial(self._admit, project, lease, switch))
                 + f": {reason}, to {seat.account}"}
@@ -250,7 +252,8 @@ class Loop:
                 records.append(self._move(project, lease, info, reason, seats, accounts, now))
             if info and (reason := last_calls.get((lease.repository, lease.issue, lease.role))):
                 records.append(self._last_call(project, lease, reason))
-        planned = decide(tickets.values(), leases, now, self._waiting, self._answered.get(project.repository, set()))
+        planned = decide(tickets.values(), leases, now, self._waiting, self._answered.get(project.repository, set()),
+                         linked=self._linked.get(project.repository, frozenset()))
         closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
                                         self.orcas, self._down, self._closed_pending, self.log,
                                         accounts=self.machine["accounts"])
@@ -267,8 +270,9 @@ class Loop:
         return records, flags
 
     def _release(self, project, lease, accounts):
-        with advisor_lock(project.repository, lease.issue):
-            released = release(self.orcas[lease.session.host], project, lease, accounts=accounts)
+        reason = partial(release_reason_now, self.tracking, project.repository, lease.issue, self.machine["tiers"])
+        with advisor_lock(project.repository, lease.issue), release_fence(project.database, lease, reason()) as admitted:
+            released = admitted and release(self.orcas[lease.session.host], project, lease, accounts=accounts)
         if released:
             with self._results_lock:
                 self._released.append({"repository": project.repository, "issue": lease.issue, "role": lease.role,
@@ -295,7 +299,7 @@ class Loop:
             return self._submit(key, partial(self._release, project, lease, self.machine["accounts"]))
         if action.kind == "prompt":
             return self._submit(key, partial(self._admit, project, lease,
-                                             lambda _: actions.prompt(self.orcas[host], project, action, lease)))
+                                             lambda current: tells.prompt(self.orcas[host], project, action, current)))
         if action.kind == "interrupt":
             return self._submit(key, partial(self._admit, project, lease, lambda _: interrupt(
                 self.orcas[host], project, lease, self.clock, self.machine["accounts"])))
@@ -353,23 +357,23 @@ class Loop:
         else:
             free_accounts = [account for account in seatable(accounts, self.machine) if account.key.host == host]
             pick = pick_seat(lease.session.tier, info.kind, lease.role, self.machine["tiers"], free_accounts, others,
-                             now=now, limits=self.machine["limits"], excluded_models=excluded or ())
+                             now=now, limits=self.machine["limits"], author_models=excluded or () if lease.role == "reviewer" else (),
+                             excluded_models=excluded or () if lease.role != "reviewer" else ())
         free = pick.route is not None
         state = f"moving: {reason}" if free else f"resting: {reason}; " + "; ".join(pick.wait_reasons)
         if dispatch in self._moves and not free:
             self._moves[dispatch] = False
         elif dispatch not in self._moves or (free and not self._moves[dispatch]):
             def tell(current):
-                actions.tell_to_hand_off(self.orcas[host], current, reason)
-                self._moves[dispatch] = free
+                if tells.tell_to_hand_off(self.orcas[host], current, reason, database=project.database):
+                    self._moves[dispatch] = free
             self._submit((project.repository, "move", lease.issue, lease.role, dispatch),
                          partial(self._admit, project, lease, tell))
         return {**record, "state": state}
-
     def _resume(self, orca, project, lease):
         def tell(current):
-            actions.tell_to_resume(orca, current)
-            self._moves.pop(lease.session.dispatch, None)
+            tells.tell_to_resume(orca, current, database=project.database)
+            self._moves.pop(current.session.dispatch, None)
         self._admit(project, lease, tell)
 
     def _last_call(self, project, lease, reason):
@@ -379,7 +383,7 @@ class Loop:
             state = "skipped: host down"
         elif dispatch not in self._last_calls:
             def tell(current):
-                actions.tell_to_write_handoff(self.orcas[host], current, reason)
+                tells.tell_to_write_handoff(self.orcas[host], current, reason)
                 self._last_calls.add(dispatch)
             self._submit((project.repository, "last call", lease.issue, lease.role, dispatch),
                          partial(self._admit, project, lease, tell))

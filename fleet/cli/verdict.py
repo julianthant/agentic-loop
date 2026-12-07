@@ -81,7 +81,8 @@ def deliver(repo, number, verdict, findings, owner, *, round_no=None):
     if coder:
         Orca(timeout=10).send_text(coder["session"]["terminal"], f"{heading} for #{number}: {url}")
     # Deleting last keeps the row so a failed report is retried; a crash between the two repeats the report.
-    api("leases", {"action": "delete", "role": role, **owner}, repo=repo, number=number)
+    api("leases", {"action": "delete", "role": role, **owner, "log": {"kind": "verdict_posted", "text": heading}},
+        repo=repo, number=number)
     print(url)
     return 0
 

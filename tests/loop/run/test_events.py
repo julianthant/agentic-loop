@@ -139,6 +139,13 @@ class MoveEventTest(LoopCase):
         self.loop.hosts_down.clear()
         self.assert_resume_retries_once()
 
+    def test_a_missing_orca_host_keeps_the_resume_pending_until_configured(self):
+        self.recover_account()
+        orca = self.loop.orcas.pop("mac")
+        self.check()
+        self.loop.orcas["mac"] = orca
+        self.assert_resume_retries_once()
+
     def test_a_failed_resume_send_is_retried(self):
         self.recover_account()
         with patch.object(self.orcas["mac"], "send_text", side_effect=OrcaError("send refused")) as send:

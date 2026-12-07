@@ -45,6 +45,7 @@ export function useFeed(): Feed {
         for (const { repository: repo } of list) {
           const q = encodeURIComponent(repo)
           for (const name of ['issues', 'milestones', 'runs']) jobs.push(read(name, `${name}?repo=${q}`, name, repo, true))
+          jobs.push(read('events', `events?repo=${q}&limit=100`, 'events', repo, false))
         }
         await Promise.all(jobs)
       } catch (e) {
@@ -55,7 +56,7 @@ export function useFeed(): Feed {
     stream.onopen = () => setFeed((last) => ({ ...last, live: true }))
     stream.onerror = () => setFeed((last) => ({ ...last, live: false }))
     stream.addEventListener('reset', () => void load())
-    for (const name of ['issues', 'milestones', 'card', 'runs', 'loop', 'accounts', 'loop_check', 'status', 'decisions', 'test-slots']) {
+    for (const name of ['issues', 'milestones', 'card', 'runs', 'loop', 'accounts', 'loop_check', 'status', 'decisions', 'test-slots', 'event']) {
       stream.addEventListener(name, (event) => {
         const frame = JSON.parse((event as MessageEvent<string>).data) as { repository: string | null; number?: number; data: unknown }
         patch(name, frame.repository, frame.data, frame.number)

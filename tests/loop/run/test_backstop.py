@@ -207,6 +207,42 @@ class BackstopTest(LoopCase):
             self.jobs.wait(5)
             self.jobs.wait(5)
 
+    def test_a_progress_reset_while_the_prompt_is_queued_cancels_it(self):
+        self.start()
+        self.assertEqual(self.flags(), [])
+        self.clock.now += STUCK_SECONDS
+        orca, parked, release = self.orcas["mac"], Event(), Event()
+        self.addCleanup(release.set)
+        read, waiting = orca.read_mail, []
+
+        def held(**fields):
+            waiting.append(fields)
+            parked.set()
+            release.wait(10)
+            return read(**fields)
+
+        prompted = ("send_text", {"terminal": self.session.terminal, "text": PROGRESS_PROMPT})
+        with patch.object(orca, "read_mail", held):
+            self.loop.check(0)
+            self.assertTrue(parked.wait(5))
+            deadline = monotonic() + 5
+            while len(waiting) < 2 and monotonic() < deadline:
+                sleep(0.02)
+            self.assertEqual(len(waiting), 2)
+            self.tracking.branch_heads["task/a"] = "b" * 40
+            self.clock.now += 1
+            self.loop.check(0)
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                with open_project(self.project.database) as store:
+                    if not store.backstop(1, "normal").get("progress_prompt_due"):
+                        break
+                sleep(0.02)
+            release.set()
+            self.jobs.wait(5)
+            self.jobs.wait(5)
+        self.assertNotIn(prompted, orca.calls)
+
     def test_a_legacy_null_fix_flag_can_fire(self):
         self.start()
         [lease] = self.leases()

@@ -358,7 +358,8 @@ class Loop:
         else:
             free_accounts = [account for account in seatable(accounts, self.machine) if account.key.host == host]
             pick = pick_seat(lease.session.tier, info.kind, lease.role, self.machine["tiers"], free_accounts, others,
-                             now=now, limits=self.machine["limits"], excluded_models=excluded or ())
+                             now=now, limits=self.machine["limits"], author_models=excluded or () if lease.role == "reviewer" else (),
+                             excluded_models=excluded or () if lease.role != "reviewer" else ())
         free = pick.route is not None
         state = f"moving: {reason}" if free else f"resting: {reason}; " + "; ".join(pick.wait_reasons)
         if dispatch in self._moves and not free:
@@ -370,7 +371,6 @@ class Loop:
             self._submit((project.repository, "move", lease.issue, lease.role, dispatch),
                          partial(self._admit, project, lease, tell))
         return {**record, "state": state}
-
     def _resume(self, orca, project, lease):
         def tell(current):
             tells.tell_to_resume(orca, current, database=project.database)

@@ -55,6 +55,7 @@ class Seat:
     route: str
     tier: str
     claim: str = ""
+    same_model_fallback: bool = False
 
 
 def account_tag(account):
@@ -90,7 +91,8 @@ def request_key(project, action, *, claim):
 
 def saved_seat(accounts, request):
     saved = saved_intent(accounts, request)
-    return saved and Seat(saved["host"], saved["account"], saved["route"], saved["tier"])
+    return saved and Seat(saved["host"], saved["account"], saved["route"], saved["tier"],
+                          same_model_fallback=saved.get("same_model_fallback", False))
 
 
 def off_loop_host(host, agent, machine):
@@ -132,14 +134,19 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
     if saved:
         if (saved["run"], saved["host"]) != (run, seat.host):
             raise OrcaError("this worker request belongs to a different Run or host")
-        seat = Seat(saved["host"], saved["account"], saved["route"], saved["tier"])
+        seat = Seat(saved["host"], saved["account"], saved["route"], saved["tier"],
+                    same_model_fallback=saved.get("same_model_fallback", False))
         account = saved["orca_account"]
     else:
         seat = replace(seat, route=account_route(seat.route, machine["limits"].get(seat.account, {})))
         account = orca_account(machine, seat.account)
     agent, model, effort = seat.route.split("/")
-    if model in excluded_models:
+    if model in excluded_models and not seat.same_model_fallback:
         raise OrcaError(f"reserved worker route {seat.route} uses a model that held the coder lease")
+    if seat.same_model_fallback:
+        if model not in excluded_models:
+            raise OrcaError(f"reserved worker route {seat.route} no longer matches the head author's model")
+        brief += "\nSame-model fallback (same_model_fallback): this reviewer uses the head author's model."
     if saved:
         goal_first, operation, prompt = "operation" in saved, saved.get("operation"), saved.get("brief", brief)
     else:
@@ -150,6 +157,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         prompt = goal_first_brief(brief) if goal_first else brief
     intent = {"run": run, "host": seat.host, "account": seat.account, "route": seat.route, "tier": seat.tier,
               "orca_account": account, **({"operation": operation, "brief": prompt} if goal_first else {})}
+    if seat.same_model_fallback:
+        intent["same_model_fallback"] = True
 
     reserved_here, fresh, base = False, False, None
 

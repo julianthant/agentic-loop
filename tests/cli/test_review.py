@@ -54,8 +54,7 @@ class FakeTracking:
         self.accounts = [{"key": {"host": "mac", "agent": agent, "account": f"{agent[:2]}1"}, "available": True,
                           "reason": None, "windows": [], "observed_at": 1.0, "checked_at": 1.0, "stale": False,
                           "quota_until": None} for agent in ("codex", "claude")]
-        self.writes = []
-        self.project = {}
+        self.writes, self.project = [], {}
 
     def __call__(self, request, timeout):
         route = request.full_url.split("/api/")[1].split("?")[0]
@@ -89,12 +88,14 @@ class FakeTracking:
         row = next((row for row in self.leases if row["role"] == role), None)
         self.authors[role] = body.get("author_route", self.authors.get(role))
         if action == "open":
-            self.leases.append(lease_row(role, body["session"], commit=body["commit"]) | {"stage": body["stage"]})
+            self.leases.append(lease_row(role, body["session"], commit=body["commit"]) |
+                               {"stage": body["stage"], "same_model_fallback": body.get("same_model_fallback", False)})
             return None
         if row is None or (row["session"]["dispatch"], row["session"]["terminal"]) != (body["dispatch"], body["terminal"]):
             raise PermissionError("Current session does not own the lease")
         if action == "replace":
-            row.update(session=dict(body["session"]), **{key: body[key] for key in ("stage", "commit") if key in body})
+            row.update(session=dict(body["session"]), same_model_fallback=body.get("same_model_fallback", False),
+                       **{key: body[key] for key in ("stage", "commit") if key in body})
             if "stage" in body:
                 row["updated_at"] = time()
             if "previously" in body:
@@ -183,8 +184,7 @@ class CommandCase(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         env = SESSION | {"FLEET_DISPATCH_ID": dispatch, "ORCA_TERMINAL_HANDLE": terminal,
                          "FLEET_CONFIG_DIR": self.config}
-        if role:
-            env["FLEET_ROLE"] = role
+        env.update({"FLEET_ROLE": role} if role else {})
         with (patch.dict(os.environ, env, clear=True), patch("fleet.cli.track.urlopen", self.tracking),
               patch("fleet.orca.custody.Path.home", return_value=Path(self.config)),
               patch("fleet.cli.review.check_accounts", self.read_usage),

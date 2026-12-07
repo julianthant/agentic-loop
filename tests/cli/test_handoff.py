@@ -205,8 +205,9 @@ class HandoffTest(unittest.TestCase):
                       self.orca.calls)
 
     def test_old_session_is_stopped_only_after_the_new_one_is_confirmed(self):
-        self.coder()
-        self.handoff()
+        before = self.coder()
+        with patch.dict(os.environ, {"FLEET_DISPATCH_ID": before.session.dispatch}):
+            self.assertEqual(self.handoff(dispatch=before.session.dispatch)[0], 0)
         names = [name for name, _ in self.orca.calls]
         self.assertLess(len(names) - 1 - names[::-1].index("start_worker"), names.index("stop_worker"))
         self.assertEqual(self.orca.calls[names.index("stop_worker")][1], {"dispatch": "ctx_1", "terminal": "term_1"})

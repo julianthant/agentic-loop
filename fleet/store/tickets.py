@@ -155,7 +155,7 @@ class TicketRounds(ReviewAttempts, Verdicts):
         state = self.ticket_round(repo, issue)
         stored = self.canonical_verdict(repo, issue, sha)
         url = stored and stored.url or next((found for _, _, found in legacy if found), None)
-        if state is None or state.head_sha != sha or state.state not in (SETTLING if not lease else PUBLISHING):
+        if state is None or state.head_sha != sha or state.state not in PUBLISHING:
             if not lease:
                 return "stale"
             if stored and not url and agrees(stored, legacy):
@@ -173,6 +173,8 @@ class TicketRounds(ReviewAttempts, Verdicts):
         if not stored and not legacy:
             return "none"
         if state.state not in SETTLING:
+            if not lease:
+                return "pending"
             if not url:
                 return "publish"
             self.publish_verdict(repo, issue, sha, url)
@@ -231,8 +233,10 @@ class TicketRounds(ReviewAttempts, Verdicts):
             if self._can_review(current, dead):
                 return self._claim_attempt(current.issue, current.head_sha, request, dead and dead.dispatch)
 
-    def admit_loop_review(self, current, request, dead=None):
+    def admit_loop_review(self, current, request, dead=None, legacy=()):
         with self._transaction(immediate=True):
+            if dead is None and (legacy or self.canonical_verdict(*current.key, current.head_sha)):
+                return False
             return self._can_review(current, dead) and self._admit_attempt(
                 current.issue, current.head_sha, request, dead and dead.dispatch)
 
@@ -241,8 +245,10 @@ class TicketRounds(ReviewAttempts, Verdicts):
             return self.match_dead_review(current, dead)
         return current.state == "ci_green" and self.match_unleased_round(current)
 
-    def open_review_lease(self, current, session, request, *, managed, fallback):
+    def open_review_lease(self, current, session, request, *, managed, fallback, legacy=()):
         with self._transaction(immediate=True):
+            if self._reconcile_verdict(current, None, legacy, None) != "none":
+                return False
             if (current.state != "ci_green" or not self.match_unleased_round(current)
                     or not self.bind_attempt(current.issue, request, current.head_sha, session.dispatch)):
                 return any(lease.issue == current.issue and lease.role == "reviewer" and lease.session == session

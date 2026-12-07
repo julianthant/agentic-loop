@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fleet.github.client import GitHubError
+from fleet.loop.run import settlement
 from fleet.orca import OrcaError
 from fleet.store import LeaseSession, open_project
 
@@ -44,6 +45,49 @@ class VerdictReconciliationTest(VerdictCase):
         self.assertEqual((self.ticket().fix_rounds, self.attempt()), (1, None))
         self.assertEqual([lease.role for lease in self.leases()], ["coder"])
         self.assertEqual(len(self.reviewers()), 1)
+
+    def test_a_verdict_observed_after_the_bind_head_lookup_stops_the_reviewer(self):
+        self.handed_off_green()
+        orca = self.orcas["mac"]
+
+        def publish_once_launched(repo, branch):
+            if orca.workers and not self.thread:
+                self.thread.append(trusted(f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}"))
+            return SHA
+        self.remote_head.side_effect = publish_once_launched
+        self.ticks()
+        self.check()
+        self.assertEqual(len([worker for worker in orca.workers if worker["state"] == "stopped"]), 1)
+        self.assertEqual((self.ticket().fix_rounds, self.attempt(), len(self.reviewers())), (1, None, 1))
+        self.assertEqual([lease.role for lease in self.leases()], ["coder"])
+
+    def test_a_pending_round_holds_a_conflict_at_once_and_routes_only_after_green(self):
+        self.thread += [trusted(f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}"), trusted(READY)]
+        self.push()
+        self.check()
+        self.assertEqual(self.ticket().state, "ci_pending")
+        self.assertIn("disagree", self.ticket().blocked)
+        self.thread.pop()
+        self.check()
+        self.assertEqual((self.ticket().state, self.ticket().blocked, self.ticket().fix_rounds),
+                         ("ci_pending", None, 0))
+        self.runs(run(conclusion="success"))
+        self.ticks()
+        self.assertEqual((self.ticket().fix_rounds, self.reviewers()), (1, []))
+
+    def test_a_comment_seen_by_the_publication_read_holds_in_the_same_check(self):
+        self.handed_off_green()
+        self.assertEqual(self.cli("FIX", self.open_legacy_reviewer())[0], 0)
+        publish = settlement.publish
+
+        def comment_then_publish(*args):
+            self.thread.append(trusted(READY))
+            return publish(*args)
+        with patch("fleet.loop.run.settlement.publish", side_effect=comment_then_publish):
+            self.check()
+        self.comment.assert_not_called()
+        self.assertIn("disagree", self.ticket().blocked)
+        self.settled(state="ci_green", fix_rounds=0)
 
     def test_a_public_verdict_settles_while_every_reviewer_seat_is_taken(self):
         self.handed_off_green()

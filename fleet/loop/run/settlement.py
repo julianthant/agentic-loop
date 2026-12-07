@@ -87,8 +87,8 @@ def reconcile(tracking, database, state, now, *, session=None, sha=None, comment
     if outcome == "publish":
         with open_project(database) as store:
             verdict = store.canonical_verdict(state.repository, state.issue, sha)
-        if not verdict or not publish(tracking, database, verdict, now):
-            return outcome
+        if verdict:
+            publish(tracking, database, verdict, now)
         comments = tracking.fresh_issue(state.repository, state.issue).get("comments") or []
         outcome = decide(database, state, None, comments, sha, session)
     if outcome == "wait" and (head := fresh_head(state.repository, state.branch)):

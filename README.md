@@ -312,17 +312,24 @@ project stores. A coder takes the first route in tier order with a free seat. Re
 models recorded on the ticket's coder lease. Migration records the current route of each existing coder. UI tickets use the tier's Claude routes and skip
 review. An explicit route replaces the tier routes and must satisfy the ticket's role and kind.
 
-Within a route, the picker favors the account with the fewest live leases across projects and hosts,
-then the most usage left in its tightest active window. When an account's usage windows are grouped
+Within a route, the picker favors the account with the fewest live leases per percent of usage left in
+its tightest active window, across projects and hosts, then the fewer leases and the more usage left. A batch of
+starts or restarts in one check counts each seat it takes, so it lands round-robin over the eligible
+accounts, weighted toward those with most usage left. When an account's usage windows are grouped
 by model family (such as Antigravity's Gemini and Claude/GPT buckets), availability and usage are
 evaluated only against the windows covering the route's model family, so exhaustion in one bucket
 does not block routes in another. Leases expire for seat counting after 15 minutes. In the machine
 config, `limits.<account>.sessions` sets the account's cap: a nonnegative integer caps total live
 sessions across every model (`0` disables seating on that account), while a table keyed by model
 family (for example `{ gemini = 2, claude = 1 }`) counts live leases and enforces caps per account
-and model family, defaulting any unlisted family to `0`. `limits.<account>.opus_as` can give Claude Opus requests a different
+and model family, defaulting any unlisted family to `0`. An account with no `sessions` cap takes
+`seats.default_sessions` (default 4), so no account takes unbounded sessions; raise it in the machine config. `limits.<account>.opus_as` can give Claude Opus requests a different
 `model/effort` on that account. The lease and its history carry the effective route after this substitution.
-If every eligible route is blocked, the picker returns one reason
+An account whose reading is more than 10 minutes old takes no new seat (`usage read failing: <age>`)
+until it reads again. A network failure (a timeout, an unreachable provider or a Codex discovery timeout) in an
+Orca reading, a start error or a session screen holds the account as `unreachable` until a newer reading, never
+as sign-in required or quota exhausted. When a host's Orca read fails, the checker backs off that host for 1, 2,
+4, 8 and then 15 minutes, keeping its accounts unreachable. If every eligible route is blocked, the picker returns one reason
 per route. Seat choice reads the stores and makes no provider calls.
 The account checker removes stored rows for accounts deleted from machine config.
 
@@ -336,7 +343,7 @@ keys has no thresholds.
   for a model the provider drops to a lesser one past that use.
 - `one_session = { session = 85, weekly_above = 90 }` drops the account's cap to one live session
   when either window passes its threshold. Set it on the plans the rule covers, such as Claude Pro,
-  Codex Plus and Antigravity accounts. An account with no `sessions` cap, such as Grok, takes
+  Codex Plus and Antigravity accounts. An account without a configured `sessions` cap, such as Grok, takes
   `one_session = { weekly_above = 94 }`: past that every session but the oldest hands off, and the
   oldest runs until the account reaches its limit. Claude Max and Codex Pro Lite accounts take
   `one_session = { session = 94, weekly = 96 }` (a Max account with `sessions = 10`).

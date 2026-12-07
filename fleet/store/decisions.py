@@ -115,6 +115,23 @@ class DecisionsStore:
             rows = connection.execute("SELECT message FROM mail_journal ORDER BY seq").fetchall()
         return [json.loads(row["message"]) for row in rows]
 
-    def settle(self, message_id):
+    def receive(self, message_id, decision=None, *, thread=None, answer=None):
         with self._connect() as connection:
-            connection.execute("DELETE FROM mail_journal WHERE id = ?", (message_id,))
+            if not connection.execute("DELETE FROM mail_journal WHERE id = ?", (message_id,)).rowcount:
+                return False
+            if decision is not None:
+                connection.execute("INSERT OR IGNORE INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                   tuple(asdict(decision).values()))
+            if thread is not None:
+                connection.execute(
+                    "UPDATE decisions SET answer = ? WHERE forward_id = ? AND answer IS NULL AND kind != 'pull'",
+                    (answer, thread))
+            return True
+
+    def custody(self):
+        with self._connect(write=False) as connection:
+            rows = connection.execute(
+                "SELECT sender, NULL AS message FROM decisions WHERE kind = 'question' "
+                "UNION ALL SELECT NULL, message FROM mail_journal").fetchall()
+        return ({row["sender"] for row in rows if row["message"] is None},
+                [json.loads(row["message"]) for row in rows if row["message"] is not None])

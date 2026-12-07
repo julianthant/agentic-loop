@@ -59,6 +59,8 @@ OWNER = f"""SELECT issue, role, dispatch FROM (
         ON leases.issue = seat.issue AND leases.role = seat.role
         WHERE ? IN (seat.dispatch, seat.terminal, 'dispatch:' || seat.dispatch)
 ) ORDER BY rank, role != 'coder' LIMIT 1"""
+LATE = """JOIN leases ON leases.issue = questions.issue AND leases.role = questions.role
+    AND leases.dispatch != questions.dispatch AND questions.answer IS NOT NULL"""
 PROVISIONAL = "ask:%"
 PROVISIONAL_SECONDS = 10 * 60
 
@@ -105,6 +107,8 @@ class QuestionLeases:
         with self.question_admission():
             if self.wake_in_progress(sender, mine):
                 return None
+            if self._connection.execute("SELECT 1 FROM closed_questions WHERE id = ?", (question,)).fetchone():
+                return True
             owner = self._connection.execute(OWNER, (sender, sender, sender)).fetchone()
             if owner is None:
                 return False
@@ -168,24 +172,47 @@ class QuestionLeases:
     def take_late(self, question):
         with self.question_admission():
             row = self._connection.execute(
-                """SELECT questions.launch, leases.dispatch, leases.terminal, leases.host FROM questions JOIN leases
-                   ON leases.issue = questions.issue AND leases.role = questions.role
-                   AND leases.dispatch != questions.dispatch
-                   WHERE questions.id = ? AND questions.answer IS NOT NULL""", (question,)).fetchone()
-            if row is None or row["launch"] is not None:
-                return None
-            sent = self._connection.execute("SELECT dispatch FROM question_deliveries WHERE id = ?",
-                                            (question,)).fetchone()
-            if sent is not None and sent["dispatch"] == row["dispatch"]:
-                return row["dispatch"], row["terminal"], row["host"], True
-            self._connection.execute("INSERT OR REPLACE INTO question_deliveries VALUES (?, ?)",
-                                     (question, row["dispatch"]))
-            return row["dispatch"], row["terminal"], row["host"], False
+                f"""SELECT leases.dispatch, leases.terminal, leases.host FROM questions {LATE}
+                    WHERE questions.id = ? AND questions.launch IS NULL""", (question,)).fetchone()
+            if row is not None:
+                self._connection.execute("INSERT OR REPLACE INTO question_deliveries VALUES (?, ?)",
+                                         (question, row["dispatch"]))
+            return row and (row["dispatch"], row["terminal"], row["host"])
 
-    def return_late(self, question, dispatch):
-        with self._connection:
-            self._connection.execute("DELETE FROM question_deliveries WHERE id = ? AND dispatch = ?",
-                                     (question, dispatch))
+    def settle_late(self, question, dispatch):
+        with self.question_admission():
+            claimed = self._connection.execute(
+                f"""SELECT questions.launch FROM questions {LATE} JOIN question_deliveries AS delivery
+                    ON delivery.id = questions.id AND delivery.dispatch = leases.dispatch
+                    WHERE questions.id = ? AND leases.dispatch = ?""", (question, dispatch)).fetchone()
+            if claimed is None:
+                return False
+            self._connection.execute("DELETE FROM question_deliveries WHERE id = ?", (question,))
+            if claimed["launch"] is None:
+                self._connection.execute("DELETE FROM questions WHERE id = ?", (question,))
+                self._connection.execute("INSERT OR IGNORE INTO closed_questions VALUES (?)", (question,))
+                self._connection.execute("UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE dispatch = ?",
+                                         (self._clock(), dispatch))
+            return True
+
+    def seat_aliases(self):
+        rows = self._connection.execute(
+            """SELECT issue, role, dispatch, terminal FROM leases
+               UNION SELECT seat.issue, seat.role, seat.dispatch, seat.terminal FROM question_seats AS seat
+                   JOIN leases ON leases.issue = seat.issue AND leases.role = seat.role
+               UNION SELECT seat.issue, seat.role, seat.dispatch, NULL FROM prior_lease_seats AS seat
+                   JOIN leases ON leases.issue = seat.issue AND leases.role = seat.role""").fetchall()
+        aliases = {}
+        for row in rows:
+            for name in (row["dispatch"], f"dispatch:{row['dispatch']}", row["terminal"]):
+                if name:
+                    aliases.setdefault(name, (row["issue"], row["role"]))
+        return aliases
+
+    def waiting_seats(self):
+        return frozenset((row["issue"], row["role"]) for row in self._connection.execute(
+            "SELECT issue, role FROM questions WHERE answer IS NULL AND (id NOT LIKE ? OR asked_at > ?)",
+            (PROVISIONAL, self._clock() - PROVISIONAL_SECONDS)))
 
     def freeze_brief(self, lease, launch):
         with self._connection:

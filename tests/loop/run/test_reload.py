@@ -24,6 +24,7 @@ class MachineReloadTest(LoopCase):
             patch("fleet.cli.loop.Orca", return_value=self.orcas["mac"]),
             patch("fleet.cli.loop.TrackingClient", return_value=self.tracking),
             patch("fleet.cli.loop.bind", return_value="run_fleet"),
+            patch("fleet.loop.run.actions.time", self.clock),
             patch.object(Loop, "run", autospec=True, side_effect=run),
         ):
             self.assertEqual(main(["loop", str(self.dir), *args]), 0)

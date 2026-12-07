@@ -67,9 +67,9 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
   the card's Agent state and Step through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`).
   The API writes the card on GitHub and streams it to the page. The orchestrator sets the `Needs you`
   hold through the card API, naming the question it waits on. Coders and reviewers request a decision with `fleet ask`.
-- `fleet watch ci <sha>` and `fleet watch -- <command>` open an Orca terminal in the worktree and return.
-  The watcher reports when CI completes (green, or red with the failed runs and the two commands below; up
-  to 3 hours) or the command exits, naming the terminal with its output. It exits quietly if the session is gone.
+- [`fleet done --pushed <sha>` or `fleet done --blocked <reason>`](docs/rounds.md) ends a coding round.
+- `fleet watch ci <sha>` and `fleet watch -- <command>` open a watcher terminal in the worktree and return.
+  The watcher reports CI (up to 3 hours) or the command's exit and runs only while the session exists.
 - `fleet ci errors <sha>` prints each failed job's first errors (annotations, `##[error]`, then test failures);
   a reply cut short by its time or job limit prints the `--from <cursor>` command that continues it.
   `fleet ci artifact <run> <name> --to <dir>` unzips the run's artifact into a new folder.

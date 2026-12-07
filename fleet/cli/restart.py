@@ -4,6 +4,7 @@ from fleet.cli.start import Refused, add_common, coder_lease, find_ticket, pick
 from fleet.loop.decide import Action
 from fleet.loop.run import actions
 from fleet.loop.run.binding import require_run
+from fleet.loop.run.custody import restart_request_key
 from fleet.store import open_project
 
 
@@ -21,7 +22,7 @@ def restart(c, number, *, override=None):
         raise Refused(f"#{number} has no coder; use fleet start")
     tier = lease.session.tier
     action = Action("restart", number, "coder", lease.restarts + 1, tier)
-    request = actions.request_key(c.project, action, lease=lease)
+    request = restart_request_key(c.accounts, c.project, action, lease)
     with open_project(c.project.database) as store:
         override = override or store.reroute_route(lease.session.dispatch)
     seat = actions.saved_seat(c.accounts, request) or pick(c, tier, info.kind, override=override,

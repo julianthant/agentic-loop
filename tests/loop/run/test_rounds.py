@@ -1,4 +1,5 @@
 import io
+import json
 import os
 from contextlib import redirect_stderr, redirect_stdout
 from threading import Thread
@@ -76,14 +77,24 @@ class RoundCase(LoopCase):
             return self.worker_state(dispatch, terminal=terminal)
 
         orca.worker_state.side_effect = status
-        self.report_context(original, tokens)
+        provider_home = self.dir / "codex"
+        self.transcript = provider_home / "sessions" / "rollout-synthetic-provider-session.jsonl"
+        self.transcript.parent.mkdir(parents=True)
+        self.enterContext(patch.dict(os.environ, {"CODEX_HOME": str(provider_home)}))
+        self.write_context(tokens)
+        self.bind_provider_session(original)
         return original
 
-    def report_context(self, session, tokens):
+    def bind_provider_session(self, session):
         with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
             api("leases", {"action": "update", "role": "coder", "dispatch": session.dispatch, "terminal": session.terminal,
                            "event": {"kind": "prompt", "model": session.route.split("/")[1],
-                                     "session_id": "provider-session", "context_tokens": tokens}}, repo=REPO, number=1)
+                                     "session_id": "provider-session"}}, repo=REPO, number=1)
+
+    def write_context(self, tokens):
+        usage = {"last_token_usage": {"input_tokens": tokens}}
+        self.transcript.write_text(json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": usage}})
+                                   + "\n", encoding="utf-8")
 
     def ci_errors(self, repo, sha, cursor=None):
         self.reports.append((repo, sha))

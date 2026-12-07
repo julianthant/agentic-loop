@@ -86,7 +86,7 @@ class ParkedRoundsTest(RoundCase):
 
 
     def test_context_at_handoff_threshold_starts_cold(self):
-        self.report_context(self.original, 350_000)
+        self.write_context(350_000)
         self.push()
         self.runs(run())
         for _ in range(4):
@@ -126,3 +126,14 @@ class ParkedRoundsTest(RoundCase):
         self.assertEqual(len(self.orca.woken), 1)
         self.assertEqual([lease.session for lease in self.leases()], [self.original])
         self.assertEqual(self.starts(), [])
+
+
+    def test_context_from_another_provider_session_cannot_authorize_a_wake(self):
+        self.transcript.rename(self.transcript.with_name("rollout-synthetic-different-session.jsonl"))
+        self.push()
+        self.runs(run())
+        for _ in range(4):
+            self.check()
+        self.assertTrue(self.closed())
+        self.assertEqual(len(self.starts()), 1)
+        self.assertEqual(self.mails(), [])

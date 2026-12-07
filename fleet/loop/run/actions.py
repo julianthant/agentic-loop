@@ -14,7 +14,7 @@ from fleet.config.machine import orca_account
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
-from fleet.loop.run.briefs import goal_first_brief, handoff_path, worker_brief
+from fleet.loop.run.briefs import goal_first_brief, worker_brief
 from fleet.loop.run.custody import (fence, note_worker_refusal, saved_intent, stop_confirmed, stop_reserved_worker,
                                     worker_request, worker_start_key)
 from fleet.orca.adapter import OrcaError
@@ -241,7 +241,7 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     with open_project(project.database, accounts=machine["accounts"]) as store:
         try:
             store.open_lease(action.issue, "coder", repository=project.repository, stage="Coding",
-                             session=session, managed=session.route.startswith(MANAGED_LEASE_ROUTES))
+                             session=session, managed=session.route.startswith(MANAGED_LEASE_ROUTES), log="started")
         except LeaseExists:
             lost = not any((row.issue, row.role, row.session.dispatch) == (action.issue, "coder", session.dispatch)
                            for row in store.list_leases())
@@ -273,7 +273,8 @@ def write_lease_card(tracking, project, issue, route):
     tracking.write_card(project.repository, issue, "status", "In Progress")
 
 
-def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now=time, tracking_url=None):
+def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now=time, tracking_url=None,
+            log="restarted"):
     old = lease.session
     stopped = screen_stop(old_orca, lease, accounts, now) if old_orca is not None else None
     if stopped == SIGN_IN_REQUIRED:
@@ -305,7 +306,8 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
         session, base = launch(fenced=lambda: old.host == seat.host)
     with open_project(project.database, accounts=machine["accounts"]) as store:
         store.bind_launch(request, session.dispatch)
-        transferred = store.restart_session(lease, session, managed=session.route.startswith(MANAGED_LEASE_ROUTES))
+        transferred = store.restart_session(lease, session, managed=session.route.startswith(MANAGED_LEASE_ROUTES),
+                                            log=log)
         already_accepted = not transferred and any((row.issue, row.role, row.session) == (lease.issue, lease.role, session)
                                                    for row in store.list_leases())
     if not transferred and not already_accepted:
@@ -370,31 +372,3 @@ def record_switch(accounts, project, lease, reason, seat, now, *, local):
         with progress.open("a", encoding="utf-8") as file:
             file.write(f"\n- Account switch: {lease.session.account} -> {seat.account} ({reason}); "
                        f"restarted in this worktree on {seat.route}.\n")
-
-
-def prompt(orca, project, action, lease):
-    message = ("Fleet is waiting for your next turn. Continue your ticket or report the blocker with fleet ask."
-               if (lease.harness or {}).get("turn") else "Your lease is ten minutes old: run fleet lease update now.")
-    orca.send_text(lease.session.terminal, message)
-    with open_project(project.database) as store:
-        store.mark_prompted(action.issue, action.role)
-
-
-def tell_to_hand_off(orca, lease, reason):
-    orca.send_text(lease.session.terminal, (
-        f"Account over its usage threshold ({reason}); it keeps only its oldest session. Finish your current step, "
-        "write a handoff with /handoff, then run fleet handoff --file <that handoff>. If it prints waiting:, do no "
-        "more work and end your turn: the loop texts you again when a seat frees, and you still answer its "
-        "lease prompts with fleet lease update."))
-
-
-def tell_to_resume(orca, lease):
-    orca.send_text(lease.session.terminal, (
-        "Your account no longer has to give up this session: carry on working on your ticket."))
-
-
-def tell_to_write_handoff(orca, lease, reason):
-    orca.send_text(lease.session.terminal, (
-        f"Account near its limit ({reason}): write your handoff with /handoff to "
-        f"{handoff_path('', lease.issue, lease.role)} in your FLEET_PROJECT folder now, then keep working until the "
-        "limit stops you. The session that restarts the ticket continues from it."))

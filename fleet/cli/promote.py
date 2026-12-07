@@ -103,7 +103,8 @@ def handoff(args, owner, issue, coder, *, locked=False):
         GitHub().comment(repo, number, f"Escalation {ordinal}: {reason}\n{TRANSITION}")
     try:
         api("leases", {"action": "promote", "role": "coder", "session": asdict(started),
-                       "number": ordinal, "reason": reason, **owner}, **where)
+                       "number": ordinal, "reason": reason, **owner,
+                       "log": {"kind": "handed_off", "text": "promoted to the hard tier"}}, **where)
     except TrackingError:
         live = next((row["session"] for row in api("leases", **where) if row["role"] == "coder"), None)
         if live != asdict(started):

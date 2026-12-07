@@ -20,19 +20,20 @@ from .authors import (
     write_head_author as write_head_author,
 )
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
+from .events import LEASE_SCHEMA as EVENT_LEASE_SCHEMA, SCHEMA as EVENTS_SCHEMA
 from .questions import QUESTIONS_SCHEMA
 from .seats import LEASE_SEAT_SCHEMA, displaced, prior_matches
 
-from .leases import (
-    CREATE_LEASES, ProjectStore,
-    lease_activity as lease_activity, lease_occupied as lease_occupied,
+from .activity import lease_activity as lease_activity, lease_occupied as lease_occupied
+from .errors import StoreError as StoreError
+from .leases import CREATE_LEASES, ProjectStore
+from .lease_rows import (
     AccountAgentMismatch as AccountAgentMismatch,
     Lease as Lease,
     LeaseExists as LeaseExists,
     LeaseNotFound as LeaseNotFound,
     LeaseSession as LeaseSession,
     SessionMismatch as SessionMismatch,
-    StoreError as StoreError,
 )
 
 SCHEMA_VERSION = 5
@@ -203,7 +204,7 @@ def open_project(path, *, clock=time, accounts=None):
                                    "escalated_at REAL", "tier_started_at REAL"):
                         connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
                 for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA,
-                                  *QUESTIONS_SCHEMA, *LEASE_SEAT_SCHEMA):
+                                  *QUESTIONS_SCHEMA, *LEASE_SEAT_SCHEMA, *EVENTS_SCHEMA, *EVENT_LEASE_SCHEMA):
                     connection.execute(statement)
                 unconfirmed = connection.execute(
                     """SELECT issue, account, route FROM leases WHERE role = 'coder' AND account != ''

@@ -4,6 +4,8 @@ from collections import deque
 from threading import Condition, Event, Thread
 import json
 
+from fleet.store import StoreError
+
 
 class Events:
     def __init__(self):
@@ -60,6 +62,10 @@ class Observer:
 
     def _observe(self):
         while not self.stop.is_set():
+            try:
+                self._tracking.publish_events()
+            except StoreError:
+                pass
             revision = self._tracking.events.revision()
             for (resource, repo), data in self._tracking.event_sources():
                 if self.stop.is_set():

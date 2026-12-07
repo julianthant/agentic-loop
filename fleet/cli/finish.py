@@ -46,7 +46,8 @@ def run(args):
             close_spawned(orca, leases, owner, include_live=True, allow_missing=advisor is None and not pending.exists())
             release(orca, advisor, db, where)
             # The lease delete proves this session owns the ticket before its card changes.
-            api("leases", {"action": "delete", "role": "coder", **owner}, **where)
+            api("leases", {"action": "delete", "role": "coder", **owner, "log": {"kind": "ended", "text": "finished"}},
+                **where)
         finish_card(lambda field, value: api("cards", {"field": field, "value": value}, **where))
         remote = delete_remote(args.repo, branch, (pull.get("head") or {}).get("sha"))
         remove_work(args.repo, args.issue)

@@ -155,12 +155,12 @@ def review(args, owner):
                                      "checked_at": time()})
     if old is None:
         api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
-                       "session": session, "spawned_by": owner,
+                       "session": session, "spawned_by": owner, "log": {"kind": "reviewer_started", "text": commit[:7]},
                        **(attribution if receipt else {})}, **where)
     else:
         api("leases", {"action": "replace", "role": "reviewer", **{key: old["session"][key] for key in owner},
                        "session": session, "spawned_by": owner, "previously": old["restarts"], "stage": "Reviewing",
-                       "commit": commit, **attribution}, **where)
+                       "commit": commit, "log": {"kind": "reviewer_started", "text": commit[:7]}, **attribution}, **where)
     store.record_check(pending_key, {"checked_at": time()})
     model = started.route.split("/")[1]
     print(f"#{number} reviewer · {model} started for {commit[:7]} ({session['dispatch']})")

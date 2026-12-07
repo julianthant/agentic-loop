@@ -1,5 +1,3 @@
-"""fleet start: the loop's start by hand, on the ticket's tier or on one named route; and the controls' shared setup."""
-
 import json
 import os
 import secrets
@@ -24,8 +22,8 @@ from fleet.orca import Orca
 from fleet.store import open_project
 from fleet.store.accounts import AccountsStore
 
-WAITING = 75  # EX_TEMPFAIL: no free seat on the route; run the command again later
-RELAY_TIMEOUT = 600  # a start makes a worktree and launches an agent, each inside the adapter's own timeout
+WAITING = 75
+RELAY_TIMEOUT = 600
 
 
 class Refused(RuntimeError):
@@ -75,8 +73,6 @@ def route_arg(value):
 
 def relay(args):
     """Rerun this command in a plain terminal: Orca lets no agent's terminal act as the loop's, which a start must."""
-    # The plain terminal has neither this directory nor this environment, so the checkout and tracking travel as arguments.
-    # A verb names in relay_session what the plain terminal cannot see: FLEET_ variables, and files relative to here.
     session = [part for name, flag in getattr(args, "relay_session", ()) if getattr(args, name) is not None
                for part in (flag, str(Path(getattr(args, name)).resolve() if name == "file" else getattr(args, name)))]
     command = [sys.executable, str(Path(sys.argv[0]).resolve()), *sys.argv[1:], *session,
@@ -95,7 +91,10 @@ def guarded(args, action):
             return 1
     try:
         result = action(args, controls(args))
-    except Waiting as waiting:
+    except actions.SignInRefused as error:
+        print(f"fleet {args.verb}: {error}", file=sys.stderr)
+        return 1
+    except (Waiting, actions.AccountHeld) as waiting:
         print(f"fleet {args.verb}: waiting: {waiting}", file=sys.stderr)
         return WAITING
     except (RuntimeError, OSError, ValueError) as error:
@@ -132,11 +131,9 @@ def coder_lease(c, number):
 
 
 def pick(c, tier, kind, *, override=None, replacing=None, hosts=None):
-    """Seat tier's first free route, or only override, on this host or on hosts; a lease being replaced does not hold its seat."""
-    check_accounts(c.accounts, c.machine)  # the pick uses Orca's usage as of now
+    check_accounts(c.accounts, c.machine)
     now = time()
     with open_project(c.project.database) as store:
-        # shortcut: counts this project's leases only; read every served project's when one host runs several.
         seats = [lease for lease in store.list_leases() if (lease.issue, lease.role) != replacing]
     free = [account for account in seatable(configured_usage(c.accounts, c.machine, now=now), c.machine)
             if account.key.host in (hosts or (c.host,))]
@@ -158,8 +155,6 @@ def start(c, number, route=None, host=None):
         raise Refused(f"#{number} already has a coder; use fleet restart")
     if reason := unknown_tier(ticket.tier, c.machine["tiers"]):
         raise Waiting(reason)
-    # A start needs its own claim token, as the loop's do: the card's claim and Orca's request key carry it.
-    # A rerun after a crash reuses the claim on the card, so Orca replays the first worker.
     action = Action("start", number, "coder", 0, ticket.tier)
     seat = actions.claimed_seat(info.agent, configured_usage(c.accounts, c.machine), ticket.tier, c.machine["limits"])
     if seat is None and (claim := actions.read_claim(info.agent)) and reserved_claim(c.accounts, c.project, action, claim[0]):

@@ -181,7 +181,7 @@ class Loop:
                 continue
             account = next((a for a in accounts if a.key == actions.account_key(session)), None)
             life = lease_activity(lease.harness, now)
-            reason = actions.switch_reason(self.orcas[session.host], self.accounts, lease, account, now,
+            reason = actions.switch_reason(self.orcas[session.host], self.accounts, lease, account, now, clock=self.clock,
                                            dead=life == "dead" or (life is None and now - lease.updated_at >= DEAD_AGE))
             if reason:
                 accounts[:] = configured_usage(self.accounts, self.machine, now=now)

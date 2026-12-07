@@ -67,6 +67,7 @@ class ThresholdMoveTests(LoopCase):
     def test_a_resting_session_is_told_once_to_resume_when_its_account_drops_under_the_threshold(self):
         self.usage("acct-plus")
         self.check()
+        self.clock.now += 1
         self.usage("acct-plus", session=50)
         self.assertEqual(self.moves(self.check()), [])
         self.check()

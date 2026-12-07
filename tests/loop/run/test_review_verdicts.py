@@ -1,11 +1,13 @@
+import os
 from dataclasses import replace
 from unittest.mock import patch
 
+from fleet.cli.track import api
 from fleet.loop.decide import Ticket
 from fleet.loop.run.rounds import plan as rounds_plan
 from fleet.store import LeaseSession, open_project
 
-from .support import REPO
+from .support import REPO, ROUTE
 from .test_review_rounds import FINDING, OTHER, ReviewCase
 from .test_rounds import SHA, run
 
@@ -129,3 +131,38 @@ class ReviewVerdictTest(ReviewCase):
         delivered = [call for verb, call in self.orcas["mac"].calls if verb in ("send_mail", "send_text")
                      and "use the saved value" in call.get("body", call.get("text", ""))]
         self.assertEqual({call.get("to", call.get("terminal")) for call in delivered}, {replacement.session.terminal})
+
+    def answered(self, role, dispatch, question):
+        with open_project(self.project.database) as store:
+            store._connection.execute("INSERT INTO questions VALUES (?, 1, ?, ?, 'use the saved value', NULL, 1)",
+                                      (question, role, dispatch))
+            store._connection.commit()
+
+    def replace(self, role, old, new, **fields):
+        with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
+            api("leases", {"action": "replace", "role": role, "dispatch": old.dispatch, "terminal": old.terminal,
+                           "session": new.__dict__, **fields}, repo=REPO, number=1)
+
+    def delivered_to(self):
+        self.check()
+        return {call.get("to", call.get("terminal")) for verb, call in self.orcas["mac"].calls
+                if verb in ("send_mail", "send_text") and "use the saved value" in call.get("body", call.get("text", ""))}
+
+    def test_an_answer_committed_before_reviewer_retirement_reaches_the_successor(self):
+        self.green()
+        old = self.reviewer().session
+        self.answered("reviewer", old.dispatch, "ask:7")
+        new = LeaseSession("ctx_next", "term_next", "mac", "acct-mac", OTHER, "normal")
+        self.replace("reviewer", old, new, stage="Reviewing", commit=SHA, author_route=ROUTE, previously=0)
+        self.assertEqual(self.delivered_to(), {"term_next"})
+
+    def test_an_advisor_replacement_delivers_the_pending_answer_to_the_new_advisor(self):
+        old = LeaseSession("ctx_adv", "term_adv", "mac", "acct-mac", OTHER, "hard")
+        with open_project(self.project.database) as store:
+            store.open_lease(1, "advisor", repository=REPO, stage="Advising", session=old, commit=SHA)
+        self.answered("advisor", old.dispatch, "ask:8")
+        new = LeaseSession("ctx_adv2", "term_adv2", "mac", "acct-mac", OTHER, "hard")
+        self.replace("advisor", old, new, stage="Advising", commit=MOVED)
+        self.assertEqual(self.delivered_to(), {"term_adv2"})
+        [advisor] = [lease for lease in self.leases() if lease.role == "advisor"]
+        self.assertEqual((advisor.session, advisor.commit), (new, MOVED))

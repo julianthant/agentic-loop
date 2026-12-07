@@ -67,6 +67,7 @@ def run(args):
         local.rename_tab(handle, TAB_TITLE)
     except OrcaError as error:
         print(f"fleet loop: could not title the tab: {error}", file=sys.stderr)
+
     def read_machine():
         current = load_machine()
         if (current["accounts"].get("local_host", "local") != local_host

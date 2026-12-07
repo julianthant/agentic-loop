@@ -29,7 +29,9 @@ class MachineReloadTest(LoopCase):
 
     def write_config(self, loop_table, extra=""):
         (self.dir / "config.toml").write_text(
-            '[accounts]\nlocal_host = "mac"\n' + loop_table + extra, encoding="utf-8",
+            '[accounts]\nlocal_host = "mac"\n[accounts.acct-mac]\nagent = "codex"\nhosts = ["mac"]\n'
+            '[tiers]\nnormal = ["codex/gpt-sol/medium"]\n' + loop_table + extra,
+            encoding="utf-8",
         )
 
     def test_check_reloads_pause_keeps_last_good_config_and_recovers(self):
@@ -70,10 +72,19 @@ class MachineReloadTest(LoopCase):
             self.assertNotIn("config_error", resumed)
             self.assertEqual({action["kind"] for action in resumed["actions"]}, {"start", "restart", "prompt"})
 
+            self.write_config("[loop]\npaused = [")
+            self.tracking.rows.append(row(4, body="Branch: task/b"))
+            self.clock.now += 60
+            still_running = loop.check()
+            self.jobs.wait(5)
+            self.assertFalse(still_running["paused"])
+            self.assertTrue(still_running["config_error"])
+            self.assertIn((4, "status", "In Progress"), self.tracking.cards)
+
         with patch("fleet.loop.run.check_accounts") as read_usage:
             self.run_checks(checks)
         self.assertEqual([call.args[1]["limits"] for call in read_usage.call_args_list],
-                         [{}, {"acct-mac": {"sessions": 3}}, {"acct-mac": {"sessions": 3}}, {}])
+                         [{}, {"acct-mac": {"sessions": 3}}, {"acct-mac": {"sessions": 3}}, {}, {}])
 
     def test_cli_pause_remains_active_after_config_unpauses(self):
         self.write_config("[loop]\npaused = true\n")

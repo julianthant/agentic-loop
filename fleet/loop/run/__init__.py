@@ -95,7 +95,7 @@ class Loop:
         project_leases = {}
         for project in self.projects:
             try:
-                with open_project(project.database) as store:
+                with open_project(project.database, accounts=self.machine["accounts"]) as store:
                     store.expire_test_slots(now - DEAD_AGE)
                     project_leases[project.repository] = store.list_leases()
             except StoreError as error:
@@ -266,7 +266,8 @@ class Loop:
                 records.append(self._last_call(project, lease, reason))
         planned = decide(tickets.values(), leases, now)
         closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
-                                        self.orcas, self._down, self._closed_pending, self.log)
+                                        self.orcas, self._down, self._closed_pending, self.log,
+                                        accounts=self.machine["accounts"])
         records += outcomes
         for action in planned:
             if action.issue in switching or action.issue in closed:
@@ -279,9 +280,9 @@ class Loop:
             records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))
         return records, flags
 
-    def _release(self, project, lease):
+    def _release(self, project, lease, accounts):
         with advisor_lock(project.repository, lease.issue):
-            released = release(self.orcas[lease.session.host], project, lease)
+            released = release(self.orcas[lease.session.host], project, lease, accounts=accounts)
         if released:
             with self._results_lock:
                 self._released.append({"repository": project.repository, "issue": lease.issue, "role": lease.role,
@@ -305,7 +306,7 @@ class Loop:
             restart_key = (project.repository, "restart", lease.issue, lease.role, lease.restarts + 1)
             if self.jobs.state(restart_key) == "running":
                 return "waiting: restart in progress"
-            return self._submit(key, partial(self._release, project, lease))
+            return self._submit(key, partial(self._release, project, lease, self.machine["accounts"]))
         if action.kind == "prompt":
             return self._submit(key, partial(actions.prompt, self.orcas[host], project, action, lease))
         seat = dispatch_seat(self.accounts, self.machine, project, action, info, claim, accounts, seats, self.orcas,

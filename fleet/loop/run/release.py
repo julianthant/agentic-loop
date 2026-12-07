@@ -3,11 +3,11 @@ from fleet.orca.advisor import stop_advisor
 from fleet.store import open_project
 
 
-def release(orca, project, lease):
+def release(orca, project, lease, *, accounts=None):
     if lease.role == "reviewer":
         return stop_lease(orca, project.database, lease)
     number = lease.issue
-    with open_project(project.database) as store:
+    with open_project(project.database, accounts=accounts) as store:
         current = {row.role: row for row in store.list_leases() if row.issue == number}
     if lease.role not in current or current[lease.role].session != lease.session:
         return False

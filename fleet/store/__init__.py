@@ -21,8 +21,8 @@ SCHEMA_VERSION = 4
 
 
 @contextmanager
-def open_project(path, *, clock=time):
-    """Open the project store at path with a clock that returns Unix seconds."""
+def open_project(path, *, clock=time, accounts=None):
+    """Open the project store, optionally using an already loaded machine account map."""
     try:
         with closing(sqlite3.connect(path)) as connection:
             connection.row_factory = sqlite3.Row
@@ -48,6 +48,6 @@ def open_project(path, *, clock=time):
                 if version < 4:
                     connection.execute("INSERT OR IGNORE INTO coder_routes SELECT issue, route FROM leases WHERE role = 'coder'")
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            yield ProjectStore(connection, clock)
+            yield ProjectStore(connection, clock, accounts=accounts)
     except sqlite3.Error as error:
         raise StoreError(f"Project database error: {error}") from error

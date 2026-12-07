@@ -153,13 +153,14 @@ class Lease:
 
 
 class ProjectStore:
-    def __init__(self, connection, clock):
+    def __init__(self, connection, clock, *, accounts=None):
         self._connection = connection
         self._clock = clock
+        self._configured_accounts = accounts
 
     @cached_property
     def _accounts(self):
-        return load_machine()["accounts"]
+        return load_machine()["accounts"] if self._configured_accounts is None else self._configured_accounts
 
     def _account_mismatch(self, account, route):
         if not account:

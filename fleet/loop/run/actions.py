@@ -240,7 +240,7 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
         if error.refused or isinstance(error, SignInRefused):
             tracking.write_card(project.repository, action.issue, "agent", None)
         raise
-    with open_project(project.database) as store:
+    with open_project(project.database, accounts=machine["accounts"]) as store:
         try:
             store.open_lease(action.issue, "coder", repository=project.repository, stage="Coding",
                              session=session)
@@ -277,7 +277,7 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
                     raise RuntimeError("the chosen account just reached its limit; the retry picks another")
     session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, lease=lease),
                            run=run, machine=machine, tracking_url=tracking_url)
-    with open_project(project.database) as store:
+    with open_project(project.database, accounts=machine["accounts"]) as store:
         transferred = store.restart_session(lease, session)
         already_accepted = not transferred and any(
             row.issue == lease.issue and row.role == lease.role and row.session == session for row in store.list_leases()

@@ -1,4 +1,4 @@
-from fleet.store import Decision, DecisionsStore
+from fleet.store import Decision, DecisionsStore, open_project
 from tests.loop.run.support import LoopCase, row
 
 
@@ -12,6 +12,10 @@ class QuestionTest(LoopCase):
     def ask(self, sender="ctx_old_1", answer=None):
         self.decisions.add(Decision("msg_q", "question", sender, "#1: Merge?", "#1: Merge?", self.clock.now,
                                     forward_id="msg_fwd", answer=answer))
+
+    def answers(self):
+        with open_project(self.project.database) as store:
+            return store.answers()
 
     def calls(self, method):
         return [fields for name, fields in self.orca.calls if name == method]
@@ -41,11 +45,11 @@ class QuestionTest(LoopCase):
         self.ask(answer="Yes, merge it.")
         self.orca.fail_next("reply", code="dispatch_inactive")
         self.check()
-        self.assertEqual(self.leases()[0].answer, "Yes, merge it.")
+        self.assertEqual(self.answers(), {(1, "coder"): "Yes, merge it."})
         self.check()
         [start] = self.calls("start_worker")
         self.assertIn("Yes, merge it.", start["brief"])
         self.assertIn("fleet track", start["brief"])
         [lease] = self.leases()
-        self.assertEqual((lease.restarts, lease.session.dispatch, lease.answer), (1, "ctx_1", None))
+        self.assertEqual((lease.restarts, lease.session.dispatch, self.answers()), (1, "ctx_1", {}))
         self.assertIn(("stop_worker", {"dispatch": "ctx_old_1", "terminal": "term_old_1"}), self.orca.calls)

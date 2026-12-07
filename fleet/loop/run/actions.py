@@ -241,7 +241,7 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
                         account.key.host, account.key.account, account.key.agent):
                     raise RuntimeError("the chosen account just reached its limit; the retry picks another")
     session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, lease=lease),
-                           run=run, machine=machine, tracking_url=tracking_url, answer=lease.answer)
+                           run=run, machine=machine, tracking_url=tracking_url, answer=lease_answer(project, lease))
     with open_project(project.database, accounts=machine["accounts"]) as store:
         transferred = store.restart_session(lease, session)
         already_accepted = not transferred and any(
@@ -256,6 +256,11 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
         except OrcaError:
             pass
     return session
+
+
+def lease_answer(project, lease):
+    with open_project(project.database) as store:
+        return store.answers().get((lease.issue, lease.role))
 
 
 def screen_stop(orca, lease):

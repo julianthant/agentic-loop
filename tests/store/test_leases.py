@@ -222,14 +222,16 @@ class LeaseStoreTest(unittest.TestCase):
         self.now = 1700
         self.assertEqual(self.store.question_answered("start", None), 2)
         coder, reviewer = self.store.list_leases()
-        self.assertEqual((coder.updated_at, coder.prompted_at, coder.answer), (1700, None, None))
+        self.assertEqual((coder.updated_at, coder.prompted_at, self.store.answers()), (1700, None, {}))
         self.assertEqual(self.store.question_answered("dispatch:other", "Yes"), 0)
         self.now = 1800
         self.assertEqual(self.store.question_answered("dispatch:start", "Merge the base."), 2)
         coder, _ = self.store.list_leases()
-        self.assertEqual((coder.updated_at, coder.answer), (1700, "Merge the base."))
+        self.assertEqual(coder.updated_at, 1700)
+        self.assertEqual(self.store.answers(), {(42, "coder"): "Merge the base.", (42, "reviewer"): "Merge the base."})
         self.assertTrue(self.store.restart_session(coder, replace(self.session, dispatch="next")))
-        self.assertIsNone(self.store.list_leases()[0].answer)
+        self.store.delete_lease(42, "reviewer")
+        self.assertEqual(self.store.answers(), {})
 
     def test_stage_prompt_restarts_and_replacement_preserve_times(self):
         self.add_lease()

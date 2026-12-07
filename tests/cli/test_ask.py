@@ -54,7 +54,7 @@ class AskCommandTest(unittest.TestCase):
         env = {"FLEET_DB": database, "FLEET_ISSUE": "13", "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": "ctx_one"}
         code, out, err = self.invoke(Runner(ok({"messageId": "msg_1"})), "Merge?", **env)
         self.assertEqual((code, err), (0, ""))
-        self.assertIn("keep this session", json.loads(out)["next"])
+        self.assertIn("Keep this session", json.loads(out)["next"])
         with open_project(database) as store:
             [lease] = store.list_leases()
         self.assertGreater(lease.updated_at, 1000)

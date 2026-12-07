@@ -89,7 +89,7 @@ class Loop:
         for host, orca in self.orcas.items():
             self.jobs.submit(("ping", host), partial(self._ping, host, orca))
         self.read_usage()
-        self._waiting = waiting_sessions(self.accounts.path, self.log)
+        self._waiting, self._answered = waiting_sessions(self.accounts.path, self.log), {}
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), mail_job(self.orcas[self.local_host], self.accounts.path, self.log, self.projects))
         project_leases = {}
@@ -98,6 +98,7 @@ class Loop:
                 with open_project(project.database, accounts=self.machine["accounts"]) as store:
                     store.expire_test_slots(now - DEAD_AGE)
                     project_leases[project.repository] = store.list_leases()
+                    self._answered[project.repository] = {issue for issue, role in store.answers() if role == "coder"}
             except StoreError as error:
                 self.log(f"fleet loop: {project.repository}: {error}")
         seats = [lease for leases in project_leases.values() for lease in leases]
@@ -264,7 +265,7 @@ class Loop:
                 records.append(self._move(project, lease, info, reason, seats, accounts, now))
             if info and (reason := last_calls.get((lease.repository, lease.issue, lease.role))):
                 records.append(self._last_call(project, lease, reason))
-        planned = decide(tickets.values(), leases, now, self._waiting)
+        planned = decide(tickets.values(), leases, now, self._waiting, self._answered.get(project.repository, set()))
         closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
                                         self.orcas, self._down, self._closed_pending, self.log,
                                         accounts=self.machine["accounts"])

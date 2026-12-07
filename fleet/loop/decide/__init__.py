@@ -36,7 +36,7 @@ class Action:
         return (self.issue, self.role, self.attempt)
 
 
-def decide(tickets, leases, now, waiting=frozenset()):
+def decide(tickets, leases, now, waiting=frozenset(), answered=frozenset()):
     tickets = list(tickets)
     closed = {ticket.issue for ticket in tickets if not ticket.open}
     actions = [_release_action(lease) for role in ("advisor", "reviewer", "coder")
@@ -51,7 +51,7 @@ def decide(tickets, leases, now, waiting=frozenset()):
     closing_advisors = {lease.issue for lease in advisors_to_release}
     actions += [_release_action(lease) for lease in advisors_to_release]
     actions += [action for lease in coders if lease.issue not in closing_advisors
-                if (action := _coder_action(open_tickets[lease.issue], lease, now, waiting))]
+                if (action := _coder_action(open_tickets[lease.issue], lease, now, waiting, answered))]
     taken = live | {lease.issue for lease in coders}
     for issue, ticket in sorted(open_tickets.items()):
         if _ready(ticket, taken, busy_files):
@@ -75,12 +75,12 @@ def held_or_nonwork(ticket):
     return ticket.type not in TICKET_TYPES or HOLD_LABEL in ticket.labels or ticket.agent_state == HOLD_STATE
 
 
-def _coder_action(ticket, lease, now, waiting):
+def _coder_action(ticket, lease, now, waiting, answered):
     age = now - lease.updated_at
     tier = lease.session.tier
     if held_or_nonwork(ticket):
         return _release_action(lease)
-    if lease.answer is not None:
+    if lease.issue in answered:
         return Action("restart", lease.issue, lease.role, lease.restarts + 1, tier)
     if _waiting(lease, waiting):
         return None

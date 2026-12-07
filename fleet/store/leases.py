@@ -4,7 +4,7 @@ from dataclasses import astuple, dataclass, field
 from functools import cached_property
 
 from fleet.config.machine import load_machine
-from fleet.store.questions import QuestionLeases
+from .questions import QuestionLeases
 
 
 CREATE_LEASES = """
@@ -151,7 +151,6 @@ class Lease:
     escalated_at: float | None = None
     tier_started_at: float | None = None
     coder_routes: list[str] = field(default_factory=list)
-    answer: str | None = None
 
     @property
     def coder_models(self):
@@ -288,7 +287,7 @@ class ProjectStore(QuestionLeases):
         with self._connection:
             result = self._connection.execute(
                 """UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?,
-                       restarts = restarts + 1, updated_at = ?, prompted_at = NULL, answer = NULL
+                       restarts = restarts + 1, updated_at = ?, prompted_at = NULL
                    WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ? AND restarts = ?""",
                 (*astuple(session), self._clock(), lease.issue, lease.role, lease.session.dispatch,
                  lease.session.terminal, lease.restarts),

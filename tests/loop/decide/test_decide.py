@@ -1,5 +1,4 @@
 import unittest
-from dataclasses import replace
 
 from fleet.loop.decide import Action, Ticket, decide
 from fleet.store import Lease, LeaseSession
@@ -115,10 +114,12 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(other, [Action("restart", 1, "coder", 1, "normal")])
 
     def test_an_answer_for_an_ended_session_restarts_it_at_once(self):
-        answered = replace(lease(age=MINUTE), answer="Merge the base.")
-        self.assertActions([ticket(card="Coding")], [answered], [Action("restart", 1, "coder", 1, "normal")])
-        self.assertActions([ticket(card="Coding", agent_state="Needs you")], [answered],
-                           [Action("release", 1, "coder", 0, "normal")])
+        fresh = [lease(age=MINUTE)]
+        restart = [Action("restart", 1, "coder", 1, "normal")]
+        self.assertEqual(decide([ticket(card="Coding")], fresh, NOW, {SESSION.dispatch}, {1}), restart)
+        self.assertEqual(decide([ticket(card="Coding")], fresh, NOW, frozenset(), {2}), [])
+        held = decide([ticket(card="Coding", agent_state="Needs you")], fresh, NOW, frozenset(), {1})
+        self.assertEqual(held, [Action("release", 1, "coder", 0, "normal")])
 
     def test_restarts_never_change_the_tier(self):
         dead = 15 * MINUTE

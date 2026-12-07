@@ -96,6 +96,7 @@ class Loop:
         self.read_usage()
         self.jobs.submit(("seats",), partial(reconcile, self.orcas, self.accounts, self.machine["accounts"], self._down()))
         self._waiting, self._answered, self._linked = set(waiting_sessions(self.accounts.path, self.log)), {}, {}
+        self._reviewer_answers = {}
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), mail_job(self.orcas[self.local_host], self.accounts.path, self.log, self.projects))
         self.jobs.submit(("late answers",), partial(relay_late_answers, self.projects, self.orcas, self.log,
@@ -108,6 +109,9 @@ class Loop:
                     project_leases[project.repository] = store.list_leases()
                     move_requests.update(store.move_requests())
                     self._answered[project.repository] = {issue for issue, role in store.answered_leases() if role == "coder"}
+                    reviewers = {issue for issue, role in store.answered_leases() if role == "reviewer"}
+                    self._reviewer_answers[project.repository] = (
+                        reviewers, {issue for issue in reviewers if store.recoverable_hold(issue)})
                     self._linked[project.repository] = frozenset(store.question_holds())
                     self._waiting |= store.waiting_dispatches()
             except StoreError as error:
@@ -236,7 +240,8 @@ class Loop:
             self.log(f"fleet loop: {project.repository}: {error}")
             return [], []
         active = [lease for lease in leases if lease.issue not in states or states[lease.issue].state == "coding"]
-        pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now)
+        pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now,
+                                                           *self._reviewer_answers.get(project.repository, ((), ())))
         try:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
                                    self.orcas if not self.paused else {}, self.progress_window, self._admit)

@@ -28,29 +28,39 @@ class ReviewVerdictTest(ReviewCase):
     def test_branch_moved_after_handoff_routes_no_push(self):
         self.green()
         self.remote_head.return_value = MOVED
-        self.assertEqual(self.verdict("PUSH"), {"verdict": "PUSH", "routed": False})
-        self.assertEqual(self.ticket().state, "reviewing")
+        self.assertTrue(self.verdict("PUSH")["accepted"])
+        result = self.check()
+        self.assertEqual((self.ticket().state, self.leases()), ("reviewing", []))
+        self.assertIn("moved from the handed-off", self.ticket().blocked)
+        self.assertIn("moved from the handed-off", self.check()["decisions"][0]["reason"])
+        self.assertIsNotNone(result)
 
     def test_branch_moved_before_launch_starts_no_reviewer_and_raises_a_decision(self):
-        self.tracking.branch_heads = {"task/a": MOVED}
-        self.green()
-        result = self.check()
+        self.push()
+        self.remote_head.return_value = MOVED
+        self.runs(run(conclusion="success"))
+        for _ in range(3):
+            result = self.check()
         self.assertEqual((self.reviewers(), self.leases()), ([], []))
         self.assertIn("moved from the handed-off", result["decisions"][0]["reason"])
 
     def test_conflicting_replay_keeps_the_first_verdict(self):
         self.green()
         lease = self.reviewer()
-        self.assertTrue(self.verdict("FIX")["routed"])
-        self.assertEqual(self.verdict("PUSH", lease=lease), {"verdict": "FIX", "routed": False})
+        first = self.verdict("FIX")
+        self.assertEqual(self.verdict("PUSH", lease=lease), first)
+        self.check()
         self.assertEqual([tuple(row) for row in self.recorded()], [(SHA, "FIX", FINDING)])
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
+        [(_, posted)] = [call.args[1:] for call in self.comment.call_args_list]
+        self.assertTrue(posted.startswith(f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}"))
 
     def test_replay_after_a_lost_response_returns_the_recorded_verdict(self):
         self.green()
         lease = self.reviewer()
-        self.assertTrue(self.verdict("FIX")["routed"])
-        self.assertEqual(self.verdict("FIX", lease=lease), {"verdict": "FIX", "routed": False})
+        first = self.verdict("FIX")
+        self.assertEqual(self.verdict("FIX", lease=lease), first)
+        self.check()
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
 
     def test_legacy_verdict_recorded_before_handoff_is_consumed_at_green(self):
@@ -153,7 +163,10 @@ class ReviewVerdictTest(ReviewCase):
         old = self.reviewer().session
         self.answered("reviewer", old.dispatch, "ask:7")
         new = LeaseSession("ctx_next", "term_next", "mac", "acct-mac", OTHER, "normal")
-        self.replace("reviewer", old, new, stage="Reviewing", commit=SHA, author_route=ROUTE, previously=0)
+        with open_project(self.project.database) as store:
+            store.claim_loop_review(self.ticket(), "fleet:replace", old)
+        self.replace("reviewer", old, new, stage="Reviewing", commit=SHA, author_route=ROUTE, previously=0,
+                     attempt="fleet:replace")
         self.assertEqual(self.delivered_to(), {"term_next"})
 
     def test_an_advisor_replacement_delivers_the_pending_answer_to_the_new_advisor(self):

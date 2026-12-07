@@ -1,5 +1,7 @@
 from unittest.mock import patch
 
+from fleet.orca import OrcaError
+
 from tests.cli.test_advise import AdviseCase
 from tests.cli.test_review import SHA, CommandCase
 
@@ -63,3 +65,35 @@ class AdvisorRetirementTest(AdviseCase):
 
     def test_a_replace_committed_with_a_lost_response_finishes_on_retry(self):
         self.retry_after(commit_first=True)
+
+    def test_a_lost_start_reply_keeps_the_new_checkout_and_the_retry_binds_the_same_worker(self):
+        self.ask("first")
+        self.tracking.lease("advisor")["updated_at"] = 0
+        start, lost = self.orca.start_worker, []
+
+        def reply_lost(**launch):
+            started = start(**launch)
+            if not lost:
+                lost.append(started)
+                raise OrcaError("start_worker failed", "outcome_unknown")
+            return started
+        with patch.object(self.orca, "start_worker", side_effect=reply_lost):
+            self.assertNotEqual(self.ask("second")[0], 0)
+            (self.checkout / "advisor-notes.txt").write_text("work in progress", encoding="utf-8")
+            code, output = self.ask("second")
+        self.assertEqual(code, 0, output)
+        self.assertTrue((self.checkout / "advisor-notes.txt").is_file())
+        self.assertEqual(len({entry["request"] for entry in self.orca.starts}), 2)
+        self.assertEqual(self.tracking.lease("advisor")["session"]["dispatch"], lost[0]["dispatch"])
+
+    def test_a_committed_replacement_retried_with_another_reason_reports_no_success(self):
+        self.ask("first")
+        self.tracking.lease("advisor")["updated_at"] = 0
+        with self.flaky_replace(commit_first=True):
+            self.assertNotEqual(self.ask("second")[0], 0)
+        (self.checkout / "advisor-notes.txt").write_text("work in progress", encoding="utf-8")
+        code, output = self.ask("third")
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("rerun the pending Escalation", output)
+        self.assertTrue((self.checkout / "advisor-notes.txt").is_file())
+        self.assertEqual(self.tracking.lease("advisor")["session"]["dispatch"], "ctx_reviewer2")

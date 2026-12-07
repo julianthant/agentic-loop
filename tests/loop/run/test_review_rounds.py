@@ -4,7 +4,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import MagicMock, patch
 
 from fleet.cli import main
-from fleet.cli.track import TrackingError, api
+from fleet.cli.track import api
 from fleet.store import LeaseSession, open_project
 
 from .support import MACHINE, REPO, ROUTE
@@ -20,6 +20,8 @@ class ReviewCase(RoundCase):
         super().setUp()
         self.loop.machine = {**MACHINE, "tiers": {**MACHINE["tiers"], "normal": [ROUTE, OTHER]}}
         self.tracking.branch_heads = {"task/a": SHA}
+        self.comment = self.enterContext(patch("fleet.github.client.GitHub.comment",
+                                               return_value="https://github.test/c/verdict"))
 
     def green(self):
         self.push()
@@ -66,6 +68,13 @@ class ReviewCase(RoundCase):
         return code, output.getvalue(), github, orca
 
 
+    def claim(self, owner=("ctx_old_1", "term_old_1"), request="fleet:coder-review", commit=SHA, action="claim"):
+        body = {"commit": commit} if action == "claim" else {}
+        with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
+            return api("leases", {"action": action, "role": "coder", "dispatch": owner[0], "terminal": owner[1],
+                                  "request": request, **body}, repo=REPO, number=1)
+
+
 class ReviewRoundsTest(ReviewCase):
     def test_green_head_starts_exactly_one_reviewer_on_another_model(self):
         self.green()
@@ -79,7 +88,7 @@ class ReviewRoundsTest(ReviewCase):
 
     def test_fix_starts_one_coder_round_carrying_the_findings(self):
         self.green()
-        self.assertTrue(self.verdict("FIX")["routed"])
+        self.assertTrue(self.verdict("FIX")["accepted"])
         for _ in range(3):
             self.check()
         [started] = self.coders()
@@ -92,25 +101,20 @@ class ReviewRoundsTest(ReviewCase):
 
     def test_push_sets_push_and_starts_nothing(self):
         self.green()
-        self.assertTrue(self.verdict("PUSH")["routed"])
+        self.assertTrue(self.verdict("PUSH")["accepted"])
         for _ in range(3):
             self.check()
         self.assertEqual((self.ticket().state, self.leases(), len(self.starts())), ("push", [], 1))
 
     def test_stale_sha_verdict_is_recorded_and_routes_nothing(self):
         self.green()
-        self.assertEqual(self.verdict("FIX", STALE), {"verdict": "FIX", "routed": False})
+        self.assertEqual(self.verdict("FIX", STALE), {"accepted": False, "verdict": "FIX", "sha": STALE, "reviewed": SHA})
         self.check()
-        self.assertEqual([tuple(row) for row in self.recorded()], [(STALE, "FIX", FINDING)])
+        self.assertEqual(self.recorded(), [])
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds, self.coders()), ("reviewing", 0, []))
 
-    def claim(self, owner=("ctx_old_1", "term_old_1")):
-        with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
-            return api("leases", {"action": "claim", "role": "coder", "dispatch": owner[0], "terminal": owner[1],
-                                  "commit": SHA}, repo=REPO, number=1)
-
     def test_a_coder_review_claim_blocks_the_handoff_so_the_loop_never_seats(self):
-        self.claim()
+        self.assertTrue(self.claim()["admitted"])
         self.progress.write_text(SHA, encoding="utf-8")
         code, output = self.invoke("--pushed", SHA)
         self.assertEqual(code, 1, output)
@@ -125,8 +129,9 @@ class ReviewRoundsTest(ReviewCase):
         session = LeaseSession("ctx_late", "term_late", "mac", "acct-mac", ROUTE, "normal")
         with open_project(self.project.database) as store:
             store.open_lease(1, "coder", repository=REPO, stage="Reviewing", session=session)
-        with self.assertRaisesRegex(TrackingError, "already claimed"):
-            self.claim(("ctx_late", "term_late"))
+        reply = self.claim(("ctx_late", "term_late"))
+        self.assertEqual((reply["admitted"], reply["attempt"]["owner"], reply["attempt"]["phase"]),
+                         (False, "loop", "bound"))
         self.assertEqual(len(self.reviewers()), 1)
 
     def test_third_fix_round_raises_needs_a_decision(self):
@@ -151,15 +156,17 @@ class ReviewRoundsTest(ReviewCase):
         orca.return_value.close_terminal.assert_called_once_with(terminal)
         orca.return_value.send_text.assert_not_called()
         self.assertEqual([tuple(row) for row in self.recorded()], [(SHA, "FIX", FINDING)])
-        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
         self.assertEqual([(lease.role, lease.stage) for lease in self.leases()], [("reviewer", "Verdict")])
         self.check()
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
         self.assertEqual((self.leases(), self.coders()), ([], []))
+        self.comment.assert_not_called()
 
     def test_repeated_verdict_for_the_same_sha_records_and_routes_once(self):
         self.green()
         lease = self.reviewer()
-        self.assertTrue(self.verdict("FIX")["routed"])
-        self.assertEqual(self.verdict("FIX", lease=lease), {"verdict": "FIX", "routed": False})
+        first = self.verdict("FIX")
+        self.assertEqual(self.verdict("FIX", lease=lease), first)
+        self.check()
         self.assertEqual([tuple(row) for row in self.recorded()], [(SHA, "FIX", FINDING)])
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))

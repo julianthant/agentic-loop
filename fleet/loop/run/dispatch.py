@@ -34,7 +34,7 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, ro
         return loop._submit(key, partial(loop._admit, project, lease, lambda _: interrupt(
             loop.orcas[host], project, lease, loop.clock, loop.machine["accounts"])))
     if action.kind == "review" and info.kind.casefold() == "ui":
-        return loop._submit(key, partial(reviews.clear_ui, project, round_state))
+        return loop._submit(key, partial(reviews.clear_ui, loop, project, round_state))
     dead = lease if action.kind == "review" else None
     request = rounds.request_key(round_state, dead and dead.session.dispatch) if round_state else None
     saved = actions.saved_seat(loop.accounts, request) if round_state else None

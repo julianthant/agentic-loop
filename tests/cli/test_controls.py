@@ -12,6 +12,7 @@ from fleet.loop.run.actions import read_claim
 from fleet.orca.fake import FakeOrca
 from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
+from fleet.tracking.api import Project, Tracking
 from tests.loop.run.support import FakeTracking, row
 
 REPO = "example-org/example-app"
@@ -66,6 +67,8 @@ class ControlsTest(unittest.TestCase):
             {AccountKey("mac", agent, f"acct-{agent}"): UsageReading(time(), ()) for agent in ("codex", "claude")},
             now=time())
         self.database = self.root / "roadmap" / "project.sqlite3"
+        self.database.parent.mkdir()
+        Tracking({REPO: Project(self.database)}, None, accounts_database=self.accounts.path)
         self.orca = FakeOrca()
         self.tracking = FakeTracking([row(7), row(8, body="Tier: hard\nKind: backend\nBranch: task/b")])
         self.enterContext(patch.dict("os.environ", {"FLEET_CONFIG_DIR": str(config), "ORCA_AGENT_LAUNCH_TOKEN": ""}))

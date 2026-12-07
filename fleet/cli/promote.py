@@ -9,7 +9,7 @@ from fleet.cli.track import TrackingError, api
 from fleet.config.machine import config_dir, load_machine
 from fleet.github.client import GitHub
 from fleet.loop.escalation import AFTER_ADVICE, escalations, evidence, trusted
-from fleet.loop.run.actions import Seat, launch_worker, worker_request, worker_start_key
+from fleet.loop.run.actions import Seat, launch_worker, stop_reserved_worker, worker_request, worker_start_key
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import read_ticket, ticket_kind
@@ -107,7 +107,7 @@ def handoff(args, owner, issue, coder, *, locked=False):
         live = next((row["session"] for row in api("leases", **where) if row["role"] == "coder"), None)
         if live != asdict(started):
             if live != coder["session"]:
-                orca.stop_worker(started.dispatch, terminal=started.terminal)
+                stop_reserved_worker(orca, accounts, key, started.dispatch, started.terminal)
             raise
     api("cards", {"field": "agent", "value": started.route}, **where)
     print(f"#{number} handed off to its hard-tier coder", flush=True)

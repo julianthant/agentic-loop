@@ -153,13 +153,14 @@ def start_reviewer(orca, store, machine, seat, *, request, **launch):
     issued = worker_request(store, request)
     saved = store.check_state(worker_start_key(issued))["result"]
     if saved and settled_worker_start(orca, retry_id(issued)):
-        note_worker_refusal(store, request)
+        note_worker_refusal(store, request, issued)
     try:
         return launch_worker(orca, store, machine, seat, request=request, **launch)
     except OrcaError as error:
-        if error.code != "request_mismatch" or not settled_worker_start(orca, retry_id(worker_request(store, request))):
+        failed = getattr(error, "fleet_issued", None)
+        if error.code != "request_mismatch" or not failed or not settled_worker_start(orca, retry_id(failed)):
             raise
-        note_worker_refusal(store, request)
+        note_worker_refusal(store, request, failed)
         return launch_worker(orca, store, machine, seat, request=request, **launch)
 
 

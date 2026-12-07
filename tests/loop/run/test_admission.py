@@ -164,6 +164,17 @@ class SeatRaceTest(LoopCase):
     def test_a_confirmed_reviewer_stop_frees_exactly_one_retry_seat(self):
         self.confirm_reviewer_stop([True])
 
+    def test_a_closed_lease_frees_a_seat_even_if_no_admission_saw_it_live(self):
+        self.tracking.rows = []
+        self.check()
+        orca = self.orcas["mac"]
+        session = self.launch(1)
+        with open_project(self.project.database) as store:
+            store.open_lease(1, "coder", repository=self.project.repository, stage="Coding", session=session)
+            orca.stop_worker(session.dispatch, terminal=session.terminal)
+            store.delete_lease(1, "coder")
+        self.assertNotEqual(self.launch(2).dispatch, session.dispatch)
+
     def test_request_mismatch_with_a_confirmed_stop_frees_exactly_one_retry_seat(self):
         self.confirm_reviewer_stop([False, True])
 

@@ -16,7 +16,7 @@ from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
 from fleet.loop.escalation import NEXT_TIER, escalations, trusted
-from fleet.loop.run.actions import Seat, launch_worker, worker_request, worker_start_key
+from fleet.loop.run.actions import Seat, launch_worker, note_worker_refusal, worker_request, worker_start_key
 from fleet.loop.run.advisor import advisor_lock, advisor_paths, read_pending, release_advisor, save_pending
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
@@ -113,6 +113,7 @@ def advise(args, owner):
     session = pending and pending.get("session")
     if session and session["route"].split("/")[1] in excluded_models:
         stop_advisor(Orca(timeout=10), session["dispatch"], session["terminal"])
+        note_worker_refusal(store, pending["key"], worker_request(store, pending["key"]), dispatch=session["dispatch"])
         session = None
         del pending["session"]
         pending["key"] = advisor_key(repo, number)

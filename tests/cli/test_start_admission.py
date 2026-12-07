@@ -1,7 +1,9 @@
 import unittest
+from time import time
 
 from fleet.loop.run.actions import Seat, claim_text, worker_start_key
 from fleet.store import LeaseSession, open_project
+from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 from fleet.tracking.api import Project, Tracking
 from tests.cli import test_controls as controls
 
@@ -46,7 +48,12 @@ class StartAdmissionTest(unittest.TestCase):
 
     def test_an_unissued_claim_dispatches_the_effective_route_and_counts_its_family(self):
         with (self.config / "config.toml").open("a", encoding="utf-8") as config:
-            config.write('acct-claude = { sessions = { opus = 0, sonnet = 1 }, opus_as = "sonnet/medium" }\n')
+            config.write('acct-claude = { sessions = { claude = 1 }, opus_as = "sonnet/medium", '
+                         'model_stop = { opus = { session = 0 } } }\n')
+        self.accounts.record_pass(
+            {AccountKey("mac", "claude", "acct-claude"): UsageReading(time(), (UsageWindow("session", 1, None),))},
+            now=time(),
+        )
         self.claim(7, "acct-claude", controls.OPUS)
         code, _, err = self.fleet("start", "7")
         self.assertEqual((code, err), (0, ""))

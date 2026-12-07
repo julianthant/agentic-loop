@@ -75,8 +75,7 @@ class AccountUsage:
 
 
 _ADDED_COLUMNS = {
-    "quota_held_at": "REAL", "sign_in_held_at": "REAL", "unreachable_at": "REAL", "confirmed_at": "REAL",
-    "failure": "TEXT",
+    "quota_held_at": "REAL", "sign_in_held_at": "REAL", "unreachable_at": "REAL", "confirmed_at": "REAL", "failure": "TEXT",
 }
 
 
@@ -211,10 +210,10 @@ class AccountsStore:
             connection.execute("INSERT OR REPLACE INTO account_check VALUES (1, ?)", (now,))
             return True
 
-    def admit(self, request, record, key, route, *, now, **admission):
-        with self._connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            _create_checks(connection)
+    def admit(self, request, record, key, route, *, now, base, issued, **admission):
+        with self._check_state(write=True) as connection:
+            if seats.issued_request(base, self._check_row(connection, seats.refusal_kind(base))["result"]) != issued:
+                return None, seats.RETIRED
             if (prior := self._check_row(connection, request)["result"]) is not None:
                 return prior, None
             row = connection.execute("SELECT * FROM accounts WHERE (host, agent, account) = (?, ?, ?)", astuple(key)).fetchone()
@@ -224,20 +223,21 @@ class AccountsStore:
             return None, reason
 
     def reservations(self, change, *args):
-        with self._connect() as connection:
+        with self._check_state(write=True) as connection:
             seats.create(connection)
             return change(connection, *args)
 
+    def retire_start(self, request, issued, key, now, dispatch=None):
+        with self._check_state(write=True) as connection:
+            seats.retire(connection, request, issued, key, now, dispatch,
+                         read_check=self._check_row, write_check=_write_check)
+
     def record_quota_hold(self, key, *, resets_at, now=None):
         with self._connect() as connection:
-            updated = connection.execute(
-                """
-                UPDATE accounts SET quota_until = MAX(COALESCE(quota_until, ?), ?), quota_held_at = ?
-                WHERE (host, agent, account) = (?, ?, ?)
-                """,
-                (resets_at, resets_at, time() if now is None else now, *astuple(key)),
-            )
-            return updated.rowcount == 1
+            return connection.execute(
+                """UPDATE accounts SET quota_until = MAX(COALESCE(quota_until, ?), ?), quota_held_at = ?
+                   WHERE (host, agent, account) = (?, ?, ?)""",
+                (resets_at, resets_at, time() if now is None else now, *astuple(key))).rowcount == 1
 
     def list_accounts(self, *, now=None):
         now = time() if now is None else now

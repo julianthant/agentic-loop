@@ -182,7 +182,8 @@ class OrcaUsageTest(TestCase):
             },
         }
         machine = {"accounts": {"local_host": "this-machine"}}
-        self.assertEqual({}, OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine"))
+        self.assertEqual({("antigravity", "acct-a"): UsageFailure("error")},
+                         OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine"))
 
     def test_idle_claude_account_keeps_its_last_windows_and_other_errors_fail(self):
         def idle(failure_kind, provider="claude"):

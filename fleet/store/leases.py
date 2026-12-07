@@ -1,6 +1,6 @@
 import json
 from contextlib import contextmanager
-from dataclasses import astuple
+from dataclasses import astuple, replace
 from functools import cached_property
 
 from fleet.config.machine import load_machine
@@ -80,10 +80,6 @@ class ProjectStore:
     def _write_event(self, issue, role, session, log):
         if log is not None:
             events.write(self._connection, self._clock(), issue, role, session, log)
-
-    def record_event(self, issue, role, session, log):
-        with self._transaction():
-            self._write_event(issue, role, session, log)
 
     def open_lease(self, issue, role, *, repository, stage, session, commit=None, spawned_by=None, managed=False,
                    log=None):
@@ -176,6 +172,7 @@ class ProjectStore:
 
     def replace_session(self, issue, role, session, *, previously=None, spawned_by=None, log=None):
         self._validate_account(session)
+        kind = log if log is None or isinstance(log, str) else log[0]
         with self._transaction(immediate=True):
             current = self._session(issue, role)
             if current is None:
@@ -185,11 +182,12 @@ class ProjectStore:
                     return False
                 if current != previously:
                     raise SessionMismatch(f"Current session does not own the lease for issue {issue} ({role}).")
-                if previously.dispatch != session.dispatch:
-                    move = self._connection.execute("DELETE FROM move_requests WHERE dispatch = ? RETURNING reason",
-                                                    (previously.dispatch,)).fetchone()
-                    if move is not None and log is not None and events.checked(log)[0] == "handed_off":
-                        log = ("moved", move["reason"])
+                if kind == "handed_off" and previously.dispatch != session.dispatch:
+                    move = self._connection.execute(
+                        "SELECT text FROM event_intents WHERE dispatch = ? AND kind = 'moved'",
+                        (previously.dispatch,)).fetchone()
+                    if move is not None:
+                        log = ("moved", move["text"])
             if spawned_by is not None:
                 self._record_spawned(issue, session, spawned_by)
             self._connection.execute(
@@ -197,7 +195,7 @@ class ProjectStore:
                 "harness = NULL, tier_started_at = CASE WHEN tier != ? THEN ? ELSE tier_started_at END "
                 "WHERE issue = ? AND role = ?",
                 (*astuple(session), session.tier, self._clock(), issue, role))
-            if previously is not None and current.dispatch == session.dispatch and log and events.checked(log)[0] == "rerouted":
+            if previously is not None and current.dispatch == session.dispatch and kind == "rerouted":
                 _, reason = events.checked(log)
                 route = session.route if current.route != session.route else None
                 self._connection.execute("INSERT OR REPLACE INTO event_intents VALUES (?, 'rerouted', ?, ?)",
@@ -213,17 +211,26 @@ class ProjectStore:
     def _session(self, issue, role):
         row = self._connection.execute("SELECT dispatch, terminal, host, account, route, tier FROM leases "
                                        "WHERE issue = ? AND role = ?", (issue, role)).fetchone()
-        return None if row is None else LeaseSession(*row)
+        if row is None:
+            return None
+        session = LeaseSession(*row)
+        return replace(session, account="") if self._account_mismatch(session.account, session.route) else session
 
     def request_move(self, lease, reason):
         with self._transaction():
-            self._connection.execute(
-                "INSERT INTO move_requests VALUES (?, ?, ?, ?) ON CONFLICT (dispatch) DO UPDATE SET reason = excluded.reason",
-                (lease.session.dispatch, lease.issue, lease.role, reason))
+            return self._connection.execute(
+                """INSERT INTO event_intents (dispatch, kind, text)
+                   SELECT dispatch, 'moved', ? FROM leases WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?
+                   ON CONFLICT (dispatch, kind) DO UPDATE SET text = excluded.text""",
+                (reason, lease.issue, lease.role, lease.session.dispatch, lease.session.terminal)).rowcount == 1
+
+    def move_requests(self):
+        return dict(self._connection.execute("SELECT dispatch, text FROM event_intents WHERE kind = 'moved'"))
 
     def forget_move(self, dispatch):
         with self._transaction():
-            self._connection.execute("DELETE FROM move_requests WHERE dispatch = ?", (dispatch,))
+            return self._connection.execute("DELETE FROM event_intents WHERE dispatch = ? AND kind = 'moved'",
+                                            (dispatch,)).rowcount == 1
 
     def record_escalation(self, issue, number, reason):
         self._connection.execute(
@@ -278,7 +285,7 @@ class ProjectStore:
                  lease.session.terminal, lease.restarts),
             )
             if result.rowcount == 1:
-                if log == "restarted" and reroute and reroute["route"] in (None, session.route):
+                if log == "restarted" and reroute and session.tier == lease.session.tier and reroute["route"] in (None, session.route):
                     log = ("rerouted", reroute["text"])
                 self._write_event(lease.issue, lease.role, session, log)
             return result.rowcount == 1

@@ -35,16 +35,19 @@ class EventLogTest(unittest.TestCase):
         lease, = self.store.list_leases()
         third = replace(moved, dispatch="three", terminal="pane-three")
         self.assertTrue(self.store.restart_session(lease, third, log="restarted"))
-        self.store.promote_coder(7, replace(third, dispatch="four", tier="hard"), 1, "stuck", log="handed_off")
-        self.store.record_event(7, "coder", third, ("moved", "5-hour 90%"))
+        fourth = replace(third, dispatch="four", tier="hard")
+        self.store.promote_coder(7, fourth, 1, "stuck", log="handed_off")
+        [lease] = self.store.list_leases()
+        self.store.request_move(lease, "5-hour 90%")
+        self.store.replace_session(7, "coder", replace(fourth, dispatch="five"), previously=fourth, log="handed_off")
         self.assertTrue(self.store.delete_lease(7, "coder", log="ended"))
         self.assertEqual(logged(self.database), [
             (7, "coder", "started", "claude/opus/medium", "seat-one", "one", ""),
             (7, "coder", "handed_off", "claude/opus/medium", "seat-two", "two", "from seat-one"),
             (7, "coder", "restarted", "claude/opus/medium", "seat-two", "three", ""),
             (7, "coder", "handed_off", "claude/opus/medium", "seat-two", "four", ""),
-            (7, "coder", "moved", "claude/opus/medium", "seat-two", "three", "5-hour 90%"),
-            (7, "coder", "ended", "claude/opus/medium", "seat-two", "four", ""),
+            (7, "coder", "moved", "claude/opus/medium", "seat-two", "five", "5-hour 90%"),
+            (7, "coder", "ended", "claude/opus/medium", "seat-two", "five", ""),
         ])
 
     def test_refused_writes_log_nothing(self):
@@ -57,7 +60,7 @@ class EventLogTest(unittest.TestCase):
         self.assertFalse(self.store.delete_lease(7, "reviewer", log="verdict_posted"))
         self.assertFalse(self.store.delete_lease(7, "coder", session=replace(self.session, dispatch="x"), log="released"))
         with self.assertRaises(ValueError):
-            self.store.record_event(7, "coder", self.session, "prompted")
+            self.open(8, log="prompted")
         self.assertEqual([row[2] for row in logged(self.database)], ["started"])
 
     def test_a_replayed_handoff_logs_handed_off_once(self):

@@ -24,9 +24,6 @@ LEASE_SCHEMA = (
         dispatch TEXT PRIMARY KEY, issue INTEGER NOT NULL, role TEXT NOT NULL, terminal TEXT NOT NULL,
         host TEXT NOT NULL, account TEXT NOT NULL, route TEXT NOT NULL, exited_at REAL
     )""",
-    """CREATE TABLE IF NOT EXISTS move_requests (
-        dispatch TEXT PRIMARY KEY, issue INTEGER NOT NULL, role TEXT NOT NULL, reason TEXT NOT NULL
-    )""",
     """CREATE TABLE IF NOT EXISTS event_intents (
         dispatch TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, route TEXT,
         PRIMARY KEY (dispatch, kind)
@@ -34,11 +31,9 @@ LEASE_SCHEMA = (
     f"""CREATE TRIGGER IF NOT EXISTS watch_opened_worker AFTER INSERT ON leases BEGIN {WATCH}; END""",
     f"""CREATE TRIGGER IF NOT EXISTS watch_new_worker AFTER UPDATE OF dispatch ON leases
     WHEN OLD.dispatch != NEW.dispatch
-    BEGIN {WATCH}; DELETE FROM event_intents WHERE dispatch = OLD.dispatch;
-        DELETE FROM move_requests WHERE dispatch = OLD.dispatch; END""",
+    BEGIN {WATCH}; DELETE FROM event_intents WHERE dispatch = OLD.dispatch; END""",
     """CREATE TRIGGER IF NOT EXISTS forget_closed_worker_intents AFTER DELETE ON leases
-    BEGIN DELETE FROM event_intents WHERE dispatch = OLD.dispatch;
-        DELETE FROM move_requests WHERE dispatch = OLD.dispatch; END""",
+    BEGIN DELETE FROM event_intents WHERE dispatch = OLD.dispatch; END""",
     """INSERT OR IGNORE INTO worker_exits (dispatch, issue, role, terminal, host, account, route)
     SELECT dispatch, issue, role, terminal, host, account, route FROM leases""",
 )

@@ -98,12 +98,13 @@ class Loop:
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), partial(check_mail, self.orcas[self.local_host],
                                                 DecisionsStore(self.accounts.path), self.log))
-        project_leases = {}
+        project_leases, move_requests = {}, set()
         for project in self.projects:
             try:
                 with open_project(project.database, accounts=self.machine["accounts"]) as store:
                     store.expire_test_slots(now - DEAD_AGE)
                     project_leases[project.repository] = store.list_leases()
+                    move_requests.update(store.move_requests())
             except StoreError as error:
                 self.log(f"fleet loop: {project.repository}: {error}")
             for key, work in observations(project, project_leases.get(project.repository, ()), self.orcas,
@@ -119,12 +120,13 @@ class Loop:
         last_calls = {(lease.repository, lease.issue, lease.role): reason for lease, reason in last}
         self._last_calls &= {lease.session.dispatch for lease, _ in last}
         live = {lease.session.dispatch: lease for leases in project_leases.values() for lease in leases}
-        for dispatch in self._moves.keys() - {lease.session.dispatch for lease, _ in extra}:
+        for dispatch in (self._moves.keys() | move_requests) - {lease.session.dispatch for lease, _ in extra}:
             lease = live.get(dispatch)
-            if lease is None:
+            if lease is None or dispatch not in move_requests:
                 self._moves.pop(dispatch, None)
-            elif not self.paused and lease.session.host not in self._down() and lease.session.host in self.orcas:
-                self.jobs.submit(("resume", dispatch), partial(self._resume, self.orcas[lease.session.host], lease))
+            else:
+                orca = None if self.paused or lease.session.host in self._down() else self.orcas.get(lease.session.host)
+                self.jobs.submit(("resume", dispatch), partial(self._resume, orca, lease))
         with self._results_lock:
             records, self._released = self._released, []
         for project in self.projects:
@@ -210,9 +212,7 @@ class Loop:
                      0, now, now, None, 0)
         seats[:] = [*others, held]
         self._in_flight[key] = held
-
         machine = self.machine
-
         def switch():
             actions.record_switch(self.accounts, project, lease, reason, seat, now, local=session.host == self.local_host)
             actions.restart(self.orcas[session.host], self.orcas[session.host], self.accounts, project, info, seat,
@@ -369,8 +369,8 @@ class Loop:
             self._moves[dispatch] = False
         elif dispatch not in self._moves or (free and not self._moves[dispatch]):
             def tell():
-                tells.tell_to_hand_off(self.orcas[host], lease, reason, database=project.database)
-                self._moves[dispatch] = free
+                if tells.tell_to_hand_off(self.orcas[host], lease, reason, database=project.database):
+                    self._moves[dispatch] = free
             self._submit((project.repository, "move", lease.issue, lease.role, dispatch), tell)
         return {**record, "state": state}
 

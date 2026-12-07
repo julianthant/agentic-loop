@@ -51,7 +51,7 @@ class MoveEventTest(LoopCase):
 
     def requests(self):
         with open_project(self.project.database) as store:
-            return [tuple(found) for found in store._connection.execute("SELECT * FROM move_requests")]
+            return store.move_requests()
 
     def test_repeated_move_notices_log_nothing_until_the_handoff_and_keep_one_request(self):
         self.usage("acct-plus")
@@ -61,7 +61,7 @@ class MoveEventTest(LoopCase):
         self.restart_loop()
         self.check()
         self.assertEqual(logged(self.project.database), [])
-        self.assertEqual(self.requests(), [("ctx_2", 2, "coder", "acct-plus: one session at 5-hour 87% >= 85%")])
+        self.assertEqual(self.requests(), {"ctx_2": "acct-plus: one session at 5-hour 87% >= 85%"})
 
     def accept_handoff(self, lease):
         former = lease.session
@@ -73,7 +73,7 @@ class MoveEventTest(LoopCase):
         lease = self.leases()[1]
         with patch.object(self.orcas["mac"], "send_text", side_effect=lambda *_: self.accept_handoff(lease)):
             tell_to_hand_off(self.orcas["mac"], lease, "move to another seat", database=self.project.database)
-        self.assertEqual(self.requests(), [])
+        self.assertEqual(self.requests(), {})
         self.assertEqual([row[2] for row in logged(self.project.database)], ["moved"])
 
     def test_a_refused_move_tell_leaves_no_request(self):
@@ -81,7 +81,15 @@ class MoveEventTest(LoopCase):
         with patch.object(self.orcas["mac"], "send_text", side_effect=OrcaError("send refused")), \
                 self.assertRaises(OrcaError):
             tell_to_hand_off(self.orcas["mac"], lease, "move to another seat", database=self.project.database)
-        self.assertEqual(self.requests(), [])
+        self.assertEqual(self.requests(), {})
+
+    def test_a_stale_session_does_not_receive_a_move_tell(self):
+        lease = self.leases()[1]
+        self.accept_handoff(lease)
+        with patch.object(self.orcas["mac"], "send_text") as send_text:
+            tell_to_hand_off(self.orcas["mac"], lease, "move to another seat", database=self.project.database)
+        send_text.assert_not_called()
+        self.assertEqual(self.requests(), {})
 
     def test_a_restarted_loop_clears_a_move_when_the_account_recovers(self):
         self.usage("acct-plus")
@@ -90,6 +98,6 @@ class MoveEventTest(LoopCase):
         self.restart_loop()
         self.usage("acct-plus", session=50)
         self.check()
-        self.assertEqual(self.requests(), [])
+        self.assertEqual(self.requests(), {})
         self.accept_handoff(self.leases()[1])
         self.assertEqual([row[2] for row in logged(self.project.database)], ["handed_off"])

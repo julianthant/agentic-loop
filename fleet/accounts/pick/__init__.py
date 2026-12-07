@@ -6,11 +6,11 @@ from dataclasses import dataclass
 from time import time
 
 from fleet.store import lease_fresh
-from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey, stale_reason
+from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey, failure_reason, stale_reason
 
 LEASE_DEAD_AGE = 15 * 60
 WINDOW_NAMES = {"session": "5-hour", "weekly": "weekly"}
-LAST_CALL = {"session": 98, "weekly": 98}  # the kept session writes its handoff before the limit stops it
+LAST_CALL = {"session": 98, "weekly": 98}
 _FAMILY_ALIASES = {
     "opus": "claude",
     "sonnet": "claude",
@@ -54,7 +54,7 @@ def pick_seat(
         return SeatPick(wait_reasons=(reason,))
 
     live = [lease for lease in leases if lease_fresh(lease.harness, lease.updated_at, now, LEASE_DEAD_AGE)]
-    sessions = defaultdict(list)  # the routes each (agent, account) runs
+    sessions = defaultdict(list)
     for lease in live:
         sessions[lease.session.route.split("/")[0], lease.session.account].append(lease.session.route)
     family_sessions = Counter(
@@ -145,15 +145,15 @@ def _availability_blocker(account, route_windows, scoped, now):
         return SIGN_IN_REQUIRED
     if account.quota_until is not None and now < account.quota_until:
         return "quota hold"
+    if account.failure is not None:
+        return failure_reason(account.failure)
     if any(window.exhausted(now) for window in route_windows):
         return "quota exhausted"
-    if account.stale:
-        return stale_reason(account.observed_at, now)
+    if not account.current(now, route_windows):
+        return stale_reason(account.fresh_at(now, route_windows), now)
     if scoped and not route_windows:
         return "usage source unavailable"
     if not account.available:
-        # AccountsStore marks an account unavailable when any window is exhausted;
-        # when another family's bucket is what exhausted it, this family is still free.
         if account.reason == "quota exhausted" and any(window.exhausted(now) for window in account.windows):
             return None
         return account.reason or "account unavailable"

@@ -11,6 +11,12 @@ UNREACHABLE_ERROR = re.compile(
     r"could not resolve host|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN)\b",
     re.IGNORECASE,
 )
+SIGN_IN_REFUSAL = re.compile(
+    r"\b(?:sign[ _-]?in required|log[ _-]?in required|please (?:sign|log) in|not (?:logged|signed) in|"
+    r"(?:please )?run /login|payment (?:is )?past due|payment required|billing (?:error|issue)|"
+    r"credit balance is too low|authentication (?:failed|required))\b",
+    re.IGNORECASE,
+)
 _TIMEOUT = re.compile(r"\b(?:timed out|timeout|ETIMEDOUT)\b", re.IGNORECASE)
 
 
@@ -153,17 +159,21 @@ def _evidence(raw, probed_at):
     idle = _idle_claude(row)
     reading = _reading(row, idle) if status == "ok" or idle else None
     if idle:
-        return ((0, reading.observed_at, 1), reading) if reading else ((0, 0, 0), UsageFailure("stale-token"))
+        return ((0, reading.observed_at, 1), reading) if reading else ((0, 0, 0), UsageFailure("stale-token", _observed(row) or probed_at))
     if reading is None:
-        updated = row.get("updatedAt")
-        observed = updated / 1000 if _number(updated) and updated else None
-        error = row.get("error")
-        kind = network_kind(error) if isinstance(error, str) else None
-        failure = _failure_kind(row)
+        observed = _observed(row)
+        error = row.get("error") if isinstance(row.get("error"), str) else ""
+        kind = network_kind(error)
+        failure = "sign-in" if SIGN_IN_REFUSAL.search(error) else _failure_kind(row)
         if kind or failure == "network":
             return (1, observed or float("inf"), 0), Unreachable(observed or probed_at, kind or "unreachable")
         return (1, observed or float("inf"), 0), UsageFailure(failure, observed or probed_at)
     return (1, reading.observed_at, 1), reading
+
+
+def _observed(row):
+    updated = row.get("updatedAt")
+    return updated / 1000 if _number(updated) and updated else None
 
 
 _FAILURE_KIND = re.compile(r"[a-z][a-z-]{0,31}")

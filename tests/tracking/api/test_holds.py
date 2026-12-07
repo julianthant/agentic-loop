@@ -1,7 +1,10 @@
+from dataclasses import replace
+from types import SimpleNamespace
 from unittest import TestCase
 
+from fleet.cli.release import write_card as release_write
 from fleet.github.cards import CardFieldError
-from fleet.store import Decision, open_project
+from fleet.store import Decision, LeaseSession, open_project
 from tests.tracking.api import test_api
 
 LEASES = "/api/leases?repo=team/project&number=7"
@@ -24,7 +27,7 @@ class QuestionHoldTest(TestCase):
 
     def holds(self):
         with self.store() as store:
-            return store.question_holds()
+            return {issue: store.hold(issue)["question"] for issue in store.question_holds()}
 
     def ask(self, question="msg_1"):
         with self.store() as store:
@@ -34,58 +37,94 @@ class QuestionHoldTest(TestCase):
         with self.store() as store:
             store.question_delivered(question, OWNER["dispatch"])
 
-    def resume(self, **owner):
-        return self.request(CARDS, {"field": "stage", "value": "Coding",
-                                    "owner": {"role": "coder", **OWNER, **owner}})[0]
+    def track(self, **owner):
+        session = {"role": "coder", **OWNER, **owner}
+        stage = self.request(CARDS, {"field": "stage", "value": "Coding", "owner": session})[0]
+        if stage != 200:
+            return stage, None
+        return stage, self.request(CARDS, {"field": "step", "value": "Back to work", "owner": session})[0]
 
-    def test_a_remote_ask_registers_its_wait_before_the_send_and_takes_the_sent_id(self):
+    def reject_next_write(self):
+        def writer(*args):
+            self.tracking.card_writer = lambda *more: self.card_writes.append(more)
+            raise CardFieldError("rejected")
+        self.tracking.card_writer = writer
+
+    def questions(self):
+        with self.store() as store:
+            return {row["id"]: (row["issue"], row["role"], row["dispatch"])
+                    for row in store._connection.execute("SELECT * FROM questions")}
+
+    def test_a_remote_ask_registers_its_wait_atomically_and_finishes_only_its_own_receipt(self):
         self.open_lease()
         ask = {"role": "coder", "action": "ask", **OWNER, "question": "ask:one"}
-        self.assertEqual(self.request(LEASES, ask), (200, {"question": "ask:one", "open": True}))
-        with self.store() as store:
-            self.assertEqual(store.waiting_dispatches(), {"sample-dispatch"})
         self.assertEqual(self.request(LEASES, ask | {"terminal": "other"})[0], 409)
         self.assertEqual(self.request(LEASES, ask | {"question": "msg_9"})[0], 400)
-        self.assertEqual(self.request(LEASES, ask | {"action": "asked", "sent": "msg_1"})[0], 200)
-        with self.store() as store:
-            self.assertEqual([row["id"] for row in store._connection.execute("SELECT id FROM questions")], ["msg_1"])
+        self.assertEqual(self.questions(), {})
+        self.assertEqual(self.request(LEASES, ask), (200, {"question": "ask:one", "open": True}))
+        self.assertEqual(self.questions(), {"ask:one": (7, "coder", "sample-dispatch")})
+        asked = ask | {"action": "asked", "sent": "msg_1"}
+        self.assertEqual(self.request(LEASES, asked | {"dispatch": "other"})[0], 409)
+        self.assertEqual(self.request(LEASES, asked | {"role": "reviewer"})[0], 409)
+        self.assertEqual(self.questions(), {"ask:one": (7, "coder", "sample-dispatch")})
+        self.assertEqual(self.request(LEASES, asked)[0], 200)
+        self.assertEqual(self.questions(), {"msg_1": (7, "coder", "sample-dispatch")})
         self.request(LEASES, ask | {"question": "ask:two"})
         self.assertEqual(self.request(LEASES, ask | {"question": "ask:two", "action": "asked", "sent": None})[0], 200)
-        with self.store() as store:
-            self.assertEqual([row["id"] for row in store._connection.execute("SELECT id FROM questions")], ["msg_1"])
+        self.assertEqual(set(self.questions()), {"msg_1"})
+        self.request(LEASES, {"role": "coder", "action": "delete", **OWNER})
+        self.assertEqual(self.request(LEASES, ask | {"question": "ask:three"})[0], 409)
 
-    def test_a_question_linked_hold_is_cleared_only_by_its_askers_track_after_the_answer(self):
+    def test_a_live_answer_clears_the_hold_only_after_the_askers_stage_and_step_land(self):
         self.open_lease()
         self.assertEqual(self.request(CARDS, HOLD | {"question": "msg_1"})[0], 404)
         self.ask()
         self.assertEqual(self.request(CARDS, HOLD | {"question": "msg_1"})[0], 200)
-        self.assertEqual(self.holds(), {7: "coder"})
+        writes = len(self.card_writes)
+        self.assertEqual(self.track(), (409, None))
+        self.assertEqual(len(self.card_writes), writes)
         self.assertEqual(self.request(CARDS, {"field": "step", "value": "Waiting for the operator"})[0], 200)
-        self.assertEqual(self.resume(), 200)
-        self.assertEqual(self.holds(), {7: "coder"})
         self.deliver()
-        self.assertEqual(self.resume(terminal="someone-else"), 200)
-        self.assertEqual(self.holds(), {7: "coder"})
-        self.card_writer_fails = True
-        self.tracking.card_writer = self.failing_writer
-        self.assertEqual(self.resume(), 400)
-        self.assertEqual(self.holds(), {7: "coder"})
-        self.assertEqual(self.resume(), 200)
+        self.assertEqual(self.track(terminal="someone-else"), (409, None))
+        self.assertEqual(self.request(CARDS, {"field": "stage", "value": "Coding",
+                                              "owner": {"role": "coder", **OWNER}})[0], 200)
+        self.reject_next_write()
+        self.assertEqual(self.request(CARDS, {"field": "step", "value": "Back", "owner": {"role": "coder", **OWNER}})[0],
+                         400)
+        self.assertEqual(self.holds(), {7: "msg_1"})
+        self.assertEqual(self.track(), (200, 200))
         self.assertEqual(self.holds(), {})
-        self.assertEqual(self.card_writes[-1][1:], ("stage", "Coding"))
+        self.assertEqual(self.card_writes[-2:], [("card", "stage", "Coding"), ("card", "step", "Back to work")])
 
-    def failing_writer(self, *args):
-        if self.card_writer_fails:
-            self.card_writer_fails = False
-            raise CardFieldError("transient")
-        self.card_writes.append(args)
-
-    def test_an_operator_hold_without_a_question_replaces_the_link(self):
+    def test_a_successor_that_receives_the_answer_clears_the_hold_and_its_predecessor_cannot(self):
         self.open_lease()
         self.ask()
         self.request(CARDS, HOLD | {"question": "msg_1"})
+        with self.store() as store:
+            [old] = store.list_leases()
+            store.hold_answer("msg_1", OWNER["dispatch"], "Merge.")
+            store.freeze_brief(old, "launch")
+            store.bind_launch("launch", "next-dispatch")
+            store.restart_session(old, replace(old.session, dispatch="next-dispatch", terminal="next-terminal"))
+        self.assertEqual(self.track(), (409, None))
+        self.assertEqual(self.track(dispatch="next-dispatch", terminal="next-terminal"), (200, 200))
+        self.assertEqual(self.holds(), {})
+
+    def test_an_operator_hold_replaces_the_link_only_once_its_write_lands(self):
+        self.open_lease()
+        self.ask()
+        self.ask("msg_2")
+        self.request(CARDS, HOLD | {"question": "msg_1"})
+        self.reject_next_write()
+        self.assertEqual(self.request(CARDS, HOLD | {"question": "msg_2"})[0], 400)
+        self.assertEqual(self.holds(), {7: "msg_1"})
+        self.reject_next_write()
+        self.assertEqual(self.request(CARDS, HOLD)[0], 400)
+        self.assertEqual(self.holds(), {7: "msg_1"})
         self.assertEqual(self.request(CARDS, HOLD)[0], 200)
         self.assertEqual(self.holds(), {})
+        self.deliver()
+        self.assertEqual(self.track(), (409, None))
 
     def test_the_forwarded_message_id_links_the_original_question(self):
         self.open_lease()
@@ -93,13 +132,41 @@ class QuestionHoldTest(TestCase):
         self.tracking.decisions.add(Decision("msg_original", "question", "sample-terminal", "Question", "Merge?", 1.0))
         self.tracking.decisions.mark_forwarded("msg_original", "msg_forward")
         self.assertEqual(self.request(CARDS, HOLD | {"question": "msg_forward"})[0], 200)
-        self.assertEqual(self.holds(), {7: "coder"})
+        self.assertEqual(self.holds(), {7: "msg_original"})
 
-    def test_link_and_owner_fields_are_validated(self):
+    def test_a_release_write_is_fenced_against_a_claim_at_the_write(self):
+        self.open_lease()
+        tracking = SimpleNamespace(url=self.url, token=None)
+        with self.store() as store:
+            [lease] = store.list_leases()
+            target = {"role": "coder", "session": {key: getattr(lease.session, key) for key in SESSION}}
+            store.begin_release(7, "op", "Waiting", [target])
+        self.assertFalse(release_write(tracking, "team/project", 7, "step", "Waiting", "op"))
+        self.assertEqual(self.request(CARDS, {"field": "step", "value": "x", "release": "other"})[0], 409)
+        writes = len(self.card_writes)
+        snapshot = self.poller.snapshot
+
+        def claimed(repository):
+            sources = snapshot(repository)
+            sources["issue_details"]["data"][7]["cards"][0]["agent"] = {"text": "claim token mac route tag"}
+            return sources
+
+        self.poller.snapshot = claimed
+        self.assertTrue(release_write(tracking, "team/project", 7, "status", "Todo", "op"))
+        self.poller.snapshot = snapshot
+        fresh = LeaseSession("fresh", "fresh-pane", "host", "account", "route", "normal")
+        with self.store() as store:
+            store.delete_lease(7, "coder")
+            store.open_lease(7, "coder", repository="team/project", stage="Coding", session=fresh)
+        self.assertTrue(release_write(tracking, "team/project", 7, "status", "Todo", "op"))
+        self.assertEqual(len(self.card_writes), writes)
+
+    def test_link_owner_and_release_fields_are_validated(self):
         for body in (HOLD | {"question": ""}, {"field": "stage", "value": "Coding", "question": "msg_1"},
-                     {"field": "step", "value": "x", "owner": {"role": "coder", **OWNER}},
+                     {"field": "status", "value": "x", "owner": {"role": "coder", **OWNER}},
                      HOLD | {"owner": {"role": "coder", **OWNER}},
                      {"field": "stage", "value": "Coding", "owner": OWNER},
-                     HOLD | {"question": "msg_1", "owner": {"role": "coder", **OWNER}}):
+                     HOLD | {"question": "msg_1", "owner": {"role": "coder", **OWNER}},
+                     {"field": "step", "value": "x", "release": ""}):
             with self.subTest(body=body):
                 self.assertEqual(self.request(CARDS, body)[0], 400)

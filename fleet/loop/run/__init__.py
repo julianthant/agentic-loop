@@ -26,6 +26,7 @@ from fleet.loop.run.sweeps import check_sweep
 from fleet.store import Lease, LeaseSession, StoreError, lease_activity, open_project
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.authors import reviewer_exclusions
+from fleet.store.questions import release_fence
 
 INTERVAL = 60
 POLL = 1
@@ -270,8 +271,9 @@ class Loop:
         return records, flags
 
     def _release(self, project, lease, accounts):
-        with advisor_lock(project.repository, lease.issue):
-            released = release(self.orcas[lease.session.host], project, lease, accounts=accounts)
+        known = lease.issue in self._linked.get(project.repository, ())
+        with advisor_lock(project.repository, lease.issue), release_fence(project.database, lease, known) as admitted:
+            released = admitted and release(self.orcas[lease.session.host], project, lease, accounts=accounts)
         if released:
             with self._results_lock:
                 self._released.append({"repository": project.repository, "issue": lease.issue, "role": lease.role,

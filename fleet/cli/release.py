@@ -1,11 +1,14 @@
 """Requeue a ticket and close the sessions recorded on its leases, resuming an unfinished release on retry."""
 
+import json
 from dataclasses import asdict
+from urllib.parse import urlencode
+from urllib.request import Request
 from uuid import uuid4
 
 from fleet.cli.lease import _issue_number
 from fleet.cli.start import Refused, add_common, find_ticket
-from fleet.cli.track import _text
+from fleet.cli.track import _text, call
 from fleet.github.client import GitHub
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.release import release
@@ -25,17 +28,18 @@ def add_parser(verbs):
 
 def release_ticket(c, number, reason):
     repo = c.project.repository
+    find_ticket(c, number)
     with advisor_lock(repo, number):
         with open_project(c.project.database) as store:
             operation = store.release_operation(number)
             if operation is None:
                 leases = sorted((lease for lease in store.list_leases() if lease.issue == number),
                                 key=lambda lease: ROLE_ORDER.index(lease.role))
-                if not leases:
-                    return {"issue": number, "released": []}
                 targets = [{"role": lease.role, "session": asdict(lease.session)} for lease in leases]
                 operation = store.begin_release(number, uuid4().hex, reason.strip(), targets)
-        find_ticket(c, number)
+                if not leases:
+                    store.release_step_done(number, operation["id"], "comment")
+                    operation["done"].append("comment")
         Release(c, number, operation).run()
     return {"issue": number, "released": sorted(target["role"] for target in operation["targets"]),
             "operation": operation["id"]}
@@ -59,9 +63,8 @@ class Release:
         for field in CARD_STEPS:
             if field in self.operation["done"]:
                 continue
-            if self._claimed():
+            if write_card(self.c.tracking, self.repo, self.number, field, values[field], self.operation["id"]):
                 break
-            self.c.tracking.write_card(self.repo, self.number, field, values[field])
             self._done(field)
         with open_project(self.c.project.database) as store:
             store.finish_release(self.number, self.operation["id"])
@@ -83,16 +86,16 @@ class Release:
             return next((lease for lease in store.list_leases()
                          if (lease.issue, lease.role, lease.session) == (self.number, target["role"], session)), None)
 
-    def _claimed(self):
-        originals = {(target["role"], LeaseSession(**target["session"])) for target in self.operation["targets"]}
-        with open_project(self.c.project.database) as store:
-            leases = [lease for lease in store.list_leases() if lease.issue == self.number]
-        if any((lease.role, lease.session) not in originals for lease in leases):
-            return True
-        _, info = find_ticket(self.c, self.number)
-        return (info.agent or "").startswith("claim ")
-
     def _done(self, step):
         with open_project(self.c.project.database) as store:
             store.release_step_done(self.number, self.operation["id"], step)
         self.operation["done"].append(step)
+
+
+def write_card(tracking, repo, number, field, value, operation):
+    query = urlencode({"repo": repo, "number": number})
+    body = json.dumps({"field": field, "value": value, "release": operation}).encode()
+    request = Request(f"{tracking.url}/api/cards?{query}", data=body, method="POST",
+                      headers={"Content-Type": "application/json"}
+                      | ({"Authorization": f"Bearer {tracking.token}"} if tracking.token else {}))
+    return bool(call("cards", request, json.load).get("claimed"))

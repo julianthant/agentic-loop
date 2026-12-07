@@ -35,7 +35,11 @@ def run(args):
         question = f"#{args.issue}: {question}"
     db, dispatch, role = (os.environ.get(name) or None for name in ("FLEET_DB", "FLEET_DISPATCH_ID", "FLEET_ROLE"))
     pending = f"ask:{uuid4()}"
-    wait = _local(db, dispatch, pending) if db and dispatch else _remote(args, role, dispatch, pending)
+    try:
+        wait = _local(db, dispatch, pending) if db and dispatch else _remote(args, role, dispatch, pending)
+    except TrackingError as error:
+        print(f"fleet ask: {error}", file=sys.stderr)
+        return 1
     if wait is not None and not wait.open():
         return 1
     try:
@@ -54,17 +58,21 @@ def run(args):
 
 
 class _Wait:
-    def __init__(self, admit, finish):
-        self.admit, self.finish = admit, finish
+    def __init__(self, admit, finish, *, required=False):
+        self.admit, self.finish, self.required = admit, finish, required
 
     def open(self):
         while True:
             try:
-                if self.admit() is not None:
-                    return True
+                admitted = self.admit()
             except (StoreError, TrackingError) as error:
                 print(f"fleet ask: {error}", file=sys.stderr)
                 return False
+            if admitted is not None:
+                if self.required and admitted is not True:
+                    print("fleet ask: tracking did not register this question's wait; nothing was sent", file=sys.stderr)
+                    return False
+                return True
             sleep(WAKE_POLL)
 
     def close(self, sent):
@@ -91,8 +99,11 @@ def _local(db, dispatch, pending):
 
 def _remote(args, role, dispatch, pending):
     repo, terminal = os.environ.get("FLEET_REPO"), os.environ.get("ORCA_TERMINAL_HANDLE")
-    if not (args.issue and role and dispatch and repo and terminal and os.environ.get("FLEET_API_URL")):
+    if not (args.issue and role and dispatch):
         return None
+    if not (repo and terminal and os.environ.get("FLEET_API_URL")):
+        raise TrackingError("a managed remote ask needs FLEET_REPO, FLEET_API_URL and ORCA_TERMINAL_HANDLE to "
+                            "register its wait; nothing was sent")
     where = {"repo": repo, "number": args.issue}
     owner = {"role": role, "dispatch": dispatch, "terminal": terminal, "question": pending}
 
@@ -102,4 +113,4 @@ def _remote(args, role, dispatch, pending):
     def finish(sent):
         api("leases", {"action": "asked", **owner, "sent": sent}, **where)
 
-    return _Wait(admit, finish)
+    return _Wait(admit, finish, required=True)

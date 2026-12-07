@@ -103,24 +103,39 @@ class QuestionHoldStoreTest(unittest.TestCase):
     def owner(self, **changes):
         return {"dispatch": "start", "terminal": "pane-one"} | changes
 
-    def test_a_hold_follows_its_question_across_transfer_and_clears_on_the_owners_resume(self):
+    def test_a_hold_follows_its_question_across_transfer_and_retires_only_after_restore(self):
         self.add_lease()
         self.assertIsNone(self.store.link_hold(42, "msg_1"))
         self.store.open_question("msg_1", "start")
         self.assertIsNone(self.store.link_hold(41, "msg_1"))
         self.assertEqual(self.store.link_hold(42, "msg_1"), "coder")
-        self.assertFalse(self.store.resume_hold(42, "coder", **self.owner()))
+        self.assertFalse(self.store.hold_resolved_for(42, "coder", **self.owner()))
         self.store.hold_answer("msg_1", "start", "Merge.")
-        self.assertFalse(self.store.resume_hold(42, "coder", **self.owner()))
+        self.assertFalse(self.store.hold_resolved_for(42, "coder", **self.owner()))
         self.store.replace_session(42, "coder", replace(self.session, dispatch="next", terminal="pane-two"))
         self.store.question_delivered("msg_1", "next")
-        self.assertFalse(self.store.resume_hold(42, "coder", **self.owner()))
-        self.assertFalse(self.store.resume_hold(42, "reviewer", **self.owner(dispatch="next", terminal="pane-two")))
-        self.assertEqual(self.store.question_holds(), {42: "coder"})
-        self.assertTrue(self.store.resume_hold(42, "coder", **self.owner(dispatch="next", terminal="pane-two")))
-        self.assertEqual(self.store.question_holds(), {})
+        successor = self.owner(dispatch="next", terminal="pane-two")
+        self.assertFalse(self.store.hold_resolved_for(42, "coder", **self.owner()))
+        self.assertFalse(self.store.hold_resolved_for(42, "reviewer", **successor))
+        self.assertTrue(self.store.hold_resolved_for(42, "coder", **successor))
+        self.assertFalse(self.store.retire_hold(42, "msg_1"))
+        self.store.restore_hold(42, "msg_1")
+        self.assertFalse(self.store.retire_hold(42, "msg_other"))
+        self.assertTrue(self.store.retire_hold(42, "msg_1"))
+        self.assertIsNone(self.store.hold_resolved_for(42, "coder", **successor))
 
-    def test_a_released_lease_and_a_finished_release_cancel_the_link(self):
+    def test_a_release_fence_refuses_a_new_link_and_a_new_link_refuses_an_unknowing_release(self):
+        self.add_lease()
+        [lease] = self.store.list_leases()
+        self.store.open_question("msg_1", "start")
+        self.assertTrue(self.store.fence_release(lease, known=False))
+        self.assertIsNone(self.store.link_hold(42, "msg_1"))
+        self.store.unfence_release(lease)
+        self.assertEqual(self.store.link_hold(42, "msg_1"), "coder")
+        self.assertFalse(self.store.fence_release(lease, known=False))
+        self.assertTrue(self.store.fence_release(lease, known=True))
+
+    def test_a_released_lease_and_a_finished_release_cancel_only_older_links(self):
         self.add_lease()
         self.store.open_question("msg_1", "start")
         self.store.link_hold(42, "msg_1")
@@ -136,3 +151,9 @@ class QuestionHoldStoreTest(unittest.TestCase):
         self.assertEqual(self.store.release_operation(42)["done"], ["comment"])
         self.store.finish_release(42, "op")
         self.assertEqual((self.store.question_holds(), self.store.release_operation(42)), ({}, None))
+        self.store.begin_release(42, "next", "Waiting", [])
+        self.now += 1
+        self.store.open_question("msg_3", "start")
+        self.store.link_hold(42, "msg_3")
+        self.store.finish_release(42, "next")
+        self.assertEqual(self.store.question_holds(), {42: "coder"})

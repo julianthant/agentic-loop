@@ -1,7 +1,9 @@
 import json
 from unittest.mock import patch
 
+from fleet.loop.run.inputs import TrackingError
 from fleet.store import LeaseSession, open_project
+from fleet.tracking.api import holds
 from tests.cli.controls_support import OPUS, REPO, ControlsCase
 
 REQUEUED = [(7, "step", "Waiting for operator availability"), (7, "stage", "Queued"), (7, "status", "Todo")]
@@ -9,6 +11,44 @@ ARGS = ("release", "7", "--reason", "Waiting for operator availability")
 
 
 class ReleaseTest(ControlsCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch("fleet.cli.release.write_card", self.fenced_write))
+
+    def fenced_write(self, tracking, repo, number, field, value, operation):
+        card = next(row for row in tracking.rows if row["number"] == number)["card"]
+        try:
+            holds._unclaimed(lambda: open_project(self.database), number, operation, card)
+        except holds.Claimed:
+            return True
+        tracking.write_card(repo, number, field, value)
+        return False
+
+    def test_release_requeues_a_held_card_whose_sessions_already_ended(self):
+        with patch("fleet.cli.release.GitHub", autospec=True) as github:
+            code, out, error = self.fleet(*ARGS)
+            self.assertEqual((code, error, json.loads(out)["released"]), (0, "", []))
+            self.assertEqual(self.fleet(*ARGS)[0], 0)
+        github.return_value.comment.assert_not_called()
+        self.assertEqual(self.tracking.cards, REQUEUED * 2)
+
+    def test_a_retry_finishes_the_card_after_a_failed_write(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        written = self.tracking.write_card
+
+        def fail_stage_once(repo, number, field, value):
+            if field == "stage" and not getattr(self, "failed", False):
+                self.failed = True
+                raise TrackingError("tracking API unavailable")
+            written(repo, number, field, value)
+
+        with patch("fleet.cli.release.GitHub", autospec=True) as github, \
+                patch.object(self.tracking, "write_card", fail_stage_once):
+            self.assertNotEqual(self.fleet(*ARGS)[0], 0)
+            self.assertEqual(self.leases(), [])
+            self.assertEqual(self.fleet(*ARGS)[0], 0)
+            github.return_value.comment.assert_called_once()
+        self.assertEqual(self.tracking.cards[-3:], REQUEUED)
     def test_manual_release_requeues_the_ticket_closes_both_roles_and_posts_the_reason(self):
         self.assertEqual(self.fleet("start", "7")[0], 0)
         with open_project(self.database) as store:
@@ -84,8 +124,10 @@ class ReleaseTest(ControlsCase):
         self.tracking.write_card = write
         self.assertEqual(self.leases(), [])
         claimant = LeaseSession("fresh-dispatch", "fresh-pane", "mac", "acct-claude", OPUS, "normal")
-        with open_project(self.database) as store:
+        with open_project(self.database, clock=lambda: 2**40) as store:
             store.open_lease(7, "coder", repository=REPO, stage="Coding", session=claimant)
+            store.open_question("msg_fresh", "fresh-dispatch")
+            store.link_hold(7, "msg_fresh")
         self.tracking.write_card(REPO, 7, "stage", "Coding")
         writes = len(self.tracking.cards)
 
@@ -94,6 +136,8 @@ class ReleaseTest(ControlsCase):
         self.assertEqual(len(self.tracking.cards), writes)
         self.assertEqual(comment.call_count, 1)
         self.assertNotIn(("stop_worker", {"dispatch": "fresh-dispatch", "terminal": "fresh-pane"}), self.orca.calls)
+        with open_project(self.database) as store:
+            self.assertEqual((store.question_holds(), store.release_operation(7)), ({7: "coder"}, None))
 
     def test_a_new_release_after_a_finished_one_posts_again_even_with_the_same_reason(self):
         comment = self.posting()

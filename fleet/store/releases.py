@@ -6,7 +6,8 @@ RELEASES_SCHEMA = (
         id TEXT NOT NULL,
         reason TEXT NOT NULL,
         targets TEXT NOT NULL,
-        done TEXT NOT NULL DEFAULT '[]'
+        done TEXT NOT NULL DEFAULT '[]',
+        began_at REAL NOT NULL
     )""",
 )
 
@@ -14,8 +15,9 @@ RELEASES_SCHEMA = (
 class Releases:
     def begin_release(self, issue, operation, reason, targets):
         with self._connection:
-            self._connection.execute("INSERT OR IGNORE INTO releases (issue, id, reason, targets) VALUES (?, ?, ?, ?)",
-                                     (issue, operation, reason, json.dumps(targets)))
+            self._connection.execute(
+                "INSERT OR IGNORE INTO releases (issue, id, reason, targets, began_at) VALUES (?, ?, ?, ?, ?)",
+                (issue, operation, reason, json.dumps(targets), self._clock()))
         return self.release_operation(issue)
 
     def release_operation(self, issue):
@@ -39,5 +41,7 @@ class Releases:
 
     def finish_release(self, issue, operation):
         with self._connection:
-            self._connection.execute("DELETE FROM question_holds WHERE issue = ?", (issue,))
+            self._connection.execute(
+                """DELETE FROM question_holds WHERE issue = ? AND linked_at <= (
+                       SELECT began_at FROM releases WHERE issue = ? AND id = ?)""", (issue, issue, operation))
             self._connection.execute("DELETE FROM releases WHERE issue = ? AND id = ?", (issue, operation))

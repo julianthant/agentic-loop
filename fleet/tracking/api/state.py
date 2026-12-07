@@ -110,17 +110,22 @@ class Tracking:
         public_details = {key: value for key, value in details.items() if key not in {"card_revision", "cards"}}
         return row | public_details | {"card": card, "leases": leases, "pull_request": pull}
 
-    def write_card(self, repo, number, field, value):
+    def write_card(self, repo, number, field, value, *, before=None, after=None):
         if self.card_writer is None:
             raise APIError(503, "Card writer unavailable")
         with self.cards.lock_for(repo, number):
             card = self.issue(repo, number, comments=False)["data"]["card"]
             if card is None:
                 raise APIError(404, "Issue has no active project card")
+            undo = before(card) if before is not None else None
             try:
                 self.card_writer(card["id"], field, value)
             except CardFieldError as error:
+                if undo is not None:
+                    undo()
                 raise APIError(400, str(error)) from error
+            if after is not None:
+                after()
             projected = None if value is None else {CARD_FIELDS[field][1]: value}
             tracked = number in (self.poller.snapshot(repo)["issues"]["data"] or {})
             if tracked:

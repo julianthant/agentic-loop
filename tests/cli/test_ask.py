@@ -4,7 +4,9 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from email.message import Message
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from fleet.cli import main
 from fleet.cli.ask import WAIT
@@ -164,3 +166,17 @@ class AskCommandTest(unittest.TestCase):
         self.assertEqual(events[-1][1] | {"question": None},
                          {"action": "asked", "role": "coder", "dispatch": "ctx_one", "terminal": "pane-one",
                           "question": None, "sent": None})
+
+    def test_a_managed_remote_ask_sends_nothing_without_an_affirmative_registration(self):
+        for replies in ([{"open": False}], [HTTPError("u", 409, "Conflict", Message(), io.BytesIO(b'{"error": "moved"}'))]):
+            with self.subTest(replies=replies):
+                code, err, events = self.remote(Runner(ok({"messageId": "msg_1"})), replies)
+                self.assertEqual(code, 1)
+                self.assertFalse(any(kind == "orca" for kind, _ in events))
+
+    def test_a_managed_remote_ask_without_tracking_settings_sends_nothing(self):
+        env = {"FLEET_DB": "", "FLEET_ISSUE": "13", "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": "ctx_one"}
+        runner = Runner(ok({"messageId": "msg_1"}))
+        code, _, err = self.invoke(runner, "Merge?", **env)
+        self.assertEqual((code, runner.calls), (1, []))
+        self.assertIn("nothing was sent", err)

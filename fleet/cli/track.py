@@ -57,8 +57,9 @@ def run(args):
     where = {"repo": args.repo, "number": args.issue}
     try:
         api("leases", {"action": "stage", "role": args.role, "stage": args.state, **owner}, **where)
-        api("cards", {"field": "stage", "value": args.state, "owner": {"role": args.role, **owner}}, **where)
-        api("cards", {"field": "step", "value": args.step}, **where)
+        session = {"role": args.role, **owner}
+        api("cards", {"field": "stage", "value": args.state, "owner": session}, **where)
+        api("cards", {"field": "step", "value": args.step, "owner": session}, **where)
     except TrackingError as error:
         print(f"fleet track: {error}", file=sys.stderr)
         return 1

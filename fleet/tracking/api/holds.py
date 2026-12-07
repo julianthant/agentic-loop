@@ -6,36 +6,103 @@ from fleet.store import open_project
 from .state import APIError
 
 OWNER_FIELDS = {"role", "dispatch", "terminal"}
+CLAIM = "claim "
 
 
 def card_arguments(body):
     field, value = body.get("field"), body.get("value")
     extra = body.keys() - {"field", "value"}
-    question, owner = body.get("question"), body.get("owner")
-    if extra - {"question", "owner"} or len(extra) > 1 or extra and field != "stage":
+    question, owner, release = body.get("question"), body.get("owner"), body.get("release")
+    if extra - {"question", "owner", "release"} or len(extra) > 1:
         raise APIError(400, "Expected a card field and a text value or null")
-    if "question" in extra and not (value == HOLD_STATE and _text(question)):
+    if "question" in extra and not (field == "stage" and value == HOLD_STATE and _text(question)):
         raise APIError(400, f"Expected a question id with a {HOLD_STATE} stage")
-    if "owner" in extra and not (isinstance(owner, dict) and owner.keys() == OWNER_FIELDS
+    if "owner" in extra and not (field in {"stage", "step"} and isinstance(owner, dict) and owner.keys() == OWNER_FIELDS
                                  and all(_text(item) for item in owner.values()) and value != HOLD_STATE):
-        raise APIError(400, "Expected the writing session's role, dispatch and terminal")
-    return field, value, question, owner
+        raise APIError(400, "Expected the writing session's role, dispatch and terminal with a stage or step")
+    if "release" in extra and not _text(release):
+        raise APIError(400, "Expected a release operation id")
+    return field, value, question, owner, release
 
 
-def write_stage(tracking, repo, number, value, *, question=None, owner=None):
+def write_field(tracking, repo, number, field, value, *, question=None, owner=None, release=None):
     database = tracking.project(repo).database
+
+    def store():
+        return open_project(database)
+
     if question is not None:
-        with open_project(database) as store:
-            if all(store.link_hold(number, candidate) is None for candidate in _question_ids(tracking, question)):
-                raise APIError(404, f"No open question {question} on issue {number}")
-    elif value == HOLD_STATE:
-        with open_project(database) as store:
-            store.drop_hold(number)
-    card = tracking.write_card(repo, number, "stage", value)
+        return tracking.write_card(repo, number, field, value, before=lambda card: _link(tracking, store, number, question))
     if owner is not None:
-        with open_project(database) as store:
-            store.resume_hold(number, owner["role"], dispatch=owner["dispatch"], terminal=owner["terminal"])
-    return card
+        resumed = {}
+        return tracking.write_card(repo, number, field, value,
+                                   before=lambda card: resumed.update(_resumable(store, number, owner, card)),
+                                   after=lambda: _resume(store, number, field, resumed.get("question")))
+    if release is not None:
+        try:
+            return tracking.write_card(repo, number, field, value,
+                                       before=lambda card: _unclaimed(store, number, release, card))
+        except Claimed:
+            return {"claimed": True}
+    if field == "stage" and value == HOLD_STATE:
+        def drop():
+            with store() as current:
+                current.drop_hold(number)
+        return tracking.write_card(repo, number, field, value, after=drop)
+    return tracking.write_card(repo, number, field, value)
+
+
+class Claimed(Exception):
+    pass
+
+
+def _link(tracking, store, number, question):
+    with store() as current:
+        previous = current.hold(number)
+        if all(current.link_hold(number, candidate) is None for candidate in _question_ids(tracking, question)):
+            raise APIError(404, f"No open question {question} on issue {number}")
+
+    def undo():
+        with store() as current:
+            current.put_hold(number, previous)
+    return undo
+
+
+def _resumable(store, number, owner, card):
+    with store() as current:
+        hold = current.hold(number)
+        resolved = current.hold_resolved_for(number, owner["role"], dispatch=owner["dispatch"],
+                                             terminal=owner["terminal"])
+    if hold is None:
+        if ((card.get("stage") or {}).get("name") or "").casefold() == HOLD_STATE.casefold():
+            raise APIError(409, f"The card's {HOLD_STATE} is an operator hold; only the orchestrator clears it")
+        return {}
+    if not resolved:
+        raise APIError(409, f"The card's {HOLD_STATE} waits on question {hold['question']}, still open or not this session's")
+    return {"question": hold["question"]}
+
+
+def _resume(store, number, field, question):
+    if question is None:
+        return
+    with store() as current:
+        if field == "stage":
+            current.restore_hold(number, question)
+        else:
+            current.retire_hold(number, question)
+
+
+def _unclaimed(store, number, release, card):
+    with store() as current:
+        operation = current.release_operation(number)
+        leases = [lease for lease in current.list_leases() if lease.issue == number]
+    if operation is None or operation["id"] != release:
+        raise APIError(409, f"Release {release} is not the unfinished release of issue {number}")
+    originals = {(target["role"], target["session"]["dispatch"], target["session"]["terminal"])
+                 for target in operation["targets"]}
+    if (((card.get("agent") or {}).get("text") or "").startswith(CLAIM)
+            or any((lease.role, lease.session.dispatch, lease.session.terminal) not in originals for lease in leases)):
+        raise Claimed()
 
 
 def _question_ids(tracking, question):

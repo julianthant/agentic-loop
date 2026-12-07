@@ -14,7 +14,7 @@ from fleet.loop.run.questions import admit, answer_leases, mail_job
 from fleet.orca import OrcaError
 from fleet.store import Decision, DecisionsStore, StoreError, open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
-from tests.loop.run.support import LoopCase, row
+from tests.loop.run.support import LoopCase, drain_relays, row
 from tests.loop.run.test_harness import shown
 
 
@@ -148,9 +148,10 @@ class QuestionTest(LoopCase):
         self.ask(answer="Second answer.", question="msg_q2")
         self.orca.fail_next("reply", code="dispatch_inactive")
         self.orca.fail_next("reply", code="dispatch_inactive")
-        self.check()
-        if not self.calls("start_worker"):
-            self.assertEqual(self.answers(), {"msg_q1": "First answer.", "msg_q2": "Second answer."})
+        self.poll()
+        drain_relays()
+        self.assertEqual(self.calls("start_worker"), [])
+        self.assertEqual(self.answers(), {"msg_q1": "First answer.", "msg_q2": "Second answer."})
         self.check()
         [start] = self.calls("start_worker")
         self.assertLess(start["brief"].index("First answer."), start["brief"].index("Second answer."))

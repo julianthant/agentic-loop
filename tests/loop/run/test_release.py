@@ -1,5 +1,8 @@
+from unittest.mock import patch
+
 from fleet.orca.advisor import git, prepare_checkout
 from fleet.store import LeaseSession, open_project
+from fleet.store.leases import ProjectStore
 
 from .support import REPO, LoopCase, row
 
@@ -40,6 +43,30 @@ class ReleaseTest(LoopCase):
         self.assertFalse(any(name == "stop_worker" for name, _ in self.orcas["mac"].calls))
         with open_project(self.project.database) as store:
             store.drop_hold(1)
+        self.check()
+        self.check()
+        self.assertEqual(self.leases(), [])
+
+    def test_a_hold_linked_after_the_snapshot_stops_the_queued_release_until_a_label_takes_precedence(self):
+        self.tracking.rows[0]["card"] |= {"status": {"name": "In Progress"}, "stage": {"name": "Needs you"}}
+        self.open_lease(age=60)
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.open_question("msg_1", "ctx_old_1"))
+        fence = ProjectStore.fence_release
+
+        def link_first(store, lease, known):
+            if not store.question_holds():
+                store.link_hold(1, "msg_1")
+            return fence(store, lease, known)
+
+        with patch.object(ProjectStore, "fence_release", link_first):
+            self.check()
+            self.check()
+        self.assertEqual([lease.session.dispatch for lease in self.leases()], ["ctx_old_1"])
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.waiting_dispatches(), {"ctx_old_1"})
+        self.assertFalse(any(name == "stop_worker" for name, _ in self.orcas["mac"].calls))
+        self.tracking.rows[0]["labels"] = [{"name": "later"}]
         self.check()
         self.check()
         self.assertEqual(self.leases(), [])

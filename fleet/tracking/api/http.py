@@ -20,7 +20,7 @@ from .checks import check_result
 from .ci_errors import (ARTIFACT_BUDGET_SECONDS, ARTIFACTS_BUDGET_SECONDS, artifact_name, ci_errors, commit_sha,
                         cursor)
 from .events import Observer
-from .holds import card_arguments, write_stage
+from .holds import card_arguments, write_field
 from .leases import write_lease
 from .state import APIError
 from .test_slots import write_test_slot
@@ -177,13 +177,12 @@ def make_server(address, tracking, *, token=None, host_names=()):
                 return self.send_json(write_lease(tracking, repo, number, body))
             if route == "test-slots":
                 return self.send_json(write_test_slot(tracking, repo, number, body))
-            field, value, question, owner = card_arguments(body)
+            field, value, question, owner, release = card_arguments(body)
             if (not {"field", "value"} <= body.keys() or not isinstance(field, str) or field not in CARD_FIELDS
                     or value is not None and (not isinstance(value, str) or not 0 < len(value) <= 1024)):
                 raise APIError(400, "Expected a card field and a text value or null")
-            if field == "stage":
-                return self.send_json(write_stage(tracking, repo, number, value, question=question, owner=owner))
-            self.send_json(tracking.write_card(repo, number, field, value))
+            self.send_json(write_field(tracking, repo, number, field, value, question=question, owner=owner,
+                                       release=release))
 
         def stream(self):
             self.send_response(200)

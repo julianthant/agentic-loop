@@ -142,13 +142,14 @@ def apply_lease(store, repo, number, role, action, body):
         return
     owner = {key: body[key] for key in OWNER_FIELDS}
     if action == "asked":
-        if body["sent"]:
-            return store.rename_question(body["question"], body["sent"])
-        return store.drop_question(body["question"])
+        if not store.finish_owned_question(body["question"], number, role, owner["dispatch"], body["sent"]):
+            raise APIError(409, "No pending question from this session")
+        return None
     if action == "ask":
-        with store.owned_lease(number, role, **owner):
-            pass
-        return store.open_question(body["question"], owner["dispatch"])
+        admitted = store.open_owned_question(body["question"], number, role, **owner)
+        if admitted is False:
+            raise SessionMismatch(f"Current session does not own the lease for issue {number} ({role}).")
+        return admitted
     if action == "update":
         return store.update_lease(number, role, **owner, event=body.get("event"))
     with store.owned_lease(number, role, **owner) as commit:

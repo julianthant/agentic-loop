@@ -7,6 +7,7 @@ from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey, AccountsStoreError, UsageReading, UsageWindow
 
 from .support import MACHINE, REPO, ROUTE, LoopCase, row
+from .test_harness import shown
 
 FULL = (UsageWindow("session", 100, time.time() + 3600),)
 
@@ -35,12 +36,63 @@ class SwitchTest(LoopCase):
 
     def test_a_usage_limit_on_the_screen_moves_a_lease_that_orca_still_shows_free(self):
         self.tracking.rows = [row(1, status="In Progress")]
-        self.usage()
+        self.seen()
         self.open_lease(age=60)
         self.orcas["mac"].screens["term_old_1"] = ["You've hit your usage limit."]
         self.check()
         [lease] = self.leases()
         self.assertEqual(lease.session.account, "acct-mac-2")
+
+    def test_a_completed_turn_below_the_limit_leaves_the_session_on_its_account(self):
+        self.tracking.rows = [row(1, status="In Progress")]
+        self.seen()
+        self.open_lease(age=60)
+        self.orcas["mac"].screens["term_old_1"] = [
+            "■ You've hit your usage limit.", "› Try again", "• The change is ready.", "  Worked for 12s • 11:02 PM",
+        ]
+
+        self.check()
+
+        self.assertIsNone(self.accounts.list_accounts()[0].quota_until)
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+
+    def test_a_second_identical_limit_after_recovery_places_a_new_hold(self):
+        self.tracking.rows = [row(1, status="In Progress")]
+        self.seen(**{"acct-mac-2": FULL})
+        self.open_lease(age=60)
+        orca = self.orcas["mac"]
+        limit = "■ You've hit your usage limit."
+        orca.screens["term_old_1"] = [limit]
+        self.check()
+        first_hold = self.accounts.list_accounts()[0].quota_until
+        self.assertIsNotNone(first_hold)
+
+        self.clock.now += 61
+        self.seen()
+        orca.harness["ctx_old_1"] = shown(self.clock, output_ago=0)
+        orca.screens["term_old_1"] += ["• Working (12s)"]
+        self.check()
+        self.assertIsNone(self.accounts.list_accounts()[0].quota_until)
+
+        self.clock.now += 61
+        orca.harness["ctx_old_1"] = shown(self.clock, output_ago=0)
+        orca.screens["term_old_1"] += ["  Worked for 12s • 11:02 PM", limit]
+        self.check()
+        self.assertGreater(self.accounts.list_accounts()[0].quota_until, first_hold)
+        self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
+
+    def test_a_newer_accepted_usage_reading_beats_a_limit_on_the_screen(self):
+        self.tracking.rows = [row(1, status="In Progress")]
+        self.seen(**{"acct-mac": (UsageWindow("weekly", 1, self.clock.now + 3600),)})
+        self.open_lease(age=60)
+        orca = self.orcas["mac"]
+        orca.screens["term_old_1"] = ["■ You've hit your usage limit."]
+        orca.harness["ctx_old_1"] = shown(self.clock, output_ago=45)
+
+        self.check()
+
+        self.assertIsNone(self.accounts.list_accounts()[0].quota_until)
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
 
     def seen(self, **windows):
         at = self.clock.now - 30

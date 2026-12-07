@@ -1,8 +1,25 @@
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fleet.store import valid_model_id
+
+_USAGE_LIMIT = re.compile(r"usage limit|hit your limit|limit reached|quota exceeded|out of credits", re.IGNORECASE)
+_TURN_COMPLETION = re.compile(r"^(?:[─━]*\s*Worked for <?\d|[✻✽✶✳✢·]\s+\w+ for \d)")
+
+
+def quota_lines(tail):
+    limits = []
+    latest = None
+    for row in tail:
+        line = re.sub(r"\x1b\[[0-9;]*m", "", row).strip()
+        if _TURN_COMPLETION.match(line):
+            latest = None
+        elif not line.startswith(("›", "❯", "•", "⏺")) and _USAGE_LIMIT.search(line):
+            latest = line
+            limits.append(line)
+    return limits, latest
 
 
 def reported_model(payload):

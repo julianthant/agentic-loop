@@ -68,20 +68,18 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
   the card's Agent state and Step through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`).
   The API writes the card on GitHub and streams it to the page. The orchestrator sets the `Needs you`
   hold through the card API. To request a decision, coders and reviewers keep their stage and use `fleet ask`.
-- `fleet watch ci <sha>` and `fleet watch -- <command>` open an Orca terminal in the current
-  worktree and return. That watcher texts the session one line when every workflow run for the
-  commit has completed (green, or red with the failed runs; it stops after 3 hours) or when the
-  command exits, naming the terminal that holds its output. A watcher whose session is gone
-  exits quietly.
-- `fleet ask <question>` sends the question, prefixed with the issue number, to the orchestrator through Orca,
-  where it is listed for a decision, and renews the asker's lease. The session ends its turn and Orca wakes it
-  with the answer, which tells it to `fleet track` back to its work. A local ask records its wait before sending,
-  a remote one when the loop reads the mail. An answer to an ended session waits by question until a restart's brief or the live successor takes it.
+- `fleet watch ci <sha>` and `fleet watch -- <command>` open an Orca terminal in the worktree and
+  return. The watcher reports when CI completes (green or with failed runs, up to 3 hours) or the
+  command exits, naming the terminal with its output. It exits quietly if the session is gone.
+- `fleet ask <question>` sends an issue-prefixed question through Orca and renews the asker's lease.
+  The session ends its turn and Orca wakes it with the answer and a reminder to `fleet track`.
+  Local asks register before sending. The loop registers remote asks when it reads the mail.
+  An ended session's answer stays saved until a restart includes it or the successor receives it.
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project
   checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
   starts the successor in the ticket's worktree on the first free route of the lease's tier (a
-  reviewer on a model other than the running coder's), moves the lease row to the new session keeping its
-  start time, restarts and stage, and only then stops this session. With no free seat it stops
+  reviewer on a model other than the head author's) and moves the lease row to the new session keeping its
+  start time, restarts and stage. A relayed same-host coder handoff can stop the incumbent inside the launch reservation. With no free seat it stops
   nothing, prints `waiting:` and exits 75; the session keeps working and runs it again later.
 - `fleet handoff --orchestrator --file <handoff>` opens a tab titled `orchestrator` running
   `roles.orchestrator` (a `claude` or `codex` route) with a prompt that names the handoff, then
@@ -208,9 +206,9 @@ no over-ceiling file shared with a live ticket. Both the loop and `fleet start` 
 The `later` label and the `Needs you` Agent state hold a ticket. The orchestrator sets `Needs you` via
 the tracking card API. The loop skips held tickets and the roadmap shows them as Held.
 The active loop releases the advisor and then the coder on held or non-work issues. Otherwise, it
-acts on the lease's recorded turn and process state. A legacy lease without either observation uses the 10-minute
-prompt and 15-minute restart thresholds. A coder whose session has an open question is neither woken, moved nor restarted,
-and a coder whose ended session never received an answer restarts at once. Each such action rechecks mail and the lease just before it runs. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
+acts on the lease's turn and process state. Legacy leases use 10-minute prompt and 15-minute restart thresholds.
+The loop rechecks mail and the lease before waking or replacing a coder. It holds the coder while a question is open.
+An ended coder restarts with its saved answer. Every restart keeps the coder tier. The top tier is reserved for advisors.
 The loop prompts after three hours without a new commit, progress note or card stage change (`FLEET_PROGRESS_WINDOW_SECONDS`).
 Ten minutes after that prompt it flags the ticket if progress is still absent. The decision list also flags three FIX
 verdicts or two failed rounds after advice on hard. Each condition gets one item per tier.
@@ -307,10 +305,11 @@ reachable `FLEET_API_URL` in the remote worker environment. The brief uses a non
 
 ## Seat choice
 
-`fleet.accounts.pick.pick_from_stores` reads account availability and the leases from the supplied
-project stores. A coder takes the first route in tier order with a free seat. Reviewers skip only the model of the last coder session that took the coder lease (a `fleet reroute` route counts once its session starts);
-`coder_routes` lists the sorted history, then repeats that confirmed route last. The upgrade confirms each existing coder's own route unless a reroute to another agent is still pending (a blank account, or one of the old agent). Without the repeat (that pending lease, an older tracking service) the running route is unknown and no reviewer starts until a coder session next takes the lease (restart or handoff). Advisors skip every recorded model. Migration records the current route of each existing coder. UI tickets use the tier's Claude routes and skip
-review. An explicit route replaces the tier routes and must satisfy the ticket's role and kind.
+`fleet.accounts.pick.pick_from_stores` reads accounts and project leases. Coders take the first free tier route. Reviewers skip the author model. `coder_sessions` keeps each coder's route and starting HEAD in insertion order. Fleet captures HEAD in the first reservation for the exact Orca launch attempt and reuses it on replay. A same-host restart or relayed handoff captures the base after confirming the incumbent stopped. An inline handoff, promotion, or unconfirmed stop records an unknown base. A successful `fleet reroute` counts once the new session starts.
+
+`fleet review` uses Git ancestry to find the last session whose starting HEAD lacks the reviewed commit. It waits if a base is missing, Git cannot compare a base, the oldest base already contains the commit, or a later base lacks a commit that an earlier one contains. Coder sessions survive lease release. The loop removes them after confirming the issue closed and its leases ended. Tracking exposes the history as `coder_sessions`. Older trackers lack this history, so review waits before launching. UI tickets clear on green task CI before the authorship check.
+
+Tracking records the head author with the reviewer lease. Replacements also record the new SHA, stage, and restart count in that transaction. A repeated author is accepted and a conflicting route is rejected. Reviewer handoff and the loop's reviewer move use the saved author for that SHA and wait if it is unavailable. Advisors skip every recorded model. UI tickets use the tier's Claude routes and skip review. An explicit route replaces the tier routes and must satisfy the ticket's role and kind.
 
 Within a route, the picker favors the account with the fewest live leases across projects and hosts,
 then the most usage left in its tightest active window. When an account's usage windows are grouped

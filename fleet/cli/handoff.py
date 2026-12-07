@@ -10,12 +10,13 @@ from fleet.accounts.usage import check_accounts
 from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
-from fleet.loop.run.actions import Seat, launch_worker
+from fleet.loop.run.actions import GONE, Seat, fence, launch_with_base, worktree_head
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.seating import seatable
+from fleet.orca import OrcaError
 from fleet.orca.worker_environment import lease_environment
-from fleet.store import open_project
+from fleet.store import open_project, record_session_base, review_author, route_models
 
 
 def add_parser(verbs):
@@ -44,7 +45,7 @@ def run(args, c):
 
 
 def ticket(c, number, role, dispatch, handoff):
-    """Start the successor, move the lease row to it, then stop this session; with no seat stop nothing."""
+    """Move the lease to a successor. With no seat, keep the incumbent running."""
     _, info = find_ticket(c, number)
     with open_project(c.project.database) as store:
         leases = {lease.role: lease for lease in store.list_leases() if lease.issue == number}
@@ -62,9 +63,12 @@ def ticket(c, number, role, dispatch, handoff):
         if "coder" not in leases:
             raise Refused(f"#{number} has no coder lease, so a reviewer has no model to differ from")
         coder = leases["coder"]
-        excluded_models = coder.latest_coder_models
+        with open_project(c.project.database) as store:
+            author = review_author(store, number, lease.commit)
+        excluded_models = route_models(author)
         if excluded_models is None:
-            raise Waiting(review.UNCONFIRMED.format(number=number) + "; this session keeps running")
+            raise Waiting(f"#{number}'s reviewer lease has no recorded author for {(lease.commit or '')[:7]}, so no "
+                          "successor model can be told apart from it; this session keeps running")
         if any(entry["dispatch"] == dispatch for entry in coder.spawned):
             spawned_by = {"dispatch": coder.session.dispatch, "terminal": coder.session.terminal}
     seat = successor_seat(c, lease, info.kind, excluded_models)
@@ -72,21 +76,30 @@ def ticket(c, number, role, dispatch, handoff):
     old = lease.session
     worktree = c.orca().ensure_worktree(repo=c.project.hosts[seat.host], branch=info.branch,
                                         base=c.project.base_branch)
-    # Keyed by the old session, so a rerun of this handoff finds the first successor.
-    start = review.start_reviewer if role == "reviewer" else launch_worker
-    session = start(
-        c.orca(), c.accounts, c.machine, seat, run=run, worktree=worktree,
-        brief=successor_brief(c.project, info, lease, path), title=f"#{number} {role}",
-        request=f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}", excluded_models=excluded_models,
-        environment=lease_environment(c.project.repository, number, role, c.project.database),
-    )
+    request = f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}"
+    orca = c.orca(seat.host)
+    launch = dict(run=run, worktree=worktree, brief=successor_brief(c.project, info, lease, path),
+                  title=f"#{number} {role}", request=request, excluded_models=excluded_models,
+                  environment=lease_environment(c.project.repository, number, role, c.project.database))
+    if role == "coder":
+        fenceable = os.environ.get("FLEET_DISPATCH_ID") != old.dispatch and seat.host == old.host
+        session, base = launch_with_base(orca, c.accounts, c.machine, seat, **launch,
+                                         prepare=lambda: worktree_head(orca, worktree)
+                                         if fenceable and fence(orca, old) else None)
+    else:
+        session, base = review.start_reviewer(orca, c.accounts, c.machine, seat, **launch), None
     with open_project(c.project.database) as store:
         store.replace_session(number, role, session, spawned_by=spawned_by)
         store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)
+        record_session_base(store, number, session.dispatch, base)
     if role == "coder":
         c.tracking.write_card(c.project.repository, number, "agent", session.route)
     if old.dispatch != session.dispatch:
-        c.orca(old.host).stop_worker(old.dispatch, terminal=old.terminal)
+        try:
+            c.orca(old.host).stop_worker(old.dispatch, terminal=old.terminal)
+        except OrcaError as error:
+            if error.code not in GONE:
+                raise
     return {"issue": number, "role": role, "route": session.route, "account": session.account,
             "dispatch": session.dispatch, "terminal": session.terminal, "handoff": str(path)}
 

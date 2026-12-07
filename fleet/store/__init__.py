@@ -3,6 +3,20 @@ from contextlib import closing, contextmanager
 from math import isfinite
 from time import time
 
+from .authors import (
+    AuthorMismatch as AuthorMismatch,
+    coder_sessions as coder_sessions,
+    create_authors,
+    forget_coder_sessions as forget_coder_sessions,
+    head_author as head_author,
+    record_session_base as record_session_base,
+    review_author as review_author,
+    route_models as route_models,
+    session_issues as session_issues,
+    stage_reviewed_head as stage_reviewed_head,
+    valid_route as valid_route,
+    write_head_author as write_head_author,
+)
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
 from .questions import QUESTIONS_SCHEMA
 
@@ -144,6 +158,7 @@ def open_project(path, *, clock=time, accounts=None):
                         if not store._account_mismatch(row["account"], row["route"])])
                 if version < 4:
                     connection.execute("INSERT OR IGNORE INTO coder_routes SELECT issue, route FROM leases WHERE role = 'coder'")
+                create_authors(connection)
                 if version < 5:
                     if "harness" not in {row["name"] for row in connection.execute("PRAGMA table_info(leases)")}:
                         connection.execute("ALTER TABLE leases ADD COLUMN harness TEXT")

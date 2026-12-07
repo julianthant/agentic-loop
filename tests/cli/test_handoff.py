@@ -6,7 +6,9 @@ from time import time
 from unittest.mock import patch
 
 from fleet.accounts.usage import hold_for_quota
-from fleet.store import LeaseSession, open_project
+from fleet.loop.run.actions import worker_start_key
+from fleet.orca import OrcaError
+from fleet.store import LeaseSession, coder_sessions, open_project, write_head_author
 from fleet.store.accounts import AccountKey, AccountsStore
 from tests.cli import test_controls as controls
 
@@ -48,10 +50,120 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(self.starts()[-1]["worktree"], self.starts()[0]["worktree"])
         self.assertEqual((self.starts()[-1]["run"], self.starts()[-1]["account"]), ("run_fleet", "provider-id"))
 
+    def test_inline_handoff_has_no_proven_starting_head(self):
+        with patch("fleet.loop.run.actions.worktree_head", return_value="1" * 40) as read:
+            first = self.coder()
+            with patch.dict(os.environ, {"FLEET_DISPATCH_ID": first.session.dispatch}):
+                self.assertEqual(self.handoff(dispatch=first.session.dispatch)[0], 0)
+        self.assertEqual(read.call_count, 1)
+        [lease] = self.leases()
+        with open_project(self.database) as store:
+            sessions = coder_sessions(store, 7)
+
+        self.assertEqual([(entry["dispatch"], entry["base"]) for entry in sessions],
+                         [(first.session.dispatch, "1" * 40), (lease.session.dispatch, None)])
+
+    def test_start_replays_the_reservation_after_a_lost_reply_and_head_change(self):
+        start = self.orca.start_worker
+        bases = []
+
+        def lose_first_reply(**fields):
+            receipt = start(**fields)
+            bases.append(self.accounts.check_state(worker_start_key(fields["request"]))["result"].get("base"))
+            if len(bases) == 1:
+                raise OrcaError("reply lost", code="runtime_timeout")
+            return receipt
+
+        with patch.object(self.orca, "start_worker", side_effect=lose_first_reply):
+            with patch("fleet.loop.run.actions.worktree_head", return_value="1" * 40):
+                self.assertEqual(self.fleet("start", "7")[0], 1)
+            with patch("fleet.loop.run.actions.worktree_head", return_value="2" * 40) as read:
+                accepted = self.coder()
+        read.assert_not_called()
+        with open_project(self.database) as store:
+            [session] = coder_sessions(store, 7)
+        self.assertEqual(bases, ["1" * 40, "1" * 40])
+        self.assertEqual((session["dispatch"], session["base"]), (accepted.session.dispatch, "1" * 40))
+        self.assertEqual(len(self.live_workers()), 1)
+
+    def test_an_account_mismatch_records_the_accepted_attempts_starting_head(self):
+        self.orca.ran_on = ["wrong-account", "provider-id"]
+        with patch("fleet.loop.run.actions.worktree_head", side_effect=["1" * 40, "2" * 40]):
+            accepted = self.coder()
+        with open_project(self.database) as store:
+            [session] = coder_sessions(store, 7)
+        self.assertEqual((session["dispatch"], session["base"]), (accepted.session.dispatch, "2" * 40))
+        self.assertEqual(len(self.live_workers()), 1)
+
+    def test_replaying_a_legacy_start_reservation_cannot_invent_its_base(self):
+        start = self.orca.start_worker
+
+        def legacy_start(**fields):
+            start(**fields)
+            key = worker_start_key(fields["request"])
+            intent = self.accounts.check_state(key)["result"]
+            intent.pop("base", None)
+            self.accounts.record_check(key, intent | {"checked_at": time()})
+            raise OrcaError("reply lost", code="runtime_timeout")
+
+        with (patch.object(self.orca, "start_worker", side_effect=legacy_start),
+              patch("fleet.loop.run.actions.worktree_head", return_value="1" * 40)):
+            self.assertEqual(self.fleet("start", "7")[0], 1)
+        with patch("fleet.loop.run.actions.worktree_head", return_value="2" * 40) as read:
+            self.coder()
+        read.assert_not_called()
+        with open_project(self.database) as store:
+            self.assertIsNone(coder_sessions(store, 7)[0]["base"])
+
+    def test_a_restart_stops_the_incumbent_before_it_samples_the_successors_head(self):
+        with patch("fleet.loop.run.actions.worktree_head", return_value="1" * 40):
+            first = self.coder()
+        start = self.orca.start_worker
+
+        def read_head(*_args):
+            workers = self.live_workers()
+            if not workers:
+                return "2" * 40  # The incumbent committed while stopping.
+            return "1" * 40 if workers[0]["dispatchId"] == first.session.dispatch else "3" * 40
+
+        def lose_first_reply(**fields):
+            receipt = start(**fields)
+            if not lost:
+                lost.append(receipt["dispatch"])
+                raise OrcaError("reply lost", code="runtime_timeout")
+            return receipt
+
+        lost = []
+        with (patch("fleet.loop.run.actions.worktree_head", side_effect=read_head) as read,
+              patch.object(self.orca, "start_worker", side_effect=lose_first_reply)):
+            self.assertEqual(self.fleet("restart", "7")[0], 1)
+            self.assertEqual(self.fleet("restart", "7")[0], 0)
+        [lease] = self.leases()
+        with open_project(self.database) as store:
+            sessions = coder_sessions(store, 7)
+
+        read.assert_called_once()
+        self.assertEqual(lost, [lease.session.dispatch])
+        self.assertEqual(len(self.live_workers()), 1)
+        self.assertEqual([(entry["dispatch"], entry["base"]) for entry in sessions],
+                         [(first.session.dispatch, "1" * 40), (lease.session.dispatch, "2" * 40)])
+
+    def test_a_handoff_with_an_unconfirmed_stop_records_an_unknown_base(self):
+        with patch("fleet.loop.run.actions.worktree_head", return_value="1" * 40):
+            first = self.coder()
+            self.orca.fail_next("stop_worker", code="runtime_timeout")
+            with patch.dict(os.environ, {"FLEET_DISPATCH_ID": "ctx_orchestrator"}):
+                self.assertEqual(self.handoff(dispatch=first.session.dispatch)[0], 0)
+        with open_project(self.database) as store:
+            sessions = coder_sessions(store, 7)
+
+        self.assertEqual([entry["base"] for entry in sessions], ["1" * 40, None])
+
     def test_a_goal_first_coder_hands_off_from_its_agent_terminal_with_the_documented_command(self):
         config = self.config / "config.toml"
         config.write_text('goal_first = ["codex"]\n' + config.read_text(encoding="utf-8"), encoding="utf-8")
-        before = self.coder()
+        with patch("fleet.loop.run.actions.git", return_value=(0, "1" * 40)):
+            before = self.coder()
         self.assertTrue(before.session.dispatch.startswith("launch-"))
         worker = self.root.parent / "worker-worktree"
         worker.mkdir()
@@ -69,17 +181,33 @@ class HandoffTest(unittest.TestCase):
                          str((worker / "handoff.md").resolve()))
         # The plain terminal runs in another checkout with none of the session variables.
         os.chdir(self.root)
-        code, out, err = self.fleet(*relayed[relayed.index("handoff"):])
+        def current_head(*_args):
+            return 0, "1" * 40 if self.live_workers() else "2" * 40
+
+        start = self.orca.start_worker
+
+        def lose_reply(**fields):
+            start(**fields)
+            raise OrcaError("reply lost", code="runtime_timeout")
+
+        with patch("fleet.loop.run.actions.git", side_effect=current_head) as read:
+            with patch.object(self.orca, "start_worker", side_effect=lose_reply):
+                self.assertEqual(self.fleet(*relayed[relayed.index("handoff"):])[0], 1)
+            code, out, err = self.fleet(*relayed[relayed.index("handoff"):])
         self.assertEqual((code, err), (0, ""))
         [lease] = self.leases()
         self.assertTrue(lease.session.dispatch.startswith("launch-"))
         self.assertNotEqual(lease.session.dispatch, before.session.dispatch)
+        with open_project(self.database) as store:
+            self.assertEqual([entry["base"] for entry in coder_sessions(store, 7)], ["1" * 40, "2" * 40])
+        read.assert_called_once()
         self.assertIn(("stop_worker", {"dispatch": before.session.dispatch, "terminal": before.session.terminal}),
                       self.orca.calls)
 
     def test_old_session_is_stopped_only_after_the_new_one_is_confirmed(self):
-        self.coder()
-        self.handoff()
+        before = self.coder()
+        with patch.dict(os.environ, {"FLEET_DISPATCH_ID": before.session.dispatch}):
+            self.assertEqual(self.handoff(dispatch=before.session.dispatch)[0], 0)
         names = [name for name, _ in self.orca.calls]
         self.assertLess(len(names) - 1 - names[::-1].index("start_worker"), names.index("stop_worker"))
         self.assertEqual(self.orca.calls[names.index("stop_worker")][1], {"dispatch": "ctx_1", "terminal": "term_1"})
@@ -109,6 +237,8 @@ class HandoffTest(unittest.TestCase):
         with open_project(self.database) as store:
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+            with store._connection:
+                write_head_author(store, 7, "abc123", SOL)
         code, _, err = self.handoff("reviewer", "ctx_r")
         self.assertEqual((code, err), (0, ""))
         reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
@@ -123,6 +253,8 @@ class HandoffTest(unittest.TestCase):
                                                       route=OPUS))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+            with store._connection:
+                write_head_author(store, 7, "abc123", OPUS)
 
         code, _, err = self.handoff("reviewer", "ctx_r")
 
@@ -137,6 +269,8 @@ class HandoffTest(unittest.TestCase):
                                                       route=OPUS))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+            with store._connection:
+                write_head_author(store, 7, "abc123", OPUS)
         hold_for_quota(self.accounts_store(), AccountKey("mac", "codex", "acct-codex"), resets_at=time() + 3600)
 
         code, out, err = self.handoff("reviewer", "ctx_r")
@@ -153,6 +287,8 @@ class HandoffTest(unittest.TestCase):
             store.replace_session(7, "coder", replace(coder.session, account="acct-claude", route=OPUS))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+            with store._connection:
+                write_head_author(store, 7, "abc123", SOL)
         hold_for_quota(self.accounts_store(), AccountKey("mac", "claude", "acct-claude"), resets_at=time() + 3600)
 
         code, out, err = self.handoff("reviewer", "ctx_r")
@@ -171,6 +307,8 @@ class HandoffTest(unittest.TestCase):
             store.replace_session(7, "coder", replace(coder.session, dispatch="ctx_sol", account="", route=OPUS))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+            with store._connection:
+                write_head_author(store, 7, "abc123", SOL)
         hold_for_quota(self.accounts_store(), AccountKey("mac", "codex", "acct-codex"), resets_at=time() + 3600)
 
         code, _, err = self.handoff("reviewer", "ctx_r")
@@ -180,26 +318,36 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(reviewer.session.route, OPUS)
         self.assertNotEqual(reviewer.session.dispatch, "ctx_r")
 
-    def test_reviewer_handoff_waits_on_a_v3_reroute_that_was_pending_before_the_upgrade(self):
+    def test_reviewer_handoff_avoids_the_head_author_not_a_takeover_that_pushed_nothing(self):
         coder = self.coder()
         with open_project(self.database) as store:
-            with store._connection as old:
-                for trigger in ("record_first_coder_route", "record_next_coder_route", "confirm_first_coder_route",
-                                "confirm_next_coder_route", "release_confirmed_coder_route"):
-                    old.execute(f"DROP TRIGGER {trigger}")
-                old.execute("DROP TABLE coder_routes")
-                old.execute("DROP TABLE confirmed_coder_routes")
-                old.execute("PRAGMA user_version = 3")
-            store.replace_session(7, "coder", replace(coder.session, account="", route=OPUS))
+            store.replace_session(7, "coder", replace(coder.session, dispatch="ctx_opus", account="acct-claude",
+                                                      route=OPUS))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
-        hold_for_quota(self.accounts_store(), AccountKey("mac", "claude", "acct-claude"), resets_at=time() + 3600)
+            with store._connection:
+                write_head_author(store, 7, "abc123", coder.session.route)
+        hold_for_quota(self.accounts_store(), AccountKey("mac", "codex", "acct-codex"), resets_at=time() + 3600)
+
+        code, _, err = self.handoff("reviewer", "ctx_r")
+
+        self.assertEqual((code, err), (0, ""))
+        reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
+        self.assertEqual(reviewer.session.route, OPUS)
+        self.assertNotEqual(reviewer.session.dispatch, "ctx_r")
+
+    def test_a_reviewer_lease_without_a_recorded_author_stays_put_after_a_takeover(self):
+        coder = self.coder()
+        with open_project(self.database) as store:
+            store.replace_session(7, "coder", replace(coder.session, dispatch="ctx_opus", account="acct-claude",
+                                                      route=OPUS))
+            store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
+                             session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
 
         code, out, err = self.handoff("reviewer", "ctx_r")
 
         self.assertEqual((code, out), (75, ""))
-        self.assertIn("no started route on record", err)
-        self.assertEqual([lease.coder_routes for lease in self.leases() if lease.role == "coder"], [[OPUS]])
+        self.assertIn("no recorded author for abc123", err)
         self.assertEqual(len(self.starts()), 1)
         reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
         self.assertEqual(reviewer.session.dispatch, "ctx_r")

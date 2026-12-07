@@ -216,3 +216,4 @@ class OutageTextTest(TestCase):
         with patch("fleet.accounts.usage.sources.time", return_value=4321.0):
             readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
         self.assertEqual(readings[("codex", "down")], Unreachable(4321.0))
+        self.assertEqual(getattr(readings[("codex", "down")], "kind", None), "discovery timed out")

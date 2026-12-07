@@ -203,7 +203,7 @@ class OrcaUsageTest(TestCase):
                 },
                 "inactiveClaudeAccounts": [
                     {"accountId": "idle", "rateLimits": idle("stale-token")},
-                    {"accountId": "broken", "rateLimits": idle("network")},
+                    {"accountId": "broken", "rateLimits": idle("auth")},
                     {"accountId": "empty", "rateLimits": {**idle("stale-token"), "weekly": None}},
                 ],
                 "inactiveCodexAccounts": [
@@ -215,7 +215,7 @@ class OrcaUsageTest(TestCase):
         readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
         self.assertEqual({("claude", "active"), ("claude", "idle"), ("claude", "broken"), ("claude", "empty"),
                           ("codex", "codex-idle")}, set(readings))
-        self.assertEqual(UsageFailure("network"), readings["claude", "broken"])
+        self.assertEqual(UsageFailure("auth"), readings["claude", "broken"])
         self.assertEqual(UsageFailure("stale-token"), readings["claude", "empty"])
         self.assertEqual(UsageFailure("stale-token"), readings["codex", "codex-idle"])
         self.assertFalse(readings["claude", "active"].idle)
@@ -252,16 +252,16 @@ class OrcaUsageTest(TestCase):
 
         machine = {"accounts": {"local_host": "this-machine"}}
         for label, top, listed, expected in (
-            ("top fails", row("network", 16000), row("stale-token", 15000), UsageFailure("network")),
-            ("listed fails", row("stale-token", 15000), row("network", 16000), UsageFailure("network")),
-            ("newer failure beats older success", row(None, 15000, "ok"), row("network", 16000),
-             UsageFailure("network")),
-            ("newer failure beats listed older success", row("network", 16000), row(None, 15000, "ok"),
-             UsageFailure("network")),
+            ("top fails", row("auth", 16000), row("stale-token", 15000), UsageFailure("auth")),
+            ("listed fails", row("stale-token", 15000), row("auth", 16000), UsageFailure("auth")),
+            ("newer failure beats older success", row(None, 15000, "ok"), row("auth", 16000),
+             UsageFailure("auth")),
+            ("newer failure beats listed older success", row("auth", 16000), row(None, 15000, "ok"),
+             UsageFailure("auth")),
             ("unsafe kind", row("Bad Kind!", 16000), row(None, 15000, "ok"), UsageFailure("error")),
-            ("newer success beats older failure", row(None, 16000, "ok"), row("network", 15000),
+            ("newer success beats older failure", row(None, 16000, "ok"), row("auth", 15000),
              UsageReading(16, (UsageWindow("weekly", 40, 99),))),
-            ("success wins a tie", row("network", 15000), row(None, 15000, "ok"),
+            ("success wins a tie", row("auth", 15000), row(None, 15000, "ok"),
              UsageReading(15, (UsageWindow("weekly", 40, 99),))),
         ):
             with self.subTest(case=label):
@@ -282,7 +282,7 @@ class OrcaUsageTest(TestCase):
 
         success = row("ok", 15000)
         reading = UsageReading(15, (UsageWindow("weekly", 40, 99),))
-        cases = [(f"network {updated!r}", row("error", updated, "network"), success, UsageFailure("network"))
+        cases = [(f"auth {updated!r}", row("error", updated, "auth"), success, UsageFailure("auth"))
                  for updated in (0, None, "x")]
         cases.append(("malformed stale-token", row("error", 16000, "stale-token", used="x"), success, reading))
         machine = {"accounts": {"local_host": "this-machine"}}

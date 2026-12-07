@@ -292,6 +292,18 @@ class AdviseCommandTest(AdviseCase):
         self.assertEqual(len([r for r in self.tracking.leases if r["role"] == "advisor"]), 1)
         self.assertIn("every Escalation and Diagnosis comment", self.orca.starts[1]["brief"])
 
+    def test_an_advisor_replacement_keeps_the_row_and_its_pending_delivery(self):
+        self.ask("first")
+        old = dict(self.tracking.lease("advisor")["session"])
+        self.tracking.lease("advisor")["updated_at"] = 0
+        del self.tracking.writes[:]
+        self.assertEqual(self.ask("second")[0], 0)
+        self.assertEqual([body["action"] for body in self.tracking.writes if body["role"] == "advisor"],
+                         ["replace", "stage"])
+        row = self.tracking.lease("advisor")
+        self.assertNotEqual(row["session"]["dispatch"], old["dispatch"])
+        self.assertEqual(row["stage"], "Advising")
+
     def test_release_advances_the_lifecycle_and_retry_joins_the_second_start(self):
         self.assertEqual(self.ask()[0], 0)
         self.assertEqual(self.advise("--done")[0], 0)

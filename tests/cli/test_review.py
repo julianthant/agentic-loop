@@ -66,9 +66,6 @@ class FakeTracking:
             except PermissionError as error:
                 raise HTTPError(request.full_url, 409, "Conflict", Message(),
                                 io.BytesIO(json.dumps({"error": str(error)}).encode())) from None
-            except ValueError as error:
-                raise HTTPError(request.full_url, 400, "Bad Request", Message(),
-                                io.BytesIO(json.dumps({"error": str(error)}).encode())) from None
         else:
             reply = self.read(route)
         return io.BytesIO(json.dumps(reply).encode())
@@ -88,15 +85,11 @@ class FakeTracking:
 
     def write(self, body):
         role, action = body["role"], body["action"]
-        if self.legacy and ("author_route" in body or "base" in body):
-            raise ValueError("Unexpected or missing lease fields")
         row = next((row for row in self.leases if row["role"] == role), None)
         if action == "open":
             self.leases.append(lease_row(role, body["session"], commit=body["commit"]) | {"stage": body["stage"]})
             self.authors[role] = body.get("author_route")
             return None
-        if action == "stage":
-            self.authors[role] = body.get("author_route")
         if row is None or (row["session"]["dispatch"], row["session"]["terminal"]) != (body["dispatch"], body["terminal"]):
             raise PermissionError("Current session does not own the lease")
         if action == "replace":
@@ -118,9 +111,6 @@ class FakeTracking:
 
     def lease(self, role):
         return next((row for row in self.leases if row["role"] == role), None)
-
-    def contains(self, base, commit):
-        return self.ancestry[base].get(commit) if base in self.ancestry else False
 
 
 class FakeOrca:
@@ -185,7 +175,8 @@ class CommandCase(unittest.TestCase):
               patch("fleet.cli.review.check_accounts", self.read_usage),
               patch("fleet.cli.advise.check_accounts", self.read_usage), patch("fleet.cli.promote.check_accounts", self.read_usage),
               patch("fleet.cli.review.Orca", self.orca), patch("fleet.cli.advise.Orca", self.orca),
-              patch("fleet.cli.review.contains", self.tracking.contains, create=True),
+              patch("fleet.cli.review.contains", create=True,
+                    new=lambda base, commit: self.tracking.ancestry.get(base, {}).get(commit, False)),
               patch("fleet.cli.verdict.Orca", self.orca), patch("fleet.cli.promote.Orca", self.orca),
               redirect_stdout(out), redirect_stderr(err)):
             db = str(Path(self.config) / "project.sqlite3")
@@ -245,8 +236,7 @@ class ReviewCommandTest(CommandCase):
         sonnet = "claude/claude-sonnet-5-5/medium"
         self.tracking.lease("coder")["session"]["route"] = sonnet
         self.tracking.lease("coder")["coder_routes"] = [sonnet, CODER["route"], sonnet]
-        self.tracking.coder_sessions.append({"dispatch": "ctx_sonnet", "route": sonnet, "started_at": 2.0,
-                                             "base": "5" * 40})
+        self.tracking.coder_sessions.append({"dispatch": "ctx_2", "route": sonnet, "started_at": 2.0, "base": "5" * 40})
         with patch.object(self.tracking, "write", side_effect=ConnectionError("receipt lost")):
             self.assertEqual(self.invoke("review", SHA)[0], 1)
         [original] = self.orca.starts

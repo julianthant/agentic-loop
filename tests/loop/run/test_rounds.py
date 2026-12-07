@@ -37,9 +37,6 @@ class RoundPoller(FakePoller):
     def commit_runs(self, repository, sha, deadline):
         return {"data": {101: run(sha)}, "stale": False, "error": None}
 
-    def attempt_jobs(self, repository, run_id, attempt, deadline):
-        return {"data": {"attempt": attempt, "jobs": []}, "error": None}
-
 
 class RoundCase(LoopCase):
     def setUp(self):

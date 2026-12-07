@@ -26,7 +26,7 @@ def trusted(body, url="https://github.test/c/legacy"):
     return {"body": body, "author_association": "OWNER", "html_url": url}
 
 
-class VerdictSettlementTest(ReviewCase):
+class VerdictCase(ReviewCase):
     def setUp(self):
         super().setUp()
         self.thread = []
@@ -70,6 +70,27 @@ class VerdictSettlementTest(ReviewCase):
               patch("fleet.loop.run.settlement.gh", side_effect=outcomes) as command):
             yield command
 
+    def open_legacy_reviewer(self, commit=SHA):
+        session = LeaseSession("ctx_legacy", "term_legacy", "mac", "acct-mac", OTHER, "normal")
+        with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
+            verdict_cli.api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
+                                       "session": session.__dict__}, repo=REPO, number=1)
+        return session
+
+    def handed_off_green(self):
+        self.push()
+        self.runs(run(conclusion="success"))
+        self.check()
+        self.assertEqual((self.ticket().state, self.reviewers()), ("ci_green", []))
+
+    def ticks(self):
+        return [self.check() for _ in range(3)][-1]
+
+    def settled(self, *, state, fix_rounds):
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds, self.reviewers()), (state, fix_rounds, []))
+
+
+class VerdictSettlementTest(VerdictCase):
     def test_cli_replay_before_loop_settlement_never_posts_the_stored_verdict(self):
         self.green()
         session = self.reviewer().session
@@ -254,27 +275,6 @@ class VerdictSettlementTest(ReviewCase):
             evidence = store._connection.execute("SELECT sha, verdict FROM verdict_evidence").fetchall()
         self.assertEqual(([tuple(row) for row in evidence], self.recorded()), ([(SHA, "PUSH")], []))
         self.assertEqual(self.ticket().state, "reviewing")
-
-    def open_legacy_reviewer(self, commit=SHA):
-        session = LeaseSession("ctx_legacy", "term_legacy", "mac", "acct-mac", OTHER, "normal")
-        with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
-            verdict_cli.api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
-                                       "session": session.__dict__}, repo=REPO, number=1)
-        return session
-
-    def handed_off_green(self):
-        self.push()
-        self.runs(run(conclusion="success"))
-        self.check()
-        self.assertEqual((self.ticket().state, self.reviewers()), ("ci_green", []))
-
-    def ticks(self):
-        for _ in range(3):
-            result = self.check()
-        return result
-
-    def settled(self, *, state, fix_rounds):
-        self.assertEqual((self.ticket().state, self.ticket().fix_rounds, self.reviewers()), (state, fix_rounds, []))
 
     def test_a_late_legacy_fix_is_published_and_routed_once_by_the_loop_without_a_second_reviewer(self):
         self.handed_off_green()

@@ -4,7 +4,7 @@ from .authors import record_session_base, write_head_author
 from .errors import StoreError
 from .lease_rows import LeaseNotFound, SessionMismatch
 from .review_attempts import ReviewAttempts, migrate_attempts
-from .verdicts import VERDICT_STAGE, VerdictConflict, Verdicts, migrate_verdicts
+from .verdicts import VERDICT_STAGE, Verdicts, migrate_verdicts, publication_hold
 
 TICKETS_SCHEMA = """CREATE TABLE IF NOT EXISTS tickets (
     repository TEXT NOT NULL,
@@ -71,6 +71,10 @@ class RoundConflict(StoreError):
     pass
 
 
+SETTLING = ("ci_green", "reviewing")
+PUBLISHING = ("ci_pending", *SETTLING)
+
+
 class TicketRounds(ReviewAttempts, Verdicts):
     def ticket_round(self, repo, issue):
         row = self._connection.execute("SELECT * FROM tickets WHERE repository = ? AND issue = ?",
@@ -123,50 +127,85 @@ class TicketRounds(ReviewAttempts, Verdicts):
         with self._transaction(immediate=True):
             if current.state != "ci_pending" or not self.match_unleased_round(current):
                 return False
-            stored = None
-            if state == "ci_green":
-                try:
-                    stored = self.adopt_legacy(*current.key, current.head_sha, current.tier, legacy)
-                except VerdictConflict as error:
-                    blocked = str(error)
-                if stored and not agrees(stored, legacy):
-                    stored, blocked = None, disagreement(current.head_sha)
-                if stored and (head is None or not stored.url):
-                    return False
-                if stored and head != current.head_sha:
-                    blocked = moved(current, head)
             self._connection.execute(
                 "UPDATE tickets SET state = ?, ci_rounds = ci_rounds + ?, updated_at = ?, notes = ?, blocked = ? "
                 "WHERE repository = ? AND issue = ?",
                 (state, int(state == "ci_failed" and blocked is None), self._clock(), notes, blocked, *current.key),
             )
-            if stored and blocked is None:
-                self._route_verdict(*current.key, current.head_sha)
+            if state == "ci_green" and blocked is None:
+                self._reconcile_verdict(self.ticket_round(*current.key), head, legacy, None)
             return True
 
-    def settle_green_legacy(self, current, head, legacy):
+    def reconcile_verdict(self, current, head, legacy, session=None):
         with self._transaction(immediate=True):
-            if current.state != "ci_green" or not self.match_unleased_round(current):
-                return False
-            try:
-                stored = self.adopt_legacy(*current.key, current.head_sha, current.tier, legacy)
-            except VerdictConflict as error:
-                self.hold_round(current, str(error))
-                return True
-            if not agrees(stored, legacy):
-                self.hold_round(current, disagreement(current.head_sha))
-            elif head is not None and head != current.head_sha:
-                self.hold_round(current, moved(current, head))
-            elif head is not None:
-                self.publish_verdict(*current.key, current.head_sha, legacy[0][2])
-                self._route_verdict(*current.key, current.head_sha)
-            return True
+            return self._reconcile_verdict(current, head, legacy, session)
 
-    def clear_hold(self, repo, issue, sha, reason):
-        with self._transaction(immediate=True):
+    def _reconcile_verdict(self, current, head, legacy, session):
+        repo, issue = current.key
+        lease = None
+        if session is not None:
+            lease = self._connection.execute(
+                'SELECT "commit" FROM leases WHERE issue = ? AND role = \'reviewer\' AND stage = ? AND dispatch = ? '
+                "AND terminal = ?", (issue, VERDICT_STAGE, session.dispatch, session.terminal)).fetchone()
+            if lease is None:
+                return "stale"
+            if self.answer_pending(issue, "reviewer"):
+                return "custody"
+        sha = lease["commit"] if lease else current.head_sha
+        state = self.ticket_round(repo, issue)
+        stored = self.canonical_verdict(repo, issue, sha)
+        url = stored and stored.url or next((found for _, _, found in legacy if found), None)
+        if state is None or state.head_sha != sha or state.state not in (SETTLING if not lease else PUBLISHING):
+            if not lease:
+                return "stale"
+            if stored and not url and agrees(stored, legacy):
+                return "publish"
+            return self._end_verdict_lease(issue, session)
+        if len({(verdict, findings) for verdict, findings, _ in legacy}) > 1 or stored and not agrees(stored, legacy):
+            self.hold_round(state, disagreement(sha))
+            return "held"
+        if state.blocked in (disagreement(sha), url and publication_hold(sha)):
             self._connection.execute("UPDATE tickets SET blocked = NULL, updated_at = ? WHERE repository = ? "
-                                     "AND issue = ? AND head_sha = ? AND blocked = ?",
-                                     (self._clock(), repo, issue, sha, reason))
+                                     "AND issue = ? AND blocked = ?", (self._clock(), repo, issue, state.blocked))
+            state = self.ticket_round(repo, issue)
+        if state.blocked:
+            return "held"
+        if not stored and not legacy:
+            return "none"
+        if state.state not in SETTLING:
+            if not url:
+                return "publish"
+            self.publish_verdict(repo, issue, sha, url)
+            return self._end_verdict_lease(issue, session)
+        if self._custody(issue, session):
+            return "custody"
+        if not url:
+            return "publish"
+        if head is None:
+            return "wait"
+        if head != sha:
+            self.hold_round(state, moved(state, head))
+            if lease:
+                self._end_verdict_lease(issue, session)
+            return "held"
+        self.adopt_legacy(repo, issue, sha, state.tier, legacy)
+        self.publish_verdict(repo, issue, sha, url)
+        self._connection.execute("DELETE FROM review_attempts WHERE issue = ? AND phase = 'claimed'", (issue,))
+        self._route_verdict(repo, issue, sha)
+        if lease:
+            self._end_verdict_lease(issue, session)
+        return "settled"
+
+    def _custody(self, issue, session):
+        if self._connection.execute("SELECT 1 FROM review_attempts WHERE issue = ? AND phase = 'starting'",
+                                    (issue,)).fetchone() or self.answer_pending(issue, "reviewer"):
+            return True
+        return any(lease.role != "reviewer" or lease.stage != VERDICT_STAGE or lease.session != session
+                   for lease in self.list_leases() if lease.issue == issue)
+
+    def _end_verdict_lease(self, issue, session):
+        self.delete_lease(issue, "reviewer", session=session, log=("ended", "verdict delivered"))
+        return "released"
 
     def block_round(self, current, reason):
         with self._transaction(immediate=True):
@@ -241,26 +280,6 @@ class TicketRounds(ReviewAttempts, Verdicts):
             if current.state == "ci_green" and self.match_unleased_round(current):
                 self._connection.execute("UPDATE tickets SET state = 'push', updated_at = ? "
                                          "WHERE repository = ? AND issue = ?", (self._clock(), *current.key))
-
-    def finish_verdict(self, repo, issue, session, head):
-        with self._transaction(immediate=True):
-            lease = self._connection.execute('SELECT stage, dispatch, terminal, "commit" FROM leases WHERE issue = ? '
-                                             "AND role = 'reviewer'", (issue,)).fetchone()
-            if not lease or lease["stage"] != VERDICT_STAGE or (lease["dispatch"], lease["terminal"]) != (
-                    session.dispatch, session.terminal):
-                return False
-            if self.answer_pending(issue, "reviewer"):
-                return False
-            current = self.ticket_round(repo, issue)
-            if current and current.state in ("reviewing", "ci_green") and current.head_sha == lease["commit"]:
-                if head is None:
-                    return False
-                if head != current.head_sha:
-                    self.hold_round(current, moved(current, head))
-                else:
-                    self._route_verdict(repo, issue, current.head_sha)
-            self.delete_lease(issue, "reviewer", session=session, log=("ended", "verdict delivered"))
-            return True
 
     def record_verdict(self, repo, issue, verdict, commit, findings, *, dispatch, terminal, log):
         with self._transaction(immediate=True):

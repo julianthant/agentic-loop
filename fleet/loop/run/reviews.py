@@ -16,6 +16,7 @@ from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
 from fleet.orca.worker_environment import lease_environment
 from fleet.store import open_project, seats
+from fleet.store.tickets import SETTLING
 from fleet.store.verdicts import VERDICT_STAGE, legacy_verdicts
 
 
@@ -45,11 +46,6 @@ def start(loop, project, info, seat, action, state, dead=None):
     occupant = (project.database, state.issue, "reviewer")
     with replacement_lock(*occupant):
         start_review(loop, project, seat, state, dead, occupant)
-
-
-def fresh_ticket(loop, state):
-    repo, issue = state.key
-    return read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
 
 
 def reviewable(store, state, dead, ticket, info):
@@ -83,10 +79,7 @@ def start_review(loop, project, seat, state, dead, occupant, *, recovering=False
             return
         if not rounds.current_head(store, state):
             return
-    if not dead and (legacy := legacy_verdicts(trusted(fresh.get("comments") or []), state.head_sha)):
-        head = settlement.fresh_head(repo, state.branch)
-        with open_project(project.database) as store:
-            store.settle_green_legacy(state, head, legacy)
+    if not dead and public_verdict(loop, project, state, fresh):
         return
     if dead and not stop_confirmed(loop.orcas[dead.session.host], loop.accounts, dead.session.dispatch,
                                    dead.session.terminal):
@@ -105,6 +98,8 @@ def start_review(loop, project, seat, state, dead, occupant, *, recovering=False
             return
 
     def admit():
+        if not dead and public_verdict(loop, project, state):
+            raise OrcaError("a trusted verdict decided this head before the reviewer started")
         with open_project(project.database) as store:
             if run != loop.run_id or not store.admit_loop_review(state, request, outgoing):
                 raise OrcaError("the loop no longer owns this reviewer start")
@@ -121,12 +116,15 @@ def start_review(loop, project, seat, state, dead, occupant, *, recovering=False
         raise
     finally:
         release(project, issue, request)
-    ticket = fresh_ticket(loop, state)
+    fresh = loop.tracking.fresh_issue(repo, issue)
+    ticket = read_ticket(fresh, loop.machine["tiers"])
+    decided = not dead and public_verdict(loop, project, state, fresh)
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
             fallback = session.route.split("/")[1] in excluded
             intent = saved_intent(loop.accounts, request)
-            owned = (intent and same_seat(loop, project, state, intent) and reviewable(store, state, dead, *ticket)
+            owned = (not decided and intent and same_seat(loop, project, state, intent)
+                     and reviewable(store, state, dead, *ticket)
                      and rounds.current_head(store, state)
                      and not (recovering and exited(orca, session.dispatch, session.terminal))) and (
                 store.replace_review_lease(state, dead.session, session, request, fallback=fallback) if dead else
@@ -134,6 +132,11 @@ def start_review(loop, project, seat, state, dead, occupant, *, recovering=False
                                         managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES)))
     if not owned:
         stop_start(loop, project, orca, issue, request, session.dispatch, session.terminal)
+
+
+def public_verdict(loop, project, state, fresh=None):
+    comments = None if fresh is None else fresh.get("comments") or []
+    return settlement.reconcile(loop.tracking, project.database, state, loop.clock(), comments=comments) != "none"
 
 
 def release(project, issue, request, *, settled=False):
@@ -185,9 +188,11 @@ def reconcile_attempt(loop, project, issue, occupant):
                 and state.head_sha == attempt.sha and request == rounds.request_key(state, attempt.expected)
                 and (not attempt.expected or dead) and same_seat(loop, project, state, saved))
     if eligible:
-        ticket = fresh_ticket(loop, state)
+        fresh = loop.tracking.fresh_issue(project.repository, issue)
+        ticket = read_ticket(fresh, loop.machine["tiers"])
         with open_project(project.database) as store:
-            eligible = reviewable(store, state, dead, *ticket) and rounds.current_head(store, state)
+            eligible = (not has_verdict(store, state, fresh) and reviewable(store, state, dead, *ticket)
+                        and rounds.current_head(store, state))
     if eligible:
         if not leases or dead:
             seat = actions.saved_seat(loop.accounts, request)
@@ -207,12 +212,23 @@ def reconcile_attempt(loop, project, issue, occupant):
     stop_start(loop, project, orca, issue, request, dispatch, terminal)
 
 
+def has_verdict(store, state, fresh):
+    return bool(store.canonical_verdict(*state.key, state.head_sha)
+                or legacy_verdicts(trusted(fresh.get("comments") or []), state.head_sha))
+
+
 def settle_verdicts(loop, project, leases):
+    leased = {lease.issue for lease in leases}
     with open_project(project.database) as store:
         starting = store.starting_reviews(project.repository)
+        waiting = [state for state in store.ticket_rounds(project.repository).values()
+                   if state.state in SETTLING and state.issue not in leased]
     for issue, attempt in starting:
         loop.jobs.submit((project.repository, "review", issue, "reviewer", attempt),
                          partial(reconcile_start, loop, project, issue))
+    for state in waiting:
+        loop.jobs.submit((project.repository, "verdict", state.issue, "reviewer", state.head_sha),
+                         partial(reconcile_round, loop, project, state))
     down = loop._down()
     for lease in leases:
         if lease.role == "reviewer" and lease.stage == VERDICT_STAGE and lease.session.host in loop.orcas \
@@ -221,18 +237,22 @@ def settle_verdicts(loop, project, leases):
                              partial(finish, loop, project, lease))
 
 
+def reconcile_round(loop, project, state):
+    with replacement_lock(project.database, state.issue, "reviewer"):
+        fresh = loop.tracking.fresh_issue(*state.key)
+        ticket, _ = read_ticket(fresh, loop.machine["tiers"])
+        if ticket.open and not held_or_nonwork(ticket):
+            public_verdict(loop, project, state, fresh)
+
+
 def finish(loop, project, lease):
-    session, repo = lease.session, project.repository
+    session = lease.session
     with open_project(project.database) as store:
         if store.answer_pending(lease.issue, "reviewer"):
             return
-    if not stop_confirmed(loop.orcas[session.host], loop.accounts, session.dispatch, session.terminal):
+        state = store.ticket_round(project.repository, lease.issue)
+    if state is None or not stop_confirmed(loop.orcas[session.host], loop.accounts, session.dispatch,
+                                           session.terminal):
         return
-    with open_project(project.database) as store:
-        verdict = store.canonical_verdict(repo, lease.issue, lease.commit)
-        state = store.ticket_round(repo, lease.issue)
-    if not verdict or not verdict.url and not settlement.publish(loop.tracking, project.database, verdict, loop.clock()):
-        return
-    head = settlement.fresh_head(repo, state.branch) if state else None
-    with open_project(project.database) as store:
-        store.finish_verdict(repo, lease.issue, session, head)
+    with replacement_lock(project.database, lease.issue, "reviewer"):
+        settlement.reconcile(loop.tracking, project.database, state, loop.clock(), session=session, sha=lease.commit)

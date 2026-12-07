@@ -89,6 +89,13 @@ def advise(args, owner):
     comments = trusted(issue.get("comments") or [])
     closing = old is not None and old["stage"] == "Releasing"
     round_no = next_round(comments, args.reason, args.commit, retry=old is not None and not closing)
+    pending = read_pending(pending_file)
+    replaced = pending and old and pending.get("session") == old["session"] and old["commit"] == pending["commit"]
+    if replaced and not closing:
+        pending_file.unlink()
+        print(f"#{number} advisor · {old['session']['route'].split('/')[1]} started ({old['session']['dispatch']}): "
+              f"{pending['url']}")
+        return 0
     if (old and not closing and lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE)
             and old["session"]["route"].split("/")[1] not in excluded_models):
         pending_file.unlink(missing_ok=True)
@@ -105,7 +112,7 @@ def advise(args, owner):
     if closing:
         release(Orca(timeout=10), old, args.db, where)
         old = None
-    elif old:
+    elif old and not (pending and pending.get("session")):
         stop_advisor(Orca(timeout=10), old["session"]["dispatch"], old["session"]["terminal"])
         remove_checkout(checkout)
 
@@ -146,9 +153,7 @@ def advise(args, owner):
     if old:
         outgoing = {key: old["session"][key] for key in ("dispatch", "terminal")}
         api("leases", {"action": "replace", "role": "advisor", **outgoing, "session": session, "spawned_by": owner,
-                       "log": started_log}, **where)
-        api("leases", {"action": "stage", "role": "advisor", **{key: session[key] for key in outgoing},
-                       "stage": "Advising", "commit": args.commit}, **where)
+                       "stage": "Advising", "commit": args.commit, "log": started_log}, **where)
     else:
         api("leases", {"action": "open", "role": "advisor", "stage": "Advising", "commit": args.commit,
                        "session": session, "spawned_by": owner, "log": started_log}, **where)

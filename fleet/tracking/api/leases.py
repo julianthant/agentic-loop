@@ -51,6 +51,8 @@ def lease_arguments(body):
         optional |= {"stage", "commit", "author_route", "previously"}
     if role == "reviewer" and action in {"open", "replace"}:
         optional |= {"legacy_base", "same_model_fallback"}
+    if role == "advisor" and action == "replace":
+        optional |= {"stage", "commit"}
     if role in {"reviewer", "advisor"} and action in {"open", "replace"}:
         optional.add("spawned_by")
     if action in LOGGED:
@@ -80,7 +82,7 @@ def lease_arguments(body):
         require_text(body["commit"], "commit")
     evidence = body.keys() & {"author_route", "legacy_base"}
     if action == "replace" and (evidence or body.keys() & {"stage", "commit"}):
-        if not {"stage", "commit"} <= body.keys() or len(evidence) != 1:
+        if not {"stage", "commit"} <= body.keys() or len(evidence) != (role == "reviewer"):
             raise APIError(400, "Expected the stage, reviewed commit and author evidence together")
         require_text(body["stage"], "stage")
     if action == "replace" and "previously" in body and not (evidence and type(body["previously"]) is int
@@ -260,6 +262,8 @@ def apply_lease(store, repo, number, role, action, body):
         elif action == "replace":
             if body.keys() & {"author_route", "legacy_base"}:
                 stage_reviewed_head(store, number, body["stage"], body["commit"], author, body.get("previously"))
+            elif "stage" in body:
+                store.set_stage(number, role, body["stage"], body["commit"])
             store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"), log=body.get("log"),
                                   same_model_fallback=fallback)
         elif action == "restart":

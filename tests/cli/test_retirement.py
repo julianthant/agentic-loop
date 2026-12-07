@@ -29,7 +29,37 @@ class AdvisorRetirementTest(AdviseCase):
         del self.tracking.writes[:]
         self.assertEqual(self.ask("second")[0], 0)
         self.assertEqual([body["action"] for body in self.tracking.writes if body["role"] == "advisor"],
-                         ["replace", "stage"])
+                         ["replace"])
         row = self.tracking.lease("advisor")
         self.assertNotEqual(row["session"]["dispatch"], old["dispatch"])
         self.assertEqual(row["stage"], "Advising")
+
+    def flaky_replace(self, *, commit_first):
+        write, failed = self.tracking.write, []
+
+        def once(body):
+            if body["action"] == "replace" and not failed:
+                failed.append(body)
+                if commit_first:
+                    write(body)
+                raise ConnectionError("replace response lost")
+            return write(body)
+        return patch.object(self.tracking, "write", side_effect=once)
+
+    def retry_after(self, *, commit_first):
+        self.ask("first")
+        self.tracking.lease("advisor")["updated_at"] = 0
+        with self.flaky_replace(commit_first=commit_first):
+            self.assertNotEqual(self.ask("second")[0], 0)
+            code, output = self.ask("second")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len({start["request"] for start in self.orca.starts}), 2)
+        row = self.tracking.lease("advisor")
+        self.assertEqual((row["session"]["dispatch"], row["stage"]), ("ctx_reviewer2", "Advising"))
+        self.assertNotIn("asked again", output)
+
+    def test_a_replace_lost_before_commit_reuses_the_new_advisor_on_retry(self):
+        self.retry_after(commit_first=False)
+
+    def test_a_replace_committed_with_a_lost_response_finishes_on_retry(self):
+        self.retry_after(commit_first=True)

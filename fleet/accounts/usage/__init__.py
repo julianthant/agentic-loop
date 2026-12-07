@@ -25,9 +25,11 @@ def provider_unreachable(text, *, screen=False):
     return _refused(UNREACHABLE_ERROR, text, screen)
 
 
-def provider_outage(message, code=None, *, refused=False):
-    if refused:
-        return network_kind(f"{message} {(code or '').replace('_', ' ')}")
+def launch_outage(error):
+    return provider_outage(error.provider_diagnostic) if error.provider_diagnostic else provider_outage(str(error), error.code)
+
+
+def provider_outage(message, code=None):
     if code in _REQUEST_CONFLICTS:
         return None
     diagnostic = _ORCA_FAILURE.sub("", message, count=1)
@@ -75,7 +77,7 @@ def check_accounts(store, machine, *, read_host=None, now=None, clock=None):
             reading, failure = None, Unreachable(clock(), _failure_kind(error))
         probed_at = failure.observed_at if failure else clock()
         probed = [key for agent in due for key in groups[host, agent]]
-        backoffs.append((kind, partial(_settle, probed, lambda _, failed=failure is not None: failed, now, probed_at)))
+        backoffs.append((kind, partial(_settle, probed, partial(_transport_outage, failure is not None, probed), now, probed_at)))
         for agent in due:
             keys = groups[host, agent]
             if failure:
@@ -97,14 +99,19 @@ def _failure_kind(error):
     return network_kind(str(error)) or ("timeout" if timed_out else UNREACHABLE)
 
 
+def _transport_outage(failed, keys, accepted):
+    return (any(accepted.get(key) for key in keys) or None) if failed else False
+
+
 def _outage(rows, accepted):
-    return all(isinstance(row, Unreachable) for row in rows.values()) and any(accepted.get(key) for key in rows)
+    return all(isinstance(row, Unreachable) for row in rows.values()) and (any(accepted.get(key) for key in rows) or None)
 
 
 def _settle(keys, outage, now, probed_at, held, accepted, holds):
     if held.get("checked_at") == now:
         return None
-    failed = bool(outage(accepted))
+    if (failed := outage(accepted)) is None:
+        return None
     failures = held.get("failures", 0) + failed
     if not failed and all(holds.get(key) is None for key in keys):
         return {"failures": 0, "until": probed_at, "checked_at": now} if failures else None

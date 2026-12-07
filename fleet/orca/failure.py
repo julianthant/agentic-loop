@@ -12,6 +12,7 @@ class OrcaError(RuntimeError):
         self.request = request  # Orca's ID for joining a request whose outcome is unknown
         self.refused = False  # A new request is safe after a definite refusal.
         self.receipt = {}
+        self.provider_diagnostic = None
 
 
 def failure_text(data, stderr):
@@ -69,6 +70,7 @@ def worker_start_receipt(orca, agent, command):
             if not (codex and stop_discovery_timeout(orca, error, UUID(command[request_index]))):
                 clean_failed_start(orca, error, codex=codex)
                 raise
+            error.provider_diagnostic = CODEX_DISCOVERY_TIMEOUT
             if attempt:
                 error.refused = True
                 raise

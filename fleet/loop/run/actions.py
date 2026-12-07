@@ -8,7 +8,7 @@ from pathlib import Path
 from time import time
 
 from fleet.accounts.pick import LEASE_DEAD_AGE, account_limit, account_route, seat_blocker, zero_sessions
-from fleet.accounts.usage import hold_for_quota, provider_outage, sign_in_refused, unreachable_lines
+from fleet.accounts.usage import hold_for_quota, launch_outage, sign_in_refused, unreachable_lines
 from fleet.accounts.usage.sources import network_kind
 from fleet.config.machine import orca_account
 from fleet.github.checkout import git
@@ -193,8 +193,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         error.fleet_issued = issued
         if error.refused:
             error.refused = note_worker_refusal(accounts, request, issued, unissued=not reserved_here)
-        outage = not isinstance(error, AccountHeld) and provider_outage(str(error), error.code, refused=error.refused)
-        if outage:
+        if outage := not isinstance(error, AccountHeld) and launch_outage(error):
             accounts.record_unreachable(account_key(seat), at=time(), kind=outage)
         elif error.refused and sign_in_refused(f"{error} {(error.code or '').replace('_', ' ')}"):
             accounts.record_sign_in_hold(account_key(seat), until=time() + SIGN_IN_COOLDOWN)
@@ -320,13 +319,14 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
 
 def screen_stop(orca, lease, accounts, clock):
     try:
-        screen = "\n".join(orca.read_tail(lease.session.terminal, lines=LIMIT_LINES))
+        tail = orca.read_tail(lease.session.terminal, lines=LIMIT_LINES)
     except Exception:
         return None
-    lines = unreachable_lines(screen)
+    at = clock()
+    lines = unreachable_lines(screen := "\n".join(tail))
     digests = {hashlib.sha256(line.encode()).hexdigest() for line in lines}
     kind = next((kind for line in reversed(lines) if (kind := network_kind(line))), UNREACHABLE)
-    if accounts.record_unreachable(account_key(lease.session), at=clock(), kind=kind,
+    if accounts.record_unreachable(account_key(lease.session), at=at, kind=kind,
                                    screen=(f"unreachable_screen:{lease.session.dispatch}", digests)):
         return UNREACHABLE
     if lines:

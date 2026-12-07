@@ -100,20 +100,22 @@ class DecisionsStore:
             connection.execute("INSERT OR IGNORE INTO mail_read VALUES (1, ?)", (new,))
             return connection.execute("SELECT request FROM mail_read").fetchone()["request"]
 
-    def close_read(self, request):
-        with self._connect() as connection:
-            connection.execute("DELETE FROM mail_read WHERE request = ?", (request,))
-
     def journal(self, request, messages):
         with self._connect() as connection:
+            if not connection.execute("DELETE FROM mail_read WHERE request = ?", (request,)).rowcount:
+                return
             connection.executemany("INSERT OR IGNORE INTO mail_journal (id, message) VALUES (?, ?)",
                                    ((message["id"], json.dumps(message)) for message in messages))
-            connection.execute("DELETE FROM mail_read WHERE request = ?", (request,))
 
     def journaled(self):
         with self._connect(write=False) as connection:
             rows = connection.execute("SELECT message FROM mail_journal ORDER BY seq").fetchall()
         return [json.loads(row["message"]) for row in rows]
+
+    def has_mail(self):
+        with self._connect(write=False) as connection:
+            return bool(connection.execute("SELECT 1 FROM mail_journal UNION ALL SELECT 1 FROM decisions LIMIT 1")
+                        .fetchone())
 
     def receive(self, message_id, decision=None, *, thread=None, answer=None):
         with self._connect() as connection:
@@ -131,7 +133,9 @@ class DecisionsStore:
     def custody(self):
         with self._connect(write=False) as connection:
             rows = connection.execute(
-                "SELECT sender, NULL AS message FROM decisions WHERE kind = 'question' "
-                "UNION ALL SELECT NULL, message FROM mail_journal").fetchall()
-        return ({row["sender"] for row in rows if row["message"] is None},
-                [json.loads(row["message"]) for row in rows if row["message"] is not None])
+                "SELECT 'question' AS kind, message_id AS id, sender AS value FROM decisions WHERE kind = 'question' "
+                "UNION ALL SELECT 'mail', id, message FROM mail_journal "
+                "UNION ALL SELECT 'read', NULL, request FROM mail_read").fetchall()
+        return (next((row["value"] for row in rows if row["kind"] == "read"), None),
+                [(row["id"], row["value"]) for row in rows if row["kind"] == "question"],
+                [json.loads(row["value"]) for row in rows if row["kind"] == "mail"])

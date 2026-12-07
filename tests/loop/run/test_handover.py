@@ -7,7 +7,7 @@ from fleet.loop.run import Project, questions
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers
 from fleet.orca import OrcaError
 from fleet.store.accounts import AccountsStoreError
-from fleet.store import Decision, DecisionsStore, LeaseSession, open_project
+from fleet.store import Decision, DecisionsStore, LeaseSession, StoreError, open_project
 from tests.loop.run.support import ROUTE, AskerCase, drain_relays
 from tests.loop.run.test_isolation import question, reply, until
 
@@ -103,7 +103,8 @@ class HandoverTest(AskerCase):
 
         def claim_then_journal(*args):
             result = claim(*args)
-            self.decisions.journal("fleet:mail:read:test", [question("msg_a", terminal)])
+            request = self.decisions.read_request("fleet:mail:read:test")
+            self.decisions.journal(request, [question("msg_a", terminal)])
             armed.append(True)
             return result
 
@@ -216,6 +217,15 @@ class HandoverTest(AskerCase):
         self.assertEqual(self.delivered(), {("term_new_1", "fleet:mail:late:msg_1:ctx_new_1")})
         self.assertEqual(self.questions(), {})
 
+    def test_late_answers_wake_the_exact_terminal_in_both_launch_modes(self):
+        for lease, dispatch in zip((self.first, self.second), ("ctx_new_1", "launch-new-2"), strict=True):
+            with open_project(self.project.database) as store:
+                store.hold_answer(f"msg_{lease.issue}", lease.session.dispatch, "Proceed.")
+                store.restart_session(lease, replace(lease.session, dispatch=dispatch, terminal=f"term_new_{lease.issue}"))
+        self.relay_late()
+        self.assertEqual(set(self.orca.woken.values()), {"term_new_1", "term_new_2"})
+        self.assertEqual(self.questions(), {})
+
     def test_a_lost_send_response_retries_the_same_delivery(self):
         self.late()
         original, lost = self.orca.send_mail, []
@@ -251,22 +261,24 @@ class HandoverTest(AskerCase):
         self.assertEqual(self.sent_to(), ["term_new_1"])
         self.assertEqual(self.questions(), {})
 
-    def test_a_launch_freezing_the_answer_during_the_late_send_keeps_it_for_the_launch(self):
+    def test_a_launch_waits_until_the_late_send_settles(self):
         self.late()
         parked, release = self.park("send_mail", lambda **fields: fields["to"] == "term_new_1")
         with ThreadPoolExecutor(1) as executor:
             sending = executor.submit(self.relay_late)
             self.assertTrue(parked.wait(5))
             [successor, _] = self.leases()
-            with open_project(self.project.database) as store:
-                frozen = store.freeze_brief(successor, "fleet:launch:1")
-            release.set()
+            try:
+                with open_project(self.project.database) as store, self.assertRaisesRegex(StoreError, "unsettled"):
+                    store.freeze_brief(successor, "fleet:launch:1")
+            finally:
+                release.set()
             sending.result(timeout=10)
-        self.assertEqual(frozen, [("msg_1", "Answer 1.")])
-        self.assertEqual(self.questions(), {"msg_1": "ctx_old_1"})
         self.relay_late()
         self.assertEqual(self.sent_to(), ["term_new_1"])
+        [successor, _] = self.leases()
         with open_project(self.project.database) as store:
+            self.assertEqual(store.freeze_brief(successor, "fleet:launch:1"), [])
             store.bind_launch("fleet:launch:1", "ctx_launch")
             store.restart_session(successor, replace(successor.session, dispatch="ctx_launch", terminal="term_launch"))
         self.assertEqual(self.questions(), {})

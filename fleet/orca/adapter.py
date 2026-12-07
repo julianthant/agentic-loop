@@ -332,6 +332,9 @@ class Orca:
             raise OrcaError("send receipt lacks a message id")
         return receipt["messageId"]
 
+    def mail_receipt(self, request):
+        return self.call("orchestration", "request-show", "--request", retry_id(request), "--full")
+
     def reply(self, message_id, body, *, request):
         return self.call("orchestration", "reply", "--id", message_id, "--body", body,
                          "--retry-request", retry_id(request))

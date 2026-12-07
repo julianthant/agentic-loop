@@ -110,6 +110,9 @@ def launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, tit
         occupant = (environment["FLEET_DB"], int(environment["FLEET_ISSUE"]), environment["FLEET_ROLE"])
     if occupant:
         occupant = (str(Path(occupant[0]).resolve()), *occupant[1:])
+        if Path(occupant[0]).is_file():
+            with open_project(occupant[0], accounts=machine["accounts"]) as store:
+                store.reserve_replacement(*occupant[1:], request)
     if current := getattr(orca, "coordinator", None):
         orca.coordinator = coordinator(accounts) or current
     for attempt in range(2):
@@ -201,6 +204,9 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         error.fleet_issued = issued
         if error.refused:
             error.refused = note_worker_refusal(accounts, request, issued, unissued=not reserved_here)
+            if error.refused and occupant and Path(occupant[0]).is_file():
+                with open_project(occupant[0], accounts=machine["accounts"]) as store:
+                    store.cancel_replacement(request)
         if (found := not isinstance(error, AccountHeld) and launch_evidence(error)) and found[0] == "sign-in":
             accounts.record_sign_in_hold(account_key(seat), at=found[1], until=time() + SIGN_IN_COOLDOWN)
         elif found:
@@ -304,6 +310,8 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
     except AccountHeld as error:
         stopped_first = account_key(seat) == account_key(old) and seat_full(error) and fence(old_orca, accounts, old)
         if not stopped_first:
+            with open_project(project.database, accounts=machine["accounts"]) as store:
+                store.cancel_replacement(request)
             raise
         session, base = launch(fenced=lambda: old.host == seat.host)
     with open_project(project.database, accounts=machine["accounts"]) as store:

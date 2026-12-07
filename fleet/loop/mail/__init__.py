@@ -1,5 +1,4 @@
 import json
-from contextlib import nullcontext
 from functools import partial
 from time import time
 from uuid import uuid4
@@ -46,18 +45,22 @@ def _inline(works):
     return {asker for asker, work in works.items() if not work()}
 
 
-def _intake(orca, store, log):
+def intake_mail(orca, store, log, request=None):
     try:
-        request = store.read_request(f"fleet:mail:read:{uuid4()}")
+        if request is None:
+            request = store.read_request(f"fleet:mail:read:{uuid4()}")
         batch = orca.read_mail(request=request)
+        messages = []
         for message in batch:
             if not message.get("id"):
                 log(f"fleet loop: mail without an id ({message.get('type')} from {sender_of(message)}): dropped")
-        store.journal(request, [message for message in batch if message.get("id")])
+            else:
+                messages.append(message)
+        store.journal(request, messages)
     except (OrcaError, AccountsStoreError) as error:
         log(f"fleet loop: mail read failed: {error}")
-        return False
-    return True
+        return None
+    return len(messages)
 
 
 def _route(message, forwarded, awaiting):
@@ -67,7 +70,7 @@ def _route(message, forwarded, awaiting):
         return pile, decision.sender if decision.kind in WORKER_MAIL_KINDS else None
     if pile == "drop" and awaiting and message.get("thread_id") not in (None, message.get("id")):
         return "wait", None
-    return pile, sender_of(message)
+    return pile, sender_of(message) if pile == "forward" else None
 
 
 def _receipt(pile, message, now, log):
@@ -104,11 +107,9 @@ def _asker(canonical, decision):
 
 
 def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answered=None, asked=None,
-               inbox_lock=None, canonical=_plain, only=None, relay=_inline):
+               intake=True, canonical=_plain, accepts=lambda _: True, relay=_inline):
+    read_ok = not intake or intake_mail(orca, store, log) is not None
     try:
-        with inbox_lock if inbox_lock is not None else nullcontext():
-            if not _intake(orca, store, log):
-                return None
         journal, pending = store.journaled(), store.list_decisions()
     except AccountsStoreError as error:
         log(f"fleet loop: mail read failed: {error}")
@@ -120,16 +121,15 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answer
         pile, sender = _route(message, forwarded, awaiting)
         if pile != "wait":
             asker = None if sender is None else canonical(sender)
-            inbox.setdefault(asker, []).append(("notice" if sender is None else pile, message))
+            inbox.setdefault(asker, []).append(("notice" if pile == "answer" and sender is None else pile, message))
     owner = partial(_asker, canonical)
     askers = set(inbox) | {owner(decision) for decision in pending if _relayable(decision)}
-    if only is not None:
-        askers &= {only}
     context = (orca, store, log, tab, answered, asked)
     works = {asker: (lambda asker=asker: _receipts(store, log, now, inbox.get(asker, ()))
                      and _deliver(context, lambda decision: _relayable(decision) and owner(decision) == asker))
-             for asker in askers}
-    return relay(works) - {None}
+             for asker in askers if accepts(asker)}
+    affected = relay(works) - {None}
+    return affected if read_ok else None
 
 
 def _deliver(context, mine):

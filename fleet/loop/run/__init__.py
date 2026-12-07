@@ -284,7 +284,7 @@ class Loop:
                 continue
             lease = leases_by_key.get((action.issue, action.role))
             state = dispatch_action(self, project, action, infos[action.issue], lease, seats, accounts, now,
-                                    states[action.issue] if action.kind == "ci_retry" else None)
+                                    states[action.issue] if action.kind in rounds.ROUND_KINDS else None)
             records.append({"repository": project.repository, "issue": action.issue, "role": action.role,
                             "kind": action.kind, "attempt": action.attempt, "tier": action.tier, "state": state})
         if project.work_dir:

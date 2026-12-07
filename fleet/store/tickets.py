@@ -145,7 +145,7 @@ class TicketRounds:
 
     def open_review_lease(self, current, session, *, managed, fallback):
         with self._transaction(immediate=True):
-            if current.state != "ci_green" or not self.match_unleased_round(current):
+            if current.state not in ("ci_green", "reviewing") or not self.match_unleased_round(current):
                 return any(lease.issue == current.issue and lease.role == "reviewer" and lease.session == session
                            for lease in self.list_leases())
             if current.coder_route:
@@ -156,6 +156,12 @@ class TicketRounds:
             self._connection.execute("UPDATE tickets SET state = 'reviewing', updated_at = ? "
                                      "WHERE repository = ? AND issue = ?", (self._clock(), *current.key))
             return True
+
+    def clear_review(self, current):
+        with self._transaction(immediate=True):
+            if current.state == "ci_green" and self.match_unleased_round(current):
+                self._connection.execute("UPDATE tickets SET state = 'push', updated_at = ? "
+                                         "WHERE repository = ? AND issue = ?", (self._clock(), *current.key))
 
     def record_verdict(self, repo, issue, verdict, commit, findings, *, dispatch, terminal, log):
         with self.owned_lease(issue, "reviewer", dispatch=dispatch, terminal=terminal):

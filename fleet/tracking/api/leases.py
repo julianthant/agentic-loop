@@ -29,9 +29,11 @@ OPERATIONS = {
     "ask": OWNER_FIELDS | {"question"},
     "asked": OWNER_FIELDS | {"question", "sent"},
     "done": OWNER_FIELDS | {"branch", "worktree"},
+    "verdict": OWNER_FIELDS | {"verdict", "commit", "findings", "log"},
 }
+FINDINGS_LIMIT = 65536
 PENDING_QUESTION = "ask:"
-LOGGED = {"open", "replace", "promote", "delete"}
+LOGGED = {"open", "replace", "promote", "delete", "verdict"}
 
 
 def lease_arguments(body):
@@ -56,6 +58,11 @@ def lease_arguments(body):
         raise APIError(400, "Unexpected or missing lease fields")
     if "same_model_fallback" in body and type(body["same_model_fallback"]) is not bool:
         raise APIError(400, "Expected a boolean same_model_fallback")
+    if action == "verdict" and (role != "reviewer" or body["verdict"] not in ("PUSH", "FIX")
+                                or not isinstance(body["commit"], str) or not COMMIT.fullmatch(body["commit"])
+                                or not isinstance(body["findings"], str) or not body["findings"].strip()
+                                or len(body["findings"]) > FINDINGS_LIMIT or "\x00" in body["findings"]):
+        raise APIError(400, "Expected a reviewer PUSH or FIX verdict with a full commit SHA and findings")
     if action == "done":
         for key in body.keys() - {"action", "role"}:
             require_text(body[key], key)
@@ -155,6 +162,10 @@ def write_lease(tracking, repo, number, body):
         )
     if action == "ask":
         return {"question": body["question"], "open": result}
+    if action == "verdict":
+        if result and tracking.accounts is not None:
+            tracking.accounts.request_check("loop")
+        return {"routed": result}
     if action == "done":
         if tracking.accounts is not None:
             tracking.accounts.request_check("loop")
@@ -203,6 +214,9 @@ def apply_lease(store, repo, number, role, action, body):
                                         pushed=body.get("pushed"), blocked=body.get("blocked"), **owner)
         except RoundConflict as error:
             raise APIError(409, str(error)) from error
+    if action == "verdict":
+        return store.record_verdict(repo, number, body["verdict"], body["commit"], body["findings"],
+                                    log=body["log"], **owner)
     if action == "asked":
         if not store.finish_owned_question(body["question"], number, role, owner["dispatch"], owner["terminal"],
                                            body["sent"]):

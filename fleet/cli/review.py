@@ -20,7 +20,7 @@ from fleet.loop.escalation import trusted
 from fleet.loop.run.actions import (Seat, launch_worker, note_worker_refusal, saved_seat, worker_request,
                                     worker_start_key)
 from fleet.loop.run.binding import require_run
-from fleet.loop.run.briefs import session_lines
+from fleet.loop.run.briefs import reviewer_brief as brief
 from fleet.loop.run.inputs import _branch, ticket_kind
 from fleet.loop.run.seating import seatable
 from fleet.orca import Orca, OrcaError
@@ -234,17 +234,6 @@ def contains(base, commit):
 def worktree():
     here = Path.cwd()
     return next((path for path in (here, *here.parents) if (path / ".git").exists()), here)
-
-
-def brief(repo, number, commit, db):
-    return "\n".join([
-        f"/goal Review {repo}#{number} at {commit} and deliver the verdict.",
-        "Role: load the reviewer skill.",
-        f"You are the reviewer for {repo}#{number} at commit {commit}, in its coder's worktree. Edit nothing.",
-        *session_lines(),
-        "Finish with one command, which posts the verdict, tells the coder and ends your lease: "
-        "fleet verdict PUSH|FIX --body-file <findings file>",
-    ])
 
 
 def fail(message, *, code=1):

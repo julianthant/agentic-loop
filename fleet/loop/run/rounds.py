@@ -13,6 +13,8 @@ from fleet.orca import OrcaError
 from fleet.store import open_project
 
 ROUND_LIMIT = 3
+FIX_LIMIT = 3
+ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review"})
 
 
 def plan(tickets, states, leases):
@@ -22,7 +24,7 @@ def plan(tickets, states, leases):
         ticket = tickets.get(issue)
         if ticket is None or not ticket.open or issue in leased or held_or_nonwork(ticket):
             continue
-        reason = state.blocked
+        reason, condition = state.blocked, "ci-round"
         if state.state == "ci_pending":
             pending.append(state)
         elif state.state == "ci_failed" and not reason:
@@ -30,9 +32,16 @@ def plan(tickets, states, leases):
                 reason = f"stuck: {state.ci_rounds} red CI rounds"
             elif not ticket.open_blockers:
                 planned.append(Action("ci_retry", issue, "coder", state.ci_rounds, state.tier))
+        elif state.state in ("ci_green", "reviewing") and not reason and not ticket.open_blockers:
+            planned.append(Action("review", issue, "reviewer", state.fix_rounds, state.tier))
+        elif state.state == "fix" and not reason:
+            if state.fix_rounds >= FIX_LIMIT:
+                reason, condition = f"stuck: {state.fix_rounds} FIX rounds", "fix-round"
+            elif not ticket.open_blockers:
+                planned.append(Action("fix_round", issue, "coder", state.fix_rounds, state.tier))
         if reason:
             flags.append({"repository": state.repository, "issue": issue, "tier": state.tier,
-                          "condition": "ci-round", "at": state.updated_at, "reason": reason})
+                          "condition": condition, "at": state.updated_at, "reason": reason})
     return pending, planned, flags
 
 
@@ -99,7 +108,12 @@ def failed_jobs(tracking, repo, sha, run):
 
 
 def request_key(state):
-    return f"fleet:{state.repository}#{state.issue}:ci-retry:{state.dispatch}:{state.head_sha}:{state.ci_rounds}"
+    target = f"fleet:{state.repository}#{state.issue}"
+    if state.state in ("ci_green", "reviewing"):
+        return f"{target}:loop-review:{state.head_sha}:{state.state}:{state.updated_at!r}"
+    if state.state == "fix":
+        return f"{target}:fix-round:{state.dispatch}:{state.head_sha}:{state.fix_rounds}"
+    return f"{target}:ci-retry:{state.dispatch}:{state.head_sha}:{state.ci_rounds}"
 
 
 def start(loop, project, info, seat, action, state):

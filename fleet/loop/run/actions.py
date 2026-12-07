@@ -14,7 +14,7 @@ from fleet.config.machine import orca_account
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
-from fleet.loop.run.briefs import goal_first_brief, progress_path, worker_brief
+from fleet.loop.run.briefs import goal_first_brief, progress_path, round_notes, worker_brief
 from fleet.loop.run.custody import (fence, note_worker_refusal, restart_request_key, retire_restart_collision,
                                     saved_intent, stop_confirmed, stop_reserved_worker, worker_request, worker_start_key)
 from fleet.orca.adapter import OrcaError
@@ -232,7 +232,7 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
     remote = seat.host != machine["accounts"].get("local_host", "local")
     brief = worker_brief(project, info, restarted=action.kind == "restart" or round_state is not None,
                          answers=answers, remote_worktree=path if remote else None,
-                         round_head=round_state.head_sha if round_state else None)
+                         round_head=round_state and (round_state.head_sha, round_state.state == "fix"))
     if round_state and round_state.notes:
         progress = progress_path(path if remote else project.root, info.issue)
         if remote:
@@ -241,8 +241,7 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
                 raise OrcaError("The remote worker's progress.md could not be read")
         else:
             contents = progress.read_text(encoding="utf-8")
-        brief += f"\n\nProgress from the previous round:\n{contents}\n\nTask CI failed on {round_state.head_sha}.\n"
-        brief += round_state.notes
+        brief += round_notes(round_state, contents)
     return launch_with_base(
         orca, accounts, machine, seat, run=run, worktree=path,
         brief=brief,

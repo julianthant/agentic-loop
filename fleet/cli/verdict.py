@@ -1,4 +1,4 @@
-"""fleet verdict: the reviewer posts its verdict, tells its coder and ends its lease."""
+"""fleet verdict: the reviewer posts and records its verdict and ends its session."""
 
 import os
 import sys
@@ -80,10 +80,11 @@ def deliver(repo, number, verdict, findings, owner, *, round_no=None):
         return 0
     if coder:
         Orca(timeout=10).send_text(coder["session"]["terminal"], f"{heading} for #{number}: {url}")
-    # Deleting last keeps the row so a failed report is retried; a crash between the two repeats the report.
-    api("leases", {"action": "delete", "role": role, **owner, "log": {"kind": "verdict_posted", "text": heading}},
+    api("leases", {"action": "verdict", "role": role, **owner, "verdict": verdict, "commit": mine["commit"],
+                   "findings": findings, "log": {"kind": "verdict_posted", "text": heading}},
         repo=repo, number=number)
-    print(url)
+    print(url, flush=True)
+    Orca(timeout=10).close_terminal(owner["terminal"])
     return 0
 
 

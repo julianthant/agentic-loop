@@ -5,12 +5,13 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from time import time
 
-from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey, stale_reason
+from fleet.config.machine import DEFAULT_SESSIONS
+from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE, AccountKey, stale_reason
 
 LEASE_DEAD_AGE = 15 * 60
 READ_FAILING_AGE = 10 * 60
 WINDOW_NAMES = {"session": "5-hour", "weekly": "weekly"}
-LAST_CALL = {"session": 98, "weekly": 98}  # the kept session writes its handoff before the limit stops it
+LAST_CALL = {"session": 98, "weekly": 98}
 _FAMILY_ALIASES = {
     "opus": "claude",
     "sonnet": "claude",
@@ -54,7 +55,7 @@ def pick_seat(
         return SeatPick(wait_reasons=(reason,))
 
     live = [lease for lease in leases if now - lease.updated_at < LEASE_DEAD_AGE]
-    sessions = defaultdict(list)  # the routes each (agent, account) runs
+    sessions = defaultdict(list)
     for lease in live:
         sessions[lease.session.route.split("/")[0], lease.session.account].append(lease.session.route)
     family_sessions = Counter(
@@ -141,19 +142,19 @@ def _windows_for_family(windows, family):
 
 
 def _availability_blocker(account, route_windows, scoped, now):
-    if account.reason == SIGN_IN_REQUIRED:
-        return SIGN_IN_REQUIRED
+    if account.reason in (SIGN_IN_REQUIRED, UNREACHABLE):
+        return account.reason
     if account.quota_until is not None and now < account.quota_until:
         return "quota hold"
     if any(window.exhausted(now) for window in route_windows):
         return "quota exhausted"
+    if account.observed_at is not None and now - account.observed_at > READ_FAILING_AGE:
+        return f"usage read failing: {int((now - account.observed_at) // 60)}m"
     if account.stale:
         return stale_reason(account.observed_at, now)
     if scoped and not route_windows:
         return "usage source unavailable"
     if not account.available:
-        # AccountsStore marks an account unavailable when any window is exhausted;
-        # when another family's bucket is what exhausted it, this family is still free.
         if account.reason == "quota exhausted" and any(window.exhausted(now) for window in account.windows):
             return None
         return account.reason or "account unavailable"
@@ -161,7 +162,7 @@ def _availability_blocker(account, route_windows, scoped, now):
 
 
 def _session_limit(rule, agent, account_name, family, sessions, family_sessions):
-    limit = rule.get("sessions")
+    limit = rule.get("sessions", DEFAULT_SESSIONS)
     if isinstance(limit, dict):
         cap = next((cap for name, cap in limit.items() if name.casefold() == family), 0)
         return family_sessions[agent, account_name, family], cap
@@ -201,7 +202,7 @@ def _pick_account(route, accounts, sessions, family_sessions, limits, now, block
             blockers.append(f"{key.account}: one session at {tripped}")
             continue
         count, cap = _session_limit(rule, agent, key.account, family, sessions, family_sessions)
-        if cap is not None and count >= cap:
+        if count >= cap:
             blockers.append("no free sessions")
             continue
         weights = rule.get("weights", {})
@@ -215,9 +216,14 @@ def _pick_account(route, accounts, sessions, family_sessions, limits, now, block
         )
         free.append((count, used, key, effective))
     if free:
-        _, _, seat, effective = min(free, key=lambda candidate: candidate[:2])
+        _, _, seat, effective = min(free, key=_spread_order)
         return seat, effective, ""
     return None, None, ", ".join(dict.fromkeys(blockers)) or "no configured account"
+
+
+def _spread_order(candidate):
+    count, used = candidate[:2]
+    return count > 0, (count + 1) / max(100 - used, 1), count, used
 
 
 def _weight(weights, route):

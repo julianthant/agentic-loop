@@ -6,8 +6,9 @@ from contextlib import closing, contextmanager
 from dataclasses import astuple, dataclass
 from time import time
 
-USAGE_MAX_AGE = 15 * 60  # an Orca reading older than this is treated as a failed read
+USAGE_MAX_AGE = 15 * 60
 SIGN_IN_REQUIRED = "sign-in required"
+UNREACHABLE = "unreachable"
 
 
 @dataclass(frozen=True)
@@ -75,11 +76,12 @@ class AccountsStore:
                         quota_until REAL,
                         quota_held_at REAL,
                         sign_in_held_at REAL,
+                        unreachable_at REAL,
                         PRIMARY KEY (host, agent, account)
                     )
                 """)
                 columns = _columns(connection)
-                additions = {"quota_held_at", "sign_in_held_at"} - columns
+                additions = {"quota_held_at", "sign_in_held_at", "unreachable_at"} - columns
                 if additions:
                     connection.execute("BEGIN IMMEDIATE")
                     for column in sorted(additions - _columns(connection)):
@@ -198,9 +200,9 @@ class AccountsStore:
                 (held, held, *astuple(key)),
             )
 
-
     def record_unreachable(self, key, *, at):
-        return None
+        with self._connect() as connection:
+            _hold_unreachable(connection, astuple(key), at)
 
 
 def _columns(connection):
@@ -210,6 +212,14 @@ def _columns(connection):
 def _last_checked_at(connection):
     row = connection.execute("SELECT checked_at FROM account_check WHERE singleton = 1").fetchone()
     return row[0] if row else None
+
+
+def _hold_unreachable(connection, identity, at):
+    connection.execute(
+        """UPDATE accounts SET unreachable_at = MAX(COALESCE(unreachable_at, ?), ?)
+           WHERE (host, agent, account) = (?, ?, ?) AND (observed_at IS NULL OR observed_at < ?)""",
+        (at, at, *identity, at),
+    )
 
 
 def _record_reading(connection, key, reading, now):
@@ -222,20 +232,22 @@ def _record_reading(connection, key, reading, now):
         """,
         (*identity, now),
     )
-    if reading is not None:
+    if isinstance(reading, Unreachable):
+        _hold_unreachable(connection, identity, reading.observed_at)
+    elif reading is not None:
         connection.execute(
             """
             UPDATE accounts SET observed_at = ?, windows = ?, stale = 0,
-                sign_in_held_at = CASE WHEN sign_in_held_at < ? THEN NULL ELSE sign_in_held_at END
+                sign_in_held_at = CASE WHEN sign_in_held_at < ? THEN NULL ELSE sign_in_held_at END,
+                unreachable_at = CASE WHEN unreachable_at < ? THEN NULL ELSE unreachable_at END
             WHERE (host, agent, account) = (?, ?, ?) AND (observed_at IS NULL OR observed_at <= ?)
             """,
             (
                 reading.observed_at, json.dumps([astuple(window) for window in reading.windows]),
-                reading.observed_at, *identity, reading.observed_at,
+                reading.observed_at, reading.observed_at, *identity, reading.observed_at,
             ),
         )
         if not any(window.exhausted(now) for window in reading.windows):
-            # A quota hold ends when a reading taken after it shows the window has reset, not at a guessed time.
             connection.execute(
                 """
                 UPDATE accounts SET quota_until = NULL, quota_held_at = NULL
@@ -251,6 +263,8 @@ def _account_usage(row, now):
     reason = None
     if row["sign_in_held_at"] is not None:
         reason = SIGN_IN_REQUIRED
+    elif row["unreachable_at"] is not None:
+        reason = UNREACHABLE
     elif quota_until is not None and now < quota_until:
         reason = "quota hold"
     elif any(window.exhausted(now) for window in windows):

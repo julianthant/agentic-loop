@@ -33,7 +33,13 @@ def dispatch_seat(store, machine, project, action, info, claim, accounts, seats,
     if seat is not None:
         if unreserved_off_host_claim(store, machine, project, action, seat):
             return f"needs a decision: the claim is on {seat.host}, off the loop host, where a goal-first agent cannot start"
-        return seat
+        if reserved_claim(store, project, action, seat.claim):
+            return seat
+        claimed = [account for account in accounts if (account.key.host, account.key.agent, account.key.account)
+                   == (seat.host, seat.route.split("/")[0], seat.account)]
+        pick = pick_seat(action.tier, info.kind, "coder", machine["tiers"], claimed, seats, now=now,
+                         limits=machine["limits"], override=seat.route)
+        return seat if pick.route is not None else "waiting: the claimed seat: " + "; ".join(pick.wait_reasons)
     free = [account for account in seatable(accounts, machine)
             if account.key.host in project.hosts and account.key.host in hosts]
     pick = pick_seat(action.tier, info.kind, "coder", machine["tiers"], free, seats, now=now,

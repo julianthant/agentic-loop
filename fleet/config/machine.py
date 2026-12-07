@@ -10,7 +10,6 @@ WSL_HOST = "wsl"
 CONFIG_DIR_VARIABLE = "FLEET_CONFIG_DIR"
 DEFAULT_SESSIONS = 4
 
-# A route is "agent/model/effort" (Antigravity effort is "-"); tiers run in order and so do the routes inside a tier.
 DEFAULT_TIERS = {
     "normal": [
         "codex/gpt-6.2-sol/medium",
@@ -35,7 +34,6 @@ DEFAULT_ROLES = {
         "grok/grok-4.7/high",
         "claude/claude-haiku-5-5/high",
         "codex/gpt-6-luna/high",
-        # Gemini Carbon high has no known route id; machine config adds it.
     ],
 }
 
@@ -80,7 +78,7 @@ def load_machine(environ=os.environ):
     """Return tiers and roles with the spec defaults, plus accounts and limits, from config.toml."""
     path = config_dir(environ) / "config.toml"
     config = read_toml(path) if path.is_file() else {}
-    for key in ("tiers", "roles", "accounts", "limits", "loop", "hosts"):
+    for key in ("tiers", "roles", "accounts", "limits", "loop", "hosts", "seats"):
         if not isinstance(config.get(key, {}), dict):
             raise ConfigError(f"{path}: '{key}' must be a table")
     tiers = {**DEFAULT_TIERS, **config.get("tiers", {})}
@@ -120,11 +118,9 @@ def load_machine(environ=os.environ):
                 len(route.split("/")) == 2 and "" not in route.split("/") and type(weight) is int and weight > 0
                 for route, weight in weights.items()):
             raise ConfigError(f"{path}: '{key}.weights' must map model/effort to a positive integer")
-    # Agents whose first input must be the brief's /goal line, which Orca's worker preamble would precede.
     goal_first = config.get("goal_first", ["grok"])
     agents = {route.split("/")[0] for value in [*tiers.values(), *roles.values()]
               for route in (value if isinstance(value, list) else [value])}
-    # The default stays valid when no route names Grok; only a list the config writes must name routed agents.
     if "goal_first" in config and (not isinstance(goal_first, list) or not all(
             isinstance(agent, str) and agent in agents for agent in goal_first)):
         raise ConfigError(f"{path}: 'goal_first' must list agents that a tier or role route names: {sorted(agents)}")
@@ -154,6 +150,11 @@ def load_machine(environ=os.environ):
         alias = target.get("ssh_alias")
         if alias is not None and (not isinstance(alias, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", alias)):
             raise ConfigError(f"{path}: '{key}.ssh_alias' must be an SSH host alias")
+    default_sessions = config.get("seats", {}).get("default_sessions", DEFAULT_SESSIONS)
+    if type(default_sessions) is not int or default_sessions < 1:
+        raise ConfigError(f"{path}: 'seats.default_sessions' must be a positive integer")
+    limits = {**limits, **{name: {**limits.get(name, {}), "sessions": default_sessions} for name in accounts
+                           if name != "local_host" and "sessions" not in limits.get(name, {})}}
     accounts = accounts.copy()
     for name, account in tuple(accounts.items()):
         account_hosts = account.get("hosts") if isinstance(account, dict) else None

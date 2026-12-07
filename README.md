@@ -312,19 +312,19 @@ project stores. A coder takes the first route in tier order with a free seat. Re
 models recorded on the ticket's coder lease. Migration records the current route of each existing coder. UI tickets use the tier's Claude routes and skip
 review. An explicit route replaces the tier routes and must satisfy the ticket's role and kind.
 
-Within a route, the picker favors the account with the fewest live leases per percent of usage left in its tightest active window, then
-fewer leases and more usage left, across projects and hosts. A batch of starts or restarts in one check counts each seat it takes, so it
-lands round-robin over eligible accounts, weighted to those with most usage left. Grouped windows (such as Antigravity's Gemini and
-Claude/GPT buckets) are judged only for the route's model family, so exhaustion in one bucket does not block routes in another. Leases
-expire for seat counting after 15 minutes. In the machine config, `limits.<account>.sessions` caps live sessions: an integer across every
-model (`0` disables the account), or a table keyed by model family (for example `{ gemini = 2, claude = 1 }`, unlisted families `0`). An
-account with no cap takes `seats.default_sessions` (default 4). `limits.<account>.opus_as` can give Claude Opus requests a different
-`model/effort` on that account. The lease and its history carry the effective route after this substitution. An account whose reading is
-over 10 minutes old takes no new seat (`usage read failing: <age>`) until it reads again. A network failure (timeout, unreachable provider,
-Codex discovery timeout) in an Orca reading, a start error or a session screen holds the account `unreachable` until a newer reading, never
-sign-in required or quota exhausted. A host whose Orca read fails is backed off 1, 2, 4, 8, then 15 minutes, its accounts unreachable. If
-every eligible route is blocked, the picker returns one reason per route. Seat choice reads the stores and makes no provider calls.
-The account checker removes stored rows for accounts deleted from machine config.
+Within a route, the picker gives a seat to an account with no live lease first, then to the account with the fewest live leases per percent of usage left in its
+tightest active window, across projects and hosts. A batch of starts or restarts in one check counts each seat it takes, so it reaches every eligible account
+and then favors those with most usage left. Grouped windows (such as Antigravity's Gemini and Claude/GPT buckets) are judged only for the route's model family,
+so exhaustion in one bucket does not block routes in another. Leases expire for seat counting after 15 minutes. In the machine config,
+`limits.<account>.sessions` caps live sessions: an integer across every model (`0` disables the account), or a table keyed by model family (for example `{
+gemini = 2, claude = 1 }`, unlisted families `0`). An account with no cap takes `seats.default_sessions` (default 4). `limits.<account>.opus_as` can give Claude
+Opus requests a different `model/effort` on that account. The lease and its history carry the effective route after this substitution. A claim that has not
+reserved its Orca request passes the same checks; a reserved one replays. An account whose reading is over 10 minutes old takes no new seat (`usage read
+failing: <age>`). A network failure (timeout, unreachable provider, Codex discovery timeout) in an Orca reading, a start error or a new session screen tail
+holds the account `unreachable` until a reading newer than the failure, never sign-in required or quota exhausted. A host whose Orca read fails, or whose
+accounts of one agent all read unreachable, is backed off 1, 2, 4, 8, then 15 minutes, its accounts unreachable meanwhile. If every eligible route is blocked,
+the picker returns one reason per route. Seat choice reads the stores and makes no provider calls. The account checker removes stored rows for accounts deleted
+from machine config.
 
 Usage thresholds read the checker's last reading of each window, `session` (the 5-hour window)
 and `weekly`, given as percentages until the window resets. `session` or `weekly` applies at or

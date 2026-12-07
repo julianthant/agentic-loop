@@ -1,8 +1,17 @@
 """Read Orca's account usage snapshot on the host that owns it."""
 
+import re
+
 from fleet.config.machine import orca_target
 from fleet.orca.adapter import Orca, run_command
-from fleet.store.accounts import UsageReading, UsageWindow
+from fleet.store.accounts import Unreachable, UsageReading, UsageWindow
+
+UNREACHABLE_ERROR = re.compile(
+    r"\b(?:timed out|timeout|unreachable|network error|fetch failed|connection (?:refused|reset)|stream disconnected|"
+    r"error sending request|"
+    r"could not resolve host|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN)\b",
+    re.IGNORECASE,
+)
 
 
 class OrcaUsage:
@@ -19,7 +28,7 @@ class OrcaUsage:
         for key, value in limits.items():
             if _accounts_list_agent(key) is not None:
                 continue
-            reading = _reading(value)
+            reading = _reading(value) or _unreachable(value)
             if reading is None:
                 continue
             account = _resolve_account(result, limits, key, value)
@@ -32,7 +41,8 @@ class OrcaUsage:
                 continue
             for entry in value:
                 account = _object(entry).get("accountId")
-                reading = _reading(_object(entry).get("rateLimits"))
+                raw = _object(entry).get("rateLimits")
+                reading = _reading(raw) or _unreachable(raw)
                 if isinstance(account, str) and account and reading is not None:
                     _store_reading(readings, agent, account, reading)
         return readings
@@ -62,8 +72,18 @@ def _accounts_list_agent(key):
 
 def _store_reading(readings, agent, account, reading):
     existing = readings.get((agent, account))
-    if existing is None or reading.observed_at > existing.observed_at:
+    if existing is None or reading.observed_at > existing.observed_at or (
+            reading.observed_at == existing.observed_at and isinstance(reading, Unreachable)):
         readings[agent, account] = reading
+
+
+def _unreachable(raw):
+    row = _object(raw)
+    error, updated = row.get("error"), row.get("updatedAt")
+    if row.get("status") == "ok" or not isinstance(error, str) or not UNREACHABLE_ERROR.search(error) or \
+            not _number(updated) or not updated:
+        return None
+    return Unreachable(updated / 1000)
 
 
 def _match_account(provider, *, subject=None, email=None):

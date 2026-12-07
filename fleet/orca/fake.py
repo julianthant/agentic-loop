@@ -147,12 +147,14 @@ class FakeOrca:
         self.record("terminal_output", argv=argv, timeout=timeout)
         return self.terminal_replies.pop(0)
 
-    def ensure_worktree(self, *, repo, branch, base, on_create=None):
+    def ensure_worktree(self, *, repo, branch, base, on_create=None, on_receipt=None):
         self.record("ensure_worktree", repo=repo, branch=branch, base=base)
         if branch not in self.worktrees:
             self.worktrees[branch] = f"{repo}-worktrees/{branch}"
             if on_create:
                 on_create(self.worktrees[branch])
+            if on_receipt:
+                on_receipt(self.worktrees[branch], branch, None)
         return self.worktrees[branch]
 
     def remove_unlaunched_worktree(self, path):

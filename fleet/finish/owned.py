@@ -8,9 +8,10 @@ from fleet.github.tickets import task_branch_problem
 from fleet.orca import OrcaError
 from fleet.orca.advisor import remove_checkout
 from fleet.store import open_project
+from fleet.store.authors import COMMIT
 
 HOSTLESS = {"pr", "remote_branch", "advisor"}
-ORDER = {"terminal": 0, "advisor": 1, "worktree": 2, "remote_branch": 3, "pr": 4}
+ORDER = {"terminal": 0, "advisor": 1, "worktree": 2, "local_branch": 3, "remote_branch": 4, "pr": 5}
 
 
 def clean_owned(project, issue, pull, orcas, down, *, act):
@@ -18,7 +19,8 @@ def clean_owned(project, issue, pull, orcas, down, *, act):
     head = pull.get("head") or {}
     branch, sha = head.get("ref"), head.get("sha")
     if ((head.get("repo") or {}).get("full_name", "").casefold() != repo.casefold()
-            or not branch or not sha or task_branch_problem(branch) or branch == project.base_branch):
+            or not branch or not sha or not COMMIT.fullmatch(sha) or task_branch_problem(branch)
+            or branch == project.base_branch):
         return [("keep owned resources: the merged pull has no matching task head", True)]
     with open_project(project.database) as store:
         rows = sorted(store.owned(issue), key=lambda resource: ORDER[resource.kind])
@@ -26,7 +28,7 @@ def clean_owned(project, issue, pull, orcas, down, *, act):
         for row in rows:
             label = f"{row.kind} {row.identity}"
             if row.kind == "pr":
-                if act and not any(failed for _, failed in results) and row.identity == str(pull["number"]):
+                if act and not any(failed for _, failed in results):
                     store.forget_owned(row)
                 continue
             if row.kind not in HOSTLESS and (row.host in unavailable or row.host not in orcas):
@@ -48,7 +50,9 @@ def remove_one(project, orca, row, branch, sha):
     if row.kind == "terminal":
         orca.close_terminal(row.identity)
     elif row.kind == "worktree":
-        remove_worktree(orca, project.repository, row.identity, row.detail, branch, sha)
+        remove_worktree(orca, project.repository, row, branch, sha)
+    elif row.kind == "local_branch":
+        delete_local(project, orca, row, branch, sha)
     elif row.kind == "advisor":
         remove_checkout(Path(row.identity))
     elif row.kind == "remote_branch":
@@ -57,7 +61,8 @@ def remove_one(project, orca, row, branch, sha):
         delete_remote(project.root, branch, sha)
 
 
-def remove_worktree(orca, repo, path, recorded_branch, branch, sha):
+def remove_worktree(orca, repo, row, branch, sha):
+    path, recorded_branch = row.identity, row.detail
     try:
         current = orca.call("worktree", "show", "--worktree", f"path:{path}").get("worktree") or {}
     except OrcaError as error:
@@ -66,13 +71,39 @@ def remove_worktree(orca, repo, path, recorded_branch, branch, sha):
         raise
     if (current.get("isMainWorktree") or (current.get("projectId") or "").casefold() != f"github:{repo}".casefold()
             or (current.get("branch") or "").removeprefix("refs/heads/") != recorded_branch
-            or recorded_branch != branch or current.get("head") != sha):
+            or not safe_ref(recorded_branch, current.get("head"), row.head, branch, sha)):
         raise OrcaError("worktree no longer matches the merged task head")
     try:
         orca.remove_unlaunched_worktree(path)
     except OrcaError as error:
         if error.code != "selector_not_found":
             raise
+
+
+def safe_ref(name, head, initial, merged_branch, merged_head):
+    return bool(head) and (head == initial or (name, head) == (merged_branch, merged_head))
+
+
+def delete_local(project, orca, row, branch, sha):
+    name = row.identity
+    if task_branch_problem(name) or name == project.base_branch:
+        raise GitHubError("the owned local branch is outside task refs")
+
+    def run(*args):
+        if getattr(orca, "environment", None) in (None, "local"):
+            return git(project.root, *PINNED, *args)
+        checkout = project.hosts[row.host]
+        script = "import os, sys; os.execvp('git', ['git', '-C', os.path.join(os.path.expanduser('~'), sys.argv[1]), *sys.argv[2:]])"
+        return orca.terminal_output(["python3", "-c", script, checkout, *PINNED, *args], orca.timeout)
+
+    code, head = run("rev-parse", "--verify", "--quiet", f"refs/heads/{name}")
+    if code == 1:
+        return
+    if code or not safe_ref(name, head.strip(), row.head, branch, sha):
+        raise GitHubError("local branch no longer matches the owned or merged head")
+    code, output = run("branch", "-d", "--", name)
+    if code:
+        raise GitHubError(f"local branch cleanup failed: {output}")
 
 
 def delete_remote(root, branch, sha):

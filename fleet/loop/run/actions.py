@@ -282,19 +282,21 @@ class NewWorktree:
 
     def resolve(self):
         if self.path is None:
-            self.path = self.create(on_create=self.record_created)
+            self.path = self.create(on_create=self.record_created, on_receipt=self.note_receipt)
         return self.path
 
     def record_created(self, path):
         self.created = path
+
+    def note_receipt(self, path, branch, head):
         with open_project(self.database) as store:
-            store.own_worktree(self.issue, self.host, path, self.branch)
+            store.own_worktree(self.issue, self.host, path, branch, head)
 
 
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None,
                  answers=(), fenced=lambda: True, round_state=None, replacement_locked=False):
     ensure = partial(orca.ensure_worktree, repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
-    workspace = (NewWorktree(ensure, project.database, info.issue, seat.host, info.branch)
+    workspace = (NewWorktree(ensure, project.database, info.issue, seat.host)
                  if action.kind == "start" else None)
     path = round_state.worktree if round_state else None if workspace else ensure()
     remote = seat.host != machine["accounts"].get("local_host", "local")

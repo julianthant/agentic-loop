@@ -69,7 +69,8 @@ def finish_ledger(args, orca, pulls):
     config = load_project(root)
     if config["repository"].casefold() != args.repo.casefold():
         return [], set()
-    project = SimpleNamespace(repository=args.repo, root=root, database=database, base_branch=config["base_branch"])
+    project = SimpleNamespace(repository=args.repo, root=root, database=database, base_branch=config["base_branch"],
+                              hosts={host: entry["checkout"] for host, entry in config["hosts"].items()})
     with open_project(database) as store:
         ledger = store.owned()
     if not ledger:
@@ -95,6 +96,11 @@ def finish_ledger(args, orca, pulls):
                 else:
                     results.extend(clean_owned(project, issue, pull, orcas, set(), act=args.act))
     return results, branches
+
+
+def leftovers(orca, repo, branch=None):
+    pulls, heads = sample("pulls", repo), sample("heads", repo)
+    return worktree_leftovers(orca, repo, pulls.values(), heads, branch)
 
 
 def sample(route, repo):

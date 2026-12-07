@@ -3,12 +3,14 @@
 from pathlib import Path
 
 from fleet.config.project import load_project
+from fleet.finish import merged
 from fleet.github.landing import LandingGit, LandingPulls
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import RED
 from fleet.loop.run import rounds
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
+from fleet.loop.run.closed import finish_closed
 from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.settlement import fresh_head
@@ -23,7 +25,10 @@ def advance(loop, project, state):
     with advisor_lock(repo, issue), open_project(project.database) as store:
         if not store.match_unleased_round(state):
             return
-        ticket, info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
+        row = loop.tracking.fresh_issue(repo, issue)
+        if state.state == "landing" and finish_merged(loop, project, state, store, row):
+            return
+        ticket, info = read_ticket(row, loop.machine["tiers"])
         if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or info.branch != state.branch:
             return
         orca = loop.orcas[state.host]
@@ -51,6 +56,26 @@ def advance(loop, project, state):
             store.settle_landing(state, "landing" if carried else "ci_pending")
         else:
             check_landing(loop, project, state, store, git, pulls, observed, info.title)
+
+
+def finish_merged(loop, project, state, store, row):
+    repo, issue = state.key
+    numbers = {resource.identity for resource in store.owned(issue) if resource.kind == "pr"}
+    if not numbers:
+        return False
+    for number, pull in loop.tracking.pulls(repo).items():
+        if str(number) not in numbers or not merged(pull):
+            continue
+        head, base = pull.get("head") or {}, pull.get("base") or {}
+        if ((head.get("ref"), head.get("sha"), base.get("ref")) != (state.branch, state.head_sha, project.base_branch)
+                or ((head.get("repo") or {}).get("full_name") or "").casefold() != repo.casefold()):
+            store.hold_round(state, "A recorded PR merged on a different head or base. Inspect before cleaning up.")
+        else:
+            finish_closed(project, row, pull, loop.tracking, loop.orcas, loop._down(), set(project.hosts), loop.log,
+                          owned=True, owned_worktrees=True)
+            store.forget_ticket_round(repo, issue)
+        return True
+    return False
 
 
 def configuration(project):

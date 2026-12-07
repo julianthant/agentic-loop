@@ -88,14 +88,14 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
                 return
             forget_coder_sessions(store, [number])
             store.forget_ticket_round(repo, number)
-    pull = row.get("pull_request") or {}
-    if merged(pull):
-        try:
-            finish_closed(project, row, pull, tracking, orcas, down(), hosts, log, owned=owned, owned_worktrees=owned_worktrees)
-        except TrackingError as error:
-            log(f"fleet loop: {repo}#{number}: {error}")
-            raise
-    pending.pop(key, None)
+        pull = row.get("pull_request") or {}
+        if merged(pull):
+            try:
+                finish_closed(project, row, pull, tracking, orcas, down(), hosts, log, owned=owned, owned_worktrees=owned_worktrees)
+            except TrackingError as error:
+                log(f"fleet loop: {repo}#{number}: {error}")
+                raise
+        pending.pop(key, None)
 
 
 def needs_finish(row):

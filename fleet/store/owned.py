@@ -10,12 +10,13 @@ OWNED_SCHEMA = (
         host TEXT NOT NULL,
         identity TEXT NOT NULL,
         detail TEXT,
+        head TEXT,
         PRIMARY KEY (issue, kind, host, identity)
     )""",
     """CREATE TRIGGER IF NOT EXISTS owned_lease_terminal AFTER INSERT ON leases
-    BEGIN INSERT OR IGNORE INTO owned VALUES (NEW.issue, 'terminal', NEW.host, NEW.terminal, NEW.dispatch); END""",
+    BEGIN INSERT OR IGNORE INTO owned VALUES (NEW.issue, 'terminal', NEW.host, NEW.terminal, NEW.dispatch, NULL); END""",
     """CREATE TRIGGER IF NOT EXISTS owned_replacement_terminal AFTER UPDATE OF terminal, host, dispatch ON leases
-    BEGIN INSERT OR IGNORE INTO owned VALUES (NEW.issue, 'terminal', NEW.host, NEW.terminal, NEW.dispatch); END""",
+    BEGIN INSERT OR IGNORE INTO owned VALUES (NEW.issue, 'terminal', NEW.host, NEW.terminal, NEW.dispatch, NULL); END""",
 )
 
 
@@ -26,16 +27,19 @@ class Owned:
     host: str
     identity: str
     detail: str | None
+    head: str | None
 
 
 class OwnedResources:
-    def record_owned(self, issue, kind, host, identity, detail=None):
+    def record_owned(self, issue, kind, host, identity, detail=None, head=None):
         with self._transaction(immediate=True):
-            self._connection.execute("INSERT OR IGNORE INTO owned VALUES (?, ?, ?, ?, ?)",
-                                     (issue, kind, host, identity, detail))
+            self._connection.execute("INSERT OR IGNORE INTO owned VALUES (?, ?, ?, ?, ?, ?)",
+                                     (issue, kind, host, identity, detail, head))
 
-    def own_worktree(self, issue, host, path, branch):
-        self.record_owned(issue, "worktree", host, path, branch)
+    def own_worktree(self, issue, host, path, branch, head=None):
+        with self._transaction(immediate=True):
+            self.record_owned(issue, "worktree", host, path, branch, head)
+            self.record_owned(issue, "local_branch", host, branch, head=head)
 
     def owned(self, issue=None):
         query = "SELECT * FROM owned"

@@ -122,11 +122,9 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds):
                  terminal, blocked, previous.fix_rounds if same_tier else 0, owner["route"],
                  previous.reviewed_sha if landing else None, previous.landing_base if landing else None),
             )
-            self._connection.execute("INSERT OR IGNORE INTO owned VALUES (?, 'worktree', ?, ?, ?)",
-                                     (issue, owner["host"], worktree, branch))
+            self.own_worktree(issue, owner["host"], worktree, branch)
             if pushed:
-                self._connection.execute("INSERT OR IGNORE INTO owned VALUES (?, 'remote_branch', '', ?, NULL)",
-                                         (issue, branch))
+                self.record_owned(issue, "remote_branch", "", branch)
             self.delete_lease(issue, "coder", log=("ended", "handed off to loop"))
 
     def match_unleased_round(self, current):

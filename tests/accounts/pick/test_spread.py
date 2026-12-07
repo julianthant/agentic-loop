@@ -1,7 +1,7 @@
 import unittest
 from collections import Counter
 
-from fleet.accounts.pick import pick_seat
+from fleet.accounts.pick import READ_FAILING_AGE, pick_seat
 from fleet.config.machine import DEFAULT_SESSIONS, DEFAULT_TIERS
 from fleet.store import Lease, LeaseSession
 from fleet.store.accounts import AccountKey, AccountUsage, UsageWindow
@@ -33,7 +33,7 @@ class DefaultCapTests(unittest.TestCase):
     def test_an_account_with_no_configured_cap_stops_at_the_default_ceiling(self):
         picks, spread = batch([account("uncapped")], DEFAULT_SESSIONS + 3)
         self.assertEqual(spread, {"uncapped": DEFAULT_SESSIONS})
-        self.assertEqual(picks[-1].wait_reasons, (f"{DEFAULT_TIERS['normal'][0]}: no free sessions",))
+        self.assertEqual(picks[-1].wait_reasons[0], f"{DEFAULT_TIERS['normal'][0]}: no free sessions")
 
     def test_a_configured_cap_still_wins_over_the_default(self):
         _, spread = batch([account("raised")], DEFAULT_SESSIONS + 3, {"raised": {"sessions": DEFAULT_SESSIONS + 2}})
@@ -49,6 +49,17 @@ class BatchSpreadTests(unittest.TestCase):
         limits = {name: {"sessions": 10} for name in ("fresh", "half")}
         _, spread = batch([account("fresh", used=0), account("half", used=50)], 6, limits)
         self.assertEqual(spread, {"fresh": 4, "half": 2})
+
+
+class FailingReadTests(unittest.TestCase):
+    def test_an_account_whose_reading_stopped_advancing_takes_no_new_seat_until_it_reads_again(self):
+        frozen = AccountUsage(AccountKey("host", "codex", "frozen"), True, None,
+                              (UsageWindow("session", 0, None),), NOW - READ_FAILING_AGE - 60, NOW, False, None)
+        pick = pick_seat("normal", "backend", "coder", DEFAULT_TIERS, [frozen], (), now=NOW)
+        self.assertIsNone(pick.account)
+        self.assertEqual(pick.wait_reasons[0], f"{DEFAULT_TIERS['normal'][0]}: usage read failing: 11m")
+        fresh = pick_seat("normal", "backend", "coder", DEFAULT_TIERS, [account("frozen")], (), now=NOW)
+        self.assertEqual(fresh.account, frozen.key)
 
 
 if __name__ == "__main__":

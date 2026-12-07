@@ -126,6 +126,6 @@ class ReviewVerdictTest(ReviewCase):
         replacement = self.reviewer()
         self.assertNotEqual(replacement.session.dispatch, dead.session.dispatch)
         self.assertEqual((replacement.commit, self.ticket().state, len(self.reviewers())), (SHA, "reviewing", 2))
-        with open_project(self.project.database) as store:
-            answers = store._connection.execute("SELECT answer FROM questions WHERE id = 'ask:1'").fetchall()
-        self.assertEqual([row["answer"] for row in answers], ["use the saved value"])
+        delivered = [call for verb, call in self.orcas["mac"].calls if verb in ("send_mail", "send_text")
+                     and "use the saved value" in call.get("body", call.get("text", ""))]
+        self.assertEqual({call.get("to", call.get("terminal")) for call in delivered}, {replacement.session.terminal})

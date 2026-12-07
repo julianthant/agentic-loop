@@ -1,13 +1,16 @@
 import tempfile
 import unittest
 from pathlib import Path
+from threading import Event
 from time import monotonic, sleep, time
+from unittest.mock import patch
 
 from fleet.github.checkout import PullResult
 from fleet.loop.run import Loop, Project, relays
+from fleet.loop.run.questions import admit
 from fleet.loop.run.jobs import Jobs
 from fleet.orca.fake import FakeOrca
-from fleet.store import LeaseSession, open_project
+from fleet.store import Decision, DecisionsStore, LeaseSession, open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
 from fleet.tracking.api import Project as TrackedProject, Tracking
 
@@ -114,6 +117,7 @@ class LoopCase(unittest.TestCase):
     def check(self, request_id=0):
         result = self.loop.check(request_id)
         self.jobs.wait(5)
+        self.jobs.wait(5)
         drain_relays()
         return result
 
@@ -125,3 +129,51 @@ class LoopCase(unittest.TestCase):
         session = LeaseSession(f"ctx_old_{issue}", f"term_old_{issue}", host, account or f"acct-{host}", ROUTE, "normal")
         with open_project(self.project.database, clock=lambda: self.clock.now - age) as store:
             store.open_lease(issue, "coder", repository=REPO, stage="Coding", session=session)
+
+
+class AskerCase(LoopCase):
+    def setUp(self):
+        super().setUp()
+        self.decisions = DecisionsStore(self.accounts.path)
+        self.orca = self.orcas["mac"]
+        self.open_lease(age=60)
+        self.open_lease(age=60, issue=2)
+        self.first, self.second = self.leases()
+
+    def ask(self, sender, question, answer=None, forward_id=None):
+        self.decisions.add(Decision(question, "question", sender, "#1: Merge?", "Merge?", self.clock.now,
+                                    forward_id=forward_id or f"{question}_fwd", answer=answer))
+
+    def admit(self, lease, work=None):
+        ran = []
+        result = admit(self.orca, self.accounts.path, self.logs.append, [self.project], self.project, lease,
+                       work or (lambda current: ran.append(current.session.dispatch) or "ran"), accounts=None)
+        return result, ran
+
+    def questions(self):
+        with open_project(self.project.database) as store:
+            return {row["id"]: row["dispatch"] for row in store._connection.execute("SELECT id, dispatch FROM questions")}
+
+    def calls(self, method):
+        return [fields for name, fields in self.orca.calls if name == method]
+
+    def park(self, method, blocked):
+        return self.park_on(self.orca, method, blocked)
+
+    def park_on(self, target, method, blocked):
+        parked, release, original = Event(), Event(), getattr(target, method)
+
+        def held(*args, **kwargs):
+            if blocked(*args):
+                parked.set()
+                if not release.wait(10):
+                    raise AssertionError("the parked call was never released")
+            return original(*args, **kwargs)
+
+        self.enterContext(patch.object(target, method, held))
+        self.addCleanup(self.drain, release)
+        return parked, release
+
+    def drain(self, release):
+        release.set()
+        drain_relays()

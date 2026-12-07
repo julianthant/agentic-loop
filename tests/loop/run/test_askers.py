@@ -1,61 +1,17 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from threading import Event
 from time import monotonic, sleep
 from unittest.mock import patch
 
 from fleet.loop.mail import check_mail
-from fleet.loop.run.questions import admit, mail_job, relay_late_answers
-from fleet.store import Decision, DecisionsStore, StoreError, open_project
+from fleet.loop.run.questions import mail_job, relay_late_answers
+from fleet.store import DecisionsStore, StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.questions import QuestionLeases
-from tests.loop.run.support import LoopCase, drain_relays
+from tests.loop.run.support import AskerCase
 
 
-class AskerIsolationTest(LoopCase):
-    def setUp(self):
-        super().setUp()
-        self.decisions = DecisionsStore(self.accounts.path)
-        self.orca = self.orcas["mac"]
-        self.open_lease(age=60)
-        self.open_lease(age=60, issue=2)
-        self.first, self.second = self.leases()
-
-    def ask(self, sender, question, answer=None, forward_id=None):
-        self.decisions.add(Decision(question, "question", sender, "#1: Merge?", "Merge?", self.clock.now,
-                                    forward_id=forward_id or f"{question}_fwd", answer=answer))
-
-    def admit(self, lease, work=None):
-        ran = []
-        result = admit(self.orca, self.accounts.path, self.logs.append, [self.project], self.project, lease,
-                       work or (lambda current: ran.append(current.session.dispatch) or "ran"), accounts=None)
-        return result, ran
-
-    def questions(self):
-        with open_project(self.project.database) as store:
-            return {row["id"]: row["dispatch"] for row in store._connection.execute("SELECT id, dispatch FROM questions")}
-
-    def calls(self, method):
-        return [fields for name, fields in self.orca.calls if name == method]
-
-    def park(self, method, blocked):
-        parked, release, original = Event(), Event(), getattr(self.orca, method)
-
-        def held(*args, **kwargs):
-            if blocked(*args):
-                parked.set()
-                if not release.wait(10):
-                    raise AssertionError("the parked call was never released")
-            return original(*args, **kwargs)
-
-        self.enterContext(patch.object(self.orca, method, held))
-        self.addCleanup(self.drain, release)
-        return parked, release
-
-    def drain(self, release):
-        release.set()
-        drain_relays()
-
+class AskerIsolationTest(AskerCase):
     def test_a_parked_reply_for_one_asker_does_not_delay_another_askers_reply_or_wake(self):
         self.ask(f"dispatch:{self.first.session.dispatch}", "msg_a", answer="Yes, merge it.")
         self.ask(self.second.session.dispatch, "msg_b", answer="Rebase first.")
@@ -147,17 +103,17 @@ class AskerIsolationTest(LoopCase):
         self.assertEqual(self.questions(), {})
 
     def test_a_failed_claim_release_does_not_hold_the_asker(self):
-        release, calls = QuestionLeases.release_wakes, []
+        release, calls = QuestionLeases.release_wake, []
 
-        def flaky(store, mine):
-            calls.append(mine)
-            if len(calls) == 2:
+        def flaky(store, token):
+            calls.append(token)
+            if len(calls) == 1:
                 raise StoreError("database is locked")
-            return release(store, mine)
+            return release(store, token)
 
-        with patch.object(QuestionLeases, "release_wakes", flaky):
+        with patch.object(QuestionLeases, "release_wake", flaky):
             self.assertEqual(self.admit(self.first), ("ran", ["ctx_old_1"]))
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 1)
         with open_project(self.project.database) as store:
             self.assertFalse(store.wake_in_progress(self.first.session.dispatch, set()))
         self.assertEqual(self.admit(self.leases()[0]), ("ran", ["ctx_old_1"]))

@@ -267,6 +267,15 @@ class ReviewCommandTest(CommandCase):
         self.assertIn("live reviewer", output)
         self.assertEqual(len(self.orca.starts), 1)
 
+    def test_a_recently_idle_reviewer_is_not_replaced(self):
+        self.assertEqual(self.invoke("review", SHA)[0], 0)
+        row = self.tracking.lease("reviewer")
+        row["harness"] = {"turn": {"phase": "idle", "at": time(), "tools": {}}}
+        code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 1)
+        self.assertIn("live reviewer", output)
+        self.assertEqual(len(self.orca.starts), 1)
+
     def test_a_dead_reviewer_is_replaced_in_the_same_row(self):
         self.assertEqual(self.invoke("review", SHA)[0], 0)
         self.tracking.lease("reviewer")["updated_at"] -= 16 * 60

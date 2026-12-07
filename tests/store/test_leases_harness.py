@@ -3,6 +3,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
+from fleet.loop.decide.liveness import liveness_action
 from fleet.store import LeaseSession, SessionMismatch, open_project
 
 HARNESS = {"liveness": "live", "activity": "working", "output_at": 1500.0, "observed_at": 1600.0}
@@ -68,6 +69,36 @@ class HarnessLeaseTest(unittest.TestCase):
         self.assertNotIn("interrupted_at", self.lease().harness["turn"])
         self.store.mark_interrupted(self.lease())
         self.assertEqual(self.lease().harness["turn"]["interrupted_at"], 1000)
+
+    def test_answering_the_loop_without_a_tool_does_not_rearm_the_prompt(self):
+        self.event("stop")
+        self.assertEqual(liveness_action(self.lease(), self.now, 600, 900), "prompt")
+        self.store.mark_prompted(42, "coder")
+        self.now += 60
+        self.event("prompt")
+        self.event("stop")
+        self.assertIsNone(liveness_action(self.lease(), self.now, 600, 900))
+        self.event("prompt")
+        self.event("tool-start", id="work", timeout=60)
+        self.event("tool-end", id="work")
+        self.event("stop")
+        self.assertEqual(liveness_action(self.lease(), self.now, 600, 900), "prompt")
+
+    def test_idle_coder_keeps_an_occupied_test_slot_until_death(self):
+        owner = {"dispatch": "start", "terminal": "pane-one"}
+        second = replace(self.session, dispatch="next", terminal="pane-two")
+        self.store.open_lease(43, "coder", repository="example/project", stage="coding", session=second)
+        request = {"action": "take", "capacity": 1, "cutoff": self.now - 900}
+        self.assertTrue(self.store.change_test_slot(42, owner=owner, **request))
+        self.event("stop")
+        self.store.expire_test_slots(request["cutoff"])
+        self.assertEqual([row["issue"] for row in self.store.list_test_slots()], [42])
+        second_owner = {"dispatch": second.dispatch, "terminal": second.terminal}
+        self.assertTrue(self.store.change_test_slot(42, owner=owner, **(request | {"capacity": False})))
+        self.assertFalse(self.store.change_test_slot(43, owner=second_owner, **(request | {"capacity": False})))
+        self.store.record_harness(self.lease(), {"liveness": "exited", "observed_at": self.now})
+        self.store.expire_test_slots(request["cutoff"])
+        self.assertTrue(self.store.change_test_slot(43, owner=second_owner, **request))
 
     def test_a_long_tool_keeps_its_test_slot_until_its_deadline(self):
         owner = {"dispatch": "start", "terminal": "pane-one"}

@@ -61,6 +61,15 @@ class LivenessDecisionTest(unittest.TestCase):
         self.assertEqual(self.actions(leased(1, idle)), [Action("prompt", 1, "coder", 0, "normal")])
         self.assertEqual(self.actions(leased(40 * MINUTE, idle, prompted=True)), [])
 
+    def test_a_recent_idle_coder_keeps_its_files_until_death(self):
+        tickets = [ticket(1, card="In progress", ceiling_files={"shared.py"}),
+                   ticket(2, ceiling_files={"shared.py"})]
+        idle = leased(1, observed(turn=turn(1, phase="idle")), prompted=True)
+        self.assertEqual(decide(tickets, [idle], NOW), [])
+        dead = replace(idle, harness={**idle.harness, "liveness": "exited"})
+        self.assertEqual(decide(tickets, [dead], NOW),
+                         [Action("restart", 1, "coder", 1, "normal"), Action("start", 2, "coder", 0, "normal")])
+
     def test_without_hook_or_a_fresh_observation_the_lease_age_rules_apply(self):
         stale = observed(liveness="exited", seen_ago=HARNESS_FRESH + 1)
         self.assertEqual(self.actions(leased(5 * MINUTE, stale)), [])

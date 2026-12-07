@@ -15,7 +15,7 @@ STALE = "9" * 40
 FINDING = "1. The retry drops the saved value."
 
 
-class ReviewRoundsTest(RoundCase):
+class ReviewCase(RoundCase):
     def setUp(self):
         super().setUp()
         self.loop.machine = {**MACHINE, "tiers": {**MACHINE["tiers"], "normal": [ROUTE, OTHER]}}
@@ -37,8 +37,8 @@ class ReviewRoundsTest(RoundCase):
         [lease] = [lease for lease in self.leases() if lease.role == "reviewer"]
         return lease
 
-    def verdict(self, verdict, commit=SHA):
-        lease = self.reviewer()
+    def verdict(self, verdict, commit=SHA, lease=None):
+        lease = lease or self.reviewer()
         with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
             return api("leases", {"action": "verdict", "role": "reviewer", "dispatch": lease.session.dispatch,
                                   "terminal": lease.session.terminal, "verdict": verdict, "commit": commit,
@@ -49,6 +49,24 @@ class ReviewRoundsTest(RoundCase):
         with open_project(self.project.database) as store:
             return store._connection.execute("SELECT sha, verdict, findings FROM verdicts").fetchall()
 
+
+    def remote_verdict(self, verdict):
+        lease = self.reviewer()
+        findings = self.dir / "findings.md"
+        findings.write_text(FINDING, encoding="utf-8")
+        github = MagicMock()
+        github.return_value.comment.return_value = "https://github.test/c/1"
+        env = {"FLEET_REPO": REPO, "FLEET_ISSUE": "1", "FLEET_ROLE": "reviewer", "FLEET_API_URL": self.url,
+               "FLEET_DB": "", "FLEET_DISPATCH_ID": lease.session.dispatch,
+               "ORCA_TERMINAL_HANDLE": lease.session.terminal}
+        output = io.StringIO()
+        with (patch.dict(os.environ, env), patch("fleet.cli.verdict.GitHub", github),
+              patch("fleet.cli.verdict.Orca") as orca, redirect_stdout(output), redirect_stderr(output)):
+            code = main(["verdict", verdict, "--body-file", str(findings)])
+        return code, output.getvalue(), github, orca
+
+
+class ReviewRoundsTest(ReviewCase):
     def test_green_head_starts_exactly_one_reviewer_on_another_model(self):
         self.green()
         self.check()
@@ -61,7 +79,7 @@ class ReviewRoundsTest(RoundCase):
 
     def test_fix_starts_one_coder_round_carrying_the_findings(self):
         self.green()
-        self.assertEqual(self.verdict("FIX"), {"routed": True})
+        self.assertTrue(self.verdict("FIX")["routed"])
         for _ in range(3):
             self.check()
         [started] = self.coders()
@@ -74,14 +92,14 @@ class ReviewRoundsTest(RoundCase):
 
     def test_push_sets_push_and_starts_nothing(self):
         self.green()
-        self.assertEqual(self.verdict("PUSH"), {"routed": True})
+        self.assertTrue(self.verdict("PUSH")["routed"])
         for _ in range(3):
             self.check()
         self.assertEqual((self.ticket().state, self.leases(), len(self.starts())), ("push", [], 1))
 
     def test_stale_sha_verdict_is_recorded_and_routes_nothing(self):
         self.green()
-        self.assertEqual(self.verdict("FIX", STALE), {"routed": False})
+        self.assertEqual(self.verdict("FIX", STALE), {"verdict": "FIX", "routed": False})
         self.check()
         self.assertEqual([tuple(row) for row in self.recorded()], [(STALE, "FIX", FINDING)])
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds, self.coders()), ("reviewing", 0, []))
@@ -121,21 +139,6 @@ class ReviewRoundsTest(RoundCase):
         self.assertEqual((self.leases(), self.coders()), ([], []))
         self.assertEqual([entry["reason"] for entry in result["decisions"]], ["stuck: 3 FIX rounds"])
 
-    def remote_verdict(self, verdict):
-        lease = self.reviewer()
-        findings = self.dir / "findings.md"
-        findings.write_text(FINDING, encoding="utf-8")
-        github = MagicMock()
-        github.return_value.comment.return_value = "https://github.test/c/1"
-        env = {"FLEET_REPO": REPO, "FLEET_ISSUE": "1", "FLEET_ROLE": "reviewer", "FLEET_API_URL": self.url,
-               "FLEET_DB": "", "FLEET_DISPATCH_ID": lease.session.dispatch,
-               "ORCA_TERMINAL_HANDLE": lease.session.terminal}
-        output = io.StringIO()
-        with (patch.dict(os.environ, env), patch("fleet.cli.verdict.GitHub", github),
-              patch("fleet.cli.verdict.Orca") as orca, redirect_stdout(output), redirect_stderr(output)):
-            code = main(["verdict", verdict, "--body-file", str(findings)])
-        return code, output.getvalue(), github, orca
-
     def test_remote_verdict_over_tracking_records_routes_and_ends_the_session(self):
         self.green()
         terminal = self.reviewer().session.terminal
@@ -152,9 +155,9 @@ class ReviewRoundsTest(RoundCase):
     def test_repeated_verdict_for_the_same_sha_records_and_routes_once(self):
         self.green()
         lease = self.reviewer()
-        self.assertEqual(self.verdict("FIX"), {"routed": True})
+        self.assertTrue(self.verdict("FIX")["routed"])
         with open_project(self.project.database) as store:
             store.open_lease(1, "reviewer", repository=REPO, stage="Reviewing", session=lease.session, commit=SHA)
-        self.assertEqual(self.verdict("FIX"), {"routed": False})
+        self.assertEqual(self.verdict("FIX"), {"verdict": "FIX", "routed": False})
         self.assertEqual([tuple(row) for row in self.recorded()], [(SHA, "FIX", FINDING)])
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))

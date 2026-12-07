@@ -14,11 +14,12 @@ from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHubError
+from fleet.github.tickets import TASK_BRANCHES, task_branch_problem
 from fleet.loop.escalation import trusted
 from fleet.loop.run.actions import Seat, launch_worker, note_worker_refusal, worker_request, worker_start_key
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
-from fleet.loop.run.inputs import ticket_kind
+from fleet.loop.run.inputs import _branch, ticket_kind
 from fleet.loop.run.seating import seatable
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import retry_id
@@ -28,7 +29,6 @@ from fleet.orca.launch import launched
 from fleet.store import Lease, LeaseSession
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
-TASK_BRANCHES = ("task/", "feasibility/")
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -75,6 +75,9 @@ def review(args, owner):
     project = next((p for p in projects if p["repository"] == repo), None)
     if project is None:
         return fail(f"tracking does not serve {repo}")
+    if not project.get("pr_ci_workflow"):
+        if problem := head_branch_problem(api("heads", repo=repo), commit, _branch(issue.get("body"))):
+            return fail(problem)
     workflows = [w for w in (project["task_ci_workflow"], project.get("pr_ci_workflow")) if w]
     if problem := ci_problem(api("runs", repo=repo), workflows, commit):
         return fail(problem)
@@ -152,6 +155,17 @@ def start_reviewer(orca, store, machine, seat, *, request, **launch):
             raise
         note_worker_refusal(store, request)
         return launch_worker(orca, store, machine, seat, request=request, **launch)
+
+
+def head_branch_problem(sample, commit, ticket_branch):
+    if sample.get("stale") or not isinstance(sample.get("data"), dict):
+        return None
+    branches = [branch for branch, sha in sample["data"].items() if sha == commit]
+    if ticket_branch in branches:
+        return task_branch_problem(ticket_branch)
+    if branches and not any(branch.startswith(TASK_BRANCHES) for branch in branches):
+        return task_branch_problem(min(branches))
+    return None
 
 
 def ci_problem(sample, workflows, commit):

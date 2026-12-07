@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 
 from fleet.cli.release import write_card as release_write
-from fleet.github.cards import CardFieldError, CardWriteError
+from fleet.github.cards import CardFieldError, CardWriter, CardWriteError
 from fleet.store import Decision, LeaseSession, open_project
 from tests.tracking.api import test_api
 
@@ -231,3 +231,39 @@ class QuestionHoldTest(TestCase):
         self.request(LEASES, ask)
         self.assertEqual(self.request(LEASES, ask | {"action": "asked", "sent": "ask:one"})[0], 400)
         self.assertIn("ask:one", self.questions())
+
+    def github_writer(self, *, read_ok=True, mutate_ok=True):
+        def read(item_id, field_name):
+            if not read_ok:
+                return SimpleNamespace(status=502, data=None)
+            field = {"id": "field", "dataType": "SINGLE_SELECT", "options": [{"id": "opt", "name": "Needs you"}]}
+            node = {"id": item_id, "isArchived": False, "project": {"id": "project", "field": field}, "current": None}
+            return SimpleNamespace(status=200, data={"data": {"node": node}})
+
+        def mutate(query, variables):
+            if not mutate_ok:
+                return SimpleNamespace(status=502, data=None)
+            self.card_writes.append(("card", "stage", "Needs you"))
+            name = "updateProjectV2ItemFieldValue"
+            return SimpleNamespace(status=200, data={"data": {name: {"projectV2Item": {"id": "card"}}}})
+
+        self.tracking.card_writer = CardWriter(read, mutate)
+
+    def test_a_card_failure_before_any_mutation_leaves_the_confirmed_owner_and_nothing_pending(self):
+        self.open_lease()
+        self.ask()
+        self.ask("msg_2")
+        self.request(CARDS, HOLD | {"question": "msg_1"})
+        self.github_writer(read_ok=False)
+        self.assertGreaterEqual(self.request(CARDS, HOLD | {"question": "msg_2"})[0], 500)
+        self.assertGreaterEqual(self.request(CARDS, HOLD)[0], 500)
+        with self.store() as store:
+            self.assertEqual((store.hold(7)["question"], store.hold(7)["pending"]), ("msg_1", None))
+        self.github_writer(mutate_ok=False)
+        self.assertGreaterEqual(self.request(CARDS, HOLD | {"question": "msg_2"})[0], 500)
+        with self.store() as store:
+            self.assertEqual((store.hold(7)["question"], store.hold(7)["pending"]), ("msg_1", "msg_2"))
+            self.assertEqual(store.question_holds(), {7: "coder"})
+        self.github_writer()
+        self.assertEqual(self.request(CARDS, HOLD | {"question": "msg_2"})[0], 200)
+        self.assertEqual(self.holds(), {7: "msg_2"})

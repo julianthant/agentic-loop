@@ -286,6 +286,7 @@ class CodingRoundsTest(RoundCase):
         issue = self.tracking.rows[0]
         settled_at = int(self.ticket().updated_at)
         reset = "Ruling: retry after correcting the CI environment\nResets: CI count"
+
         def comment(body, at, author="OWNER"):
             return {"body": body, "author_association": author,
                     "created_at": datetime.fromtimestamp(at, timezone.utc).isoformat()}
@@ -308,6 +309,28 @@ class CodingRoundsTest(RoundCase):
                              for result in outcomes for action in result["actions"]), 1)
         self.assertEqual(outcomes[-1]["decisions"], [])
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds, len(self.starts())), ("coding", 0, 3))
+        self.assertIn(FAILURE, self.starts()[-1]["brief"])
+
+    def test_ci_ruling_resets_the_shared_landing_counter(self):
+        self.push()
+        with open_project(self.project.database, clock=self.clock) as store:
+            current = store.ticket_round(REPO, 1)
+            self.assertTrue(store.enter_landing(current, "landing_retry", notes="Resolve the landing failure."))
+            for _ in range(2):
+                current = store.ticket_round(REPO, 1)
+                self.assertTrue(store.settle_landing(current, "landing_retry", notes=current.notes))
+        self.assertEqual([item["reason"] for item in self.check()["decisions"]], ["stuck: 3 CI or landing rounds"])
+        self.clock.now += 2
+        self.tracking.rows[0]["comments"] = [{
+            "body": "Ruling: retry landing\nResets: CI count", "author_association": "MEMBER",
+            "created_at": datetime.fromtimestamp(self.clock.now, timezone.utc).isoformat(),
+        }]
+        for _ in range(4):
+            result = self.check()
+        self.assertEqual(result["decisions"], [])
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds, self.ticket().source), ("coding", 0, "landing"))
+        [started] = self.starts()
+        self.assertIn("Resolve the landing failure.", started["brief"])
 
     def test_done_refuses_unrecorded_sha_and_nonremote_head(self):
         self.assertEqual(self.invoke("--pushed", SHA)[0], 1)

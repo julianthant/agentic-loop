@@ -269,20 +269,21 @@ class QuestionLeases(Releases):
         if self._connection.execute(
             """SELECT 1 FROM questions WHERE issue = ? AND role = ? AND id IN
                    (SELECT id FROM question_sends UNION ALL SELECT id FROM question_deliveries)""",
-            (issue, role)
-        ).fetchone():
+            (issue, role)).fetchone():
             raise StoreError("the successor has an unsettled question delivery")
         self._connection.execute("INSERT OR IGNORE INTO question_replacements VALUES (?, ?)", (dispatch, request))
-        owner = self._connection.execute("SELECT request FROM question_replacements WHERE dispatch = ?", (dispatch,))
-        if owner.fetchone()["request"] != request:
+        if self.replacement_request(dispatch) != request:
             raise StoreError("a different worker replacement still holds question custody")
 
     def reserve_replacement(self, issue, role, request):
         with self.question_admission():
-            current = self._connection.execute("SELECT dispatch FROM leases WHERE issue = ? AND role = ?",
-                                               (issue, role)).fetchone()
-            if current is not None:
+            if current := self._connection.execute("SELECT dispatch FROM leases WHERE issue = ? AND role = ?",
+                                                   (issue, role)).fetchone():
                 self._reserve_replacement(issue, role, current["dispatch"], request)
+
+    def replacement_request(self, dispatch):
+        row = self._connection.execute("SELECT request FROM question_replacements WHERE dispatch = ?", (dispatch,)).fetchone()
+        return row and row["request"]
 
     def cancel_replacement(self, request):
         with self.question_admission():

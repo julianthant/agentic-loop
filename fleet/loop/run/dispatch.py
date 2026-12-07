@@ -3,6 +3,7 @@ from functools import partial
 from fleet.loop.run import actions, rounds, tells
 from fleet.loop.run.harness import interrupt, restart_unless_live
 from fleet.loop.run.inputs import unknown_tier
+from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import dispatch_seat
 from fleet.store import Lease, LeaseSession
 
@@ -49,7 +50,7 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, ro
     if action.kind == "start":
         return loop._submit(key, partial(actions.start, loop.tracking, orca, loop.accounts, project, info, seat, action,
                                          run=loop.run_id, machine=loop.machine))
-    work = partial(actions.restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action, lease,
+    work = partial(restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action, lease,
                    run=loop.run_id, machine=loop.machine,
                    tracking_url=loop.tracking.url if host != loop.local_host else None)
     return loop._submit(key, partial(restart_unless_live, loop.orcas[host], project, lease, loop.accounts,

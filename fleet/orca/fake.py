@@ -43,14 +43,16 @@ class FakeOrca:
                     brief=brief, title=title, request=request, run=run, account=account, goal_first=goal_first,
                     operation=operation, launch_host=launch_host,
                     **({"reselect": True} if reselect else {}))
+        _, call = self.calls[-1]
         if not request:
             raise ValueError("a worker start needs a request key")
         if not run:
             raise OrcaError("a worker start needs a bound Fleet Run")
         if not account:
             raise OrcaError("a worker start needs an account on this Orca host")
-        if before_start is not None:
-            before_start()
+        if before_start is not None and (prepared := before_start()):
+            worktree, brief = prepared
+            call.update(worktree=worktree, brief=brief)
         if request not in self.starts:
             number = len(self.workers) + 1
             ran_on = self.ran_on.pop(0) if self.ran_on else account
@@ -145,6 +147,14 @@ class FakeOrca:
         self.record("terminal_output", argv=argv, timeout=timeout)
         return self.terminal_replies.pop(0)
 
-    def ensure_worktree(self, *, repo, branch, base):
+    def ensure_worktree(self, *, repo, branch, base, on_create=None):
         self.record("ensure_worktree", repo=repo, branch=branch, base=base)
-        return self.worktrees.setdefault(branch, f"{repo}-worktrees/{branch}")
+        if branch not in self.worktrees:
+            self.worktrees[branch] = f"{repo}-worktrees/{branch}"
+            if on_create:
+                on_create(self.worktrees[branch])
+        return self.worktrees[branch]
+
+    def remove_unlaunched_worktree(self, path):
+        self.record("remove_unlaunched_worktree", path=path)
+        self.worktrees = {branch: current for branch, current in self.worktrees.items() if current != path}

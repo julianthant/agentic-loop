@@ -7,9 +7,8 @@ from math import inf, nextafter
 from pathlib import Path
 from time import time
 
-from fleet.accounts.pick import LEASE_DEAD_AGE, account_limit, account_route, seat_blocker, zero_sessions
-from fleet.accounts.usage import hold_for_screen_quota, launch_evidence, sign_in_refused, unreachable_lines
-from fleet.accounts.usage.sources import network_kind
+from fleet.accounts.pick import LEASE_DEAD_AGE, account_route, seat_blocker, zero_sessions
+from fleet.accounts.usage import launch_evidence
 from fleet.config.machine import orca_account
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
@@ -17,14 +16,14 @@ from fleet.loop.run.binding import coordinator
 from fleet.loop.run.briefs import goal_first_brief, progress_path, worker_brief
 from fleet.loop.run.custody import (fence, note_worker_refusal, restart_request_key, retire_restart_collision,
                                     saved_intent, stop_confirmed, stop_reserved_worker, worker_request, worker_start_key)
+from fleet.loop.run.harness import account_key, screen_stop, switch_reason as switch_reason
+from fleet.loop.run.questions import cancel_replacement
 from fleet.orca.adapter import OrcaError
 from fleet.orca.launch import launch_operation, launched
 from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, record_session_base, seats
-from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE, AccountKey
+from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
 
-LIMIT_LINES = 15
-QUOTA_HOLD = 60 * 60
 SIGN_IN_COOLDOWN = 30 * 60
 MANAGED_LEASE_ROUTES = ("claude/", "codex/")
 
@@ -109,6 +108,9 @@ def launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, tit
         occupant = (environment["FLEET_DB"], int(environment["FLEET_ISSUE"]), environment["FLEET_ROLE"])
     if occupant:
         occupant = (str(Path(occupant[0]).resolve()), *occupant[1:])
+        if Path(occupant[0]).is_file():
+            with open_project(occupant[0], accounts=machine["accounts"]) as store:
+                store.reserve_replacement(*occupant[1:], request)
     if current := getattr(orca, "coordinator", None):
         orca.coordinator = coordinator(accounts) or current
     for attempt in range(2):
@@ -120,6 +122,7 @@ def launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, tit
             if environment is not None:
                 publish_environment(orca, accounts, session, environment, run=run if launched(session.dispatch) else None)
             return session, base
+    cancel_replacement(occupant and occupant[0], request, machine["accounts"])
     failure = OrcaError("Fleet could not verify the leased account for either worker. Both workers were stopped.")
     failure.refused = True
     raise failure
@@ -174,6 +177,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         except StoreError as error:
             raise OrcaError(str(error)) from error
         if held:
+            if held != seats.RETIRED:
+                cancel_replacement(occupant and occupant[0], request, machine["accounts"])
             refusal = {seats.RETIRED: OrcaError, SIGN_IN_REQUIRED: SignInRefused}.get(held, AccountHeld)
             raise refusal(held)
         if prior is not None and {name: value for name, value in prior.items()
@@ -206,6 +211,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
                 return None, seat, None
         elif error.refused:
             error.refused = note_worker_refusal(accounts, request, issued, unissued=not reserved_here)
+        if error.refused:
+            cancel_replacement(occupant and occupant[0], request, machine["accounts"])
         if (found := not isinstance(error, AccountHeld) and launch_evidence(error)) and found[0] == "sign-in":
             accounts.record_sign_in_hold(account_key(seat), at=found[1], until=time() + SIGN_IN_COOLDOWN)
         elif found:
@@ -320,15 +327,20 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
                             or round_state.branch != info.branch):
             round_state = None
     launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,
-                     tracking_url=tracking_url, answers=answers, round_state=round_state)
+                     tracking_url=tracking_url, round_state=round_state)
     try:
-        session, base = launch(fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
+        session, base = launch(answers=answers, fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
         stopped_first = False
     except AccountHeld as error:
-        stopped_first = account_key(seat) == account_key(old) and seat_full(error) and fence(old_orca, accounts, old)
-        if not stopped_first:
+        if account_key(seat) != account_key(old) or not seat_full(error):
             raise
-        session, base = launch(fenced=lambda: old.host == seat.host)
+        with open_project(project.database, accounts=machine["accounts"]) as store:
+            answers = [answer for _, answer in store.freeze_brief(lease, request)]
+        stopped_first = fence(old_orca, accounts, old)
+        if not stopped_first:
+            cancel_replacement(project.database, request, machine["accounts"])
+            raise
+        session, base = launch(answers=answers, fenced=lambda: old.host == seat.host)
     with open_project(project.database, accounts=machine["accounts"]) as store:
         store.bind_launch(request, session.dispatch)
         transferred = store.restart_session(lease, session, managed=session.route.startswith(MANAGED_LEASE_ROUTES),
@@ -343,42 +355,6 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
     if old_orca is not None and old.dispatch != session.dispatch and not stopped_first:
         stop_confirmed(old_orca, accounts, old.dispatch, old.terminal)
     return session
-
-
-def screen_stop(orca, lease, accounts, clock):
-    try:
-        tail = orca.read_tail(lease.session.terminal, lines=LIMIT_LINES)
-    except Exception:
-        return None
-    at = clock()
-    lines = unreachable_lines(screen := "\n".join(tail))
-    digests = {hashlib.sha256(line.encode()).hexdigest() for line in lines}
-    kind = next((kind for line in reversed(lines) if (kind := network_kind(line))), UNREACHABLE)
-    if accounts.record_unreachable(account_key(lease.session), at=at, kind=kind,
-                                   screen=(f"unreachable_screen:{lease.session.dispatch}", digests)):
-        return UNREACHABLE
-    if lines:
-        return None
-    if sign_in_refused(screen, screen=True):
-        return SIGN_IN_REQUIRED if accounts.record_sign_in_hold(account_key(lease.session), at=at) else None
-    if hold_for_screen_quota(accounts, account_key(lease.session), orca, lease.session, tail,
-                             seen_at=at, duration=QUOTA_HOLD):
-        return "usage-limit stop on the session"
-    return None
-
-
-def account_key(session):
-    return AccountKey(session.host, session.route.split("/")[0], session.account)
-
-
-def switch_reason(orca, store, lease, account, now, *, dead, clock=time):
-    reason = account and account_limit(account, lease.session.route, now)
-    stopped = screen_stop(orca, lease, store, clock) if not reason and not dead else None
-    if stopped == SIGN_IN_REQUIRED:
-        return stopped
-    if stopped == UNREACHABLE:
-        return stopped
-    return (reason or stopped) if not dead or reason == SIGN_IN_REQUIRED else None
 
 
 def pr_mid_merge(repository, branch):

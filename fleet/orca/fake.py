@@ -16,6 +16,7 @@ class FakeOrca:
         self.terminal_replies = []
         self.inbox = []
         self.sent = {}
+        self.woken = {}
         self.reads = {}
         self.ran_on = []
         self.harness = {}
@@ -119,7 +120,13 @@ class FakeOrca:
 
     def send_mail(self, *, to, kind, subject, body, request):
         self.record("send_mail", to=to, kind=kind, subject=subject, body=body, request=request)
+        if kind == "handoff" and request not in self.sent:
+            self.woken[request] = to
         return self.sent.setdefault(request, f"msg_sent_{len(self.sent) + 1}")
+
+    def mail_receipt(self, request):
+        self.record("mail_receipt", request=request)
+        return {"state": "completed", "method": "orchestration.send"} if request in self.sent else {"state": "absent"}
 
     def reply(self, message_id, body, *, request):
         self.record("reply", message_id=message_id, body=body, request=request)

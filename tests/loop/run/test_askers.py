@@ -1,65 +1,21 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from threading import Event
 from time import monotonic, sleep
 from unittest.mock import patch
 
 from fleet.loop.mail import check_mail
-from fleet.loop.run.questions import admit, mail_job, relay_late_answers
-from fleet.store import Decision, DecisionsStore, StoreError, open_project
+from fleet.loop.run.questions import mail_job, relay_late_answers
+from fleet.store import DecisionsStore, StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.questions import QuestionLeases
-from tests.loop.run.support import LoopCase, drain_relays
+from tests.loop.run.support import AskerCase, drain_relays
 
 
-class AskerIsolationTest(LoopCase):
-    def setUp(self):
-        super().setUp()
-        self.decisions = DecisionsStore(self.accounts.path)
-        self.orca = self.orcas["mac"]
-        self.open_lease(age=60)
-        self.open_lease(age=60, issue=2)
-        self.first, self.second = self.leases()
-
-    def ask(self, sender, question, answer=None, forward_id=None):
-        self.decisions.add(Decision(question, "question", sender, "#1: Merge?", "Merge?", self.clock.now,
-                                    forward_id=forward_id or f"{question}_fwd", answer=answer))
-
-    def admit(self, lease, work=None):
-        ran = []
-        result = admit(self.orca, self.accounts.path, self.logs.append, [self.project], self.project, lease,
-                       work or (lambda current: ran.append(current.session.dispatch) or "ran"), accounts=None)
-        return result, ran
-
-    def questions(self):
-        with open_project(self.project.database) as store:
-            return {row["id"]: row["dispatch"] for row in store._connection.execute("SELECT id, dispatch FROM questions")}
-
-    def calls(self, method):
-        return [fields for name, fields in self.orca.calls if name == method]
-
-    def park(self, method, blocked):
-        parked, release, original = Event(), Event(), getattr(self.orca, method)
-
-        def held(*args, **kwargs):
-            if blocked(*args):
-                parked.set()
-                if not release.wait(10):
-                    raise AssertionError("the parked call was never released")
-            return original(*args, **kwargs)
-
-        self.enterContext(patch.object(self.orca, method, held))
-        self.addCleanup(self.drain, release)
-        return parked, release
-
-    def drain(self, release):
-        release.set()
-        drain_relays()
-
+class AskerIsolationTest(AskerCase):
     def test_a_parked_reply_for_one_asker_does_not_delay_another_askers_reply_or_wake(self):
         self.ask(f"dispatch:{self.first.session.dispatch}", "msg_a", answer="Yes, merge it.")
         self.ask(self.second.session.dispatch, "msg_b", answer="Rebase first.")
-        parked, release = self.park("reply", lambda message_id, body: message_id == "msg_a")
+        parked, release = self.park("reply", lambda message_id, body, **_: message_id == "msg_a")
         poll = mail_job(self.orca, self.accounts.path, self.logs.append, [self.project])
         with ThreadPoolExecutor(2) as executor:
             executor.submit(poll).result(timeout=5)
@@ -82,11 +38,11 @@ class AskerIsolationTest(LoopCase):
                 store.hold_answer(f"msg_{lease.issue}", lease.session.dispatch, f"Answer {lease.issue}.")
                 store.restart_session(lease, replace(lease.session, dispatch=f"ctx_new_{lease.issue}",
                                                      terminal=f"term_new_{lease.issue}"))
-        parked, release = self.park("send_text", lambda terminal, text: terminal == "term_new_1")
+        parked, release = self.park("send_mail", lambda **fields: fields["to"] == "term_new_1")
         relay_late_answers([self.project], self.orcas, self.logs.append, self.accounts.path)
         self.assertTrue(parked.is_set())
         self.assertEqual(self.questions(), {"msg_1": "ctx_old_1"})
-        self.assertEqual([call["terminal"] for call in self.calls("send_text")], ["term_new_2"])
+        self.assertEqual([call["to"] for call in self.calls("send_mail")], ["term_new_2"])
         release.set()
 
     def test_a_relay_skips_mail_settled_after_it_was_listed(self):
@@ -100,20 +56,21 @@ class AskerIsolationTest(LoopCase):
         self.assertEqual([reply["message_id"] for reply in self.calls("reply")], ["msg_a"])
 
     def test_a_persistent_receipt_failure_for_one_asker_does_not_stop_new_mail_for_another(self):
-        self.ask(f"dispatch:{self.first.session.dispatch}", "msg_a", answer="Yes, merge it.")
+        self.ask(f"dispatch:{self.first.session.dispatch}", "msg_a", forward_id="fwd_a")
         self.ask(self.second.session.dispatch, "msg_b", forward_id="fwd_b")
-        add = DecisionsStore.add
+        receive = DecisionsStore.receive
 
-        def failing(store, decision):
-            if decision.sender == self.first.session.terminal:
+        def failing(store, message_id, decision=None, **fields):
+            if decision is not None and decision.sender == self.first.session.terminal:
                 raise AccountsStoreError("database is locked")
-            return add(store, decision)
+            return receive(store, message_id, decision, **fields)
 
         poll = mail_job(self.orca, self.accounts.path, self.logs.append, [self.project])
-        with patch.object(DecisionsStore, "add", failing):
+        with patch.object(DecisionsStore, "receive", failing):
             self.orca.inbox = [{"id": "msg_a2", "type": "question", "subject": "#1: Again?", "body": "Again?",
                                 "from_handle": self.first.session.terminal}]
             poll()
+            self.assertTrue(self.decisions.record_answer("fwd_a", "Yes, merge it."))
             self.orca.inbox = [{"id": "reply_b", "type": "status", "thread_id": "fwd_b", "body": "Rebase first.",
                                 "from_handle": "term_orchestrator"}]
             poll()
@@ -141,23 +98,23 @@ class AskerIsolationTest(LoopCase):
             self.assertTrue(store.open_question("msg_old", "dispatch:ctx_old_1"))
             self.assertTrue(store.hold_answer("msg_old", "dispatch:ctx_old_1", "Yes, merge it."))
         relay_late_answers([self.project], self.orcas, self.logs.append, self.accounts.path)
-        self.jobs.wait(5)
-        [sent] = self.calls("send_text")
-        self.assertEqual(sent["terminal"], "term_new_1")
+        drain_relays()
+        [sent] = self.calls("send_mail")
+        self.assertEqual(sent["to"], "term_new_1")
         self.assertEqual(self.questions(), {})
 
     def test_a_failed_claim_release_does_not_hold_the_asker(self):
-        release, calls = QuestionLeases.release_wakes, []
+        release, calls = QuestionLeases.release_wake, []
 
-        def flaky(store, mine):
-            calls.append(mine)
-            if len(calls) == 2:
+        def flaky(store, token):
+            calls.append(token)
+            if len(calls) == 1:
                 raise StoreError("database is locked")
-            return release(store, mine)
+            return release(store, token)
 
-        with patch.object(QuestionLeases, "release_wakes", flaky):
+        with patch.object(QuestionLeases, "release_wake", flaky):
             self.assertEqual(self.admit(self.first), ("ran", ["ctx_old_1"]))
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 1)
         with open_project(self.project.database) as store:
             self.assertFalse(store.wake_in_progress(self.first.session.dispatch, set()))
         self.assertEqual(self.admit(self.leases()[0]), ("ran", ["ctx_old_1"]))

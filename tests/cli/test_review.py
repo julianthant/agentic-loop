@@ -41,7 +41,7 @@ class FakeTracking:
     """A tracking API with an in-memory issue, runs, accounts and lease rows."""
 
     def __init__(self):
-        self.leases = [lease_row("coder", CODER)]
+        self.leases = [lease_row("coder", CODER) | {"coder_routes": [CODER["route"], CODER["route"]]}]
         self.comments = []
         self.body = "Kind: backend\nTier: normal"
         self.heads = {"task/14": SHA}
@@ -242,7 +242,9 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual([row["role"] for row in self.tracking.leases].count("reviewer"), 1)
 
     def test_a_changed_route_replays_a_reserved_start_until_its_retry_is_stopped(self):
-        self.tracking.lease("coder")["session"]["route"] = "claude/claude-sonnet-5-5/medium"
+        sonnet = "claude/claude-sonnet-5-5/medium"
+        self.tracking.lease("coder")["session"]["route"] = sonnet
+        self.tracking.lease("coder")["coder_routes"] = [sonnet, CODER["route"], sonnet]
         with patch.object(self.tracking, "write", side_effect=ConnectionError("receipt lost")):
             self.assertEqual(self.invoke("review", SHA)[0], 1)
         [original] = self.orca.starts

@@ -41,6 +41,14 @@ def open_project(path, *, clock=time, accounts=None):
                         connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
                 for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA):
                     connection.execute(statement)
+                unconfirmed = connection.execute(
+                    """SELECT issue, account, route FROM leases WHERE role = 'coder' AND account != ''
+                       AND issue NOT IN (SELECT issue FROM confirmed_coder_routes)""").fetchall()
+                if unconfirmed:
+                    store = ProjectStore(connection, clock)
+                    connection.executemany("INSERT INTO confirmed_coder_routes VALUES (?, ?)", [
+                        (row["issue"], row["route"]) for row in unconfirmed
+                        if not store._account_mismatch(row["account"], row["route"])])
                 if version < 4:
                     connection.execute("INSERT OR IGNORE INTO coder_routes SELECT issue, route FROM leases WHERE role = 'coder'")
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

@@ -30,6 +30,8 @@ from fleet.store import Lease, LeaseSession
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 SHA = re.compile(r"[0-9a-f]{40}")
+UNCONFIRMED = ("#{number}'s coder lease has no started route on record, so no reviewer model can be told apart "
+               "from it; a reviewer can start once a coder session next takes the lease (restart or handoff)")
 
 
 def add_parser(verbs):
@@ -101,7 +103,9 @@ def review(args, owner):
             old = None
         elif old["age_seconds"] < LEASE_DEAD_AGE:
             return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
-    excluded_models = lease(coder).coder_models
+    excluded_models = lease(coder).latest_coder_models
+    if excluded_models is None:
+        return fail(UNCONFIRMED.format(number=number))
     check_accounts(store, machine)  # the pick uses Orca's usage as of now
     now = time()
     seat = pick_seat(

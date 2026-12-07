@@ -84,16 +84,20 @@ BACKSTOP_SCHEMA = (
 
 CODER_ROUTES_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS coder_routes (
-        issue INTEGER NOT NULL, route TEXT NOT NULL, PRIMARY KEY (issue, route)
-    )""",
-    """CREATE TRIGGER IF NOT EXISTS record_first_coder_route AFTER INSERT ON leases
-    WHEN NEW.role = 'coder' BEGIN
-        INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route);
-    END""",
+        issue INTEGER NOT NULL, route TEXT NOT NULL, PRIMARY KEY (issue, route))""",
+    """CREATE TRIGGER IF NOT EXISTS record_first_coder_route AFTER INSERT ON leases WHEN NEW.role = 'coder'
+    BEGIN INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route); END""",
     """CREATE TRIGGER IF NOT EXISTS record_next_coder_route AFTER UPDATE OF route ON leases
-    WHEN NEW.role = 'coder' AND NEW.route != OLD.route BEGIN
-        INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route);
-    END""",
+    WHEN NEW.role = 'coder' AND NEW.route != OLD.route
+    BEGIN INSERT OR IGNORE INTO coder_routes VALUES (NEW.issue, NEW.route); END""",
+    """CREATE TABLE IF NOT EXISTS confirmed_coder_routes (issue INTEGER PRIMARY KEY, route TEXT NOT NULL)""",
+    """CREATE TRIGGER IF NOT EXISTS confirm_first_coder_route AFTER INSERT ON leases WHEN NEW.role = 'coder'
+    BEGIN INSERT OR REPLACE INTO confirmed_coder_routes VALUES (NEW.issue, NEW.route); END""",
+    """CREATE TRIGGER IF NOT EXISTS confirm_next_coder_route AFTER UPDATE OF dispatch, terminal ON leases
+    WHEN NEW.role = 'coder' AND (NEW.dispatch != OLD.dispatch OR NEW.terminal != OLD.terminal)
+    BEGIN INSERT OR REPLACE INTO confirmed_coder_routes VALUES (NEW.issue, NEW.route); END""",
+    """CREATE TRIGGER IF NOT EXISTS release_confirmed_coder_route AFTER DELETE ON leases WHEN OLD.role = 'coder'
+    BEGIN DELETE FROM confirmed_coder_routes WHERE issue = OLD.issue; END""",
 )
 
 
@@ -150,6 +154,11 @@ class Lease:
     @property
     def coder_models(self):
         return {route.split("/")[1] for route in (self.session.route, *self.coder_routes)}
+
+    @property
+    def latest_coder_models(self):
+        *history, last = self.coder_routes or [self.session.route]
+        return {last.split("/")[1]} if last in history else None
 
 
 class ProjectStore:
@@ -352,7 +361,9 @@ class ProjectStore:
         rows = self._connection.execute(
             """SELECT leases.*, CASE WHEN role = 'coder' THEN (
                    SELECT json_group_array(route) FROM (
-                       SELECT route FROM coder_routes WHERE issue = leases.issue ORDER BY route
+                       SELECT route, 0 AS confirmed FROM coder_routes WHERE issue = leases.issue
+                       UNION ALL SELECT route, 1 FROM confirmed_coder_routes WHERE issue = leases.issue
+                       ORDER BY confirmed, route
                    )) ELSE '[]' END AS coder_routes
                FROM leases ORDER BY issue, role"""
         ).fetchall()

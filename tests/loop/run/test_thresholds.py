@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 
 from fleet.loop.run import Loop
 from fleet.loop.run.briefs import worker_brief
@@ -132,3 +134,46 @@ class ThresholdMoveTests(LoopCase):
         _, info = read_ticket(row(1, status="In Progress"), MACHINE["tiers"])
         brief = worker_brief(self.project, info, restarted=True)
         self.assertIn(str(self.project.root / "roadmap" / "tickets" / "1" / "handoff-coder.md"), brief)
+
+
+class ReviewerMoveTests(LoopCase):
+    OPUS = "claude/opus/medium"
+
+    def setUp(self):
+        super().setUp()
+        machine = {**MACHINE, "limits": LIMITS, "tiers": {**MACHINE["tiers"], "normal": [ROUTE, self.OPUS]},
+                   "accounts": {**MACHINE["accounts"], "acct-claude": {"agent": "claude", "hosts": ["mac"]}}}
+        self.loop = Loop([self.project], self.tracking, self.orcas, self.accounts, machine,
+                         run="run_fleet", clock=self.clock, jobs=self.jobs, log=self.logs.append,
+                         read_usage=self.read_usage, pull=quiet_pull)
+        self.tracking.rows = [row(1, status="In Progress"), row(2, status="In Progress")]
+        older = LeaseSession("ctx_older", "term_older", "mac", "acct-plus", ROUTE, "normal")
+        with open_project(self.project.database, clock=lambda: self.clock.now - 300) as store:
+            store.open_lease(2, "coder", repository=REPO, stage="Coding", session=older)
+        coder = LeaseSession("ctx_coder", "term_coder", "mac", "acct-spare", ROUTE, "normal")
+        reviewer = LeaseSession("ctx_review", "term_review", "mac", "acct-plus", ROUTE, "normal")
+        with open_project(self.project.database, clock=lambda: self.clock.now - 60) as store:
+            store.open_lease(1, "coder", repository=REPO, stage="Reviewing", session=coder)
+            store.replace_session(1, "coder", replace(coder, account="", route=self.OPUS))
+            store.open_lease(1, "reviewer", repository=REPO, stage="Reviewing", session=reviewer, commit="abc123")
+
+    def usage(self, sessions):
+        self.accounts.record_pass({
+            key: UsageReading(self.clock.now, (UsageWindow("session", used, None), UsageWindow("weekly", 10, None)))
+            for key, used in sessions.items()}, now=self.clock.now)
+
+    def moves(self, result):
+        return [(action["role"], action["state"]) for action in result["actions"] if action["kind"] == "move"]
+
+    def test_a_resting_reviewer_wakes_when_only_the_pending_reroute_target_frees(self):
+        busy = {AccountKey("mac", "codex", "acct-plus"): 87, AccountKey("mac", "codex", "acct-mac"): 100}
+        self.usage(busy)
+
+        [(role, state)] = self.moves(self.check())
+        self.assertEqual(role, "reviewer")
+        self.assertTrue(state.startswith("resting:"), state)
+        self.assertIn("same model as the coder", state)
+
+        self.usage(busy | {AccountKey("mac", "claude", "acct-claude"): 10})
+
+        self.assertEqual(self.moves(self.check()), [("reviewer", "moving: acct-plus: one session at 5-hour 87% >= 85%")])

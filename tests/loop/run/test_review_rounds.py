@@ -7,7 +7,7 @@ from fleet.cli import main
 from fleet.cli.track import api
 from fleet.store import LeaseSession, open_project
 
-from .support import MACHINE, REPO
+from .support import MACHINE, REPO, ROUTE
 from .test_rounds import SHA, RoundCase, run
 
 OTHER = "codex/gpt-astra/medium"

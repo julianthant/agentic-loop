@@ -2,6 +2,7 @@
 
 import json
 import re
+from shutil import copyfileobj
 from http.client import HTTPException
 from math import isfinite
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,13 +16,15 @@ from fleet.store.accounts import AccountsStoreError
 from fleet.tracking.poller.quota import PollUnavailable
 
 from .checks import check_result
+from .ci_errors import ci_errors, commit_sha
 from .events import Observer
 from .leases import write_lease
 from .state import APIError
 from .test_slots import write_test_slot
 
-JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID"}
-PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", *JOB_READS}
+JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
+PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", "ci-errors", "artifact", *JOB_READS}
+QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha"}}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slots"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
 
@@ -38,7 +41,7 @@ def parse_target(target):
     except ValueError:
         raise APIError(400, "Invalid repo or number query") from None
     route = path.path.removeprefix("/api/")
-    allowed = {"repo", "number", "title", "prefix"} if route == "issue-lookup" else {"repo", "number"}
+    allowed = QUERIES.get(route, {"repo", "number"})
     if query.keys() - allowed or any(len(values) != 1 for values in query.values()):
         raise APIError(400, "Invalid repo or number parameter")
     params = {key: values[0] for key, values in query.items()}
@@ -109,6 +112,20 @@ def make_server(address, tracking, *, token=None, host_names=()):
                 self.wfile.write(payload)
             except (ConnectionError, TimeoutError):
                 pass
+
+        def send_file(self, file):
+            with file:
+                size = file.seek(0, 2)
+                file.seek(0)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    copyfileobj(file, self.wfile)
+                except (ConnectionError, TimeoutError):
+                    pass
 
         def do_GET(self):
             self.dispatch(self.read)
@@ -188,6 +205,18 @@ def make_server(address, tracking, *, token=None, host_names=()):
             raw_number = params.get("number")
             if route == "events" and repo is None and raw_number is None:
                 return self.stream()
+            if route == "artifact" and repo:
+                tracking.project(repo)
+                try:
+                    file = tracking.poller.artifact(repo, issue_number(raw_number, "Artifact ID"))
+                except ValueError as error:
+                    raise APIError(413, str(error)) from error
+                if file is None:
+                    raise APIError(404, "Unknown artifact")
+                return self.send_file(file)
+            if route == "ci-errors" and repo:
+                tracking.project(repo)
+                return self.send_json(ci_errors(tracking.poller, repo, commit_sha(params.get("sha"))))
             if route not in PROJECT_READS | GLOBAL_READS:
                 raise APIError(404, "Unknown route")
             if route in PROJECT_READS and not repo:

@@ -29,6 +29,9 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/runs?repo=…` | Workflow run sample keyed by ID |
 | `/api/jobs?repo=…&number=…` | Job list sample for the run ID's current attempt, with each job's status, conclusion and ID |
 | `/api/job-errors?repo=…&number=…` | Job log sample with up to 40 matching lines in log order, with ANSI escapes removed. Pass the job ID. |
+| `/api/ci-errors?repo=…&sha=…` | For a commit SHA of 7 to 40 hex digits: every failed job of its completed runs with its first error lines (failure annotations, then `##[error]` lines, then test failures and other matching lines), at most 20 lines of 300 characters for each of 10 jobs, plus `pending` runs, `omitted` jobs and the run list's `stale` flag |
+| `/api/artifacts?repo=…&number=…` | Artifact list sample for the run ID, with each artifact's ID, name, size and `expired` flag |
+| `/api/artifact?repo=…&number=…` | The artifact's zip (`application/zip`, at most 512 MiB) for the artifact ID; 404 for an unknown or expired one |
 | `/api/heads?repo=…` | Branch head sample keyed by branch name |
 | `/api/leases?repo=…` | Lease rows with session (dispatch, terminal, host, account, route, tier), stage, age and restart count. Optionally filter by `number` |
 | `/api/status` | GitHub budgets, next poll time by project and source ages, staleness and errors |

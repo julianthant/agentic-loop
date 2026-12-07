@@ -49,6 +49,8 @@ class ProjectPoll:
         self.lookup = IssueLookup(RepositoryReads(project, transport, quota), clock, STALE_AFTER)
         self.job_samples = OrderedDict()
         self.log_samples = OrderedDict()
+        self.annotation_samples = OrderedDict()
+        self.artifact_samples = OrderedDict()
         self.card_requests = {}
         self.card_revision = 0
         self.details = IssueDetails(project, transport, quota)
@@ -124,9 +126,25 @@ class Poller:
         project = self._projects[repository]
         return self._job_sample(project, project.job_samples, run_id, project.demand.jobs)
 
-    def job_errors(self, repository, job_id):
+    def job_errors(self, repository, job_id, *, ranked=False):
+        """Return a job's failure lines: the first 40 in log order, or by rank (##[error], tests, other)."""
         project = self._projects[repository]
-        return self._job_sample(project, project.log_samples, job_id, project.demand.job_errors, once=True)
+        sample = self._job_sample(project, project.log_samples, job_id, project.demand.job_errors, once=True)
+        entries = sample["data"] or []
+        if ranked:
+            entries = sorted(entries, key=lambda entry: (entry[1], entry[0]))
+        return sample | {"data": None if sample["data"] is None else [line for _, _, line in entries][:40]}
+
+    def annotations(self, repository, job_id):
+        project = self._projects[repository]
+        return self._job_sample(project, project.annotation_samples, job_id, project.demand.annotations, once=True)
+
+    def artifacts(self, repository, run_id):
+        project = self._projects[repository]
+        return self._job_sample(project, project.artifact_samples, run_id, project.demand.artifacts)
+
+    def artifact(self, repository, artifact_id):
+        return self._projects[repository].demand.artifact(artifact_id)
 
     def _job_sample(self, project, samples, number, read, *, once=False):
         with project.demand_lock:

@@ -30,9 +30,9 @@ def main(argv=None):
     from fleet.cli import ticket
 
     ticket.add_parser(verbs)
-    from fleet.cli import ask, test_slot, track, watch
+    from fleet.cli import ask, ci, test_slot, track, watch
 
-    for verb in (track, watch, ask, test_slot):
+    for verb in (track, watch, ci, ask, test_slot):
         verb.add_parser(verbs)
     from fleet.cli import audit, plan, release, reroute, restart, start, ticket_check
 
@@ -78,6 +78,8 @@ def main(argv=None):
         return getattr(args, f"run_{args.verb}")(args)
     if args.verb in ("track", "watch", "ask", "finish", "cleanup"):
         return getattr(args, f"run_{args.verb}")(args)
+    if args.verb == "ci":
+        return args.run_ci(args)
     if args.verb == "test-slot":
         return args.run_test_slot(args)
     if args.verb == "close-spawned":

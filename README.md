@@ -31,7 +31,8 @@ one process. See the [tracking API](fleet/tracking/api/README.md) for setup, rou
 Use `/api/issue-lookup` to read issue state by number or exact title, including issues outside the
 recent list.
 For a red workflow run, read its jobs through `/api/jobs` and the first matching log lines
-for a failing job through `/api/job-errors`.
+for a failing job through `/api/job-errors`. `/api/ci-errors` gathers the first errors of every
+failed job for a commit, and `/api/artifacts` and `/api/artifact` list and download a run's artifacts.
 The service reopens the `fleet loop` tab when the loop stops checking and wakes the orchestrator once
 per red staging or production run; `fleet install` writes its launchd entry. See [install](docs/install.md).
 
@@ -75,7 +76,13 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
   worktree and return. That watcher texts the session one line when every workflow run for the
   commit has completed (green, or red with the failed runs; it stops after 3 hours) or when the
   command exits, naming the terminal that holds its output. A watcher whose session is gone
-  exits quietly.
+  exits quietly. A red line names the two commands below.
+- `fleet ci errors <sha>` prints every failed job of the commit's completed runs with its first
+  error lines: failure annotations, then `##[error]` lines, then test failures and other matching
+  log lines, at most 20 lines of 300 characters for each of 10 jobs. It also says how many runs are
+  still running. `fleet ci artifact <run> <name> --to <dir>` downloads that run's unexpired
+  artifact through tracking and unzips it into the folder, refusing members that would land outside it.
+  Neither needs GitHub access on the worker.
 - `fleet ask <question>` sends the question to the orchestrator through Orca, prefixed with the
   issue number, where it is listed for a decision. Orca wakes the session with the answer.
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project

@@ -3,7 +3,7 @@
 import json
 import re
 from dataclasses import dataclass
-from itertools import islice
+from tempfile import SpooledTemporaryFile
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -13,11 +13,43 @@ FAILURE = re.compile(
     r"\b(?:\w*(?:error|exception)\b|failed\b|fail:|traceback\b|panic:)|\bnpm err!",
     re.IGNORECASE,
 )
+TEST_FAILURE = re.compile(
+    r"^(?:FAIL|ERROR)\b|\bFAILED\b|^Traceback\b|^\w+(?:Error|Exception)\b|^--- FAIL|\bnpm ERR!|^panic:",
+)
+STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ")
+LIMIT = 40
+ARTIFACT_LIMIT = 512 * 1024 * 1024
 
 
-def first_errors(log):
-    lines = (ANSI.sub("", line.decode("utf-8", errors="replace")).rstrip("\r\n") for line in log)
-    return list(islice((line for line in lines if FAILURE.search(line)), 40))
+def failure_lines(log):
+    """Return [position, rank, line] for up to 40 failure lines of each rank.
+
+    Rank 0 is a ##[error] line, 1 a test failure and 2 any other match. The first 40 by position
+    are the first 40 matching lines of the log, as every rank keeps its first 40.
+    """
+    ranked = ([], [], [])
+    for position, raw in enumerate(log):
+        line = ANSI.sub("", raw.decode("utf-8", errors="replace")).rstrip("\r\n")
+        if not FAILURE.search(line):
+            continue
+        text = STAMP.sub("", line)
+        rank = 0 if text.startswith("##[error]") else 1 if TEST_FAILURE.search(text) else 2
+        if len(ranked[rank]) < LIMIT:
+            ranked[rank].append([position, rank, line])
+    return sorted(entry for entries in ranked for entry in entries)
+
+
+def spool(response):
+    file = SpooledTemporaryFile(max_size=16 * 1024 * 1024)
+    size = 0
+    while chunk := response.read(1024 * 1024):
+        size += len(chunk)
+        if size > ARTIFACT_LIMIT:
+            file.close()
+            raise ValueError("artifact larger than 512 MiB")
+        file.write(chunk)
+    file.seek(0)
+    return file
 
 
 def json_data(raw):
@@ -73,11 +105,18 @@ class GitHubTransport:
         return self._request("/graphql", {"Content-Type": "application/json"}, body)
 
     def job_log(self, path):
+        return self._download(path, failure_lines)
+
+    def artifact(self, path):
+        """Return the artifact zip as a rewound file, or a non-200 response."""
+        return self._download(path, spool)
+
+    def _download(self, path, consume):
         request = Request("https://api.github.com" + path, headers=self._headers)
         with self._open(request) as response:
             status, headers = response.code, dict(response.headers.items())
             if status == 200:
-                return Response(200, headers, first_errors(response))
+                return Response(200, headers, consume(response))
             if status != 302:
                 return Response(status, headers, json_data(response.read()))
             location = response.headers.get("Location", "")
@@ -87,7 +126,7 @@ class GitHubTransport:
         with self._open(Request(location)) as download:
             if download.code != 200:
                 return Response(502, headers, None)
-            return Response(200, headers, first_errors(download))
+            return Response(200, headers, consume(download))
 
     def _request(self, path, headers, body=None):
         request = Request("https://api.github.com" + path, body, self._headers | headers)

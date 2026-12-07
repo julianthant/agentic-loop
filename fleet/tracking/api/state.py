@@ -143,6 +143,8 @@ class Tracking:
             return self.poller.jobs(repo, number)
         if route == "job-errors":
             return self.poller.job_errors(repo, number)
+        if route == "artifacts":
+            return self.poller.artifacts(repo, number)
         sources = self.poller.snapshot(repo)
         if route != "issues":
             return sources[route]

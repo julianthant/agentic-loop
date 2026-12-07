@@ -133,6 +133,22 @@ class RepositoryReads:
             raise RestError(reply.status, path)
         return reply.data
 
+    def annotations(self, job_id):
+        return self._rows(f"check-runs/{job_id}/annotations", max_pages=1)
+
+    def artifacts(self, run_id):
+        return self._rows(f"actions/runs/{run_id}/artifacts", key="artifacts", max_pages=1)
+
+    def artifact(self, artifact_id):
+        """Return the artifact zip as a file, or None when GitHub has no such artifact."""
+        path = f"{self._root}/actions/artifacts/{artifact_id}/zip"
+        reply = self._quota.request("rest", lambda: self._transport.artifact(path))
+        if reply.status in (404, 410):
+            return None
+        if reply.status != 200:
+            raise RestError(reply.status, path)
+        return reply.data
+
     def milestones(self):
         rows = {row["number"]: row for row in self._rows("milestones", state="all")}
         for row in rows.values():

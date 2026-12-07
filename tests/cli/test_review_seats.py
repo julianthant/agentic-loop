@@ -24,6 +24,7 @@ class ReviewerSeatTest(CommandCase):
         self.assertEqual(start["title"], "#14 reviewer · claude-sonnet-5-5")
         self.assertEqual((start["run"], start["account"]), ("run_fleet", "cl1"))
         self.assertIn("fleet verdict PUSH|FIX", start["brief"])
+        self.assertNotIn("same_model_fallback", start["brief"])
         self.assertIn("Run `fleet` commands directly", start["brief"])
         row = self.tracking.lease("reviewer")
         self.assertEqual((row["commit"], row["stage"]), (SHA, "Reviewing"))
@@ -68,15 +69,15 @@ class ReviewerSeatTest(CommandCase):
         self.assertEqual(code, 0, output)
         self.assertEqual([start["model"] for start in self.orca.starts], ["claude-sonnet-5-5"])
 
-    def test_reviewer_waits_when_only_the_model_still_coding_is_free(self):
+    def test_reviewer_falls_back_to_the_model_still_coding_after_a_pending_reroute(self):
         self.pending_reroute()
         self.tracking.accounts[1]["available"] = False
 
         code, output = self.invoke("review", SHA)
 
-        self.assertNotEqual(code, 0, output)
-        self.assertIn("same model as the coder", output)
-        self.assertEqual(self.orca.starts, [])
+        self.assertEqual(code, 0, output)
+        self.assertEqual([start["model"] for start in self.orca.starts], ["gpt-6.2-sol"])
+        self.assertTrue(self.tracking.lease("reviewer")["same_model_fallback"])
 
     def test_reviewer_waits_when_no_recorded_session_can_be_shown_to_have_authored_the_head(self):
         cases = {
@@ -120,15 +121,15 @@ class ReviewerSeatTest(CommandCase):
         self.assertEqual([start["model"] for start in self.orca.starts], ["claude-sonnet-5-5"])
         self.assertEqual(self.tracking.authors["reviewer"], CODER["route"])
 
-    def test_the_head_author_never_reviews_its_own_head(self):
+    def test_fallback_uses_the_recorded_head_author_after_a_takeover(self):
         self.takeover(sol_authored=True)
         self.tracking.accounts[1]["available"] = False
 
         code, output = self.invoke("review", SHA)
 
-        self.assertNotEqual(code, 0, output)
-        self.assertIn("same model as the coder", output)
-        self.assertEqual(self.orca.starts, [])
+        self.assertEqual(code, 0, output)
+        self.assertEqual([start["model"] for start in self.orca.starts], ["gpt-6.2-sol"])
+        self.assertTrue(self.tracking.lease("reviewer")["same_model_fallback"])
 
     def test_a_takeover_that_pushed_the_head_is_its_author(self):
         self.takeover(sol_authored=False)
@@ -295,6 +296,7 @@ class ReviewerSeatTest(CommandCase):
         self.assertEqual(self.invoke("review", SHA)[0], 0)
         previous = self.orca.starts[0]["request"]
         self.tracking.accounts[1]["available"] = False
+        self.tracking.accounts[0]["available"] = False
 
         def inspect(group, verb, *_args):
             if (group, verb) == ("orchestration", "worker-show"):
@@ -305,9 +307,8 @@ class ReviewerSeatTest(CommandCase):
 
         with patch.object(self.orca, "call", inspect):
             code, output = self.invoke("review", SHA)
-        self.assertEqual(code, 1, output)
+        self.assertEqual(code, 75, output)
         self.assertIn("no free reviewer route", output)
-        self.assertIn("same model as the coder", output)
         self.assertIn("quota exhausted", output)
         self.assertIsNone(self.tracking.lease("reviewer"))
 

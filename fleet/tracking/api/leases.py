@@ -39,13 +39,15 @@ def lease_arguments(body):
     if role == "reviewer" and action == "replace":
         optional |= {"stage", "commit", "author_route", "previously"}
     if role == "reviewer" and action in {"open", "replace"}:
-        optional.add("legacy_base")
+        optional |= {"legacy_base", "same_model_fallback"}
     if role in {"reviewer", "advisor"} and action in {"open", "replace"}:
         optional.add("spawned_by")
     if action in LOGGED:
         optional.add("log")
     if not required <= body.keys() <= required | optional:
         raise APIError(400, "Unexpected or missing lease fields")
+    if "same_model_fallback" in body and type(body["same_model_fallback"]) is not bool:
+        raise APIError(400, "Expected a boolean same_model_fallback")
     for key in required & (OWNER_FIELDS | {"stage"}):
         require_text(body[key], key)
     if body.get("commit") is not None:
@@ -141,6 +143,7 @@ def write_lease(tracking, repo, number, body):
 
 def apply_lease(store, repo, number, role, action, body):
     author = body.get("author_route", body.get("legacy_base"))
+    fallback = body.get("same_model_fallback", False)
     if action == "open":
         try:
             with store._connection:
@@ -148,7 +151,8 @@ def apply_lease(store, repo, number, role, action, body):
                 if author:
                     write_head_author(store, number, body["commit"], author)
                 store.open_lease(number, role, repository=repo, stage=body["stage"], session=body["session"],
-                                 commit=body.get("commit"), spawned_by=body.get("spawned_by"), log=body.get("log"))
+                                 commit=body.get("commit"), spawned_by=body.get("spawned_by"), log=body.get("log"),
+                                 same_model_fallback=fallback)
         except LeaseExists:
             if not any(lease.issue == number and lease.role == role and lease.session == body["session"]
                        for lease in store.list_leases()):
@@ -177,7 +181,8 @@ def apply_lease(store, repo, number, role, action, body):
         elif action == "replace":
             if body.keys() & {"author_route", "legacy_base"}:
                 stage_reviewed_head(store, number, body["stage"], body["commit"], author, body.get("previously"))
-            store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"), log=body.get("log"))
+            store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"), log=body.get("log"),
+                                  same_model_fallback=fallback)
         elif action == "restart":
             store.raise_restarts(number, role, previously=body["previously"])
         elif action == "escalate":

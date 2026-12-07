@@ -49,6 +49,7 @@ class Lease:
     tier_started_at: float | None = None
     coder_routes: list[str] = field(default_factory=list)
     harness: dict | None = None
+    same_model_fallback: bool = False
 
     @property
     def coder_models(self):

@@ -99,6 +99,7 @@ def ticket(c, number, role, dispatch, handoff):
         session, base = successor(lambda: True)
     with open_project(c.project.database) as store:
         store.replace_session(number, role, session, previously=old, spawned_by=spawned_by,
+                              same_model_fallback=role == "reviewer" and session.route.split("/")[1] in excluded_models,
                               log=("handed_off", f"from {old.route} on {old.account}"))
         store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)
         record_session_base(store, number, session.dispatch, base)
@@ -119,11 +120,11 @@ def successor_seat(c, lease, kind, excluded_models, *, departing=True):
     free = [account for account in seatable(c.accounts.list_accounts(now=now), c.machine) if account.key.host == c.host]
     tier = lease.session.tier
     seat = pick_seat(tier, kind, lease.role, c.machine["tiers"], free, seats, now=now,
-                     limits=c.machine["limits"], excluded_models=excluded_models)
+                     limits=c.machine["limits"], author_models=excluded_models)
     if seat.route is None:
         reasons = "; ".join(seat.wait_reasons) or "no route"
         raise Waiting(f"no successor seat ({reasons}); this session keeps running, run fleet handoff again later")
-    return Seat(c.host, seat.account.account, seat.route, tier)
+    return Seat(c.host, seat.account.account, seat.route, tier, same_model_fallback=seat.same_model_fallback)
 
 
 def successor_brief(project, info, lease, path):

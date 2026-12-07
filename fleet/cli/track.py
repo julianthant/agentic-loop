@@ -66,17 +66,24 @@ def run(args):
     return 0
 
 
-def api(route, body=None, **query):
-    """GET (no body) or POST one tracking API route and return its JSON reply."""
+def tracking_request(route, body=None, **query):
     url = os.environ.get("FLEET_API_URL", "http://127.0.0.1:8790").rstrip("/") + f"/api/{route}"
     headers = {"Content-Type": "application/json"} if body is not None else {}
     if token := os.environ.get("FLEET_API_TOKEN"):
         headers["Authorization"] = f"Bearer {token}"
-    request = Request(url + (f"?{urlencode(query)}" if query else ""), headers=headers,
-                      data=None if body is None else json.dumps(body).encode())
+    return Request(url + (f"?{urlencode(query)}" if query else ""), headers=headers,
+                   data=None if body is None else json.dumps(body).encode())
+
+
+def api(route, body=None, *, timeout=TIMEOUT, **query):
+    """GET (no body) or POST one tracking API route and return its JSON reply."""
+    return call(route, tracking_request(route, body, **query), json.load, timeout)
+
+
+def call(route, request, read, timeout=TIMEOUT):
     try:
-        with urlopen(request, timeout=TIMEOUT) as response:
-            return json.load(response)
+        with urlopen(request, timeout=timeout) as response:
+            return read(response)
     except HTTPError as error:
         try:
             message = json.load(error).get("error")

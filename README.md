@@ -28,10 +28,9 @@ The [architecture rules and check commands](AGENTS.md) apply to each part. Ruff 
 
 Run `fleet serve PROJECT_ROOT [PROJECT_ROOT ...]` to serve GitHub data and lease state from
 one process. See the [tracking API](fleet/tracking/api/README.md) for setup, routes and the stream.
-Use `/api/issue-lookup` to read issue state by number or exact title, including issues outside the
-recent list.
-For a red workflow run, read its jobs through `/api/jobs` and the first matching log lines
-for a failing job through `/api/job-errors`.
+Use `/api/issue-lookup` to read issue state by number or exact title, including issues outside the recent list.
+For a red run, read its jobs through `/api/jobs`, a job's first log errors through `/api/job-errors`,
+a commit's failed-job errors through `/api/ci-errors` and its artifacts through `/api/artifact(s)`.
 The service reopens the `fleet loop` tab when the loop stops checking and wakes the orchestrator once
 per red staging or production run; `fleet install` writes its launchd entry. See [install](docs/install.md).
 
@@ -68,11 +67,13 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
   the card's Agent state and Step through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`).
   The API writes the card on GitHub and streams it to the page. The orchestrator sets the `Needs you`
   hold. To request a decision, coders and reviewers keep their stage and use `fleet ask`.
-- `fleet watch ci <sha>` and `fleet watch -- <command>` open an Orca terminal in the current
-  worktree and return. That watcher texts the session one line when every workflow run for the
-  commit has completed (green, or red with the failed runs; it stops after 3 hours) or when the
-  command exits, naming the terminal that holds its output. A watcher whose session is gone
-  exits quietly.
+- `fleet watch ci <sha>` and `fleet watch -- <command>` open an Orca terminal in the current worktree
+  and return. That watcher texts the session one line when every workflow run for the commit has completed
+  (green, or red with the failed runs and the two commands below; it stops after 3 hours) or when the
+  command exits, naming the terminal that holds its output. A watcher whose session is gone exits quietly.
+- `fleet ci errors <sha>` prints each failed job's first errors (annotations, `##[error]`, then test failures);
+  a reply cut short by its time or job limit prints the `--from <cursor>` command that continues it.
+  `fleet ci artifact <run> <name> --to <dir>` unzips the run's artifact into a new folder.
 - `fleet ask <question>` sends the question to the orchestrator through Orca, prefixed with the
   issue number, where it is listed for a decision. Orca wakes the session with the answer.
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project

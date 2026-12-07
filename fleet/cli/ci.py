@@ -4,6 +4,7 @@ import sys
 from argparse import ArgumentTypeError
 from urllib.parse import urlsplit
 
+from fleet.cli import ci_reads
 from fleet.cli.review import SHA
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.github.client import GitHub, GitHubError
@@ -24,6 +25,7 @@ def add_parser(verbs):
     rerun.add_argument("--reason", required=True, type=reason_ref, help="issue reference or outage URL")
     session_arguments(rerun, ("repo", "issue"))
     rerun.set_defaults(run_ci=run)
+    ci_reads.add_commands(commands)
 
 
 def reason_ref(value):

@@ -143,6 +143,18 @@ class BalanceTests(unittest.TestCase):
         pick = pick_seat("hard", "backend", "coder", tiers, accounts, leases, now=NOW, limits=limits)
         self.assertEqual(pick.route, CLAUDE)
 
+    def test_free_seats_follow_the_admission_order_of_the_tier_routes(self):
+        heavy, light = "codex/sol-heavy/high", "codex/sol-light/high"
+        accounts = [account("c", "codex"), account("l", "claude")]
+        limits = {"c": {"sessions": 10, "capacity": 5,
+                        "weights": {"sol-heavy/high": 3, "sol-light/high": 1, "example-sol/high": 1}},
+                  "l": {"sessions": 4}}
+        leases = [live(1, "host", "c", CODEX), live(2, "host", "l", CLAUDE)]
+        for routes, expected in (([heavy, light, CLAUDE], CLAUDE), ([light, heavy, CLAUDE], light)):
+            with self.subTest(routes=routes):
+                pick = pick_seat("hard", "backend", "coder", {"hard": routes}, accounts, leases, now=NOW, limits=limits)
+                self.assertEqual(pick.route, expected)
+
     def test_free_seats_stop_at_the_first_refused_admission(self):
         tiers = {"hard": [CLAUDE, CODEX]}
         accounts = [account("c", "codex"), account("l", "claude")]
@@ -170,4 +182,3 @@ def offer_limits(caps, capacity, stop, weights, claude_sessions):
     if stop:
         rule["model_stop"] = {"gpt-light": {"weekly": 90}}
     return {"c": rule, "l": {"sessions": claude_sessions}}
-

@@ -79,7 +79,9 @@ def watched(database):
             return []
         connection.row_factory = sqlite3.Row
         return [dict(row) for row in connection.execute(
-            "SELECT dispatch, terminal, host FROM worker_exits WHERE exited_at IS NULL ORDER BY rowid")]
+            """SELECT dispatch, terminal, host FROM worker_exits WHERE exited_at IS NULL AND dispatch NOT IN (
+                SELECT dispatch FROM parked_coders WHERE closed = 0
+            ) ORDER BY rowid""")]
 
 
 def confirm_exit(database, dispatch, at):

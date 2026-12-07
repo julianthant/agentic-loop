@@ -1,9 +1,9 @@
 from dataclasses import replace
 
-from fleet.store.accounts import AccountKey, UsageReading
+from fleet.store import open_project
+from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
 from .support import REPO, row
-from .test_landing import LandingTest
 from .test_rounds import FAILURE, RoundCase, run
 
 
@@ -12,12 +12,19 @@ class ParkedRoundsTest(RoundCase):
         super().setUp()
         self.orca = self.orcas["mac"]
         self.original = self.leases()[0].session
+        self.report_context(10_000)
         self.orca.worker_state.side_effect = self.parked_worker_state
 
     def parked_worker_state(self, dispatch, *, terminal=None):
         if dispatch == self.original.dispatch:
-            return {"projection": {"liveness": {"verdict": "live"}}, "contextTokens": 10_000}
+            return {"projection": {"liveness": {"verdict": "live"}}}
         return self.worker_state(dispatch, terminal=terminal)
+
+    def report_context(self, tokens):
+        with open_project(self.project.database) as store:
+            store.update_lease(1, "coder", dispatch=self.original.dispatch, terminal=self.original.terminal,
+                               event={"kind": "prompt", "model": self.original.route.split("/")[1],
+                                      "session_id": "provider-session", "context_tokens": tokens})
 
     def mails(self):
         return [fields for verb, fields in self.orca.calls if verb == "send_mail"]
@@ -31,6 +38,7 @@ class ParkedRoundsTest(RoundCase):
         for _ in range(4):
             self.check()
         self.assertEqual(self.starts(), [])
+        self.assertEqual(len(self.mails()), 1)
         [mail] = self.mails()
         self.assertEqual(mail["to"], self.original.terminal)
         self.assertIn(FAILURE, mail["body"])
@@ -53,9 +61,10 @@ class ParkedRoundsTest(RoundCase):
     def test_exhausted_account_closes_parked_terminal_and_starts_cold(self):
         old = AccountKey("mac", "codex", "acct-mac")
         spare = replace(old, account="acct-spare")
-        self.loop.machine = self.loop.machine | {"limits": {"acct-mac": {"sessions": 0}}}
-        self.accounts.record_pass({old: UsageReading(self.clock.now, ()), spare: UsageReading(self.clock.now, ())},
-                                  now=self.clock.now)
+        self.clock.now += 1
+        exhausted = UsageWindow("session", 100, self.clock.now + 3600)
+        self.accounts.record_pass({old: UsageReading(self.clock.now, (exhausted,)),
+                                   spare: UsageReading(self.clock.now, ())}, now=self.clock.now)
         self.push()
         self.assertFalse(self.closed())
         self.runs(run())
@@ -71,6 +80,8 @@ class ParkedRoundsTest(RoundCase):
         self.assertEqual(self.leases(), [])
         self.assertFalse(self.closed())
         self.clock.now += 12 * 60
+        self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(self.clock.now, ())},
+                                  now=self.clock.now)
         self.tracking.rows.append(row(2, body="Tier: normal\nKind: backend\nBranch: `task/b`"))
         self.loop.machine = self.loop.machine | {"limits": {"acct-mac": {"sessions": 1}}}
         for _ in range(3):
@@ -83,14 +94,20 @@ class ParkedRoundsTest(RoundCase):
         self.assertFalse(self.closed())
 
 
-class ParkedLandingTest(LandingTest):
-    def test_landing_closes_parked_coder(self):
-        self.approve()
-        close = ("close_terminal", {"terminal": "term_old_1"})
-        self.assertNotIn(close, self.orcas["mac"].calls)
-        sha = self.remote_sha()
-        self.tracking.rows[0].update(state="closed", pull_request={"number": 16, "state": "MERGED", "head": {
-            "ref": self.ticket().branch, "sha": sha, "repo": {"full_name": REPO},
-        }})
+    def test_context_at_handoff_threshold_starts_cold(self):
+        self.report_context(350_000)
+        self.push()
+        self.runs(run())
+        for _ in range(4):
+            self.check()
+        self.assertTrue(self.closed())
+        self.assertEqual(len(self.starts()), 1)
+        self.assertEqual(self.mails(), [])
+
+    def test_expiry_closes_without_another_round(self):
+        self.push()
+        self.loop.machine = self.loop.machine | {"park_minutes": {"codex": 1}}
+        self.clock.now += 61
         self.check()
-        self.assertIn(close, self.orcas["mac"].calls)
+        self.assertTrue(self.closed())
+        self.assertEqual((self.leases(), self.starts(), self.mails()), ([], [], []))

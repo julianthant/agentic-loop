@@ -148,8 +148,8 @@ class ProjectStore(QuestionLeases, TicketRounds):
             lease_model = row["route"].partition("/")[2].partition("/")[0]
             if harness.get("model") in (None, lease_model) or "model_since" not in harness:
                 harness["model_since"] = now
-            harness["model"] = event["model"]
-            harness["model_session_id"] = event["session_id"]
+            harness.update({key: event[key] for key in ("model", "context_tokens") if key in event},
+                           model_session_id=event["session_id"])
         self._connection.execute("""UPDATE leases SET harness = ?, updated_at = ?,
                                  prompted_at = CASE WHEN ? THEN NULL ELSE prompted_at END WHERE issue = ? AND role = ?""",
                                  (json.dumps(harness | {"turn": turn}), now, kind in ("tool-start", "tool-end"), issue, role))

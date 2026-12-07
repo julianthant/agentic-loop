@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass
 
 from .authors import record_session_base, write_head_author
@@ -5,6 +6,7 @@ from .errors import StoreError
 from .landing import LandingRounds
 from .lease_rows import LeaseNotFound, SessionMismatch
 from .owned import OwnedResources
+from .parked import PARKED_SCHEMA, ParkedCoders
 from .review_attempts import ReviewAttempts, migrate_attempts
 from .verdicts import VERDICT_STAGE, VerdictConflict, Verdicts, migrate_verdicts
 
@@ -43,6 +45,7 @@ def migrate_tickets(connection):
             "UPDATE tickets SET coder_route = (SELECT route FROM coder_sessions WHERE coder_sessions.issue = tickets.issue "
             "ORDER BY started_at DESC LIMIT 1) WHERE coder_route IS NULL")
     connection.execute(TICKETS_SCHEMA)
+    connection.execute(PARKED_SCHEMA)
     migrate_verdicts(connection)
     migrate_attempts(connection)
 
@@ -78,7 +81,7 @@ class RoundConflict(StoreError):
     pass
 
 
-class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources):
+class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, ParkedCoders):
     def ticket_round(self, repo, issue):
         row = self._connection.execute("SELECT * FROM tickets WHERE repository = ? AND issue = ?",
                                        (repo, issue)).fetchone()
@@ -126,6 +129,9 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources):
             self.own_worktree(issue, owner["host"], worktree, branch)
             if pushed:
                 self.record_owned(issue, "remote_branch", "", branch)
+                self.park_coder(owner, self._clock(), json.loads(owner["harness"] or "{}").get("context_tokens"))
+            elif parked := self.parked_coders().get(issue):
+                self.forget_parked_coder(parked)
             self.delete_lease(issue, "coder", log=("ended", "handed off to loop"))
 
     def match_unleased_round(self, current):
@@ -161,13 +167,12 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources):
                 self._connection.execute("UPDATE tickets SET blocked = ?, updated_at = ? WHERE repository = ? "
                                          "AND issue = ?", (reason, self._clock(), *current.key))
 
-    def open_round_lease(self, current, session, *, managed, base):
+    def open_round_lease(self, current, session, *, managed, base, stage="Coding"):
         with self._transaction(immediate=True):
             if current.state not in ("ci_failed", "fix", "landing_retry") or not self.match_unleased_round(current):
                 return any(lease.issue == current.issue and lease.role == "coder" and lease.session == session
                            for lease in self.list_leases())
-            self.open_lease(current.issue, "coder", repository=current.repository, stage="Coding", session=session,
-                            managed=managed, log="started")
+            self.open_lease(current.issue, "coder", repository=current.repository, stage=stage, session=session, managed=managed, log="started")
             record_session_base(self, current.issue, session.dispatch, base)
             self._connection.execute("UPDATE tickets SET state = 'coding', source = ?, updated_at = ? "
                                      "WHERE repository = ? AND issue = ?",

@@ -4,6 +4,7 @@ from fleet.finish import finish_card, finish_card_changes, merged
 from fleet.finish.cleanup import clean_worktrees, worktree_leftovers
 from fleet.finish.owned import clean_owned
 from fleet.loop.decide import decide, release_reason
+from fleet.loop.run import parking
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.release import release
@@ -57,6 +58,14 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
             leases = {lease.role: lease for lease in store.list_leases() if lease.issue == number}
             round_state = store.ticket_round(repo, number)
             resources = store.owned(number)
+            parked = store.parked_coders().get(number)
+            if parked and not ("coder" in leases and parked.wake_request):
+                host = parked.session.host
+                if host in down() or host not in orcas:
+                    pending.setdefault(key, set(project.hosts))
+                    return
+                parking.close(store, orcas[host], parked)
+                store.forget_parked_coder(parked)
             owned = bool(resources)
             owned_worktrees = any(resource.kind in ("worktree", "pr") for resource in resources)
         retrying = round_state and any(jobs.state(key) == "running" for key in (

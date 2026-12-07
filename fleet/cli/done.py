@@ -49,7 +49,8 @@ def run(args):
         api("leases", {"action": "done", "role": "coder", "branch": branch,
                        "worktree": str(worktree), **owner, **outcome}, repo=args.repo, number=args.issue, timeout=75)
         print(f"fleet done: handed #{args.issue} to the loop", flush=True)
-        Orca(timeout=10).close_terminal(owner["terminal"])
+        if args.blocked:
+            Orca(timeout=10).close_terminal(owner["terminal"])
     except (OSError, UnicodeError, TrackingError, OrcaError) as error:
         return fail(str(error))
     return 0

@@ -17,10 +17,6 @@ V205 = """CREATE TABLE tickets (repository TEXT NOT NULL, issue INTEGER NOT NULL
 
 
 class ReviewVerdictTest(ReviewCase):
-    def reopen(self, lease):
-        with open_project(self.project.database) as store:
-            store.open_lease(1, "reviewer", repository=REPO, stage="Reviewing", session=lease.session, commit=SHA)
-
     def test_stale_submission_keeps_the_active_reviewer_lease(self):
         self.green()
         lease = self.reviewer()
@@ -44,8 +40,7 @@ class ReviewVerdictTest(ReviewCase):
         self.green()
         lease = self.reviewer()
         self.assertTrue(self.verdict("FIX")["routed"])
-        self.reopen(lease)
-        self.assertEqual(self.verdict("PUSH"), {"verdict": "FIX", "routed": False})
+        self.assertEqual(self.verdict("PUSH", lease=lease), {"verdict": "FIX", "routed": False})
         self.assertEqual([tuple(row) for row in self.recorded()], [(SHA, "FIX", FINDING)])
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
 
@@ -61,6 +56,7 @@ class ReviewVerdictTest(ReviewCase):
         with open_project(self.project.database) as store:
             store.open_lease(1, "reviewer", repository=REPO, stage="Reviewing", session=session, commit=SHA)
         self.verdict("FIX")
+        self.check()
         self.push()
         self.runs(run(conclusion="success"))
         for _ in range(3):

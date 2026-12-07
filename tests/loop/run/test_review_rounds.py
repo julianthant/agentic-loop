@@ -158,8 +158,6 @@ class ReviewRoundsTest(ReviewCase):
         self.green()
         lease = self.reviewer()
         self.assertTrue(self.verdict("FIX")["routed"])
-        with open_project(self.project.database) as store:
-            store.open_lease(1, "reviewer", repository=REPO, stage="Reviewing", session=lease.session, commit=SHA)
-        self.assertEqual(self.verdict("FIX"), {"verdict": "FIX", "routed": False})
+        self.assertEqual(self.verdict("FIX", lease=lease), {"verdict": "FIX", "routed": False})
         self.assertEqual([tuple(row) for row in self.recorded()], [(SHA, "FIX", FINDING)])
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))

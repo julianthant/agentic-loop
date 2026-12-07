@@ -199,8 +199,10 @@ class TicketRounds:
             if not self.match_dead_review(current, old):
                 return any(lease.issue == current.issue and lease.role == "reviewer" and lease.session == session
                            for lease in self.list_leases())
-            self.replace_session(current.issue, "reviewer", session, same_model_fallback=fallback,
+            self.replace_session(current.issue, "reviewer", session, previously=old, same_model_fallback=fallback,
                                  log=("reviewer_started", current.head_sha[:7]))
+            self._connection.execute("UPDATE leases SET updated_at = ?, restarts = restarts + 1 WHERE issue = ? "
+                                     "AND role = 'reviewer'", (self._clock(), current.issue))
             return True
 
     def clear_review(self, current):

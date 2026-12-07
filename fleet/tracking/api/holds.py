@@ -39,7 +39,7 @@ def write_field(tracking, repo, number, field, value, *, question=None, owner=No
         resumed = {}
         return tracking.write_card(repo, number, field, value,
                                    before=lambda card: resumed.update(_resumable(store, number, owner, card)),
-                                   after=lambda: _resume(store, number, field, resumed.get("question")))
+                                   after=lambda: _resume(store, number, field, resumed.get("op"), owner))
     if release is not None:
         try:
             return tracking.write_card(repo, number, field, value,
@@ -57,34 +57,28 @@ def _hold_write(tracking, store, repo, number, value, begin):
     pending = {}
 
     def before(card):
-        with store() as current:
-            pending["previous"] = current.hold(number)
-        pending["id"] = begin()
-        return rejected
+        pending["op"] = begin()
+        return lambda: settle(False)
 
-    def rejected():
+    def settle(landed):
         with store() as current:
-            current.put_hold(number, pending["previous"])
+            current.settle_hold(number, pending["op"], landed)
 
-    def landed():
-        with store() as current:
-            current.settle_hold(number, pending["id"], True)
-
-    return tracking.write_card(repo, number, "stage", value, before=before, after=landed)
+    return tracking.write_card(repo, number, "stage", value, before=before, after=lambda: settle(True))
 
 
 def _begin_link(tracking, store, number, question):
     with store() as current:
         for candidate in _question_ids(tracking, question):
-            if current.begin_link(number, candidate) is not None:
-                return candidate
+            op = current.begin_link(number, candidate)
+            if op is not None:
+                return op
     raise APIError(404, f"No open question {question} on issue {number}")
 
 
 def _begin_operator_hold(store, number):
     with store() as current:
-        current.begin_operator_hold(number)
-    return ""
+        return current.begin_operator_hold(number)
 
 
 def _resumable(store, number, owner, card):
@@ -95,21 +89,24 @@ def _resumable(store, number, owner, card):
         if ((card.get("stage") or {}).get("name") or "").casefold() == HOLD_STATE.casefold():
             raise APIError(409, f"The card's {HOLD_STATE} is an operator hold; only the orchestrator clears it")
         return {}
+    if state == "operator":
+        raise APIError(409, f"The card's {HOLD_STATE} is an operator hold; only the orchestrator clears it")
     if state == "unsettled":
         raise APIError(409, f"The card's {HOLD_STATE} hold has an unsettled write; the orchestrator must repeat it")
     if state == "held":
         raise APIError(409, f"The card's {HOLD_STATE} waits on question {hold['question']}, still open or not this session's")
-    return {"question": hold["question"]}
+    return {"op": hold["op"]}
 
 
-def _resume(store, number, field, question):
-    if question is None:
+def _resume(store, number, field, op, owner):
+    if op is None:
         return
+    session = {"dispatch": owner["dispatch"], "terminal": owner["terminal"]}
     with store() as current:
         if field == "stage":
-            current.restore_hold(number, question)
+            current.restore_hold(number, op, **session)
         else:
-            current.retire_hold(number, question)
+            current.retire_hold(number, op, role=owner["role"], **session)
 
 
 def _unclaimed(store, number, release, card):

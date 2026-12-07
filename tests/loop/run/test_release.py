@@ -39,8 +39,9 @@ class ReleaseTest(LoopCase):
 
     def link(self):
         with open_project(self.project.database) as store:
-            self.assertEqual(store.begin_link(1, "msg_1"), "coder")
-            store.settle_hold(1, "msg_1", True)
+            op = store.begin_link(1, "msg_1")
+            self.assertIsNotNone(op)
+            store.settle_hold(1, op, True)
 
     def test_a_question_linked_needs_you_keeps_its_waiting_asker_until_an_operator_hold_replaces_it(self):
         self.needs_you()
@@ -50,8 +51,7 @@ class ReleaseTest(LoopCase):
         self.assertEqual([lease.session.dispatch for lease in self.leases()], ["ctx_old_1"])
         self.assertFalse(any(name == "stop_worker" for name, _ in self.orcas["mac"].calls))
         with open_project(self.project.database) as store:
-            store.begin_operator_hold(1)
-            store.settle_hold(1, "", True)
+            store.settle_hold(1, store.begin_operator_hold(1), True)
         self.check()
         self.check()
         self.assertEqual(self.leases(), [])
@@ -106,15 +106,32 @@ class ReleaseTest(LoopCase):
         self.needs_you()
         self.link()
         with open_project(self.project.database) as store:
-            store.begin_operator_hold(1)
+            operator = store.begin_operator_hold(1)
         self.check()
         self.check()
         self.assertEqual([lease.session.dispatch for lease in self.leases()], ["ctx_old_1"])
         with open_project(self.project.database) as store:
-            store.settle_hold(1, "", True)
+            store.settle_hold(1, operator, True)
         self.check()
         self.check()
         self.assertEqual(self.leases(), [])
+
+    def test_an_operator_hold_cleared_before_admission_stops_nothing(self):
+        self.needs_you()
+        release, entered, go = Loop._release, Event(), Event()
+
+        def queued(loop, *args):
+            entered.set()
+            go.wait(5)
+            return release(loop, *args)
+
+        with patch.object(Loop, "_release", queued):
+            self.loop.check(0)
+            self.assertTrue(entered.wait(5))
+            self.tracking.rows[0]["card"]["stage"] = {"name": "Coding"}
+            go.set()
+            self.jobs.wait(5)
+        self.assertEqual([lease.session.dispatch for lease in self.leases()], ["ctx_old_1"])
 
     def test_release_retries_a_failed_stop_and_keeps_the_lease_until_it_can_close(self):
         self.tracking.rows[0]["labels"] = [{"name": "later"}]

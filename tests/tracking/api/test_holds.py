@@ -5,6 +5,7 @@ from unittest import TestCase
 from fleet.cli.release import write_card as release_write
 from fleet.github.cards import CardFieldError, CardWriter, CardWriteError
 from fleet.store import Decision, LeaseSession, open_project
+from fleet.tracking.poller.quota import PollUnavailable
 from tests.tracking.api import test_api
 
 LEASES = "/api/leases?repo=team/project&number=7"
@@ -232,38 +233,52 @@ class QuestionHoldTest(TestCase):
         self.assertEqual(self.request(LEASES, ask | {"action": "asked", "sent": "ask:one"})[0], 400)
         self.assertIn("ask:one", self.questions())
 
-    def github_writer(self, *, read_ok=True, mutate_ok=True):
-        def read(item_id, field_name):
-            if not read_ok:
-                return SimpleNamespace(status=502, data=None)
+    def github_writer(self, *, read=None, mutate=None):
+        def read_field(item_id, field_name):
+            if read is not None:
+                raise read
             field = {"id": "field", "dataType": "SINGLE_SELECT", "options": [{"id": "opt", "name": "Needs you"}]}
             node = {"id": item_id, "isArchived": False, "project": {"id": "project", "field": field}, "current": None}
             return SimpleNamespace(status=200, data={"data": {"node": node}})
 
-        def mutate(query, variables):
-            if not mutate_ok:
-                return SimpleNamespace(status=502, data=None)
+        def mutate_field(query, variables):
+            if mutate is not None:
+                raise mutate
             self.card_writes.append(("card", "stage", "Needs you"))
             name = "updateProjectV2ItemFieldValue"
             return SimpleNamespace(status=200, data={"data": {name: {"projectV2Item": {"id": "card"}}}})
 
-        self.tracking.card_writer = CardWriter(read, mutate)
+        self.tracking.card_writer = CardWriter(read_field, mutate_field)
 
-    def test_a_card_failure_before_any_mutation_leaves_the_confirmed_owner_and_nothing_pending(self):
+    def owner_and_ops(self):
+        with self.store() as store:
+            hold = store.hold(7)
+            return (None if hold is None else hold["question"]), len(store.hold_operations(7))
+
+    def test_a_card_failure_before_any_mutation_is_a_no_op_and_after_it_stays_unsettled(self):
         self.open_lease()
         self.ask()
         self.ask("msg_2")
         self.request(CARDS, HOLD | {"question": "msg_1"})
-        self.github_writer(read_ok=False)
+        for failure in (CardWriteError("no read"), PollUnavailable("quota"), OSError("transport")):
+            with self.subTest(failure=type(failure).__name__):
+                self.github_writer(read=failure)
+                self.assertGreaterEqual(self.request(CARDS, HOLD | {"question": "msg_2"})[0], 500)
+                self.assertGreaterEqual(self.request(CARDS, HOLD)[0], 500)
+                self.assertEqual(self.owner_and_ops(), ("msg_1", 0))
+        self.github_writer(mutate=OSError("reply lost"))
         self.assertGreaterEqual(self.request(CARDS, HOLD | {"question": "msg_2"})[0], 500)
-        self.assertGreaterEqual(self.request(CARDS, HOLD)[0], 500)
+        self.assertEqual(self.owner_and_ops(), ("msg_1", 1))
         with self.store() as store:
-            self.assertEqual((store.hold(7)["question"], store.hold(7)["pending"]), ("msg_1", None))
-        self.github_writer(mutate_ok=False)
-        self.assertGreaterEqual(self.request(CARDS, HOLD | {"question": "msg_2"})[0], 500)
-        with self.store() as store:
-            self.assertEqual((store.hold(7)["question"], store.hold(7)["pending"]), ("msg_1", "msg_2"))
             self.assertEqual(store.question_holds(), {7: "coder"})
         self.github_writer()
         self.assertEqual(self.request(CARDS, HOLD | {"question": "msg_2"})[0], 200)
-        self.assertEqual(self.holds(), {7: "msg_2"})
+        self.assertEqual(self.owner_and_ops(), ("msg_2", 0))
+
+    def test_a_fresh_issue_read_is_only_for_one_issue(self):
+        sources = self.poller.snapshot("team/project")
+        self.poller.issue = lambda repo, number: (sources["issues"]["data"][7], sources["issue_details"]["data"][7])
+        self.assertEqual(self.request("/api/issues?repo=team/project&number=7&fresh=1")[0], 200)
+        for query in ("number=7&fresh=0", "fresh=1"):
+            with self.subTest(query=query):
+                self.assertEqual(self.request(f"/api/issues?repo=team/project&{query}")[0], 400)

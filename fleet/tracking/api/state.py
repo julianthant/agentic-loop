@@ -4,7 +4,7 @@ from threading import Lock, local
 from time import time
 
 from fleet.config.machine import WSL_HOST
-from fleet.github.cards import CARD_FIELDS, CardFieldError, CardWriteError
+from fleet.github.cards import CARD_FIELDS, CardFieldError
 from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.events import PAGE_LIMIT, ProjectEvents
@@ -76,14 +76,14 @@ class Tracking:
         with open_project(self.project(repo).database) as store:
             return [asdict(lease) for lease in store.list_leases()]
 
-    def issue(self, repo, number, *, comments=True):
+    def issue(self, repo, number, *, comments=True, fresh=False):
         self.project(repo)
         sources = self.poller.snapshot(repo)
         sample = sources["issues"]
         row = (sample["data"] or {}).get(number)
         details = (sources["issue_details"]["data"] or {}).get(number)
         tracked = row is not None
-        if not tracked or details is None:
+        if fresh or not tracked or details is None:
             found = self.poller.issue(repo, number)
             if found is None:
                 raise APIError(404, "Unknown issue")
@@ -147,7 +147,7 @@ class Tracking:
                 if undo is not None:
                     undo()
                 raise APIError(400, str(error)) from error
-            except CardWriteError:
+            except Exception:
                 if undo is not None and not self._card_mutation.attempted:
                     undo()
                 raise

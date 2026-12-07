@@ -28,7 +28,8 @@ from .test_slots import write_test_slot
 JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
 PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", "ci-errors", "artifact", *JOB_READS}
 QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha", "cursor"},
-           "artifacts": {"repo", "number", "name"}, "events": {"repo", "since", "limit"}}
+           "artifacts": {"repo", "number", "name"}, "events": {"repo", "since", "limit"},
+           "issues": {"repo", "number", "fresh"}}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slots"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
 
@@ -256,6 +257,10 @@ def make_server(address, tracking, *, token=None, host_names=()):
             if (route in GLOBAL_READS and repo is not None
                     or raw_number is not None and route not in {"issues", "leases", *JOB_READS}):
                 raise APIError(400, "Unexpected repo or number parameter")
+            if "fresh" in params:
+                if route != "issues" or params["fresh"] != "1" or raw_number is None:
+                    raise APIError(400, "Expected fresh=1 with an issue number")
+                return self.send_json(tracking.issue(repo, issue_number(raw_number), fresh=True))
             label = JOB_READS.get(route)
             number = issue_number(raw_number, label or "Issue number") if raw_number is not None or label else None
             self.send_json(tracking.read(route, repo, number))

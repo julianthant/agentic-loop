@@ -7,7 +7,7 @@ from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
 from fleet.accounts.usage import check_accounts, configured_usage
 from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
-from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, release_reason, waiting_on
+from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
 from fleet.loop.run import actions, tells
 from fleet.loop.run.actions import Project, Seat
@@ -16,7 +16,7 @@ from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backs
 from fleet.loop.run.closed import check_closed
 from fleet.loop.run.custody import reconcile
 from fleet.loop.run.harness import interrupt, observations, ping_host, restart_unless_live
-from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
+from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now, unknown_tier
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.pulls import MainPulls
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers, waiting_sessions
@@ -271,8 +271,8 @@ class Loop:
         return records, flags
 
     def _release(self, project, lease, accounts):
-        reason = release_reason(read_ticket(self.tracking.issue(project.repository, lease.issue), self.machine["tiers"])[0])
-        with advisor_lock(project.repository, lease.issue), release_fence(project.database, lease, reason) as admitted:
+        reason = partial(release_reason_now, self.tracking, project.repository, lease.issue, self.machine["tiers"])
+        with advisor_lock(project.repository, lease.issue), release_fence(project.database, lease, reason()) as admitted:
             released = admitted and release(self.orcas[lease.session.host], project, lease, accounts=accounts)
         if released:
             with self._results_lock:

@@ -9,7 +9,7 @@ from fleet.loop.run.actions import AccountHeld, Seat, worker_start_key
 from fleet.orca import Orca
 from fleet.orca.adapter import OrcaError
 from fleet.orca.fake import FakeOrca
-from fleet.store.accounts import UNREACHABLE, UsageReading
+from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE, UsageReading
 
 from tests.orca.support import Runner, ok
 from tests.orca.test_worker_start import unobserved_start
@@ -155,6 +155,17 @@ class ScreenOccurrenceTest(LoopCase):
         self.reading_tail(lambda: self.recover(135))
         self.assertIsNone(self.poll(130, DISCOVERY))
         self.assertIsNone(self.poll(140, DISCOVERY))
+        self.assertTrue(self.usage().available, self.usage().reason)
+
+    def test_a_good_reading_after_a_sign_in_tail_read_wins(self):
+        self.reading_tail(lambda: self.recover(135))
+        self.poll(130, "Not logged in · Please run /login")
+        self.assertTrue(self.usage().available, self.usage().reason)
+
+    def test_a_sign_in_screen_holds_from_its_read_time(self):
+        self.poll(130, "Not logged in · Please run /login")
+        self.assertEqual(self.usage().reason, SIGN_IN_REQUIRED)
+        self.recover(131)
         self.assertTrue(self.usage().available, self.usage().reason)
 
     def test_a_good_reading_published_while_the_tail_is_classified_wins(self):
@@ -310,4 +321,33 @@ class AdapterEvidenceTest(LaunchCase):
         self.launch_failing(accounts_listing("acct-mac"), unobserved_start(), refusal("terminal_not_found", "gone"),
                   ok({"state": "completed", "method": "orchestration.workerStop", "receipt": STOPPED}),
                   refusal("worktree_missing", "no worktree at /w"))
+        self.assertTrue(self.usage().available, self.usage().reason)
+
+
+def unknown_outcome(message):
+    return 1, json.dumps({"ok": True, "result": {"state": "outcome_unknown", "lastError": message, "dispatchId": "d"}})
+
+
+class SignInEvidenceTest(AdapterEvidenceTest):
+    def test_a_sign_in_code_from_account_select_does_not_hold_the_requested_seat(self):
+        self.launch_failing(accounts_listing("acct-other"), refusal("sign_in_required", "Please log in"),
+                            ok({}), accounts_listing("acct-other"))
+        self.assertTrue(self.usage().available, self.usage().reason)
+
+    def test_a_target_sign_in_with_an_unknown_outcome_holds_the_account_and_keeps_the_reservation(self):
+        error = self.launch_failing(accounts_listing("acct-mac"), unknown_outcome("Not logged in. Please run /login"))
+        self.assertFalse(error.refused)
+        self.assertEqual(self.usage().reason, SIGN_IN_REQUIRED)
+        self.assertIsNotNone(self.accounts.check_state(worker_start_key(error.fleet_issued))["result"])
+
+    def test_a_good_reading_committed_during_the_sign_in_refusal_write_wins(self):
+        note = actions.note_worker_refusal
+
+        def committing(*args, **fields):
+            self.good(35)
+            return note(*args, **fields)
+
+        with patch("fleet.loop.run.actions.note_worker_refusal", committing):
+            error = self.launch_failing(accounts_listing("acct-mac"), refusal("sign_in_required", "Please log in"))
+        self.assertTrue(error.refused)
         self.assertTrue(self.usage().available, self.usage().reason)

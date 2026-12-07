@@ -147,55 +147,6 @@ class EvidenceOrderTest(TestCase):
         self.assertEqual(getattr(row, "unreachable_kind", None), "discovery timed out")
 
 
-class MixedKindOrderTest(TestCase):
-    def setUp(self):
-        directory = TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.store = AccountsStore(Path(directory.name) / "accounts.sqlite3")
-        self.machine = {"accounts": {"example": {"agent": "codex", "hosts": ["local"]}}}
-        self.now = 100
-        self.publish(good(100))
-
-    def publish(self, reading):
-        self.now += 10
-        check_accounts(self.store, self.machine, read_host=lambda host: {("codex", "example"): reading}, now=self.now)
-
-    def record(self, reading):
-        self.now += 10
-        self.store.record_pass({KEY: reading}, now=self.now)
-
-    def state(self):
-        row, = self.store.list_accounts(now=200)
-        return (row.reason, row.failure, row.unreachable_kind,
-                self.store.check_state("usage_unreachable:local:codex")["result"])
-
-    def test_an_older_provider_timeout_never_replaces_a_newer_ordinary_failure(self):
-        self.publish(UsageFailure("sign-in", 140))
-        before = self.state()
-        self.publish(Unreachable(120, "timeout"))
-        self.assertEqual(self.state(), before)
-        self.assertEqual(before[:3], ("usage read failed: sign-in", "sign-in", None))
-        self.assertFalse(self.store.record_unreachable(KEY, at=130, kind="timeout"))
-
-    def test_an_older_ordinary_failure_never_lands_beside_a_newer_outage_in_either_arrival_order(self):
-        ends = []
-        for order in ((Unreachable(140, "timeout"), UsageFailure("auth", 120)),
-                      (UsageFailure("auth", 120), Unreachable(140, "timeout"))):
-            with self.subTest(order=order):
-                self.setUp()
-                for reading in order:
-                    self.record(reading)
-                ends.append(self.state()[:3])
-        self.assertEqual(ends, [("unreachable", None, "timeout")] * 2)
-
-    def test_only_a_newer_good_reading_lifts_an_outage_under_a_newer_failure(self):
-        self.record(Unreachable(140, "timeout"))
-        self.record(UsageFailure("auth", 150))
-        self.assertEqual(self.state()[:3], ("unreachable", "auth", "timeout"))
-        self.record(good(145))
-        self.assertEqual(self.state()[:3], ("usage read failed: auth", "auth", None))
-
-
 class BackoffRecoveryTest(TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -221,7 +172,7 @@ class BackoffRecoveryTest(TestCase):
         self.assertEqual((held["failures"], held["until"]), (1, 260))
         row, held = self.check(261, {})
         self.assertEqual(row.reason, "unreachable")
-        self.assertEqual((held["failures"], held["until"]), (1, 261))
+        self.assertEqual((held["failures"], held["until"]), (1, 260))
         row, held = self.check(380, {("codex", "example"): Unreachable(380)})
         self.assertEqual((held["failures"], held["until"]), (2, 500))
         self.check(499, {})

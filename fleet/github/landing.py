@@ -1,5 +1,6 @@
 """Git and GitHub operations for an unleased landing round."""
 
+import json
 import re
 from pathlib import Path
 
@@ -137,12 +138,32 @@ class LandingPulls:
         if pull["autoMergeRequest"]:
             raise GitHubError("the ticket pull request already has auto-merge enabled")
         if not pull["isDraft"]:
-            self.github.graphql(MAKE_DRAFT, {"id": pull["id"]})
+            receipt = self.github.graphql(MAKE_DRAFT, {"id": pull["id"]})
+            if not receipt["convertPullRequestToDraft"]["pullRequest"]["isDraft"]:
+                raise GitHubError("GitHub did not confirm the ticket draft")
 
     def create(self, title, issue):
         return self.github.rest("POST", f"repos/{self.repo}/pulls",
                                 {"head": self.branch, "base": self.base, "title": title,
                                  "draft": True, "body": f"Refs #{issue}"})["number"]
+
+    def required_checks(self, pull):
+        result = gh(["pr", "checks", str(pull["number"]), "--repo", self.repo,
+                     "--required", "--json", "bucket,name,link"], None)
+        stderr = result.stderr.decode(errors="replace").strip()
+        if result.returncode == 1 and stderr.startswith("no required checks reported"):
+            return False, []
+        try:
+            rows = json.loads(result.stdout)
+            buckets = {"pass", "skipping", "pending", "fail", "cancel"}
+            if result.returncode not in (0, 1, 8) or any(row["bucket"] not in buckets for row in rows):
+                raise ValueError("invalid required check result")
+            if not isinstance(rows, list):
+                raise ValueError("invalid required check list")
+        except (ValueError, KeyError, TypeError) as error:
+            raise GitHubError(f"could not read required checks: {stderr or error}") from error
+        failed = [f"{row['name']} {row.get('link') or ''}".rstrip() for row in rows if row["bucket"] in ("fail", "cancel")]
+        return any(row["bucket"] == "pending" for row in rows), failed
 
     def enable(self, pull, head, body):
         if pull["headRefOid"] != head:

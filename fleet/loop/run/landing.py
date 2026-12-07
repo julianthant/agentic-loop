@@ -127,11 +127,22 @@ def check_landing(loop, project, state, store, git, pulls, observed, title):
             pulls.draft(pull)
             store.settle_landing(state, "push")
         else:
+            pending, failed = pulls.required_checks(pull)
+            current = pulls.find()
+            if not current or (current["number"], current["headRefOid"]) != (number, state.head_sha):
+                return
+            if failed:
+                pulls.draft(current)
+                notes = "\n".join((f"Required checks failed on {state.head_sha}.", *failed))
+                store.settle_landing(state, "landing_retry", notes=notes)
+                return
+            if pending:
+                return
             body_path = progress_path(project.root, issue).with_name("pr-body.md")
             body = pull_body(loop, project, state, body_path)
             if sample != latest_landing_run(loop.tracking, state, workflow):
                 return
-            pulls.enable(pull, state.head_sha, f"Closes #{issue}\n\n{body.strip()}")
+            pulls.enable(current, state.head_sha, f"Closes #{issue}\n\n{body.strip()}")
     else:
         pulls.draft(pull)
         store.settle_landing(state, "landing", blocked=f"Landing CI ended with {conclusion or 'no conclusion'}.")

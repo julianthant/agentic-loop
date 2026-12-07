@@ -65,7 +65,7 @@ class LandingTest(ReviewCase):
     def github_query(self, query, variables):
         if "convertPullRequestToDraft" in query:
             self.pr["isDraft"] = True
-            return {}
+            return {"convertPullRequestToDraft": {"pullRequest": {"isDraft": True}}}
         pull = self.pr and self.pr | {"headRefOid": self.remote_sha()}
         return {"repository": {"pullRequests": {"nodes": [pull] if pull else []}}}
 
@@ -120,10 +120,10 @@ class LandingTest(ReviewCase):
         self.assertTrue(self.pr["isDraft"])
         self.assertNotIn("Closes", self.pr["body"])
         self.runs(run(merged_head, conclusion="success", number=102))
-        with patch("fleet.github.landing.gh", return_value=CompletedProcess([], 0, b"", b"")) as gh:
+        with patch("fleet.github.landing.gh", return_value=CompletedProcess([], 0, b"[]", b"")) as gh:
             self.check()
         self.assertEqual(self.pr["body"], "Closes #1\n\nReviewed task evidence.")
-        self.assertEqual([call.args[0][1] for call in gh.call_args_list], ["ready", "merge"])
+        self.assertEqual([call.args[0][1] for call in gh.call_args_list], ["checks", "ready", "merge"])
         self.assertEqual(gh.call_args.args[0][-2:], ["--match-head-commit", merged_head])
 
     def test_conflict_starts_one_coder_with_conflicting_paths_and_progress(self):
@@ -164,6 +164,18 @@ class LandingTest(ReviewCase):
         self.assertIn("Landing CI failed", coder["brief"])
         self.assertIn("expected the saved value", coder["brief"])
         self.assertTrue(self.pr["isDraft"])
+
+    def test_required_check_failure_holds_ready_and_starts_a_coder_even_with_green_workflow(self):
+        self.approve()
+        self.runs(run(self.remote_sha(), conclusion="success"))
+        payload = b'[{"bucket":"fail","name":"required check","link":"https://github.test/check"}]'
+        with patch("fleet.github.landing.gh", return_value=CompletedProcess([], 0, payload, b"")) as gh:
+            for _ in range(4):
+                self.check()
+        [coder] = self.coders()
+        self.assertIn("required check", coder["brief"])
+        self.assertTrue(self.pr["isDraft"])
+        self.assertEqual([call.args[0][1] for call in gh.call_args_list], ["checks"])
 
     def test_merge_clears_owned_worktree_entry_branch_and_terminals(self):
         self.approve()

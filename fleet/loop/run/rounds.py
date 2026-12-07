@@ -126,13 +126,13 @@ def check_ci(loop, project, state):
                                       blocked=blocked) and conclusion == "success"
         current = green and store.ticket_round(*state.key)
     if current:
-        reconcile_round(loop, project, current)
+        reconcile_round(loop, project, current, blocking=True)
 
 
-def reconcile_round(loop, project, state):
+def reconcile_round(loop, project, state, *, blocking=False):
     outcome = "skipped"
     try:
-        with replacement_lock(project.database, state.issue, "reviewer", blocking=False):
+        with replacement_lock(project.database, state.issue, "reviewer", blocking=blocking):
             fresh = loop.tracking.fresh_issue(*state.key)
             ticket, _ = read_ticket(fresh, loop.machine["tiers"])
             if ticket.open and not held_or_nonwork(ticket):

@@ -140,8 +140,7 @@ class VerdictReconciliationTest(VerdictCase):
             while self.ticket().state != "ci_green" and monotonic() < deadline:
                 sleep(0.01)
             self.loop.check(0)
-            self.assertEqual((self.ticket().state, self.jobs.state((REPO, "verdict", 1, "reviewer", SHA))),
-                             ("ci_green", "running"))
+            self.assertEqual((self.ticket().state, rounds.reconciled(self.loop, self.ticket())), ("ci_green", False))
             seat.assert_not_called()
             release.set()
             self.jobs.wait(5)

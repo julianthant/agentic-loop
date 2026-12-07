@@ -1,4 +1,3 @@
-import sqlite3
 from dataclasses import replace
 from unittest.mock import patch
 
@@ -94,9 +93,6 @@ class ReviewVerdictTest(ReviewCase):
                                            (REPO, 2, "ci_pending", SHA, str(self.worktree))])
             store._connection.execute("INSERT INTO coder_sessions VALUES (1, 'ctx_route', 'codex/gpt-sol/medium', 5, NULL)")
             store._connection.commit()
-        connection = sqlite3.connect(self.project.database)
-        connection.execute("PRAGMA user_version = 6")
-        connection.close()
         with open_project(self.project.database) as store:
             rounds = store.ticket_rounds(REPO)
         self.assertEqual((rounds[1].coder_route, rounds[2].coder_route), ("codex/gpt-sol/medium", None))

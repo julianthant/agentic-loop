@@ -33,7 +33,7 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, ro
             loop.orcas[host], project, lease, loop.clock, loop.machine["accounts"])))
     saved = actions.saved_seat(loop.accounts, rounds.request_key(round_state)) if round_state else None
     seat = saved or dispatch_seat(loop.accounts, loop.machine, project, action, info, claim, accounts, seats,
-                                  loop.orcas, host, now, lease)
+                                  loop.orcas.keys() - down, host, now, lease)
     if isinstance(seat, str):
         return seat
     if seat.host in down:

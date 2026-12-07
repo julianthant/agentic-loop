@@ -1,12 +1,13 @@
 """Which seat a start or restart takes, keeping goal-first agents on the loop host."""
 
 import secrets
+from pathlib import Path
 
-from fleet.accounts.pick import pick_seat
+from fleet.accounts.pick import coder_split, pick_seat
 from fleet.loop.run.actions import (Seat, claimed_seat, off_loop_host, request_key, saved_seat, worker_request,
                                     worker_start_key)
 from fleet.loop.run.custody import restart_request_key
-from fleet.store import open_project
+from fleet.store import open_project, seats as served
 
 
 def seatable(accounts, machine):
@@ -57,3 +58,21 @@ def dispatch_seat(store, machine, project, action, info, claim, accounts, seats,
         return "waiting: " + "; ".join(pick.wait_reasons)
     token = secrets.token_hex(6) if action.kind == "start" else ""
     return Seat(pick.account.host, pick.account.account, pick.route, action.tier, token)
+
+
+def coders(action, machine, leases, now, state):
+    routes = machine["tiers"].get(action.tier, ())
+    if action.kind not in {"start", "restart"} or state != "started" or len({r.split("/")[0] for r in routes}) < 2:
+        return ""
+    return "; coders " + ", ".join(f"{agent} {count}" for agent, count in coder_split(routes, leases, now))
+
+
+def fleet_leases(accounts, database, replacing=None):
+    own = str(Path(database).resolve())
+    leases = []
+    for path in sorted({own, *accounts.reservations(served.served)}):
+        if Path(path).is_file():
+            with open_project(path) as store:
+                leases += [lease for lease in store.list_leases()
+                           if path != own or (lease.issue, lease.role) != replacing]
+    return leases

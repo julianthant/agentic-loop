@@ -6,7 +6,7 @@ from time import time
 from unittest.mock import patch
 
 from fleet.accounts.usage import hold_for_quota
-from fleet.store import LeaseSession, open_project
+from fleet.store import LeaseSession, open_project, record_review_author
 from fleet.store.accounts import AccountKey, AccountsStore
 from tests.cli import test_controls as controls
 
@@ -186,8 +186,8 @@ class HandoffTest(unittest.TestCase):
             store.replace_session(7, "coder", replace(coder.session, dispatch="ctx_opus", account="acct-claude",
                                                       route=OPUS))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
-                             session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"),
-                             author_route=coder.session.route)
+                             session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+            record_review_author(store, 7, "abc123", coder.session.route)
         hold_for_quota(self.accounts_store(), AccountKey("mac", "codex", "acct-codex"), resets_at=time() + 3600)
 
         code, _, err = self.handoff("reviewer", "ctx_r")

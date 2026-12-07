@@ -2,6 +2,7 @@ import time
 from json import dumps
 from unittest.mock import patch
 
+from fleet.orca.adapter import OrcaError
 from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey, AccountsStoreError, UsageReading, UsageWindow
 
@@ -110,6 +111,7 @@ class SwitchTest(LoopCase):
         self.open_lease(age=60)
         orca = self.orcas["mac"]
         orca.screens["term_old_1"] = ["API Error: Payment past due. Update your payment method."]
+        self.clock.now = time.time() + 1
         [record] = self.check()["actions"]
         self.assertEqual(record["kind"], "switch")
         self.assertIn("sign-in required", record["state"])
@@ -140,6 +142,7 @@ class SwitchTest(LoopCase):
     def test_claude_login_prompt_on_its_own_screen_holds_its_account(self):
         key, session = self.open_claude_lease()
         self.orcas["mac"].screens[session.terminal] = ["Please run /login"]
+        self.clock.now += 1
 
         [record] = self.check()["actions"]
 
@@ -175,7 +178,16 @@ class SwitchTest(LoopCase):
     def test_a_definite_sign_in_refusal_retries_the_claim_on_another_account(self):
         self.usage()
         orca = self.orcas["mac"]
-        orca.fail_next("start_worker", code="sign_in_required")
+        start = orca.start_worker
+
+        def signed_out(**fields):
+            orca.start_worker = start
+            orca.calls.append(("start_worker", fields))
+            error = OrcaError("orchestration worker-start failed (exit 1): sign_in_required: log in", "sign_in_required")
+            error.refused = True
+            raise error
+
+        orca.start_worker = signed_out
         self.check()
         self.assertEqual(self.leases(), [])
         self.assertIsNone(self.tracking.rows[0]["card"]["agent"])

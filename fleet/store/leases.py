@@ -12,17 +12,14 @@ CREATE TABLE leases (
     issue INTEGER NOT NULL CHECK (issue > 0),
     role TEXT NOT NULL CHECK (role IN ('coder', 'reviewer', 'advisor')),
     repository TEXT NOT NULL,
-    stage TEXT NOT NULL,
-    "commit" TEXT,
+    stage TEXT NOT NULL, "commit" TEXT,
     dispatch TEXT NOT NULL CHECK (length(dispatch) > 0),
     terminal TEXT NOT NULL CHECK (length(terminal) > 0),
     host TEXT NOT NULL,
     account TEXT NOT NULL,
-    route TEXT NOT NULL,
-    tier TEXT NOT NULL,
+    route TEXT NOT NULL, tier TEXT NOT NULL,
     restarts INTEGER NOT NULL DEFAULT 0,
-    started_at REAL NOT NULL,
-    updated_at REAL NOT NULL,
+    started_at REAL NOT NULL, updated_at REAL NOT NULL,
     prompted_at REAL,
     PRIMARY KEY (issue, role)
 )
@@ -194,8 +191,9 @@ class ProjectStore(QuestionLeases):
             raise SessionMismatch(f"Current session does not own the lease for issue {issue} ({role}).")
 
     def _record_turn(self, issue, role, event):
-        row = self._connection.execute("SELECT harness FROM leases WHERE issue = ? AND role = ?", (issue, role)).fetchone()
-        previous = json.loads(row["harness"] or "{}").get("turn", {})
+        row = self._connection.execute("SELECT harness, route FROM leases WHERE issue = ? AND role = ?", (issue, role)).fetchone()
+        harness = json.loads(row["harness"] or "{}")
+        previous = harness.get("turn", {})
         tools = previous.get("tools", {})
         kind, now = event["kind"], self._clock()
         if kind == "tool-start":
@@ -211,10 +209,15 @@ class ProjectStore(QuestionLeases):
         turn = {"phase": "idle" if kind == "stop" else "generating", "at": now, "tools": tools}
         if tools and "interrupted_at" in previous and kind != "tool-start":
             turn["interrupted_at"] = previous["interrupted_at"]
-        self._connection.execute("""UPDATE leases SET harness = json_set(COALESCE(harness, '{}'), '$.turn', json(?)),
-                                 updated_at = ?, prompted_at = CASE WHEN ? THEN NULL ELSE prompted_at END
-                                 WHERE issue = ? AND role = ?""",
-                                 (json.dumps(turn), now, kind in ("tool-start", "tool-end"), issue, role))
+        if "model" in event and (harness.get("model_session_id") in (None, event["session_id"])):
+            lease_model = row["route"].partition("/")[2].partition("/")[0]
+            if harness.get("model") in (None, lease_model) or "model_since" not in harness:
+                harness["model_since"] = now
+            harness["model"] = event["model"]
+            harness["model_session_id"] = event["session_id"]
+        self._connection.execute("""UPDATE leases SET harness = ?, updated_at = ?,
+                                 prompted_at = CASE WHEN ? THEN NULL ELSE prompted_at END WHERE issue = ? AND role = ?""",
+                                 (json.dumps(harness | {"turn": turn}), now, kind in ("tool-start", "tool-end"), issue, role))
 
     def mark_prompted(self, issue, role):
         self._change(issue, role, "prompted_at = COALESCE(prompted_at, ?)", (self._clock(),))
@@ -394,7 +397,5 @@ class ProjectStore(QuestionLeases):
         fields["harness"] = json.loads(fields["harness"]) if fields["harness"] else None
         if self._account_mismatch(fields["account"], fields["route"]):
             fields["account"] = ""
-        session = LeaseSession(**{
-            name: fields.pop(name) for name in ("dispatch", "terminal", "host", "account", "route", "tier")
-        })
+        session = LeaseSession(**{name: fields.pop(name) for name in ("dispatch", "terminal", "host", "account", "route", "tier")})
         return Lease(**fields, session=session, age_seconds=max(0, now - fields["updated_at"]), spawned=spawned)

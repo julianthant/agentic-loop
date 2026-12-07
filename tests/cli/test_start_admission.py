@@ -17,6 +17,7 @@ class StartAdmissionTest(unittest.TestCase):
     read_usage = controls.ControlsTest.read_usage
     fleet = controls.ControlsTest.fleet
     leases = controls.ControlsTest.leases
+    live_workers = controls.ControlsTest.live_workers
 
     def claim(self, issue, account="acct-codex", route=SOL):
         card = next(row for row in self.tracking.rows if row["number"] == issue)["card"]
@@ -31,7 +32,6 @@ class StartAdmissionTest(unittest.TestCase):
             self.assertEqual(self.fleet("start", "7", "--route", SOL), (75, "", "fleet start: waiting: no seat\n"))
         [(name, fields), _] = self.orca.calls
         self.assertEqual(name, "terminal_output")
-        # The plain terminal has neither this directory nor this environment, so both travel as arguments.
         self.assertEqual(fields["argv"][-8:], ["start", "7", "--route", SOL, "--project", str(self.root.resolve()),
                                               "--tracking", "http://127.0.0.1:8790"])
         self.assertEqual((self.database.read_bytes(), self.tracking.cards), (before, []))
@@ -40,10 +40,19 @@ class StartAdmissionTest(unittest.TestCase):
         self.assertEqual(self.fleet("start", "7")[0], 0)
         self.claim(8)
         code, _, err = self.fleet("start", "8")
-        self.assertNotEqual(code, 0)
-        self.assertIn("no free sessions", err)
+        self.assertEqual(code, 75)
+        self.assertIn("waiting: no free sessions", err)
         self.assertEqual(len(self.orca.workers), 1)
         self.assertEqual([lease.issue for lease in self.leases()], [7])
+
+    def test_a_temporarily_unreachable_account_waits_and_a_permanent_refusal_still_fails(self):
+        self.accounts.record_unreachable(AccountKey("mac", "codex", "acct-codex"), at=time() + 1)
+        self.claim(8)
+        code, _, err = self.fleet("start", "8")
+        self.assertEqual(code, 75)
+        self.assertIn("fleet start: waiting: unreachable", err)
+        self.assertEqual((self.orca.workers, self.orca.starts, self.leases()), ([], {}, []))
+        self.assertEqual(self.fleet("start", "99")[0], 1)
 
     def test_a_seat_held_in_another_served_project_counts_against_the_cap(self):
         other = self.root.parent / "other.sqlite3"
@@ -55,7 +64,7 @@ class StartAdmissionTest(unittest.TestCase):
         tracking.register_projects()
         self.claim(8)
         code, _, err = self.fleet("start", "8")
-        self.assertNotEqual(code, 0)
+        self.assertEqual(code, 75)
         self.assertIn("no free sessions", err)
         self.assertEqual(self.orca.workers, [])
         Tracking(served, None, accounts_database=self.accounts.path).register_projects()
@@ -81,9 +90,29 @@ class StartAdmissionTest(unittest.TestCase):
         self.assertEqual(self.leases()[0].session.route, expected)
         self.claim(8, "acct-claude", controls.OPUS)
         code, _, err = self.fleet("start", "8")
-        self.assertNotEqual(code, 0)
+        self.assertEqual(code, 75)
         self.assertIn("no free sessions", err)
         self.assertEqual(len(self.orca.workers), 1)
+
+    def test_a_project_outside_the_served_roster_is_a_permanent_refusal(self):
+        other = self.root.parent / "other.sqlite3"
+        with open_project(other, accounts={"acct-codex": {"agent": "codex"}}):
+            pass
+        Tracking({"example-org/other": Project(other)}, None, accounts_database=self.accounts.path).register_projects()
+        code, _, err = self.fleet("start", "7")
+        self.assertEqual(code, 1)
+        self.assertIn("tracking does not serve this worker's project", err)
+        self.assertNotIn("waiting:", err)
+        self.assertEqual(self.orca.workers, [])
+
+    def test_a_same_account_restart_after_an_observed_outage_waits(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        [lease] = self.leases()
+        self.orca.screens[lease.session.terminal] = ["account/read failed: workspace routing discovery timed out"]
+        code, _, err = self.fleet("restart", "7")
+        self.assertEqual(code, 75)
+        self.assertIn("waiting: the chosen account is unreachable", err)
+        self.assertEqual(len(self.live_workers()), 1)
 
 
 if __name__ == "__main__":

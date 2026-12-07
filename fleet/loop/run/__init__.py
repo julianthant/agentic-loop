@@ -8,6 +8,7 @@ from fleet.accounts.usage import check_accounts, configured_usage
 from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
+from fleet.loop.decide.model_drift import model_drift
 from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
@@ -28,7 +29,6 @@ from fleet.store.authors import reviewer_exclusions
 
 INTERVAL = 60
 POLL = 1
-
 __all__ = ["INTERVAL", "Loop", "Project"]
 
 
@@ -144,7 +144,7 @@ class Loop:
             switching[project.repository] = {record["issue"] for record in switches}
             records += switches
         accounts = configured_usage(self.accounts, self.machine, now=now)
-        decisions = []
+        decisions = list(model_drift((lease for leases in project_leases.values() for lease in leases), now))
         for project, rows in prepared:
             work, flags = self._check_project(project, rows, project_leases[project.repository], seats, accounts,
                                                  switching[project.repository], moves, last_calls, now)
@@ -180,7 +180,7 @@ class Loop:
                 continue
             account = next((a for a in accounts if a.key == actions.account_key(session)), None)
             life = lease_activity(lease.harness, now)
-            reason = actions.switch_reason(self.orcas[session.host], self.accounts, lease, account, now,
+            reason = actions.switch_reason(self.orcas[session.host], self.accounts, lease, account, now, clock=self.clock,
                                            dead=life == "dead" or (life is None and now - lease.updated_at >= DEAD_AGE))
             if reason:
                 accounts[:] = configured_usage(self.accounts, self.machine, now=now)

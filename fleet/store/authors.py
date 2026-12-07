@@ -98,8 +98,11 @@ def review_author(store, issue, commit):
 def reviewer_exclusions(store, issue, commit, coder):
     if not commit:
         return None
-    if coder_sessions(store, issue):
-        return route_models(review_author(store, issue, commit))
+    sessions = coder_sessions(store, issue)
+    if sessions:
+        author = review_author(store, issue, commit)
+        if author is None or author != sessions[0]["base"]:
+            return route_models(author)
     return legacy_coder_models(coder.coder_routes) if coder else None
 
 
@@ -108,6 +111,11 @@ class AuthorMismatch(Exception):
 
 
 def write_head_author(store, issue, commit, route):
+    # A starting SHA records that the reviewed head predates the first session.
+    if COMMIT.fullmatch(route):
+        sessions = coder_sessions(store, issue)
+        if not sessions or sessions[0]["base"] != route:
+            raise AuthorMismatch("The legacy base must match the oldest recorded coder session")
     store._connection.execute("INSERT INTO head_authors VALUES (?, ?, ?) ON CONFLICT DO NOTHING", (issue, commit, route))
     if (recorded := review_author(store, issue, commit)) != route:
         raise AuthorMismatch(f"{commit[:7]} is already recorded as authored by {recorded}")

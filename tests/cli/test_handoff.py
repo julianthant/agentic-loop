@@ -253,13 +253,22 @@ class HandoffTest(unittest.TestCase):
                 connection.execute("DELETE FROM coder_sessions WHERE issue = 7")
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
-
         code, _, err = self.handoff("reviewer", "ctx_r")
-
         self.assertEqual((code, err), (0, ""))
         reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
         self.assertEqual(reviewer.session.route, OPUS)
         self.assertNotEqual(reviewer.session.dispatch, "ctx_r")
+
+    def test_reviewer_handoff_uses_history_for_a_head_from_before_the_oldest_base(self):
+        coder = self.coder()
+        base = "a" * 40
+        with open_project(self.database) as store, store._connection as connection:
+            connection.execute("UPDATE coder_sessions SET base = ? WHERE issue = 7", (base,))
+            write_head_author(store, 7, base, base)
+            store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit=base,
+                             session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, coder.session.tier))
+        self.assertEqual(self.handoff("reviewer", "ctx_r")[0], 0)
+        self.assertEqual(self.starts()[-1]["title"], "#7 reviewer · opus")
 
     def test_reviewer_handoff_takes_an_earlier_coder_model(self):
         coder = self.coder()

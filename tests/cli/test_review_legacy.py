@@ -40,3 +40,4 @@ class LegacyReviewTest(CommandCase):
 
         self.assertEqual(code, 0, output)
         self.assertEqual([start["model"] for start in self.orca.starts], ["claude-sonnet-5-5"])
+        self.assertEqual(self.tracking.writes[-1]["legacy_base"], SHA)

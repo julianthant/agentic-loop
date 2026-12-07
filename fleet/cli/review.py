@@ -34,8 +34,8 @@ from fleet.store.authors import legacy_coder_models
 
 SHA = re.compile(r"[0-9a-f]{40}")
 UNAUTHORED = ("no recorded coder session of #{number} can be shown to have authored {commit}: a session's starting "
-              "HEAD is missing, Git cannot compare it, or {commit} predates every recorded session; the review waits "
-              "for a head pushed by a session whose start was recorded")
+              "HEAD is missing, Git cannot compare it, the recorded ancestry disagrees, or coder route history "
+              "is unavailable")
 
 
 def add_parser(verbs):
@@ -95,7 +95,12 @@ def review(args, owner):
         return fail(f"tracking does not record who authored #{number}'s heads; update it before starting a reviewer")
     sessions = issue["coder_sessions"]
     author = head_author(sessions, lambda base: contains(base, commit))
-    excluded_models = legacy_coder_models(coder.get("coder_routes")) if sessions == [] else route_models(author)
+    base = sessions[0].get("base") if sessions else None
+    legacy_base = base if author is None and base and contains(base, commit) is True else None
+    legacy = sessions == [] or legacy_base is not None
+    excluded_models = legacy_coder_models(coder.get("coder_routes")) if legacy else route_models(author)
+    attribution = {"legacy_base": legacy_base} if legacy_base else {"author_route": author}
+    receipt = author or legacy_base
     if excluded_models is None:
         return fail(UNAUTHORED.format(number=number, commit=commit[:7]))
 
@@ -118,7 +123,7 @@ def review(args, owner):
             old = None
         elif lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE):
             pending = store.check_state(pending_key)["result"] or {}
-            if (old["commit"] == commit and pending.get("review") == [dispatch, terminal, commit, author]
+            if (old["commit"] == commit and pending.get("review") == [dispatch, terminal, commit, receipt]
                     and old["session"]["route"].split("/")[1] not in excluded_models):
                 store.record_check(pending_key, {"checked_at": time()})
                 print(f"#{number} reviewer already started for {commit[:7]} ({dispatch})")
@@ -144,16 +149,16 @@ def review(args, owner):
         request=f"fleet:{repo}#{number}:reviewer:{commit}:{attempt}{epoch}",
     )
     session = asdict(started)
-    store.record_check(pending_key, {"review": [session["dispatch"], session["terminal"], commit, author],
+    store.record_check(pending_key, {"review": [session["dispatch"], session["terminal"], commit, receipt],
                                      "checked_at": time()})
     if old is None:
         api("leases", {"action": "open", "role": "reviewer", "stage": "Reviewing", "commit": commit,
                        "session": session, "spawned_by": owner,
-                       **({"author_route": author} if author else {})}, **where)
+                       **(attribution if receipt else {})}, **where)
     else:
         api("leases", {"action": "replace", "role": "reviewer", **{key: old["session"][key] for key in owner},
                        "session": session, "spawned_by": owner, "previously": old["restarts"], "stage": "Reviewing",
-                       "commit": commit, "author_route": author}, **where)
+                       "commit": commit, **attribution}, **where)
     store.record_check(pending_key, {"checked_at": time()})
     model = started.route.split("/")[1]
     print(f"#{number} reviewer · {model} started for {commit[:7]} ({session['dispatch']})")

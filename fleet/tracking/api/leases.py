@@ -4,6 +4,7 @@ from dataclasses import asdict, fields
 
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
                          valid_route, validate_lease_event, write_head_author)
+from fleet.store.authors import COMMIT
 
 from .state import APIError, stable_lease
 
@@ -32,6 +33,8 @@ def lease_arguments(body):
         optional.add("author_route")
     if role == "reviewer" and action == "replace":
         optional |= {"stage", "commit", "author_route", "previously"}
+    if role == "reviewer" and action in {"open", "replace"}:
+        optional.add("legacy_base")
     if role in {"reviewer", "advisor"} and action in {"open", "replace"}:
         optional.add("spawned_by")
     if not required <= body.keys() <= required | optional:
@@ -40,17 +43,21 @@ def lease_arguments(body):
         require_text(body[key], key)
     if body.get("commit") is not None:
         require_text(body["commit"], "commit")
-    if action == "replace" and body.keys() & {"stage", "commit", "author_route"}:
-        if not {"stage", "commit", "author_route"} <= body.keys():
-            raise APIError(400, "Expected the stage, reviewed commit and author route together")
+    evidence = body.keys() & {"author_route", "legacy_base"}
+    if action == "replace" and (evidence or body.keys() & {"stage", "commit"}):
+        if not {"stage", "commit"} <= body.keys() or len(evidence) != 1:
+            raise APIError(400, "Expected the stage, reviewed commit and author evidence together")
         require_text(body["stage"], "stage")
-    if action == "replace" and "previously" in body and not ("author_route" in body and type(body["previously"]) is int
+    if action == "replace" and "previously" in body and not (evidence and type(body["previously"]) is int
                                                             and 0 <= body["previously"] < 2**63 - 1):
         raise APIError(400, "Expected a nonnegative restart count with the reviewed head")
     author = body.get("author_route")
     if "author_route" in body and not (body.get("commit") and (
             valid_route(author) or (action == "replace" and author is None))):
         raise APIError(400, "Expected an agent/model/effort author route with the reviewed commit")
+    if "legacy_base" in body and not (evidence == {"legacy_base"} and body.get("commit")
+                                     and isinstance(body["legacy_base"], str) and COMMIT.fullmatch(body["legacy_base"])):
+        raise APIError(400, "Expected a full legacy base SHA with the reviewed commit")
     if "event" in body:
         try:
             validate_lease_event(body["event"])
@@ -107,7 +114,7 @@ def write_lease(tracking, repo, number, body):
 
 
 def apply_lease(store, repo, number, role, action, body):
-    author = body.get("author_route")
+    author = body.get("author_route", body.get("legacy_base"))
     if action == "open":
         try:
             with store._connection:
@@ -132,7 +139,7 @@ def apply_lease(store, repo, number, role, action, body):
                 write_head_author(store, number, body["commit"], author)
             store.set_stage(number, role, body["stage"], body.get("commit", commit))
         elif action == "replace":
-            if "author_route" in body:
+            if body.keys() & {"author_route", "legacy_base"}:
                 stage_reviewed_head(store, number, body["stage"], body["commit"], author, body.get("previously"))
             store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"))
         elif action == "restart":

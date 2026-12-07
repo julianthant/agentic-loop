@@ -9,6 +9,7 @@ from time import time
 
 USAGE_MAX_AGE = 15 * 60
 SIGN_IN_REQUIRED = "sign-in required"
+UNREACHABLE = "unreachable"
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,11 @@ class UsageReading:
     observed_at: float
     windows: tuple[UsageWindow, ...]
     idle: bool = False
+
+
+@dataclass(frozen=True)
+class Unreachable:
+    observed_at: float
 
 
 @dataclass(frozen=True)
@@ -202,6 +208,15 @@ class AccountsStore:
             for key, reading in readings.items():
                 _record_reading(connection, key, reading, now)
             connection.execute("INSERT OR REPLACE INTO account_check VALUES (1, ?)", (now,))
+
+    def reservations(self, change, *args):
+        return None
+
+    def admit(self, *args, **kwargs):
+        raise NotImplementedError
+
+    def record_unreachable(self, key, *, at, occurrence=None):
+        return None
 
     def record_quota_hold(self, key, *, resets_at, now=None):
         """Extend a configured account's hold and report whether the account exists."""

@@ -6,6 +6,7 @@ from fleet.config.project import ConfigError, read_toml
 
 WSL_HOST = "wsl"
 CONFIG_DIR_VARIABLE = "FLEET_CONFIG_DIR"
+DEFAULT_SESSIONS = 4
 
 DEFAULT_TIERS = {
     "normal": [

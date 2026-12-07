@@ -334,3 +334,7 @@ def tell_to_write_handoff(orca, lease, reason):
         f"Account near its limit ({reason}): write your handoff with /handoff to "
         f"{handoff_path('', lease.issue, lease.role)} in your FLEET_PROJECT folder now, then keep working until the "
         "limit stops you. The session that restarts the ticket continues from it."))
+
+
+class AccountHeld(OrcaError):
+    pass

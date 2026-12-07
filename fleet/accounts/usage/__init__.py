@@ -84,3 +84,7 @@ def _configured_accounts(machine):
 
 def _valid_host(host):
     return isinstance(host, str) and _HOST.fullmatch(host) is not None
+
+
+def provider_unreachable(text, *, screen=False):
+    return False

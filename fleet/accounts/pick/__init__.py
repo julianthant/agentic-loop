@@ -9,6 +9,7 @@ from fleet.store import lease_occupied
 from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey, failure_reason, stale_reason
 
 LEASE_DEAD_AGE = 15 * 60
+READ_FAILING_AGE = 10 * 60
 WINDOW_NAMES = {"session": "5-hour", "weekly": "weekly"}
 LAST_CALL = {"session": 98, "weekly": 98}
 _FAMILY_ALIASES = {

@@ -1,5 +1,6 @@
 import unittest
 from collections import Counter
+from itertools import product
 
 from fleet.accounts.pick import pick_seat
 from fleet.store import Lease, LeaseSession
@@ -122,3 +123,67 @@ class BalanceTests(unittest.TestCase):
         leases = [live(1, "host", "c", "codex/o4-example/high"), live(2, "host", "l", CLAUDE)]
         pick = pick_seat("hard", "backend", "coder", tiers, accounts, leases, now=NOW, limits=limits)
         self.assertEqual(pick.route, gpt)
+
+    def test_each_host_offer_keeps_its_own_slots_and_weight(self):
+        accounts = [reading("one", 60, 0), reading("two", 0, 95), account("l", "claude")]
+        pick = pick_seat("hard", "backend", "coder", {"hard": [LIGHT, HEAVY, CLAUDE]}, accounts, OFFER_LEASES,
+                         now=NOW, limits=offer_limits({"gpt": 5, "o4": 1}, 5, True, (1, 3), 4))
+        self.assertEqual(pick.route, CLAUDE)
+
+    def test_tripped_offers_of_one_family_share_one_seat(self):
+        accounts = [reading("one", 60, 0), account("l", "claude")]
+        pick = pick_seat("hard", "backend", "coder", {"hard": [CLAUDE, LIGHT, HEAVY]}, accounts, OFFER_LEASES,
+                         now=NOW, limits=offer_limits({"gpt": 5, "o4": 1}, 5, True, (1, 3), 3))
+        self.assertEqual(pick.route, CLAUDE)
+
+    def test_free_seats_match_what_admission_fits_across_a_grid_of_rules(self):
+        for caps, capacity, tripped, stop, weights in product(
+                (6, {"gpt": 3, "o4": 1}), (None, 5), ((), ("one",), ("one", "two")), (False, True), ((1, 1), (1, 3))):
+            readings = [reading(host, 60 if host in tripped else 0, 95 if stop and host == "two" else 0)
+                        for host in ("one", "two")]
+            fits = admitted(readings, offer_limits(caps, capacity, stop, weights, 0))
+            if not fits:
+                continue
+            for claude_free, expected in ((fits, "codex"), (fits + 1, "claude")):
+                limits = offer_limits(caps, capacity, stop, weights, claude_free + 1)
+                with self.subTest(caps=caps, capacity=capacity, tripped=tripped, stop=stop, weights=weights,
+                                  claude_free=claude_free):
+                    pick = pick_seat("hard", "backend", "coder", {"hard": [LIGHT, HEAVY, CLAUDE]},
+                                     [*readings, account("l", "claude")], OFFER_LEASES, now=NOW, limits=limits)
+                    self.assertEqual(pick.route.split("/")[0], expected)
+
+
+LIGHT, HEAVY, OTHER = "codex/gpt-light/high", "codex/gpt-heavy/high", "codex/o4-example/high"
+OFFER_LEASES = [live(1, "one", "c", OTHER), live(2, "host", "l", CLAUDE)]
+
+
+def reading(host, session, weekly):
+    return AccountUsage(AccountKey(host, "codex", "c"), True, None,
+                        (UsageWindow("session", session, None), UsageWindow("weekly", weekly, None)),
+                        NOW, NOW, False, None)
+
+
+def offer_limits(caps, capacity, stop, weights, claude_sessions):
+    rule = {"sessions": caps, "one_session": {"session": 50}}
+    if capacity is not None:
+        rule |= {"capacity": capacity, "weights": {"gpt-light/high": weights[0], "gpt-heavy/high": weights[1],
+                                                   "o4-example/high": 1}}
+    if stop:
+        rule["model_stop"] = {"gpt-light": {"weekly": 90}}
+    return {"c": rule, "l": {"sessions": claude_sessions}}
+
+
+def admitted(readings, limits):
+    known = {}
+
+    def deepest(routes):
+        if routes not in known:
+            leases = [OFFER_LEASES[0], *(live(10 + index, "one", "c", route) for index, route in enumerate(routes))]
+            known[routes] = max((1 + deepest(tuple(sorted((*routes, pick.route))))
+                                 for route in (LIGHT, HEAVY) for host in ("one", "two")
+                                 if (pick := pick_seat("hard", "backend", "coder", {}, readings, leases, now=NOW,
+                                                       limits=limits, override=route, host=host)).route),
+                                default=0)
+        return known[routes]
+
+    return deepest(())

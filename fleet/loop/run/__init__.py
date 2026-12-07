@@ -1,5 +1,6 @@
 from functools import partial
 from os import environ
+from pathlib import Path
 from threading import Lock
 from time import time
 from uuid import uuid4
@@ -23,6 +24,7 @@ from fleet.loop.run.seating import dispatch_seat, seatable
 from fleet.loop.run.sweeps import check_sweep
 from fleet.store import Decision, DecisionsStore, Lease, LeaseSession, StoreError, lease_activity, open_project
 from fleet.store.accounts import AccountsStoreError
+from fleet.store.seats import serve as serve_project
 
 INTERVAL = 60
 POLL = 1
@@ -101,6 +103,7 @@ class Loop:
                 with open_project(project.database, accounts=self.machine["accounts"]) as store:
                     store.expire_test_slots(now - DEAD_AGE)
                     project_leases[project.repository] = store.list_leases()
+                self.accounts.reservations(serve_project, str(Path(project.database).absolute()))
             except StoreError as error:
                 self.log(f"fleet loop: {project.repository}: {error}")
             for key, work in observations(project, project_leases.get(project.repository, ()), self.orcas,

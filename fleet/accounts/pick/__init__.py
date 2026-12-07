@@ -228,6 +228,15 @@ def _pick_account(route, accounts, sessions, family_sessions, limits, now, block
     return None, None, ", ".join(dict.fromkeys(blockers)) or "no configured account"
 
 
+def seat_blocker(account, route, occupied, limits, now):
+    sessions, family_sessions = defaultdict(list), Counter()
+    for agent, name, held in occupied:
+        sessions[agent, name].append(held)
+        family_sessions[agent, name, model_family(held)] += 1
+    seat, _, blockers = _pick_account(route, [account], sessions, family_sessions, limits or {}, now, set(), set())
+    return None if seat else blockers
+
+
 def _spread_order(candidate):
     reached, count, used = candidate[:3]
     return reached, (count + 1) / max(100 - used, 1), count, used

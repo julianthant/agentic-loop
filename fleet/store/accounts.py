@@ -5,6 +5,8 @@ from dataclasses import astuple, dataclass, replace
 from pathlib import Path
 from time import time
 
+from fleet.store import seats
+
 USAGE_MAX_AGE = 15 * 60
 SIGN_IN_REQUIRED = "sign-in required"
 UNREACHABLE = "unreachable"
@@ -208,6 +210,23 @@ class AccountsStore:
                     _write_check(connection, kind, result)
             connection.execute("INSERT OR REPLACE INTO account_check VALUES (1, ?)", (now,))
             return True
+
+    def admit(self, request, record, key, route, *, now, **admission):
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            _create_checks(connection)
+            if (prior := self._check_row(connection, request)["result"]) is not None:
+                return prior, None
+            row = connection.execute("SELECT * FROM accounts WHERE (host, agent, account) = (?, ?, ?)", astuple(key)).fetchone()
+            reason = seats.admit(connection, request, key, route, row and _account_usage(row, now), now=now, **admission)
+            if not reason:
+                _write_check(connection, request, record)
+            return None, reason
+
+    def reservations(self, change, *args):
+        with self._connect() as connection:
+            seats.create(connection)
+            return change(connection, *args)
 
     def record_quota_hold(self, key, *, resets_at, now=None):
         with self._connect() as connection:

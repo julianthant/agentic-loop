@@ -1,9 +1,12 @@
 from collections import Counter
+from threading import Barrier, Thread
 from time import time
+from unittest.mock import patch
 
-from fleet.loop.run.actions import Seat, claim_text
+from fleet.loop.run import actions
+from fleet.loop.run.actions import AccountHeld, Seat, claim_text, worker_start_key
 from fleet.orca.fake import FakeOrca
-from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
+from fleet.store.accounts import AccountKey, AccountsStore, UsageFailure, UsageReading, UsageWindow
 
 from .support import MACHINE, ROUTE, LoopCase, row
 from .test_run import CrashAfterStart
@@ -13,12 +16,13 @@ MAC_2 = AccountKey("mac", "codex", "acct-mac-2")
 
 
 class TurnsUnreachable(FakeOrca):
-    def __init__(self, accounts, clock):
+    def __init__(self, accounts, clock, change=None):
         super().__init__()
         self.accounts, self.clock = accounts, clock
+        self.change = change or (lambda: self.accounts.record_unreachable(MAC, at=self.clock.now + 1))
 
     def ensure_worktree(self, **fields):
-        self.accounts.record_unreachable(MAC, at=self.clock.now + 1)
+        self.change()
         return super().ensure_worktree(**fields)
 
 
@@ -64,6 +68,55 @@ class ClaimAdmissionTest(LoopCase):
         self.assertEqual(orca.workers, [])
         self.assertEqual(self.leases(), [])
         self.assertIsNone(self.tracking.rows[0]["card"]["agent"])
+
+
+    def starts_nothing_after(self, change):
+        orca = self.loop.orcas["mac"] = self.orcas["mac"] = TurnsUnreachable(self.accounts, self.clock, change)
+        self.check()
+        self.assertEqual(orca.workers, [])
+        [call] = [fields for name, fields in orca.calls if name == "start_worker"]
+        self.assertIsNone(self.accounts.check_state(worker_start_key(call["request"]))["result"])
+        self.assertEqual(self.leases(), [])
+
+    def test_usage_that_turns_stale_after_the_pick_starts_nothing(self):
+        self.starts_nothing_after(lambda: self.accounts.record_pass({MAC: None}, now=time()))
+
+    def test_usage_that_goes_missing_after_the_pick_starts_nothing(self):
+        self.starts_nothing_after(lambda: self.accounts.record_pass({}, now=time()))
+
+    def test_a_usage_failure_after_the_pick_starts_nothing(self):
+        self.starts_nothing_after(lambda: self.accounts.record_pass({MAC: UsageFailure("network")}, now=time()))
+
+
+class SeatRaceTest(LoopCase):
+    def test_two_concurrent_starts_for_the_last_seat_admit_one_and_the_other_waits(self):
+        machine = MACHINE | {"limits": {"acct-mac": {"sessions": 1}}}
+        barrier = Barrier(2)
+        admit = AccountsStore.admit
+
+        def together(*args, **kwargs):
+            barrier.wait(5)
+            return admit(*args, **kwargs)
+
+        outcomes = {}
+
+        def start(issue):
+            orca = FakeOrca()
+            try:
+                actions.launch_worker(orca, self.accounts, machine, Seat("mac", "acct-mac", ROUTE, "normal"),
+                                      run="run_fleet", worktree="/w", brief="b", title=f"#{issue}",
+                                      request=f"fleet:{issue}", occupant=(str(self.project.database), issue, "coder"))
+                outcomes[issue] = "started"
+            except AccountHeld as error:
+                outcomes[issue] = str(error)
+
+        with patch.object(AccountsStore, "admit", together):
+            threads = [Thread(target=start, args=(issue,)) for issue in (1, 2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+        self.assertEqual(sorted(outcomes.values()), ["no free sessions", "started"])
 
 
 class RestartSpreadTest(LoopCase):

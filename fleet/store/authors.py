@@ -43,18 +43,19 @@ def route_models(route):
 
 
 def head_author(sessions, contains):
-    for session in sorted(sessions or (), key=lambda entry: entry["started_at"], reverse=True):
-        inside = contains(session["base"]) if session.get("base") else None
-        if inside is None:
-            return None
-        if not inside:
-            return session["route"]
-    return None
+    sessions = list(sessions or ())
+    if not sessions or not all(entry.get("base") for entry in sessions):
+        return None
+    inside = [contains(entry["base"]) for entry in sessions]
+    lacking = inside.index(True) if True in inside else len(inside)
+    if None in inside or lacking == 0 or any(not result for result in inside[lacking:]):
+        return None
+    return sessions[lacking - 1]["route"]
 
 
 def coder_sessions(store, issue):
     return [dict(row) for row in store._connection.execute(
-        "SELECT dispatch, route, started_at, base FROM coder_sessions WHERE issue = ? ORDER BY started_at, rowid",
+        "SELECT dispatch, route, started_at, base FROM coder_sessions WHERE issue = ? ORDER BY rowid",
         (issue,))]
 
 
@@ -74,6 +75,10 @@ def forget_coder_sessions(store, issues):
             [(issue,) for issue in issues])
 
 
+def session_issues(store):
+    return {row["issue"] for row in store._connection.execute("SELECT DISTINCT issue FROM coder_sessions")}
+
+
 def review_author(store, issue, commit):
     row = store._connection.execute(
         'SELECT route FROM head_authors WHERE issue = ? AND "commit" = ?', (issue, commit)).fetchone()
@@ -82,3 +87,10 @@ def review_author(store, issue, commit):
 
 def write_head_author(store, issue, commit, route):
     store._connection.execute("INSERT OR REPLACE INTO head_authors VALUES (?, ?, ?)", (issue, commit, route))
+
+
+def stage_reviewed_head(store, issue, stage, commit, route):
+    write_head_author(store, issue, commit, route)
+    store._connection.execute(
+        'UPDATE leases SET stage = ?, "commit" = ?, updated_at = ?, prompted_at = NULL WHERE issue = ? AND role = ?',
+        (stage, commit, store._clock(), issue, "reviewer"))

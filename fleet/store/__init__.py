@@ -11,6 +11,8 @@ from .authors import (
     record_session_base as record_session_base,
     review_author as review_author,
     route_models as route_models,
+    session_issues as session_issues,
+    stage_reviewed_head as stage_reviewed_head,
     valid_route as valid_route,
     write_head_author as write_head_author,
 )

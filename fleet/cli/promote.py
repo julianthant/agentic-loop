@@ -9,7 +9,7 @@ from fleet.cli.track import TrackingError, api
 from fleet.config.machine import config_dir, load_machine
 from fleet.github.client import GitHub
 from fleet.loop.escalation import AFTER_ADVICE, escalations, evidence, trusted
-from fleet.loop.run.actions import Seat, launch_worker, worker_request, worker_start_key, worktree_head
+from fleet.loop.run.actions import Seat, launch_worker, reserved_base, worker_request, worker_start_key
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import read_ticket, ticket_kind
@@ -90,7 +90,8 @@ def handoff(args, owner, issue, coder, *, locked=False):
         "Read roadmap's ticket progress.md and the full Diagnosis history on the issue before continuing.",
         *session_lines(),
     ])
-    base = worktree_head(orca, worktree()) if "coder_sessions" in issue else None
+    quiet = "coder_sessions" in issue and seat.host == coder["session"]["host"]
+    base = reserved_base(accounts, orca, worktree(), key) if quiet else None
     started = launch_worker(orca, accounts, machine, seat, run=run, worktree=str(worktree()),
                             brief=brief, title=f"#{number} coder", request=key,
                             environment=lease_environment(repo, number, "coder", args.db))

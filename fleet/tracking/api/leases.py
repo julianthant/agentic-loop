@@ -3,7 +3,7 @@
 from dataclasses import asdict, fields
 
 from fleet.store import (LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, record_session_base,
-                         valid_route, validate_lease_event, write_head_author)
+                         stage_reviewed_head, valid_route, validate_lease_event, write_head_author)
 from fleet.store.authors import COMMIT
 
 from .state import APIError, stable_lease
@@ -31,6 +31,8 @@ def lease_arguments(body):
     optional = {"commit"} if action in {"open", "stage"} else {"event"} if action == "update" else set()
     if role == "reviewer" and action in {"open", "stage"}:
         optional.add("author_route")
+    if role == "reviewer" and action == "replace":
+        optional |= {"stage", "commit", "author_route"}
     if role == "coder" and action == "promote":
         optional.add("base")
     if role in {"reviewer", "advisor"} and action in {"open", "replace"}:
@@ -41,6 +43,10 @@ def lease_arguments(body):
         require_text(body[key], key)
     if body.get("commit") is not None:
         require_text(body["commit"], "commit")
+    if action == "replace" and body.keys() & {"stage", "commit", "author_route"}:
+        if not {"stage", "commit", "author_route"} <= body.keys():
+            raise APIError(400, "Expected the stage, reviewed commit and author route together")
+        require_text(body["stage"], "stage")
     if "author_route" in body and not (valid_route(body["author_route"]) and body.get("commit")):
         raise APIError(400, "Expected an agent/model/effort author route with the reviewed commit")
     if "base" in body and not (isinstance(body["base"], str) and COMMIT.fullmatch(body["base"])):
@@ -126,6 +132,8 @@ def apply_lease(store, repo, number, role, action, body):
                 write_head_author(store, number, body["commit"], author)
             store.set_stage(number, role, body["stage"], body.get("commit", commit))
         elif action == "replace":
+            if author:
+                stage_reviewed_head(store, number, body["stage"], body["commit"], author)
             store.replace_session(number, role, body["session"], spawned_by=body.get("spawned_by"))
         elif action == "restart":
             store.raise_restarts(number, role, previously=body["previously"])

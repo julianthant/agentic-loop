@@ -49,16 +49,26 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual((self.starts()[-1]["run"], self.starts()[-1]["account"]), ("run_fleet", "provider-id"))
 
     def test_each_coder_session_records_the_worktree_head_it_started_from(self):
-        with (patch("fleet.loop.run.actions.worktree_head", return_value="1" * 40),
-              patch("fleet.cli.handoff.worktree_head", return_value="2" * 40)):
+        with patch("fleet.loop.run.actions.worktree_head", side_effect=["1" * 40, "2" * 40]):
             first = self.coder()
-            self.assertEqual(self.handoff()[0], 0)
+            with patch.dict(os.environ, {"FLEET_DISPATCH_ID": first.session.dispatch}):
+                self.assertEqual(self.handoff(dispatch=first.session.dispatch)[0], 0)
         [lease] = self.leases()
         with open_project(self.database) as store:
             sessions = coder_sessions(store, 7)
 
         self.assertEqual([(entry["dispatch"], entry["base"]) for entry in sessions],
                          [(first.session.dispatch, "1" * 40), (lease.session.dispatch, "2" * 40)])
+
+    def test_a_handoff_run_for_another_session_cannot_prove_the_handover(self):
+        with patch("fleet.loop.run.actions.worktree_head", return_value="1" * 40):
+            first = self.coder()
+            with patch.dict(os.environ, {"FLEET_DISPATCH_ID": "ctx_orchestrator"}):
+                self.assertEqual(self.handoff(dispatch=first.session.dispatch)[0], 0)
+        with open_project(self.database) as store:
+            sessions = coder_sessions(store, 7)
+
+        self.assertEqual([entry["base"] for entry in sessions], ["1" * 40, None])
 
     def test_a_goal_first_coder_hands_off_from_its_agent_terminal_with_the_documented_command(self):
         config = self.config / "config.toml"
@@ -121,6 +131,8 @@ class HandoffTest(unittest.TestCase):
         with open_project(self.database) as store:
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+            with store._connection:
+                write_head_author(store, 7, "abc123", SOL)
         code, _, err = self.handoff("reviewer", "ctx_r")
         self.assertEqual((code, err), (0, ""))
         reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
@@ -135,6 +147,8 @@ class HandoffTest(unittest.TestCase):
                                                       route=OPUS))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+            with store._connection:
+                write_head_author(store, 7, "abc123", OPUS)
 
         code, _, err = self.handoff("reviewer", "ctx_r")
 
@@ -149,6 +163,8 @@ class HandoffTest(unittest.TestCase):
                                                       route=OPUS))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+            with store._connection:
+                write_head_author(store, 7, "abc123", OPUS)
         hold_for_quota(self.accounts_store(), AccountKey("mac", "codex", "acct-codex"), resets_at=time() + 3600)
 
         code, out, err = self.handoff("reviewer", "ctx_r")
@@ -165,6 +181,8 @@ class HandoffTest(unittest.TestCase):
             store.replace_session(7, "coder", replace(coder.session, account="acct-claude", route=OPUS))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+            with store._connection:
+                write_head_author(store, 7, "abc123", SOL)
         hold_for_quota(self.accounts_store(), AccountKey("mac", "claude", "acct-claude"), resets_at=time() + 3600)
 
         code, out, err = self.handoff("reviewer", "ctx_r")
@@ -183,6 +201,8 @@ class HandoffTest(unittest.TestCase):
             store.replace_session(7, "coder", replace(coder.session, dispatch="ctx_sol", account="", route=OPUS))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
+            with store._connection:
+                write_head_author(store, 7, "abc123", SOL)
         hold_for_quota(self.accounts_store(), AccountKey("mac", "codex", "acct-codex"), resets_at=time() + 3600)
 
         code, _, err = self.handoff("reviewer", "ctx_r")
@@ -210,26 +230,18 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(reviewer.session.route, OPUS)
         self.assertNotEqual(reviewer.session.dispatch, "ctx_r")
 
-    def test_reviewer_handoff_waits_on_a_v3_reroute_that_was_pending_before_the_upgrade(self):
+    def test_a_reviewer_lease_without_a_recorded_author_stays_put_after_a_takeover(self):
         coder = self.coder()
         with open_project(self.database) as store:
-            with store._connection as old:
-                for trigger in ("record_first_coder_route", "record_next_coder_route", "confirm_first_coder_route",
-                                "confirm_next_coder_route", "release_confirmed_coder_route"):
-                    old.execute(f"DROP TRIGGER {trigger}")
-                old.execute("DROP TABLE coder_routes")
-                old.execute("DROP TABLE confirmed_coder_routes")
-                old.execute("PRAGMA user_version = 3")
-            store.replace_session(7, "coder", replace(coder.session, account="", route=OPUS))
+            store.replace_session(7, "coder", replace(coder.session, dispatch="ctx_opus", account="acct-claude",
+                                                      route=OPUS))
             store.open_lease(7, "reviewer", repository=controls.REPO, stage="Reviewing", commit="abc123",
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
-        hold_for_quota(self.accounts_store(), AccountKey("mac", "claude", "acct-claude"), resets_at=time() + 3600)
 
         code, out, err = self.handoff("reviewer", "ctx_r")
 
         self.assertEqual((code, out), (75, ""))
-        self.assertIn("no started route on record", err)
-        self.assertEqual([lease.coder_routes for lease in self.leases() if lease.role == "coder"], [[OPUS]])
+        self.assertIn("no recorded author for abc123", err)
         self.assertEqual(len(self.starts()), 1)
         reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
         self.assertEqual(reviewer.session.dispatch, "ctx_r")

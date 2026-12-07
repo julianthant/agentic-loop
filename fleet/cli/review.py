@@ -32,8 +32,6 @@ from fleet.orca.worker_environment import lease_environment
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 SHA = re.compile(r"[0-9a-f]{40}")
-UNCONFIRMED = ("#{number}'s coder lease has no started route on record, so no reviewer model can be told apart "
-               "from it; a reviewer can start once a coder session next takes the lease (restart or handoff)")
 UNAUTHORED = ("no recorded coder session of #{number} can be shown to have authored {commit}: a session's starting "
               "HEAD is missing, Git cannot compare it, or {commit} predates every recorded session; the review waits "
               "for a head pushed by a session whose start was recorded")
@@ -88,6 +86,10 @@ def review(args, owner):
     workflows = [w for w in (project["task_ci_workflow"], project.get("pr_ci_workflow")) if w]
     if problem := ci_problem(api("runs", repo=repo), workflows, commit):
         return fail(problem)
+    kind = ticket_kind(issue.get("body"))
+    if kind.casefold() == "ui":
+        print(f"#{number} is a UI ticket: it has no reviewer; green task CI clears it")
+        return 0
     if "coder_sessions" not in issue:
         return fail(f"tracking does not record who authored #{number}'s heads; update it before starting a reviewer")
     author = head_author(issue["coder_sessions"], lambda base: contains(base, commit))
@@ -95,7 +97,6 @@ def review(args, owner):
     if excluded_models is None:
         return fail(UNAUTHORED.format(number=number, commit=commit[:7]))
 
-    kind = ticket_kind(issue.get("body"))
     machine = load_machine()
     store = AccountsStore(config_dir() / "accounts.sqlite3")
     orca = Orca(environment="local", timeout=60)
@@ -121,9 +122,6 @@ def review(args, owner):
         [lease(row) for p in projects for row in api("leases", repo=p["repository"])], now=now,
         limits=machine["limits"], host=coder["session"]["host"], excluded_models=excluded_models,
     )
-    if seat.route is None and not seat.wait_reasons:
-        print(f"#{number} is a UI ticket: it has no reviewer; green task CI clears it")
-        return 0
     if seat.route is None:
         return fail("no free reviewer route: " + "; ".join(seat.wait_reasons))
 
@@ -142,13 +140,12 @@ def review(args, owner):
                        "author_route": author, "session": session, "spawned_by": owner}, **where)
     else:
         mine = {key: session[key] for key in owner}
+        head = {"stage": "Reviewing", "commit": commit, "author_route": author}
         if {key: old["session"][key] for key in owner} != mine:
-            api("leases", {"action": "replace", "role": "reviewer",
-                           **{key: old["session"][key] for key in owner}, "session": session, "spawned_by": owner},
-                **where)
-        api("leases", {"action": "stage", "role": "reviewer", "stage": "Reviewing", "commit": commit,
-                       "author_route": author, **mine}, **where)
-        # The new session has not run lease update yet; without this it would look dead at once.
+            api("leases", {"action": "replace", "role": "reviewer", **{key: old["session"][key] for key in owner},
+                           "session": session, "spawned_by": owner, **head}, **where)
+        else:
+            api("leases", {"action": "stage", "role": "reviewer", **head, **mine}, **where)
         api("leases", {"action": "update", "role": "reviewer", **mine}, **where)
         api("leases", {"action": "restart", "role": "reviewer", "previously": old["restarts"], **mine}, **where)
     model = started.route.split("/")[1]

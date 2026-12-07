@@ -7,20 +7,21 @@ from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.release import release
 from fleet.orca import OrcaError
-from fleet.store import forget_coder_sessions, open_project
+from fleet.store import forget_coder_sessions, open_project, session_issues
 
 
 def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pending, log, *, accounts):
     repo = project.repository
     closed = {row["number"] for row in rows if row.get("state") == "closed"}
-    if closed:
-        with open_project(project.database, accounts=accounts) as store:
-            forget_coder_sessions(store, closed)
     known = {row["number"] for row in rows}
+    with open_project(project.database, accounts=accounts) as store:
+        forget_coder_sessions(store, closed)
+        unseen = session_issues(store) - known
     candidates = {action.issue for action in actions if action.issue in closed}
     candidates.update(lease.issue for lease in leases if lease.issue not in known)
     candidates.update(row["number"] for row in rows if row["number"] in closed and needs_finish(row))
     candidates.update(number for repository, number in pending.copy() if repository == repo)
+    candidates.update(unseen)
     records = []
     for number in sorted(candidates):
         key = (repo, "closed", number)
@@ -51,6 +52,8 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
             pending.setdefault(key, set(project.hosts))
             return
         if not leases and key not in pending and not needs_finish(row):
+            with open_project(project.database, accounts=accounts) as store:
+                forget_coder_sessions(store, [number])
             return
         hosts = pending.setdefault(key, set(project.hosts))
         ticket, _ = read_ticket(row)
@@ -60,6 +63,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
         with open_project(project.database, accounts=accounts) as store:
             if any(lease.issue == number for lease in store.list_leases()):
                 return
+            forget_coder_sessions(store, [number])
     pull = row.get("pull_request") or {}
     if merged(pull):
         try:

@@ -10,7 +10,7 @@ from fleet.accounts.usage import check_accounts
 from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
-from fleet.loop.run.actions import Seat, launch_worker, worktree_head
+from fleet.loop.run.actions import Seat, launch_worker, reserved_base
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.seating import seatable
@@ -64,9 +64,10 @@ def ticket(c, number, role, dispatch, handoff):
         coder = leases["coder"]
         with open_project(c.project.database) as store:
             author = review_author(store, number, lease.commit)
-        excluded_models = route_models(author) or coder.latest_coder_models
+        excluded_models = route_models(author)
         if excluded_models is None:
-            raise Waiting(review.UNCONFIRMED.format(number=number) + "; this session keeps running")
+            raise Waiting(f"#{number}'s reviewer lease has no recorded author for {(lease.commit or '')[:7]}, so no "
+                          "successor model can be told apart from it; this session keeps running")
         if any(entry["dispatch"] == dispatch for entry in coder.spawned):
             spawned_by = {"dispatch": coder.session.dispatch, "terminal": coder.session.terminal}
     seat = successor_seat(c, lease, info.kind, excluded_models)
@@ -74,13 +75,14 @@ def ticket(c, number, role, dispatch, handoff):
     old = lease.session
     worktree = c.orca().ensure_worktree(repo=c.project.hosts[seat.host], branch=info.branch,
                                         base=c.project.base_branch)
-    base = worktree_head(c.orca(), worktree) if role == "coder" else None
-    # Keyed by the old session, so a rerun of this handoff finds the first successor.
+    request = f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}"
+    quiet = os.environ.get("FLEET_DISPATCH_ID") == old.dispatch and seat.host == old.host
+    base = reserved_base(c.accounts, c.orca(), worktree, request) if role == "coder" and quiet else None
     start = review.start_reviewer if role == "reviewer" else launch_worker
     session = start(
         c.orca(), c.accounts, c.machine, seat, run=run, worktree=worktree,
         brief=successor_brief(c.project, info, lease, path), title=f"#{number} {role}",
-        request=f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}", excluded_models=excluded_models,
+        request=request, excluded_models=excluded_models,
         environment=lease_environment(c.project.repository, number, role, c.project.database),
     )
     with open_project(c.project.database) as store:

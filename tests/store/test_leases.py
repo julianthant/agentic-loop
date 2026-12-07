@@ -164,6 +164,28 @@ class LeaseStoreTest(unittest.TestCase):
         self.assertIsNone(head_author([sessions[0], sessions[1] | {"base": None}], lambda base: False))
         self.assertIsNone(head_author([], lambda base: False))
 
+    def test_the_head_author_waits_on_evidence_that_does_not_line_up(self):
+        sessions = [{"route": "codex/sol/medium", "started_at": 100.0, "base": "1" * 40},
+                    {"route": "claude/opus/medium", "started_at": 200.0, "base": "2" * 40}]
+
+        self.assertIsNone(head_author(sessions, {"1" * 40: True, "2" * 40: False}.get))
+        self.assertIsNone(head_author(sessions, {"1" * 40: None, "2" * 40: False}.get))
+        self.assertIsNone(head_author(sessions + [sessions[0] | {"base": "3" * 40}],
+                                      {"1" * 40: False, "2" * 40: True, "3" * 40: False}.get))
+
+    def test_sessions_that_started_in_the_same_instant_keep_their_recorded_order(self):
+        self.session = replace(self.session, route="codex/sol/medium")
+        self.add_lease()
+        self.store.replace_session(42, "coder", replace(self.session, dispatch="takeover", route="claude/opus/medium"))
+        record_session_base(self.store, 42, self.session.dispatch, "1" * 40)
+        record_session_base(self.store, 42, "takeover", "2" * 40)
+        with self.store._connection as connection:
+            connection.execute("UPDATE coder_sessions SET started_at = 1000")
+        sessions = coder_sessions(self.store, 42)
+
+        self.assertEqual([entry["route"] for entry in sessions], ["codex/sol/medium", "claude/opus/medium"])
+        self.assertEqual(head_author(sessions, lambda base: False), "claude/opus/medium")
+
     def test_a_pending_reroute_adds_no_coder_session(self):
         self.session = replace(self.session, route="codex/sol/medium")
         self.add_lease()

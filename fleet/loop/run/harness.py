@@ -21,9 +21,12 @@ def observations(project, leases, orcas, down, accounts, clock):
 def observe(orca, project, lease, accounts, clock):
     harness = read_harness(orca.worker_state(lease.session.dispatch, terminal=lease.session.terminal), clock())
     now = harness["observed_at"]
+    dead = lease_activity(harness, now) == "dead"
     with open_project(project.database) as store:
         store.record_harness(lease, harness)
-    if lease_activity(harness, now) == "dead" and lease_activity(lease.harness, now) != "dead":
+        if dead:
+            store.record_event(lease.issue, lease.role, lease.session, "worker_exited")
+    if dead and lease_activity(lease.harness, now) != "dead":
         accounts.request_check("loop")
 
 

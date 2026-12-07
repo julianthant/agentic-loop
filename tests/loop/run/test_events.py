@@ -1,6 +1,7 @@
 from collections import Counter
 
 from fleet.loop.run import Loop
+from fleet.store import open_project
 from tests.store.test_events import logged
 
 from . import test_switch, test_thresholds
@@ -39,17 +40,18 @@ class MoveEventTest(LoopCase):
     usage = test_thresholds.ThresholdMoveTests.usage
     lease = test_thresholds.ThresholdMoveTests.lease
 
-    def test_a_move_logs_moved_once_when_a_seat_is_free(self):
-        self.usage("acct-plus", "acct-spare")
-        self.check()
-        self.check()
-        self.assertEqual([entry[:3] + entry[5:] for entry in logged(self.project.database)],
-                         [(2, "coder", "moved", "ctx_2", "acct-plus: one session at 5-hour 87% >= 85%")])
+    def requests(self):
+        with open_project(self.project.database) as store:
+            return [tuple(found) for found in store._connection.execute("SELECT * FROM move_requests")]
 
-    def test_a_resting_session_logs_no_move_until_a_seat_frees(self):
+    def test_repeated_move_notices_log_nothing_until_the_handoff_and_keep_one_request(self):
         self.usage("acct-plus")
         self.check()
-        self.assertEqual(logged(self.project.database), [])
         self.usage("acct-plus", "acct-spare")
         self.check()
-        self.assertEqual([entry[2] for entry in logged(self.project.database)], ["moved"])
+        self.loop = Loop([self.project], self.tracking, self.orcas, self.accounts,
+                         {**MACHINE, "limits": test_thresholds.LIMITS}, run="run_fleet", clock=self.clock,
+                         jobs=self.jobs, log=self.logs.append, read_usage=self.read_usage, pull=quiet_pull)
+        self.check()
+        self.assertEqual(logged(self.project.database), [])
+        self.assertEqual(self.requests(), [("ctx_2", 2, "coder", "acct-plus: one session at 5-hour 87% >= 85%")])

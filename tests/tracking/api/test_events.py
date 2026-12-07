@@ -1,7 +1,11 @@
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from urllib.request import urlopen
 
+from fleet.store import LeaseSession, open_project
+from fleet.tracking.api import Project, Tracking
 from tests.tracking.api import test_api
 
 REPO = "team/project"
@@ -66,3 +70,19 @@ class EventLogHTTPTest(TestCase):
         self.assertEqual(self.open_reviewer({"kind": "reviewer_started", "text": ""})[0], 200)
         self.assertEqual([row["repository"] for row in self.request(f"/api/events?repo={REPO}")[1]], [REPO])
         self.assertEqual(self.request("/api/events?repo=team/other"), (200, []))
+
+
+class EventIsolationTest(TestCase):
+    def test_an_unreadable_project_does_not_stop_another_projects_events(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        broken, good = directory / "broken.sqlite3", directory / "good.sqlite3"
+        broken.write_bytes(b"not a database " * 100)
+        tracking = Tracking({"team/broken": Project(broken), REPO: Project(good)}, test_api.FakePoller())
+        with open_project(good) as store:
+            store.open_lease(7, "coder", repository=REPO, stage="Coding", log="started",
+                             session=LeaseSession("one", "pane-one", "mac", "", "claude/opus/medium", "normal"))
+        for _ in range(2):
+            tracking.publish_events()
+        frames = [json.loads(frame.split(b"data: ", 1)[1]) for _, frame in tracking.events._frames
+                  if frame.startswith(b"event: event\n")]
+        self.assertEqual([(frame["repository"], frame["data"]["kind"]) for frame in frames], [(REPO, "started")])

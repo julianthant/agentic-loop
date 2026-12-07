@@ -369,13 +369,13 @@ class Loop:
             self._moves[dispatch] = False
         elif dispatch not in self._moves or (free and not self._moves[dispatch]):
             def tell():
-                tells.tell_to_hand_off(self.orcas[host], lease, reason, database=project.database if free else None)
+                tells.tell_to_hand_off(self.orcas[host], lease, reason, database=project.database)
                 self._moves[dispatch] = free
             self._submit((project.repository, "move", lease.issue, lease.role, dispatch), tell)
         return {**record, "state": state}
 
     def _resume(self, orca, lease):
-        tells.tell_to_resume(orca, lease)
+        tells.tell_to_resume(orca, lease, next(p.database for p in self.projects if p.repository == lease.repository))
         self._moves.pop(lease.session.dispatch, None)
 
     def _last_call(self, project, lease, reason):

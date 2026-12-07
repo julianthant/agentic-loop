@@ -47,7 +47,21 @@ class ControlEventTest(unittest.TestCase):
         kinds = self.kinds()
         self.assertEqual((kinds[(7, "coder", "rerouted")], kinds[(7, "coder", "restarted")]), (1, 0))
         [rerouted] = [row for row in logged(self.database) if row[2] == "rerouted"]
-        self.assertEqual((rerouted[3], rerouted[6]), (controls.OPUS, "to hard"))
+        self.assertEqual((rerouted[3], rerouted[6]), (controls.SOL, "to hard"))
+
+    def test_a_refused_reroute_logs_the_routing_change_it_kept_once(self):
+        for target in (("--tier", "hard"), ("--route", controls.OPUS)):
+            with self.subTest(target=target):
+                self.setUp()
+                self.start()
+                with patch.object(self.orca, "start_worker", side_effect=OrcaError("launch failed")):
+                    for _ in range(2):
+                        self.assertNotEqual(self.fleet("reroute", "7", *target)[0], 0)
+                [lease] = self.leases()
+                self.assertEqual((lease.session.tier, lease.session.route)[target[0] == "--route"], target[1])
+                self.assertEqual(self.kinds()[(7, "coder", "rerouted")], 1)
+                self.fleet("restart", "7")
+                self.assertEqual(self.kinds()[(7, "coder", "rerouted")], 1)
 
     def test_a_handoff_logs_handed_off_once(self):
         old = self.start()

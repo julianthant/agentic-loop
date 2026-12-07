@@ -95,6 +95,8 @@ every event an increasing `id` within that project. The service deletes events o
 one whose lease ended. The kinds are `started`, `ended`, `restarted`, `rerouted`, `handed_off`,
 `switched_account`, `moved`, `released`, `reviewer_started`, `verdict_posted` and `worker_exited`.
 Page with `since` set to the last `id` read: a page never skips or repeats an event.
+A dispatch logs `worker_exited` at most once, when Orca shows its worker gone, including after its lease
+ended. A handoff that answers the loop's request to move logs `moved` instead of `handed_off`.
 
 ## Change stream
 

@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from fleet.store import LeaseExists, LeaseSession, open_project, seats
+from fleet.store import LeaseExists, LeaseSession, SessionMismatch, open_project, seats
 from fleet.store.accounts import AccountsStore
 from fleet.store.events import RETENTION, ProjectEvents
 
@@ -59,6 +59,49 @@ class EventLogTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.record_event(7, "coder", self.session, "prompted")
         self.assertEqual([row[2] for row in logged(self.database)], ["started"])
+
+    def test_a_replayed_handoff_logs_handed_off_once(self):
+        self.open()
+        successor = replace(self.session, dispatch="two", terminal="pane-two")
+        for expected in (True, False):
+            self.assertIs(self.store.replace_session(7, "coder", successor, previously=self.session,
+                                                     log="handed_off"), expected)
+        with self.assertRaises(SessionMismatch):
+            self.store.replace_session(7, "coder", replace(successor, dispatch="three"), previously=self.session,
+                                       log="handed_off")
+        self.assertEqual([row[2] for row in logged(self.database)], ["started", "handed_off"])
+
+    def test_a_replacement_whose_event_fails_keeps_the_old_owner(self):
+        self.open()
+        successor = replace(self.session, dispatch="two", terminal="pane-two")
+        with self.assertRaises(ValueError):
+            self.store.replace_session(7, "coder", successor, previously=self.session, log="bogus")
+        with self.assertRaises(ValueError), self.store.owned_lease(7, "coder", dispatch="one", terminal="pane-one"):
+            self.store.replace_session(7, "coder", successor, log="bogus")
+        self.assertEqual(self.store.list_leases()[0].session, self.session)
+
+    def test_a_requested_move_logs_moved_once_when_the_handoff_is_accepted(self):
+        self.open()
+        lease, = self.store.list_leases()
+        for reason in ("5-hour 87%", "5-hour 88%"):
+            self.store.request_move(lease, reason)
+        with self.assertRaises(SessionMismatch):
+            self.store.replace_session(7, "coder", replace(self.session, dispatch="two"),
+                                       previously=replace(self.session, dispatch="stale"), log="handed_off")
+        self.assertEqual([row[2] for row in logged(self.database)], ["started"])
+        self.store.replace_session(7, "coder", replace(self.session, dispatch="two"), previously=self.session,
+                                   log="handed_off")
+        self.assertEqual([row[2:] for row in logged(self.database)][1:],
+                         [("moved", "claude/opus/medium", "seat-one", "two", "5-hour 88%")])
+
+    def test_a_forgotten_move_logs_a_plain_handoff(self):
+        self.open()
+        lease, = self.store.list_leases()
+        self.store.request_move(lease, "5-hour 87%")
+        self.store.forget_move("one")
+        self.store.replace_session(7, "coder", replace(self.session, dispatch="two"), previously=self.session,
+                                   log="handed_off")
+        self.assertEqual([row[2] for row in logged(self.database)], ["started", "handed_off"])
 
     def test_each_project_keeps_its_own_log(self):
         other = self.enterContext(open_project(self.database.with_name("other.sqlite3"), clock=lambda: self.now))

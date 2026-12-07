@@ -10,20 +10,21 @@ def prompt(orca, project, action, lease):
         store.mark_prompted(action.issue, action.role)
 
 
-def tell_to_hand_off(orca, lease, reason, *, database=None):
+def tell_to_hand_off(orca, lease, reason, *, database):
     orca.send_text(lease.session.terminal, (
         f"Account over its usage threshold ({reason}); it keeps only its oldest session. Finish your current step, "
         "write a handoff with /handoff, then run fleet handoff --file <that handoff>. If it prints waiting:, do no "
         "more work and end your turn: the loop texts you again when a seat frees, and you still answer its "
         "lease prompts with fleet lease update."))
-    if database is not None:
-        with open_project(database) as store:
-            store.record_event(lease.issue, lease.role, lease.session, ("moved", reason))
+    with open_project(database) as store:
+        store.request_move(lease, " ".join(reason.split())[:200])
 
 
-def tell_to_resume(orca, lease):
+def tell_to_resume(orca, lease, database):
     orca.send_text(lease.session.terminal, (
         "Your account no longer has to give up this session: carry on working on your ticket."))
+    with open_project(database) as store:
+        store.forget_move(lease.session.dispatch)
 
 
 def tell_to_write_handoff(orca, lease, reason):

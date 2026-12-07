@@ -1,13 +1,13 @@
 import json
 from contextlib import contextmanager
-from dataclasses import astuple, dataclass, field
+from dataclasses import astuple
 from functools import cached_property
 
 from fleet.config.machine import load_machine
 
 from . import events
 from .activity import lease_occupied
-from .errors import StoreError
+from .lease_rows import AccountAgentMismatch, Lease, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch
 
 CREATE_LEASES = """
 CREATE TABLE leases (
@@ -33,68 +33,24 @@ CREATE TABLE leases (
 MANAGED_HARNESS = '{"managed":true}'
 
 
-class LeaseExists(StoreError):
-    pass
-
-
-class LeaseNotFound(StoreError):
-    pass
-
-
-class SessionMismatch(StoreError):
-    pass
-
-
-class AccountAgentMismatch(SessionMismatch):
-    pass
-
-
-@dataclass(frozen=True)
-class LeaseSession:
-    dispatch: str
-    terminal: str
-    host: str
-    account: str
-    route: str
-    tier: str
-
-
-@dataclass(frozen=True)
-class Lease:
-    issue: int
-    role: str
-    repository: str
-    stage: str
-    commit: str | None
-    session: LeaseSession
-    restarts: int
-    started_at: float
-    updated_at: float
-    prompted_at: float | None
-    age_seconds: float
-    spawned: list[dict] = field(default_factory=list)
-    escalations: int = 0
-    escalation_reason: str | None = None
-    escalated_at: float | None = None
-    tier_started_at: float | None = None
-    coder_routes: list[str] = field(default_factory=list)
-    harness: dict | None = None
-
-    @property
-    def coder_models(self):
-        return {route.split("/")[1] for route in (self.session.route, *self.coder_routes)}
-
-    @property
-    def latest_coder_models(self):
-        *history, last = self.coder_routes or [self.session.route]
-        return {last.split("/")[1]} if last in history else None
-
-
 class ProjectStore:
     def __init__(self, connection, clock, *, accounts=None):
         self._connection = connection
         self._clock = clock
         self._configured_accounts = accounts
+        self._open = False
+
+    @contextmanager
+    def _transaction(self):
+        if self._open:
+            yield
+            return
+        self._open = True
+        try:
+            with self._connection:
+                yield
+        finally:
+            self._open = False
 
     @cached_property
     def _accounts(self):
@@ -112,7 +68,7 @@ class ProjectStore:
 
     @contextmanager
     def owned_lease(self, issue, role, *, dispatch, terminal):
-        with self._connection:
+        with self._transaction():
             self._connection.execute("BEGIN IMMEDIATE")
             row = self._connection.execute(
                 'SELECT dispatch, terminal, "commit" FROM leases WHERE issue = ? AND role = ?', (issue, role)
@@ -128,14 +84,14 @@ class ProjectStore:
             events.write(self._connection, self._clock(), issue, role, session, log)
 
     def record_event(self, issue, role, session, log):
-        with self._connection:
+        with self._transaction():
             self._write_event(issue, role, session, log)
 
     def open_lease(self, issue, role, *, repository, stage, session, commit=None, spawned_by=None, managed=False,
                    log=None):
         self._validate_account(session)
         now = self._clock()
-        with self._connection:
+        with self._transaction():
             result = self._connection.execute(
                 """
                 INSERT INTO leases (
@@ -157,7 +113,7 @@ class ProjectStore:
             with self.owned_lease(issue, role, dispatch=dispatch, terminal=terminal):
                 self._record_turn(issue, role, event)
             return
-        with self._connection:
+        with self._transaction():
             result = self._connection.execute(
                 """
                 UPDATE leases SET updated_at = ?, prompted_at = NULL
@@ -209,22 +165,52 @@ class ProjectStore:
                           (json.dumps(lease.harness["turn"]),))
 
     def _owned_write(self, lease, assignment, values, condition="", checks=()):
-        with self._connection:
+        with self._transaction():
             self._connection.execute(
                 f"UPDATE leases SET {assignment} WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?{condition}",
                 (*values, lease.issue, lease.role, lease.session.dispatch, lease.session.terminal, *checks))
 
-    def replace_session(self, issue, role, session, *, spawned_by=None, log=None):
+    def replace_session(self, issue, role, session, *, previously=None, spawned_by=None, log=None):
         self._validate_account(session)
-        with self._connection:
+        with self._transaction():
+            match = ()
+            if previously is not None:
+                if self._session(issue, role) == session:
+                    return False
+                match = (previously.dispatch, previously.terminal)
+                if previously.dispatch != session.dispatch:
+                    move = self._connection.execute("DELETE FROM move_requests WHERE dispatch = ? RETURNING reason",
+                                                    (previously.dispatch,)).fetchone()
+                    if move is not None and log is not None and events.checked(log)[0] == "handed_off":
+                        log = ("moved", move["reason"])
             if spawned_by is not None:
                 self._record_spawned(issue, session, spawned_by)
-            self._change(
-                issue, role, "dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?, harness = NULL, "
-                "tier_started_at = CASE WHEN tier != ? THEN ? ELSE tier_started_at END",
-                (*astuple(session), session.tier, self._clock()),
-            )
+            result = self._connection.execute(
+                "UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?, "
+                "harness = NULL, tier_started_at = CASE WHEN tier != ? THEN ? ELSE tier_started_at END "
+                f"WHERE issue = ? AND role = ?{' AND dispatch = ? AND terminal = ?' if match else ''}",
+                (*astuple(session), session.tier, self._clock(), issue, role, *match))
+            if not result.rowcount:
+                if self._session(issue, role) is None:
+                    raise LeaseNotFound(f"No lease for issue {issue} ({role}).")
+                raise SessionMismatch(f"Current session does not own the lease for issue {issue} ({role}).")
             self._write_event(issue, role, session, log)
+        return True
+
+    def _session(self, issue, role):
+        row = self._connection.execute("SELECT dispatch, terminal, host, account, route, tier FROM leases "
+                                       "WHERE issue = ? AND role = ?", (issue, role)).fetchone()
+        return None if row is None else LeaseSession(*row)
+
+    def request_move(self, lease, reason):
+        with self._transaction():
+            self._connection.execute(
+                "INSERT INTO move_requests VALUES (?, ?, ?, ?) ON CONFLICT (dispatch) DO UPDATE SET reason = excluded.reason",
+                (lease.session.dispatch, lease.issue, lease.role, reason))
+
+    def forget_move(self, dispatch):
+        with self._transaction():
+            self._connection.execute("DELETE FROM move_requests WHERE dispatch = ?", (dispatch,))
 
     def record_escalation(self, issue, number, reason):
         self._connection.execute(
@@ -254,7 +240,7 @@ class ProjectStore:
         return json.loads(row["state"]) if row else {}
 
     def save_backstop(self, lease, state):
-        with self._connection:
+        with self._transaction():
             self._connection.execute(
                 """INSERT INTO backstop (issue, tier, state)
                    SELECT issue, tier, ? FROM leases WHERE issue = ? AND role = 'coder' AND tier = ?
@@ -267,7 +253,7 @@ class ProjectStore:
     def restart_session(self, lease, session, *, managed=False, log=None):
         self._validate_account(session)
         harness = MANAGED_HARNESS if managed else None
-        with self._connection:
+        with self._transaction():
             result = self._connection.execute(
                 """UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?,
                        restarts = restarts + 1, updated_at = ?, prompted_at = NULL, harness = ?
@@ -307,7 +293,7 @@ class ProjectStore:
         if session is not None:
             match += " AND dispatch = ? AND terminal = ?"
             values += (session.dispatch, session.terminal)
-        with self._connection:
+        with self._transaction():
             gone = self._connection.execute(f"DELETE FROM leases WHERE {match} RETURNING *", values).fetchall()
             if gone:
                 fields = ("dispatch", "terminal", "host", "account", "route", "tier")
@@ -316,7 +302,7 @@ class ProjectStore:
 
     def expire_test_slots(self, cutoff):
         now = self._clock()
-        with self._connection:
+        with self._transaction():
             self._connection.execute("BEGIN IMMEDIATE")
             rows = self._connection.execute("""SELECT leases.issue, updated_at, harness FROM leases
                 JOIN test_slots USING (issue) WHERE role = 'coder'""").fetchall()
@@ -369,7 +355,7 @@ class ProjectStore:
         return [self._lease(row, now, spawned.get(row["issue"], []) if row["role"] == "coder" else []) for row in rows]
 
     def _change(self, issue, role, assignment, values):
-        with self._connection:
+        with self._transaction():
             result = self._connection.execute(
                 f"UPDATE leases SET {assignment} WHERE issue = ? AND role = ?", (*values, issue, role)
             )

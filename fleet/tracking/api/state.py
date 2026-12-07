@@ -50,8 +50,13 @@ class Tracking:
         self.accounts = AccountsStore(accounts_database) if accounts_database is not None else None
         self.decisions = DecisionsStore(accounts_database) if accounts_database is not None else None
         self.event_logs = {repo: ProjectEvents(project.database, repo) for repo, project in self.projects.items()}
-        self.event_marks = {repo: log.last_id() for repo, log in self.event_logs.items()}
-        self.events_pruned_at = None
+        self.event_marks = {}
+        self.events_pruned_at = {}
+        for repo in self.event_logs:
+            try:
+                self.event_marks[repo] = self.event_logs[repo].last_id()
+            except StoreError:
+                continue
 
     def register_projects(self):
         if self.accounts is not None:
@@ -195,16 +200,22 @@ class Tracking:
 
     def publish_events(self, now=None):
         now = time() if now is None else now
-        prune = self.events_pruned_at is None or now - self.events_pruned_at >= 3600
         for repo, log in self.event_logs.items():
-            if prune:
-                log.prune(now)
-            while batch := log.page(self.event_marks[repo], PAGE_LIMIT):
-                for event in batch:
-                    self.events.publish("event", {"repository": repo, "data": event})
-                self.event_marks[repo] = batch[-1]["id"]
-        if prune:
-            self.events_pruned_at = now
+            try:
+                self._publish_events(repo, log, now)
+            except StoreError:
+                continue
+
+    def _publish_events(self, repo, log, now):
+        if repo not in self.event_marks:
+            self.event_marks[repo] = log.last_id()
+        while batch := log.page(self.event_marks[repo], PAGE_LIMIT):
+            for event in batch:
+                self.events.publish("event", {"repository": repo, "data": event})
+            self.event_marks[repo] = batch[-1]["id"]
+        if now - self.events_pruned_at.get(repo, now - 3600) >= 3600:
+            self.events_pruned_at[repo] = now
+            log.prune(now)
 
     def event_page(self, repo, since, limit):
         self.project(repo)

@@ -3,7 +3,7 @@ from time import time
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.harness import read_harness
 from fleet.orca.launch import absent, launched, stopped
-from fleet.store import StoreError, displaced_workers, seats
+from fleet.store import StoreError, displaced_workers, events, seats
 
 GONE = {"dispatch_not_found", "dispatch_inactive"}
 
@@ -98,4 +98,20 @@ def reconcile(orcas, accounts, configured, down=()):
         if orca is not None and known.get("host") not in down and gone(orca, dispatch, known):
             accounts.reservations(seats.record_exit, dispatch, time())
             settled.append(dispatch)
+    for database in databases:
+        try:
+            watch_exits(orcas, accounts, database, down)
+        except StoreError:
+            continue
     return settled
+
+
+def watch_exits(orcas, accounts, database, down):
+    now = time()
+    events.forget_watches(database, now - events.RETENTION)
+    for known in events.watched(database):
+        orca = orcas.get(known["host"])
+        dispatch = known["dispatch"]
+        if orca is not None and known["host"] not in down and gone(
+                orca, dispatch, {**accounts.reservations(seats.custody, dispatch), **known}):
+            events.confirm_exit(database, dispatch, now)

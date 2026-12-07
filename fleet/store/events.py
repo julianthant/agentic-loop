@@ -1,5 +1,5 @@
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from .errors import StoreError
@@ -16,8 +16,27 @@ SCHEMA = (
         kind TEXT NOT NULL, route TEXT NOT NULL, account TEXT NOT NULL, dispatch TEXT NOT NULL, text TEXT NOT NULL
     )""",
     "CREATE INDEX IF NOT EXISTS events_at ON events (at)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS events_exit ON events (dispatch) WHERE kind = 'worker_exited'",
 )
-INSERT = "INSERT INTO events (at, issue, role, kind, route, account, dispatch, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+WATCH = """INSERT OR IGNORE INTO exit_watch VALUES (OLD.dispatch, OLD.issue, OLD.role, OLD.terminal, OLD.host,
+        OLD.account, OLD.route, CAST(strftime('%s', 'now') AS REAL))"""
+LEASE_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS exit_watch (
+        dispatch TEXT PRIMARY KEY, issue INTEGER NOT NULL, role TEXT NOT NULL, terminal TEXT NOT NULL,
+        host TEXT NOT NULL, account TEXT NOT NULL, route TEXT NOT NULL, since REAL NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS move_requests (
+        dispatch TEXT PRIMARY KEY, issue INTEGER NOT NULL, role TEXT NOT NULL, reason TEXT NOT NULL
+    )""",
+    f"""CREATE TRIGGER IF NOT EXISTS watch_replaced_worker AFTER UPDATE OF dispatch ON leases
+    WHEN OLD.dispatch != NEW.dispatch
+    BEGIN {WATCH}; DELETE FROM move_requests WHERE dispatch = OLD.dispatch; END""",
+    f"""CREATE TRIGGER IF NOT EXISTS watch_closed_worker AFTER DELETE ON leases
+    BEGIN {WATCH}; DELETE FROM move_requests WHERE dispatch = OLD.dispatch; END""",
+)
+COLUMNS = "(at, issue, role, kind, route, account, dispatch, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+INSERT = f"INSERT INTO events {COLUMNS}"
+INSERT_EXIT = f"INSERT OR IGNORE INTO events {COLUMNS}"
 
 
 def checked(log):
@@ -32,15 +51,48 @@ def checked(log):
 def write(connection, at, issue, role, session, log):
     kind, text = (log, "") if isinstance(log, str) else log
     kind, text = checked((kind, " ".join(text.split())[:200]))
-    connection.execute(
-        INSERT, (at, issue, role, kind, session.route, session.account, session.dispatch, text))
+    connection.execute(INSERT_EXIT if kind == "worker_exited" else INSERT,
+                       (at, issue, role, kind, session.route, session.account, session.dispatch, text))
 
 
 def write_exit(database, at, issue, role, route, account, dispatch):
     with closing(sqlite3.connect(database)) as connection, connection:
         for statement in SCHEMA:
             connection.execute(statement)
-        connection.execute(INSERT, (at, issue, role, "worker_exited", route, account, dispatch, ""))
+        connection.execute(INSERT_EXIT, (at, issue, role, "worker_exited", route, account, dispatch, ""))
+
+
+@contextmanager
+def _project(database):
+    try:
+        with closing(sqlite3.connect(database)) as connection, connection:
+            yield connection
+    except sqlite3.Error as error:
+        raise StoreError(f"Event log error: {error}") from error
+
+
+def watched(database):
+    names = ("dispatch", "issue", "role", "terminal", "host", "account", "route", "since")
+    with _project(database) as connection:
+        if not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'exit_watch'").fetchone():
+            return []
+        return [dict(zip(names, row)) for row in connection.execute(
+            f"SELECT {', '.join(names)} FROM exit_watch ORDER BY since, dispatch")]
+
+
+def confirm_exit(database, dispatch, at):
+    with _project(database) as connection:
+        row = connection.execute("DELETE FROM exit_watch WHERE dispatch = ? RETURNING issue, role, route, account",
+                                 (dispatch,)).fetchone()
+        if row is not None:
+            issue, role, route, account = row
+            connection.execute(INSERT_EXIT, (at, issue, role, "worker_exited", route, account, dispatch, ""))
+
+
+def forget_watches(database, cutoff):
+    with _project(database) as connection:
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'exit_watch'").fetchone():
+            connection.execute("DELETE FROM exit_watch WHERE since < ?", (cutoff,))
 
 
 class ProjectEvents:

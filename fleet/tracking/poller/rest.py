@@ -1,9 +1,8 @@
-"""Conditional reads of repository lists, with a validator for each page."""
-
 import re
 from collections import OrderedDict
 from urllib.parse import quote, urlencode
 
+from .deadline import UNBOUNDED, DeadlineReached
 from .quota import PollUnavailable
 
 
@@ -27,12 +26,12 @@ class RepositoryReads:
             project[key] for key in ("staging_branch", "production_branch") if project.get(key)
         ))
 
-    def _page(self, path, *, demand=False, allow_missing=False):
+    def _page(self, path, *, demand=False, allow_missing=False, deadline=UNBOUNDED):
         pages = self._demand_pages if demand else self._pages
         tag, cached = pages.get(path, (None, None))
         if demand and path in pages:
             pages.move_to_end(path)
-        reply = self._quota.request("rest", lambda: self._transport.rest(path, tag))
+        reply = self._quota.request("rest", lambda: self._transport.rest(path, tag, deadline))
         if reply.status == 304 and tag:
             return cached
         if allow_missing and reply.status == 404:
@@ -45,11 +44,12 @@ class RepositoryReads:
             pages.popitem(last=False)
         return reply.data
 
-    def _rows(self, endpoint, *, key=None, latest=False, max_pages=None, per_page=100, demand=False, **parameters):
+    def _rows(self, endpoint, *, key=None, latest=False, max_pages=None, per_page=100, demand=False,
+              deadline=UNBOUNDED, **parameters):
         page, rows = 1, []
         while True:
             path = f"{self._root}/{endpoint}?{urlencode(dict(per_page=per_page, page=page, **parameters))}"
-            data = self._page(path, demand=demand or max_pages is not None)
+            data = self._page(path, demand=demand or max_pages is not None, deadline=deadline)
             batch = data.get(key) if key is not None and isinstance(data, dict) else data
             if not isinstance(batch, list) or any(not isinstance(row, dict) for row in batch):
                 raise PollUnavailable(f"GitHub REST returned an invalid list for {endpoint}")
@@ -93,26 +93,33 @@ class RepositoryReads:
                 rows.extend(self._rows(endpoint, key="workflow_runs", latest=True, branch=branch))
         return {row["id"]: row for row in rows}
 
-    def jobs(self, run_id):
-        run = self._page(f"{self._root}/actions/runs/{run_id}", demand=True)
+    def jobs(self, run_id, deadline=UNBOUNDED):
+        return self.attempt_jobs(run_id, deadline)["jobs"]
+
+    def attempt_jobs(self, run_id, deadline=UNBOUNDED):
+        run = self._page(f"{self._root}/actions/runs/{run_id}", demand=True, deadline=deadline)
         attempt = run.get("run_attempt") if isinstance(run, dict) else None
         if type(attempt) is not int or attempt < 1 or run.get("id") != run_id:
             raise PollUnavailable("GitHub REST returned an invalid workflow run")
         endpoint = f"actions/runs/{run_id}/attempts/{attempt}/jobs"
         try:
-            return self._rows(endpoint, key="jobs", demand=True)
+            return {"attempt": attempt, "jobs": self._rows(endpoint, key="jobs", demand=True, deadline=deadline)}
         except RestError as error:
             if not 500 <= error.status < 600:
                 raise
         try:
-            return self._rows(endpoint, key="jobs", per_page=30, demand=True)
-        except PollUnavailable:
-            return self._check_jobs(run_id, run.get("head_sha"))
+            rows = self._rows(endpoint, key="jobs", per_page=30, demand=True, deadline=deadline)
+        except PollUnavailable as error:
+            if isinstance(error, DeadlineReached):
+                raise
+            rows = self._check_jobs(run_id, run.get("head_sha"), deadline)
+        return {"attempt": attempt, "jobs": rows}
 
-    def _check_jobs(self, run_id, sha):
+    def _check_jobs(self, run_id, sha, deadline):
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise PollUnavailable("GitHub REST returned an invalid workflow head SHA")
-        checks = self._rows(f"commits/{sha}/check-runs", key="check_runs", filter="latest", demand=True)
+        checks = self._rows(f"commits/{sha}/check-runs", key="check_runs", filter="latest", demand=True,
+                            deadline=deadline)
         job_url = re.compile(rf"https://github\.com{re.escape(self._root.removeprefix('/repos'))}"
                              rf"/actions/runs/{run_id}/job/([1-9][0-9]{{0,18}})", re.IGNORECASE)
         jobs = []
@@ -126,9 +133,45 @@ class RepositoryReads:
                 })
         return jobs
 
-    def job_errors(self, job_id):
+    def job_errors(self, job_id, deadline=UNBOUNDED, first=False):
         path = f"{self._root}/actions/jobs/{job_id}/logs"
-        reply = self._quota.request("rest", lambda: self._transport.job_log(path))
+        reply = self._quota.request("rest", lambda: self._transport.job_log(path, deadline, first))
+        if reply.status != 200:
+            raise RestError(reply.status, path)
+        return reply.data
+
+    def commit(self, sha, deadline=UNBOUNDED):
+        row = self._page(f"{self._root}/commits/{sha}", demand=True, allow_missing=True, deadline=deadline)
+        full = row.get("sha") if isinstance(row, dict) else None
+        return full if isinstance(full, str) and re.fullmatch(r"[0-9a-f]{40}", full) else None
+
+    def commit_runs(self, sha, deadline=UNBOUNDED):
+        rows = self._rows("actions/runs", key="workflow_runs", demand=True, head_sha=sha, deadline=deadline)
+        return {row["id"]: row for row in rows}
+
+    def annotations(self, job_id, progress, deadline=UNBOUNDED, wanted=20):
+        failures = progress["failures"]
+        while progress["page"] is not None:
+            query = urlencode({"per_page": 100, "page": progress["page"]})
+            batch = self._page(f"{self._root}/check-runs/{job_id}/annotations?{query}", demand=True, deadline=deadline)
+            if not isinstance(batch, list) or any(not isinstance(row, dict) for row in batch):
+                raise PollUnavailable("GitHub REST returned an invalid list for annotations")
+            for row in batch:
+                if row.get("annotation_level") == "failure" and len(failures) < wanted and all(
+                        row.get("message") != kept.get("message") for kept in failures):
+                    failures.append(row)
+            progress["page"] = None if len(failures) >= wanted or len(batch) < 100 else progress["page"] + 1
+        return progress
+
+    def artifacts(self, run_id, name=None, deadline=UNBOUNDED):
+        return {"artifacts": self._rows(f"actions/runs/{run_id}/artifacts", key="artifacts", demand=True,
+                                        deadline=deadline, **({"name": name} if name else {}))}
+
+    def artifact(self, artifact_id, deadline=UNBOUNDED):
+        path = f"{self._root}/actions/artifacts/{artifact_id}/zip"
+        reply = self._quota.request("rest", lambda: self._transport.artifact(path, deadline))
+        if reply.status in (404, 410):
+            return None
         if reply.status != 200:
             raise RestError(reply.status, path)
         return reply.data

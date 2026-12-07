@@ -23,7 +23,7 @@ class GitHub:
         self.calls = []
         self.page_two_status = 200
 
-    def rest(self, path, etag):
+    def rest(self, path, etag, deadline=None):
         self.calls.append((path, etag))
         if path == f"/repos/{REPO}/issues/81":
             return Response(200, {}, OLD)

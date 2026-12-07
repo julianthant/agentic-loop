@@ -11,7 +11,7 @@ class FakeGitHub:
         self.writes = []
         self.stage = "Todo"
 
-    def rest(self, path, etag):
+    def rest(self, path, etag, deadline=None):
         self.rest_calls.append((path, etag))
         if path.endswith("/issues/8"):
             return Response(404, {}, {})

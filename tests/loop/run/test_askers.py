@@ -4,6 +4,8 @@ from threading import Event
 from time import monotonic, sleep
 from unittest.mock import patch
 
+from fleet.loop.mail import check_mail
+from fleet.loop.run import relays
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers
 from fleet.store import Decision, DecisionsStore, StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
@@ -48,8 +50,14 @@ class AskerIsolationTest(LoopCase):
             return original(*args, **kwargs)
 
         self.enterContext(patch.object(self.orca, method, held))
-        self.addCleanup(release.set)
+        self.addCleanup(self.drain, release)
         return parked, release
+
+    def drain(self, release):
+        release.set()
+        deadline = monotonic() + 5
+        while relays._RUNNING and monotonic() < deadline:
+            sleep(0.01)
 
     def test_a_parked_reply_for_one_asker_does_not_delay_another_askers_reply_or_wake(self):
         self.ask(f"dispatch:{self.first.session.dispatch}", "msg_a", answer="Yes, merge it.")
@@ -83,6 +91,16 @@ class AskerIsolationTest(LoopCase):
         self.assertEqual(self.questions(), {"msg_1": "ctx_old_1"})
         self.assertEqual([call["terminal"] for call in self.calls("send_text")], ["term_new_2"])
         release.set()
+
+    def test_a_relay_skips_mail_settled_after_it_was_listed(self):
+        self.ask(self.first.session.dispatch, "msg_a", answer="Yes, merge it.")
+
+        def settled_first(works):
+            check_mail(self.orca, self.decisions, self.logs.append)
+            return {asker for asker, work in works.items() if not work()}
+
+        check_mail(self.orca, self.decisions, self.logs.append, relay=settled_first)
+        self.assertEqual([reply["message_id"] for reply in self.calls("reply")], ["msg_a"])
 
     def test_a_persistent_receipt_failure_for_one_asker_does_not_stop_new_mail_for_another(self):
         self.ask(f"dispatch:{self.first.session.dispatch}", "msg_a", answer="Yes, merge it.")

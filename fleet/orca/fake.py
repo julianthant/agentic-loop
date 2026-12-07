@@ -1,4 +1,3 @@
-"""An in-memory Orca with the adapter's methods, for other parts' tests."""
 
 from fleet.orca.adapter import OrcaError
 from fleet.orca.launch import launch_dispatch
@@ -11,17 +10,17 @@ class FakeOrca:
         self.titles = {}
         self.screens = {}
         self.starts = {}
-        self.failures = []  # queued (method, code, request) refusals, consumed once each
+        self.failures = []
         self.worktrees = {}
         self.down = False
-        self.terminal_replies = []  # (exit code, output) for each terminal_output, in order
-        self.inbox = []  # messages read_mail returns once, in Orca's full shape
-        self.sent = {}  # request key to the message id of its first send or reply
-        self.reads = {}  # request key to the batch its first read took
-        self.ran_on = []  # accounts the next started agents run on instead of their selection, in order
+        self.terminal_replies = []
+        self.inbox = []
+        self.sent = {}
+        self.reads = {}
+        self.ran_on = []
+        self.harness = {}
 
     def fail_next(self, method, *, code=None, request=None):
-        """Queue one failure. A request id is an unknown outcome Orca says is safe to join."""
         self.failures.append((method, code, request))
 
     def record(self, method, **fields):
@@ -65,6 +64,19 @@ class FakeOrca:
 
     def send_text(self, terminal, text):
         self.record("send_text", terminal=terminal, text=text)
+        return {}
+
+    def worker_state(self, dispatch, timeout=20, *, terminal=None):
+        self.record("worker_state", dispatch=dispatch)
+        if dispatch not in self.harness:
+            raise OrcaError("worker-show failed", "dispatch_not_found")
+        return self.harness[dispatch]
+
+    def bind_worker_environment(self, terminal, values):
+        self.record("bind_worker_environment", terminal=terminal, values=values)
+
+    def interrupt(self, terminal):
+        self.record("interrupt", terminal=terminal)
         return {}
 
     def list_workers(self, run):

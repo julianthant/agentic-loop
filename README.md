@@ -36,30 +36,27 @@ per red staging or production run; `fleet install` writes its launchd entry. See
 
 ## Lease heartbeat
 
-Run `fleet lease update` from a Fleet session to refresh its lease in the project database.
-It reads `FLEET_DB` (the database path), `FLEET_ISSUE`, `FLEET_ROLE` and `FLEET_DISPATCH_ID`;
-Orca supplies `ORCA_TERMINAL_HANDLE`. Use `--db`, `--issue`,
-or `--role` to select the database or row explicitly. The row must exist and its
-dispatch and terminal must match the running session.
+Provision host-managed Claude Code and Codex hooks with `fleet install --worker-hooks` on each worker host.
+Remove them with `fleet uninstall --worker-hooks`. In Codex use `fleet bounded SECONDS -- COMMAND` for a long
+shell call so the hook sees its deadline. An overdue tool gets Escape and a prompt. A turn end leaves an idle
+lease that the loop prompts once. Generation stays fresh for 15 minutes (`FLEET_GENERATING_CAP_SECONDS`),
+extended by advancing terminal output.
 
-Only `fleet lease update`, run by the session, moves a lease's update time, with one exception:
-when the loop restarts a dead coder it refreshes the lease for the new session, so the next check
-does not find the lease still dead and restart the new session again.
+`fleet lease update` also accepts a manual renewal from the owning session. The roadmap shows Orca's process
+observation. An exited worker requests another loop check. Orca, tracking, GitHub and git calls time out.
 
 ## Session commands
 
-Orca sets no variables for a worker it starts, so the brief of a coder the loop starts, or of a
-reviewer `fleet review` starts, gives the prefix to run every fleet command under:
-`env FLEET_REPO=… FLEET_ISSUE=… FLEET_ROLE=… FLEET_DB=… FLEET_PROJECT=… FLEET_DISPATCH_ID=<its Dispatch ID>`.
-With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dispatch` or
-`--project`; those options still override the variables. Each command returns within seconds.
+Fleet binds the launch receipt to the worker's terminal on its execution host. Managed hooks and Fleet
+commands load the lease environment from that binding, including the real `FLEET_DISPATCH_ID`.
+The worker can run the commands below directly. Explicit command options still override the defaults.
 
 ### Goal-first agents
 
 Fleet uses `orca agent launch --surface terminal` for starts, restarts, handoffs and reviews for
 agents listed in `goal_first` (Grok by default). That sends the brief's opening `/goal` as the first
 input. These sessions run outside Orca's Run and use a `launch-<uuid>` lease identity derived from
-the request key. The brief includes that identity and `FLEET_RUN` in its Fleet command prefix.
+the request key. The terminal binding includes that identity and `FLEET_RUN`.
 Fleet saves the brief and operation ID before launch. The ID combines the first attempt's epoch
 milliseconds with 32 hex digits from the request key. Retries replay the same launch. If Orca
 fails to hand off the prompt, Fleet requires proof the terminal stopped before trying a new launch.
@@ -209,10 +206,11 @@ no over-ceiling file shared with a live ticket. Both the loop and `fleet start` 
 The `later` label and the `Needs you` Agent state hold a ticket. The orchestrator sets `Needs you` via
 `fleet release` or the tracking card API. The loop skips held tickets and the roadmap shows them as Held.
 The active loop releases the advisor and then the coder on held or non-work issues. Otherwise, it
-prompts a coder whose lease is 10 minutes old, once, and restarts a coder whose lease is
-15 minutes old. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
-The decision list flags three FIX verdicts, three hours without a pushed branch commit, or two failed rounds after advice on hard.
-Each condition gets one item per tier. New commits, coder escalations and trusted `Ruling:` comments reset the no-commit and after-advice flags.
+acts on the lease's recorded turn and process state. A legacy lease without either observation uses the 10-minute
+prompt and 15-minute restart thresholds. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
+The loop prompts after three hours without a new commit, progress note or card stage change (`FLEET_PROGRESS_WINDOW_SECONDS`).
+Ten minutes after that prompt it flags the ticket if progress is still absent. The decision list also flags three FIX
+verdicts or two failed rounds after advice on hard. Each condition gets one item per tier.
 The FIX flag survives pushes and escalations. A trusted `Ruling:` comment with exactly `Resets: FIX count` on line two clears it and restarts the count.
 Closed tickets release any remaining leases. When a linked PR merged, the loop also sets the card Done,
 clears its agent fields, and uses the cleanup proof to remove published worktrees and report any it keeps.
@@ -255,7 +253,7 @@ On reload failure, the loop keeps the last good config and reports `result.confi
   message (choosing another account if the replacement seat was on it), start a fresh coder in the
   same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry
   the lease's start time and attempt. The replacement waits for a seat on the existing lease's host.
-- Prompt: send the session one line asking it to run `fleet lease update`.
+- Prompt: send the session one line asking it to run `fleet lease update`. Interrupt: send Escape and a rerun prompt.
 - Release: close a held or non-work ticket's coder session and delete its lease. The next check reports
   `released: held`. A ticket closed without a merge also keeps its task worktree and branch.
 

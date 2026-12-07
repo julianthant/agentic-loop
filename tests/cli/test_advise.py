@@ -239,6 +239,15 @@ class AdviseCommandTest(AdviseCase):
         self.assertIn("Follow-up from the coder", message["subject"])
         self.assertIn("fleet verdict DIAGNOSIS --round 2", message["body"])
 
+    def test_a_recently_idle_advisor_gets_the_follow_up(self):
+        self.assertEqual(self.ask("first")[0], 0)
+        row = self.tracking.lease("advisor")
+        row["harness"] = {"turn": {"phase": "idle", "at": row["updated_at"], "tools": {}}}
+        code, output = self.ask("second")
+        self.assertEqual(code, 0, output)
+        self.assertIn("advisor asked again", output)
+        self.assertEqual(len(self.orca.starts), 1)
+
     def test_a_rerun_of_an_unanswered_request_posts_it_once(self):
         self.ask("same")
         self.tracking.lease("advisor")["updated_at"] = 0

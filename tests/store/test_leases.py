@@ -196,7 +196,8 @@ class LeaseStoreTest(unittest.TestCase):
         self.assertEqual(set(asdict(coder)), {
             "issue", "role", "repository", "stage", "commit", "session", "restarts", "started_at", "updated_at",
             "prompted_at", "age_seconds", "spawned", "escalations", "escalation_reason", "escalated_at",
-            "tier_started_at", "coder_routes"})
+            "tier_started_at", "coder_routes", "harness"})
+        self.assertIsNone(coder.harness)
 
     def test_heartbeat_refreshes_its_own_lease_and_clears_prompt(self):
         self.add_lease()

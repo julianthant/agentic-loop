@@ -1,9 +1,13 @@
+import json
 import os
 import sys
-from argparse import ArgumentTypeError
+from argparse import REMAINDER, ArgumentTypeError, Namespace
 from pathlib import Path
 
-from fleet.store import StoreError, open_project
+from fleet.orca.lease_hook import bounded_duration, lifecycle_event, run_bounded
+from fleet.orca.worker_environment import local_store, write_environment
+from fleet.store import StoreError, open_project, validate_lease_event
+from fleet.store.accounts import AccountsStoreError
 
 
 def add_parser(verbs):
@@ -16,6 +20,17 @@ def add_parser(verbs):
     update.add_argument("--db", type=Path, default=db)
     update.add_argument("--issue", type=_issue_number, default=issue, required=issue is None)
     update.add_argument("--role", type=_role, default=role, required=role is None)
+    update.add_argument("--event", type=_event, help="record a worker lifecycle hook event")
+    hook = actions.add_parser("hook", help="handle one agent lifecycle event from standard input")
+    hook.set_defaults(run_lease=run_hook, role=role)
+    bind = actions.add_parser("bind", help="register a supervised worker's launch receipt on this host")
+    bind.add_argument("terminal")
+    bind.add_argument("values")
+    bind.set_defaults(run_lease=bind_environment, role=role)
+    bounded = verbs.add_parser("bounded", help="run a command with an explicit worker deadline")
+    bounded.add_argument("seconds", type=bounded_duration)
+    bounded.add_argument("command", nargs=REMAINDER)
+    bounded.set_defaults(run_lease=bounded_command)
 
 
 def update(args):
@@ -24,11 +39,56 @@ def update(args):
         return update_remote(args, owner)
     try:
         with open_project(args.db) as store:
-            store.update_lease(args.issue, args.role, **owner)
+            store.update_lease(args.issue, args.role, **owner, event=args.event)
     except StoreError as error:
         print(error, file=sys.stderr)
         return 1
     return 0
+
+
+def run_hook(_args):
+    if not all(os.environ.get(key) for key in ("FLEET_REPO", "FLEET_ISSUE", "FLEET_ROLE", "FLEET_DISPATCH_ID",
+                                               "ORCA_TERMINAL_HANDLE")):
+        return 0
+    try:
+        event = lifecycle_event(json.load(sys.stdin))
+        if event is None:
+            return 0
+        issue, role = _issue_number(os.environ["FLEET_ISSUE"]), _role(os.environ["FLEET_ROLE"])
+        event = validate_lease_event(event)
+    except (ArgumentTypeError, ValueError) as error:
+        print(f"fleet lease hook: {error}", file=sys.stderr)
+        return 1
+    return update(Namespace(issue=issue, role=role, db=os.environ.get("FLEET_DB") or None, event=event))
+
+
+def bind_environment(args):
+    if os.environ.get("ORCA_AGENT_LAUNCH_TOKEN"):
+        print("fleet lease bind: a launch controller must bind the worker's environment", file=sys.stderr)
+        return 1
+    try:
+        accounts = local_store()
+        accounts.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_environment(accounts, args.terminal, json.loads(args.values))
+    except (AccountsStoreError, OSError, ValueError) as error:
+        print(f"fleet lease bind: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def bounded_command(args):
+    command = args.command
+    if command[:1] == ["--"]:
+        command = command[1:]
+    if not command:
+        print("fleet bounded: expected <seconds> -- <command>", file=sys.stderr)
+        return 2
+    try:
+        code = run_bounded(command, args.seconds)
+    except (OSError, RuntimeError) as error:
+        print(f"fleet bounded: {error}", file=sys.stderr)
+        return 1
+    return code if code >= 0 else 128 - code
 
 
 def update_remote(args, owner):
@@ -39,11 +99,19 @@ def update_remote(args, owner):
         print("fleet lease update: set --db or configure the tracking API and remote session environment", file=sys.stderr)
         return 1
     try:
-        api("leases", {"action": "update", "role": args.role, **owner}, repo=repo, number=args.issue)
+        event = {"event": args.event} if args.event is not None else {}
+        api("leases", {"action": "update", "role": args.role, **owner, **event}, repo=repo, number=args.issue)
     except TrackingError as error:
         print(f"fleet lease update: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _event(value):
+    try:
+        return validate_lease_event(json.loads(value))
+    except ValueError as error:
+        raise ArgumentTypeError(str(error)) from None
 
 
 def _issue_number(value):

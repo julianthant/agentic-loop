@@ -1,5 +1,4 @@
 import json
-import os
 import threading
 import time
 import unittest
@@ -9,8 +8,9 @@ from pathlib import Path
 from fleet.loop.run.actions import Seat, claim_text
 from fleet.loop.run.inputs import read_ticket
 from fleet.orca.adapter import run_command
+from fleet.orca.worker_environment import write_environment
 from fleet.store import open_project
-from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
+from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
 
 from .support import MACHINE, ROUTE, LoopCase, row
 from .test_run import CrashAfterStart, HangingOrca
@@ -119,11 +119,14 @@ class RemoteTest(LoopCase):
         self.assertEqual(lease.session.host, "pc")
         [fields] = [fields for name, fields in self.orcas["pc"].calls if name == "start_worker"]
         self.assertEqual(fields["worktree"], "/checkouts/pc-worktrees/task/a")
-        self.assertIn('FLEET_API_URL="${FLEET_API_URL:-https://tracking.example}"', fields["brief"])
+        [binding] = [fields for name, fields in self.orcas["pc"].calls if name == "bind_worker_environment"]
+        self.assertEqual(binding["terminal"], lease.session.terminal)
+        self.assertEqual(binding["values"]["FLEET_API_URL"], "https://tracking.example")
+        self.assertEqual(binding["values"]["FLEET_DB"], "")
         self.assertNotIn("FLEET_DB=", fields["brief"])
         self.assertNotIn(str(self.dir), fields["brief"])
 
-    def test_remote_brief_heartbeat_posts_with_the_worker_hosts_api_settings(self):
+    def test_remote_bound_hook_posts_with_the_worker_hosts_api_settings(self):
         requests = []
 
         class Handler(BaseHTTPRequestHandler):
@@ -143,19 +146,23 @@ class RemoteTest(LoopCase):
         self.loop.machine = MACHINE | {"limits": {"acct-mac": {"sessions": 0}}}
         self.tracking.url = "file://coordinator.invalid"
         self.check()
-        [start] = [fields for name, fields in self.orcas["pc"].calls if name == "start_worker"]
-        [heartbeat] = [line.split("`")[1] for line in start["brief"].splitlines() if line.startswith("Every ten")]
-        bin_dir = Path(__file__).resolve().parents[3] / "bin"
+        [lease] = self.leases()
+        [binding] = [fields for name, fields in self.orcas["pc"].calls if name == "bind_worker_environment"]
+        host_dir = self.dir / "worker-config"
+        host_dir.mkdir()
+        write_environment(AccountsStore(host_dir / "accounts.sqlite3"), binding["terminal"], binding["values"])
+        fleet = Path(__file__).resolve().parents[3] / "bin" / "fleet"
         code, output = run_command([
-            "env", f"PATH={bin_dir}:{os.environ['PATH']}", f"FLEET_DB={self.dir / 'wrong.sqlite3'}",
+            "env", f"FLEET_CONFIG_DIR={host_dir}", f"FLEET_DB={self.dir / 'wrong.sqlite3'}",
             f"FLEET_API_URL=http://127.0.0.1:{server.server_port}", "FLEET_API_TOKEN=test-token",
-            "ORCA_TERMINAL_HANDLE=owned-pane", "/bin/sh", "-c",
-            heartbeat.replace("<your Dispatch ID>", "owned-dispatch"),
+            f"ORCA_TERMINAL_HANDLE={lease.session.terminal}", "/bin/sh", "-c",
+            """printf %s '{"hook_event_name":"UserPromptSubmit"}' | "$1" lease hook""", "shell", str(fleet),
         ], timeout=5)
         self.assertEqual(code, 0, output)
         self.assertEqual(requests, [
             ("/api/leases?repo=example-org%2Fexample-app&number=1", "Bearer test-token",
-             {"action": "update", "role": "coder", "dispatch": "owned-dispatch", "terminal": "owned-pane"}),
+             {"action": "update", "role": "coder", "dispatch": lease.session.dispatch,
+              "terminal": lease.session.terminal, "event": {"kind": "prompt"}}),
         ])
         self.assertFalse((self.dir / "wrong.sqlite3").exists())
 

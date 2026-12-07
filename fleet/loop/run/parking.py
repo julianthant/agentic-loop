@@ -31,7 +31,7 @@ def expired(machine, parked, now):
 
 
 def owns_round(store, state):
-    parked = store.parked_coders().get(state.issue)
+    parked = store.parked_coder(state.issue)
     return parked is not None and parked.session.dispatch == state.dispatch
 
 
@@ -60,7 +60,7 @@ def maintain(loop, project, parked_coders, states, now):
 
 def expire(loop, project, parked):
     with advisor_lock(project.repository, parked.issue), open_project(project.database) as store:
-        if store.parked_coders().get(parked.issue) != parked:
+        if store.parked_coder(parked.issue) != parked:
             return
         state = store.ticket_round(project.repository, parked.issue)
         if not parked.closed and parked.wake_request and state and state.state == "coding":
@@ -97,7 +97,7 @@ def ineligible(loop, parked):
 def wake_or_close(loop, project, state, request, current_head, *, managed):
     repo, issue = state.key
     with advisor_lock(repo, issue), open_project(project.database, accounts=loop.machine["accounts"]) as store:
-        parked = store.parked_coders().get(issue)
+        parked = store.parked_coder(issue)
         if parked is None:
             return None
         if not store.match_unleased_round(state) or not current_head(store, state):
@@ -128,13 +128,14 @@ def admit(loop, project, store, state, parked, request, *, managed):
 def deliver(loop, project, parked):
     repo, issue = project.repository, parked.issue
     with advisor_lock(repo, issue), open_project(project.database) as store:
-        if store.parked_coders().get(issue) != parked:
+        if store.parked_coder(issue) != parked:
             return
         session = parked.session
         if not any(lease.issue == issue and lease.role == "coder" and lease.session == session
                    for lease in store.list_leases()):
-            close(store, loop.orcas[session.host], parked)
-            return
+            loop.orcas[session.host].close_terminal(session.terminal)
+            store.finish_parked_wake(parked, cancelled=True)
+            return "wake cancelled: lease gone"
         state = store.ticket_round(repo, issue)
         ticket, info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
         if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or state.branch != info.branch:
@@ -146,7 +147,7 @@ def deliver(loop, project, parked):
         if head != state.head_sha:
             store.hold_round(state, moved(state, head))
             orca.close_terminal(session.terminal)
-            store.finish_parked_wake(parked, gone=True)
+            store.finish_parked_wake(parked, cancelled=True)
             return "wake cancelled: task branch moved"
         brief = round_brief(orca, project, info, state, remote=session.host != loop.local_host, resumed=True)
         try:
@@ -156,7 +157,7 @@ def deliver(loop, project, parked):
             if error.code not in GONE | TERMINAL_GONE:
                 raise
             orca.close_terminal(session.terminal)
-            store.finish_parked_wake(parked, gone=True)
+            store.finish_parked_wake(parked, cancelled=True)
             return "wake cancelled: terminal gone"
         store.finish_parked_wake(parked)
     return f"woke after {age(parked, loop.clock())} seconds parked"

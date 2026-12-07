@@ -1,5 +1,7 @@
 from dataclasses import replace
+from unittest.mock import patch
 
+from fleet.orca import OrcaError
 from fleet.store import open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
@@ -35,8 +37,11 @@ class ParkedRoundsTest(RoundCase):
     def test_red_ci_wakes_the_same_session_with_the_failed_job(self):
         self.push()
         self.runs(run())
-        for _ in range(4):
-            self.check()
+        self.clock.now += 30
+        reports = [action for _ in range(4) for action in self.check()["actions"] if action["kind"] == "wake"]
+        [report] = reports
+        self.assertEqual((report["repository"], report["issue"]), (REPO, 1))
+        self.assertRegex(report["state"], r"woke after (2[89]|30) seconds parked")
         self.assertEqual(self.starts(), [])
         self.assertEqual(len(self.mails()), 1)
         [mail] = self.mails()
@@ -111,3 +116,27 @@ class ParkedRoundsTest(RoundCase):
         self.check()
         self.assertTrue(self.closed())
         self.assertEqual((self.leases(), self.starts(), self.mails()), ([], [], []))
+
+
+    def test_lost_mail_receipt_retries_the_same_request(self):
+        self.push()
+        self.runs(run())
+        self.check()
+        self.check()
+        send = self.orca.send_mail
+
+        def lose_receipt(**arguments):
+            send(**arguments)
+            raise OrcaError("mail response lost")
+
+        with patch.object(self.orca, "send_mail", side_effect=lose_receipt):
+            self.check()
+        self.assertEqual(len(self.orca.woken), 1)
+        self.clock.now += 61
+        for _ in range(2):
+            self.check()
+        first, retry = self.mails()
+        self.assertEqual(first["request"], retry["request"])
+        self.assertEqual(len(self.orca.woken), 1)
+        self.assertEqual([lease.session for lease in self.leases()], [self.original])
+        self.assertEqual(self.starts(), [])

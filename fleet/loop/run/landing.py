@@ -79,7 +79,7 @@ def finish_merged(loop, project, state, store, row):
         else:
             finish_closed(project, row, pull, loop.tracking, loop.orcas, loop._down(), set(project.hosts), loop.log,
                           owned=True, owned_worktrees=True)
-            if parked := store.parked_coders().get(issue):
+            if parked := store.parked_coder(issue):
                 if not any(resource.kind == "terminal" and resource.identity == parked.session.terminal
                            for resource in store.owned(issue)):
                     store.forget_parked_coder(parked)

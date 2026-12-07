@@ -42,10 +42,17 @@ class ParkedCoders:
             (owner["issue"], *(owner[field] for field in SESSION), at, context_tokens),
         )
 
+    def parked_coder(self, issue):
+        row = self._connection.execute("SELECT * FROM parked_coders WHERE issue = ?", (issue,)).fetchone()
+        return self._parked(row) if row else None
+
     def parked_coders(self):
-        return {row["issue"]: ParkedCoder(row["issue"], LeaseSession(*(row[field] for field in SESSION)),
-                                         row["parked_at"], row["context_tokens"], bool(row["closed"]), row["wake_request"])
-                for row in self._connection.execute("SELECT * FROM parked_coders")}
+        return {row["issue"]: self._parked(row) for row in self._connection.execute("SELECT * FROM parked_coders")}
+
+    @staticmethod
+    def _parked(row):
+        return ParkedCoder(row["issue"], LeaseSession(*(row[field] for field in SESSION)),
+                           row["parked_at"], row["context_tokens"], bool(row["closed"]), row["wake_request"])
 
     def forget_parked_coder(self, parked):
         with self._transaction(immediate=True):
@@ -61,7 +68,7 @@ class ParkedCoders:
 
     def begin_parked_wake(self, current, parked, request, *, managed):
         with self._transaction(immediate=True):
-            if parked != self.parked_coders().get(parked.issue) or not self.match_unleased_round(current):
+            if parked != self.parked_coder(parked.issue) or not self.match_unleased_round(current):
                 return False
             if not self.open_round_lease(current, parked.session, managed=managed, base=None, stage=WAKING_STAGE):
                 return False
@@ -69,15 +76,17 @@ class ParkedCoders:
                                      (request, parked.issue))
             return True
 
-    def finish_parked_wake(self, parked, *, gone=False):
+    def finish_parked_wake(self, parked, *, cancelled=False):
         with self._transaction(immediate=True):
-            if self.parked_coders().get(parked.issue) != parked:
+            if self.parked_coder(parked.issue) != parked:
                 return
-            if gone:
-                round_state = self._connection.execute("SELECT source FROM tickets WHERE issue = ?", (parked.issue,)).fetchone()
-                self.delete_lease(parked.issue, "coder", session=parked.session, log=("ended", "wake target gone"))
-                state = {"review": "fix", "landing": "landing_retry", "ci": "ci_failed"}[round_state["source"]]
-                self._connection.execute("UPDATE tickets SET state = ?, source = NULL WHERE issue = ?", (state, parked.issue))
+            if cancelled:
+                self.delete_lease(parked.issue, "coder", session=parked.session, log=("ended", "wake cancelled"))
+                self._connection.execute(
+                    "UPDATE tickets SET state = CASE source WHEN 'review' THEN 'fix' WHEN 'landing' THEN 'landing_retry' "
+                    "ELSE 'ci_failed' END, source = NULL WHERE issue = ? AND state = 'coding' AND source IS NOT NULL",
+                    (parked.issue,),
+                )
                 self.mark_parked_closed(parked)
             else:
                 self._connection.execute("UPDATE leases SET stage = 'Coding' WHERE issue = ? AND role = 'coder' "

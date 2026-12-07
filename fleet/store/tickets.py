@@ -130,7 +130,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             if pushed:
                 self.record_owned(issue, "remote_branch", "", branch)
                 self.park_coder(owner, self._clock(), json.loads(owner["harness"] or "{}").get("context_tokens"))
-            elif parked := self.parked_coders().get(issue):
+            elif parked := self.parked_coder(issue):
                 self.forget_parked_coder(parked)
             self.delete_lease(issue, "coder", log=("ended", "handed off to loop"))
 

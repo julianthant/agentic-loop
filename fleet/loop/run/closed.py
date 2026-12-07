@@ -58,7 +58,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
             leases = {lease.role: lease for lease in store.list_leases() if lease.issue == number}
             round_state = store.ticket_round(repo, number)
             resources = store.owned(number)
-            parked = store.parked_coders().get(number)
+            parked = store.parked_coder(number)
             if parked and not ("coder" in leases and parked.wake_request):
                 host = parked.session.host
                 if host in down() or host not in orcas:

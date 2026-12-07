@@ -1,11 +1,18 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import time
 from unittest.mock import patch
 
 from fleet.loop.run import actions
 from fleet.loop.run.actions import AccountHeld, Seat, worker_start_key
+from fleet.orca import Orca
 from fleet.orca.adapter import OrcaError
 from fleet.orca.fake import FakeOrca
 from fleet.store.accounts import UNREACHABLE, UsageReading
+
+from tests.orca.support import Runner, ok
+from tests.orca.test_worker_start import unobserved_start
 
 from .support import MACHINE, ROUTE, LoopCase, row
 from .test_admission import MAC
@@ -192,3 +199,115 @@ class QuotedDiagnosticTest(LaunchCase):
     def test_an_unknown_outcome_quoting_a_provider_diagnostic_later_in_its_output_holds_nothing(self):
         self.holds_nothing("orchestration worker-start failed (exit 1): worker stalled; last output: "
                            "Refresh failed: RPC timeout", "start_outcome_unknown")
+
+
+def refusal(code, message):
+    return 1, json.dumps({"ok": False, "error": {"code": code, "message": message}})
+
+
+def accounts_listing(active):
+    return ok({"codex": {"activeAccountId": active}})
+
+
+DISCOVERY_TAIL = ok({"terminal": {"tail": [f"Error: {DISCOVERY} (code -32603)", "$"]}})
+STOPPED = {"dispatchId": "failed-dispatch", "state": "stopped", "processAction": "closed_agent_terminal"}
+
+
+class AdapterLaunch(FakeOrca):
+    def __init__(self, clock, replies, during_stop=None):
+        super().__init__()
+        self.clock, self.during_stop = clock, during_stop
+        self.adapter = Orca(self.answer)
+        self.runner = Runner(*replies)
+
+    def answer(self, argv, timeout):
+        if "worker-stop" in argv:
+            self.clock.now += 40
+            if self.during_stop:
+                self.during_stop()
+        return self.runner(argv, timeout)
+
+    def start_worker(self, **fields):
+        self.record("start_worker", request=fields["request"])
+        names = ("worktree", "agent", "model", "effort", "brief", "title", "request", "run", "account", "before_start")
+        return self.adapter.start_worker(**{name: fields[name] for name in names})
+
+
+class Clock:
+    def __init__(self, now):
+        self.now = now
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        pass
+
+
+class AdapterEvidenceTest(LaunchCase):
+    def setUp(self):
+        super().setUp()
+        self.clock = Clock(time())
+        self.base = self.clock.now
+        home = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(Path, "home", return_value=Path(home)))
+        self.enterContext(patch("fleet.orca.failure.time", self.clock))
+        self.enterContext(patch("fleet.loop.run.actions.time", self.clock.time))
+
+    def fail(self, *replies, during_stop=None):
+        with self.assertRaises(OrcaError) as raised:
+            self.launch(1, AdapterLaunch(self.clock, replies, during_stop))
+        return raised.exception
+
+    def good(self, offset):
+        at = self.base + offset
+        self.accounts.record_pass({MAC: UsageReading(at, ())}, now=at)
+
+    def discovery_twice(self):
+        return (accounts_listing("acct-mac"), unobserved_start(), DISCOVERY_TAIL, ok(STOPPED),
+                unobserved_start("second-dispatch", "second-pane"), DISCOVERY_TAIL,
+                ok(STOPPED | {"dispatchId": "second-dispatch"}))
+
+    def test_a_good_reading_committed_during_the_stop_outranks_the_older_tail(self):
+        self.fail(*self.discovery_twice(), during_stop=lambda: self.good(35))
+        self.assertTrue(self.usage().available, self.usage().reason)
+
+    def test_a_good_reading_committed_during_the_refusal_write_outranks_the_older_tail(self):
+        note = actions.note_worker_refusal
+
+        def committing(*args, **fields):
+            self.good(35)
+            return note(*args, **fields)
+
+        with patch("fleet.loop.run.actions.note_worker_refusal", committing):
+            self.assertTrue(self.fail(*self.discovery_twice()).refused)
+        self.assertTrue(self.usage().available, self.usage().reason)
+
+    def test_without_a_newer_reading_the_hold_dates_from_the_tail_read(self):
+        self.fail(*self.discovery_twice())
+        self.assertEqual((self.usage().reason, self.usage().unreachable_kind), (UNREACHABLE, "discovery timed out"))
+        self.good(20)
+        self.assertTrue(self.usage().available, self.usage().reason)
+
+    def test_an_unconfirmed_stop_holds_the_account_and_keeps_the_reservation(self):
+        error = self.fail(accounts_listing("acct-mac"), unobserved_start(), DISCOVERY_TAIL,
+                          ok(STOPPED | {"state": "running"}))
+        self.assertFalse(error.refused)
+        self.assertEqual((self.usage().reason, self.usage().unreachable_kind), (UNREACHABLE, "discovery timed out"))
+        self.assertIsNotNone(self.accounts.check_state(worker_start_key(error.fleet_issued))["result"])
+
+    def test_a_request_conflict_quoting_a_sign_in_refusal_holds_nothing(self):
+        error = self.fail(accounts_listing("acct-mac"), refusal("retry_not_replayable", "prior attempt: Not signed in"))
+        self.assertTrue(error.refused)
+        self.assertTrue(self.usage().available, self.usage().reason)
+
+    def test_a_failed_restore_of_another_account_does_not_hold_the_requested_seat(self):
+        self.fail(accounts_listing("acct-other"), ok({}), accounts_listing("acct-mac"),
+                  refusal("worktree_missing", "no worktree at /w"), refusal("internal", "Refresh failed: RPC timeout"))
+        self.assertTrue(self.usage().available, self.usage().reason)
+
+    def test_a_replayed_stop_receipt_without_a_time_holds_nothing(self):
+        self.fail(accounts_listing("acct-mac"), unobserved_start(), refusal("terminal_not_found", "gone"),
+                  ok({"state": "completed", "method": "orchestration.workerStop", "receipt": STOPPED}),
+                  refusal("worktree_missing", "no worktree at /w"))
+        self.assertTrue(self.usage().available, self.usage().reason)

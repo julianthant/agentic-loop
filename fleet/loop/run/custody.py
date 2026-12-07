@@ -1,6 +1,7 @@
 from time import time
 
 from fleet.orca.adapter import OrcaError, retry_id
+from fleet.orca.failure import settled_worker_start
 from fleet.orca.harness import read_harness
 from fleet.orca.launch import absent, launched, stopped
 from fleet.store import StoreError, displaced_workers, events, seats
@@ -16,12 +17,30 @@ def worker_start_key(issued):
     return f"worker_start:{retry_id(issued)}"
 
 
+def restart_request_key(accounts, project, action, lease):
+    legacy = f"fleet:{project.repository}#{action.issue}:{action.role}:{lease.started_at!r}:{action.attempt}"
+    if (accounts.check_state(worker_start_key(legacy))["result"] is not None
+            or accounts.check_state(seats.refusal_kind(legacy))["result"] is not None):
+        return legacy
+    return f"{legacy}:after:{lease.session.dispatch}"
+
+
 def saved_intent(accounts, request):
     return accounts.check_state(worker_start_key(worker_request(accounts, request)))["result"]
 
 
 def note_worker_refusal(accounts, request, issued, **proof):
     return accounts.retire_start(request, issued, worker_start_key(issued), time(), **proof)
+
+
+def retire_restart_collision(orca, accounts, request, issued, *, fresh):
+    if not fresh:
+        try:
+            if not settled_worker_start(orca, retry_id(issued)):
+                return False
+        except (OrcaError, OSError):
+            return False
+    return note_worker_refusal(accounts, request, issued)
 
 
 def exited(orca, dispatch, terminal):

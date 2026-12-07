@@ -14,9 +14,9 @@ class RestartRequestTest(ControlsCase):
         attempted = []
 
         def reject_burned_key(**fields):
+            fields.pop("before_start")()
             attempted.append(fields["request"])
             if fields["request"] == attempted[0]:
-                fields["before_start"]()
                 raise OrcaError("Mutation request was already used with different input", "request_mismatch")
             return start(**fields)
 

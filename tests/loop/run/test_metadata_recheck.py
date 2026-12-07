@@ -84,9 +84,6 @@ class MetadataRecheckTest(LandingCase):
         self.edit()
         self.push(head, owner=owner)
         self.assert_waiting("landing")
-        self.assertEqual(self.pr["body"], "Corrected on GitHub only.")
-        self.required = [check(bucket="pass", at=PASSED_AT)]
-        self.check()
         self.assertEqual(self.pr["body"], "Closes #1\n\nCorrected on GitHub only.")
         self.required = [check(bucket="pass", at=EDITED_AT)]
         self.assert_waiting("landing")

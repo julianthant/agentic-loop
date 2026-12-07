@@ -187,13 +187,17 @@ class ReviewCommandTest(CommandCase):
         self.assertEqual(start["title"], "#14 reviewer · claude-sonnet-5-5")
         self.assertEqual((start["run"], start["account"]), ("run_fleet", "cl1"))
         self.assertIn("fleet verdict PUSH|FIX", start["brief"])
-        self.assertIn(f"FLEET_ISSUE=14 FLEET_ROLE=reviewer FLEET_DB={Path(self.config) / 'project.sqlite3'}", start["brief"])
-        self.assertIn("fleet lease update`", start["brief"])
+        self.assertIn("Run `fleet` commands directly", start["brief"])
         row = self.tracking.lease("reviewer")
         self.assertEqual((row["commit"], row["stage"]), (SHA, "Reviewing"))
         self.assertEqual(row["session"], {"dispatch": "ctx_reviewer1", "terminal": "pane-reviewer1", "host": "mac",
                                           "account": "cl1", "route": "claude/claude-sonnet-5-5/medium",
                                           "tier": "normal"})
+        bound = AccountsStore(Path(self.config) / "accounts.sqlite3").read_worker_environment(row["session"]["terminal"])
+        values = bound["values"]
+        self.assertEqual((values["FLEET_REPO"], values["FLEET_ISSUE"], values["FLEET_ROLE"], values["FLEET_DB"],
+                          values["FLEET_DISPATCH_ID"]),
+                         (REPO, "14", "reviewer", str(Path(self.config) / "project.sqlite3"), row["session"]["dispatch"]))
 
     def test_a_retried_launch_keeps_the_first_accounts_lease_when_availability_changes(self):
         original = self.tracking.accounts[1]

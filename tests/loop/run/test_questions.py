@@ -14,6 +14,7 @@ from fleet.loop.run.questions import admit, answer_leases, mail_job
 from fleet.orca import OrcaError
 from fleet.store import Decision, DecisionsStore, StoreError, open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
+from fleet.store.questions import QuestionLeases
 from tests.loop.run.support import LoopCase, drain_relays, row
 from tests.loop.run.test_harness import shown
 
@@ -236,17 +237,50 @@ class QuestionTest(LoopCase):
         self.assertEqual(self.admit(queued), ("ran", ["ctx_old_1"]))
         self.assertEqual(self.calls("send_text"), [])
 
-    def test_a_question_or_escalation_registration_failure_holds_only_its_sender(self):
+    def hold_failed_registration(self, kind):
         self.open_lease(age=60)
         self.open_lease(age=60, issue=2)
         first, second = self.leases()
-        broken = SimpleNamespace(repository="example-org/broken", database=self.dir)
-        for kind in ("question", "escalation"):
-            with self.subTest(kind=kind):
-                self.orca.inbox = [{"id": f"msg_{kind}", "type": kind, "subject": "#1: Merge?",
-                                    "body": "#1: Merge?", "from_handle": first.session.terminal}]
-                self.assertEqual(self.admit(second, [broken, self.project]), ("ran", ["ctx_old_2"]))
-                self.assertEqual(self.admit(first, [broken, self.project]), (None, []))
+        self.orca.inbox = [{"id": "msg_x", "type": kind, "subject": "#1: Merge?", "body": "#1: Merge?",
+                            "from_handle": first.session.terminal}]
+        original = QuestionLeases.open_question
+
+        def failing(store, question, *args, **kwargs):
+            if question == "msg_x":
+                raise StoreError("write failed")
+            return original(store, question, *args, **kwargs)
+
+        with patch.object(QuestionLeases, "open_question", failing):
+            self.assertEqual(self.admit(second), ("ran", ["ctx_old_2"]))
+            self.assertEqual(self.admit(first), (None, []))
+
+    def test_a_failed_question_registration_holds_only_its_sender(self):
+        self.hold_failed_registration("question")
+
+    def test_a_failed_escalation_registration_holds_only_its_sender(self):
+        self.hold_failed_registration("escalation")
+
+    def test_an_escalation_from_a_leased_coder_opens_its_wait_and_its_answer_settles_it(self):
+        self.orca.titles["term_orchestrator"] = ORCHESTRATOR_TAB
+        self.open_lease(age=60)
+        [lease] = self.leases()
+        self.orca.inbox = [{"id": "msg_e", "type": "escalation", "subject": "#1: Merge?", "body": "Merge?",
+                            "from_handle": lease.session.terminal}]
+        self.poll()
+        self.assertEqual(self.answers(), {"msg_e": None})
+        [forwarded] = self.decisions.list_decisions()
+        self.assertEqual((forwarded.message_id, forwarded.kind), ("msg_e", "question"))
+        self.assertEqual([mail["to"] for mail in self.calls("send_mail")], ["term_orchestrator"])
+        self.poll()
+        self.assertEqual(len(self.calls("send_mail")), 1)
+        self.orca.inbox = [{"id": "msg_a", "type": "status", "thread_id": forwarded.forward_id,
+                            "body": "Yes, merge it.", "from_handle": "term_orchestrator"}]
+        self.poll()
+        self.poll()
+        [reply] = self.calls("reply")
+        self.assertEqual(reply["message_id"], "msg_e")
+        self.assertTrue(reply["body"].endswith("Yes, merge it."))
+        self.assertEqual((self.answers(), self.decisions.list_decisions()), ({}, []))
 
     def test_an_admitted_action_does_not_block_unrelated_mail_or_work(self):
         self.open_lease(age=60)

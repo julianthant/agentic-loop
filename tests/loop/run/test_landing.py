@@ -177,6 +177,27 @@ class LandingTest(ReviewCase):
         self.assertTrue(self.pr["isDraft"])
         self.assertEqual([call.args[0][1] for call in gh.call_args_list], ["checks"])
 
+    def test_repeated_red_landing_rounds_stop_at_the_retry_limit(self):
+        self.allow_resolution()
+        self.approve()
+        for attempt in range(1, 4):
+            self.runs(run(self.remote_sha()))
+            for _ in range(4):
+                result = self.check()
+            if attempt == 3:
+                break
+            [coder] = self.leases()
+            head = self.commit_file("shared.txt", f"permitted CI fix {attempt}\n")
+            self.command("push", "origin", BRANCH)
+            self.push(head, owner=(coder.session.dispatch, coder.session.terminal))
+            self.runs()
+            self.check()
+            self.assertEqual(self.ticket().state, "landing")
+        self.assertEqual(len(self.coders()), 2)
+        self.assertEqual(self.leases(), [])
+        [decision] = result["decisions"]
+        self.assertEqual(decision["reason"], "stuck: 3 CI or landing rounds")
+
     def test_merge_clears_owned_worktree_entry_branch_and_terminals(self):
         self.approve()
         sha = self.remote_sha()
@@ -189,7 +210,7 @@ class LandingTest(ReviewCase):
         advisor = self.project.database.parent / "tickets" / "1" / "advisor"
         prepare_checkout(self.worktree, advisor, sha)
         ticket = self.tracking.rows[0]
-        ticket.update(state="closed", pull_request=pull)
+        ticket.update(state="closed", pull_request=None)
         self.tracking.pull_requests["16"] = pull
         orca = self.orcas["mac"]
         orca.call = lambda *args: {"worktree": {

@@ -1,7 +1,7 @@
 """Reads a project's committed fleet.toml."""
 
 import tomllib
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 REQUIRED = {
     "repository": str,
@@ -50,8 +50,8 @@ def load_project(root, *, known_hosts=None):
             raise ConfigError(f"{path}: '{key}' must be a str")
     allowed = config.get("landing_allow_paths", [])
     if not isinstance(allowed, list) or any(
-        not isinstance(name, str) or not name or Path(name).is_absolute()
-        or "." in (name, Path(name).as_posix()) or ".." in Path(name).parts or "\x00" in name
+        not isinstance(name, str) or not name or Path(name).is_absolute() or PureWindowsPath(name).drive
+        or "." in (name, Path(name).as_posix()) or ".." in Path(name).parts or "\\" in name or "\x00" in name
         for name in allowed
     ):
         raise ConfigError(f"{path}: 'landing_allow_paths' must list repository-relative file paths")

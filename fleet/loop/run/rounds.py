@@ -40,8 +40,11 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
         if state.state == "ci_pending" or state.state in landing.LANDING_STATES and not reason:
             if state.state == "ci_pending" or not ticket.open_blockers:
                 pending.append(state)
-        elif state.state == "landing_retry" and not reason and not ticket.open_blockers:
-            planned.append(Action("landing_retry", issue, "coder", state.ci_rounds, state.tier))
+        elif state.state == "landing_retry" and not reason:
+            if state.ci_rounds >= ROUND_LIMIT:
+                reason, condition = f"stuck: {state.ci_rounds} CI or landing rounds", "landing-round"
+            elif not ticket.open_blockers:
+                planned.append(Action("landing_retry", issue, "coder", state.ci_rounds, state.tier))
         elif state.state == "ci_failed" and not reason:
             if state.ci_rounds >= ROUND_LIMIT:
                 reason = f"stuck: {state.ci_rounds} red CI rounds"

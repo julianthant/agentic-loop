@@ -1,8 +1,12 @@
 import io
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from tests.cli.test_finish import HEAD, FakeOrcaCli, FakeTracking, checkout, invoke, pull, worktree
+from fleet.github.checkout import git
+from fleet.store import LeaseSession, open_project
+from tests.cli.test_finish import HEAD, REPO, FakeOrcaCli, FakeTracking, checkout, invoke, pull, worktree
 
 
 class CleanupCommandTest(unittest.TestCase):
@@ -73,3 +77,92 @@ class CleanupCommandTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("not available from tracking", err)
         self.assertEqual(orca.calls, [])
+
+
+class OwnedCleanupCommandTest(unittest.TestCase):
+    branch = "task/cli/finish"
+    path = "/checkouts/project-wt/finish"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        remote = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.database = self.root / "roadmap" / "project.sqlite3"
+        self.database.parent.mkdir()
+        (self.root / "fleet.toml").write_text(
+            f'repository = "{REPO}"\nboard = 1\nbase_branch = "main"\n'
+            'task_ci_workflow = "ci.yml"\nrelease_workflow = "ci.yml"\nstaging_branch = "main"\n'
+            'production_branch = "main"\n[hosts.mac]\ncheckout = "."\n', encoding="utf-8")
+        self.command("init", "--bare", "-b", "main", at=remote)
+        self.command("init", "-b", "main")
+        self.command("-c", "user.name=Fleet Tests", "-c", "user.email=fleet@localhost",
+                     "commit", "--allow-empty", "-m", "Merged task")
+        self.sha = self.command("rev-parse", "HEAD")
+        self.command("branch", self.branch)
+        self.command("remote", "add", "origin", str(remote))
+        self.command("push", "origin", self.branch)
+        self.tracking = FakeTracking(pull(sha=self.sha))
+        self.orca = FakeOrcaCli([worktree(self.path, self.branch, self.sha)])
+        self.enterContext(patch("fleet.cli.cleanup.load_machine", return_value={
+            "accounts": {"local_host": "mac"}, "hosts": {},
+        }))
+
+    def command(self, *args, at=None):
+        code, result = git(at or self.root, *args)
+        self.assertEqual(code, 0, result)
+        return result
+
+    def register(self, *, leased=False):
+        with open_project(self.database, accounts={}) as store:
+            store.own_worktree(15, "mac", self.path, self.branch)
+            store.record_owned(15, "remote_branch", "", self.branch)
+            store.record_owned(15, "terminal", "mac", "pane-one")
+            store.record_owned(15, "pr", "", "40")
+            if leased:
+                coder = LeaseSession("ctx_one", "pane-one", "mac", "", "codex/sol/medium", "normal")
+                store.open_lease(15, "coder", repository=REPO, stage="Coding", session=coder)
+
+    def cleanup(self, *args):
+        return invoke("cleanup", self.tracking, self.orca, "--project", str(self.root), *args)
+
+    def test_lists_owned_resources_without_removing_them(self):
+        self.register()
+        code, out, err = self.cleanup()
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("would remove terminal pane-one", out)
+        self.assertIn(f"would remove worktree {self.path}", out)
+        self.assertIn(f"would remove local_branch {self.branch}", out)
+        self.assertIn(f"would remove remote_branch {self.branch}", out)
+        self.assertEqual(self.orca.verbs(), ["worktree list"])
+        with open_project(self.database) as store:
+            self.assertEqual(len(store.owned(15)), 5)
+
+    def test_removes_owned_resources_and_acknowledges_them(self):
+        self.register()
+        code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"removed worktree {self.path}", out)
+        self.assertEqual(self.orca.verbs(), ["terminal close", "worktree show", "worktree rm", "worktree list"])
+        self.assertEqual(self.orca.worktrees, [])
+        self.assertEqual(self.command("branch", "--list", self.branch), "")
+        self.assertEqual(self.command("ls-remote", "origin", f"refs/heads/{self.branch}"), "")
+        with open_project(self.database) as store:
+            self.assertEqual(store.owned(15), [])
+        self.assertEqual(self.cleanup("--act")[:2], (0, ""))
+
+    def test_keeps_a_ticket_with_a_lease_out_of_both_cleanup_paths(self):
+        self.register(leased=True)
+        code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("wait for its lease to end", out)
+        self.assertEqual(self.orca.verbs(), ["worktree list"])
+        self.assertEqual(self.command("branch", "--list", self.branch).strip(), self.branch)
+
+    def test_falls_back_for_a_legacy_pull_when_another_ticket_has_owned_rows(self):
+        with open_project(self.database) as store:
+            store.own_worktree(16, "mac", "/checkouts/project-wt/other", "task/other")
+        code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"removed {self.path} and branch {self.branch}", out)
+        self.assertEqual(self.orca.verbs(), ["worktree list", "worktree rm"])
+        with open_project(self.database) as store:
+            self.assertEqual(len(store.owned(16)), 2)

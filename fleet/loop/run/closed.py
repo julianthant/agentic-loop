@@ -25,7 +25,7 @@ def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pe
     candidates.update(lease.issue for lease in leases if lease.issue not in known)
     candidates.update(row["number"] for row in rows if row["number"] in closed and needs_finish(row))
     candidates.update(number for repository, number in pending.copy() if repository == repo)
-    candidates.update(unseen | (owned - known))
+    candidates.update(unseen)
     candidates.update(row["number"] for row in rows if row["number"] in owned & closed
                       and merged(row.get("pull_request") or {}))
     records = []
@@ -70,7 +70,8 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
         ):
             pending.setdefault(key, set(project.hosts))
             return
-        owned_merge = owned and merged(row.get("pull_request") or {})
+        pull = merged_receipt(tracking, repo, row, resources)
+        owned_merge = owned and merged(pull)
         if not leases and key not in pending and not needs_finish(row) and not owned_merge:
             with open_project(project.database, accounts=accounts) as store:
                 forget_coder_sessions(store, [number])
@@ -87,15 +88,29 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
             if any(lease.issue == number for lease in store.list_leases()):
                 return
             forget_coder_sessions(store, [number])
-            store.forget_ticket_round(repo, number)
-        pull = row.get("pull_request") or {}
         if merged(pull):
             try:
                 finish_closed(project, row, pull, tracking, orcas, down(), hosts, log, owned=owned, owned_worktrees=owned_worktrees)
             except TrackingError as error:
                 log(f"fleet loop: {repo}#{number}: {error}")
                 raise
+        with open_project(project.database, accounts=accounts) as store:
+            store.forget_ticket_round(repo, number)
         pending.pop(key, None)
+
+
+def merged_receipt(tracking, repo, row, resources):
+    pull = row.get("pull_request") or {}
+    registered = {entry.identity for entry in resources if entry.kind == "pr"}
+    if merged(pull) or not registered:
+        return pull
+    candidates = [item for number, item in tracking.pulls(repo).items() if str(number) in registered]
+    landed = next((candidate for candidate in candidates if merged(candidate)), None)
+    if landed:
+        return landed
+    if len(candidates) < len(registered) or any(item.get("state", "").lower() != "closed" for item in candidates):
+        raise TrackingError("waiting for the final state of a recorded pull request")
+    return pull
 
 
 def needs_finish(row):

@@ -107,7 +107,6 @@ class LandingGit:
         if any(not re.match(r"^\s*\d+:\s+\S+\s+=\s+\d+:", line) for line in stages.splitlines()):
             return False
         tree, _ = self.merge_tree(reviewed, base)
-        # Range-diff skips merge commits, including edits made while resolving a conflict.
         return not self.checked("diff", "--no-ext-diff", "--name-only", tree, head, *scope)
 
     def push(self, prior, head):
@@ -156,10 +155,9 @@ class LandingPulls:
         try:
             rows = json.loads(result.stdout)
             buckets = {"pass", "skipping", "pending", "fail", "cancel"}
-            if result.returncode not in (0, 1, 8) or any(row["bucket"] not in buckets for row in rows):
+            if (not isinstance(rows, list) or result.returncode not in (0, 1, 8)
+                    or any(row["bucket"] not in buckets for row in rows)):
                 raise ValueError("invalid required check result")
-            if not isinstance(rows, list):
-                raise ValueError("invalid required check list")
         except (ValueError, KeyError, TypeError) as error:
             raise GitHubError(f"could not read required checks: {stderr or error}") from error
         failed = [f"{row['name']} {row.get('link') or ''}".rstrip() for row in rows if row["bucket"] in ("fail", "cancel")]

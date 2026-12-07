@@ -49,6 +49,14 @@ class ProjectConfigTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "'work_dir'"):
                 self.load(EXAMPLE.replace('work_dir = ".work"', f"work_dir = {bad}"))
 
+    def test_landing_allow_paths_accepts_only_repository_relative_paths(self):
+        valid = self.load('landing_allow_paths = ["meta.json", "docs/structure.md"]\n' + EXAMPLE)
+        self.assertEqual(valid["landing_allow_paths"], ["meta.json", "docs/structure.md"])
+        for bad in ('"meta.json"', '[1]', '[""]', '["."]', '["/abs"]', '["dir/../meta.json"]', '["C:/abs"]',
+                    r"['dir\..\meta.json']"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "landing_allow_paths"):
+                self.load(f"landing_allow_paths = {bad}\n" + EXAMPLE)
+
     def test_missing_file_is_refused(self):
         with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(ConfigError, "missing"):
             load_project(Path(folder))

@@ -259,8 +259,7 @@ class GoalFirstLaunchTest(unittest.TestCase):
     def test_system_account_without_a_listing_launches_without_selection(self):
         runner = Runner(active(), launch(), ok({}))
         self.assertEqual(self.start(runner, account="system", reselect=True),
-                         {"dispatch": launch_dispatch("k"), "terminal": "t1", "account": "system",
-                          "pane": "p1", "execution_host": None})
+                         {"dispatch": launch_dispatch("k"), "terminal": "t1", "account": "system", "pane": "p1", "execution_host": None})
         self.assertEqual([argv[1:3] for argv in runner.calls],
                          [["account", "list"], ["agent", "launch"], ["terminal", "rename"]])
 
@@ -283,8 +282,7 @@ class GoalFirstLaunchTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("--prompt") + 1], "/goal Do it.")
         self.assertEqual(argv[argv.index("--retry-launch") + 1], OPERATION)
         self.assertEqual(argv[argv.index("--surface") + 1], "terminal")
-        self.assertEqual(started, {"dispatch": launch_dispatch("k"), "terminal": "t1", "account": "active",
-                                   "pane": "p1", "execution_host": None})
+        self.assertEqual(started, {"dispatch": launch_dispatch("k"), "terminal": "t1", "account": "active", "pane": "p1", "execution_host": None})
         self.assertTrue(launched(started["dispatch"]))
 
     def test_only_a_definite_refusal_takes_a_new_key(self):

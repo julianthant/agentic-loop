@@ -4,7 +4,7 @@ from time import time
 from fleet.loop.decide import Action
 from fleet.loop.run import actions
 from fleet.loop.run.actions import AccountHeld, Seat
-from fleet.loop.run.custody import reconcile, worker_start_key
+from fleet.loop.run.custody import reconcile, restart_request_key, worker_start_key
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.seating import dispatch_seat
 from fleet.orca.adapter import OrcaError
@@ -157,7 +157,7 @@ class ReplayBeforePickTest(CustodyCase):
     def test_an_unresolved_restart_replays_its_seat_when_no_fresh_route_is_free(self):
         lease, info = self.incumbent()
         action = Action("restart", 2, "coder", 1, "normal")
-        request = actions.request_key(self.project, action, lease=lease)
+        request = restart_request_key(self.accounts, self.project, action, lease)
         args = (self.accounts, CAP_ONE, self.project, action, info, None, [], [], self.orcas, "mac", self.clock.now)
         self.assertTrue(dispatch_seat(*args, lease).startswith("waiting:"))
         self.accounts.record_check(worker_start_key(request), {

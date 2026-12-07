@@ -5,6 +5,7 @@ import secrets
 from fleet.accounts.pick import pick_seat
 from fleet.loop.run.actions import (Seat, claimed_seat, off_loop_host, request_key, saved_seat, worker_request,
                                     worker_start_key)
+from fleet.loop.run.custody import restart_request_key
 from fleet.store import open_project
 
 
@@ -44,7 +45,7 @@ def dispatch_seat(store, machine, project, action, info, claim, accounts, seats,
         return seat if pick.route is not None else "waiting: the claimed seat: " + "; ".join(pick.wait_reasons)
     override = None
     if action.kind == "restart" and lease is not None:
-        if saved := saved_seat(store, request_key(project, action, lease=lease)):
+        if saved := saved_seat(store, restart_request_key(store, project, action, lease)):
             return saved
         with open_project(project.database) as project_store:
             override = project_store.reroute_route(lease.session.dispatch)

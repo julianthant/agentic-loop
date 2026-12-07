@@ -94,6 +94,35 @@ class ParkedRoundsTest(RoundCase):
         self.assertEqual(self.mails(), [])
         self.assertEqual(len(self.starts()), 1)
 
+    def test_expired_wake_accepts_the_live_completed_mail_receipt(self):
+        self.loop.machine = self.loop.machine | {"park_minutes": {"codex": 1}}
+        self.push()
+        self.runs(run())
+        self.check()
+        self.check()
+        send_mail = self.orca.send_mail
+
+        def lose_response(**fields):
+            send_mail(**fields)
+            raise OrcaError("mail response lost")
+
+        with patch.object(self.orca, "send_mail", side_effect=lose_response):
+            self.check()
+        [mail] = self.mails()
+        self.clock.now += 90
+        receipt = {"state": "completed", "method": "orchestration.send", "receipt": {
+            "message": {"id": "msg_fixture"}, "mutation": {},
+        }}
+        with patch.object(self.orca, "mail_receipt", return_value=receipt) as lookup:
+            self.check()
+        lookup.assert_called_once_with(mail["request"])
+        self.assertEqual([(lease.session, lease.stage) for lease in self.leases()], [(self.original, "Coding")])
+        with open_project(self.project.database) as store:
+            self.assertIsNone(store.parked_coder(1))
+        self.assertEqual(self.mails(), [mail])
+        self.assertFalse(self.closed())
+        self.assertEqual(self.starts(), [])
+
     def test_expired_terminal_is_closed_and_the_round_starts_cold(self):
         self.push()
         self.assertFalse(self.closed())

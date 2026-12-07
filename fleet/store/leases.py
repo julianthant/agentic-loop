@@ -153,13 +153,14 @@ class Lease:
 
 
 class ProjectStore:
-    def __init__(self, connection, clock):
+    def __init__(self, connection, clock, *, accounts=None):
         self._connection = connection
         self._clock = clock
+        self._configured_accounts = accounts
 
     @cached_property
     def _accounts(self):
-        return load_machine()["accounts"]
+        return load_machine()["accounts"] if self._configured_accounts is None else self._configured_accounts
 
     def _account_mismatch(self, account, route):
         if not account:
@@ -173,7 +174,6 @@ class ProjectStore:
 
     @contextmanager
     def owned_lease(self, issue, role, *, dispatch, terminal):
-        """Require the current session in the same transaction as its write."""
         with self._connection:
             self._connection.execute("BEGIN IMMEDIATE")
             row = self._connection.execute(
@@ -273,7 +273,6 @@ class ProjectStore:
             )
 
     def restart_session(self, lease, session):
-        """Transfer a lease only while the worker being replaced still owns it."""
         self._validate_account(session)
         with self._connection:
             result = self._connection.execute(
@@ -286,7 +285,6 @@ class ProjectStore:
             return result.rowcount == 1
 
     def _record_spawned(self, issue, session, owner):
-        # This write is in the same transaction as the spawned lease's open or replacement.
         self._connection.execute(
             """INSERT INTO spawned (issue, dispatch, terminal, host)
             SELECT issue, ?, ?, ? FROM leases WHERE issue = ? AND role = 'coder' AND dispatch = ? AND terminal = ?
@@ -303,7 +301,6 @@ class ProjectStore:
         self._change(issue, role, 'stage = ?, "commit" = ?', (stage, commit))
 
     def raise_restarts(self, issue, role, *, previously):
-        """Advance the observed restart count once, even if the caller retries."""
         self._change(
             issue, role, "restarts = CASE WHEN restarts = ? THEN restarts + 1 ELSE restarts END",
             (previously,),

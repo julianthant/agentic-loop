@@ -1,5 +1,3 @@
-"""The work behind start, restart and prompt; each step is safe to repeat after a crash."""
-
 import hashlib
 import json
 import re
@@ -34,8 +32,8 @@ class Project:
     root: Path
     database: Path
     base_branch: str
-    hosts: dict  # host name to the checkout path Orca uses on that host
-    work_dir: str | None = None  # the project's task-material folder, relative to root
+    hosts: dict
+    work_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -44,14 +42,10 @@ class Seat:
     account: str
     route: str
     tier: str
-    claim: str = ""  # the start's claim token; empty for a restart
+    claim: str = ""
 
 
 def account_tag(account):
-    """A public stand-in for an account name, so the card can name the claimed seat.
-
-    Six hex digits tell a host's few accounts apart but match too many names to confirm a guessed one.
-    """
     return hashlib.sha256(account.encode()).hexdigest()[:6]
 
 
@@ -60,13 +54,11 @@ def claim_text(seat):
 
 
 def read_claim(agent):
-    """Return (token, host, route, account tag) from a card's Agent text written by claim_text, or None."""
     words = (agent or "").split()
     return tuple(words[1:]) if len(words) == 5 and words[0] == "claim" else None
 
 
 def claimed_seat(agent, accounts, tier, limits):
-    """The configured seat an unfinished start claimed, if it still allows sessions."""
     claim = read_claim(agent)
     if claim is None:
         return None
@@ -77,16 +69,10 @@ def claimed_seat(agent, accounts, tier, limits):
             if zero_sessions(limits.get(account.key.account, {}), route):
                 return None
             return Seat(host, account.key.account, route, tier, token)
-    return None  # the claimed account is gone from the configuration: claim again
+    return None
 
 
 def request_key(project, action, *, claim=None, lease=None):
-    """Orca replays a worker start for a repeated key, so a rerun after a crash finds the first worker.
-
-    A start is keyed by its claim and a restart by its lease's start time and attempt, so a ticket that
-    returns to Todo, or a new lease life, never replays an earlier, finished worker. A definite refusal
-    of this key is counted apart, in worker_request, so the next attempt is a new Orca request.
-    """
     life = f"claim-{claim}" if action.kind == "start" else f"{lease.started_at!r}:{action.attempt}"
     return f"fleet:{project.repository}#{action.issue}:{action.role}:{life}"
 
@@ -96,10 +82,6 @@ def _refusal_kind(request):
 
 
 def worker_request(accounts, request):
-    """The Orca request for this attempt. A recorded refusal takes the next key; otherwise this key.
-
-    An unknown outcome records nothing, so the next attempt joins the same request.
-    """
     count = (accounts.check_state(_refusal_kind(request))["result"] or {}).get("count") or 0
     return request if not count else f"{request}:retry:{count}"
 
@@ -116,14 +98,12 @@ def note_worker_refusal(accounts, request):
 
 
 def off_loop_host(host, agent, machine):
-    """A goal-first agent off the loop host could not mail its questions to the loop's Run, which lives there."""
     return agent in machine.get("goal_first", ()) and host != machine["accounts"].get("local_host", "local")
 
 
 def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title, request, excluded_models=()):
     current = getattr(orca, "coordinator", None)
     if current:
-        # The terminal is the loop tab recorded now, not the one saved on an earlier request.
         orca.coordinator = coordinator(accounts) or current
     for attempt in range(2):
         session, seat = launch_attempt(orca, accounts, machine, seat, run=run, worktree=worktree, brief=brief,
@@ -150,7 +130,6 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
     if model in excluded_models:
         raise OrcaError(f"reserved worker route {seat.route} uses a model that held the coder lease")
     if saved:
-        # A retry replays the saved attempt's way of starting and its prompt, whatever the config or ticket now say.
         goal_first, operation, prompt = "operation" in saved, saved.get("operation"), saved.get("brief", brief)
     else:
         prompt = brief
@@ -167,14 +146,12 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
 
     def reserve():
         nonlocal reserved_here
-        # Orca's request key can replay a worker after usage and the picker's preferred account have changed.
         prior = accounts.check_state(key)["result"]
         if prior is None:
             if any(row.key == account_key(seat) and row.reason == SIGN_IN_REQUIRED for row in accounts.list_accounts()):
                 raise SignInRefused(SIGN_IN_REQUIRED)
             accounts.record_check(key, intent | {"checked_at": time()})
         elif {name: value for name, value in prior.items() if name not in ("checked_at", "execution_host")} != intent:
-            # Another caller won the reservation, perhaps with the other way of starting; the retry replays it.
             raise OrcaError("this worker request already reserved a different seat or way of starting; retry it")
         reserved_here = True
 
@@ -191,7 +168,6 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         )
     except OrcaError as error:
         if error.refused and not reserved_here and accounts.check_state(key)["result"] is not None:
-            # Account selection failed before we could reconcile an outstanding request.
             error.refused = False
         if error.refused:
             note_worker_refusal(accounts, request)
@@ -207,14 +183,12 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
 
 
 def refuse_misrouted(orca, accounts, request, started, record):
-    """Stop a worker whose agent runs on another account than its lease, and count the start as refused."""
     orca.stop_worker(started["dispatch"], terminal=started["terminal"])
     note_worker_refusal(accounts, request)
     accounts.record_check(f"account_mismatch:{started['dispatch']}", record | {"checked_at": time()})
 
 
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None):
-    """Ensure the worktree and start one coder under the request key; return its session."""
     path = orca.ensure_worktree(repo=project.hosts[seat.host], branch=info.branch,
                                 base=project.base_branch)
     remote = seat.host != machine["accounts"].get("local_host", "local")
@@ -227,8 +201,6 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
 
 
 def start(tracking, orca, accounts, project, info, seat, action, *, run, machine):
-    # The claim is the card's Agent text naming the claim token and seat; Status leaves Todo only after the
-    # lease opens, so a crash in between reruns this start on the same seat and Orca request key.
     tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
     tracking.write_card(project.repository, action.issue, "stage", "Coding")
     remote = seat.host != machine["accounts"].get("local_host", "local")
@@ -236,11 +208,10 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
         session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, claim=seat.claim),
                                run=run, machine=machine, tracking_url=tracking.url if remote else None)
     except OrcaError as error:
-        # A start that made no worker leaves no claim: the next check picks a seat afresh, never this one blindly.
         if error.refused or isinstance(error, SignInRefused):
             tracking.write_card(project.repository, action.issue, "agent", None)
         raise
-    with open_project(project.database) as store:
+    with open_project(project.database, accounts=machine["accounts"]) as store:
         try:
             store.open_lease(action.issue, "coder", repository=project.repository, stage="Coding",
                              session=session)
@@ -250,16 +221,11 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
 
 
 def write_lease_card(tracking, project, issue, route):
-    """Show the lease's route and In Progress; the loop repeats it while a leased ticket's card is in Todo."""
     tracking.write_card(project.repository, issue, "agent", route)
     tracking.write_card(project.repository, issue, "status", "In Progress")
 
 
 def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now=time, tracking_url=None):
-    """Read the dead screen once, hold a limited account, then start a fresh coder in the same worktree.
-
-    old_orca is None when the dead session's host is down: its screen cannot be read nor its worker stopped.
-    """
     old = lease.session
     stopped = screen_stop(old_orca, lease) if old_orca is not None else None
     if stopped == SIGN_IN_REQUIRED:
@@ -270,14 +236,13 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
         for account in accounts.list_accounts():
             if (account.key.host, account.key.agent, account.key.account) == (
                     old.host, old.route.split("/")[0], old.account):
-                # shortcut: holds one hour; read the reset time from the screen when providers print one reliably.
                 hold_for_quota(accounts, account.key, resets_at=now() + QUOTA_HOLD)
                 if (seat.host, seat.account, seat.route.split("/")[0]) == (
                         account.key.host, account.key.account, account.key.agent):
                     raise RuntimeError("the chosen account just reached its limit; the retry picks another")
     session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, lease=lease),
                            run=run, machine=machine, tracking_url=tracking_url)
-    with open_project(project.database) as store:
+    with open_project(project.database, accounts=machine["accounts"]) as store:
         transferred = store.restart_session(lease, session)
         already_accepted = not transferred and any(
             row.issue == lease.issue and row.role == lease.role and row.session == session for row in store.list_leases()
@@ -289,15 +254,14 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
         try:
             old_orca.stop_worker(old.dispatch, terminal=old.terminal)
         except OrcaError:
-            pass  # The replacement lease retains the old terminal for close-spawned.
+            pass
     return session
 
 
 def screen_stop(orca, lease):
-    """Read the lease's last provider error, if the screen is available."""
     try:
         screen = "\n".join(orca.read_tail(lease.session.terminal, lines=LIMIT_LINES))
-    except Exception:  # an unreadable screen supplies no provider error
+    except Exception:
         return None
     if sign_in_refused(screen, screen=True):
         return SIGN_IN_REQUIRED
@@ -320,7 +284,6 @@ def switch_reason(orca, store, lease, account, now, *, dead):
 
 
 def pr_mid_merge(repository, branch):
-    """True while the branch's PR has a merge queued, or when gh cannot say; a half-finished merge is never cut."""
     try:
         done = gh(["pr", "view", branch, "-R", repository, "--json", "state,autoMergeRequest"], None)
         view = json.loads(done.stdout)
@@ -330,11 +293,9 @@ def pr_mid_merge(repository, branch):
 
 
 def record_switch(accounts, project, lease, reason, seat, now, *, local):
-    """Record an account switch on the lease's check record and in the ticket's progress file, before the restart."""
     accounts.record_check(f"switch:{project.repository}#{lease.issue}", {
         "checked_at": now, "from": lease.session.account, "reason": reason, "to": seat.account, "route": seat.route})
     progress = project.root / "roadmap" / "tickets" / str(lease.issue) / "progress.md"
-    # shortcut: a remote host's progress file is not reachable from here; the check record above still names the switch.
     if local and progress.parent.is_dir():
         with progress.open("a", encoding="utf-8") as file:
             file.write(f"\n- Account switch: {lease.session.account} -> {seat.account} ({reason}); "
@@ -361,7 +322,6 @@ def tell_to_resume(orca, lease):
 
 
 def tell_to_write_handoff(orca, lease, reason):
-    # Relative to FLEET_PROJECT, which the brief sets to the root the restart brief reads from on either host.
     orca.send_text(lease.session.terminal, (
         f"Account near its limit ({reason}): write your handoff with /handoff to "
         f"{handoff_path('', lease.issue, lease.role)} in your FLEET_PROJECT folder now, then keep working until the "

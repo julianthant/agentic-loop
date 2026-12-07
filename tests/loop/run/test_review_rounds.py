@@ -150,7 +150,9 @@ class ReviewRoundsTest(ReviewCase):
         orca.return_value.send_text.assert_not_called()
         self.assertEqual([tuple(row) for row in self.recorded()], [(SHA, "FIX", FINDING)])
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
-        self.assertEqual([lease.role for lease in self.leases()], [])
+        self.assertEqual([(lease.role, lease.stage) for lease in self.leases()], [("reviewer", "Verdict")])
+        self.check()
+        self.assertEqual((self.leases(), self.coders()), ([], []))
 
     def test_repeated_verdict_for_the_same_sha_records_and_routes_once(self):
         self.green()

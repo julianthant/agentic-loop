@@ -9,7 +9,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, rounds, tells
+from fleet.loop.run import actions, reviews, rounds, tells
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
@@ -247,6 +247,7 @@ class Loop:
         if self.paused:
             return [], flags
         rounds.watch_pending(self, project, pending)
+        reviews.settle_verdicts(self, project, leases)
         leases_by_key = {(lease.issue, lease.role): lease for lease in leases}
         records = []
         for lease in leases:

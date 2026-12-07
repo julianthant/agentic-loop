@@ -1,16 +1,19 @@
-"""Seat and start the reviewer for a green round head."""
+"""Seat and start the reviewer for a green round head, and retire it once its verdict is recorded."""
+
+from functools import partial
 
 from fleet.accounts.pick import pick_seat
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.run import actions, rounds
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import reviewer_brief
-from fleet.loop.run.custody import stop_reserved_worker
+from fleet.loop.run.custody import stop_confirmed, stop_reserved_worker
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
 from fleet.orca.worker_environment import lease_environment
 from fleet.store import open_project
+from fleet.store.tickets import VERDICT_STAGE
 
 
 def author_models(state):
@@ -65,3 +68,19 @@ def start(loop, project, info, seat, action, state):
     if not owned:
         stop_reserved_worker(orca, loop.accounts, request, session.dispatch, session.terminal)
         raise OrcaError("the ticket changed before the reviewer could be leased")
+
+
+def settle_verdicts(loop, project, leases):
+    down = loop._down()
+    for lease in leases:
+        if lease.role == "reviewer" and lease.stage == VERDICT_STAGE and lease.session.host in loop.orcas \
+                and lease.session.host not in down:
+            loop.jobs.submit((project.repository, "verdict stop", lease.issue, "reviewer", lease.session.dispatch),
+                             partial(finish, loop, project, lease))
+
+
+def finish(loop, project, lease):
+    session = lease.session
+    if stop_confirmed(loop.orcas[session.host], loop.accounts, session.dispatch, session.terminal):
+        with open_project(project.database) as store:
+            store.finish_verdict(lease.issue, session)

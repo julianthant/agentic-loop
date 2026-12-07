@@ -75,6 +75,9 @@ class TicketRound:
         return self.repository, self.issue
 
 
+VERDICT_STAGE = "Verdict"
+
+
 class RoundConflict(StoreError):
     pass
 
@@ -194,7 +197,7 @@ class TicketRounds:
 
     def record_verdict(self, repo, issue, verdict, commit, findings, *, dispatch, terminal, log, head=None):
         with self._transaction(immediate=True):
-            lease = self._connection.execute('SELECT dispatch, terminal, "commit" FROM leases WHERE issue = ? '
+            lease = self._connection.execute('SELECT dispatch, terminal, stage, "commit" FROM leases WHERE issue = ? '
                                              "AND role = 'reviewer'", (issue,)).fetchone()
             owned = lease is not None and (lease["dispatch"], lease["terminal"]) == (dispatch, terminal)
             stored = self.recorded_verdict(repo, issue, commit)
@@ -208,9 +211,19 @@ class TicketRounds:
                                          (repo, issue, commit, verdict, findings, self._clock()))
             reviewed = owned and lease["commit"] == commit
             routed = reviewed and head in (None, commit) and self._route_verdict(repo, issue, commit, stored)
-            if reviewed:
-                self.delete_lease(issue, "reviewer", log=log)
+            if reviewed and lease["stage"] != VERDICT_STAGE:
+                self.set_stage(issue, "reviewer", VERDICT_STAGE, commit)
+                session = next(row.session for row in self.list_leases() if row.issue == issue and row.role == "reviewer")
+                self._write_event(issue, "reviewer", session, log)
             return {"verdict": stored[0], "routed": routed}
+
+    def finish_verdict(self, issue, session):
+        with self._transaction(immediate=True):
+            lease = self._connection.execute("SELECT stage, dispatch, terminal FROM leases WHERE issue = ? "
+                                             "AND role = 'reviewer'", (issue,)).fetchone()
+            if lease and lease["stage"] == VERDICT_STAGE and (lease["dispatch"], lease["terminal"]) == (
+                    session.dispatch, session.terminal):
+                self.delete_lease(issue, "reviewer", session=session, log=("ended", "verdict delivered"))
 
     def forget_ticket_round(self, repo, issue):
         with self._transaction(immediate=True):

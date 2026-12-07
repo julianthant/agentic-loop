@@ -108,7 +108,7 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
   `fleet escalate` hands the same worktree to a hard coder, who continues from the progress file
   and Diagnosis history. A hard coder keeps the ticket and raises a decision for the orchestrator.
 - `fleet verdict PUSH|FIX --body-file <file>` (reviewer) posts `REVIEW VERDICT: <verdict> <sha>`
-  with a `Tier:` line and findings, records them, deletes the reviewer lease and closes its terminal.
+  with a `Tier:` line and findings, records them and closes its terminal; the loop deletes the lease after the stop.
   It texts only a coder that still holds its lease; the loop routes the rest (docs/rounds.md). `fleet verdict DIAGNOSIS --round <k> --body-file <file>`
   posts `Diagnosis: round <k>` with the cause, fix plan and tests that must fail first. The advisor uses
   the round from its request. Fleet tells the coder once per round and keeps the advisor lease for follow-ups.

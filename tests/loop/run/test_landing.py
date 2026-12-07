@@ -135,6 +135,19 @@ class LandingTest(ReviewCase):
         self.assertEqual(self.remote_sha(), self.reviewed)
         self.assertEqual(self.created, 0)
 
+    def test_landing_conflict_wakes_parked_coder_with_conflicting_paths(self):
+        original = self.make_parkable()
+        self.conflict()
+        self.approve()
+        for _ in range(2):
+            self.check()
+        [mail] = [fields for verb, fields in self.orcas["mac"].calls if verb == "send_mail"]
+        self.assertEqual(mail["to"], original.terminal)
+        self.assertIn("shared.txt", mail["body"])
+        self.assertIn("Merge base", mail["body"])
+        self.assertEqual([lease.session for lease in self.leases()], [original])
+        self.assertEqual(self.coders(), [])
+
     def test_allowed_path_only_resolution_carries_push(self):
         self.conflict()
         self.allow_resolution()

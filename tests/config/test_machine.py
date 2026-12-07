@@ -36,6 +36,14 @@ class MachineConfigTest(unittest.TestCase):
         self.assertEqual(config["accounts"], {})
         self.assertEqual(config["limits"], {})
 
+    def test_park_windows_default_and_can_be_overridden_per_agent(self):
+        self.assertEqual(self.load()["park_minutes"], {"claude": 55, "codex": 1380})
+        self.assertEqual(self.load("[loop.park_minutes]\nclaude = 0\n")["park_minutes"],
+                         {"claude": 0, "codex": 1380})
+        for invalid in ("claude = -1", "codex = true", "unknown = 5"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "loop.park_minutes"):
+                self.load(f"[loop.park_minutes]\n{invalid}\n")
+
     def test_example_overrides_only_what_it_names(self):
         config = self.load(EXAMPLE)
         self.assertEqual(config["tiers"]["normal"], ["codex/gpt-6.2-sol/medium", "claude/claude-sonnet-5-5/medium"])

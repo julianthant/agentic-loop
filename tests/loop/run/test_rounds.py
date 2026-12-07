@@ -5,6 +5,7 @@ from threading import Thread
 from unittest.mock import patch
 
 from fleet.cli import main
+from fleet.cli.track import api
 from fleet.github.checkout import git
 from fleet.loop.run.inputs import TrackingClient, TrackingError
 from fleet.orca import OrcaError
@@ -64,6 +65,25 @@ class RoundCase(LoopCase):
             if worker["dispatchId"] == dispatch and worker["state"] == "ready":
                 return {"projection": {"liveness": {"verdict": "live"}}}
         raise OrcaError("worker-show failed", "dispatch_not_found")
+
+    def make_parkable(self, tokens=10_000):
+        original = self.leases()[0].session
+        orca = self.orcas["mac"]
+
+        def status(dispatch, *, terminal=None):
+            if dispatch == original.dispatch and ("close_terminal", {"terminal": original.terminal}) not in orca.calls:
+                return {"projection": {"liveness": {"verdict": "live"}}}
+            return self.worker_state(dispatch, terminal=terminal)
+
+        orca.worker_state.side_effect = status
+        self.report_context(original, tokens)
+        return original
+
+    def report_context(self, session, tokens):
+        with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
+            api("leases", {"action": "update", "role": "coder", "dispatch": session.dispatch, "terminal": session.terminal,
+                           "event": {"kind": "prompt", "model": session.route.split("/")[1],
+                                     "session_id": "provider-session", "context_tokens": tokens}}, repo=REPO, number=1)
 
     def ci_errors(self, repo, sha, cursor=None):
         self.reports.append((repo, sha))

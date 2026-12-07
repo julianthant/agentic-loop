@@ -2,7 +2,6 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from fleet.orca import OrcaError
-from fleet.store import open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
 from .support import REPO, row
@@ -13,20 +12,7 @@ class ParkedRoundsTest(RoundCase):
     def setUp(self):
         super().setUp()
         self.orca = self.orcas["mac"]
-        self.original = self.leases()[0].session
-        self.report_context(10_000)
-        self.orca.worker_state.side_effect = self.parked_worker_state
-
-    def parked_worker_state(self, dispatch, *, terminal=None):
-        if dispatch == self.original.dispatch:
-            return {"projection": {"liveness": {"verdict": "live"}}}
-        return self.worker_state(dispatch, terminal=terminal)
-
-    def report_context(self, tokens):
-        with open_project(self.project.database) as store:
-            store.update_lease(1, "coder", dispatch=self.original.dispatch, terminal=self.original.terminal,
-                               event={"kind": "prompt", "model": self.original.route.split("/")[1],
-                                      "session_id": "provider-session", "context_tokens": tokens})
+        self.original = self.make_parkable()
 
     def mails(self):
         return [fields for verb, fields in self.orca.calls if verb == "send_mail"]
@@ -100,7 +86,7 @@ class ParkedRoundsTest(RoundCase):
 
 
     def test_context_at_handoff_threshold_starts_cold(self):
-        self.report_context(350_000)
+        self.report_context(self.original, 350_000)
         self.push()
         self.runs(run())
         for _ in range(4):

@@ -92,6 +92,19 @@ class ReviewRoundsTest(ReviewCase):
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds, len(self.reviewers())), ("coding", 1, 1))
         self.assertEqual([lease.role for lease in self.leases()], ["coder"])
 
+    def test_fix_wakes_parked_coder_with_the_findings(self):
+        original = self.make_parkable()
+        self.green()
+        self.assertTrue(self.verdict("FIX")["accepted"])
+        for _ in range(5):
+            self.check()
+        [mail] = [fields for verb, fields in self.orcas["mac"].calls if verb == "send_mail"]
+        self.assertEqual(mail["to"], original.terminal)
+        self.assertIn(FINDING, mail["body"])
+        self.assertIn("Address the review findings", mail["body"])
+        self.assertEqual([lease.session for lease in self.leases()], [original])
+        self.assertEqual(self.coders(), [])
+
     def test_push_sets_push_and_starts_nothing(self):
         self.green()
         self.assertTrue(self.verdict("PUSH")["accepted"])

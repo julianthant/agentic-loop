@@ -1,6 +1,5 @@
 import unittest
 from collections import Counter
-from itertools import product
 
 from fleet.accounts.pick import pick_seat
 from fleet.store import Lease, LeaseSession
@@ -136,21 +135,21 @@ class BalanceTests(unittest.TestCase):
                          now=NOW, limits=offer_limits({"gpt": 5, "o4": 1}, 5, True, (1, 3), 3))
         self.assertEqual(pick.route, CLAUDE)
 
-    def test_free_seats_match_what_admission_fits_across_a_grid_of_rules(self):
-        for caps, capacity, tripped, stop, weights in product(
-                (6, {"gpt": 3, "o4": 1}), (None, 5), ((), ("one",), ("one", "two")), (False, True), ((1, 1), (1, 3))):
-            readings = [reading(host, 60 if host in tripped else 0, 95 if stop and host == "two" else 0)
-                        for host in ("one", "two")]
-            fits = admitted(readings, offer_limits(caps, capacity, stop, weights, 0))
-            if not fits:
-                continue
-            for claude_free, expected in ((fits, "codex"), (fits + 1, "claude")):
-                limits = offer_limits(caps, capacity, stop, weights, claude_free + 1)
-                with self.subTest(caps=caps, capacity=capacity, tripped=tripped, stop=stop, weights=weights,
-                                  claude_free=claude_free):
-                    pick = pick_seat("hard", "backend", "coder", {"hard": [LIGHT, HEAVY, CLAUDE]},
-                                     [*readings, account("l", "claude")], OFFER_LEASES, now=NOW, limits=limits)
-                    self.assertEqual(pick.route.split("/")[0], expected)
+    def test_free_seats_stop_at_eight_grants(self):
+        tiers = {"hard": [CLAUDE, CODEX]}
+        accounts = [account("c", "codex"), account("l", "claude")]
+        limits = {"c": {"sessions": 10}, "l": {"sessions": 9}}
+        leases = [live(1, "host", "c", CODEX), live(2, "host", "l", CLAUDE)]
+        pick = pick_seat("hard", "backend", "coder", tiers, accounts, leases, now=NOW, limits=limits)
+        self.assertEqual(pick.route, CLAUDE)
+
+    def test_free_seats_stop_at_the_first_refused_admission(self):
+        tiers = {"hard": [CLAUDE, CODEX]}
+        accounts = [account("c", "codex"), account("l", "claude")]
+        limits = {"c": {"sessions": 8, "capacity": 4, "weights": {"example-sol/high": 2}}, "l": {"sessions": 4}}
+        leases = [live(1, "host", "c", CODEX), live(2, "host", "l", CLAUDE)]
+        pick = pick_seat("hard", "backend", "coder", tiers, accounts, leases, now=NOW, limits=limits)
+        self.assertEqual(pick.route, CLAUDE)
 
 
 LIGHT, HEAVY, OTHER = "codex/gpt-light/high", "codex/gpt-heavy/high", "codex/o4-example/high"
@@ -172,18 +171,3 @@ def offer_limits(caps, capacity, stop, weights, claude_sessions):
         rule["model_stop"] = {"gpt-light": {"weekly": 90}}
     return {"c": rule, "l": {"sessions": claude_sessions}}
 
-
-def admitted(readings, limits):
-    known = {}
-
-    def deepest(routes):
-        if routes not in known:
-            leases = [OFFER_LEASES[0], *(live(10 + index, "one", "c", route) for index, route in enumerate(routes))]
-            known[routes] = max((1 + deepest(tuple(sorted((*routes, pick.route))))
-                                 for route in (LIGHT, HEAVY) for host in ("one", "two")
-                                 if (pick := pick_seat("hard", "backend", "coder", {}, readings, leases, now=NOW,
-                                                       limits=limits, override=route, host=host)).route),
-                                default=0)
-        return known[routes]
-
-    return deepest(())

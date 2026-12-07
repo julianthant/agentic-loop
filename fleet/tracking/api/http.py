@@ -27,7 +27,7 @@ from .test_slots import write_test_slot
 JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
 PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", "ci-errors", "artifact", *JOB_READS}
 QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha", "cursor"},
-           "artifacts": {"repo", "number", "name"}}
+           "artifacts": {"repo", "number", "name"}, "events": {"since", "limit"}}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slots"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
 
@@ -206,7 +206,13 @@ def make_server(address, tracking, *, token=None, host_names=()):
 
         def read(self, route, repo, params):
             raw_number = params.get("number")
-            if route == "events" and repo is None and raw_number is None:
+            if route == "events" and params:
+                since = params.get("since")
+                if since is not None and not re.fullmatch(r"0|[1-9][0-9]{0,17}", since):
+                    raise APIError(400, "Since must be a nonnegative integer")
+                limit = issue_number(params["limit"], "Limit") if "limit" in params else None
+                return self.send_json(tracking.event_page(since and int(since), limit))
+            if route == "events":
                 return self.stream()
             if route == "artifact" and repo:
                 tracking.project(repo)

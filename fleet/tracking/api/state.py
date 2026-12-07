@@ -7,6 +7,7 @@ from fleet.config.machine import WSL_HOST
 from fleet.github.cards import CARD_FIELDS, CardFieldError
 from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
+from fleet.store.events import PAGE_LIMIT, EventLog
 from fleet.store.seats import serve as serve_projects
 
 from .cards import Cards
@@ -48,6 +49,7 @@ class Tracking:
         self.card_writer = card_writer
         self.accounts = AccountsStore(accounts_database) if accounts_database is not None else None
         self.decisions = DecisionsStore(accounts_database) if accounts_database is not None else None
+        self.event_log = EventLog(accounts_database) if accounts_database is not None else None
 
     def register_projects(self):
         if self.accounts is not None:
@@ -188,6 +190,22 @@ class Tracking:
             return {"last_checked_at": self.accounts.last_checked_at(),
                     "usage": [asdict(row) for row in self.accounts.list_accounts() if row.key.host != WSL_HOST]}
         return self.accounts.check_state(kind)
+
+    def drain_events(self, now=None):
+        if self.event_log is None:
+            return
+        for repo, project in self.projects.items():
+            for event in self.event_log.drain(project.database, repo, time() if now is None else now):
+                self.events.publish("event", {"repository": repo, "data": event})
+
+    def event_page(self, since, limit):
+        if self.event_log is None:
+            raise APIError(503, "Event log unavailable")
+        if limit is None:
+            limit = 100
+        if not 0 < limit <= PAGE_LIMIT:
+            raise APIError(400, f"Expected a limit from 1 to {PAGE_LIMIT}")
+        return self.event_log.page(since, limit)
 
     def decision_list(self):
         return [] if self.decisions is None else [asdict(row) for row in self.decisions.list_decisions()]

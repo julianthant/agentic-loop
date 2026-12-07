@@ -1,0 +1,85 @@
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fleet.cli import main
+
+REPO = "team/project"
+BRANCH = "task/review/retry"
+SHA = "a" * 40
+RUN = {"id": 31, "head_sha": SHA, "head_branch": BRANCH, "path": ".github/workflows/ci.yml",
+       "head_repository": {"full_name": REPO}, "run_number": 13, "run_attempt": 1,
+       "status": "completed", "conclusion": "failure"}
+LEASE = {"role": "coder", "session": {"dispatch": "ctx_coder", "terminal": "term_coder"}}
+REASON = "team/project#42"
+
+
+class RerunTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        self.project = {"repository": REPO, "task_ci_workflow": "ci.yml"}
+        self.issue = {"body": f"Branch: `{BRANCH}`", "state": "open", "leases": [LEASE], "comments": []}
+        self.run_row = dict(RUN)
+        self.reruns = []
+
+    def tracking(self, request, timeout):
+        route = request.full_url.split("/api/", 1)[1].split("?", 1)[0]
+        result = {
+            "projects": [self.project],
+            "issues": {"stale": False, "data": self.issue},
+            "heads": {"stale": False, "data": {BRANCH: SHA}},
+            "runs": {"stale": False, "data": {"31": self.run_row}},
+        }[route]
+        return io.BytesIO(json.dumps(result).encode())
+
+    def github(self, argv, **kwargs):
+        method, path = argv[3:5]
+        result = {}
+        if method == "GET" and path == f"repos/{REPO}/actions/runs/31":
+            result = self.run_row
+        elif method == "POST" and path == f"repos/{REPO}/issues/14/comments":
+            body = json.loads(kwargs["input"])["body"]
+            self.issue["comments"].append({"body": body, "author_association": "OWNER"})
+            result = {"html_url": "https://github.com/team/project/issues/14#issuecomment-1"}
+        elif method == "POST" and path == f"repos/{REPO}/actions/runs/31/rerun-failed-jobs":
+            self.reruns.append(path)
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        else:
+            self.fail(f"unexpected GitHub request: {argv}")
+        return SimpleNamespace(returncode=0, stdout=json.dumps(result).encode(), stderr=b"")
+
+    def invoke(self):
+        env = {"FLEET_API_URL": "http://tracking.test", "FLEET_REPO": REPO, "FLEET_ISSUE": "14",
+               "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": "ctx_coder", "ORCA_TERMINAL_HANDLE": "term_coder"}
+        out = io.StringIO()
+        with (patch.dict(os.environ, env, clear=True), patch("fleet.cli.track.urlopen", self.tracking),
+              patch("fleet.github.client.subprocess.run", self.github),
+              patch("fleet.orca.custody.Path.home", return_value=self.home),
+              redirect_stdout(out), redirect_stderr(out)):
+            try:
+                code = main(["ci", "rerun", SHA, "--reason", REASON])
+            except SystemExit as error:
+                code = error.code
+        return code, out.getvalue()
+
+    def test_reruns_only_failed_jobs_once_and_logs_reason_on_ticket(self):
+        code, output = self.invoke()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.reruns, [f"repos/{REPO}/actions/runs/31/rerun-failed-jobs"])
+        self.assertEqual(len(self.issue["comments"]), 1)
+        self.assertIn(REASON, self.issue["comments"][0]["body"])
+        self.assertIn(SHA, self.issue["comments"][0]["body"])
+
+        code, output = self.invoke()
+        self.assertEqual(code, 1, output)
+        self.assertIn("already", output)
+        self.assertEqual(len(self.reruns), 1)
+        self.assertEqual(len(self.issue["comments"]), 1)

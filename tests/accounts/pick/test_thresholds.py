@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 
 from fleet.accounts.pick import extra_sessions, pick_seat
 from fleet.store.accounts import AccountKey, AccountUsage, UsageWindow
@@ -75,6 +76,16 @@ class StopAndWeightTests(unittest.TestCase):
         self.assertEqual(full.wait_reasons, (f"{SOL_HIGH}: plus: capacity 4 used",))
         self.assertEqual(choose(accounts, [lease(1, "plus", SOL_HIGH), lease(2, "plus")], limits, "high").route,
                          None)
+
+
+    def test_a_reviewer_holds_its_seat_until_its_active_tool_deadline(self):
+        accounts = [account("plus"), account("pro", "claude")]
+        limits = {"plus": {"sessions": 1}}
+        reviewer = lease(1, "plus", age=950, role="reviewer")
+        active = replace(reviewer, harness={"turn": {"phase": "generating", "at": 50, "tools": {"tool": NOW + 1}}})
+        expired = replace(reviewer, harness={"turn": {"phase": "generating", "at": 50, "tools": {"tool": NOW}}})
+        self.assertEqual(choose(accounts, [active], limits).route, SONNET)
+        self.assertEqual(choose(accounts, [expired], limits).route, SOL)
 
 
 class ExtraSessionTests(unittest.TestCase):

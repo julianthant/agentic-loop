@@ -128,6 +128,25 @@ class TrackingHTTPTest(TestCase):
         self.assertEqual(self.request(issue_url)[1]["data"]["card"]["stage"], {"name": "Done"})
         self.assertEqual(self.card_writes, [("card", "stage", "Coding")])
 
+    def test_an_issue_lists_coder_sessions_and_a_reviewer_row_keeps_its_wire_fields(self):
+        url = "/api/leases?repo=team/project&number=7"
+        coder = {key: f"coder-{key}" for key in ("dispatch", "terminal", "host", "account", "route", "tier")}
+        reviewer = {key: f"reviewer-{key}" for key in ("dispatch", "terminal", "host", "account", "route", "tier")}
+        self.assertEqual(self.request(url, {"role": "coder", "action": "open", "stage": "Coding", "session": coder})[0],
+                         200)
+        status, row = self.request(url, {"role": "reviewer", "action": "open", "stage": "Reviewing",
+                                         "session": reviewer, "commit": "a" * 40, "author_route": "coder-route"})
+        self.assertEqual(status, 200)
+        refused = self.request(url, {"role": "coder", "action": "stage", "stage": "Coding",
+                                     "author_route": "coder-route", "dispatch": "coder-dispatch",
+                                     "terminal": "coder-terminal"})[0]
+
+        issue = self.request("/api/issues?repo=team/project&number=7")[1]["data"]
+
+        self.assertEqual(refused, 400)
+        self.assertNotIn("author_route", row)
+        self.assertEqual([entry["route"] for entry in issue["coder_sessions"]], ["coder-route"])
+
     def test_lease_updates_require_the_current_session_and_survive_a_new_reader(self):
         url = "/api/leases?repo=team/project&number=7"
         session = {key: f"sample-{key}" for key in ("dispatch", "terminal", "host", "account", "route", "tier")}

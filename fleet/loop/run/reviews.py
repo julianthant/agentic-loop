@@ -211,24 +211,43 @@ def has_verdict(store, state, fresh):
                 or legacy_verdicts(trusted(fresh.get("comments") or []), state.head_sha))
 
 
-def settle_verdicts(loop, project, leases):
+def settle_verdicts(loop, project, leases, states, pending, fresh_reviews, seats):
+    rounds.watch_pending(loop, project, pending)
+    down = loop._down()
+    ci = {state.issue for state in pending if state.state == "ci_pending"
+          and state.host in loop.orcas and state.host not in down}
     leased = {lease.issue for lease in leases}
     with open_project(project.database) as store:
         starting = store.starting_reviews(project.repository)
-        waiting = [state for state in store.ticket_rounds(project.repository).values()
-                   if state.state in PUBLISHING and state.issue not in leased]
     for issue, attempt in starting:
         loop.jobs.submit((project.repository, "review", issue, "reviewer", attempt),
                          partial(reconcile_start, loop, project, issue))
-    for state in waiting:
+    for state in states:
+        if state.state not in PUBLISHING or state.issue in leased:
+            continue
+        record, dispatch = fresh_reviews.get(state.issue, (None, None))
         loop.jobs.submit((project.repository, "verdict", state.issue, "reviewer", state.head_sha),
-                         partial(rounds.reconcile_round, loop, project, state))
-    down = loop._down()
+                         partial(advance_unleased, loop, project, state, state.issue in ci, dispatch, seats),
+                         report=record)
     for lease in leases:
         if lease.role == "reviewer" and lease.stage == VERDICT_STAGE and lease.session.host in loop.orcas \
                 and lease.session.host not in down:
             loop.jobs.submit((project.repository, "verdict stop", lease.issue, "reviewer", lease.session.dispatch),
                              partial(finish, loop, project, lease))
+
+
+def advance_unleased(loop, project, state, watch_ci, dispatch, seats):
+    outcome = rounds.reconcile_round(loop, project, state, watch_ci)
+    if dispatch is None or outcome != "none":
+        return
+    # Other tickets can finish reading while this check still assigns seats.
+    with loop._seat_lock:
+        if loop._seats is not seats:
+            return
+        with open_project(project.database) as store:
+            if not store.match_unleased_round(state):
+                return
+        return dispatch()
 
 
 def finish(loop, project, lease):

@@ -2,21 +2,22 @@ import ast
 from itertools import product
 from pathlib import Path
 from threading import Event, get_ident
-from time import monotonic, sleep
 from unittest.mock import patch
 
 from fleet.github.client import GitHubError
-from fleet.loop.run import reviews, rounds, settlement
+from fleet.loop.run import reviews, settlement
 from fleet.loop.run.inputs import TrackingError
 from fleet.orca import OrcaError
 from fleet.store import LeaseSession, open_project
 
-from .support import REPO
+from .support import REPO, row
 from .test_review_rounds import FINDING, OTHER
 from .test_rounds import SHA, run
 from .test_verdict_settlement import NEXT, READY, URL, VerdictCase, trusted
 
 ROOT = Path(__file__).resolve().parents[3]
+FIX = f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}"
+DIFFERENT_FIX = f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n1. Another finding."
 
 
 class VerdictReconciliationTest(VerdictCase):
@@ -111,7 +112,106 @@ class VerdictReconciliationTest(VerdictCase):
         self.publication_read_alone_sees(READY)
 
     def test_other_findings_seen_only_by_the_publication_read_hold_in_the_same_check(self):
-        self.publication_read_alone_sees(f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n1. Another finding.")
+        self.publication_read_alone_sees(DIFFERENT_FIX)
+
+    def conflict_during_post(self, conflict):
+        self.handed_off_green()
+        self.assertEqual(self.cli("FIX", self.open_legacy_reviewer())[0], 0)
+
+        def publish(repo, number, body):
+            self.thread.append(trusted(conflict))
+            return self.post(repo, number, body)
+
+        read = self.tracking.fresh_issue
+        with patch.object(self.tracking, "fresh_issue", side_effect=lambda *args: {**read(*args),
+                          "comments": list(self.thread)}), patch.object(self.comment, "side_effect", publish):
+            self.check()
+        self.comment.assert_called_once()
+        self.assertIn("disagree", self.ticket().blocked)
+        self.settled(state="ci_green", fix_rounds=0)
+        self.assertEqual(self.reviewer().stage, "Verdict")
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.canonical_verdict(REPO, 1, SHA).url, URL)
+
+    def test_a_push_during_a_successful_post_holds_the_round(self):
+        self.conflict_during_post(READY)
+
+    def test_different_findings_during_a_successful_post_hold_the_round(self):
+        self.conflict_during_post(DIFFERENT_FIX)
+
+    def test_conflicting_comments_replace_the_ambiguous_publication_hold(self):
+        self.handed_off_green()
+        session = self.open_legacy_reviewer()
+        self.assertEqual(self.cli("FIX", session)[0], 0)
+        with self.transport(GitHubError("comment reply lost")) as command:
+            self.check()
+            self.clock.now += 600
+            self.check()
+        command.assert_called_once()
+        self.assertIn("publication", self.ticket().blocked)
+        self.thread += [trusted(FIX, URL), trusted(READY)]
+        self.check()
+        self.assertIn("disagree", self.ticket().blocked)
+        self.settled(state="ci_green", fix_rounds=0)
+        self.assertEqual(self.reviewer().session, session)
+
+    def other_ticket_takes_the_only_seat(self, *, settle_first):
+        self.loop.machine = self.loop.machine | {"limits": {"acct-mac": {"sessions": 1}}}
+        self.handed_off_green()
+        self.open_lease(age=0, issue=2)
+        session = next(lease.session for lease in self.leases() if lease.issue == 2)
+        self.tracking.rows.append(row(2, "In Progress", "Tier: normal\nBranch: `task/b`"))
+        with open_project(self.project.database) as store:
+            store.complete_round(REPO, 2, dispatch=session.dispatch, terminal=session.terminal,
+                                 branch="task/b", worktree=str(self.worktree), pushed=NEXT)
+        self.runs(run(conclusion="success"), run(NEXT, "task/b", "success", 102))
+        self.remote_head.side_effect = lambda repo, branch: SHA if branch == "task/a" else NEXT
+        with patch("fleet.loop.run.reviews.pick", return_value="waiting: no reviewer seat"):
+            self.ticks()
+        self.thread.append(trusted(READY))
+        read, submit, launch = self.tracking.fresh_issue, self.jobs.submit, self.orcas["mac"].start_worker
+        release, started, settled = Event(), Event(), Event()
+
+        def read_after_other_launch(repo, issue):
+            if issue == 1 and not settle_first:
+                release.wait(5)
+            return read(repo, issue)
+
+        def submit_ordered(key, work, **kwargs):
+            def settle():
+                try:
+                    return work()
+                finally:
+                    settled.set()
+            if settle_first and key[:3] == (REPO, "verdict", 1):
+                queued = submit(key, settle, **kwargs)
+                self.assertTrue(settled.wait(5))
+                return queued
+            return submit(key, work, **kwargs)
+
+        def note_launch(**kwargs):
+            result = launch(**kwargs)
+            started.set()
+            return result
+
+        with (patch.object(self.tracking, "fresh_issue", side_effect=read_after_other_launch),
+              patch.object(self.jobs, "submit", side_effect=submit_ordered),
+              patch.object(self.orcas["mac"], "start_worker", side_effect=note_launch),
+              patch("fleet.loop.run.reviews.pick", wraps=reviews.pick) as pick):
+            self.loop.check()
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertEqual([call.args[2].issue for call in pick.call_args_list], [2])
+            finally:
+                release.set()
+                self.jobs.wait(5)
+        self.assertEqual((self.ticket().state, self.reviewer().issue, len(self.reviewers())), ("push", 2, 1))
+
+    def test_a_slow_verdict_read_leaves_the_only_seat_for_the_other_ticket(self):
+        self.other_ticket_takes_the_only_seat(settle_first=False)
+
+    def test_a_verdict_settled_before_seat_selection_leaves_the_seat_for_the_other_ticket(self):
+        self.other_ticket_takes_the_only_seat(settle_first=True)
 
     def test_a_ticket_with_a_public_verdict_never_reaches_seat_selection(self):
         self.push()
@@ -122,30 +222,6 @@ class VerdictReconciliationTest(VerdictCase):
         seat.assert_not_called()
         self.settled(state="push", fix_rounds=0)
         self.assertEqual(self.orcas["mac"].workers, [])
-
-    def test_a_slow_reconciliation_read_neither_blocks_the_check_nor_frees_a_seat(self):
-        self.push()
-        self.runs(run(conclusion="success"))
-        read, entered, release = rounds.read_ticket, Event(), Event()
-
-        def slow(row, tiers):
-            entered.set()
-            release.wait(5)
-            return read(row, tiers)
-        with patch("fleet.loop.run.rounds.read_ticket", side_effect=slow), \
-                patch("fleet.loop.run.reviews.pick", side_effect=reviews.pick) as seat:
-            self.loop.check(0)
-            self.assertTrue(entered.wait(5))
-            deadline = monotonic() + 5
-            while self.ticket().state != "ci_green" and monotonic() < deadline:
-                sleep(0.01)
-            self.loop.check(0)
-            self.assertEqual((self.ticket().state, rounds.reconciled(self.loop, self.ticket())), ("ci_green", False))
-            seat.assert_not_called()
-            release.set()
-            self.jobs.wait(5)
-        self.ticks()
-        self.assertEqual((self.ticket().state, len(self.reviewers())), ("reviewing", 1))
 
     def test_a_public_verdict_settles_while_every_reviewer_seat_is_taken(self):
         self.handed_off_green()

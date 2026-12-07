@@ -65,11 +65,14 @@ def publish_pending(tracking, database, verdict, now):
         if now - verdict.post_started >= VISIBILITY_SECONDS:
             hold(database, repo, issue, sha, publication_hold(sha))
         return seen
-    if not url:
+    sent = not url
+    if sent:
         run = partial(comment_request, database, repo, issue, sha, now)
         url = GitHub(run=run).comment(repo, issue, body)
     with open_project(database) as store:
         store.publish_verdict(repo, issue, sha, url)
+    if sent:
+        return tracking.fresh_issue(repo, issue).get("comments") or []
     return seen
 
 

@@ -194,7 +194,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                 return "publish"
             return self._end_verdict_lease(issue, session)
         if len({(verdict, findings) for verdict, findings, _ in legacy}) > 1 or stored and not agrees(stored, legacy):
-            self.hold_round(state, disagreement(sha))
+            self.hold_round(state, disagreement(sha), replace=publication_hold(sha))
             return "held"
         if state.blocked in (disagreement(sha), url and publication_hold(sha)):
             self._connection.execute("UPDATE tickets SET blocked = NULL, updated_at = ? WHERE repository = ? "
@@ -345,11 +345,11 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
     def recoverable_hold(self, issue):
         return self.question_holds().get(issue) == "reviewer" and (issue, "reviewer") in self.answered_leases()
 
-    def hold_round(self, current, reason):
+    def hold_round(self, current, reason, *, replace=None):
         with self._transaction(immediate=True):
             self._connection.execute("UPDATE tickets SET blocked = ?, updated_at = ? WHERE repository = ? AND issue = ? "
-                                     "AND head_sha = ? AND blocked IS NULL",
-                                     (reason, self._clock(), *current.key, current.head_sha))
+                                     "AND head_sha = ? AND (blocked IS NULL OR blocked = ?)",
+                                     (reason, self._clock(), *current.key, current.head_sha, replace))
 
     def forget_ticket_round(self, repo, issue):
         with self._transaction(immediate=True):

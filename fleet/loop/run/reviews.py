@@ -242,10 +242,8 @@ def reconcile_round(loop, project, state):
             if ticket.open and not held_or_nonwork(ticket):
                 outcome = settlement.reconcile(loop.tracking, project.database, state, loop.clock(),
                                                comments=fresh.get("comments") or [])
-            with open_project(project.database) as store:
-                state = store.ticket_round(*state.key) or state
     except BlockingIOError:
-        outcome = "busy"
+        return
     except (GitHubError, StoreError, TrackingError) as error:
         outcome = "error"
         loop.log(f"fleet loop: #{state.issue} verdict reconciliation: {error}")

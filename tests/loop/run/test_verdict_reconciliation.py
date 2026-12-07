@@ -28,7 +28,8 @@ class VerdictReconciliationTest(VerdictCase):
             return SHA
         self.remote_head.side_effect = publish_then_report
         self.ticks()
-        self.settled(state="push", fix_rounds=0)
+        self.check()
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("push", 0))
         self.assertEqual((self.orcas["mac"].workers, self.leases(), self.attempt()), ([], [], None))
 
     def test_a_verdict_published_during_the_launch_stops_the_reviewer_and_routes_once(self):
@@ -94,7 +95,8 @@ class VerdictReconciliationTest(VerdictCase):
         def fail_after_publication(repo, number):
             if get_ident() in seen:
                 raise TrackingError("tracking unavailable")
-            return read(repo, number)
+            row = read(repo, number)
+            return {**row, "comments": list(row.get("comments") or [])}
         with (patch("fleet.loop.run.settlement.publish", side_effect=only_the_publication_read_sees_it),
               patch.object(self.tracking, "fresh_issue", side_effect=fail_after_publication)):
             self.check()

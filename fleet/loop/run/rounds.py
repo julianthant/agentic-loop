@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, timestamp
-from fleet.loop.run import actions, landing, settlement
+from fleet.loop.run import actions, landing, parking, settlement
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.custody import stop_confirmed, stop_reserved_worker
 from fleet.loop.run.inputs import TrackingError, read_ticket
@@ -99,8 +99,9 @@ def check_ci(loop, project, state):
     with open_project(project.database) as store:
         if not store.match_unleased_round(state):
             return
-    if not stop_confirmed(loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal):
-        raise OrcaError("waiting for the coder that handed off CI to stop")
+        if not parking.owns_round(store, state) and not stop_confirmed(
+                loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal):
+            raise OrcaError("waiting for the coder that handed off CI to stop")
     repo, sha = state.repository, state.head_sha
     workflow = loop.tracking.task_workflow(repo)
     run = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
@@ -153,7 +154,7 @@ def request_key(state, replacing=None):
     return f"{target}:ci-retry:{state.dispatch}:{state.head_sha}:{state.ci_rounds}"
 
 
-def start(loop, project, info, seat, action, state):
+def start(loop, project, info, seat, action, state, parked=None):
     repo, issue = state.key
     ticket, current_info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
     if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or current_info.branch != state.branch:
@@ -162,6 +163,12 @@ def start(loop, project, info, seat, action, state):
         if not store.match_unleased_round(state) or not current_head(store, state):
             return
     request = request_key(state)
+    if parked is not None:
+        managed = parked.session.route.startswith(actions.MANAGED_LEASE_ROUTES)
+        if outcome := parking.wake_or_close(loop, project, state, request, current_head, managed=managed):
+            return outcome
+    if isinstance(seat, str):
+        return seat
     orca = loop.orcas[seat.host]
     remote = seat.host != loop.local_host
     session, base = actions.start_worker(orca, loop.accounts, project, info, seat, action, request, run=loop.run_id,
@@ -171,10 +178,13 @@ def start(loop, project, info, seat, action, state):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
             owned = current_head(store, state) and store.open_round_lease(
                 state, session, base=base, managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES))
+            if owned and parked is not None:
+                store.forget_parked_coder(parked)
     if not owned:
         stop_reserved_worker(orca, loop.accounts, request, session.dispatch, session.terminal)
         raise OrcaError("the ticket changed before the coder round could be leased")
     reconcile_card(loop.tracking, project, issue, session)
+    return f"started cold after {parking.age(parked, loop.clock())} seconds parked" if parked else "started"
 
 
 def current_head(store, state):

@@ -7,7 +7,7 @@ from fleet.finish import merged
 from fleet.github.landing import LandingGit, LandingPulls
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import RED
-from fleet.loop.run import rounds
+from fleet.loop.run import parking, rounds
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
 from fleet.loop.run.closed import finish_closed
@@ -32,7 +32,8 @@ def advance(loop, project, state):
         if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or info.branch != state.branch:
             return
         orca = loop.orcas[state.host]
-        if not stop_confirmed(orca, loop.accounts, state.dispatch, state.terminal):
+        if not parking.owns_round(store, state) and not stop_confirmed(
+                orca, loop.accounts, state.dispatch, state.terminal):
             raise TrackingError("waiting for the outgoing worker to stop before landing")
         observed = fresh_head(repo, state.branch)
         if observed is None:
@@ -78,6 +79,10 @@ def finish_merged(loop, project, state, store, row):
         else:
             finish_closed(project, row, pull, loop.tracking, loop.orcas, loop._down(), set(project.hosts), loop.log,
                           owned=True, owned_worktrees=True)
+            if parked := store.parked_coder(issue):
+                if not any(resource.kind == "terminal" and resource.identity == parked.session.terminal
+                           for resource in store.owned(issue)):
+                    store.forget_parked_coder(parked)
             store.forget_ticket_round(repo, issue)
         return True
     return False

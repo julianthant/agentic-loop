@@ -14,7 +14,7 @@ from fleet.config.machine import orca_account
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
-from fleet.loop.run.briefs import from_review, goal_first_brief, landing_round, progress_path, round_notes, worker_brief
+from fleet.loop.run.briefs import goal_first_brief, round_brief, worker_brief
 from fleet.loop.run.custody import (note_worker_refusal, replacement_lock, retire_restart_collision, saved_intent,
                                     stop_reserved_worker, worker_request, worker_start_key)
 from fleet.loop.run.harness import account_key, switch_reason as switch_reason
@@ -299,23 +299,14 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
                  if action.kind == "start" else None)
     path = round_state.worktree if round_state else None if workspace else ensure()
     remote = seat.host != machine["accounts"].get("local_host", "local")
-    describe = partial(worker_brief, project, info, restarted=action.kind == "restart" or round_state is not None,
-                       answers=answers, round_head=round_state and (round_state.head_sha,
-                           "landing" if landing_round(round_state) else "review" if from_review(round_state) else "ci"))
-
-    def remote_brief(worktree):
-        return describe(remote_worktree=worktree)
-
-    brief = remote_brief if remote and workspace else describe(remote_worktree=path if remote else None)
-    if round_state and round_state.notes:
-        progress = progress_path(path if remote else project.root, info.issue)
-        if remote:
-            code, contents = orca.terminal_output(["cat", "--", str(progress)], timeout=15)
-            if code:
-                raise OrcaError("The remote worker's progress.md could not be read")
-        else:
-            contents = progress.read_text(encoding="utf-8")
-        brief += round_notes(round_state, contents)
+    describe = partial(worker_brief, project, info, restarted=action.kind == "restart", answers=answers)
+    if round_state:
+        brief = round_brief(orca, project, info, round_state, remote=remote)
+    elif remote and workspace:
+        def brief(worktree):
+            return describe(remote_worktree=worktree)
+    else:
+        brief = describe(remote_worktree=path if remote else None)
     return launch_with_base(
         orca, accounts, machine, seat, run=run, worktree=path,
         brief=brief,

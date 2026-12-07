@@ -160,6 +160,10 @@ class MixedKindOrderTest(TestCase):
         self.now += 10
         check_accounts(self.store, self.machine, read_host=lambda host: {("codex", "example"): reading}, now=self.now)
 
+    def record(self, reading):
+        self.now += 10
+        self.store.record_pass({KEY: reading}, now=self.now)
+
     def state(self):
         row, = self.store.list_accounts(now=200)
         return (row.reason, row.failure, row.unreachable_kind,
@@ -180,15 +184,15 @@ class MixedKindOrderTest(TestCase):
             with self.subTest(order=order):
                 self.setUp()
                 for reading in order:
-                    self.publish(reading)
+                    self.record(reading)
                 ends.append(self.state()[:3])
         self.assertEqual(ends, [("unreachable", None, "timeout")] * 2)
 
     def test_only_a_newer_good_reading_lifts_an_outage_under_a_newer_failure(self):
-        self.publish(Unreachable(140, "timeout"))
-        self.publish(UsageFailure("auth", 150))
+        self.record(Unreachable(140, "timeout"))
+        self.record(UsageFailure("auth", 150))
         self.assertEqual(self.state()[:3], ("unreachable", "auth", "timeout"))
-        self.publish(good(145))
+        self.record(good(145))
         self.assertEqual(self.state()[:3], ("usage read failed: auth", "auth", None))
 
 

@@ -66,7 +66,7 @@ def coder_sessions(store, issue):
 def record_session_base(store, issue, dispatch, base):
     if base is None or COMMIT.fullmatch(base) is None:
         return False
-    with store._connection:
+    with store._transaction():
         return store._connection.execute(
             "UPDATE coder_sessions SET base = ? WHERE issue = ? AND dispatch = ? AND base IS NULL",
             (base, issue, dispatch)).rowcount == 1

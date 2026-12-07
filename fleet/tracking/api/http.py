@@ -29,7 +29,7 @@ JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
 PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", "ci-errors", "artifact", *JOB_READS}
 QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha", "cursor"},
            "artifacts": {"repo", "number", "name"}, "events": {"repo", "since", "limit"},
-           "issues": {"repo", "number", "fresh"}}
+           "issues": {"repo", "number", "fresh"}, "runs": {"repo", "sha"}}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slots"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
 
@@ -236,6 +236,12 @@ def make_server(address, tracking, *, token=None, host_names=()):
                 tracking.project(repo)
                 return self.send_json(ci_errors(tracking.poller, repo, commit_sha(params.get("sha")),
                                                 cursor(params.get("cursor"))))
+            if route == "runs" and repo and "sha" in params:
+                tracking.project(repo)
+                sha = commit_sha(params["sha"])
+                if len(sha) != 40:
+                    raise APIError(400, "Expected a full commit SHA")
+                return self.send_json(tracking.poller.commit_runs(repo, sha, Deadline(10)))
             if route == "artifacts" and repo:
                 tracking.project(repo)
                 return self.send_json(tracking.poller.artifacts(repo, issue_number(raw_number, "Run ID"),

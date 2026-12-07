@@ -7,25 +7,23 @@ from math import inf, nextafter
 from pathlib import Path
 from time import time
 
-from fleet.accounts.pick import LEASE_DEAD_AGE, account_limit, account_route, seat_blocker, zero_sessions
-from fleet.accounts.usage import hold_for_screen_quota, launch_evidence, sign_in_refused, unreachable_lines
-from fleet.accounts.usage.sources import network_kind
+from fleet.accounts.pick import LEASE_DEAD_AGE, account_route, seat_blocker, zero_sessions
+from fleet.accounts.usage import launch_evidence
 from fleet.config.machine import orca_account
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
-from fleet.loop.run.briefs import goal_first_brief, worker_brief
+from fleet.loop.run.briefs import goal_first_brief, progress_path, worker_brief
 from fleet.loop.run.custody import (fence, note_worker_refusal, restart_request_key, retire_restart_collision,
                                     saved_intent, stop_confirmed, stop_reserved_worker, worker_request, worker_start_key)
+from fleet.loop.run.harness import account_key, screen_stop, switch_reason as switch_reason
 from fleet.loop.run.questions import cancel_replacement
 from fleet.orca.adapter import OrcaError
 from fleet.orca.launch import launch_operation, launched
 from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, record_session_base, seats
-from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE, AccountKey
+from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
 
-LIMIT_LINES = 15
-QUOTA_HOLD = 60 * 60
 SIGN_IN_COOLDOWN = 30 * 60
 MANAGED_LEASE_ROUTES = ("claude/", "codex/")
 
@@ -235,13 +233,26 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
 
 
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None,
-                 answers=(), fenced=lambda: True):
-    path = orca.ensure_worktree(repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
+                 answers=(), fenced=lambda: True, round_state=None):
+    path = round_state.worktree if round_state else orca.ensure_worktree(
+        repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
     remote = seat.host != machine["accounts"].get("local_host", "local")
+    brief = worker_brief(project, info, restarted=action.kind == "restart" or round_state is not None,
+                         answers=answers, remote_worktree=path if remote else None,
+                         round_head=round_state.head_sha if round_state else None)
+    if round_state and round_state.notes:
+        progress = progress_path(path if remote else project.root, info.issue)
+        if remote:
+            code, contents = orca.terminal_output(["cat", "--", str(progress)], timeout=15)
+            if code:
+                raise OrcaError("The remote worker's progress.md could not be read")
+        else:
+            contents = progress.read_text(encoding="utf-8")
+        brief += f"\n\nProgress from the previous round:\n{contents}\n\nTask CI failed on {round_state.head_sha}.\n"
+        brief += round_state.notes
     return launch_with_base(
         orca, accounts, machine, seat, run=run, worktree=path,
-        brief=worker_brief(project, info, restarted=action.kind == "restart", answers=answers,
-                           remote_worktree=path if remote else None),
+        brief=brief,
         title=f"#{info.issue} coder", request=key, occupant=(str(Path(project.database).absolute()), info.issue, "coder"),
         environment=lease_environment(project.repository, info.issue, "coder", project.database,
                                       remote_worktree=path if remote else None, tracking_url=tracking_url),
@@ -309,20 +320,22 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
     elif stopped and account_key(seat) == account_key(old):
         raise AccountHeld("the chosen account just reached its limit; the retry picks another")
     request = restart_request_key(accounts, project, action, lease)
-
-    def freeze():
-        with open_project(project.database, accounts=machine["accounts"]) as store:
-            return [answer for _, answer in store.freeze_brief(lease, request)]
-
+    with open_project(project.database, accounts=machine["accounts"]) as store:
+        answers = [answer for _, answer in store.freeze_brief(lease, request)]
+        round_state = store.ticket_round(project.repository, action.issue) if action.role == "coder" else None
+        if round_state and (round_state.state != "coding" or round_state.host != seat.host
+                            or round_state.branch != info.branch):
+            round_state = None
     launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,
-                     tracking_url=tracking_url)
+                     tracking_url=tracking_url, round_state=round_state)
     try:
-        session, base = launch(answers=freeze(), fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
+        session, base = launch(answers=answers, fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
         stopped_first = False
     except AccountHeld as error:
         if account_key(seat) != account_key(old) or not seat_full(error):
             raise
-        answers = freeze()
+        with open_project(project.database, accounts=machine["accounts"]) as store:
+            answers = [answer for _, answer in store.freeze_brief(lease, request)]
         stopped_first = fence(old_orca, accounts, old)
         if not stopped_first:
             cancel_replacement(project.database, request, machine["accounts"])
@@ -342,42 +355,6 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
     if old_orca is not None and old.dispatch != session.dispatch and not stopped_first:
         stop_confirmed(old_orca, accounts, old.dispatch, old.terminal)
     return session
-
-
-def screen_stop(orca, lease, accounts, clock):
-    try:
-        tail = orca.read_tail(lease.session.terminal, lines=LIMIT_LINES)
-    except Exception:
-        return None
-    at = clock()
-    lines = unreachable_lines(screen := "\n".join(tail))
-    digests = {hashlib.sha256(line.encode()).hexdigest() for line in lines}
-    kind = next((kind for line in reversed(lines) if (kind := network_kind(line))), UNREACHABLE)
-    if accounts.record_unreachable(account_key(lease.session), at=at, kind=kind,
-                                   screen=(f"unreachable_screen:{lease.session.dispatch}", digests)):
-        return UNREACHABLE
-    if lines:
-        return None
-    if sign_in_refused(screen, screen=True):
-        return SIGN_IN_REQUIRED if accounts.record_sign_in_hold(account_key(lease.session), at=at) else None
-    if hold_for_screen_quota(accounts, account_key(lease.session), orca, lease.session, tail,
-                             seen_at=at, duration=QUOTA_HOLD):
-        return "usage-limit stop on the session"
-    return None
-
-
-def account_key(session):
-    return AccountKey(session.host, session.route.split("/")[0], session.account)
-
-
-def switch_reason(orca, store, lease, account, now, *, dead, clock=time):
-    reason = account and account_limit(account, lease.session.route, now)
-    stopped = screen_stop(orca, lease, store, clock) if not reason and not dead else None
-    if stopped == SIGN_IN_REQUIRED:
-        return stopped
-    if stopped == UNREACHABLE:
-        return stopped
-    return (reason or stopped) if not dead or reason == SIGN_IN_REQUIRED else None
 
 
 def pr_mid_merge(repository, branch):

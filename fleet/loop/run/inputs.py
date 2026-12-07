@@ -39,6 +39,18 @@ class TrackingClient:
     def runs(self, repo):
         return self._sample(repo, "runs", dict)
 
+    def commit_runs(self, repo, sha):
+        sample = self._send("GET", "runs", {"repo": repo, "sha": sha}, timeout=15)
+        if sample.get("error") or sample.get("stale") or not isinstance(sample.get("data"), dict):
+            raise TrackingError(f"tracking has no fresh runs for {repo}@{sha}")
+        return sample["data"]
+
+    def ci_errors(self, repo, sha, cursor=None):
+        query = {"repo": repo, "sha": sha}
+        if cursor:
+            query["cursor"] = cursor
+        return self._send("GET", "ci-errors", query, timeout=45)
+
     def task_workflow(self, repo):
         projects = self._send("GET", "projects", {})
         return next((row["task_ci_workflow"] for row in projects if row["repository"] == repo), None)

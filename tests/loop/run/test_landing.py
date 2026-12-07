@@ -250,3 +250,56 @@ class LandingTest(ReviewCase):
         with open_project(self.project.database) as store:
             self.assertEqual(store.owned(1), [])
         self.assertIn(("close_terminal", {"terminal": "term_1"}), orca.calls)
+
+    def red_jobs(self, *names):
+        jobs = [{"name": name, "conclusion": "failure", "completed_at": "2026-01-01T00:00:00Z"} for name in names]
+        self.poller.attempt_jobs = lambda repo, run_id, attempt, deadline: {
+            "data": {"attempt": attempt, "jobs": jobs}, "error": None}
+
+    def metadata_failure(self):
+        self.approve()
+        head = self.remote_sha()
+        self.runs(run(head, conclusion="success"))
+        payload = b'[{"bucket":"fail","name":"PR metadata","link":"https://github.test/check"}]'
+        with patch("fleet.github.landing.gh", return_value=SimpleNamespace(returncode=0, stdout=payload, stderr=b"")):
+            for _ in range(4):
+                self.check()
+        [coder] = self.leases()
+        self.progress.write_text(f"Pushed `{head}`.\n", encoding="utf-8")
+        return head, (coder.session.dispatch, coder.session.terminal)
+
+    def test_pr_body_edit_lands_the_same_head_without_a_second_review(self):
+        head, owner = self.metadata_failure()
+        self.red_jobs("PR metadata")
+        self.pr["lastEditedAt"] = "2026-01-01T00:01:00Z"
+        self.push(head, owner=owner)
+        self.runs(run(head, conclusion="success", number=102))
+        with patch("fleet.github.landing.gh", return_value=SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")) as gh:
+            for _ in range(2):
+                self.check()
+        self.assertEqual(gh.call_args.args[0][-2:], ["--match-head-commit", head])
+        self.assertEqual((self.remote_sha(), len(self.reviewers())), (head, 1))
+
+    def test_same_head_is_refused_without_a_metadata_only_failure_and_a_later_edit(self):
+        head, owner = self.metadata_failure()
+        for names, edited in ((("PR metadata",), None), (("PR metadata",), "2025-12-31T23:59:00Z"),
+                              (("PR metadata", "checks"), "2026-01-01T00:01:00Z"), ((), "2026-01-01T00:01:00Z")):
+            with self.subTest(names=names, edited=edited):
+                self.red_jobs(*names)
+                self.pr["lastEditedAt"] = edited
+                code, output = self.invoke("--pushed", head, owner=owner)
+                self.assertEqual(code, 1, output)
+                self.assertIn("must push a new head", output)
+                self.assertEqual(len(self.leases()), 1)
+
+    def test_pr_body_edit_returns_red_task_ci_to_a_fresh_result_on_the_same_head(self):
+        self.push(self.reviewed)
+        self.runs(run(self.reviewed))
+        for _ in range(4):
+            self.check()
+        [coder] = self.leases()
+        self.red_jobs("PR metadata")
+        self.pr = {"headRefOid": self.reviewed, "headRepository": {"nameWithOwner": REPO},
+                   "lastEditedAt": "2026-01-01T00:01:00Z"}
+        self.push(self.reviewed, owner=(coder.session.dispatch, coder.session.terminal))
+        self.assertEqual((self.ticket().state, self.ticket().head_sha), ("ci_pending", self.reviewed))

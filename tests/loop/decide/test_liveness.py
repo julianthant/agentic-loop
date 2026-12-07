@@ -2,7 +2,7 @@ import unittest
 from dataclasses import replace
 
 from fleet.loop.decide import Action, decide
-from fleet.store.leases import HARNESS_FRESH
+from fleet.store.activity import HARNESS_FRESH
 from tests.loop.decide.test_decide import MINUTE, NOW, lease, ticket
 
 

@@ -9,7 +9,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions
+from fleet.loop.run import actions, tells
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
@@ -98,12 +98,13 @@ class Loop:
             self.jobs.submit(("mail",), mail_job(self.orcas[self.local_host], self.accounts.path, self.log, self.projects))
         self.jobs.submit(("late answers",), partial(relay_late_answers, self.projects, self.orcas, self.log,
                                                             self.accounts.path))
-        project_leases = {}
+        project_leases, move_requests = {}, set()
         for project in self.projects:
             try:
                 with open_project(project.database, accounts=self.machine["accounts"]) as store:
                     store.expire_test_slots(now - DEAD_AGE)
                     project_leases[project.repository] = store.list_leases()
+                    move_requests.update(store.move_requests())
                     self._answered[project.repository] = {issue for issue, role in store.answered_leases() if role == "coder"}
                     self._linked[project.repository] = frozenset(store.question_holds())
                     self._waiting |= store.waiting_dispatches()
@@ -122,9 +123,9 @@ class Loop:
         last_calls = {(lease.repository, lease.issue, lease.role): reason for lease, reason in last}
         self._last_calls &= {lease.session.dispatch for lease, _ in last}
         live = {lease.session.dispatch: lease for leases in project_leases.values() for lease in leases}
-        for dispatch in self._moves.keys() - {lease.session.dispatch for lease, _ in extra}:
+        for dispatch in (self._moves.keys() | move_requests) - {lease.session.dispatch for lease, _ in extra}:
             lease = live.get(dispatch)
-            if lease is None:
+            if lease is None or dispatch not in move_requests:
                 self._moves.pop(dispatch, None)
             elif not self.paused and lease.session.host not in self._down() and lease.session.host in self.orcas:
                 self.jobs.submit(("resume", dispatch), partial(
@@ -212,13 +213,12 @@ class Loop:
                      0, now, now, None, 0)
         seats[:] = [*others, held]
         self._in_flight[key] = held
-
         machine = self.machine
 
         def switch(current):
             actions.record_switch(self.accounts, project, lease, reason, seat, now, local=session.host == self.local_host)
             actions.restart(self.orcas[session.host], self.orcas[session.host], self.accounts, project, info, seat,
-                            action, lease, run=self.run_id, machine=machine,
+                            action, lease, run=self.run_id, machine=machine, log=("switched_account", f"from {session.account}: {reason}"),
                             tracking_url=self.tracking.url if session.host != self.local_host else None)
         return {**record, "state": self._submit(key, partial(self._admit, project, lease, switch))
                 + f": {reason}, to {seat.account}"}
@@ -300,7 +300,7 @@ class Loop:
             return self._submit(key, partial(self._release, project, lease, self.machine["accounts"]))
         if action.kind == "prompt":
             return self._submit(key, partial(self._admit, project, lease,
-                                             lambda _: actions.prompt(self.orcas[host], project, action, lease)))
+                                             lambda current: tells.prompt(self.orcas[host], project, action, current)))
         if action.kind == "interrupt":
             return self._submit(key, partial(self._admit, project, lease, lambda _: interrupt(
                 self.orcas[host], project, lease, self.clock, self.machine["accounts"])))
@@ -365,16 +365,16 @@ class Loop:
             self._moves[dispatch] = False
         elif dispatch not in self._moves or (free and not self._moves[dispatch]):
             def tell(current):
-                actions.tell_to_hand_off(self.orcas[host], current, reason)
-                self._moves[dispatch] = free
+                if tells.tell_to_hand_off(self.orcas[host], current, reason, database=project.database):
+                    self._moves[dispatch] = free
             self._submit((project.repository, "move", lease.issue, lease.role, dispatch),
                          partial(self._admit, project, lease, tell))
         return {**record, "state": state}
 
     def _resume(self, orca, project, lease):
         def tell(current):
-            actions.tell_to_resume(orca, current)
-            self._moves.pop(lease.session.dispatch, None)
+            tells.tell_to_resume(orca, current, database=project.database)
+            self._moves.pop(current.session.dispatch, None)
         self._admit(project, lease, tell)
 
     def _last_call(self, project, lease, reason):
@@ -384,7 +384,7 @@ class Loop:
             state = "skipped: host down"
         elif dispatch not in self._last_calls:
             def tell(current):
-                actions.tell_to_write_handoff(self.orcas[host], current, reason)
+                tells.tell_to_write_handoff(self.orcas[host], current, reason)
                 self._last_calls.add(dispatch)
             self._submit((project.repository, "last call", lease.issue, lease.role, dispatch),
                          partial(self._admit, project, lease, tell))

@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
 from fleet.store.authors import valid_route
-from fleet.store.leases import HARNESS_FRESH
+from fleet.store.activity import HARNESS_FRESH
 
 
 def model_drift(leases, now):

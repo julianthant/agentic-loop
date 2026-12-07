@@ -98,7 +98,8 @@ def ticket(c, number, role, dispatch, handoff):
             raise
         session, base = successor(lambda: True)
     with open_project(c.project.database) as store:
-        store.replace_session(number, role, session, spawned_by=spawned_by)
+        store.replace_session(number, role, session, previously=old, spawned_by=spawned_by,
+                              log=("handed_off", f"from {old.route} on {old.account}"))
         store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)
         record_session_base(store, number, session.dispatch, base)
     if role == "coder":

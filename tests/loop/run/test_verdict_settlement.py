@@ -59,6 +59,36 @@ class VerdictSettlementTest(ReviewCase):
     def bodies(self):
         return [call.args[2] for call in self.github.return_value.comment.call_args_list]
 
+    def test_cli_replay_before_loop_settlement_never_posts_the_stored_verdict(self):
+        self.green()
+        session = self.reviewer().session
+        with self.lose_reply("verdict"):
+            self.assertEqual(self.cli("FIX", session)[0], 1)
+        code, output = self.cli("PUSH", session, "1. Edited.")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.bodies(), [])
+        self.check()
+        self.comment.assert_called_once_with(REPO, 1, f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}")
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
+
+    def test_lost_post_reply_waits_for_delayed_comment_visibility_without_reposting(self):
+        self.green()
+        self.assertTrue(self.verdict("FIX")["accepted"])
+        body = f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n{FINDING}"
+        self.comment.side_effect = GitHubError("comment reply lost")
+        self.check()
+        self.clock.now += 600
+        self.check()
+        self.comment.assert_called_once_with(REPO, 1, body)
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("reviewing", 0))
+        self.thread.append(trusted(body, URL))
+        self.clock.now += 600
+        self.check()
+        self.comment.assert_called_once()
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.canonical_verdict(REPO, 1, SHA).url, URL)
+
     def test_a_lost_reply_then_a_push_retry_publishes_and_routes_only_the_recorded_fix(self):
         self.green()
         session = self.reviewer().session

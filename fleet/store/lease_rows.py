@@ -50,7 +50,10 @@ class Lease:
     coder_routes: list[str] = field(default_factory=list)
     harness: dict | None = None
     same_model_fallback: bool = False
-    exited_at: float | None = None
+
+    @property
+    def exited(self):
+        return bool((self.harness or {}).get("confirmed_exit"))
 
     @property
     def coder_models(self):

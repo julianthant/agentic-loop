@@ -7,15 +7,14 @@ from fleet.loop.run import INTERVAL, Loop, Project
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.jobs import Jobs, retry_delay
 from fleet.loop.run.sweeps import check_sweep, run_sweep
-from fleet.orca.fake import FakeOrca
 from fleet.orca.failure import CODEX_DISCOVERY_TIMEOUT, OrcaError
 from fleet.store import DecisionsStore
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
-from .support import MACHINE, REPO, LoopCase, quiet_pull, row
+from .support import MACHINE, REPO, LoopCase, LoopOrca, quiet_pull, row
 
 
-class CrashAfterStart(FakeOrca):
+class CrashAfterStart(LoopOrca):
     """Starts the worker, then dies before the loop records it, once."""
 
     crashed = False
@@ -28,7 +27,7 @@ class CrashAfterStart(FakeOrca):
         return started
 
 
-class ConfirmedDiscoveryTimeout(FakeOrca):
+class ConfirmedDiscoveryTimeout(LoopOrca):
     def start_worker(self, **fields):
         self.record("start_worker", request=fields["request"])
         error = OrcaError("orchestration worker-start failed (exit 1): codex's turn start was not observed")
@@ -36,7 +35,7 @@ class ConfirmedDiscoveryTimeout(FakeOrca):
         raise error
 
 
-class HangingOrca(FakeOrca):
+class HangingOrca(LoopOrca):
     def __init__(self):
         super().__init__()
         self.release = threading.Event()

@@ -369,12 +369,11 @@ class ProjectStore(QuestionLeases, TicketRounds):
                        SELECT route, 0 AS confirmed FROM coder_routes WHERE issue = leases.issue
                        UNION ALL SELECT route, 1 FROM confirmed_coder_routes WHERE issue = leases.issue
                        ORDER BY confirmed, route
-                   )) ELSE '[]' END AS coder_routes, (SELECT exited_at FROM worker_exits
-               WHERE dispatch = leases.dispatch AND terminal = leases.terminal) AS exited_at FROM leases ORDER BY issue, role"""
+                   )) ELSE '[]' END AS coder_routes, CASE WHEN role = 'coder' THEN (SELECT exited_at FROM worker_exits
+               WHERE dispatch = leases.dispatch AND terminal = leases.terminal) END AS exited_at FROM leases ORDER BY issue, role"""
         ).fetchall()
         spawned = {}
-        for row in self._connection.execute("SELECT * FROM spawned ORDER BY rowid"):
-            issue, dispatch, terminal, host, done = row
+        for issue, dispatch, terminal, host, done in self._connection.execute("SELECT * FROM spawned ORDER BY rowid"):
             spawned.setdefault(issue, []).append(
                 {"dispatch": dispatch, "terminal": terminal, "host": host, "done": bool(done)}
             )
@@ -392,7 +391,8 @@ class ProjectStore(QuestionLeases, TicketRounds):
     def _lease(self, row, now, spawned):
         fields = dict(row)
         fields["coder_routes"] = json.loads(fields["coder_routes"])
-        fields["harness"] = json.loads(fields["harness"]) if fields["harness"] else None
+        harness = json.loads(fields["harness"] or "null")
+        fields["harness"] = (harness or {}) | {"confirmed_exit": True} if fields.pop("exited_at") is not None else harness
         fields["same_model_fallback"] = bool(fields["same_model_fallback"])
         if self._account_mismatch(fields["account"], fields["route"]):
             fields["account"] = ""

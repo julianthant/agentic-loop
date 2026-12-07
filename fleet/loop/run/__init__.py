@@ -94,7 +94,6 @@ class Loop:
         for host, orca in self.orcas.items():
             self.jobs.submit(("ping", host), partial(ping_host, host, orca, self.hosts_down, self._hosts_lock, self.log))
         self.read_usage()
-        self.jobs.submit(("seats",), partial(reconcile, self.orcas, self.accounts, self.machine["accounts"], self._down()))
         self._waiting, self._answered, self._linked = set(waiting_sessions(self.accounts.path, self.log)), {}, {}
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), mail_job(self.orcas[self.local_host], self.accounts.path, self.log, self.projects))
@@ -116,9 +115,10 @@ class Loop:
             for key, work in observations(project, project_leases.get(project.repository, ()), self.orcas,
                                           self._down(), self.accounts, self.clock):
                 self.jobs.submit(key, work)
+        self.jobs.submit(("seats",), partial(reconcile, self.orcas, self.accounts, self.machine["accounts"], self._down()))
         self._live = tuple(lease for leases in project_leases.values() for lease in leases)
         self._in_flight = {key: seat for key, seat in self._in_flight.items() if self.jobs.state(key) != "idle"}
-        live_seats = [lease for lease in self._live if lease.exited_at is None]
+        live_seats = [lease for lease in self._live if not lease.exited]
         seats = [*live_seats, *self._in_flight.values()]
         accounts = configured_usage(self.accounts, self.machine, now=now)
         over, extra, last = extra_sessions(accounts, live_seats, self.machine["limits"], now)
@@ -189,7 +189,7 @@ class Loop:
             account = next((a for a in accounts if a.key == actions.account_key(session)), None)
             life = lease_activity(lease.harness, now)
             reason = actions.switch_reason(self.orcas[session.host], self.accounts, lease, account, now, clock=self.clock,
-                                           dead=lease.exited_at is not None or life == "dead"
+                                           dead=lease.exited or life == "dead"
                                            or (life is None and now - lease.updated_at >= DEAD_AGE))
             if reason:
                 accounts[:] = configured_usage(self.accounts, self.machine, now=now)

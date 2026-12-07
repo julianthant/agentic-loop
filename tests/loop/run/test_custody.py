@@ -44,6 +44,8 @@ class StaleHandleOrca(FakeOrca):
 
 
 class CustodyCase(LoopCase):
+    orca_type = FakeOrca
+
     def setUp(self):
         super().setUp()
         self.tracking.rows = []

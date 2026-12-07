@@ -21,6 +21,7 @@ class ExitedCoderRestartTest(LoopCase):
         with open_project(self.project.database, clock=self.clock) as store:
             store.update_lease(old.issue, old.role, dispatch=old.session.dispatch, terminal=old.session.terminal,
                                event={"kind": "prompt", "model": "gpt-sol", "session_id": "old"})
+        self.orca.harness[old.session.dispatch] = {"worker": {"state": "stopped"}}
         events.confirm_exit(self.project.database, old.session.dispatch, self.clock.now)
 
         self.check()

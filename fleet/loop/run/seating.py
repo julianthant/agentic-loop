@@ -64,7 +64,7 @@ def coders(action, machine, leases, now, state):
     routes = machine["tiers"].get(action.tier, ())
     if action.kind not in {"start", "restart"} or state != "started" or len({r.split("/")[0] for r in routes}) < 2:
         return ""
-    live = [lease for lease in leases if lease.exited_at is None]
+    live = [lease for lease in leases if not lease.exited]
     return "; coders " + ", ".join(f"{agent} {count}" for agent, count in coder_split(routes, live, now))
 
 

@@ -48,7 +48,7 @@ def observe(orca, project, lease, accounts, clock):
 
 
 def restart_unless_live(orca, project, lease, accounts, clock, restart, account_config, admit):
-    if lease.exited_at is None:
+    if not lease.exited:
         try:
             observe(orca, project, lease, accounts, clock)
         except OrcaError:

@@ -22,7 +22,7 @@ class Jobs:
         self._results = []
 
     def submit(self, key, work, *, report=None):
-        """Start work under key unless that key is running or waiting to retry; return whether it started."""
+        """Submit once per key. Reported jobs publish an outcome and retry on the next check."""
         with self._lock:
             job = self._jobs.setdefault(key, {"running": False, "failures": 0, "retry_at": 0, "error": None})
             if job["running"] or self._clock() < job["retry_at"]:

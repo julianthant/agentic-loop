@@ -20,6 +20,15 @@ OWNED_SCHEMA = (
 )
 
 
+def backfill_owned(connection):
+    for table in ("leases", "spawned"):
+        connection.execute(f"INSERT OR IGNORE INTO owned SELECT issue, 'terminal', host, terminal, dispatch, NULL FROM {table}")
+    connection.execute("INSERT OR IGNORE INTO owned SELECT issue, 'worktree', host, worktree, branch, NULL FROM tickets")
+    connection.execute("INSERT OR IGNORE INTO owned SELECT issue, 'local_branch', host, branch, NULL, NULL FROM tickets")
+    connection.execute("INSERT OR IGNORE INTO owned SELECT issue, 'remote_branch', '', branch, NULL, NULL FROM tickets "
+                       "WHERE head_sha IS NOT NULL")
+
+
 @dataclass(frozen=True)
 class Owned:
     issue: int

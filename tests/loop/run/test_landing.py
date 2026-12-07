@@ -2,6 +2,7 @@ from subprocess import CompletedProcess
 from unittest.mock import patch
 
 from fleet.github.checkout import git
+from fleet.orca.advisor import prepare_checkout
 from fleet.store import open_project
 
 from .support import REPO
@@ -170,6 +171,11 @@ class LandingTest(ReviewCase):
         pull = {"number": 16, "state": "MERGED", "head": {
             "ref": BRANCH, "sha": sha, "repo": {"full_name": REPO},
         }}
+        self.command("fetch", "origin", BRANCH, path=self.project.root)
+        self.command("update-ref", "refs/heads/main", sha, path=self.project.root)
+        self.command("branch", BRANCH, sha, path=self.project.root)
+        advisor = self.project.database.parent / "tickets" / "1" / "advisor"
+        prepare_checkout(self.worktree, advisor, sha)
         ticket = self.tracking.rows[0]
         ticket.update(state="closed", pull_request=pull)
         self.tracking.pull_requests["16"] = pull
@@ -181,6 +187,8 @@ class LandingTest(ReviewCase):
             self.check()
         self.assertEqual(ticket["card"]["status"], {"name": "Done"})
         self.assertNotIn(BRANCH, orca.worktrees)
+        self.assertEqual(self.command("branch", "--list", BRANCH, path=self.project.root), "")
+        self.assertFalse(advisor.exists())
         self.assertEqual(self.command("ls-remote", "origin", f"refs/heads/{BRANCH}"), "")
         with open_project(self.project.database) as store:
             self.assertEqual(store.owned(1), [])

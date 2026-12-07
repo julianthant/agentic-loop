@@ -43,7 +43,12 @@ def advance(loop, project, state):
         git = LandingGit(orca, state.worktree, state.branch, project.base_branch)
         pulls = LandingPulls(repo, state.branch, project.base_branch)
         if state.state == "push":
-            base = base_head(project)
+            base = state.landing_base if state.reviewed_sha == state.head_sha else None
+            if base is None:
+                base = base_head(project)
+                if not store.enter_landing(state, "push", base=base):
+                    return
+                state = store.ticket_round(repo, issue)
             head, paths = git.prepare(state.head_sha, base)
             if paths:
                 notes = "\n".join((f"Merge base {base} into the task branch and resolve:", *paths))
@@ -106,8 +111,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, title):
         return
     if pull["autoMergeRequest"]:
         return
-    config = configuration(project)
-    workflow = config.get("pr_ci_workflow") or loop.tracking.task_workflow(repo)
+    workflow = loop.tracking.task_workflow(repo)
     sample = latest_landing_run(loop.tracking, state, workflow)
     if not sample or sample.get("status") != "completed":
         pulls.draft(pull)

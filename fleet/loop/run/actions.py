@@ -276,7 +276,6 @@ class NewWorktree:
     database: Path
     issue: int
     host: str
-    branch: str
     path: str | None = None
     created: str | None = None
 

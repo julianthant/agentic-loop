@@ -35,9 +35,8 @@ def run(args):
         if args.after and not released(orca, args.after):
             return fail(f"terminal {args.after} still open after {WAIT_SECONDS // 60} min; "
                         f"run `fleet cleanup --repo {args.repo} --act` later")
-        pulls = sample("pulls", args.repo)
+        pulls, heads = sample("pulls", args.repo), sample("heads", args.repo)
         results, ledger_branches = finish_ledger(args, orca, pulls)
-        heads = sample("heads", args.repo)
         legacy = [pull for pull in pulls.values() if (pull.get("head") or {}).get("ref") not in ledger_branches]
         found = worktree_leftovers(orca, args.repo, legacy, heads, args.branch)
     except (ConfigError, OrcaError, StoreError, TrackingError) as error:

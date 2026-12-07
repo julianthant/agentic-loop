@@ -15,8 +15,8 @@ class LandingRounds:
             if not self.match_unleased_round(current):
                 return False
             self._connection.execute(
-                "UPDATE tickets SET state = ?, notes = ?, blocked = ?, updated_at = ? "
+                "UPDATE tickets SET state = ?, notes = ?, blocked = ?, updated_at = ?, landing_base = ? "
                 "WHERE repository = ? AND issue = ?",
-                (state, notes, blocked, self._clock(), *current.key),
+                (state, notes, blocked, self._clock(), None if state == "push" else current.landing_base, *current.key),
             )
             return True

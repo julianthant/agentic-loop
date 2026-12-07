@@ -58,7 +58,7 @@ class LandingGit:
 
     def fetch_base(self, expected):
         self.checked("fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", "origin", f"refs/heads/{self.base}")
-        if self.checked("rev-parse", "FETCH_HEAD") != expected:
+        if not self.ancestor(expected, self.checked("rev-parse", "FETCH_HEAD")):
             raise GitHubError("landing base moved during fetch")
 
     def merge_tree(self, reviewed, base):
@@ -77,6 +77,8 @@ class LandingGit:
                 raise GitHubError("landing worktree moved before conflict routing")
             return None, conflicts
         if local == reviewed:
+            if self.worktree_head() != reviewed:
+                raise GitHubError("landing worktree changed during merge preparation")
             self.checked("-c", "user.name=Fleet", "-c", "user.email=fleet@localhost",
                          "-c", f"branch.{self.branch}.mergeOptions=", "merge", "--no-edit", "--no-ff", "--no-squash",
                          "--no-autostash", "--no-overwrite-ignore", "--strategy=ort", base)

@@ -1,4 +1,5 @@
 from functools import partial
+from os import environ
 from threading import Lock
 from time import time
 from uuid import uuid4
@@ -12,14 +13,15 @@ from fleet.loop.mail import check_mail
 from fleet.loop.run import actions
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
-from fleet.loop.run.backstop import check_backstop, publish_backstop
+from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
+from fleet.loop.run.harness import interrupt, observations, ping_host, restart_unless_live
 from fleet.loop.run.inputs import TrackingError, read_ticket, unknown_tier
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.release import release
 from fleet.loop.run.seating import dispatch_seat, seatable
 from fleet.loop.run.sweeps import check_sweep
-from fleet.store import Decision, DecisionsStore, Lease, LeaseSession, StoreError, open_project
+from fleet.store import Decision, DecisionsStore, Lease, LeaseSession, StoreError, lease_activity, open_project
 from fleet.store.accounts import AccountsStoreError
 
 INTERVAL = 60
@@ -43,6 +45,7 @@ class Loop:
         self._pause_flag = paused
         self.paused = paused or machine.get("paused", False)
         self.clock = clock
+        self.progress_window = max(1, int(environ.get("FLEET_PROGRESS_WINDOW_SECONDS", STUCK_SECONDS)))
         self.jobs = jobs or Jobs()
         self.log = log
         self.pull = pull
@@ -87,7 +90,7 @@ class Loop:
                 config_error = "Machine config reload failed. See the loop log for details."
             self.paused = self._pause_flag or self.machine["paused"]
         for host, orca in self.orcas.items():
-            self.jobs.submit(("ping", host), partial(self._ping, host, orca))
+            self.jobs.submit(("ping", host), partial(ping_host, host, orca, self.hosts_down, self._hosts_lock, self.log))
         self.read_usage()
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), partial(check_mail, self.orcas[self.local_host],
@@ -100,6 +103,9 @@ class Loop:
                     project_leases[project.repository] = store.list_leases()
             except StoreError as error:
                 self.log(f"fleet loop: {project.repository}: {error}")
+            for key, work in observations(project, project_leases.get(project.repository, ()), self.orcas,
+                                          self._down(), self.accounts, self.clock):
+                self.jobs.submit(key, work)
         seats = [lease for leases in project_leases.values() for lease in leases]
         self._in_flight = {key: seat for key, seat in self._in_flight.items() if self.jobs.state(key) != "idle"}
         seats += self._in_flight.values()
@@ -171,8 +177,9 @@ class Loop:
                     or session.host in self._down() or session.host not in self.orcas or session.host not in project.hosts):
                 continue
             account = next((a for a in accounts if a.key == actions.account_key(session)), None)
+            life = lease_activity(lease.harness, now)
             reason = actions.switch_reason(self.orcas[session.host], self.accounts, lease, account, now,
-                                           dead=now - lease.updated_at >= DEAD_AGE)
+                                           dead=life == "dead" or (life is None and now - lease.updated_at >= DEAD_AGE))
             if reason:
                 accounts[:] = configured_usage(self.accounts, self.machine, now=now)
                 records.append(self._switch(project, lease, info, reason, seats, accounts, now))
@@ -241,7 +248,8 @@ class Loop:
             ticket, info = read_ticket(row, self.machine["tiers"])
             tickets[ticket.issue], infos[ticket.issue] = ticket, info
         try:
-            flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, leases, now, self.log)
+            flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, leases, now, self.log,
+                                   self.orcas if not self.paused else {}, self.progress_window)
             publish_backstop(self.accounts, project.repository, flags)
         except (StoreError, AccountsStoreError) as error:
             self.log(f"fleet loop: {project.repository}: {error}")
@@ -309,6 +317,8 @@ class Loop:
             return self._submit(key, partial(self._release, project, lease, self.machine["accounts"]))
         if action.kind == "prompt":
             return self._submit(key, partial(actions.prompt, self.orcas[host], project, action, lease))
+        if action.kind == "interrupt":
+            return self._submit(key, partial(interrupt, self.orcas[host], project, lease, self.clock, self.machine["accounts"]))
         seat = dispatch_seat(self.accounts, self.machine, project, action, info, claim, accounts, seats, self.orcas,
                              host, now)
         if isinstance(seat, str):
@@ -324,9 +334,11 @@ class Loop:
         if action.kind == "start":
             return self._submit(key, partial(actions.start, self.tracking, orca, self.accounts, project, info, seat, action,
                                              run=self.run_id, machine=self.machine))
-        return self._submit(key, partial(actions.restart, orca, self.orcas[host], self.accounts, project, info, seat,
-                                         action, lease, run=self.run_id, machine=self.machine,
-                                         tracking_url=self.tracking.url if host != self.local_host else None))
+        work = partial(actions.restart, orca, self.orcas[host], self.accounts, project, info, seat, action, lease,
+                       run=self.run_id, machine=self.machine,
+                       tracking_url=self.tracking.url if host != self.local_host else None)
+        return self._submit(key, partial(restart_unless_live, self.orcas[host], project, lease, self.accounts,
+                                         self.clock, work, self.machine["accounts"]))
 
     def _move(self, project, lease, info, reason, seats, accounts, now):
         record = {"repository": project.repository, "issue": lease.issue, "role": lease.role, "kind": "move",
@@ -380,19 +392,3 @@ class Loop:
     def _down(self):
         with self._hosts_lock:
             return set(self.hosts_down)
-
-    def _ping(self, host, orca):
-        try:
-            orca.ping()
-        except Exception:
-            with self._hosts_lock:
-                newly = host not in self.hosts_down
-                self.hosts_down.add(host)
-            if newly:
-                self.log(f"fleet loop: host {host} does not answer; skipping it")
-            return
-        with self._hosts_lock:
-            back = host in self.hosts_down
-            self.hosts_down.discard(host)
-        if back:
-            self.log(f"fleet loop: host {host} answers again")

@@ -164,6 +164,13 @@ class TrackingHTTPTest(TestCase):
         status, lease = self.request(url, role | {"action": "update"} | owner)
         self.assertEqual(status, 200)
         self.assertIsNone(lease["prompted_at"])
+        event = {"kind": "tool-start", "id": "remote-tool", "timeout": 3600}
+        hook = role | {"action": "update", "event": event} | owner
+        self.assertEqual(self.request(url, hook | {"terminal": "wrong"})[0], 409)
+        self.assertEqual(self.request(url, hook | {"event": event | {"timeout": True}})[0], 400)
+        status, lease = self.request(url, hook)
+        self.assertEqual(status, 200)
+        self.assertEqual(lease["harness"]["turn"]["tools"], {"remote-tool": lease["updated_at"] + 3600})
         issue = self.request("/api/issues?repo=team/project&number=7")[1]["data"]
         self.assertEqual(issue["leases"][0]["session"], session)
         self.assertEqual({key: issue["leases"][0]["session"][key] for key in ("account", "host", "route")},

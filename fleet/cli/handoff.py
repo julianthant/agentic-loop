@@ -14,6 +14,7 @@ from fleet.loop.run.actions import Seat, launch_worker
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.seating import seatable
+from fleet.orca.worker_environment import lease_environment
 from fleet.store import open_project
 
 
@@ -77,6 +78,7 @@ def ticket(c, number, role, dispatch, handoff):
         c.orca(), c.accounts, c.machine, seat, run=run, worktree=worktree,
         brief=successor_brief(c.project, info, lease, path), title=f"#{number} {role}",
         request=f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}", excluded_models=excluded_models,
+        environment=lease_environment(c.project.repository, number, role, c.project.database),
     )
     with open_project(c.project.database) as store:
         store.replace_session(number, role, session, spawned_by=spawned_by)

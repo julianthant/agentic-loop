@@ -1,40 +1,15 @@
-"""Build Fleet session briefs and their lease-command prefixes."""
-
-import re
-import shlex
 from pathlib import Path
-from urllib.parse import urlsplit
 
 
-def session_lines(repository, issue, role, database, *, remote_worktree=None, tracking_url=None):
-    """Give the worker its Fleet session arguments through the brief."""
-    env = ["env"]
-    names = {"REPO": repository, "ISSUE": issue, "ROLE": role}
-    api_url = ""
-    if remote_worktree:
-        env += ["-u", "FLEET_DB"]
-        names["PROJECT"] = remote_worktree
-        if tracking_url and urlsplit(tracking_url).hostname not in ("localhost", "127.0.0.1", "::1"):
-            fallback = re.sub(r'([\\\x60"$}])', r"\\\1", tracking_url)
-            api_url = f' FLEET_API_URL="${{FLEET_API_URL:-{fallback}}}"'
-    else:
-        database = Path(database).absolute()
-        names.update(DB=database, PROJECT=database.parent.parent)
-    prefix = shlex.join([*env, *(f"FLEET_{name}={value}" for name, value in names.items())]) + api_url + \
-        " FLEET_DISPATCH_ID='<your Dispatch ID>'"
-    return [
-        *(["Set FLEET_API_TOKEN and a reachable FLEET_API_URL in the worker host's environment."]
-          if remote_worktree else []),
-        f"Run every fleet command as `{prefix} fleet <verb> ...`, with your Dispatch ID from Orca filled in.",
-        f"Every ten minutes run: `{prefix} fleet lease update`.",
-    ]
+def session_lines():
+    return ["Run `fleet` commands directly. Fleet supplies the lease environment for this terminal."]
 
 
 def handoff_path(root, issue, role):
     return Path(root) / "roadmap" / "tickets" / str(issue) / f"handoff-{role}.md"
 
 
-def worker_brief(project, info, *, restarted, remote_worktree=None, tracking_url=None):
+def worker_brief(project, info, *, restarted, remote_worktree=None):
     root = Path(remote_worktree) if remote_worktree else project.root
     progress = root / "roadmap" / "tickets" / str(info.issue) / "progress.md"
     lines = [
@@ -43,8 +18,7 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, tracking_url
         "Follow this repository's coder controls in README.md, including when to request advice.",
         f"You are the coder for {project.repository}#{info.issue}: {info.title}",
         f"Work on branch {info.branch} in this worktree.",
-        *session_lines(project.repository, info.issue, "coder", project.database,
-                       remote_worktree=remote_worktree, tracking_url=tracking_url),
+        *session_lines(),
         f"Keep your progress in {progress}.",
     ]
     if restarted:
@@ -54,8 +28,5 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, tracking_url
     return "\n".join(lines)
 
 
-def goal_first_brief(brief, dispatch, run):
-    """A launched session gets no Orca preamble, so its brief names its lease identity and the loop's Run."""
-    brief = brief.replace("FLEET_DISPATCH_ID='<your Dispatch ID>'", f"FLEET_DISPATCH_ID={dispatch} FLEET_RUN={run}")
-    return brief.replace(", with your Dispatch ID from Orca filled in", "") + (
-        "\nOrca gives this session no Dispatch: ask with fleet ask and send no orca orchestration mail.")
+def goal_first_brief(brief):
+    return brief + "\nUse fleet ask for decisions and send no Orca orchestration mail."

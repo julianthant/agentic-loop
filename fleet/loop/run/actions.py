@@ -12,7 +12,8 @@ from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
 from fleet.loop.run.briefs import goal_first_brief, handoff_path, worker_brief
 from fleet.orca.adapter import OrcaError, retry_id
-from fleet.orca.launch import launch_dispatch, launch_operation
+from fleet.orca.launch import launch_operation, launched
+from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseExists, LeaseSession, open_project
 from fleet.store.accounts import SIGN_IN_REQUIRED, AccountKey
 
@@ -20,6 +21,7 @@ LIMIT_SCREEN = re.compile(r"usage limit|hit your limit|limit reached|quota excee
 LIMIT_LINES = 15
 QUOTA_HOLD = 60 * 60
 SIGN_IN_COOLDOWN = 30 * 60
+MANAGED_LEASE_ROUTES = ("claude/", "codex/")
 
 
 class SignInRefused(OrcaError):
@@ -101,7 +103,8 @@ def off_loop_host(host, agent, machine):
     return agent in machine.get("goal_first", ()) and host != machine["accounts"].get("local_host", "local")
 
 
-def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title, request, excluded_models=()):
+def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title, request, excluded_models=(),
+                  environment=None):
     current = getattr(orca, "coordinator", None)
     if current:
         orca.coordinator = coordinator(accounts) or current
@@ -109,6 +112,8 @@ def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title,
         session, seat = launch_attempt(orca, accounts, machine, seat, run=run, worktree=worktree, brief=brief,
                                        title=title, request=request, attempt=attempt, excluded_models=excluded_models)
         if session is not None:
+            if environment is not None:
+                publish_environment(orca, accounts, session, environment, run=run if launched(session.dispatch) else None)
             return session
     failure = OrcaError("Fleet could not verify the leased account for either worker. Both workers were stopped.")
     failure.refused = True
@@ -138,7 +143,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
             raise OrcaError(f"{agent} starts with /goal only on the loop host, not on {seat.host}")
         operation = launch_operation(issued, int(time() * 1000)) if goal_first else None
         if goal_first:
-            prompt = goal_first_brief(brief, launch_dispatch(issued), run)
+            prompt = goal_first_brief(brief)
     intent = {"run": run, "host": seat.host, "account": seat.account, "route": seat.route, "tier": seat.tier,
               "orca_account": account, **({"operation": operation, "brief": prompt} if goal_first else {})}
 
@@ -194,9 +199,10 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
     remote = seat.host != machine["accounts"].get("local_host", "local")
     return launch_worker(
         orca, accounts, machine, seat, run=run, worktree=path,
-        brief=worker_brief(project, info, restarted=action.kind == "restart",
-                           remote_worktree=path if remote else None, tracking_url=tracking_url),
+        brief=worker_brief(project, info, restarted=action.kind == "restart", remote_worktree=path if remote else None),
         title=f"#{info.issue} coder", request=key,
+        environment=lease_environment(project.repository, info.issue, "coder", project.database,
+                                      remote_worktree=path if remote else None, tracking_url=tracking_url),
     )
 
 
@@ -214,7 +220,7 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     with open_project(project.database, accounts=machine["accounts"]) as store:
         try:
             store.open_lease(action.issue, "coder", repository=project.repository, stage="Coding",
-                             session=session)
+                             session=session, managed=session.route.startswith(MANAGED_LEASE_ROUTES))
         except LeaseExists:
             pass
     write_lease_card(tracking, project, action.issue, session.route)
@@ -243,7 +249,7 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
     session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, lease=lease),
                            run=run, machine=machine, tracking_url=tracking_url)
     with open_project(project.database, accounts=machine["accounts"]) as store:
-        transferred = store.restart_session(lease, session)
+        transferred = store.restart_session(lease, session, managed=session.route.startswith(MANAGED_LEASE_ROUTES))
         already_accepted = not transferred and any(
             row.issue == lease.issue and row.role == lease.role and row.session == session for row in store.list_leases()
         )
@@ -303,7 +309,9 @@ def record_switch(accounts, project, lease, reason, seat, now, *, local):
 
 
 def prompt(orca, project, action, lease):
-    orca.send_text(lease.session.terminal, "Your lease is ten minutes old: run fleet lease update now.")
+    message = ("Fleet is waiting for your next turn. Continue your ticket or report the blocker with fleet ask."
+               if (lease.harness or {}).get("turn") else "Your lease is ten minutes old: run fleet lease update now.")
+    orca.send_text(lease.session.terminal, message)
     with open_project(project.database) as store:
         store.mark_prompted(action.issue, action.role)
 

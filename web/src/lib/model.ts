@@ -1,8 +1,12 @@
-// Turns the tracking API's issues and milestones into what the page shows.
 import type { AccountsState, LoopState, Mail, Run, Status } from './panels.ts'
 export type Ref = { number: number; state: string; repository?: { nameWithOwner: string } }
 export type Session = { host?: string | null; route?: string | null; account?: string | null }
-export type Lease = { role: string; stage: string; restarts: number; escalations?: number; updated_at: number; session?: Session | null }
+export type Harness = {
+  liveness?: string | null; terminal_state?: string | null; activity?: string | null; observed_at?: number | null;
+  waiting?: boolean; output_at?: number | null; progress_at?: number | null;
+  turn?: { phase: 'generating' | 'idle'; at: number; tools: Record<string, number> };
+}
+export type Lease = { role: string; stage: string; restarts: number; escalations?: number; updated_at: number; session?: Session | null; harness?: Harness | null }
 export type Pull = { number: number; title?: string; html_url?: string; url?: string; draft?: boolean; merged_at?: string | null; state?: string }
 export type Card = { status?: { name: string } | null; stage?: { name: string } | null; step?: { text: string } | null } | null
 export type Row = {
@@ -25,7 +29,6 @@ export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, loop: n
 const byNumber = (a: { number: number }, b: { number: number }) => a.number - b.number
 const toList = (data: unknown): Milestone[] => Object.values((data ?? {}) as Record<string, Milestone>).sort(byNumber)
 
-// Applies one stream frame or one initial read; a null body leaves the last good rows in place.
 export function apply(store: Store, name: string, repo: string | null, data: unknown, number?: number): Store {
   if (name === 'issues' && repo && Array.isArray(data)) return { ...store, issues: { ...store.issues, [repo]: data as Row[] } }
   if (name === 'milestones' && repo && data) return { ...store, milestones: { ...store.milestones, [repo]: toList(data) } }
@@ -42,13 +45,11 @@ export function apply(store: Store, name: string, repo: string | null, data: unk
   return store
 }
 
-// The loop never starts a Todo ticket labelled later or whose card says Needs you; the page calls it Held.
 const held = (row: Row) =>
   row.card?.status?.name === 'Todo' && (row.card.stage?.name === 'Needs you' || !!row.labels?.some((label) => label.name === 'later'))
 export const stageOf = (row: Row) => (held(row) ? 'Held' : row.card ? row.card.stage?.name ?? row.card.status?.name ?? 'No status' : 'No card')
 export const isOpen = (row: Row) => row.state === 'open'
 export const remaining = (rows: Row[]) => rows.filter(isOpen).length
-// An open issue with no card or no milestone is invisible to the loop; the count should be zero.
 export const strays = (rows: Row[]) => rows.filter((row) => isOpen(row) && (!row.card || !row.milestone))
 
 export function ticketOf(row: Row, now: number): Ticket {

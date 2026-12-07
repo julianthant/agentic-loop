@@ -1,5 +1,3 @@
-"""Run GitHub writes, and the id lookups they need, through the gh CLI."""
-
 import json
 import subprocess
 from pathlib import Path
@@ -49,7 +47,6 @@ class GitHub:
         return data
 
     def graphql(self, query, variables, *, partial=False):
-        """Return the data object; with partial, also the paths GitHub could not resolve."""
         payload = json.dumps({"query": query, "variables": variables}).encode()
         result = self._run(["api", "graphql", "--input", "-"], payload)
         body = _json(result.stdout)
@@ -83,10 +80,6 @@ class GitHub:
             raise GitHubError(f"GitHub POST {path} failed: {_message(_json(result.stdout), result)}")
 
     def delete_branch(self, repo, branch, project_root):
-        """Delete a task branch on GitHub; return False when it was already gone.
-
-        The project's fleet.toml names the branches it never deletes, whatever the caller passes.
-        """
         config = load_project(Path(project_root))
         if config["repository"].casefold() != repo.casefold():
             raise GitHubError(f"{project_root} is not the project of {repo}")
@@ -101,7 +94,6 @@ class GitHub:
         raise GitHubError(f"GitHub DELETE branch {branch} failed: {_message(body, result)}")
 
     def set_card_field(self, item_id, field, value):
-        """Set one card field by its fleet name (see CARD_FIELDS); None clears it."""
         CardWriter(self._card_read, self._card_mutate)(item_id, field, value)
 
     def _card_read(self, item_id, field_name):

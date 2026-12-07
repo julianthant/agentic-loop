@@ -1,5 +1,3 @@
-"""Serve the configured project checkouts from a single tracking process."""
-
 import os
 import shlex
 import sys

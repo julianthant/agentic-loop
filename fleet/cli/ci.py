@@ -1,5 +1,3 @@
-"""fleet ci rerun: request one failed-job rerun for the ticket's pushed head."""
-
 import os
 import re
 import sys

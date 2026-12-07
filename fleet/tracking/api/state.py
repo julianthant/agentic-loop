@@ -1,5 +1,3 @@
-"""Project read models shared by requests and the event stream."""
-
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from threading import Lock
@@ -175,7 +173,7 @@ class Tracking:
     def check_state(self, kind):
         if self.accounts is None:
             return {"last_checked_at": None, "usage": []} if kind == "accounts" else {"request_id": 0, "pending": False, "result": None}
-        if kind == "accounts":  # the last reading a pick took; reading never triggers a read
+        if kind == "accounts":
             return {"last_checked_at": self.accounts.last_checked_at(),
                     "usage": [asdict(row) for row in self.accounts.list_accounts() if row.key.host != WSL_HOST]}
         return self.accounts.check_state(kind)

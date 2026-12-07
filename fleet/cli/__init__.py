@@ -1,5 +1,3 @@
-"""Owns the fleet command and its verbs."""
-
 import os
 import sys
 from argparse import ArgumentParser

@@ -10,6 +10,6 @@ def liveness_action(lease, now, prompt_age, dead_age, generating_cap=None):
     if state == "hung":
         return "interrupt" if lease.harness["turn"].get("interrupted_at") is None else None
     age = now - lease.updated_at
-    if state is None and age >= dead_age:
+    if state is None and age >= dead_age and not (lease.harness or {}).get("managed"):
         return "restart"
     return "prompt" if lease.prompted_at is None and (state in ("idle", "stale") or age >= prompt_age) else None

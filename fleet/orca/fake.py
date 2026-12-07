@@ -66,7 +66,7 @@ class FakeOrca:
         self.record("send_text", terminal=terminal, text=text)
         return {}
 
-    def worker_state(self, dispatch, timeout=20):
+    def worker_state(self, dispatch, timeout=20, *, terminal=None):
         self.record("worker_state", dispatch=dispatch)
         if dispatch not in self.harness:
             raise OrcaError("worker-show failed", "dispatch_not_found")

@@ -23,6 +23,7 @@ LIMIT_SCREEN = re.compile(r"usage limit|hit your limit|limit reached|quota excee
 LIMIT_LINES = 15
 QUOTA_HOLD = 60 * 60
 SIGN_IN_COOLDOWN = 30 * 60
+MANAGED_LEASE_ROUTES = ("claude/", "codex/")
 
 
 class SignInRefused(OrcaError):
@@ -250,7 +251,7 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     with open_project(project.database) as store:
         try:
             store.open_lease(action.issue, "coder", repository=project.repository, stage="Coding",
-                             session=session)
+                             session=session, managed=session.route.startswith(MANAGED_LEASE_ROUTES))
         except LeaseExists:
             pass
     write_lease_card(tracking, project, action.issue, session.route)
@@ -285,7 +286,7 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
     session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, lease=lease),
                            run=run, machine=machine, tracking_url=tracking_url)
     with open_project(project.database) as store:
-        transferred = store.restart_session(lease, session)
+        transferred = store.restart_session(lease, session, managed=session.route.startswith(MANAGED_LEASE_ROUTES))
         already_accepted = not transferred and any(
             row.issue == lease.issue and row.role == lease.role and row.session == session for row in store.list_leases()
         )

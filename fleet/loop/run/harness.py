@@ -4,7 +4,6 @@ from fleet.loop.decide import DEAD_AGE, PROMPT_AGE
 from fleet.loop.decide.liveness import liveness_action
 from fleet.orca.adapter import OrcaError
 from fleet.orca.harness import read_harness
-from fleet.orca.launch import launched
 from fleet.store import lease_activity, open_project
 
 HUNG_PROMPT = ("The loop interrupted your last tool call after its declared deadline. Rerun it with a "
@@ -14,13 +13,13 @@ HUNG_PROMPT = ("The loop interrupted your last tool call after its declared dead
 def observations(project, leases, orcas, down, accounts, clock):
     for lease in leases:
         host = lease.session.host
-        if host in orcas and host not in down and not launched(lease.session.dispatch):
+        if host in orcas and host not in down:
             yield (("harness", project.repository, lease.issue, lease.role, lease.session.dispatch),
                    partial(observe, orcas[host], project, lease, accounts, clock))
 
 
 def observe(orca, project, lease, accounts, clock):
-    harness = read_harness(orca.worker_state(lease.session.dispatch), clock())
+    harness = read_harness(orca.worker_state(lease.session.dispatch, terminal=lease.session.terminal), clock())
     now = harness["observed_at"]
     with open_project(project.database) as store:
         store.record_harness(lease, harness)

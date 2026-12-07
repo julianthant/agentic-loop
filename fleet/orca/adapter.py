@@ -84,7 +84,7 @@ class Orca:
             if remote and args[:2] == ("orchestration", "worker-start"):
                 argv += ["--on", environment]
                 environment = "local"
-            elif remote and args[0] == "orchestration" and args[1] in {"worker-stop", "request-show"}:
+            elif remote and args[0] == "orchestration" and args[1] in {"worker-stop", "worker-show", "request-show"}:
                 environment = "local"
             argv += ["--environment", environment]
         argv.append("--json")
@@ -258,7 +258,17 @@ class Orca:
     def send_text(self, terminal, text):
         return self.call("terminal", "send", "--terminal", terminal, "--text", text, "--enter")
 
-    def worker_state(self, dispatch, timeout=20):
+    def worker_state(self, dispatch, timeout=20, *, terminal=None):
+        if launched(dispatch):
+            try:
+                result = self.call("terminal", "show", "--terminal", terminal, timeout=timeout)
+            except OrcaError as error:
+                if error.code not in TERMINAL_GONE:
+                    raise
+                result = {"terminal": {"connected": False}}
+            connected = (result.get("terminal") or {}).get("connected")
+            verdict = "live" if connected is True else "exited" if connected is False else "unknown"
+            return result | {"projection": {"liveness": {"verdict": verdict}}}
         return self.call("orchestration", "worker-show", "--dispatch", dispatch, "--full", timeout=timeout)
 
     def bind_worker_environment(self, terminal, values):

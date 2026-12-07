@@ -69,7 +69,7 @@ class HarnessLivenessTest(LoopCase):
         self.check()
         [lease] = self.leases()
         self.assertEqual(lease.restarts, 1)
-        self.assertIsNone(lease.harness)
+        self.assertEqual(lease.harness, {"managed": True})
 
 
 if __name__ == "__main__":

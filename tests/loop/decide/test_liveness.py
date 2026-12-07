@@ -66,6 +66,11 @@ class LivenessDecisionTest(unittest.TestCase):
         self.assertEqual(self.actions(leased(5 * MINUTE, stale)), [])
         self.assertEqual(self.actions(leased(16 * MINUTE, None)), [Action("restart", 1, "coder", 1, "normal")])
 
+    def test_a_managed_lease_with_a_missing_observation_is_prompted_without_age_restart(self):
+        harness = {"managed": True}
+        self.assertEqual(self.actions(leased(16 * MINUTE, harness)), [Action("prompt", 1, "coder", 0, "normal")])
+        self.assertEqual(self.actions(leased(16 * MINUTE, harness, prompted=True)), [])
+
 
 if __name__ == "__main__":
     unittest.main()

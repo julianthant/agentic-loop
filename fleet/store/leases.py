@@ -29,6 +29,7 @@ CREATE TABLE leases (
 """
 
 HARNESS_FRESH = 3 * 60
+MANAGED_HARNESS = '{"managed":true}'
 
 
 def lease_activity(harness, now, generating_cap=None):
@@ -148,7 +149,7 @@ class ProjectStore:
                 raise SessionMismatch(f"Current session does not own the lease for issue {issue} ({role}).")
             yield row["commit"]
 
-    def open_lease(self, issue, role, *, repository, stage, session, commit=None, spawned_by=None):
+    def open_lease(self, issue, role, *, repository, stage, session, commit=None, spawned_by=None, managed=False):
         self._validate_account(session)
         now = self._clock()
         with self._connection:
@@ -156,11 +157,11 @@ class ProjectStore:
                 """
                 INSERT INTO leases (
                     issue, role, repository, stage, "commit", dispatch, terminal,
-                    host, account, route, tier, started_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    host, account, route, tier, started_at, updated_at, harness
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(issue, role) DO NOTHING
                 """,
-                (issue, role, repository, stage, commit, *astuple(session), now, now),
+                (issue, role, repository, stage, commit, *astuple(session), now, now, MANAGED_HARNESS if managed else None),
             )
             if not result.rowcount:
                 raise LeaseExists(f"Lease already exists for issue {issue} ({role}).")
@@ -276,14 +277,15 @@ class ProjectStore:
                  lease.session.terminal, lease.escalations),
             )
 
-    def restart_session(self, lease, session):
+    def restart_session(self, lease, session, *, managed=False):
         self._validate_account(session)
+        harness = MANAGED_HARNESS if managed else None
         with self._connection:
             result = self._connection.execute(
                 """UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?,
-                       restarts = restarts + 1, updated_at = ?, prompted_at = NULL, harness = NULL
+                       restarts = restarts + 1, updated_at = ?, prompted_at = NULL, harness = ?
                    WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ? AND restarts = ?""",
-                (*astuple(session), self._clock(), lease.issue, lease.role, lease.session.dispatch,
+                (*astuple(session), self._clock(), harness, lease.issue, lease.role, lease.session.dispatch,
                  lease.session.terminal, lease.restarts),
             )
             return result.rowcount == 1

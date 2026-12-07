@@ -57,6 +57,17 @@ class AdapterTest(unittest.TestCase):
         Orca(runner).interrupt("term_1")
         self.assertEqual(runner.calls, [["orca", "terminal", "send", "--terminal", "term_1", "--text", "\x1b", "--json"]])
 
+    def test_remote_worker_state_reads_the_dispatch_on_the_run_host(self):
+        runner = Runner(ok(shown()))
+        self.assertEqual(read_harness(Orca(runner, environment="Paired").worker_state("ctx_1"), NOW)["liveness"], "live")
+        self.assertEqual(runner.calls[0][-3:], ["--environment", "local", "--json"])
+
+    def test_a_goal_first_worker_uses_its_actual_terminal_connection(self):
+        runner = Runner(ok({"terminal": {"connected": False}}))
+        state = Orca(runner).worker_state("launch-example", terminal="pane-one")
+        self.assertEqual(read_harness(state, NOW)["liveness"], "exited")
+        self.assertEqual(runner.calls, [["orca", "terminal", "show", "--terminal", "pane-one", "--json"]])
+
 
 if __name__ == "__main__":
     unittest.main()

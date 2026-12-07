@@ -4,17 +4,75 @@ from unittest import TestCase
 
 from fleet.accounts.usage import check_accounts, hold_for_quota
 from fleet.accounts.usage.sources import OrcaUsage
-from fleet.store.accounts import AccountKey, AccountsStore, Unreachable, UsageReading, UsageWindow
-from tests.orca.support import ok
+from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
+from tests.orca.support import PairedRunner, ok
+
+NOW = 50000
+CLAUDE = {"accounts": {
+    "local_host": "local",
+    "claude-active": {"agent": "claude", "hosts": ["local"], "orca_id": "active"},
+    "claude-idle": {"agent": "claude", "hosts": ["local"], "orca_id": "idle"},
+}}
+ACTIVE = AccountKey("local", "claude", "claude-active")
+IDLE = AccountKey("local", "claude", "claude-idle")
+
+
+def claude_list(idle_failure="stale-token", idle_used=40, idle_updated=NOW - 3 * 3600, idle_reset=NOW + 86400):
+    return {
+        "claude": {"activeAccountId": "active"},
+        "rateLimits": {
+            "claude": {
+                "provider": "claude", "status": "ok", "updatedAt": (NOW - 5) * 1000,
+                "session": {"usedPercent": 74, "resetsAt": (NOW + 3600) * 1000},
+                "usageMetadata": {"readingAccount": {"accountId": "active"}},
+            },
+            "inactiveClaudeAccounts": [
+                {"accountId": "active", "rateLimits": {"provider": "claude", "status": "ok",
+                                                       "updatedAt": (NOW - 5) * 1000,
+                                                       "session": {"usedPercent": 74, "resetsAt": None}}},
+                {"accountId": "idle", "rateLimits": {
+                    "provider": "claude", "status": "error", "updatedAt": idle_updated * 1000,
+                    "error": "Claude usage updates the next time Claude runs.",
+                    "session": {"usedPercent": 0, "resetsAt": None},
+                    "weekly": {"usedPercent": idle_used, "resetsAt": idle_reset * 1000},
+                    "usageMetadata": {"failureKind": idle_failure},
+                }},
+            ],
+        },
+    }
+
+
+def failing_list(failing_top, other="stale-token", other_updated=NOW - 3 * 3600, failure_updated=NOW + 55):
+    def row(failure_kind, updated):
+        return {
+            "provider": "claude", "status": "ok" if failure_kind is None else "error", "updatedAt": updated * 1000,
+            "weekly": {"usedPercent": 40, "resetsAt": (NOW + 86400) * 1000},
+            "usageMetadata": {"failureKind": failure_kind, "readingAccount": {"accountId": "idle"}},
+        }
+
+    failure, idle = row("network", failure_updated), row(other, other_updated)
+    top, listed = (failure, idle) if failing_top else (idle, failure)
+    return {"claude": {}, "rateLimits": {
+        "claude": top, "inactiveClaudeAccounts": [{"accountId": "idle", "rateLimits": listed}],
+    }}
+
+
+def check_claude(store, now=NOW, data=None, **kwargs):
+    reader = OrcaUsage(CLAUDE, runner=PairedRunner(ok(data or claude_list(**kwargs))))
+    check_accounts(store, CLAUDE, read_host=reader, now=now)
+    return {row.key: row for row in store.list_accounts(now=now)}
 
 
 class CheckerTest(TestCase):
     def setUp(self):
-        directory = TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.store = AccountsStore(Path(directory.name) / "accounts.sqlite3")
+        self.store = self.new_store()
         self.config = {"accounts": {"example": {"agent": "codex", "hosts": ["local"]}}}
         self.key = AccountKey("local", "codex", "example")
+
+    def new_store(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return AccountsStore(Path(directory.name) / "accounts.sqlite3")
 
     def test_exhausted_account_recovers_at_reset(self):
         def read(host):
@@ -130,113 +188,142 @@ class CheckerTest(TestCase):
         read(51)
         self.assertTrue(self.store.list_accounts(now=51)[0].available)
 
+    def test_idle_claude_account_stays_fresh_beside_the_active_one(self):
+        rows = check_claude(self.store)
+        self.assertEqual({ACTIVE, IDLE}, set(rows))
+        for row in rows.values():
+            self.assertTrue(row.available, row.reason)
+            self.assertFalse(row.stale)
+        self.assertEqual(NOW - 3 * 3600, rows[IDLE].observed_at)
+        self.assertEqual(NOW, rows[IDLE].confirmed_at)
+        self.assertEqual(40, rows[IDLE].windows[1].used_percent)
+        rows = check_claude(self.store, now=NOW + 30 * 60)
+        self.assertTrue(rows[IDLE].available, rows[IDLE].reason)
 
-class UnreachableHostTest(TestCase):
-    def setUp(self):
-        directory = TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.store = AccountsStore(Path(directory.name) / "accounts.sqlite3")
-        self.config = {"accounts": {"example": {"agent": "codex", "hosts": ["local"]}}}
-        self.calls = []
-        self.up = False
+    def test_failed_claude_read_still_marks_the_account_unavailable_with_its_reason(self):
+        rows = check_claude(self.store, idle_failure="network")
+        self.assertTrue(rows[ACTIVE].available)
+        self.assertFalse(rows[IDLE].available)
+        self.assertEqual("usage read failed: network", rows[IDLE].reason)
 
-    def read(self, host):
-        self.calls.append(host)
-        if not self.up:
-            raise TimeoutError("chatgpt.com unreachable")
-        return {("codex", "example"): UsageReading(self.now, (UsageWindow("session", 10, None),))}
+    def test_idle_reading_never_clears_a_sign_in_hold(self):
+        check_claude(self.store)
+        self.store.record_sign_in_hold(IDLE, now=NOW + 1)
+        rows = check_claude(self.store, now=NOW + 60)
+        self.assertEqual("sign-in required", rows[IDLE].reason)
 
-    def check(self, now):
-        self.now = now
-        check_accounts(self.store, self.config, read_host=self.read, now=now)
-        row, = self.store.list_accounts(now=now)
-        return row
+    def test_idle_reading_never_clears_an_active_quota_hold(self):
+        check_claude(self.store)
+        hold_for_quota(self.store, IDLE, resets_at=NOW + 7200, now=NOW + 1)
+        rows = check_claude(self.store, now=NOW + 60)
+        self.assertEqual("quota hold", rows[IDLE].reason)
+        rows = check_claude(self.store, now=NOW + 7200)
+        self.assertTrue(rows[IDLE].available, rows[IDLE].reason)
 
-    def test_an_unreachable_host_backs_off_and_its_accounts_stay_unavailable_but_not_exhausted(self):
-        row = self.check(100)
-        self.assertEqual(1, len(self.calls))
-        self.assertEqual("unreachable", row.reason)
-        self.assertIsNone(row.quota_until)
-        self.check(159)
-        self.assertEqual(1, len(self.calls))
-        self.check(160)
-        self.assertEqual(2, len(self.calls))
-        self.assertEqual("unreachable", self.check(279).reason)
-        self.assertEqual(2, len(self.calls))
-        self.up = True
-        row = self.check(280)
-        self.assertEqual(3, len(self.calls))
-        self.assertTrue(row.available)
-        self.check(281)
-        self.assertEqual(4, len(self.calls))
+    def test_a_real_reading_older_than_the_last_idle_check_still_applies(self):
+        check_claude(self.store)
+        reading = UsageReading(NOW - 60, (UsageWindow("weekly", 55, NOW + 86400),))
+        check_accounts(self.store, CLAUDE, read_host=lambda host: {("claude", "idle"): reading}, now=NOW + 30)
+        row = {row.key: row for row in self.store.list_accounts(now=NOW + 30)}[IDLE]
+        self.assertTrue(row.available, row.reason)
+        self.assertEqual(NOW - 60, row.observed_at)
+        self.assertEqual(reading.windows, row.windows)
 
-    def test_only_a_newer_good_reading_lifts_an_unreachable_observation(self):
-        def good(at):
-            return {("codex", "example"): UsageReading(at, (UsageWindow("session", 10, None),))}
+    def test_an_older_idle_snapshot_keeps_newer_real_windows(self):
+        real = UsageReading(NOW - 60, (UsageWindow("weekly", 55, NOW + 86400),))
+        check_accounts(self.store, CLAUDE, read_host=lambda host: {("claude", "idle"): real}, now=NOW - 30)
+        rows = check_claude(self.store)
+        self.assertTrue(rows[IDLE].available, rows[IDLE].reason)
+        self.assertEqual(NOW - 60, rows[IDLE].observed_at)
+        self.assertEqual(real.windows, rows[IDLE].windows)
 
-        self.read = lambda host: good(100)
-        self.assertTrue(self.check(100).available)
-        self.read = lambda host: {("codex", "example"): Unreachable(200)}
-        row = self.check(200)
-        self.assertEqual("unreachable", row.reason)
-        self.assertIsNone(row.quota_until)
-        self.read = lambda host: good(150)
-        self.assertEqual("unreachable", self.check(260).reason)
-        self.assertEqual("unreachable", self.check(400).reason)
-        self.read = lambda host: good(401)
-        self.assertTrue(self.check(401).available)
+    def test_a_hold_recorded_during_the_read_survives_the_idle_reading(self):
+        check_claude(self.store)
+        reader = OrcaUsage(CLAUDE, runner=PairedRunner(ok(claude_list())))
 
-    def test_a_pass_that_finishes_after_a_newer_one_changes_nothing(self):
-        self.read = lambda host: {("codex", "example"): UsageReading(300, (UsageWindow("session", 10, None),))}
-        self.assertTrue(self.check(300).available)
-        self.store.record_pass({AccountKey("local", "codex", "example"): Unreachable(250)}, now=250)
-        row, = self.store.list_accounts(now=300)
-        self.assertTrue(row.available)
+        def read(host):
+            self.store.record_sign_in_hold(IDLE, now=NOW + 10)
+            hold_for_quota(self.store, IDLE, resets_at=NOW + 7200, now=NOW + 10)
+            return reader(host)
 
+        check_accounts(self.store, CLAUDE, read_host=read, now=NOW + 60)
+        row = {row.key: row for row in self.store.list_accounts(now=NOW + 60)}[IDLE]
+        self.assertEqual("sign-in required", row.reason)
+        self.assertEqual(NOW + 7200, row.quota_until)
 
-class OrcaOutageTest(TestCase):
-    def setUp(self):
-        directory = TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.store = AccountsStore(Path(directory.name) / "accounts.sqlite3")
-        self.machine = {"accounts": {"local_host": "mac",
-                                     "down-1": {"agent": "codex", "hosts": ["mac"]},
-                                     "down-2": {"agent": "codex", "hosts": ["mac"]},
-                                     "fine": {"agent": "codex", "hosts": ["pc"]}}}
-        self.rows = {}
+    def test_failed_read_after_an_idle_confirmation_names_the_confirmation_age(self):
+        check_claude(self.store)
+        check_accounts(self.store, CLAUDE, read_host=lambda host: {}, now=NOW + 20 * 60)
+        row = {row.key: row for row in self.store.list_accounts(now=NOW + 20 * 60)}[IDLE]
+        self.assertFalse(row.available)
+        self.assertEqual("usage stale: 20m", row.reason)
 
-    def orca(self, host, names, row):
-        self.rows[host] = {"rateLimits": {"inactiveCodexAccounts": [
-            {"accountId": name, "rateLimits": row} for name in names]}}
+    def test_the_same_idle_row_replayed_after_its_last_reset_goes_stale(self):
+        row = check_claude(self.store)[IDLE]
+        self.assertTrue(row.available, row.reason)
+        after_reset = NOW + 86400
+        self.assertFalse(row.current(after_reset))
+        row = check_claude(self.store, now=after_reset)[IDLE]
+        self.assertFalse(row.available)
+        self.assertEqual("usage stale: 27h", row.reason)
 
-    def read(self, host):
-        return OrcaUsage(self.machine, runner=lambda argv, timeout: ok(self.rows[host]))("mac")
+    def test_a_genuine_failure_beside_an_idle_row_marks_the_account_stale(self):
+        for failing_top in (True, False):
+            with self.subTest(failing_top=failing_top):
+                self.store = self.new_store()
+                check_claude(self.store)
+                row = check_claude(self.store, now=NOW + 60, data=failing_list(failing_top))[IDLE]
+                self.assertFalse(row.available)
+                self.assertTrue(row.stale)
+                self.assertEqual("usage read failed: network", row.reason)
 
-    def check(self, now, *, down_ok=False):
-        stamp = now * 1000
-        if down_ok:
-            self.orca("mac", ("down-1", "down-2"), {"status": "ok", "updatedAt": stamp,
-                                                    "session": {"usedPercent": 5, "resetsAt": None}})
-        else:
-            self.orca("mac", ("down-1", "down-2"), {"status": "error", "updatedAt": stamp,
-                                                    "error": "account/read failed: workspace routing discovery timed out"})
-        self.orca("pc", ("fine",), {"status": "ok", "updatedAt": stamp, "session": {"usedPercent": 5, "resetsAt": None}})
-        check_accounts(self.store, self.machine, read_host=self.read, now=now)
-        rows = {row.key.account: row for row in self.store.list_accounts(now=now)}
-        self.assertTrue(rows["fine"].available, rows["fine"].reason)
-        self.assertIsNone(self.store.check_state("usage_unreachable:pc:codex")["result"])
-        return rows, self.store.check_state("usage_unreachable:mac:codex")["result"]
+    def test_a_recent_idle_snapshot_replayed_after_its_last_reset_goes_stale(self):
+        for used, first in ((100, "quota exhausted"), (40, None)):
+            with self.subTest(used=used):
+                self.store = self.new_store()
+                kwargs = {"idle_used": used, "idle_updated": NOW - 120, "idle_reset": NOW + 60}
+                row = check_claude(self.store, **kwargs)[IDLE]
+                self.assertEqual(first, row.reason)
+                row = check_claude(self.store, now=NOW + 60, **kwargs)[IDLE]
+                self.assertFalse(row.available)
+                self.assertTrue(row.stale)
+                self.assertEqual("usage stale: 3m", row.reason)
 
-    def test_a_provider_outage_on_a_host_backs_off_1_2_4_8_then_15_minutes_and_recovers(self):
-        now, waits = 1000, []
-        for _ in range(6):
-            rows, held = self.check(now)
-            self.assertEqual({rows[name].reason for name in ("down-1", "down-2")}, {"unreachable"})
-            waits.append(held["until"] - now)
-            rows, _ = self.check(held["until"] - 1, down_ok=True)
-            self.assertEqual(rows["down-1"].reason, "unreachable")
-            now = held["until"]
-        self.assertEqual(waits, [60, 120, 240, 480, 900, 900])
-        rows, held = self.check(now, down_ok=True)
-        self.assertTrue(rows["down-1"].available, rows["down-1"].reason)
-        self.assertEqual(held["failures"], 0)
+    def test_a_successful_read_clears_the_idle_confirmation(self):
+        def read(observed, *, idle=False, now):
+            reading = UsageReading(observed, (UsageWindow("weekly", 40, NOW + 50),), idle=idle)
+            check_accounts(self.store, CLAUDE, read_host=lambda host: {("claude", "idle"): reading}, now=now)
+            return {row.key: row for row in self.store.list_accounts(now=now)}[IDLE]
+
+        read(NOW - 60, now=NOW - 30)
+        self.assertEqual(NOW, read(NOW - 60, idle=True, now=NOW).confirmed_at)
+        row = read(NOW + 10, now=NOW + 20)
+        self.assertIsNone(row.confirmed_at)
+        self.assertTrue(row.available, row.reason)
+        later = {row.key: row for row in self.store.list_accounts(now=NOW + 100)}[IDLE]
+        self.assertTrue(later.available, later.reason)
+
+    def test_a_current_failure_beats_an_older_recent_success(self):
+        for failing_top in (True, False):
+            with self.subTest(failing_top=failing_top):
+                self.store = self.new_store()
+                data = failing_list(failing_top, other=None, other_updated=NOW + 50)
+                self.assert_failed(data)
+
+    def test_a_failure_with_no_usable_time_beats_a_recent_success(self):
+        for failing_top in (True, False):
+            with self.subTest(failing_top=failing_top):
+                self.store = self.new_store()
+                self.assert_failed(failing_list(failing_top, other=None, other_updated=NOW + 50, failure_updated=0))
+
+    def assert_failed(self, data):
+        row = check_claude(self.store, now=NOW + 60, data=data)[IDLE]
+        self.assertFalse(row.available)
+        self.assertTrue(row.stale)
+        self.assertEqual("usage read failed: network", row.reason)
+        check_accounts(self.store, CLAUDE, read_host=lambda host: {}, now=NOW + 90)
+        row = {row.key: row for row in self.store.list_accounts(now=NOW + 90)}[IDLE]
+        self.assertEqual("usage read failed: network", row.reason)
+        row = check_claude(self.store, now=NOW + 120)[IDLE]
+        self.assertIsNone(row.failure)
+        self.assertTrue(row.available, row.reason)

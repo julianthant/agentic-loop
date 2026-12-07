@@ -37,30 +37,27 @@ per red staging or production run; `fleet install` writes its launchd entry. See
 
 ## Lease heartbeat
 
-Run `fleet lease update` from a Fleet session to refresh its lease in the project database.
-It reads `FLEET_DB` (the database path), `FLEET_ISSUE`, `FLEET_ROLE` and `FLEET_DISPATCH_ID`;
-Orca supplies `ORCA_TERMINAL_HANDLE`. Use `--db`, `--issue`,
-or `--role` to select the database or row explicitly. The row must exist and its
-dispatch and terminal must match the running session.
+Provision host-managed Claude Code and Codex hooks with `fleet install --worker-hooks` on each worker host.
+Remove them with `fleet uninstall --worker-hooks`. In Codex use `fleet bounded SECONDS -- COMMAND` for a long
+shell call so the hook sees its deadline. An overdue tool gets Escape and a prompt. A turn end leaves an idle
+lease that the loop prompts once. Generation stays fresh for 15 minutes (`FLEET_GENERATING_CAP_SECONDS`),
+extended by advancing terminal output.
 
-Only `fleet lease update`, run by the session, moves a lease's update time, with one exception:
-when the loop restarts a dead coder it refreshes the lease for the new session, so the next check
-does not find the lease still dead and restart the new session again.
+`fleet lease update` also accepts a manual renewal from the owning session. The roadmap shows Orca's process
+observation. An exited worker requests another loop check. Orca, tracking, GitHub and git calls time out.
 
 ## Session commands
 
-Orca sets no variables for a worker it starts, so the brief of a coder the loop starts, or of a
-reviewer `fleet review` starts, gives the prefix to run every fleet command under:
-`env FLEET_REPO=… FLEET_ISSUE=… FLEET_ROLE=… FLEET_DB=… FLEET_PROJECT=… FLEET_DISPATCH_ID=<its Dispatch ID>`.
-With it the commands below need no `--repo`, `--issue`, `--role`, `--db`, `--dispatch` or
-`--project`; those options still override the variables. Each command returns within seconds.
+Fleet binds the launch receipt to the worker's terminal on its execution host. Managed hooks and Fleet
+commands load the lease environment from that binding, including the real `FLEET_DISPATCH_ID`.
+The worker can run the commands below directly. Explicit command options still override the defaults.
 
 ### Goal-first agents
 
 Fleet uses `orca agent launch --surface terminal` for starts, restarts, handoffs and reviews for
 agents listed in `goal_first` (Grok by default). That sends the brief's opening `/goal` as the first
 input. These sessions run outside Orca's Run and use a `launch-<uuid>` lease identity derived from
-the request key. The brief includes that identity and `FLEET_RUN` in its Fleet command prefix.
+the request key. The terminal binding includes that identity and `FLEET_RUN`.
 Fleet saves the brief and operation ID before launch. The ID combines the first attempt's epoch
 milliseconds with 32 hex digits from the request key. Retries replay the same launch. If Orca
 fails to hand off the prompt, Fleet requires proof the terminal stopped before trying a new launch.
@@ -81,18 +78,18 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project
   checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
   starts the successor in the ticket's worktree on the first free route of the lease's tier (a
-  reviewer on a model other than the coder's), moves the lease row to the new session keeping its
+  reviewer on a model other than the running coder's), moves the lease row to the new session keeping its
   start time, restarts and stage, and only then stops this session. With no free seat it stops
   nothing, prints `waiting:` and exits 75; the session keeps working and runs it again later.
 - `fleet handoff --orchestrator --file <handoff>` opens a tab titled `orchestrator` running
   `roles.orchestrator` (a `claude` or `codex` route) with a prompt that names the handoff, then
   closes this session's tab (`--from`, default `ORCA_TERMINAL_HANDLE`).
-- `fleet review <sha> --db <project database>` (coder; `FLEET_DB` sets the default) starts the ticket's reviewer once task CI is green on that commit:
-  the next model of the coder's tier, on the coder's host and worktree, in a tab titled `#<n> reviewer · <model>`.
-  The reviewer lease names the commit and the coder lease records the terminal. A live reviewer lease blocks
-  a second start. Fleet replaces a stopped reviewer immediately. Existing verdicts and UI tickets skip
-  the reviewer. Three FIX verdicts can raise a decision for the orchestrator. Without a PR CI workflow,
-  review refuses heads outside `task/**` and `feasibility/**` when tracking identifies the branch.
+- `fleet ci rerun <sha> --reason <issue-or-url>` gives the current coder one failed-job rerun for the pushed task head after an upstream outage or recorded flake.
+  Use a full SHA and `'#123'`, `owner/repo#123` or an outage URL. Fleet reserves the rerun on the ticket before contacting Actions, so an uncertain response uses the allowance. Set `allow_ci_rerun = false` in the tracking service's project `fleet.toml` to disable it.
+- `fleet review <sha> --db <project database>` (default `FLEET_DB`) starts the next reviewer model in the coder's tier once task CI is green on that commit.
+  Fleet opens a `#<n> reviewer · <model>` tab on the coder's host and worktree, leases the commit to the reviewer and records the terminal on the coder lease.
+  Fleet replaces a stopped reviewer and skips a live reviewer, existing verdict or UI ticket. Three FIX verdicts can raise an orchestrator decision.
+  Without a PR CI workflow, review refuses heads outside `task/**` and `feasibility/**` when tracking identifies the branch.
 - `fleet escalate <n> --reason "<one line>"` asks the ticket's advisor at the
   current coder head and posts `Escalation <k>: <reason>` on the issue. Normal coders use hard advisors
   and hard coders use top advisors. The advisor uses a different model and has its own lease and detached
@@ -209,10 +206,11 @@ no over-ceiling file shared with a live ticket. Both the loop and `fleet start` 
 The `later` label and the `Needs you` Agent state hold a ticket. The orchestrator sets `Needs you` via
 `fleet release` or the tracking card API. The loop skips held tickets and the roadmap shows them as Held.
 The active loop releases the advisor and then the coder on held or non-work issues. Otherwise, it
-prompts a coder whose lease is 10 minutes old, once, and restarts a coder whose lease is
-15 minutes old. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
-The decision list flags three FIX verdicts, three hours without a pushed branch commit, or two failed rounds after advice on hard.
-Each condition gets one item per tier. New commits, coder escalations and trusted `Ruling:` comments reset the no-commit and after-advice flags.
+acts on the lease's recorded turn and process state. A legacy lease without either observation uses the 10-minute
+prompt and 15-minute restart thresholds. Every restart keeps the coder lease's tier. The top tier is reserved for advisors.
+The loop prompts after three hours without a new commit, progress note or card stage change (`FLEET_PROGRESS_WINDOW_SECONDS`).
+Ten minutes after that prompt it flags the ticket if progress is still absent. The decision list also flags three FIX
+verdicts or two failed rounds after advice on hard. Each condition gets one item per tier.
 The FIX flag survives pushes and escalations. A trusted `Ruling:` comment with exactly `Resets: FIX count` on line two clears it and restarts the count.
 Closed tickets release any remaining leases. When a linked PR merged, the loop also sets the card Done,
 clears its agent fields, and uses the cleanup proof to remove published worktrees and report any it keeps.
@@ -234,12 +232,11 @@ An off-base branch or tracked edits skip the merge. Git refuses updates that wou
 Skips and failures appear as `pull` actions. If the base is behind, the same blocker twice in a row opens
 one decision for the orchestrator, which clears when the pull succeeds.
 
-Set `[loop]` with `paused = true` in the machine config for a paused bring-up, including tabs
-reopened by the supervisor. A manually opened loop can also use `--paused`. The roadmap shows
-**Paused** while checks continue. The loop keeps reading, storing and forwarding worker mail while
-ticket starts, restarts, prompts and automatic releases are paused.
-Run `fleet start <n>` to launch a canary by hand. Restart the loop without pause to resume
-automatic actions.
+Each check reloads the machine config. In `[loop]`, `paused = true` pauses starts, restarts, prompts
+and releases, and shows **Paused** on the roadmap. Checks and mail continue. Set `paused = false`
+to resume, or run `fleet start <n>` for a manual start. The CLI flag `--paused` lasts until restart.
+On reload failure, the loop keeps the last good config and reports `result.config_error` on
+`/api/loop`. Changing the local host or a bound Orca target requires a restart.
 
 - Start: write the claim to the card's Agent text (a claim token, host, route and a hash of the
   account) and set Agent state to Coding, find or create the ticket's worktree (a create whose
@@ -256,7 +253,7 @@ automatic actions.
   message (choosing another account if the replacement seat was on it), start a fresh coder in the
   same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry
   the lease's start time and attempt. The replacement waits for a seat on the existing lease's host.
-- Prompt: send the session one line asking it to run `fleet lease update`.
+- Prompt: send the session one line asking it to run `fleet lease update`. Interrupt: send Escape and a rerun prompt.
 - Release: close a held or non-work ticket's coder session and delete its lease. The next check reports
   `released: held`. A ticket closed without a merge also keeps its task worktree and branch.
 
@@ -308,8 +305,8 @@ reachable `FLEET_API_URL` in the remote worker environment. The brief uses a non
 ## Seat choice
 
 `fleet.accounts.pick.pick_from_stores` reads account availability and the leases from the supplied
-project stores. A coder takes the first route in tier order with a free seat. Reviewers and advisors skip all
-models recorded on the ticket's coder lease. Migration records the current route of each existing coder. UI tickets use the tier's Claude routes and skip
+project stores. A coder takes the first route in tier order with a free seat. Reviewers skip only the model of the last coder session that took the coder lease (a `fleet reroute` route counts once its session starts);
+`coder_routes` lists the sorted history, then repeats that confirmed route last. The upgrade confirms each existing coder's own route unless a reroute to another agent is still pending (a blank account, or one of the old agent). Without the repeat (that pending lease, an older tracking service) the running route is unknown and no reviewer starts until a coder session next takes the lease (restart or handoff). Advisors skip every recorded model. Migration records the current route of each existing coder. UI tickets use the tier's Claude routes and skip
 review. An explicit route replaces the tier routes and must satisfy the ticket's role and kind.
 
 Within a route, the picker gives a seat to an account with no live lease first, then to the account with the fewest live leases per percent of usage left in its

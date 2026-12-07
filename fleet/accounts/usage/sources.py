@@ -4,7 +4,7 @@ import re
 
 from fleet.config.machine import orca_target
 from fleet.orca.adapter import Orca, run_command
-from fleet.store.accounts import Unreachable, UsageReading, UsageWindow
+from fleet.store.accounts import Unreachable, UsageFailure, UsageReading, UsageWindow
 
 UNREACHABLE_ERROR = re.compile(
     r"\b(?:timed out|timeout|unreachable|network error|fetch failed|connection (?:refused|reset)|stream disconnected|"
@@ -24,16 +24,16 @@ class OrcaUsage:
             Orca(runner=self.runner, timeout=20, **orca_target(self.machine, host)).call("account", "list")
         )
         limits = _object(result.get("rateLimits"))
-        readings = {}
+        candidates = {}
         for key, value in limits.items():
             if _accounts_list_agent(key) is not None:
                 continue
-            reading = _reading(value) or _unreachable(value)
-            if reading is None:
+            evidence = _evidence(value)
+            if evidence is None:
                 continue
             account = _resolve_account(result, limits, key, value)
             if account:
-                _store_reading(readings, key, account, reading)
+                _keep(candidates, key, account, evidence)
 
         for key, value in limits.items():
             agent = _accounts_list_agent(key)
@@ -41,11 +41,10 @@ class OrcaUsage:
                 continue
             for entry in value:
                 account = _object(entry).get("accountId")
-                raw = _object(entry).get("rateLimits")
-                reading = _reading(raw) or _unreachable(raw)
-                if isinstance(account, str) and account and reading is not None:
-                    _store_reading(readings, agent, account, reading)
-        return readings
+                evidence = _evidence(_object(entry).get("rateLimits"))
+                if isinstance(account, str) and account and evidence is not None:
+                    _keep(candidates, agent, account, evidence)
+        return {key: reading for key, (_, reading) in candidates.items()}
 
 
 def _object(value):
@@ -70,20 +69,10 @@ def _accounts_list_agent(key):
     return name or None
 
 
-def _store_reading(readings, agent, account, reading):
-    existing = readings.get((agent, account))
-    if existing is None or reading.observed_at > existing.observed_at or (
-            reading.observed_at == existing.observed_at and isinstance(reading, Unreachable)):
-        readings[agent, account] = reading
-
-
-def _unreachable(raw):
-    row = _object(raw)
-    error, updated = row.get("error"), row.get("updatedAt")
-    if row.get("status") == "ok" or not isinstance(error, str) or not UNREACHABLE_ERROR.search(error) or \
-            not _number(updated) or not updated:
-        return None
-    return Unreachable(updated / 1000)
+def _keep(candidates, agent, account, evidence):
+    existing = candidates.get((agent, account))
+    if existing is None or evidence[0] > existing[0]:
+        candidates[agent, account] = evidence
 
 
 def _match_account(provider, *, subject=None, email=None):
@@ -147,16 +136,50 @@ def _resolve_account(result, limits, agent, row):
     )
 
 
-def _reading(raw):
+def _evidence(raw):
     row = _object(raw)
+    status = row.get("status")
+    if not isinstance(status, str) or not status:
+        return None
+    idle = _idle_claude(row)
+    reading = _reading(row, idle) if status == "ok" or idle else None
+    if idle:
+        return ((0, reading.observed_at, 1), reading) if reading else ((0, 0, 0), UsageFailure("stale-token"))
+    if reading is None:
+        updated = row.get("updatedAt")
+        if not _number(updated) or not updated:
+            return (1, float("inf"), 0), UsageFailure(_failure_kind(row))
+        error = row.get("error")
+        if isinstance(error, str) and UNREACHABLE_ERROR.search(error):
+            return (1, updated / 1000, 0), Unreachable(updated / 1000)
+        return (1, updated / 1000, 0), UsageFailure(_failure_kind(row))
+    return (1, reading.observed_at, 1), reading
+
+
+_FAILURE_KIND = re.compile(r"[a-z][a-z-]{0,31}")
+
+
+def _failure_kind(row):
+    kind = _object(row.get("usageMetadata")).get("failureKind")
+    return kind if isinstance(kind, str) and _FAILURE_KIND.fullmatch(kind) else "error"
+
+
+def _reading(row, idle):
     updated = row.get("updatedAt")
-    if row.get("status") != "ok" or not _number(updated) or not updated:
+    if not _number(updated) or not updated:
         return None
     buckets = row.get("buckets")
     windows = _bucket_windows(buckets) if isinstance(buckets, list) and buckets else _top_windows(row)
     if windows:
-        return UsageReading(updated / 1000, tuple(windows))
+        return UsageReading(updated / 1000, tuple(windows), idle=idle)
     return None
+
+
+def _idle_claude(row):
+    return (
+        row.get("provider") == "claude" and row.get("status") == "error"
+        and _object(row.get("usageMetadata")).get("failureKind") == "stale-token"
+    )
 
 
 def _top_windows(row):

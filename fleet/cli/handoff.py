@@ -14,6 +14,7 @@ from fleet.loop.run.actions import Seat, launch_worker
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.seating import seatable
+from fleet.orca.worker_environment import lease_environment
 from fleet.store import open_project
 
 
@@ -61,7 +62,9 @@ def ticket(c, number, role, dispatch, handoff):
         if "coder" not in leases:
             raise Refused(f"#{number} has no coder lease, so a reviewer has no model to differ from")
         coder = leases["coder"]
-        excluded_models = coder.coder_models
+        excluded_models = coder.latest_coder_models
+        if excluded_models is None:
+            raise Waiting(review.UNCONFIRMED.format(number=number) + "; this session keeps running")
         if any(entry["dispatch"] == dispatch for entry in coder.spawned):
             spawned_by = {"dispatch": coder.session.dispatch, "terminal": coder.session.terminal}
     seat = successor_seat(c, lease, info.kind, excluded_models)
@@ -75,6 +78,7 @@ def ticket(c, number, role, dispatch, handoff):
         c.orca(), c.accounts, c.machine, seat, run=run, worktree=worktree,
         brief=successor_brief(c.project, info, lease, path), title=f"#{number} {role}",
         request=f"fleet:{c.project.repository}#{number}:{role}:handoff:{old.dispatch}", excluded_models=excluded_models,
+        environment=lease_environment(c.project.repository, number, role, c.project.database),
     )
     with open_project(c.project.database) as store:
         store.replace_session(number, role, session, spawned_by=spawned_by)

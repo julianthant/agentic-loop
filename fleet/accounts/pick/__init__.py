@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from time import time
 
 from fleet.config.machine import DEFAULT_SESSIONS
-from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE, AccountKey, stale_reason
+from fleet.store import lease_occupied
+from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE, AccountKey, failure_reason, stale_reason
 
 LEASE_DEAD_AGE = 15 * 60
 READ_FAILING_AGE = 10 * 60
@@ -54,7 +55,7 @@ def pick_seat(
         reason = "tier has no Claude route" if ui and tier in tiers else "tier has no configured routes"
         return SeatPick(wait_reasons=(reason,))
 
-    live = [lease for lease in leases if now - lease.updated_at < LEASE_DEAD_AGE]
+    live = [lease for lease in leases if lease_occupied(lease.harness, lease.updated_at, now, LEASE_DEAD_AGE)]
     sessions = defaultdict(list)
     for lease in live:
         sessions[lease.session.route.split("/")[0], lease.session.account].append(lease.session.route)
@@ -146,12 +147,16 @@ def _availability_blocker(account, route_windows, scoped, now):
         return account.reason
     if account.quota_until is not None and now < account.quota_until:
         return "quota hold"
+    if account.failure is not None:
+        return failure_reason(account.failure)
     if any(window.exhausted(now) for window in route_windows):
         return "quota exhausted"
-    if account.observed_at is not None and now - account.observed_at > READ_FAILING_AGE:
-        return f"usage read failing: {int((now - account.observed_at) // 60)}m"
-    if account.stale:
-        return stale_reason(account.observed_at, now)
+    fresh_at = account.fresh_at(now, route_windows)
+    idle_expired = account.confirmed_at is not None and fresh_at != account.confirmed_at
+    if not idle_expired and fresh_at is not None and now - fresh_at > READ_FAILING_AGE:
+        return f"usage read failing: {int((now - fresh_at) // 60)}m"
+    if not account.current(now, route_windows):
+        return stale_reason(fresh_at, now)
     if scoped and not route_windows:
         return "usage source unavailable"
     if not account.available:
@@ -267,7 +272,7 @@ def extra_sessions(accounts, leases, limits, now):
         by_seat.setdefault(seat, account)
         if tripped := over_threshold(account, limits.get(account.key.account, {}).get("one_session"), now):
             over.setdefault(seat, tripped)
-    live = sorted((lease for lease in leases if now - lease.updated_at < LEASE_DEAD_AGE),
+    live = sorted((lease for lease in leases if lease_occupied(lease.harness, lease.updated_at, now, LEASE_DEAD_AGE)),
                   key=lambda lease: (lease.started_at, lease.issue, lease.role))
     kept, moves, last = set(), [], []
     for lease in live:

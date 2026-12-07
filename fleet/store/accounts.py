@@ -3,7 +3,8 @@
 import json
 import sqlite3
 from contextlib import closing, contextmanager
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, replace
+from pathlib import Path
 from time import time
 
 USAGE_MAX_AGE = 15 * 60
@@ -32,6 +33,12 @@ class UsageWindow:
 class UsageReading:
     observed_at: float
     windows: tuple[UsageWindow, ...]
+    idle: bool = False
+
+
+@dataclass(frozen=True)
+class UsageFailure:
+    kind: str
 
 
 @dataclass(frozen=True)
@@ -49,6 +56,28 @@ class AccountUsage:
     checked_at: float
     stale: bool
     quota_until: float | None
+    confirmed_at: float | None = None
+    failure: str | None = None
+
+    def fresh_at(self, now, windows=None):
+        if self.confirmed_at is not None and self._open(now, windows):
+            return self.confirmed_at
+        return self.observed_at
+
+    def current(self, now, windows=None):
+        if self.stale or (self.confirmed_at is not None and not self._open(now, windows)):
+            return False
+        fresh_at = self.fresh_at(now, windows)
+        return fresh_at is not None and now - fresh_at <= USAGE_MAX_AGE
+
+    def _open(self, now, windows):
+        return any(window.resets_at is not None and now < window.resets_at for window in windows or self.windows)
+
+
+_ADDED_COLUMNS = {
+    "quota_held_at": "REAL", "sign_in_held_at": "REAL", "unreachable_at": "REAL", "confirmed_at": "REAL",
+    "failure": "TEXT",
+}
 
 
 class AccountsStoreError(RuntimeError):
@@ -77,15 +106,17 @@ class AccountsStore:
                         quota_held_at REAL,
                         sign_in_held_at REAL,
                         unreachable_at REAL,
+                        confirmed_at REAL,
+                        failure TEXT,
                         PRIMARY KEY (host, agent, account)
                     )
                 """)
                 columns = _columns(connection)
-                additions = {"quota_held_at", "sign_in_held_at", "unreachable_at"} - columns
+                additions = _ADDED_COLUMNS.keys() - columns
                 if additions:
                     connection.execute("BEGIN IMMEDIATE")
                     for column in sorted(additions - _columns(connection)):
-                        connection.execute(f"ALTER TABLE accounts ADD COLUMN {column} REAL")
+                        connection.execute(f"ALTER TABLE accounts ADD COLUMN {column} {_ADDED_COLUMNS[column]}")
                     connection.commit()
                 connection.execute("""
                     CREATE TABLE IF NOT EXISTS account_check (
@@ -116,6 +147,17 @@ class AccountsStore:
     def check_state(self, kind):
         with self._check_state() as connection:
             return self._check_row(connection, kind)
+
+    def read_worker_environment(self, terminal):
+        path = Path(self.path).absolute().as_uri() + "?mode=ro"
+        try:
+            with closing(sqlite3.connect(path, uri=True)) as connection:
+                key = f"worker_environment:{terminal}"
+                table = connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'fleet_checks'").fetchone()
+                row = connection.execute("SELECT result FROM fleet_checks WHERE kind = ?", (key,)).fetchone() if table else None
+                return json.loads(row[0]) if row and row[0] else None
+        except sqlite3.Error as error:
+            raise AccountsStoreError("Could not read the worker's Fleet lease environment") from error
 
     def request_check(self, kind):
         with self._check_state(write=True) as connection:
@@ -234,10 +276,16 @@ def _record_reading(connection, key, reading, now):
     )
     if isinstance(reading, Unreachable):
         _hold_unreachable(connection, identity, reading.observed_at)
+    elif isinstance(reading, UsageFailure):
+        connection.execute(
+            "UPDATE accounts SET failure = ? WHERE (host, agent, account) = (?, ?, ?)", (reading.kind, *identity),
+        )
+    elif reading is not None and reading.idle:
+        _confirm_idle(connection, key, reading, now)
     elif reading is not None:
         connection.execute(
             """
-            UPDATE accounts SET observed_at = ?, windows = ?, stale = 0,
+            UPDATE accounts SET observed_at = ?, windows = ?, stale = 0, confirmed_at = NULL, failure = NULL,
                 sign_in_held_at = CASE WHEN sign_in_held_at < ? THEN NULL ELSE sign_in_held_at END,
                 unreachable_at = CASE WHEN unreachable_at < ? THEN NULL ELSE unreachable_at END
             WHERE (host, agent, account) = (?, ?, ?) AND (observed_at IS NULL OR observed_at <= ?)
@@ -257,6 +305,20 @@ def _record_reading(connection, key, reading, now):
             )
 
 
+def _confirm_idle(connection, key, reading, now):
+    windows = json.dumps([astuple(window) for window in reading.windows])
+    connection.execute(
+        """
+        UPDATE accounts SET confirmed_at = ?, stale = 0, failure = NULL,
+            windows = CASE WHEN observed_at IS NULL OR observed_at <= ? THEN ? ELSE windows END,
+            observed_at = CASE WHEN observed_at IS NULL OR observed_at <= ? THEN ? ELSE observed_at END
+        WHERE (host, agent, account) = (?, ?, ?)
+            AND sign_in_held_at IS NULL AND (quota_until IS NULL OR quota_until <= ?)
+        """,
+        (now, reading.observed_at, windows, reading.observed_at, reading.observed_at, *astuple(key), now),
+    )
+
+
 def _account_usage(row, now):
     windows = tuple(UsageWindow(*window) for window in json.loads(row["windows"]))
     quota_until = row["quota_until"]
@@ -267,15 +329,23 @@ def _account_usage(row, now):
         reason = UNREACHABLE
     elif quota_until is not None and now < quota_until:
         reason = "quota hold"
+    elif row["failure"] is not None:
+        reason = failure_reason(row["failure"])
     elif any(window.exhausted(now) for window in windows):
         reason = "quota exhausted"
-    stale = bool(row["stale"]) or row["observed_at"] is None or now - row["observed_at"] > USAGE_MAX_AGE
-    if reason is None and stale:
-        reason = stale_reason(row["observed_at"], now)
-    return AccountUsage(
-        AccountKey(row["host"], row["agent"], row["account"]), reason is None, reason, windows,
-        row["observed_at"], row["checked_at"], stale, quota_until,
+    usage = AccountUsage(
+        AccountKey(row["host"], row["agent"], row["account"]), True, None, windows,
+        row["observed_at"], row["checked_at"], bool(row["stale"]), quota_until, row["confirmed_at"],
+        row["failure"],
     )
+    stale = not usage.current(now)
+    if reason is None and stale:
+        reason = stale_reason(usage.fresh_at(now), now)
+    return replace(usage, available=reason is None, reason=reason, stale=stale)
+
+
+def failure_reason(kind):
+    return f"usage read failed: {kind}"
 
 
 def stale_reason(observed_at, now):

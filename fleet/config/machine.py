@@ -1,5 +1,3 @@
-"""Reads machine configuration: route tiers, role models, accounts and limits."""
-
 import os
 import re
 from pathlib import Path
@@ -48,7 +46,6 @@ def check_route(path, key, route):
 
 
 def _check_thresholds(path, key, thresholds):
-    """A usage threshold table maps session (5-hour) or weekly, at or above, or with _above, over, to a percentage."""
     if not isinstance(thresholds, dict) or not thresholds or not all(
             window in ("session", "weekly", "session_above", "weekly_above") and type(limit) in (int, float) and 0 <= limit <= 100
             for window, limit in thresholds.items()):
@@ -75,9 +72,11 @@ def _check_sessions(path, key, value):
 
 
 def load_machine(environ=os.environ):
-    """Return tiers and roles with the spec defaults, plus accounts and limits, from config.toml."""
     path = config_dir(environ) / "config.toml"
-    config = read_toml(path) if path.is_file() else {}
+    try:
+        config = read_toml(path)
+    except FileNotFoundError:
+        config = {}
     for key in ("tiers", "roles", "accounts", "limits", "loop", "hosts", "seats"):
         if not isinstance(config.get(key, {}), dict):
             raise ConfigError(f"{path}: '{key}' must be a table")

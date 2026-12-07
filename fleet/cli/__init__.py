@@ -1,5 +1,3 @@
-"""Owns the fleet command and its verbs."""
-
 import os
 import sys
 from argparse import ArgumentParser
@@ -7,9 +5,16 @@ from pathlib import Path
 
 from fleet.cli import lease
 from fleet.orca.advisor import ADVISOR_MARKER
+from fleet.orca.worker_environment import export_environment
+from fleet.store.accounts import AccountsStoreError
 
 
 def main(argv=None):
+    try:
+        export_environment()
+    except AccountsStoreError as error:
+        print(f"fleet: {error}", file=sys.stderr)
+        return 1
     version_file = Path(__file__).resolve().parents[2] / "VERSION"
     version = f"fleet {version_file.read_text(encoding='utf-8').strip()}"
 
@@ -42,10 +47,11 @@ def main(argv=None):
 
     handoff.add_parser(verbs)
 
-    from fleet.cli import advise, review, verdict
+    from fleet.cli import advise, ci, review, verdict
 
     advise.add_parser(verbs, "advise")
     advise.add_parser(verbs, "escalate")
+    ci.add_parser(verbs)
     review.add_parser(verbs)
     verdict.add_parser(verbs)
     from fleet.cli import cleanup, close_spawned, finish
@@ -74,7 +80,7 @@ def main(argv=None):
         return args.run_control(args)
     if args.verb in ("advise", "escalate"):
         return args.run_advise(args)
-    if args.verb in ("review", "verdict"):
+    if args.verb in ("ci", "review", "verdict"):
         return getattr(args, f"run_{args.verb}")(args)
     if args.verb in ("track", "watch", "ask", "finish", "cleanup"):
         return getattr(args, f"run_{args.verb}")(args)
@@ -86,6 +92,8 @@ def main(argv=None):
         return args.run_serve(args)
     if args.verb == "loop":
         return args.run_loop(args)
+    if hasattr(args, "run_lease"):
+        return args.run_lease(args)
     if args.verb == "lease":
         return lease.update(args)
     if args.verb == "ticket":

@@ -1,7 +1,7 @@
 from unittest import TestCase
 
 from fleet.accounts.usage.sources import OrcaUsage
-from fleet.store.accounts import Unreachable, UsageReading, UsageWindow
+from fleet.store.accounts import Unreachable, UsageFailure, UsageReading, UsageWindow
 from tests.orca.support import PairedRunner, ok
 
 
@@ -39,6 +39,7 @@ class OrcaUsageTest(TestCase):
         expected = {
             ("codex", "active"): UsageReading(13, (UsageWindow("session", 5, 49),)),
             ("codex", "inactive"): UsageReading(15, (UsageWindow("weekly", 100, 99),)),
+            ("codex", "unreadable"): UsageFailure("error"),
             ("antigravity", "system"): UsageReading(11, (UsageWindow("session", 50, None),)),
         }
         self.assertEqual(expected, read_host("this-machine"))
@@ -181,7 +182,118 @@ class OrcaUsageTest(TestCase):
             },
         }
         machine = {"accounts": {"local_host": "this-machine"}}
-        self.assertEqual({}, OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine"))
+        self.assertEqual({("antigravity", "acct-a"): UsageFailure("error")},
+                         OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine"))
+
+    def test_idle_claude_account_keeps_its_last_windows_and_other_errors_fail(self):
+        def idle(failure_kind, provider="claude"):
+            return {
+                "provider": provider, "status": "error", "updatedAt": 15000,
+                "error": "Claude usage updates the next time Claude runs.",
+                "weekly": {"usedPercent": 40, "resetsAt": 99000},
+                "usageMetadata": {"failureKind": failure_kind},
+            }
+
+        data = {
+            "claude": {"activeAccountId": "active"},
+            "rateLimits": {
+                "claude": {
+                    "provider": "claude", "status": "ok", "updatedAt": 20000,
+                    "session": {"usedPercent": 74, "resetsAt": 49000},
+                },
+                "inactiveClaudeAccounts": [
+                    {"accountId": "idle", "rateLimits": idle("stale-token")},
+                    {"accountId": "broken", "rateLimits": idle("network")},
+                    {"accountId": "empty", "rateLimits": {**idle("stale-token"), "weekly": None}},
+                ],
+                "inactiveCodexAccounts": [
+                    {"accountId": "codex-idle", "rateLimits": idle("stale-token", provider="codex")},
+                ],
+            },
+        }
+        machine = {"accounts": {"local_host": "this-machine"}}
+        readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
+        self.assertEqual({("claude", "active"), ("claude", "idle"), ("claude", "broken"), ("claude", "empty"),
+                          ("codex", "codex-idle")}, set(readings))
+        self.assertEqual(UsageFailure("network"), readings["claude", "broken"])
+        self.assertEqual(UsageFailure("stale-token"), readings["claude", "empty"])
+        self.assertEqual(UsageFailure("stale-token"), readings["codex", "codex-idle"])
+        self.assertFalse(readings["claude", "active"].idle)
+        self.assertEqual(UsageReading(15, (UsageWindow("weekly", 40, 99),), idle=True), readings["claude", "idle"])
+
+    def test_real_claude_reading_wins_over_an_idle_one_for_the_same_account(self):
+        def row(status, updated, used):
+            return {
+                "provider": "claude", "status": status, "updatedAt": updated,
+                "weekly": {"usedPercent": used, "resetsAt": 99000},
+                "usageMetadata": {"failureKind": "stale-token", "readingAccount": {"accountId": "acct"}},
+            }
+
+        machine = {"accounts": {"local_host": "this-machine"}}
+        for label, top, listed in (
+            ("same time", row("ok", 15000, 10), row("error", 15000, 40)),
+            ("idle newer", row("ok", 15000, 10), row("error", 16000, 40)),
+            ("idle first", row("error", 16000, 40), row("ok", 15000, 10)),
+        ):
+            with self.subTest(case=label):
+                data = {"claude": {}, "rateLimits": {
+                    "claude": top, "inactiveClaudeAccounts": [{"accountId": "acct", "rateLimits": listed}],
+                }}
+                reading = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")["claude", "acct"]
+                self.assertEqual(UsageReading(15, (UsageWindow("weekly", 10, 99),)), reading)
+
+    def test_a_genuine_failure_blocks_the_idle_fallback_for_its_account(self):
+        def row(failure_kind, updated, status="error"):
+            return {
+                "provider": "claude", "status": status, "updatedAt": updated,
+                "weekly": {"usedPercent": 40, "resetsAt": 99000},
+                "usageMetadata": {"failureKind": failure_kind, "readingAccount": {"accountId": "acct"}},
+            }
+
+        machine = {"accounts": {"local_host": "this-machine"}}
+        for label, top, listed, expected in (
+            ("top fails", row("network", 16000), row("stale-token", 15000), UsageFailure("network")),
+            ("listed fails", row("stale-token", 15000), row("network", 16000), UsageFailure("network")),
+            ("newer failure beats older success", row(None, 15000, "ok"), row("network", 16000),
+             UsageFailure("network")),
+            ("newer failure beats listed older success", row("network", 16000), row(None, 15000, "ok"),
+             UsageFailure("network")),
+            ("unsafe kind", row("Bad Kind!", 16000), row(None, 15000, "ok"), UsageFailure("error")),
+            ("newer success beats older failure", row(None, 16000, "ok"), row("network", 15000),
+             UsageReading(16, (UsageWindow("weekly", 40, 99),))),
+            ("success wins a tie", row("network", 15000), row(None, 15000, "ok"),
+             UsageReading(15, (UsageWindow("weekly", 40, 99),))),
+        ):
+            with self.subTest(case=label):
+                data = {"claude": {}, "rateLimits": {
+                    "claude": top, "inactiveClaudeAccounts": [{"accountId": "acct", "rateLimits": listed}],
+                }}
+                readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
+                self.assertEqual(expected, readings["claude", "acct"])
+
+    def test_a_failure_with_no_usable_time_beats_a_success_and_idle_stays_lowest(self):
+        def row(status, updated, failure_kind=None, used=40):
+            data = {"provider": "claude", "status": status,
+                    "weekly": {"usedPercent": used, "resetsAt": 99000},
+                    "usageMetadata": {"failureKind": failure_kind, "readingAccount": {"accountId": "acct"}}}
+            if updated is not None:
+                data["updatedAt"] = updated
+            return data
+
+        success = row("ok", 15000)
+        reading = UsageReading(15, (UsageWindow("weekly", 40, 99),))
+        cases = [(f"network {updated!r}", row("error", updated, "network"), success, UsageFailure("network"))
+                 for updated in (0, None, "x")]
+        cases.append(("malformed stale-token", row("error", 16000, "stale-token", used="x"), success, reading))
+        machine = {"accounts": {"local_host": "this-machine"}}
+        for label, other, ok_row, expected in cases:
+            for top, listed in ((other, ok_row), (ok_row, other)):
+                with self.subTest(case=label, top_first=top is other):
+                    data = {"claude": {}, "rateLimits": {
+                        "claude": top, "inactiveClaudeAccounts": [{"accountId": "acct", "rateLimits": listed}],
+                    }}
+                    readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
+                    self.assertEqual(expected, readings["claude", "acct"])
 
     def test_a_network_failure_reads_as_unreachable_and_the_newest_observation_wins(self):
         def failed(at):
@@ -203,6 +315,6 @@ class OrcaUsageTest(TestCase):
         machine = {"accounts": {"local_host": "this-machine"}}
         readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
         self.assertEqual(readings[("codex", "down")], Unreachable(15))
-        self.assertNotIn(("codex", "signed-out"), readings)
+        self.assertEqual(readings[("codex", "signed-out")], UsageFailure("error"))
         self.assertEqual(readings[("codex", "cached-ok")], Unreachable(15))
         self.assertEqual(readings[("codex", "recovered")], UsageReading(16, (UsageWindow("session", 5, None),)))

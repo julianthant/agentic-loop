@@ -26,10 +26,13 @@ from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
 from fleet.orca.failure import settled_worker_start, worker_settled
 from fleet.orca.launch import launched
-from fleet.store import Lease, LeaseSession
+from fleet.store import Lease, LeaseSession, lease_occupied
+from fleet.orca.worker_environment import lease_environment
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 SHA = re.compile(r"[0-9a-f]{40}")
+UNCONFIRMED = ("#{number}'s coder lease has no started route on record, so no reviewer model can be told apart "
+               "from it; a reviewer can start once a coder session next takes the lease (restart or handoff)")
 
 
 def add_parser(verbs):
@@ -99,9 +102,11 @@ def review(args, owner):
                 store.record_check(retirement_key, retired)
             api("leases", {"action": "delete", "role": "reviewer", "dispatch": dispatch, "terminal": terminal}, **where)
             old = None
-        elif old["age_seconds"] < LEASE_DEAD_AGE:
+        elif lease_occupied(old.get("harness"), old["updated_at"], time(), LEASE_DEAD_AGE):
             return fail(f"a live reviewer already holds #{number} for {(old['commit'] or '')[:7]}")
-    excluded_models = lease(coder).coder_models
+    excluded_models = lease(coder).latest_coder_models
+    if excluded_models is None:
+        return fail(UNCONFIRMED.format(number=number))
     check_accounts(store, machine)  # the pick uses Orca's usage as of now
     now = time()
     seat = pick_seat(
@@ -121,6 +126,7 @@ def review(args, owner):
     started = start_reviewer(
         orca, store, machine, seat, run=require_run(store), worktree=str(worktree()), excluded_models=excluded_models,
         brief=brief(repo, number, commit, args.db), title=f"#{number} reviewer",
+        environment=lease_environment(repo, number, "reviewer", args.db),
         request=f"fleet:{repo}#{number}:reviewer:{commit}:{attempt}{epoch}",
     )
     session = asdict(started)
@@ -205,7 +211,7 @@ def brief(repo, number, commit, db):
         f"/goal Review {repo}#{number} at {commit} and deliver the verdict.",
         "Role: load the reviewer skill.",
         f"You are the reviewer for {repo}#{number} at commit {commit}, in its coder's worktree. Edit nothing.",
-        *session_lines(repo, number, "reviewer", db),
+        *session_lines(),
         "Finish with one command, which posts the verdict, tells the coder and ends your lease: "
         "fleet verdict PUSH|FIX --body-file <findings file>",
     ])

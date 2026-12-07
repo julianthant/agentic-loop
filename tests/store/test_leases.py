@@ -1,6 +1,6 @@
 import tempfile
 import unittest
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -99,8 +99,105 @@ class LeaseStoreTest(unittest.TestCase):
             store.open_lease(42, "coder", repository="example/project", stage="coding",
                              session=replace(self.session, route="codex/fifth/high"))
             coder, = store.list_leases()
-        self.assertCountEqual(coder.coder_routes, ["codex/first/medium", "claude/second/medium",
+        self.assertEqual(coder.coder_routes[-1], "codex/fifth/high")
+        self.assertCountEqual(coder.coder_routes[:-1], ["codex/first/medium", "claude/second/medium",
                                                   "claude/third/medium", "codex/fourth/high", "codex/fifth/high"])
+
+    def test_a_route_change_without_a_new_session_keeps_the_confirmed_coder_route(self):
+        self.session = replace(self.session, route="codex/first/medium")
+        self.add_lease()
+        self.store.replace_session(42, "coder", replace(self.session, route="claude/second/medium"))
+        pending, = self.store.list_leases()
+        self.store.replace_session(42, "coder", replace(pending.session, dispatch="restart"))
+        restarted, = self.store.list_leases()
+        self.store.replace_session(42, "coder", replace(restarted.session, route="codex/first/medium"))
+        pending_back, = self.store.list_leases()
+        self.store.delete_lease(42, "coder")
+        self.store.open_lease(42, "coder", repository="example/project", stage="coding",
+                              session=replace(self.session, route="codex/third/high"))
+        reopened, = self.store.list_leases()
+
+        self.assertEqual(pending.session.route, "claude/second/medium")
+        self.assertEqual(pending.coder_routes[-1], "codex/first/medium")
+        self.assertEqual(pending.latest_coder_models, {"first"})
+        self.assertEqual(restarted.coder_routes[-1], "claude/second/medium")
+        self.assertEqual(restarted.latest_coder_models, {"second"})
+        self.assertEqual(pending_back.latest_coder_models, {"second"})
+        self.assertEqual(reopened.coder_routes[-1], "codex/third/high")
+        self.assertEqual(reopened.latest_coder_models, {"third"})
+
+    def test_a_reroute_pending_at_the_upgrade_stays_unknown_until_a_session_takes_the_lease(self):
+        self.session = replace(self.session, route="codex/sol/medium")
+        self.add_lease()
+        with self.store._connection as old:
+            for trigger in ("record_first_coder_route", "record_next_coder_route", "confirm_first_coder_route",
+                            "confirm_next_coder_route", "release_confirmed_coder_route"):
+                old.execute(f"DROP TRIGGER {trigger}")
+            old.execute("DROP TABLE coder_routes")
+            old.execute("DROP TABLE confirmed_coder_routes")
+            old.execute("PRAGMA user_version = 3")
+        self.store.replace_session(42, "coder", replace(self.session, account="", route="claude/opus/medium"))
+
+        with open_project(self.path) as store:
+            pending, = store.list_leases()
+            store.restart_session(pending, replace(pending.session, dispatch="restart"))
+            restarted, = store.list_leases()
+
+        self.assertEqual(pending.coder_routes, ["claude/opus/medium"])
+        self.assertIsNone(pending.latest_coder_models)
+        self.assertEqual(restarted.latest_coder_models, {"opus"})
+
+    def test_a_started_coder_from_before_the_upgrade_is_confirmed_on_its_own_route(self):
+        self.session = replace(self.session, route="codex/sol/medium")
+        self.add_lease()
+        with self.store._connection as old:
+            for trigger in ("record_first_coder_route", "record_next_coder_route", "confirm_first_coder_route",
+                            "confirm_next_coder_route", "release_confirmed_coder_route"):
+                old.execute(f"DROP TRIGGER {trigger}")
+            old.execute("DROP TABLE coder_routes")
+            old.execute("DROP TABLE confirmed_coder_routes")
+            old.execute("PRAGMA user_version = 3")
+
+        with open_project(self.path) as store:
+            started, = store.list_leases()
+            store.replace_session(42, "coder", replace(started.session, account="", route="claude/opus/medium"))
+            pending, = store.list_leases()
+
+        self.assertEqual(started.coder_routes, ["codex/sol/medium", "codex/sol/medium"])
+        self.assertEqual(started.latest_coder_models, {"sol"})
+        self.assertEqual(pending.latest_coder_models, {"sol"})
+
+    def test_a_legacy_reroute_that_kept_the_old_agents_account_stays_unknown_after_the_upgrade(self):
+        config = self.path.parent / "config.toml"
+        config.write_text('[accounts.seat-one]\nagent = "codex"\nhosts = ["host-one"]\n', encoding="utf-8")
+        self.enterContext(patch.dict("os.environ", {"FLEET_CONFIG_DIR": str(config.parent)}))
+        self.session = replace(self.session, route="codex/sol/medium")
+        self.add_lease()
+        with self.store._connection as old:
+            for trigger in ("record_first_coder_route", "record_next_coder_route", "confirm_first_coder_route",
+                            "confirm_next_coder_route", "release_confirmed_coder_route"):
+                old.execute(f"DROP TRIGGER {trigger}")
+            old.execute("DROP TABLE coder_routes")
+            old.execute("DROP TABLE confirmed_coder_routes")
+            old.execute("UPDATE leases SET route = 'claude/opus/medium' WHERE issue = 42")
+            old.execute("PRAGMA user_version = 3")
+
+        with open_project(self.path) as store:
+            pending, = store.list_leases()
+
+        self.assertEqual(pending.coder_routes, ["claude/opus/medium"])
+        self.assertIsNone(pending.latest_coder_models)
+
+    def test_a_coder_lease_keeps_the_wire_fields_of_older_clients(self):
+        self.add_lease()
+        self.store.replace_session(42, "coder", replace(self.session, dispatch="restart"))
+        coder, = self.store.list_leases()
+
+        self.assertEqual(set(asdict(coder)), {
+            "issue", "role", "repository", "stage", "commit", "session", "restarts", "started_at", "updated_at",
+            "prompted_at", "age_seconds", "spawned", "escalations", "escalation_reason", "escalated_at",
+            "tier_started_at", "coder_routes", "harness"})
+        self.assertIsNone(coder.harness)
 
     def test_heartbeat_refreshes_its_own_lease_and_clears_prompt(self):
         self.add_lease()

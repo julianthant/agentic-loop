@@ -369,8 +369,8 @@ class ProjectStore(QuestionLeases, TicketRounds):
                        SELECT route, 0 AS confirmed FROM coder_routes WHERE issue = leases.issue
                        UNION ALL SELECT route, 1 FROM confirmed_coder_routes WHERE issue = leases.issue
                        ORDER BY confirmed, route
-                   )) ELSE '[]' END AS coder_routes
-               FROM leases ORDER BY issue, role"""
+                   )) ELSE '[]' END AS coder_routes, (SELECT exited_at FROM worker_exits
+               WHERE dispatch = leases.dispatch AND terminal = leases.terminal) AS exited_at FROM leases ORDER BY issue, role"""
         ).fetchall()
         spawned = {}
         for row in self._connection.execute("SELECT * FROM spawned ORDER BY rowid"):

@@ -48,7 +48,8 @@ def decide(tickets, leases, now, waiting=frozenset(), answered=frozenset(), *, g
     open_tickets = {ticket.issue: ticket for ticket in tickets if ticket.open}
     leases = [lease for lease in leases if lease.issue in open_tickets]
     live = {lease.issue for lease in leases
-            if lease_occupied(lease.harness, lease.updated_at, now, DEAD_AGE) or waiting_on(lease, waiting)}
+            if (lease.exited_at is None and lease_occupied(lease.harness, lease.updated_at, now, DEAD_AGE))
+            or waiting_on(lease, waiting)}
     busy_files = set().union(*(open_tickets[issue].ceiling_files for issue in live))
     coders = [lease for lease in leases if lease.role == "coder"]
     advisors_to_release = [lease for lease in leases

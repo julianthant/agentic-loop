@@ -123,11 +123,12 @@ def _claim(project, lease, accounts, recovery, token):
     with open_project(project.database, accounts=accounts) as store, store.question_admission():
         current = next((row for row in store.list_leases() if (row.issue, row.role) == seat), None)
         if current is None or current.session != lease.session or current.updated_at != lease.updated_at:
-            return None, set(), set()
+            return "lease changed before admission"
         answered, unresolved = store.question_ids(current)
-        if (unresolved or answered and not recovery
-                or store.wake_in_progress(current.session.dispatch, _ACTIVE - {token})):
-            return None, set(), set()
+        if unresolved or answered and not recovery:
+            return "operator question is pending"
+        if store.wake_in_progress(current.session.dispatch, _ACTIVE - {token}):
+            return "another wake is in progress"
         store.claim_wake(current, token)
         aliases = {name for name, owner in store.seat_aliases().items() if owner == seat}
     return current, answered, aliases
@@ -162,14 +163,20 @@ def admit(orca, path, log, projects, project, lease, work, *, accounts=None, rec
         affected = poll_mail(orca, path, log, [project], only=seat)
         if affected is None or seat in affected:
             log(f"fleet loop: {project.repository}#{lease.issue}: mail state unknown; the {lease.role} is left alone")
-            return None
+            return "skipped: mail state could not be confirmed" if recovery else None
     token = uuid4().hex
     _ACTIVE.add(token)
     try:
-        current, carried, aliases = _claim(project, lease, accounts, recovery, token)
-        if current is not None and not _asking(orca, path, log, aliases, carried if recovery else set()):
-            return work(current)
+        claim = _claim(project, lease, accounts, recovery, token)
+        if isinstance(claim, str):
+            return f"skipped: {claim}" if recovery else None
+        current, carried, aliases = claim
+        if _asking(orca, path, log, aliases, carried if recovery else set()):
+            return "skipped: operator mail is pending or could not be checked" if recovery else None
+        return work(current)
     except AccountsStoreError as error:
+        if recovery:
+            raise
         log(f"fleet loop: {error}")
     finally:
         _release(project, lease, accounts, log, token)

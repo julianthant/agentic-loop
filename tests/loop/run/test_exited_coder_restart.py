@@ -67,6 +67,6 @@ class ExitedCoderRestartTest(LoopCase):
         self.orca.harness[old.session.dispatch] = shown(self.clock)
         self.check()
 
-        self.assertEqual(self.restarts(self.check()), ["skipped: worker is live"])
+        self.assertEqual(self.restarts(self.check()), ["skipped: worker is live or its exit is unconfirmed"])
         self.assertEqual(self.orca.starts, {})
         self.assertEqual(self.leases()[0].session, old.session)

@@ -2,6 +2,8 @@ from fleet.store import lease_activity
 
 
 def liveness_action(lease, now, prompt_age, dead_age, generating_cap=None):
+    if lease.exited_at is not None:
+        return "restart"
     state = lease_activity(lease.harness, now, generating_cap)
     if state == "dead":
         return "restart"

@@ -19,18 +19,24 @@ class Jobs:
         self._lock = Lock()
         self._jobs = {}
         self._threads = []
+        self._results = []
 
-    def submit(self, key, work):
+    def submit(self, key, work, *, report=None):
         """Start work under key unless that key is running or waiting to retry; return whether it started."""
         with self._lock:
             job = self._jobs.setdefault(key, {"running": False, "failures": 0, "retry_at": 0, "error": None})
             if job["running"] or self._clock() < job["retry_at"]:
                 return False
             job["running"] = True
-            thread = Thread(target=self._run, args=(key, work), daemon=True)
+            thread = Thread(target=self._run, args=(key, work, report), daemon=True)
             self._threads = [alive for alive in self._threads if alive.is_alive()] + [thread]
         thread.start()
         return True
+
+    def take_results(self):
+        with self._lock:
+            results, self._results = self._results, []
+            return results
 
     def state(self, key):
         """Return running, waiting (to retry) or idle."""
@@ -49,17 +55,22 @@ class Jobs:
         for thread in threads:
             thread.join(timeout)
 
-    def _run(self, key, work):
+    def _run(self, key, work, report):
         try:
-            work()
+            result = work()
         except Exception as error:  # one ticket's failure must never stop the loop
-            with self._lock:
-                job = self._jobs[key]
-                job["failures"] += 1
-                job["retry_at"] = self._clock() + retry_delay(job["failures"])
-                job["error"] = f"{type(error).__name__}: {error}"
-                job["running"] = False
-            return
+            reason = f"{type(error).__name__}: {error}"
+            if report is None:
+                with self._lock:
+                    job = self._jobs[key]
+                    job["failures"] += 1
+                    job["retry_at"] = self._clock() + retry_delay(job["failures"])
+                    job["error"] = reason
+                    job["running"] = False
+                return
+            result = f"failed: {reason}"
         with self._lock:
             # A finished key may be needed again: a prompt repeats each time a lease grows old.
             del self._jobs[key]
+            if report is not None:
+                self._results.append({**report, "state": result})

@@ -48,17 +48,18 @@ def observe(orca, project, lease, accounts, clock):
 
 
 def restart_unless_live(orca, project, lease, accounts, clock, restart, account_config, admit):
-    try:
-        observe(orca, project, lease, accounts, clock)
-    except OrcaError:
-        pass
+    if lease.exited_at is None:
+        try:
+            observe(orca, project, lease, accounts, clock)
+        except OrcaError:
+            pass
 
     def work(current):
         with open_project(project.database, accounts=account_config) as store:
             answered = (lease.issue, lease.role) in store.answered_leases()
         if not answered and liveness_action(current, clock(), PROMPT_AGE, DEAD_AGE) != "restart":
-            return None
-        return restart()
+            return "skipped: worker is live or its exit is unconfirmed"
+        return restart(current)
     return admit(project, lease, work)
 
 

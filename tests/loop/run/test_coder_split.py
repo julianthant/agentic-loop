@@ -1,5 +1,4 @@
 import unittest
-from time import time
 
 from fleet.loop.decide import Action
 from fleet.loop.run.seating import coders
@@ -27,9 +26,10 @@ class CoderSplitTest(LoopCase):
     def setUp(self):
         super().setUp()
         self.loop.machine = BALANCED
-        self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(time(), ()),
-                                   AccountKey("mac", "codex", "acct-mac-2"): UsageReading(time(), ()),
-                                   AccountKey("pc", "claude", "acct-pc"): UsageReading(time(), ())}, now=time())
+        now = self.clock.now
+        self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(now, ()),
+                                   AccountKey("mac", "codex", "acct-mac-2"): UsageReading(now, ()),
+                                   AccountKey("pc", "claude", "acct-pc"): UsageReading(now, ())}, now=now)
         self.tracking.rows.append(row(2, status="In Progress"))
         self.open_lease(issue=2, age=60)
 

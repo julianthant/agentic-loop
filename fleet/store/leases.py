@@ -11,8 +11,7 @@ from .lease_rows import AccountAgentMismatch, Lease, LeaseExists, LeaseNotFound,
 from .questions import QuestionLeases
 from .tickets import TicketRounds
 
-CREATE_LEASES = """
-CREATE TABLE leases (
+CREATE_LEASES = """CREATE TABLE leases (
     issue INTEGER NOT NULL CHECK (issue > 0),
     role TEXT NOT NULL CHECK (role IN ('coder', 'reviewer', 'advisor')),
     repository TEXT NOT NULL,

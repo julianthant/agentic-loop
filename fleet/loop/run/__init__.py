@@ -270,7 +270,7 @@ class Loop:
                    or action.kind != "start" and states[action.issue].state == "coding"] + planned_rounds
         closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
                                         self.orcas, self._down, self._closed_pending, self.log,
-                                        accounts=self.machine["accounts"])
+                                        accounts=self.machine["accounts"], rounds=states)
         records += outcomes
         for action in planned:
             if action.issue in switching or action.issue in closed:

@@ -123,6 +123,14 @@ class CodingRoundsTest(LoopCase):
             self.check()
         self.assertEqual((self.ticket().state, self.leases(), self.starts()), ("ci_green", [], []))
 
+    def test_closed_ticket_discards_its_unleased_round(self):
+        self.push()
+        self.tracking.rows[0]["state"] = "closed"
+        self.check()
+        with open_project(self.project.database) as store:
+            self.assertIsNone(store.ticket_round(REPO, 1))
+        self.assertEqual((self.leases(), self.starts(), self.reports), ([], [], []))
+
     def test_commit_runs_http_query_reaches_the_commit_poller(self):
         tracking = TrackingClient(self.url)
         self.assertEqual(tracking.runs(REPO), {})

@@ -11,7 +11,7 @@ from fleet.store import forget_coder_sessions, open_project, session_issues
 from fleet.store.questions import release_fence
 
 
-def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pending, log, *, accounts):
+def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pending, log, *, accounts, rounds):
     repo = project.repository
     closed = {row["number"] for row in rows if row.get("state") == "closed"}
     known = {row["number"] for row in rows}
@@ -19,6 +19,7 @@ def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pe
         forget_coder_sessions(store, closed)
         unseen = session_issues(store) - known
     candidates = {action.issue for action in actions if action.issue in closed}
+    candidates.update(rounds.keys() - (known - closed))
     candidates.update(lease.issue for lease in leases if lease.issue not in known)
     candidates.update(row["number"] for row in rows if row["number"] in closed and needs_finish(row))
     candidates.update(number for repository, number in pending.copy() if repository == repo)

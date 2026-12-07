@@ -16,7 +16,7 @@ def release(orca, project, lease, *, accounts=None):
                                mark=lambda row: mark_releasing(project.database, row),
                                delete=lambda row: delete_lease(project.database, row))
     if "advisor" in current:
-        return False  # keep the coder's spawned-terminal ledger until its advisor has stopped
+        return False
     release_advisor(orca, project.database, number, None, mark=None, delete=None)
     return stop_lease(orca, project.database, lease)
 

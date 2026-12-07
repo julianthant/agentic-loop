@@ -1,5 +1,3 @@
-"""Owns SQLite access for project and account data."""
-
 import sqlite3
 from contextlib import closing, contextmanager
 from time import time
@@ -22,7 +20,6 @@ SCHEMA_VERSION = 4
 
 @contextmanager
 def open_project(path, *, clock=time, accounts=None):
-    """Open the project store, optionally using an already loaded machine account map."""
     try:
         with closing(sqlite3.connect(path)) as connection:
             connection.row_factory = sqlite3.Row
@@ -32,7 +29,6 @@ def open_project(path, *, clock=time, accounts=None):
                 if version == 0:
                     connection.execute(CREATE_LEASES)
                 elif version == 1:
-                    # Version 2 adds the advisor role; SQLite cannot alter a CHECK, so the table is rebuilt.
                     connection.execute("ALTER TABLE leases RENAME TO leases_v1")
                     connection.execute(CREATE_LEASES)
                     connection.execute("INSERT INTO leases SELECT * FROM leases_v1")

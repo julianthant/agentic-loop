@@ -1,5 +1,3 @@
-"""Run the fleet loop in the current tab for the given project checkouts."""
-
 import os
 import sys
 from pathlib import Path

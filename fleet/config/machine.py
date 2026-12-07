@@ -1,5 +1,3 @@
-"""Reads machine configuration: route tiers, role models, accounts and limits."""
-
 import os
 import re
 from pathlib import Path
@@ -9,7 +7,6 @@ from fleet.config.project import ConfigError, read_toml
 WSL_HOST = "wsl"
 CONFIG_DIR_VARIABLE = "FLEET_CONFIG_DIR"
 
-# A route is "agent/model/effort" (Antigravity effort is "-"); tiers run in order and so do the routes inside a tier.
 DEFAULT_TIERS = {
     "normal": [
         "codex/gpt-6.2-sol/medium",
@@ -34,7 +31,6 @@ DEFAULT_ROLES = {
         "grok/grok-4.7/high",
         "claude/claude-haiku-5-5/high",
         "codex/gpt-6-luna/high",
-        # Gemini Carbon high has no known route id; machine config adds it.
     ],
 }
 
@@ -49,7 +45,6 @@ def check_route(path, key, route):
 
 
 def _check_thresholds(path, key, thresholds):
-    """A usage threshold table maps session (5-hour) or weekly, at or above, or with _above, over, to a percentage."""
     if not isinstance(thresholds, dict) or not thresholds or not all(
             window in ("session", "weekly", "session_above", "weekly_above") and type(limit) in (int, float) and 0 <= limit <= 100
             for window, limit in thresholds.items()):
@@ -76,7 +71,6 @@ def _check_sessions(path, key, value):
 
 
 def load_machine(environ=os.environ):
-    """Return tiers and roles with the spec defaults, plus accounts and limits, from config.toml."""
     path = config_dir(environ) / "config.toml"
     try:
         config = read_toml(path)
@@ -122,11 +116,9 @@ def load_machine(environ=os.environ):
                 len(route.split("/")) == 2 and "" not in route.split("/") and type(weight) is int and weight > 0
                 for route, weight in weights.items()):
             raise ConfigError(f"{path}: '{key}.weights' must map model/effort to a positive integer")
-    # Agents whose first input must be the brief's /goal line, which Orca's worker preamble would precede.
     goal_first = config.get("goal_first", ["grok"])
     agents = {route.split("/")[0] for value in [*tiers.values(), *roles.values()]
               for route in (value if isinstance(value, list) else [value])}
-    # The default stays valid when no route names Grok; only a list the config writes must name routed agents.
     if "goal_first" in config and (not isinstance(goal_first, list) or not all(
             isinstance(agent, str) and agent in agents for agent in goal_first)):
         raise ConfigError(f"{path}: 'goal_first' must list agents that a tier or role route names: {sorted(agents)}")

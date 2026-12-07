@@ -2,8 +2,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from fleet.accounts.usage import UNREACHABLE_READ, check_accounts, hold_for_quota
-from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
+from fleet.accounts.usage import check_accounts, hold_for_quota
+from fleet.accounts.usage.sources import OrcaUsage
+from fleet.store.accounts import AccountKey, AccountsStore, Unreachable, UsageReading, UsageWindow
+from tests.orca.support import ok
 
 
 class CheckerTest(TestCase):
@@ -168,12 +170,73 @@ class UnreachableHostTest(TestCase):
         self.check(281)
         self.assertEqual(4, len(self.calls))
 
-    def test_an_account_whose_orca_read_failed_on_the_network_is_unreachable_until_it_reads_again(self):
-        self.up = True
-        self.check(100)
-        self.read = lambda host: {("codex", "example"): UNREACHABLE_READ}
+    def test_only_a_newer_good_reading_lifts_an_unreachable_observation(self):
+        def good(at):
+            return {("codex", "example"): UsageReading(at, (UsageWindow("session", 10, None),))}
+
+        self.read = lambda host: good(100)
+        self.assertTrue(self.check(100).available)
+        self.read = lambda host: {("codex", "example"): Unreachable(200)}
         row = self.check(200)
         self.assertEqual("unreachable", row.reason)
         self.assertIsNone(row.quota_until)
-        self.read = lambda host: {("codex", "example"): UsageReading(201, (UsageWindow("session", 10, None),))}
-        self.assertTrue(self.check(201).available)
+        self.read = lambda host: good(150)
+        self.assertEqual("unreachable", self.check(260).reason)
+        self.assertEqual("unreachable", self.check(400).reason)
+        self.read = lambda host: good(401)
+        self.assertTrue(self.check(401).available)
+
+    def test_a_pass_that_finishes_after_a_newer_one_changes_nothing(self):
+        self.read = lambda host: {("codex", "example"): UsageReading(300, (UsageWindow("session", 10, None),))}
+        self.assertTrue(self.check(300).available)
+        self.store.record_pass({AccountKey("local", "codex", "example"): Unreachable(250)}, now=250)
+        row, = self.store.list_accounts(now=300)
+        self.assertTrue(row.available)
+
+
+class OrcaOutageTest(TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = AccountsStore(Path(directory.name) / "accounts.sqlite3")
+        self.machine = {"accounts": {"local_host": "mac",
+                                     "down-1": {"agent": "codex", "hosts": ["mac"]},
+                                     "down-2": {"agent": "codex", "hosts": ["mac"]},
+                                     "fine": {"agent": "codex", "hosts": ["pc"]}}}
+        self.rows = {}
+
+    def orca(self, host, names, row):
+        self.rows[host] = {"rateLimits": {"inactiveCodexAccounts": [
+            {"accountId": name, "rateLimits": row} for name in names]}}
+
+    def read(self, host):
+        return OrcaUsage(self.machine, runner=lambda argv, timeout: ok(self.rows[host]))("mac")
+
+    def check(self, now, *, down_ok=False):
+        stamp = now * 1000
+        if down_ok:
+            self.orca("mac", ("down-1", "down-2"), {"status": "ok", "updatedAt": stamp,
+                                                    "session": {"usedPercent": 5, "resetsAt": None}})
+        else:
+            self.orca("mac", ("down-1", "down-2"), {"status": "error", "updatedAt": stamp,
+                                                    "error": "account/read failed: workspace routing discovery timed out"})
+        self.orca("pc", ("fine",), {"status": "ok", "updatedAt": stamp, "session": {"usedPercent": 5, "resetsAt": None}})
+        check_accounts(self.store, self.machine, read_host=self.read, now=now)
+        rows = {row.key.account: row for row in self.store.list_accounts(now=now)}
+        self.assertTrue(rows["fine"].available, rows["fine"].reason)
+        self.assertIsNone(self.store.check_state("usage_unreachable:pc:codex")["result"])
+        return rows, self.store.check_state("usage_unreachable:mac:codex")["result"]
+
+    def test_a_provider_outage_on_a_host_backs_off_1_2_4_8_then_15_minutes_and_recovers(self):
+        now, waits = 1000, []
+        for _ in range(6):
+            rows, held = self.check(now)
+            self.assertEqual({rows[name].reason for name in ("down-1", "down-2")}, {"unreachable"})
+            waits.append(held["until"] - now)
+            rows, _ = self.check(held["until"] - 1, down_ok=True)
+            self.assertEqual(rows["down-1"].reason, "unreachable")
+            now = held["until"]
+        self.assertEqual(waits, [60, 120, 240, 480, 900, 900])
+        rows, held = self.check(now, down_ok=True)
+        self.assertTrue(rows["down-1"].available, rows["down-1"].reason)
+        self.assertEqual(held["failures"], 0)

@@ -41,18 +41,41 @@ class SwitchTest(LoopCase):
         [lease] = self.leases()
         self.assertEqual(lease.session.account, "acct-mac-2")
 
-    def test_an_unreachable_provider_on_the_screen_moves_the_lease_and_holds_the_account_as_unreachable(self):
+    def seen(self, **windows):
+        at = self.clock.now - 30
+        self.accounts.record_pass({AccountKey("mac", "codex", name): UsageReading(at, windows.get(name, ()))
+                                   for name in ("acct-mac", "acct-mac-2")}, now=time.time())
+
+    def unreachable_screen(self):
         self.tracking.rows = [row(1, status="In Progress")]
-        self.usage()
         self.open_lease(age=60)
         self.orcas["mac"].screens["term_old_1"] = [
             "■ stream disconnected before completion: error sending request for url (https://chatgpt.com/)"]
+
+    def test_an_unreachable_provider_on_the_screen_moves_the_lease_and_holds_the_account_as_unreachable(self):
+        self.seen()
+        self.unreachable_screen()
         [record] = self.check()["actions"]
         self.assertEqual(record["kind"], "switch")
         self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
         held = next(account for account in self.accounts.list_accounts() if account.key.account == "acct-mac")
         self.assertEqual(held.reason, "unreachable")
         self.assertIsNone(held.quota_until)
+
+    def test_an_unchanged_screen_tail_does_not_hold_the_account_again_after_it_recovers(self):
+        self.seen(**{"acct-mac-2": FULL})
+        self.unreachable_screen()
+        [record] = self.check()["actions"]
+        self.assertIn("waiting: unreachable", record["state"])
+        mac = AccountKey("mac", "codex", "acct-mac")
+        self.assertEqual(self.accounts.list_accounts()[0].reason, "unreachable")
+        self.accounts.record_pass({mac: UsageReading(self.clock.now + 5, ()),
+                                   AccountKey("mac", "codex", "acct-mac-2"): UsageReading(self.clock.now + 5, FULL)},
+                                  now=time.time())
+        self.clock.now += 61
+        self.check()
+        self.assertTrue(self.accounts.list_accounts()[0].available, self.accounts.list_accounts()[0].reason)
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
 
     def test_sign_in_or_billing_refusals_switch_a_new_coder_and_hold_the_seat(self):
         self.tracking.rows = [row(1, status="In Progress")]
@@ -173,5 +196,5 @@ class JustInTimeTest(LoopCase):
     def test_an_account_whose_reading_is_old_is_unavailable_and_names_its_age(self):
         self.clock.now += 40 * 60  # no read has refreshed the seeded reading since
         [start] = self.check()["actions"]
-        self.assertIn("usage stale: 40m", start["state"])
+        self.assertIn("usage read failing: 40m", start["state"])
         self.assertIn(ROUTE, start["state"])

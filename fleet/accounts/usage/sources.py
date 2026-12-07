@@ -1,18 +1,8 @@
 """Read Orca's account usage snapshot on the host that owns it."""
 
-import re
-
 from fleet.config.machine import orca_target
 from fleet.orca.adapter import Orca, run_command
 from fleet.store.accounts import UsageReading, UsageWindow
-
-UNREACHABLE_READ = object()
-UNREACHABLE_ERROR = re.compile(
-    r"\b(?:timed out|timeout|unreachable|network error|fetch failed|connection (?:refused|reset)|stream disconnected|"
-    r"error sending request|"
-    r"could not resolve host|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN)\b",
-    re.IGNORECASE,
-)
 
 
 class OrcaUsage:
@@ -30,11 +20,11 @@ class OrcaUsage:
             if _accounts_list_agent(key) is not None:
                 continue
             reading = _reading(value)
-            if reading is None and not _unreachable(value):
+            if reading is None:
                 continue
             account = _resolve_account(result, limits, key, value)
             if account:
-                _store_reading(readings, key, account, UNREACHABLE_READ if reading is None else reading)
+                _store_reading(readings, key, account, reading)
 
         for key, value in limits.items():
             agent = _accounts_list_agent(key)
@@ -42,10 +32,7 @@ class OrcaUsage:
                 continue
             for entry in value:
                 account = _object(entry).get("accountId")
-                raw = _object(entry).get("rateLimits")
-                reading = _reading(raw)
-                if reading is None and _unreachable(raw):
-                    reading = UNREACHABLE_READ
+                reading = _reading(_object(entry).get("rateLimits"))
                 if isinstance(account, str) and account and reading is not None:
                     _store_reading(readings, agent, account, reading)
         return readings
@@ -75,15 +62,8 @@ def _accounts_list_agent(key):
 
 def _store_reading(readings, agent, account, reading):
     existing = readings.get((agent, account))
-    if existing is None or existing is UNREACHABLE_READ or (
-            reading is not UNREACHABLE_READ and reading.observed_at > existing.observed_at):
+    if existing is None or reading.observed_at > existing.observed_at:
         readings[agent, account] = reading
-
-
-def _unreachable(raw):
-    row = _object(raw)
-    error = row.get("error")
-    return row.get("status") != "ok" and isinstance(error, str) and UNREACHABLE_ERROR.search(error) is not None
 
 
 def _match_account(provider, *, subject=None, email=None):

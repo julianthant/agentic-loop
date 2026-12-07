@@ -52,7 +52,7 @@ def add_parser(verbs):
     parser = verbs.add_parser("start", help="start a ticket's coder by hand")
     parser.add_argument("issue", type=int)
     parser.add_argument("--route", type=route_arg, help="seat only this agent/model/effort route, or wait")
-    parser.add_argument("--host", help="seat only this project host (default: the first free route on any)")
+    parser.add_argument("--host", help="seat only this project host (default: balance across eligible agents on every project host)")
     add_common(parser, lambda args, c: start(c, args.issue, args.route, args.host))
 
 

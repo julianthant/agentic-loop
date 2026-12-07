@@ -92,18 +92,21 @@ def pick_seat(
 
 
 def _free_seats(pools):
-    offers, shared = {}, {}
-    for account, family, slots, weight, remaining, spare in pools:
-        best = offers.get((account, family), (0, weight))
-        offers[account, family] = (max(best[0], slots), min(best[1], weight))
-        known = shared.get(account, (remaining, spare))
-        shared[account] = (min(known[0], remaining), min(known[1], spare))
+    families, accounts, single = {}, {}, Counter()
+    for account, family, _, _, family_left, remaining, spare in pools:
+        families[account, family] = min(families.get((account, family), family_left), family_left)
+        known = accounts.get(account, (remaining, spare))
+        accounts[account] = (min(known[0], remaining), min(known[1], spare))
     seats = 0
-    for account, (remaining, spare) in shared.items():
-        for slots, weight in sorted((offer for (name, _), offer in offers.items() if name == account),
-                                    key=lambda offer: offer[1]):
-            take = min(slots, remaining, spare // weight if weight else slots)
-            seats, remaining, spare = seats + take, remaining - take, spare - take * weight
+    for account, family, tripped, weight, *_ in sorted(set(pools), key=lambda pool: pool[3]):
+        remaining, spare = accounts[account]
+        take = min(families[account, family], remaining, spare // weight if weight else remaining)
+        if tripped:
+            take = min(take, 1 - single[account, family])
+            single[account, family] += take
+        seats += take
+        families[account, family] -= take
+        accounts[account] = (remaining - take, spare - take * weight)
     return seats
 
 
@@ -254,12 +257,12 @@ def _pick_account(route, accounts, sessions, family_sessions, limits, now, block
             default=0,
         )
         per_family = isinstance(rule.get("sessions"), dict)
-        slots = 1 if over_threshold(account, rule.get("one_session"), now, family) else cap - count
-        remaining = float("inf") if per_family else cap - count
+        tripped = over_threshold(account, rule.get("one_session"), now, family) is not None
+        family_left, remaining = (cap - count, float("inf")) if per_family else (cap - count, cap - count)
         spare, weight = float("inf"), 0
         if "capacity" in rule:
             spare, weight = rule["capacity"] - sum(_weight(weights, r) for r in held), _weight(weights, effective)
-        pool = (key.account, family, slots, weight, remaining, spare)
+        pool = (key.account, family, tripped, weight, family_left, remaining, spare)
         free.append(((agent, key.account) in reached, count, used, key, effective, pool))
     if free:
         *_, seat, effective, _ = min(free, key=_spread_order)

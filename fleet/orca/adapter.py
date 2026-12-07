@@ -142,7 +142,6 @@ class Orca:
             raise OrcaError("paired Orca needs a registered checkout to run a command")
         nonce = uuid4().hex
         payload = base64.b64encode(json.dumps(argv).encode()).decode()
-        # Orca pastes the command into the shell, so the entire program must be one physical line.
         command = join(["python3", "-c", "exec(" + repr(_REMOTE_COMMAND) + ")", str(remaining()), payload, nonce])
         result = self.call("terminal", "create", "--worktree", f"path:{checkout}", "--title", "Fleet transport",
                            "--command", command, timeout=remaining())
@@ -176,7 +175,6 @@ class Orca:
         if listing is None:
             listing = self.call("account", "list")
         entry = listing.get(agent) or {}
-        # Antigravity launches with its selection, which may differ from or replace the active account.
         if entry.get("restoresSelectionAtLaunch") or not entry.get("activeAccountId"):
             return entry.get("selectedAccountId")
         return entry.get("activeAccountId")

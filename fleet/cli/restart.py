@@ -1,5 +1,3 @@
-"""fleet restart: stop a ticket's coder and start a fresh one that continues from its progress file."""
-
 from fleet.cli.start import Refused, add_common, coder_lease, find_ticket, pick
 from fleet.loop.decide import Action
 from fleet.loop.run import actions
@@ -16,7 +14,6 @@ def add_parser(verbs):
 
 
 def restart(c, number, *, override=None):
-    """Start the new coder on the lease's tier, or only on override, then stop the old one."""
     _, info = find_ticket(c, number)
     lease = coder_lease(c, number)
     if lease is None:

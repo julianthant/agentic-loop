@@ -102,3 +102,23 @@ class BalanceTests(unittest.TestCase):
         leases = [live(1, "one", "c", CODEX), live(2, "host", "l", CLAUDE)]
         pick = pick_seat("hard", "backend", "coder", tiers, accounts, leases, now=NOW, limits=limits)
         self.assertEqual(pick.route, CLAUDE)
+
+    def test_weighted_family_offers_count_only_the_seats_that_fit(self):
+        gpt, spark = "codex/gpt-example/high", "codex/spark-example/high"
+        tiers = {"hard": [gpt, spark, CLAUDE]}
+        accounts = [account("c", "codex"), account("l", "claude")]
+        limits = {"c": {"sessions": {"gpt": 2, "spark": 4}, "capacity": 5,
+                        "weights": {"gpt-example/high": 1, "spark-example/high": 3}},
+                  "l": {"sessions": 4}}
+        leases = [live(1, "host", "c", gpt), live(2, "host", "l", CLAUDE)]
+        pick = pick_seat("hard", "backend", "coder", tiers, accounts, leases, now=NOW, limits=limits)
+        self.assertEqual(pick.route, CLAUDE)
+
+    def test_idle_families_under_one_session_each_add_a_seat_within_a_shared_cap(self):
+        gpt, spark = "codex/gpt-example/high", "codex/spark-example/high"
+        tiers = {"hard": [gpt, spark, CLAUDE]}
+        accounts = [account("c", "codex", used=60), account("l", "claude")]
+        limits = {"c": {"sessions": 3, "one_session": {"session": 50}}, "l": {"sessions": 3}}
+        leases = [live(1, "host", "c", "codex/o4-example/high"), live(2, "host", "l", CLAUDE)]
+        pick = pick_seat("hard", "backend", "coder", tiers, accounts, leases, now=NOW, limits=limits)
+        self.assertEqual(pick.route, gpt)

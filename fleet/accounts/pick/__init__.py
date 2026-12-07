@@ -92,14 +92,19 @@ def pick_seat(
 
 
 def _free_seats(pools):
-    by_family, by_account = {}, defaultdict(float)
-    for account, family, slots, spare in pools:
-        by_family[account, family] = max(by_family.get((account, family), 0), slots)
-        by_account[account] = max(by_account[account], spare)
-    seats = defaultdict(int)
-    for (account, _), slots in by_family.items():
-        seats[account] += slots
-    return sum(min(slots, by_account[account]) for account, slots in seats.items())
+    offers, shared = {}, {}
+    for account, family, slots, weight, remaining, spare in pools:
+        best = offers.get((account, family), (0, weight))
+        offers[account, family] = (max(best[0], slots), min(best[1], weight))
+        known = shared.get(account, (remaining, spare))
+        shared[account] = (min(known[0], remaining), min(known[1], spare))
+    seats = 0
+    for account, (remaining, spare) in shared.items():
+        for slots, weight in sorted((offer for (name, _), offer in offers.items() if name == account),
+                                    key=lambda offer: offer[1]):
+            take = min(slots, remaining, spare // weight if weight else slots)
+            seats, remaining, spare = seats + take, remaining - take, spare - take * weight
+    return seats
 
 
 def coder_split(routes, leases, now):
@@ -248,12 +253,14 @@ def _pick_account(route, accounts, sessions, family_sessions, limits, now, block
              if window.resets_at is None or now < window.resets_at),
             default=0,
         )
+        per_family = isinstance(rule.get("sessions"), dict)
         slots = 1 if over_threshold(account, rule.get("one_session"), now, family) else cap - count
-        spare = float("inf")
+        remaining = float("inf") if per_family else cap - count
+        spare, weight = float("inf"), 0
         if "capacity" in rule:
-            spare = int((rule["capacity"] - sum(_weight(weights, r) for r in held)) // _weight(weights, effective))
-        pool = family if isinstance(rule.get("sessions"), dict) else None
-        free.append(((agent, key.account) in reached, count, used, key, effective, (key.account, pool, slots, spare)))
+            spare, weight = rule["capacity"] - sum(_weight(weights, r) for r in held), _weight(weights, effective)
+        pool = (key.account, family, slots, weight, remaining, spare)
+        free.append(((agent, key.account) in reached, count, used, key, effective, pool))
     if free:
         *_, seat, effective, _ = min(free, key=_spread_order)
         return seat, effective, "", [option[-1] for option in free]

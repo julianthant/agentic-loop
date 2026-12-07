@@ -63,7 +63,7 @@ class Loop:
         self._released = []
         self._closed_pending = {}
         self._results_lock = Lock()
-        self._in_flight = {}
+        self._in_flight, self._live = {}, ()
         self._moves = {}
         self._last_calls = set()
 
@@ -109,12 +109,11 @@ class Loop:
             for key, work in observations(project, project_leases.get(project.repository, ()), self.orcas,
                                           self._down(), self.accounts, self.clock):
                 self.jobs.submit(key, work)
-        seats = [lease for leases in project_leases.values() for lease in leases]
+        self._live = tuple(lease for leases in project_leases.values() for lease in leases)
         self._in_flight = {key: seat for key, seat in self._in_flight.items() if self.jobs.state(key) != "idle"}
-        seats += self._in_flight.values()
+        seats = [*self._live, *self._in_flight.values()]
         accounts = configured_usage(self.accounts, self.machine, now=now)
-        over, extra, last = extra_sessions(accounts, [lease for leases in project_leases.values() for lease in leases],
-                                     self.machine["limits"], now)
+        over, extra, last = extra_sessions(accounts, list(self._live), self.machine["limits"], now)
         moves = {(lease.repository, lease.issue, lease.role): reason for lease, reason in extra}
         last_calls = {(lease.repository, lease.issue, lease.role): reason for lease, reason in last}
         self._last_calls &= {lease.session.dispatch for lease, _ in last}
@@ -286,7 +285,7 @@ class Loop:
             lease = leases_by_key.get((action.issue, action.role))
             state = self._dispatch(project, action, infos[action.issue], lease, seats, accounts, now)
             records.append({"repository": project.repository, "issue": action.issue, "role": action.role, "kind": action.kind,
-                            "attempt": action.attempt, "tier": action.tier, "state": state + coders(action, self.machine, seats, now, state)})
+                            "attempt": action.attempt, "tier": action.tier, "state": state + coders(action, self.machine, self._live, now, state)})
         if project.work_dir:
             records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))
         return records, flags

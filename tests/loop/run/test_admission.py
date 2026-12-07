@@ -1,11 +1,17 @@
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Thread
 from time import time
 from unittest.mock import patch
 
+from fleet.cli.review import start_reviewer
+from fleet.loop.decide import Action
 from fleet.loop.run import actions
 from fleet.loop.run.actions import AccountHeld, Seat, claim_text, worker_start_key
+from fleet.loop.run.inputs import read_ticket
+from fleet.orca.adapter import OrcaError
 from fleet.orca.fake import FakeOrca
+from fleet.store import open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageFailure, UsageReading, UsageWindow
 
 from .support import MACHINE, ROUTE, LoopCase, row
@@ -89,6 +95,93 @@ class ClaimAdmissionTest(LoopCase):
 
 
 class SeatRaceTest(LoopCase):
+    def launch(self, issue, *, orca=None, launch=actions.launch_worker):
+        machine = MACHINE | {"limits": {"acct-mac": {"sessions": 1}}}
+        return launch(
+            orca or self.orcas["mac"], self.accounts, machine, Seat("mac", "acct-mac", ROUTE, "normal"),
+            run="run_fleet", worktree="/w", brief="b", title=f"#{issue}", request=f"fleet:{issue}",
+            occupant=(str(self.project.database), issue, "coder"),
+        )
+
+    def test_a_replacement_receipt_keeps_its_seat_while_the_predecessor_holds_the_lease(self):
+        self.tracking.rows = []
+        self.check()
+        self.tracking.rows = [row(2, status="In Progress")]
+        self.open_lease(age=60, issue=2, account="acct-mac-2")
+        [predecessor] = self.leases()
+        action = Action("restart", 2, "coder", 1, "normal")
+        _, info = read_ticket(self.tracking.rows[0], MACHINE["tiers"])
+        machine = MACHINE | {"limits": {"acct-mac": {"sessions": 1}}}
+        at_transfer, contender_done = Barrier(2), Barrier(2)
+        with open_project(self.project.database) as store:
+            store_type = type(store)
+        transfer = store_type.restart_session
+
+        def pause_transfer(store, *args, **kwargs):
+            at_transfer.wait(5)
+            contender_done.wait(5)
+            return transfer(store, *args, **kwargs)
+
+        with ThreadPoolExecutor() as pool, patch.object(store_type, "restart_session", pause_transfer):
+            restart = pool.submit(actions.restart, self.orcas["mac"], None, self.accounts, self.project, info,
+                                  Seat("mac", "acct-mac", ROUTE, "normal"), action, predecessor,
+                                  run="run_fleet", machine=machine)
+            at_transfer.wait(5)
+            try:
+                with self.assertRaisesRegex(AccountHeld, "no free sessions"):
+                    self.launch(3)
+            finally:
+                contender_done.wait(5)
+                successor = restart.result(timeout=5)
+        self.assertEqual(self.leases()[0].session, successor)
+        with self.assertRaisesRegex(AccountHeld, "no free sessions"):
+            self.launch(3)
+
+    def test_an_uncertain_start_stays_reserved_after_fifteen_minutes_and_replays(self):
+        self.tracking.rows = []
+        self.check()
+        orca = self.orcas["mac"]
+        start = orca.start_worker
+
+        def lose_receipt(**kwargs):
+            start(**kwargs)
+            raise OrcaError("lost response")
+
+        with patch.object(orca, "start_worker", lose_receipt), self.assertRaisesRegex(OrcaError, "lost response"):
+            self.launch(1)
+        later = time() + 16 * 60
+        self.accounts.record_pass({MAC: UsageReading(later, ())}, now=later)
+        with patch.object(actions, "time", return_value=later):
+            try:
+                # The replay must recover the original receipt even if the cap is now full.
+                with self.assertRaisesRegex(AccountHeld, "no free sessions"):
+                    self.launch(2)
+            finally:
+                replay = self.launch(1)
+                self.assertEqual(replay.dispatch, orca.workers[0]["dispatchId"])
+        self.assertEqual(len(orca.workers), 1)
+
+    def test_a_confirmed_reviewer_stop_frees_exactly_one_retry_seat(self):
+        self.confirm_reviewer_stop([True])
+
+    def test_request_mismatch_with_a_confirmed_stop_frees_exactly_one_retry_seat(self):
+        self.confirm_reviewer_stop([False, True])
+
+    def confirm_reviewer_stop(self, proofs):
+        self.tracking.rows = []
+        self.check()
+        orca = self.orcas["mac"]
+        original = self.launch(1)
+        orca.stop_worker(original.dispatch, terminal=original.terminal)
+        if len(proofs) > 1:
+            orca.fail_next("start_worker", code="request_mismatch", request="issued")
+        with patch("fleet.cli.review.settled_worker_start", side_effect=proofs):
+            replacement = self.launch(1, launch=start_reviewer)
+        self.assertNotEqual(replacement.dispatch, original.dispatch)
+        with self.assertRaisesRegex(AccountHeld, "no free sessions"):
+            self.launch(2)
+        self.assertEqual([worker["state"] for worker in orca.workers], ["stopped", "ready"])
+
     def test_two_concurrent_starts_for_the_last_seat_admit_one_and_the_other_waits(self):
         machine = MACHINE | {"limits": {"acct-mac": {"sessions": 1}}}
         barrier = Barrier(2)

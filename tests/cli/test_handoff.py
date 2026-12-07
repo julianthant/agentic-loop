@@ -286,7 +286,7 @@ class HandoffTest(unittest.TestCase):
         reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
         self.assertEqual(reviewer.session.route, SOL)
 
-    def test_reviewer_handoff_waits_when_only_the_latest_coder_model_is_free(self):
+    def test_reviewer_handoff_waits_when_the_only_models_are_held_or_full(self):
         coder = self.coder()
         with open_project(self.database) as store:
             store.replace_session(7, "coder", replace(coder.session, dispatch="ctx_takeover", account="acct-claude",
@@ -295,17 +295,17 @@ class HandoffTest(unittest.TestCase):
                              session=LeaseSession("ctx_r", "term_r", "mac", "acct-claude", OPUS, "normal"))
             with store._connection:
                 write_head_author(store, 7, "abc123", OPUS)
-        hold_for_quota(self.accounts_store(), AccountKey("mac", "codex", "acct-codex"), resets_at=time() + 3600)
-
+        for agent in ("codex", "claude"):
+            hold_for_quota(self.accounts_store(), AccountKey("mac", agent, f"acct-{agent}"), resets_at=time() + 3600)
         code, out, err = self.handoff("reviewer", "ctx_r")
 
         self.assertEqual((code, out), (75, ""))
-        self.assertIn("same model as the coder", err)
+        self.assertIn("quota hold", err)
         self.assertNotIn("stop_worker", [name for name, _ in self.orca.calls])
         reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
         self.assertEqual(reviewer.session.dispatch, "ctx_r")
 
-    def test_reviewer_handoff_waits_while_a_reroute_away_from_the_only_free_model_is_pending(self):
+    def test_reviewer_handoff_falls_back_to_the_head_author_after_a_pending_reroute(self):
         coder = self.coder()
         with open_project(self.database) as store:
             store.replace_session(7, "coder", replace(coder.session, account="acct-claude", route=OPUS))
@@ -314,13 +314,13 @@ class HandoffTest(unittest.TestCase):
             with store._connection:
                 write_head_author(store, 7, "abc123", SOL)
         hold_for_quota(self.accounts_store(), AccountKey("mac", "claude", "acct-claude"), resets_at=time() + 3600)
-
         code, out, err = self.handoff("reviewer", "ctx_r")
 
-        self.assertEqual((code, out), (75, ""))
-        self.assertIn("same model as the coder", err)
+        self.assertEqual(code, 0, err)
         reviewer = next(lease for lease in self.leases() if lease.role == "reviewer")
-        self.assertEqual(reviewer.session.dispatch, "ctx_r")
+        self.assertEqual((reviewer.session.dispatch, reviewer.session.route), (json.loads(out)["dispatch"], SOL))
+        self.assertTrue(reviewer.same_model_fallback)
+        self.assertIn("same_model_fallback", self.starts()[-1]["brief"])
 
     def test_reviewer_handoff_takes_the_free_target_of_a_pending_reroute(self):
         coder = self.coder()

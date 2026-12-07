@@ -44,6 +44,7 @@ export function whoParts(l: Lease, now: number, coder = l) {
   const age = ago(l.updated_at, now)
   const items = [
     l.session?.account?.replace(new RegExp(`^${agent}-`), ''), l.session?.host, age, harnessText(l.harness, now),
+    l.same_model_fallback && 'Same-model fallback',
     coder.restarts > 0 && `${coder.restarts} restart${coder.restarts === 1 ? '' : 's'}`,
     !!coder.escalations && `${coder.escalations} escalation${coder.escalations === 1 ? '' : 's'}`,
   ].filter((x): x is string => !!x)

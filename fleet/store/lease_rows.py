@@ -28,6 +28,10 @@ class LeaseSession:
     route: str
     tier: str
 
+    @property
+    def worker_identity(self):
+        return self.host, self.terminal, self.dispatch
+
 
 @dataclass(frozen=True)
 class Lease:

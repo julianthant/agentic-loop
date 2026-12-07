@@ -6,7 +6,7 @@ from .errors import StoreError
 from .landing import LandingRounds
 from .lease_rows import LeaseNotFound, SessionMismatch
 from .owned import OwnedResources
-from .parked import PARKED_SCHEMA, ParkedCoders
+from .parked import PARKED_SCHEMA, RESET_WAKING_STAGE, ParkedCoders
 from .review_attempts import ReviewAttempts, migrate_attempts
 from .verdicts import VERDICT_STAGE, VerdictConflict, Verdicts, migrate_verdicts
 
@@ -46,6 +46,7 @@ def migrate_tickets(connection):
             "ORDER BY started_at DESC LIMIT 1) WHERE coder_route IS NULL")
     connection.execute(TICKETS_SCHEMA)
     connection.execute(PARKED_SCHEMA)
+    connection.execute(RESET_WAKING_STAGE)
     migrate_verdicts(connection)
     migrate_attempts(connection)
 
@@ -94,13 +95,13 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
     def complete_round(self, repo, issue, *, dispatch, terminal, branch, worktree, pushed=None, blocked=None):
         with self._transaction(immediate=True):
             previous = self.ticket_round(repo, issue)
-            if (previous and (previous.dispatch, previous.terminal, previous.branch, previous.worktree,
-                              previous.blocked) == (dispatch, terminal, branch, worktree, blocked)
-                    and (blocked is not None or previous.head_sha == pushed)):
-                return
             owner = self._connection.execute(
                 "SELECT * FROM leases WHERE repository = ? AND issue = ? AND role = 'coder'", (repo, issue)
             ).fetchone()
+            if (owner is None and previous and (previous.dispatch, previous.terminal, previous.branch, previous.worktree,
+                                                previous.blocked) == (dispatch, terminal, branch, worktree, blocked)
+                    and (blocked is not None or previous.head_sha == pushed)):
+                return
             if owner is None:
                 raise LeaseNotFound(f"No coder lease for issue {issue}.")
             if (owner["dispatch"], owner["terminal"]) != (dispatch, terminal) or owner["stage"] == "Releasing":

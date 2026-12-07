@@ -65,6 +65,33 @@ class ParkedRoundsTest(RoundCase):
         self.assertTrue(self.closed())
         self.assertEqual(self.mails(), [])
 
+    def test_replacement_owning_the_same_terminal_keeps_it_open(self):
+        self.push()
+        self.runs(run())
+        self.check()
+        self.check()
+        replacement = replace(self.original, dispatch="ctx_replacement")
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.replace_session(1, "coder", replacement, previously=self.original))
+        self.check()
+        self.assertEqual([(lease.session, lease.stage) for lease in self.leases()], [(replacement, "Coding")])
+        self.assertEqual((self.ticket().state, self.ticket().source), ("coding", "ci"))
+        self.assertFalse(self.closed())
+        self.assertEqual(self.mails(), [])
+
+    def test_wake_that_never_delivered_expires_and_starts_cold(self):
+        self.loop.machine = self.loop.machine | {"park_minutes": {"codex": 1}}
+        self.push()
+        self.runs(run())
+        self.check()
+        self.check()
+        self.clock.now += 90
+        for _ in range(4):
+            self.check()
+        self.assertTrue(self.closed())
+        self.assertEqual(self.mails(), [])
+        self.assertEqual(len(self.starts()), 1)
+
     def test_expired_terminal_is_closed_and_the_round_starts_cold(self):
         self.push()
         self.assertFalse(self.closed())

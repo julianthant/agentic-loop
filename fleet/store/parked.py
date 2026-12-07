@@ -22,6 +22,11 @@ PARKED_SCHEMA = """CREATE TABLE IF NOT EXISTS parked_coders (
     closed INTEGER NOT NULL DEFAULT 0,
     wake_request TEXT
 )"""
+RESET_WAKING_STAGE = f"""CREATE TRIGGER IF NOT EXISTS stage_replaced_waking_coder
+    AFTER UPDATE OF dispatch, terminal, host ON leases
+    WHEN OLD.role = 'coder' AND OLD.stage = '{WAKING_STAGE}' AND NEW.stage = '{WAKING_STAGE}'
+         AND (OLD.dispatch, OLD.terminal, OLD.host) != (NEW.dispatch, NEW.terminal, NEW.host)
+    BEGIN UPDATE leases SET stage = 'Coding' WHERE issue = NEW.issue AND role = NEW.role; END"""
 SESSION = ("dispatch", "terminal", "host", "account", "route", "tier")
 
 
@@ -88,6 +93,10 @@ class ParkedCoders:
             if self.parked_coder(parked.issue) != parked:
                 return
             if cancelled:
+                current = self._session(parked.issue, "coder")
+                if current is not None and current.worker_identity != parked.session.worker_identity:
+                    self.forget_parked_coder(parked)
+                    return
                 self.delete_lease(parked.issue, "coder", session=parked.session, log=("ended", "wake cancelled"))
                 self._connection.execute(
                     "UPDATE tickets SET state = CASE source WHEN 'review' THEN 'fix' WHEN 'landing' THEN 'landing_retry' "

@@ -131,16 +131,27 @@ def deliver(loop, project, parked):
         if store.parked_coder(issue) != parked:
             return
         session = parked.session
-        if not any(lease.issue == issue and lease.role == "coder" and lease.session == session
-                   for lease in store.list_leases()):
-            loop.orcas[session.host].close_terminal(session.terminal)
+        orca = loop.orcas[session.host]
+        current = next((lease.session for lease in store.list_leases() if lease.issue == issue and lease.role == "coder"), None)
+        if current is None or current.worker_identity != session.worker_identity:
+            if current is None or (current.host, current.terminal) != (session.host, session.terminal):
+                orca.close_terminal(session.terminal)
             store.finish_parked_wake(parked, cancelled=True)
-            return "wake cancelled: lease gone"
+            return "wake cancelled: former lease no longer owns the round"
+        if expired(loop.machine, parked, loop.clock()):
+            status = orca.mail_receipt(parked.wake_request)
+            if status.get("state") == "absent":
+                orca.close_terminal(session.terminal)
+                store.finish_parked_wake(parked, cancelled=True)
+                return "wake cancelled: parking window elapsed"
+            if (status.get("receipt") or {}).get("messageId"):
+                store.finish_parked_wake(parked)
+                return f"woke after {age(parked, loop.clock())} seconds parked"
+            raise OrcaError("waiting for the wake delivery receipt")
         state = store.ticket_round(repo, issue)
         ticket, info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
         if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or state.branch != info.branch:
             return
-        orca = loop.orcas[session.host]
         head = fresh_head(repo, state.branch)
         if head is None:
             raise TrackingError(f"no fresh head for {state.branch}")

@@ -1,10 +1,12 @@
 import io
 import json
 from contextlib import redirect_stderr
+from dataclasses import replace
 from unittest.mock import patch
 
 from fleet.loop.run.inputs import TrackingError
 from fleet.store import LeaseSession, open_project
+from fleet.store.tickets import RoundConflict
 from fleet.tracking.api import holds
 from tests.cli.controls_support import OPUS, REPO, ControlsCase
 
@@ -34,6 +36,32 @@ class ReleaseTest(ControlsCase):
             self.assertEqual(self.fleet(*ARGS)[0], 0)
         github.return_value.comment.assert_not_called()
         self.assertEqual(self.tracking.cards, REQUEUED)
+
+    def test_explicit_release_discards_the_saved_round_during_coding_and_before_retry(self):
+        for coding in (True, False):
+            with self.subTest(coding=coding):
+                self.assertEqual(self.fleet("start", "7")[0], 0)
+                [coder] = self.leases()
+                with open_project(self.database) as store:
+                    store.complete_round(REPO, 7, dispatch=coder.session.dispatch, terminal=coder.session.terminal,
+                                         branch="task/a", worktree="/saved", pushed=("a" if coding else "b") * 40)
+                    store.settle_round_ci(store.ticket_round(REPO, 7), "ci_failed", notes="failed job")
+                    if coding:
+                        store.open_round_lease(store.ticket_round(REPO, 7),
+                                               replace(coder.session, dispatch="retry", terminal="retry-pane"),
+                                               managed=False, base=None)
+                def handoff_during_release(*_args):
+                    with open_project(self.database) as store, self.assertRaisesRegex(RoundConflict, "being released"):
+                        store.complete_round(REPO, 7, dispatch="retry", terminal="retry-pane",
+                                             branch="task/a", worktree="/saved", pushed="c" * 40)
+
+                with patch("fleet.cli.release.GitHub", autospec=True) as github:
+                    github.return_value.comment.side_effect = handoff_during_release
+                    self.assertEqual(self.fleet(*BASE, "--request", f"round-{coding}")[0], 0)
+                with open_project(self.database) as store:
+                    self.assertIsNone(store.ticket_round(REPO, 7))
+                self.assertEqual(self.leases(), [])
+                self.assertEqual(self.tracking.rows[0]["card"]["status"]["name"], "Todo")
 
     def test_a_retry_finishes_the_card_after_a_failed_write(self):
         self.assertEqual(self.fleet("start", "7")[0], 0)

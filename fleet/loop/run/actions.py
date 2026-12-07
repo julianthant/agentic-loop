@@ -14,7 +14,7 @@ from fleet.config.machine import orca_account
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
-from fleet.loop.run.briefs import goal_first_brief, worker_brief
+from fleet.loop.run.briefs import goal_first_brief, progress_path, worker_brief
 from fleet.loop.run.custody import (fence, note_worker_refusal, restart_request_key, retire_restart_collision,
                                     saved_intent, stop_confirmed, stop_reserved_worker, worker_request, worker_start_key)
 from fleet.orca.adapter import OrcaError
@@ -226,13 +226,26 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
 
 
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None,
-                 answers=(), fenced=lambda: True):
-    path = orca.ensure_worktree(repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
+                 answers=(), fenced=lambda: True, round_state=None):
+    path = round_state.worktree if round_state else orca.ensure_worktree(
+        repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
     remote = seat.host != machine["accounts"].get("local_host", "local")
+    brief = worker_brief(project, info, restarted=action.kind == "restart" or round_state is not None,
+                         answers=answers, remote_worktree=path if remote else None,
+                         round_head=round_state.head_sha if round_state else None)
+    if round_state and round_state.notes:
+        progress = progress_path(path if remote else project.root, info.issue)
+        if remote:
+            code, contents = orca.terminal_output(["cat", "--", str(progress)], timeout=15)
+            if code:
+                raise OrcaError("The remote worker's progress.md could not be read")
+        else:
+            contents = progress.read_text(encoding="utf-8")
+        brief += f"\n\nProgress from the previous round:\n{contents}\n\nTask CI failed on {round_state.head_sha}.\n"
+        brief += round_state.notes
     return launch_with_base(
         orca, accounts, machine, seat, run=run, worktree=path,
-        brief=worker_brief(project, info, restarted=action.kind == "restart", answers=answers,
-                           remote_worktree=path if remote else None),
+        brief=brief,
         title=f"#{info.issue} coder", request=key, occupant=(str(Path(project.database).absolute()), info.issue, "coder"),
         environment=lease_environment(project.repository, info.issue, "coder", project.database,
                                       remote_worktree=path if remote else None, tracking_url=tracking_url),
@@ -302,8 +315,12 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
     request = restart_request_key(accounts, project, action, lease)
     with open_project(project.database, accounts=machine["accounts"]) as store:
         answers = [answer for _, answer in store.freeze_brief(lease, request)]
+        round_state = store.ticket_round(project.repository, action.issue) if action.role == "coder" else None
+        if round_state and (round_state.state != "coding" or round_state.host != seat.host
+                            or round_state.branch != info.branch):
+            round_state = None
     launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,
-                     tracking_url=tracking_url, answers=answers)
+                     tracking_url=tracking_url, answers=answers, round_state=round_state)
     try:
         session, base = launch(fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
         stopped_first = False

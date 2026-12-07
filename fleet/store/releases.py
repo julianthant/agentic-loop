@@ -130,7 +130,7 @@ class Holds:
 
 class Releases(Holds):
     def begin_release(self, issue, operation, reason, targets, claim):
-        with self._connection:
+        with self._transaction(immediate=True):
             if self.release_operation(issue) is None and self.release_receipt(operation) is None:
                 owner = self.hold(issue)
                 holds = {"owner": None if owner is None else owner["op"],
@@ -138,6 +138,7 @@ class Releases(Holds):
                 self._connection.execute(
                     "INSERT INTO release_operations (id, issue, reason, targets, claim, holds) VALUES (?, ?, ?, ?, ?, ?)",
                     (operation, issue, reason, json.dumps(targets), claim, json.dumps(holds)))
+                self._connection.execute("DELETE FROM tickets WHERE issue = ?", (issue,))
         return self.release_operation(issue)
 
     def release_operation(self, issue):

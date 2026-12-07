@@ -1,4 +1,5 @@
 from functools import partial
+from pathlib import Path
 from uuid import uuid4
 
 from fleet.loop.mail import SUPERSEDES, check_mail, intake_mail, sender_of
@@ -8,6 +9,12 @@ from fleet.store import DecisionsStore, StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
 
 _ACTIVE = set()
+
+
+def cancel_replacement(database, request, accounts):
+    if database and Path(database).is_file():
+        with open_project(database, accounts=accounts) as store:
+            store.cancel_replacement(request)
 
 
 def waiting_sessions(path, log):
@@ -58,7 +65,15 @@ def _project_mail(orca, store, log, project, only=None):
 
 
 def _general_mail(orca, store, log):
+    try:
+        lease_free = store.lease_free_aliases()
+    except AccountsStoreError as error:
+        log(f"fleet loop: {error}")
+        return None
+
     def unowned(sender):
+        if sender in lease_free:
+            return lease_free[sender]
         if sender.startswith(("ctx_", "launch-", "dispatch:", "term_", "pane-")):
             return False
         return sender

@@ -3,6 +3,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 
+from . import seats
 from .accounts import AccountsStoreError
 
 
@@ -116,6 +117,10 @@ class DecisionsStore:
         with self._connect(write=False) as connection:
             return bool(connection.execute("SELECT 1 FROM mail_journal UNION ALL SELECT 1 FROM decisions LIMIT 1")
                         .fetchone())
+
+    def lease_free_aliases(self):
+        with self._connect(write=False) as connection:
+            return seats.lease_free_aliases(connection)
 
     def receive(self, message_id, decision=None, *, thread=None, answer=None):
         with self._connect() as connection:

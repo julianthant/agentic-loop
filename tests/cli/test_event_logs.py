@@ -20,7 +20,7 @@ class ReviewerEventTest(CommandCase):
         self.assertEqual(logged(self.tracking), [("reviewer", "open", "reviewer_started", SHA[:7]),
                                                  ("reviewer", "replace", "reviewer_started", SHA[:7])])
 
-    def test_a_verdict_logs_verdict_posted_with_its_lease_delete(self):
+    def test_a_verdict_logs_verdict_posted_with_its_recorded_verdict(self):
         self.tracking.leases.append(lease_row("reviewer", REVIEWER, commit=SHA))
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as findings:
             findings.write("1. Rename the helper.\n")
@@ -29,7 +29,7 @@ class ReviewerEventTest(CommandCase):
             code, output = self.invoke("verdict", "FIX", "--body-file", findings.name,
                                        dispatch="ctx_reviewer", terminal="pane-reviewer")
         self.assertEqual(code, 0, output)
-        self.assertEqual(logged(self.tracking), [("reviewer", "delete", "verdict_posted", f"REVIEW VERDICT: FIX {SHA}")])
+        self.assertEqual(logged(self.tracking), [("reviewer", "verdict", "verdict_posted", f"REVIEW VERDICT: FIX {SHA}")])
 
 
 class AdvisorEventTest(AdviseCase):

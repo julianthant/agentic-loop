@@ -1,3 +1,5 @@
+from functools import partial
+
 from fleet.loop.decide import PROMPT_AGE, held_or_nonwork
 from fleet.loop.escalation import AFTER_ADVICE, evidence, trusted
 from fleet.loop.run.inputs import TrackingError
@@ -26,7 +28,8 @@ def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, or
     if not active:
         return []
     jobs.submit((project.repository, "backstop"),
-                lambda: refresh(project, tracking, infos, active, now, log, orcas, progress_window, admit))
+                lambda: refresh(project, tracking, infos, active, now, log, orcas, progress_window,
+                                        partial(_prompt_later, jobs, admit)))
     with open_project(project.database) as store:
         return [
             {"repository": project.repository, "issue": row.issue, "tier": row.session.tier,
@@ -39,7 +42,24 @@ def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, or
         ]
 
 
-def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, admit):
+def _prompt_later(jobs, admit, project, lease, orca, now, log):
+    jobs.submit((project.repository, "progress prompt", lease.issue),
+                partial(_prompt, admit, project, lease, orca, now, log))
+
+
+def _prompt(admit, project, lease, orca, now, log):
+    if not admit(project, lease, lambda current: orca.send_text(current.session.terminal, PROGRESS_PROMPT) or True):
+        return
+    try:
+        with open_project(project.database) as store:
+            state = store.backstop(lease.issue, lease.session.tier)
+            if state.get("progress_prompt_due"):
+                store.save_backstop(lease, {**state, "progress_prompted_at": now, "progress_prompt_due": False})
+    except StoreError as error:
+        log(f"fleet loop: {project.repository}#{lease.issue}: {error}")
+
+
+def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, prompt):
     repo = project.repository
     heads, runs, workflow = tracking.heads(repo), tracking.runs(repo), tracking.task_workflow(repo)
     for lease in leases:
@@ -53,14 +73,10 @@ def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, 
                 previous = store.backstop(lease.issue, lease.session.tier)
                 state = decide_backstop(previous, lease, heads.get(branch), comments, runs.values(), branch, workflow,
                                         now, card_stage, noted_at, progress_window)
-            if (state.get("progress_prompt_due") and (orca := orcas.get(lease.session.host))
-                    and admit(project, lease, lambda current, orca=orca: orca.send_text(
-                        current.session.terminal, PROGRESS_PROMPT) or True)):
-                state["progress_prompted_at"] = now
-                state["progress_prompt_due"] = False
-            if state != previous:
-                with open_project(project.database) as store:
+                if state != previous:
                     store.save_backstop(lease, state)
+            if state.get("progress_prompt_due") and (orca := orcas.get(lease.session.host)):
+                prompt(project, lease, orca, now, log)
         except (OrcaError, TrackingError, StoreError) as error:
             log(f"fleet loop: {repo}#{lease.issue}: {error}")
 

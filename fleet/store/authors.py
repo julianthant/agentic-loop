@@ -111,7 +111,6 @@ class AuthorMismatch(Exception):
 
 
 def write_head_author(store, issue, commit, route):
-    # A starting SHA records that the reviewed head predates the first session.
     if COMMIT.fullmatch(route):
         sessions = coder_sessions(store, issue)
         if not sessions or sessions[0]["base"] != route:

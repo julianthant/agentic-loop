@@ -2,9 +2,12 @@ import tempfile
 import unittest
 from dataclasses import asdict, replace
 from pathlib import Path
+from time import time
 from unittest.mock import patch
 
-from fleet.store import AccountAgentMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project
+from fleet.store import (AccountAgentMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch,
+                         coder_sessions, forget_coder_sessions, head_author, open_project, record_session_base,
+                         review_author, route_models, write_head_author)
 
 
 class LeaseStoreTest(unittest.TestCase):
@@ -125,6 +128,123 @@ class LeaseStoreTest(unittest.TestCase):
         self.assertEqual(pending_back.latest_coder_models, {"second"})
         self.assertEqual(reopened.coder_routes[-1], "codex/third/high")
         self.assertEqual(reopened.latest_coder_models, {"third"})
+
+    def test_each_coder_session_is_recorded_with_its_starting_head_once(self):
+        self.session = replace(self.session, route="codex/sol/medium")
+        before = time()
+        self.add_lease()
+        self.store.replace_session(42, "coder", replace(self.session, dispatch="takeover", route="claude/opus/medium"))
+        recorded = (record_session_base(self.store, 42, self.session.dispatch, "1" * 40),
+                    record_session_base(self.store, 42, "takeover", "2" * 40),
+                    record_session_base(self.store, 42, "takeover", "3" * 40),
+                    record_session_base(self.store, 42, "missing", "4" * 40),
+                    record_session_base(self.store, 42, "takeover", "not-a-commit"))
+        sessions = coder_sessions(self.store, 42)
+
+        self.assertEqual(recorded, (True, True, False, False, False))
+        self.assertEqual([(entry["route"], entry["base"]) for entry in sessions],
+                         [("codex/sol/medium", "1" * 40), ("claude/opus/medium", "2" * 40)])
+        self.assertTrue(all(before - 1 <= entry["started_at"] <= time() + 1 for entry in sessions), sessions)
+
+    def test_the_head_author_is_the_latest_session_whose_starting_head_does_not_contain_it(self):
+        sessions = [{"route": "codex/sol/medium", "started_at": 100.0, "base": "1" * 40},
+                    {"route": "claude/opus/medium", "started_at": 200.25, "base": "2" * 40}]
+        sol_head, opus_head = "a" * 40, "b" * 40
+        ancestry = {("1" * 40, sol_head): False, ("2" * 40, sol_head): True,
+                    ("1" * 40, opus_head): False, ("2" * 40, opus_head): False}
+
+        def author(head, overrides=None):
+            known = ancestry | (overrides or {})
+            return head_author(sessions, lambda base: known.get((base, head)))
+
+        self.assertEqual(author(sol_head), "codex/sol/medium")
+        self.assertEqual(author(opus_head), "claude/opus/medium")
+        self.assertIsNone(author(sol_head, {("1" * 40, sol_head): True}))
+        self.assertIsNone(author(sol_head, {("2" * 40, sol_head): None}))
+        self.assertIsNone(head_author([sessions[0], sessions[1] | {"base": None}], lambda base: False))
+        self.assertIsNone(head_author([], lambda base: False))
+
+    def test_the_head_author_waits_on_evidence_that_does_not_line_up(self):
+        sessions = [{"route": "codex/sol/medium", "started_at": 100.0, "base": "1" * 40},
+                    {"route": "claude/opus/medium", "started_at": 200.0, "base": "2" * 40}]
+
+        self.assertIsNone(head_author(sessions, {"1" * 40: True, "2" * 40: False}.get))
+        self.assertIsNone(head_author(sessions, {"1" * 40: None, "2" * 40: False}.get))
+        self.assertIsNone(head_author(sessions + [sessions[0] | {"base": "3" * 40}],
+                                      {"1" * 40: False, "2" * 40: True, "3" * 40: False}.get))
+
+    def test_sessions_that_started_in_the_same_instant_keep_their_recorded_order(self):
+        self.session = replace(self.session, route="codex/sol/medium")
+        self.add_lease()
+        self.store.replace_session(42, "coder", replace(self.session, dispatch="takeover", route="claude/opus/medium"))
+        record_session_base(self.store, 42, self.session.dispatch, "1" * 40)
+        record_session_base(self.store, 42, "takeover", "2" * 40)
+        with self.store._connection as connection:
+            connection.execute("UPDATE coder_sessions SET started_at = 1000")
+        sessions = coder_sessions(self.store, 42)
+
+        self.assertEqual([entry["route"] for entry in sessions], ["codex/sol/medium", "claude/opus/medium"])
+        self.assertEqual(head_author(sessions, lambda base: False), "claude/opus/medium")
+
+    def test_a_pending_reroute_adds_no_coder_session(self):
+        self.session = replace(self.session, route="codex/sol/medium")
+        self.add_lease()
+        self.store.replace_session(42, "coder", replace(self.session, route="codex/spark/medium"))
+        pending = [entry["route"] for entry in coder_sessions(self.store, 42)]
+        self.store.replace_session(42, "coder", replace(self.session, dispatch="restart", route="codex/spark/medium"))
+
+        self.assertEqual(pending, ["codex/sol/medium"])
+        self.assertEqual([entry["route"] for entry in coder_sessions(self.store, 42)],
+                         ["codex/sol/medium", "codex/spark/medium"])
+
+    def test_coder_sessions_survive_a_released_lease_and_a_reopen(self):
+        self.session = replace(self.session, route="codex/sol/medium")
+        self.add_lease()
+        record_session_base(self.store, 42, self.session.dispatch, "1" * 40)
+        self.store.delete_lease(42, "coder")
+        released = coder_sessions(self.store, 42)
+        self.store.open_lease(42, "coder", repository="example/project", stage="Coding",
+                              session=replace(self.session, dispatch="reopened", route="claude/opus/medium"))
+        forget_coder_sessions(self.store, [42])
+        held = [entry["dispatch"] for entry in coder_sessions(self.store, 42)]
+        self.store.delete_lease(42, "coder")
+        forget_coder_sessions(self.store, [42])
+
+        self.assertEqual([(entry["dispatch"], entry["base"]) for entry in released], [(self.session.dispatch, "1" * 40)])
+        self.assertEqual(held, [self.session.dispatch, "reopened"])
+        self.assertEqual(coder_sessions(self.store, 42), [])
+
+    def test_a_database_from_the_first_sessions_table_gains_the_starting_head_column(self):
+        self.add_lease()
+        with self.store._connection as old:
+            old.execute("DROP TABLE coder_sessions")
+            old.execute("""CREATE TABLE coder_sessions (issue INTEGER NOT NULL, dispatch TEXT NOT NULL,
+                           route TEXT NOT NULL, started_at REAL NOT NULL, PRIMARY KEY (issue, dispatch))""")
+            old.execute("INSERT INTO coder_sessions VALUES (42, ?, ?, 1000)", (self.session.dispatch, self.session.route))
+
+        with open_project(self.path, clock=lambda: self.now) as store:
+            sessions = coder_sessions(store, 42)
+
+        self.assertEqual([entry["base"] for entry in sessions], [None])
+
+    def test_a_reviewer_lease_keeps_the_author_of_each_head_until_it_is_released(self):
+        self.store.open_lease(42, "reviewer", repository="example/project", stage="Reviewing", session=self.session,
+                              commit="a" * 40)
+        with self.store._connection:
+            write_head_author(self.store, 42, "a" * 40, "codex/sol/medium")
+            write_head_author(self.store, 42, "c" * 40, "claude/opus/medium")
+        kept = (review_author(self.store, 42, "a" * 40), review_author(self.store, 42, "c" * 40))
+        self.store.delete_lease(42, "reviewer")
+
+        self.assertEqual(kept, ("codex/sol/medium", "claude/opus/medium"))
+        self.assertIsNone(review_author(self.store, 42, "c" * 40))
+
+    def test_only_an_agent_model_effort_route_names_a_model(self):
+        self.assertEqual(route_models("codex/sol/medium"), {"sol"})
+        self.assertEqual(route_models("antigravity/gemini/-"), {"gemini"})
+        for route in ("coder-route", "codex/sol", "codex/sol/medium/extra", "codex//medium", None, ""):
+            with self.subTest(route=route):
+                self.assertIsNone(route_models(route))
 
     def test_a_reroute_pending_at_the_upgrade_stays_unknown_until_a_session_takes_the_lease(self):
         self.session = replace(self.session, route="codex/sol/medium")

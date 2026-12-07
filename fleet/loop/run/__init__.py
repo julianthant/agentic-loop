@@ -21,7 +21,8 @@ from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.release import release
 from fleet.loop.run.seating import dispatch_seat, seatable
 from fleet.loop.run.sweeps import check_sweep
-from fleet.store import Decision, DecisionsStore, Lease, LeaseSession, StoreError, lease_activity, open_project
+from fleet.store import (Decision, DecisionsStore, Lease, LeaseSession, StoreError, lease_activity, open_project,
+                         review_author, route_models)
 from fleet.store.accounts import AccountsStoreError
 
 INTERVAL = 60
@@ -351,8 +352,11 @@ class Loop:
         coder = next((seat for seat in others
                       if (seat.repository, seat.issue, seat.role) == (lease.repository, lease.issue, "coder")), None)
         excluded = coder.latest_coder_models if coder else None
+        if lease.role == "reviewer":
+            with open_project(project.database) as store:
+                excluded = route_models(review_author(store, lease.issue, lease.commit)) if lease.commit else None
         if lease.role == "reviewer" and excluded is None:
-            pick = SeatPick(wait_reasons=("no coder lease" if coder is None else "no started coder route on record",))
+            pick = SeatPick(wait_reasons=("no recorded author for the reviewed head",))
         else:
             free_accounts = [account for account in seatable(accounts, self.machine) if account.key.host == host]
             pick = pick_seat(lease.session.tier, info.kind, lease.role, self.machine["tiers"], free_accounts, others,

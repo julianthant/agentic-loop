@@ -9,9 +9,11 @@ from unittest.mock import Mock, patch
 
 from fleet.cli import main
 from fleet.cli.release import release_ticket
+from fleet.loop.run.actions import worker_start_key
 from fleet.orca import OrcaError
 from fleet.orca.advisor import git
 from fleet.store import LeaseSession, open_project
+from fleet.store.accounts import AccountsStore
 from tests.cli.test_review import SHA, CommandCase, comment, verdict
 from tests.cli.test_verdict import FakeGitHub
 
@@ -122,7 +124,26 @@ class AdviseCommandTest(AdviseCase):
         }
         self.tracking.heads["task/14"] = "c" * 40
         coder["restarts"] = 5
-        with patch("fleet.cli.promote.GitHub", self.github), chdir(self.coder):
+        write, start_worker = self.tracking.write, self.orca.start_worker
+
+        def lose_launch_reply(**fields):
+            start_worker(**fields)
+            raise OrcaError("launch reply lost", code="runtime_timeout")
+
+        def lose_promotion_reply(body):
+            reply = write(body)
+            if body["action"] == "promote":
+                raise ConnectionError("reply lost")
+            return reply
+
+        with (patch("fleet.cli.promote.GitHub", self.github), chdir(self.coder),
+              patch.object(self.tracking, "write", side_effect=lose_promotion_reply)):
+            with patch.object(self.orca, "start_worker", side_effect=lose_launch_reply):
+                code, output = self.invoke("review", "c" * 40)
+            self.assertEqual(code, 1, output)
+            self.assertIn("launch reply lost", output)
+            self.assertEqual(coder["session"]["tier"], "normal")
+            git(self.coder, "commit", "--allow-empty", "-qm", "Incumbent committed during promotion")
             code, output = self.invoke("review", "c" * 40)
         self.assertEqual(code, 0, output)
         self.assertEqual((coder["session"]["tier"], coder["escalations"], coder["restarts"]), ("hard", 2, 5))
@@ -131,6 +152,12 @@ class AdviseCommandTest(AdviseCase):
         self.assertIsNone(self.tracking.lease("advisor"))
         self.assertIsNone(self.tracking.lease("reviewer"))
         self.assertIn("ctx_coder", self.orca.stopped)
+        self.assertEqual(self.orca.starts[-2]["request"], self.orca.starts[-1]["request"])
+        [promotion] = [body for body in self.tracking.writes if body.get("action") == "promote"]
+        reservation = AccountsStore(self.root / "accounts.sqlite3").check_state(
+            worker_start_key(self.orca.starts[-1]["request"]))["result"]
+        self.assertEqual({name: value for name, value in reservation.items() if name == "base"}, {"base": None})
+        self.assertNotIn("base", promotion)
 
     def test_fix_ruling_ends_the_post_diagnosis_promotion_count(self):
         coder = self.tracking.lease("coder")

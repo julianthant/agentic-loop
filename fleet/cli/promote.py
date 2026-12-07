@@ -9,7 +9,7 @@ from fleet.cli.track import TrackingError, api
 from fleet.config.machine import config_dir, load_machine
 from fleet.github.client import GitHub
 from fleet.loop.escalation import AFTER_ADVICE, escalations, evidence, trusted
-from fleet.loop.run.actions import Seat, launch_worker, stop_reserved_worker, worker_request, worker_start_key
+from fleet.loop.run.actions import Seat, launch_with_base, stop_reserved_worker, worker_request, worker_start_key
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
 from fleet.loop.run.inputs import read_ticket, ticket_kind
@@ -90,9 +90,9 @@ def handoff(args, owner, issue, coder, *, locked=False):
         "Read roadmap's ticket progress.md and the full Diagnosis history on the issue before continuing.",
         *session_lines(),
     ])
-    started = launch_worker(orca, accounts, machine, seat, run=run, worktree=str(worktree()),
-                            brief=brief, title=f"#{number} coder", request=key,
-                            environment=lease_environment(repo, number, "coder", args.db))
+    started, _ = launch_with_base(orca, accounts, machine, seat, run=run, worktree=str(worktree()),
+                                  brief=brief, title=f"#{number} coder", request=key, prepare=lambda: None,
+                                  environment=lease_environment(repo, number, "coder", args.db))
     comments = escalations(trusted(issue.get("comments") or []))
     ordinal = max(max(comments, default=0), coder.get("escalations", 0))
     reason = "handoff to hard after two failed rounds following advice"

@@ -78,8 +78,8 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project
   checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
   starts the successor in the ticket's worktree on the first free route of the lease's tier (a
-  reviewer on a model other than the running coder's), moves the lease row to the new session keeping its
-  start time, restarts and stage, and only then stops this session. With no free seat it stops
+  reviewer on a model other than the head author's) and moves the lease row to the new session keeping its
+  start time, restarts and stage. A relayed same-host coder handoff can stop the incumbent inside the launch reservation. With no free seat it stops
   nothing, prints `waiting:` and exits 75; the session keeps working and runs it again later.
 - `fleet handoff --orchestrator --file <handoff>` opens a tab titled `orchestrator` running
   `roles.orchestrator` (a `claude` or `codex` route) with a prompt that names the handoff, then
@@ -305,9 +305,11 @@ reachable `FLEET_API_URL` in the remote worker environment. The brief uses a non
 ## Seat choice
 
 `fleet.accounts.pick.pick_from_stores` reads account availability and the leases from the supplied
-project stores. A coder takes the first route in tier order with a free seat. Reviewers skip only the model of the last coder session that took the coder lease (a `fleet reroute` route counts once its session starts);
-`coder_routes` lists the sorted history, then repeats that confirmed route last. The upgrade confirms each existing coder's own route unless a reroute to another agent is still pending (a blank account, or one of the old agent). Without the repeat (that pending lease, an older tracking service) the running route is unknown and no reviewer starts until a coder session next takes the lease (restart or handoff). Advisors skip every recorded model. Migration records the current route of each existing coder. UI tickets use the tier's Claude routes and skip
-review. An explicit route replaces the tier routes and must satisfy the ticket's role and kind.
+project stores. A coder takes the first route in tier order with a free seat. Reviewers skip the model that authored the head. `coder_sessions` keeps each coder's route and starting HEAD in insertion order. Fleet captures HEAD in the first reservation for the exact Orca launch attempt and reuses it on replay. A same-host restart or relayed handoff captures the base after confirming the incumbent stopped. An inline handoff, promotion, or unconfirmed stop records an unknown base. A successful `fleet reroute` counts once the new session starts.
+
+`fleet review` uses Git ancestry to find the last session whose starting HEAD lacks the reviewed commit. It waits if a base is missing, Git cannot compare a base, the oldest base already contains the commit, or a later base lacks a commit that an earlier one contains. Coder sessions survive lease release. The loop removes them after confirming the issue closed and its leases ended. Tracking exposes the history as `coder_sessions`. Older trackers lack this history, so review waits before launching. UI tickets clear on green task CI before the authorship check.
+
+Tracking records the head author with the reviewer lease. Replacements also record the new SHA, stage, and restart count in that transaction. A repeated author is accepted and a conflicting route is rejected. Reviewer handoff and the loop's reviewer move use the saved author for that SHA and wait if it is unavailable. Advisors skip every recorded model. UI tickets use the tier's Claude routes and skip review. An explicit route replaces the tier routes and must satisfy the ticket's role and kind.
 
 Within a route, the picker gives a seat to an account with no live lease first, then to the account with the fewest live leases per percent of usage left in its
 tightest active window, across projects and hosts. A batch of starts or restarts in one check counts each seat it takes, so it reaches every eligible account

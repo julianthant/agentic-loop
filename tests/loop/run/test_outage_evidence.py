@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from time import time
 from unittest.mock import patch
 
-from fleet.loop.run import actions
+from fleet.loop.run import actions, harness
 from fleet.loop.run.actions import AccountHeld, Seat, worker_start_key
 from fleet.orca import Orca
 from fleet.orca.adapter import OrcaError
@@ -169,14 +169,14 @@ class ScreenOccurrenceTest(LoopCase):
         self.assertTrue(self.usage().available, self.usage().reason)
 
     def test_a_good_reading_published_while_the_tail_is_classified_wins(self):
-        classify = actions.unreachable_lines
+        classify = harness.unreachable_lines
 
         def slow_classify(screen):
             self.recover(135)
             self.clock.now = self.start + 140
             return classify(screen)
 
-        with patch("fleet.loop.run.actions.unreachable_lines", slow_classify):
+        with patch.object(harness, "unreachable_lines", slow_classify):
             self.assertIsNone(self.poll(130, DISCOVERY))
         self.assertTrue(self.usage().available, self.usage().reason)
 

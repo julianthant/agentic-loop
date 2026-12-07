@@ -1,10 +1,12 @@
+from pathlib import Path
 from time import time
 
 from fleet.orca.adapter import OrcaError, retry_id
+from fleet.orca.custody import host_lock
 from fleet.orca.failure import settled_worker_start
 from fleet.orca.harness import read_harness
 from fleet.orca.launch import absent, launched, stopped
-from fleet.store import StoreError, displaced_workers, events, seats
+from fleet.store import StoreError, displaced_workers, events, open_project, seats
 
 GONE = {"dispatch_not_found", "dispatch_inactive"}
 
@@ -31,6 +33,33 @@ def saved_intent(accounts, request):
 
 def note_worker_refusal(accounts, request, issued, **proof):
     return accounts.retire_start(request, issued, worker_start_key(issued), time(), **proof)
+
+
+def replacement_lock(database, issue, role, *, blocking=True):
+    return host_lock(f"replacement-{retry_id(f'{Path(database).resolve()}:{issue}:{role}')}", blocking=blocking)
+
+
+def recover_idle_replacement(orca, accounts, database, lease):
+    try:
+        with replacement_lock(database, lease.issue, lease.role, blocking=False):
+            recover_replacement(orca, accounts, database, lease)
+    except BlockingIOError:
+        pass
+
+
+def recover_replacement(orca, accounts, database, lease):
+    old = lease.session
+    with open_project(database) as store:
+        request = store.replacement_request(old.dispatch)
+        if request is None:
+            return
+        issued = worker_request(accounts, request)
+        intent = accounts.check_state(worker_start_key(issued))["result"]
+        if intent is not None and intent.get("prepare_base") is not True:
+            return
+        known = accounts.reservations(seats.custody, old.dispatch) | {"terminal": old.terminal}
+        if gone(orca, old.dispatch, known) and (intent is None or note_worker_refusal(accounts, request, issued)):
+            store.cancel_replacement(request)
 
 
 def retire_restart_collision(orca, accounts, request, issued, *, fresh):

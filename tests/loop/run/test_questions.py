@@ -156,6 +156,7 @@ class QuestionTest(LoopCase):
         [start] = self.calls("start_worker")
         self.assertLess(start["brief"].index("First answer."), start["brief"].index("Second answer."))
         self.assertEqual(self.answers(), {})
+        self.assertEqual(self.decisions.list_decisions(), [])
 
     def test_an_answer_that_misses_the_frozen_brief_reaches_the_successor(self):
         self.open_lease(age=60)
@@ -167,9 +168,9 @@ class QuestionTest(LoopCase):
             store.bind_launch("launch", "ctx_new")
             store.restart_session(old, replace(old.session, dispatch="ctx_new", terminal="term_new"))
         self.check()
-        [sent] = [call for call in self.calls("send_text") if "After the brief." in call["text"]]
-        self.assertEqual(sent["terminal"], "term_new")
-        self.assertNotIn("In the brief.", sent["text"])
+        [sent] = [call for call in self.calls("send_mail") if "After the brief." in call["body"]]
+        self.assertEqual(sent["to"], "term_new")
+        self.assertNotIn("In the brief.", sent["body"])
         self.assertEqual(self.answers(), {})
 
     def test_a_queued_wake_does_nothing_once_a_question_is_registered(self):

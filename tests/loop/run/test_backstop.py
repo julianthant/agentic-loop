@@ -1,5 +1,8 @@
 from datetime import datetime, timezone
 from os import utime
+from threading import Event
+from time import monotonic, sleep
+from unittest.mock import patch
 
 from fleet.loop.decide import PROMPT_AGE
 from fleet.loop.run.backstop import PROGRESS_PROMPT, STUCK_SECONDS
@@ -173,6 +176,69 @@ class BackstopTest(LoopCase):
         self.clock.now += 1
         self.assertEqual(self.flags(), [])
         self.assertIn(("send_text", {"terminal": self.session.terminal, "text": PROGRESS_PROMPT}), self.orcas["mac"].calls)
+
+    def test_a_parked_progress_prompt_for_one_coder_does_not_delay_anothers(self):
+        self.start()
+        self.tracking.rows.append(row(2, status="In Progress") | {"comments": []})
+        second = LeaseSession("ctx_coder_2", "pane-coder-2", "mac", "acct-mac", ROUTE, "normal")
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.open_lease(2, "coder", repository=REPO, stage="Coding", session=second)
+        self.assertEqual(self.flags(), [])
+        self.clock.now += STUCK_SECONDS
+        orca, parked, release = self.orcas["mac"], Event(), Event()
+        self.addCleanup(release.set)
+        original = orca.send_text
+
+        def held(terminal, text):
+            if terminal == self.session.terminal:
+                parked.set()
+                release.wait(10)
+            return original(terminal, text)
+
+        prompted = ("send_text", {"terminal": second.terminal, "text": PROGRESS_PROMPT})
+        with patch.object(orca, "send_text", held):
+            self.loop.check(0)
+            self.assertTrue(parked.wait(5))
+            deadline = monotonic() + 5
+            while prompted not in orca.calls and monotonic() < deadline:
+                sleep(0.02)
+            self.assertIn(prompted, orca.calls)
+            release.set()
+            self.jobs.wait(5)
+            self.jobs.wait(5)
+
+    def test_a_progress_reset_while_the_prompt_is_queued_cancels_it(self):
+        self.start()
+        self.assertEqual(self.flags(), [])
+        self.clock.now += STUCK_SECONDS
+        orca, parked, release = self.orcas["mac"], Event(), Event()
+        self.addCleanup(release.set)
+        admit = self.loop._admit
+
+        def held(project, lease, work, **options):
+            if getattr(work, "__module__", "") == "fleet.loop.run.backstop":
+                parked.set()
+                if not release.wait(10):
+                    raise AssertionError("the queued prompt was never released")
+            return admit(project, lease, work, **options)
+
+        prompted = ("send_text", {"terminal": self.session.terminal, "text": PROGRESS_PROMPT})
+        with patch.object(self.loop, "_admit", held):
+            self.loop.check(0)
+            self.assertTrue(parked.wait(5))
+            self.tracking.branch_heads["task/a"] = "b" * 40
+            self.clock.now += 1
+            self.loop.check(0)
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                with open_project(self.project.database) as store:
+                    if not store.backstop(1, "normal").get("progress_prompt_due"):
+                        break
+                sleep(0.02)
+            release.set()
+            self.jobs.wait(5)
+            self.jobs.wait(5)
+        self.assertNotIn(prompted, orca.calls)
 
     def test_a_legacy_null_fix_flag_can_fire(self):
         self.start()

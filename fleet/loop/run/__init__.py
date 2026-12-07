@@ -22,6 +22,7 @@ from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.pulls import MainPulls
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers, waiting_sessions
 from fleet.loop.run.release import release
+from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import coders, seatable
 from fleet.loop.run.sweeps import check_sweep
 from fleet.store import Lease, LeaseSession, StoreError, lease_activity, open_project
@@ -217,9 +218,9 @@ class Loop:
 
         def switch(current):
             actions.record_switch(self.accounts, project, lease, reason, seat, now, local=session.host == self.local_host)
-            actions.restart(self.orcas[session.host], self.orcas[session.host], self.accounts, project, info, seat,
-                            action, lease, run=self.run_id, machine=machine, log=("switched_account", f"from {session.account}: {reason}"),
-                            tracking_url=self.tracking.url if session.host != self.local_host else None)
+            restart(self.orcas[session.host], self.orcas[session.host], self.accounts, project, info, seat,
+                    action, lease, run=self.run_id, machine=machine, log=("switched_account", f"from {session.account}: {reason}"),
+                    tracking_url=self.tracking.url if session.host != self.local_host else None)
         return {**record, "state": self._submit(key, partial(self._admit, project, lease, switch))
                 + f": {reason}, to {seat.account}"}
 

@@ -105,6 +105,17 @@ def custody(connection, dispatch):
     return dict(zip(CUSTODY, row)) if row else {}
 
 
+def lease_free_aliases(connection):
+    if not connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'seat_reservations'"
+    ).fetchone():
+        return {}
+    rows = connection.execute(
+        "SELECT dispatch, terminal FROM seat_reservations WHERE dispatch IS NOT NULL AND slot = 'null'")
+    return {name: dispatch for dispatch, terminal in rows
+            for name in (dispatch, f"dispatch:{dispatch}", terminal) if name}
+
+
 def unresolved(connection):
     return {row[0]: dict(zip(CUSTODY, row[1:])) for row in connection.execute(
         f"SELECT dispatch, {', '.join(CUSTODY)} FROM seat_reservations "

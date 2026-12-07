@@ -71,7 +71,7 @@ class RestartRequestTest(ControlsCase):
             raise OrcaError("response lost")
 
         with (patch("fleet.cli.restart.restart_request_key", return_value=legacy),
-              patch("fleet.loop.run.actions.restart_request_key", return_value=legacy),
+              patch("fleet.loop.run.restart.restart_request_key", return_value=legacy),
               patch.object(self.orca, "start_worker", lose_legacy_receipt)):
             self.assertEqual(self.fleet("restart", "7")[0], 1)
         [unleased] = self.live_workers()

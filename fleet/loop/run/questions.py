@@ -1,16 +1,20 @@
 from functools import partial
-from threading import Lock
+from pathlib import Path
 from uuid import uuid4
 
-from fleet.loop.decide import waiting_on
-from fleet.loop.mail import SUPERSEDES, check_mail
-from fleet.loop.run.relays import relay_each
+from fleet.loop.mail import SUPERSEDES, check_mail, intake_mail, sender_of
+from fleet.loop.run.relays import RELAY_WAIT, relay_each, start_relays
 from fleet.orca import OrcaError
 from fleet.store import DecisionsStore, StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
 
-MAIL_LOCK = Lock()
 _ACTIVE = set()
+
+
+def cancel_replacement(database, request, accounts):
+    if database and Path(database).is_file():
+        with open_project(database, accounts=accounts) as store:
+            store.cancel_replacement(request)
 
 
 def waiting_sessions(path, log):
@@ -48,103 +52,173 @@ def answer_leases(projects, log, question, sender, answer):
     return any(taken)
 
 
-def _identities(projects, log):
-    leases, _ = _each_project(projects, log,
-                              lambda store: (store.release_wakes(frozenset(_ACTIVE)), store.list_leases())[1])
-    names = {name: lease.session.dispatch for rows in leases for lease in rows
-             for name in (lease.session.dispatch, lease.session.terminal, f"dispatch:{lease.session.dispatch}")}
-    return lambda sender: names.get(sender, sender.removeprefix("dispatch:"))
+def _project_mail(orca, store, log, project, only=None):
+    names, failed = _each_project([project], log, lambda db: (db.release_wakes(_ACTIVE), db.seat_aliases())[1])
+    if failed:
+        return None
+    aliases = {name: (project.repository, *owner) for name, owner in names[0].items()}
+    return check_mail(orca, store, log, intake=False, canonical=aliases.get,
+                      accepts=lambda seat: seat is not None and only in (None, seat),
+                      relay=partial(relay_each, str(store.path)),
+                      answered=partial(answer_leases, [project], log),
+                      asked=partial(register_question, [project], log))
+
+
+def _general_mail(orca, store, log):
+    try:
+        lease_free = store.lease_free_aliases()
+    except AccountsStoreError as error:
+        log(f"fleet loop: {error}")
+        return None
+
+    def unowned(sender):
+        if sender in lease_free:
+            return lease_free[sender]
+        if sender.startswith(("ctx_", "launch-", "dispatch:", "term_", "pane-")):
+            return False
+        return sender
+
+    return check_mail(orca, store, log, intake=False, canonical=unowned,
+                      accepts=lambda asker: asker is not False, relay=partial(relay_each, str(store.path)))
+
+
+def _route_projects(orca, store, log, projects):
+    def project_mail(project):
+        return _project_mail(orca, store, log, project) == set()
+
+    works = {project.repository: partial(project_mail, project) for project in projects}
+    works[None] = lambda: _general_mail(orca, store, log) == set()
+    return start_relays((str(store.path), "routing", uuid4()), works)
 
 
 def poll_mail(orca, path, log, projects, only=None):
-    return check_mail(orca, DecisionsStore(path), log, inbox_lock=MAIL_LOCK, canonical=_identities(projects, log),
-                      only=only, relay=partial(relay_each, str(path)),
-                      answered=lambda question, sender, answer: answer_leases(projects, log, question, sender, answer),
-                      asked=lambda question, sender: register_question(projects, log, question, sender))
+    store = DecisionsStore(path)
+    try:
+        durable = store.has_mail()
+    except AccountsStoreError as error:
+        log(f"fleet loop: mail read failed: {error}")
+        return None
+    if only is not None:
+        pending = start_relays((str(path), "targeted", uuid4()),
+                               {only: lambda: _project_mail(orca, store, log, projects[0], only) == set()}) if durable else None
+        read = intake_mail(orca, store, log)
+        if read is None:
+            return None
+        if pending and read == 0:
+            return pending(RELAY_WAIT)
+        return _project_mail(orca, store, log, projects[0], only)
+    pending = _route_projects(orca, store, log, projects) if durable else None
+    read = intake_mail(orca, store, log)
+    if read or pending is None:
+        pending = _route_projects(orca, store, log, projects)
+    pending(RELAY_WAIT)
 
 
 def mail_job(orca, path, log, projects):
-    def job():
-        poll_mail(orca, path, log, projects)
-    return job
-
-
-def _refused(current, waiting, answered, recovery):
-    return (waiting_on(current, waiting) or answered) and not (recovery and answered)
+    return partial(poll_mail, orca, path, log, projects)
 
 
 def _claim(project, lease, accounts, recovery, token):
+    seat = (lease.issue, lease.role)
     with open_project(project.database, accounts=accounts) as store, store.question_admission():
-        current = next((row for row in store.list_leases() if (row.issue, row.role) == (lease.issue, lease.role)), None)
+        current = next((row for row in store.list_leases() if (row.issue, row.role) == seat), None)
         if current is None or current.session != lease.session or current.updated_at != lease.updated_at:
-            return None, False
-        answered = (lease.issue, lease.role) in store.answered_leases()
-        if _refused(current, store.waiting_dispatches(), answered, recovery) or store.wake_in_progress(
-                current.session.dispatch, _ACTIVE - {token}):
-            return None, False
+            return None, set(), set()
+        answered, unresolved = store.question_ids(current)
+        if (unresolved or answered and not recovery
+                or store.wake_in_progress(current.session.dispatch, _ACTIVE - {token})):
+            return None, set(), set()
         store.claim_wake(current, token)
-    return current, answered
+        aliases = {name for name, owner in store.seat_aliases().items() if owner == seat}
+    return current, answered, aliases
+
+
+def _asking(orca, path, log, aliases, carried):
+    store = DecisionsStore(path)
+    while True:
+        request, questions, journal = store.custody()
+        questions.extend((message["id"], sender_of(message)) for message in journal
+                         if message.get("type") == "question")
+        if any(sender in aliases and question not in carried for question, sender in questions):
+            return True
+        if request is None:
+            return False
+        if orca is None or intake_mail(orca, store, log, request) is None:
+            return True
 
 
 def _release(project, lease, accounts, log, token):
     _ACTIVE.discard(token)
     try:
         with open_project(project.database, accounts=accounts) as store:
-            store.release_wakes(frozenset(_ACTIVE))
+            store.release_wake(token)
     except StoreError as error:
         log(f"fleet loop: {project.repository}#{lease.issue}: {error}")
 
 
 def admit(orca, path, log, projects, project, lease, work, *, accounts=None, recovery=False):
+    seat = (project.repository, lease.issue, lease.role)
     if orca is not None:
-        affected = poll_mail(orca, path, log, projects, only=lease.session.dispatch)
-        if affected is None or waiting_on(lease, affected):
+        affected = poll_mail(orca, path, log, [project], only=seat)
+        if affected is None or seat in affected:
             log(f"fleet loop: {project.repository}#{lease.issue}: mail state unknown; the {lease.role} is left alone")
             return None
     token = uuid4().hex
     _ACTIVE.add(token)
     try:
-        current, answered = _claim(project, lease, accounts, recovery, token)
-        listed = {decision.sender.removeprefix("dispatch:") for decision in DecisionsStore(path).list_decisions()
-                  if decision.kind == "question"} if current else set()
+        current, carried, aliases = _claim(project, lease, accounts, recovery, token)
+        if current is not None and not _asking(orca, path, log, aliases, carried if recovery else set()):
+            return work(current)
     except AccountsStoreError as error:
         log(f"fleet loop: {error}")
-        current = None
-    except BaseException:
-        _release(project, lease, accounts, log, token)
-        raise
-    if current is None or _refused(current, listed, answered, recovery):
-        _release(project, lease, accounts, log, token)
-        return None
-    try:
-        return work(current)
     finally:
         _release(project, lease, accounts, log, token)
 
 
 def relay_late_answers(projects, orcas, log, path):
-    works = {}
-    for project in projects:
-        try:
-            with open_project(project.database) as store:
-                late = store.late_answers()
-                leases = {(lease.issue, lease.role): lease for lease in store.list_leases()}
-        except StoreError as error:
-            log(f"fleet loop: {project.repository}: late answer: {error}")
-            continue
-        for question, issue, role, answer in late:
-            lease = leases[(issue, role)]
-            if lease.session.host in orcas:
-                works.setdefault(lease.session.dispatch, []).append((project, question, answer, lease))
-    relay_each(str(path), {dispatch: partial(_send_late, orcas, log, items) for dispatch, items in works.items()})
+    relay_each(f"{path}:late", {project.repository: partial(_late, project, orcas, log, path) for project in projects})
 
 
-def _send_late(orcas, log, items):
-    for project, question, answer, lease in items:
+def _late(project, orcas, log, path):
+    try:
+        with open_project(project.database) as store:
+            late = store.late_answers()
+    except StoreError as error:
+        log(f"fleet loop: {project.repository}: late answer: {error}")
+        return False
+    seats = {}
+    for question, issue, role, _ in late:
+        seats.setdefault((project.repository, issue, role), []).append(question)
+    failed = relay_each(str(path), {seat: partial(_send_late, project, orcas, log, items)
+                                    for seat, items in seats.items()})
+    return not failed
+
+
+def _send_late(project, orcas, log, items):
+    for question in items:
         try:
-            orcas[lease.session.host].send_text(lease.session.terminal, f"{SUPERSEDES}\n\n{answer}")
             with open_project(project.database) as store:
-                store.question_delivered(question, lease.session.dispatch)
+                taken = store.take_late(question, prefix=f"{SUPERSEDES}\n\n")
+                legacy = store.old_delivery(question) if taken is None else None
+            if legacy is not None:
+                dispatch, host = legacy
+                status = orcas[host].mail_receipt(f"fleet:mail:late:{question}:{dispatch}") if host in orcas else {}
+                log(f"fleet loop: {project.repository}: late answer {question}: "
+                    f"older status receipt {status.get('state', 'unavailable')}; wake unconfirmed")
+            if taken is None:
+                continue
+            dispatch, terminal, host, request, subject, body = taken
+            if host not in orcas:
+                continue
+            try:
+                orcas[host].send_mail(to=terminal, kind="handoff", subject=subject, body=body, request=request)
+            except OrcaError as error:
+                if error.code in {"dispatch_inactive", "terminal_not_found", "terminal_handle_stale"}:
+                    with open_project(project.database) as store:
+                        store.reject_late(question, dispatch)
+                raise
+            with open_project(project.database) as store:
+                store.settle_late(question, dispatch)
         except (StoreError, OrcaError) as error:
             log(f"fleet loop: {project.repository}: late answer {question}: {error}")
             return False

@@ -1,5 +1,5 @@
 import json
-from contextlib import nullcontext
+from functools import partial
 from time import time
 from uuid import uuid4
 
@@ -13,7 +13,7 @@ SUPERSEDES = ("The orchestrator's answer to your question follows. It replaces a
               "after Orca said your coordinator stopped: act on it and undo what it contradicts. Run fleet track "
               "now to set your card's stage and step back to the work you resume.")
 
-__all__ = ["ORCHESTRATOR_TAB", "check_mail", "sort_mail"]
+__all__ = ["ORCHESTRATOR_TAB", "check_mail", "sender_of", "sort_mail"]
 
 
 def _payload(message):
@@ -37,9 +37,6 @@ def sort_mail(message, forward_ids):
     return "drop"
 
 
-_HELD = {}
-
-
 def _plain(sender):
     return sender.removeprefix("dispatch:")
 
@@ -48,77 +45,103 @@ def _inline(works):
     return {asker for asker, work in works.items() if not work()}
 
 
-def _receive(orca, store, log, now, canonical):
-    held = _HELD.setdefault(str(store.path), {})
+def intake_mail(orca, store, log, request=None):
     try:
-        request = store.read_request(f"fleet:mail:read:{uuid4()}")
+        if request is None:
+            request = store.read_request(f"fleet:mail:read:{uuid4()}")
         batch = orca.read_mail(request=request)
-        forwarded = {decision.forward_id: decision for decision in store.list_decisions() if decision.forward_id}
+        messages = []
+        for message in batch:
+            if not message.get("id"):
+                log(f"fleet loop: mail without an id ({message.get('type')} from {sender_of(message)}): dropped")
+            else:
+                messages.append(message)
+        store.journal(request, messages)
     except (OrcaError, AccountsStoreError) as error:
         log(f"fleet loop: mail read failed: {error}")
         return None
-    unstored = set()
-    for message in [*held.values(), *(message for message in batch if message.get("id") not in held)]:
-        sender = _sender(message)
+    return len(messages)
+
+
+def _route(message, forwarded, awaiting):
+    pile = sort_mail(message, forwarded)
+    if pile == "answer":
+        decision = forwarded[message["thread_id"]]
+        return pile, decision.sender if decision.kind in WORKER_MAIL_KINDS else None
+    if pile == "drop" and awaiting and message.get("thread_id") not in (None, message.get("id")):
+        return "wait", None
+    return pile, sender_of(message) if pile == "forward" else None
+
+
+def _receipt(pile, message, now):
+    if pile == "forward":
+        kind = "question" if message.get("type") == "question" else "failed report"
+        return {"decision": Decision(message["id"], kind, sender_of(message), message.get("subject") or "",
+                                     message.get("body") or "", now())}
+    if pile == "answer":
+        return {"thread": message["thread_id"], "answer": message.get("body") or ""}
+    return {}
+
+
+def _receipts(store, log, now, messages):
+    clean = True
+    for pile, message in messages:
         try:
-            pile = sort_mail(message, forwarded)
-            if pile == "forward":
-                kind = "question" if message.get("type") == "question" else "failed report"
-                store.add(Decision(message["id"], kind, sender, message.get("subject") or "",
-                                   message.get("body") or "", now()))
-            elif pile == "answer":
-                thread = message["thread_id"]
-                decision = forwarded[thread]
-                sender = decision.sender if decision.kind in WORKER_MAIL_KINDS else None
-                if sender is not None:
-                    store.record_answer(thread, message.get("body") or "")
-                else:
-                    log(f"fleet loop: mail {message.get('id')}: ignored reply to a loop notification")
-            else:
-                log(f"fleet loop: mail {message.get('id')} ({message.get('type')} from {sender}): dropped")
-            held.pop(message.get("id"), None)
+            if not store.receive(message["id"], **_receipt(pile, message, now)):
+                continue
+            if pile == "notice":
+                log(f"fleet loop: mail {message['id']}: ignored reply to a loop notification")
+            elif pile == "drop":
+                log(f"fleet loop: mail {message['id']} ({message.get('type')} from {sender_of(message)}): dropped")
         except Exception as error:
-            if isinstance(error, AccountsStoreError) and message.get("id"):
-                held[message["id"]] = message
-            if sender:
-                unstored.add(canonical(sender))
-            log(f"fleet loop: mail {message.get('id')}: {type(error).__name__}: {error}")
-    store.close_read(request)
-    return unstored
+            clean = False
+            log(f"fleet loop: mail {message['id']}: {type(error).__name__}: {error}")
+    return clean
+
+
+def _relayable(decision):
+    return decision.kind in WORKER_MAIL_KINDS or decision.answer is None
+
+
+def _asker(canonical, decision):
+    return canonical(decision.sender) if decision.kind in WORKER_MAIL_KINDS else None
 
 
 def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answered=None, asked=None,
-               inbox_lock=None, canonical=_plain, only=None, relay=_inline):
+               intake=True, canonical=_plain, accepts=lambda _: True, relay=_inline):
+    read_ok = not intake or intake_mail(orca, store, log) is not None
     try:
-        with inbox_lock if inbox_lock is not None else nullcontext():
-            unstored = _receive(orca, store, log, now, canonical)
-        if unstored is None:
-            return None
-        pending = store.list_decisions()
+        journal, pending = store.journaled(), store.list_decisions()
     except AccountsStoreError as error:
         log(f"fleet loop: mail read failed: {error}")
         return None
-    groups = {}
-    for decision in pending:
-        worker = decision.kind in WORKER_MAIL_KINDS
-        asker = canonical(decision.sender) if worker else None
-        if asker in unstored or decision.answer is not None and not worker or only is not None and asker != only:
-            continue
-        groups.setdefault(asker, []).append(decision)
+    forwarded = {decision.forward_id: decision for decision in pending if decision.forward_id}
+    awaiting = any(decision.forward_id is None for decision in pending)
+    inbox = {}
+    for message in journal:
+        pile, sender = _route(message, forwarded, awaiting)
+        if pile != "wait":
+            asker = None if sender is None else canonical(sender)
+            inbox.setdefault(asker, []).append(("notice" if pile == "answer" and sender is None else pile, message))
+    owner = partial(_asker, canonical)
+    askers = set(inbox) | {owner(decision) for decision in pending if _relayable(decision)}
     context = (orca, store, log, tab, answered, asked)
-    works = {asker: (lambda group=group: _deliver(context, group)) for asker, group in groups.items()}
-    return unstored | (relay(works) - {None})
+    works = {asker: (lambda asker=asker: _receipts(store, log, now, inbox.get(asker, ()))
+                     and _deliver(context, lambda decision: _relayable(decision) and owner(decision) == asker))
+             for asker in askers if accepts(asker)}
+    affected = relay(works) - {None}
+    return affected if read_ok else None
 
 
-def _deliver(context, group):
+def _deliver(context, mine):
     orca, store, log, tab, answered, asked = context
     try:
-        current = {decision.message_id: decision for decision in store.list_decisions()}
+        current = store.list_decisions()
     except AccountsStoreError as error:
         log(f"fleet loop: mail read failed: {error}")
         return False
     clean = True
-    for decision in (current[decision.message_id] for decision in group if decision.message_id in current):
+    for decision in filter(mine, current):
         try:
             if (asked and decision.kind == "question" and decision.forward_id is None and decision.answer is None
                     and not asked(decision.message_id, decision.sender)):
@@ -156,5 +179,5 @@ def _deliver(context, group):
     return clean
 
 
-def _sender(message):
+def sender_of(message):
     return _payload(message).get("dispatchId") or message.get("from_handle") or message.get("from") or "unknown"

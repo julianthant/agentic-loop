@@ -4,7 +4,6 @@ import hashlib
 import json
 import subprocess
 import zlib
-from functools import partial
 from pathlib import PurePosixPath, PureWindowsPath
 from shlex import join
 from time import monotonic, sleep
@@ -143,7 +142,6 @@ class Orca:
             raise OrcaError("paired Orca needs a registered checkout to run a command")
         nonce = uuid4().hex
         payload = base64.b64encode(json.dumps(argv).encode()).decode()
-        # Orca pastes the command into the shell, so the entire program must be one physical line.
         command = join(["python3", "-c", "exec(" + repr(_REMOTE_COMMAND) + ")", str(remaining()), payload, nonce])
         result = self.call("terminal", "create", "--worktree", f"path:{checkout}", "--title", "Fleet transport",
                            "--command", command, timeout=remaining())
@@ -177,7 +175,6 @@ class Orca:
         if listing is None:
             listing = self.call("account", "list")
         entry = listing.get(agent) or {}
-        # Antigravity launches with its selection, which may differ from or replace the active account.
         if entry.get("restoresSelectionAtLaunch") or not entry.get("activeAccountId"):
             return entry.get("selectedAccountId")
         return entry.get("activeAccountId")
@@ -198,16 +195,17 @@ class Orca:
             raise OrcaError("a worker start needs an account on this Orca host")
         target = self.environment if self.environment not in (None, "local") else None
         lock_name = f"account-launch-{retry_id(target)}" if target else "account-launch"
-        if goal_first:
-            start = partial(launch_agent, self, worktree, agent, model, effort, brief, request, operation,
-                            host=launch_host, note_host=note_host)
-        else:
-            command = ("orchestration", "worker-start", "--spec", brief, "--worktree", f"path:{worktree}",
+        def start(path, prompt):
+            if goal_first:
+                return launch_agent(self, path, agent, model, effort, prompt, request, operation,
+                                    host=launch_host, note_host=note_host)
+            command = ("orchestration", "worker-start", "--spec", prompt, "--worktree", f"path:{path}",
                        "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
                        "--retry-request", retry_id(request), "--run", run,
                        *(("--from", self.coordinator) if self.coordinator else ()), "--full")
-            start = partial(worker_start_receipt, self, agent, command)
-        started = self._start_on_account(lock_name, agent, account, reselect, before_start, start)
+            return worker_start_receipt(self, agent, command)
+        started = self._start_on_account(lock_name, agent, account, reselect, before_start,
+                                         lambda prepared: start(*(prepared or (worktree, brief))))
         self.rename_tab(started["terminal"], title)
         return started
 
@@ -228,9 +226,7 @@ class Orca:
                     except OrcaError as error:
                         error.refused = True
                         raise
-                if before_start is not None:
-                    before_start()
-                receipt = start()
+                receipt = start(before_start() if before_start is not None else None)
                 terminals = [effect.get("id") for effect in receipt.get("effects") or []
                              if effect.get("kind") == "terminal" and effect.get("role") == "agent" and effect.get("id")]
                 if not receipt.get("dispatchId") or len(terminals) != 1:
@@ -332,6 +328,9 @@ class Orca:
             raise OrcaError("send receipt lacks a message id")
         return receipt["messageId"]
 
+    def mail_receipt(self, request):
+        return self.call("orchestration", "request-show", "--request", retry_id(request), "--full")
+
     def reply(self, message_id, body, *, request):
         return self.call("orchestration", "reply", "--id", message_id, "--body", body,
                          "--retry-request", retry_id(request))
@@ -351,7 +350,7 @@ class Orca:
             self.call("account", "list", timeout=timeout)
         return status
 
-    def ensure_worktree(self, *, repo, branch, base):
+    def ensure_worktree(self, *, repo, branch, base, on_create=None):
         try:
             return self._ticket_worktree(branch)
         except OrcaError as error:
@@ -369,16 +368,27 @@ class Orca:
         create = ("worktree", "create", "--repo", f"path:{repo}", "--name", branch, "--branch", branch,
                   "--base-branch", base, "--no-parent", "--setup", "skip")
         try:
-            self.call(*create)
+            created = self.call(*create)
         except OrcaError as error:
             if error.request is None:
                 raise
             try:
-                self.call(*create, "--retry-request", error.request)
+                created = self.call(*create, "--retry-request", error.request)
             except OrcaError as again:
                 if again.code != "retry_not_replayable":
                     raise
+                return self._ticket_worktree(branch)
+        if on_create and (worktree := created.get("worktree")) and (path := worktree.get("path")):
+            on_create(path)
+            if str(worktree.get("branch") or "").removeprefix("refs/heads/") not in ("", branch):
+                error = OrcaError(f"Orca allocated a different branch for {branch}")
+                error.refused = True
+                raise error
+            return path
         return self._ticket_worktree(branch)
+
+    def remove_unlaunched_worktree(self, path):
+        self.call("worktree", "rm", "--worktree", f"path:{path}", "--delete-branch")
 
     def _ticket_worktree(self, branch):
         worktree = self.call("worktree", "show", "--worktree", f"branch:{branch}").get("worktree") or {}

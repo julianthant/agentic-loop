@@ -1,7 +1,9 @@
+import json
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 
+from . import seats
 from .accounts import AccountsStoreError
 
 
@@ -42,6 +44,9 @@ class DecisionsStore:
                 """)
                 connection.execute(
                     "CREATE TABLE IF NOT EXISTS mail_read (id INTEGER PRIMARY KEY CHECK (id = 1), request TEXT NOT NULL)")
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS mail_journal (seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, "
+                    "message TEXT NOT NULL)")
                 yield connection
         except sqlite3.Error as error:
             raise AccountsStoreError("Could not access the decision list") from error
@@ -96,6 +101,46 @@ class DecisionsStore:
             connection.execute("INSERT OR IGNORE INTO mail_read VALUES (1, ?)", (new,))
             return connection.execute("SELECT request FROM mail_read").fetchone()["request"]
 
-    def close_read(self, request):
+    def journal(self, request, messages):
         with self._connect() as connection:
-            connection.execute("DELETE FROM mail_read WHERE request = ?", (request,))
+            if not connection.execute("DELETE FROM mail_read WHERE request = ?", (request,)).rowcount:
+                return
+            connection.executemany("INSERT OR IGNORE INTO mail_journal (id, message) VALUES (?, ?)",
+                                   ((message["id"], json.dumps(message)) for message in messages))
+
+    def journaled(self):
+        with self._connect(write=False) as connection:
+            rows = connection.execute("SELECT message FROM mail_journal ORDER BY seq").fetchall()
+        return [json.loads(row["message"]) for row in rows]
+
+    def has_mail(self):
+        with self._connect(write=False) as connection:
+            return bool(connection.execute("SELECT 1 FROM mail_journal UNION ALL SELECT 1 FROM decisions LIMIT 1")
+                        .fetchone())
+
+    def lease_free_aliases(self):
+        with self._connect(write=False) as connection:
+            return seats.lease_free_aliases(connection)
+
+    def receive(self, message_id, decision=None, *, thread=None, answer=None):
+        with self._connect() as connection:
+            if not connection.execute("DELETE FROM mail_journal WHERE id = ?", (message_id,)).rowcount:
+                return False
+            if decision is not None:
+                connection.execute("INSERT OR IGNORE INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                   tuple(asdict(decision).values()))
+            if thread is not None:
+                connection.execute(
+                    "UPDATE decisions SET answer = ? WHERE forward_id = ? AND answer IS NULL AND kind != 'pull'",
+                    (answer, thread))
+            return True
+
+    def custody(self):
+        with self._connect(write=False) as connection:
+            rows = connection.execute(
+                "SELECT 'question' AS kind, message_id AS id, sender AS value FROM decisions WHERE kind = 'question' "
+                "UNION ALL SELECT 'mail', id, message FROM mail_journal "
+                "UNION ALL SELECT 'read', NULL, request FROM mail_read").fetchall()
+        return (next((row["value"] for row in rows if row["kind"] == "read"), None),
+                [(row["id"], row["value"]) for row in rows if row["kind"] == "question"],
+                [json.loads(row["value"]) for row in rows if row["kind"] == "mail"])

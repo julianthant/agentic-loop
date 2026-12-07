@@ -118,6 +118,17 @@ class MailTest(TestCase):
         self.assertEqual(self.logs, [])
         self.assertEqual(self.store.list_decisions(), [decision])
 
+    def test_a_notice_is_logged_only_by_the_relay_that_consumes_its_receipt(self):
+        self.store.add(Decision("stuck", "stuck", "team/project", "#7 stuck", "", 1, forward_id="notification"))
+        self.orca.inbox = [message("notice", "status", thread="notification")]
+
+        def overlap(works):
+            check_mail(self.orca, self.store, self.logs.append)
+            return {asker for asker, work in works.items() if not work()}
+
+        check_mail(self.orca, self.store, self.logs.append, relay=overlap)
+        self.assertEqual(self.logs, ["fleet loop: mail notice: ignored reply to a loop notification"])
+
     def test_restart_after_a_failed_relay_neither_drops_nor_repeats_it(self):
         self.check(message("m1", "question"))
         forward_id = self.store.list_decisions()[0].forward_id
@@ -148,11 +159,11 @@ class MailTest(TestCase):
         class Crash(BaseException):
             pass
 
-        add = self.store.add
-        self.store.add = lambda decision: (_ for _ in ()).throw(Crash())
+        receive = self.store.receive
+        self.store.receive = lambda *args, **fields: (_ for _ in ()).throw(Crash())
         with self.assertRaises(Crash):
             self.check(message("m1", "question"))
-        self.store.add = add
+        self.store.receive = receive
         restarted = FakeOrca()
         restarted.titles, restarted.reads = self.orca.titles, self.orca.reads
         self.orca = restarted
@@ -165,23 +176,23 @@ class MailTest(TestCase):
         self.assertNotEqual(*reads)
 
     def test_a_failed_store_write_keeps_the_read_open_for_a_replay(self):
-        add = self.store.add
-        self.store.add = lambda decision: (_ for _ in ()).throw(AccountsStoreError("database is locked"))
+        receive = self.store.receive
+        self.store.receive = lambda *args, **fields: (_ for _ in ()).throw(AccountsStoreError("database is locked"))
         self.check(message("m1", "question"), message("m2", "question"))
         self.assertEqual(self.store.list_decisions(), [])
-        self.store.add = add
+        self.store.receive = receive
         self.check()
         self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m1", "m2"])
 
     def test_a_failed_store_write_skips_the_relay_pass(self):
         self.check(message("m1", "question"))
         forward_id = self.store.list_decisions()[0].forward_id
-        add = self.store.add
-        self.store.add = lambda decision: (_ for _ in ()).throw(AccountsStoreError("database is locked"))
+        receive = self.store.receive
+        self.store.receive = lambda *args, **fields: (_ for _ in ()).throw(AccountsStoreError("database is locked"))
         self.check(message("a1", "status", thread=forward_id, body="Yes"), message("m2", "question"))
         self.assertEqual(self.calls("reply"), [])
         self.assertEqual(len(self.store.list_decisions()), 1)
-        self.store.add = add
+        self.store.receive = receive
 
     def test_an_answer_for_a_finished_sender_leaves_the_list(self):
         self.check(message("m1", "question"))

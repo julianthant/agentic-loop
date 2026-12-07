@@ -17,7 +17,7 @@ ACTIVE = AccountKey("local", "claude", "claude-active")
 IDLE = AccountKey("local", "claude", "claude-idle")
 
 
-def claude_list(idle_failure="stale-token", idle_used=40):
+def claude_list(idle_failure="stale-token", idle_used=40, idle_updated=NOW - 3 * 3600, idle_reset=NOW + 86400):
     return {
         "claude": {"activeAccountId": "active"},
         "rateLimits": {
@@ -31,10 +31,10 @@ def claude_list(idle_failure="stale-token", idle_used=40):
                                                        "updatedAt": (NOW - 5) * 1000,
                                                        "session": {"usedPercent": 74, "resetsAt": None}}},
                 {"accountId": "idle", "rateLimits": {
-                    "provider": "claude", "status": "error", "updatedAt": (NOW - 3 * 3600) * 1000,
+                    "provider": "claude", "status": "error", "updatedAt": idle_updated * 1000,
                     "error": "Claude usage updates the next time Claude runs.",
                     "session": {"usedPercent": 0, "resetsAt": None},
-                    "weekly": {"usedPercent": idle_used, "resetsAt": (NOW + 86400) * 1000},
+                    "weekly": {"usedPercent": idle_used, "resetsAt": idle_reset * 1000},
                     "usageMetadata": {"failureKind": idle_failure},
                 }},
             ],
@@ -42,19 +42,37 @@ def claude_list(idle_failure="stale-token", idle_used=40):
     }
 
 
-def check_claude(store, now=NOW, **kwargs):
-    reader = OrcaUsage(CLAUDE, runner=PairedRunner(ok(claude_list(**kwargs))))
+def failing_list(failing_top):
+    def row(failure_kind, updated):
+        return {
+            "provider": "claude", "status": "error", "updatedAt": updated * 1000,
+            "weekly": {"usedPercent": 40, "resetsAt": (NOW + 86400) * 1000},
+            "usageMetadata": {"failureKind": failure_kind, "readingAccount": {"accountId": "idle"}},
+        }
+
+    failure, idle = row("network", NOW + 55), row("stale-token", NOW - 3 * 3600)
+    top, listed = (failure, idle) if failing_top else (idle, failure)
+    return {"claude": {}, "rateLimits": {
+        "claude": top, "inactiveClaudeAccounts": [{"accountId": "idle", "rateLimits": listed}],
+    }}
+
+
+def check_claude(store, now=NOW, data=None, **kwargs):
+    reader = OrcaUsage(CLAUDE, runner=PairedRunner(ok(data or claude_list(**kwargs))))
     check_accounts(store, CLAUDE, read_host=reader, now=now)
     return {row.key: row for row in store.list_accounts(now=now)}
 
 
 class CheckerTest(TestCase):
     def setUp(self):
-        directory = TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.store = AccountsStore(Path(directory.name) / "accounts.sqlite3")
+        self.store = self.new_store()
         self.config = {"accounts": {"example": {"agent": "codex", "hosts": ["local"]}}}
         self.key = AccountKey("local", "codex", "example")
+
+    def new_store(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return AccountsStore(Path(directory.name) / "accounts.sqlite3")
 
     def test_exhausted_account_recovers_at_reset(self):
         def read(host):
@@ -248,3 +266,39 @@ class CheckerTest(TestCase):
         row = check_claude(self.store, now=after_reset)[IDLE]
         self.assertFalse(row.available)
         self.assertEqual("usage stale: 27h", row.reason)
+
+    def test_a_genuine_failure_beside_an_idle_row_marks_the_account_stale(self):
+        for failing_top in (True, False):
+            with self.subTest(failing_top=failing_top):
+                self.store = self.new_store()
+                check_claude(self.store)
+                row = check_claude(self.store, now=NOW + 60, data=failing_list(failing_top))[IDLE]
+                self.assertFalse(row.available)
+                self.assertTrue(row.stale)
+                self.assertTrue(row.reason.startswith("usage stale:"), row.reason)
+
+    def test_a_recent_idle_snapshot_replayed_after_its_last_reset_goes_stale(self):
+        for used, first in ((100, "quota exhausted"), (40, None)):
+            with self.subTest(used=used):
+                self.store = self.new_store()
+                kwargs = {"idle_used": used, "idle_updated": NOW - 120, "idle_reset": NOW + 60}
+                row = check_claude(self.store, **kwargs)[IDLE]
+                self.assertEqual(first, row.reason)
+                row = check_claude(self.store, now=NOW + 60, **kwargs)[IDLE]
+                self.assertFalse(row.available)
+                self.assertTrue(row.stale)
+                self.assertEqual("usage stale: 3m", row.reason)
+
+    def test_a_successful_read_clears_the_idle_confirmation(self):
+        def read(observed, *, idle=False, now):
+            reading = UsageReading(observed, (UsageWindow("weekly", 40, NOW + 50),), idle=idle)
+            check_accounts(self.store, CLAUDE, read_host=lambda host: {("claude", "idle"): reading}, now=now)
+            return {row.key: row for row in self.store.list_accounts(now=now)}[IDLE]
+
+        read(NOW - 60, now=NOW - 30)
+        self.assertEqual(NOW, read(NOW - 60, idle=True, now=NOW).confirmed_at)
+        row = read(NOW + 10, now=NOW + 20)
+        self.assertIsNone(row.confirmed_at)
+        self.assertTrue(row.available, row.reason)
+        later = {row.key: row for row in self.store.list_accounts(now=NOW + 100)}[IDLE]
+        self.assertTrue(later.available, later.reason)

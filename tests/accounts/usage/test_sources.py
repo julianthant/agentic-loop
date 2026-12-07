@@ -235,3 +235,25 @@ class OrcaUsageTest(TestCase):
                 }}
                 reading = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")["claude", "acct"]
                 self.assertEqual(UsageReading(15, (UsageWindow("weekly", 10, 99),)), reading)
+
+    def test_a_genuine_failure_blocks_the_idle_fallback_for_its_account(self):
+        def row(failure_kind, updated, status="error"):
+            return {
+                "provider": "claude", "status": status, "updatedAt": updated,
+                "weekly": {"usedPercent": 40, "resetsAt": 99000},
+                "usageMetadata": {"failureKind": failure_kind, "readingAccount": {"accountId": "acct"}},
+            }
+
+        machine = {"accounts": {"local_host": "this-machine"}}
+        for label, top, listed, expected in (
+            ("top fails", row("network", 16000), row("stale-token", 15000), None),
+            ("listed fails", row("stale-token", 15000), row("network", 16000), None),
+            ("success beats failure", row(None, 15000, "ok"), row("network", 16000),
+             UsageReading(15, (UsageWindow("weekly", 40, 99),))),
+        ):
+            with self.subTest(case=label):
+                data = {"claude": {}, "rateLimits": {
+                    "claude": top, "inactiveClaudeAccounts": [{"accountId": "acct", "rateLimits": listed}],
+                }}
+                readings = OrcaUsage(machine, runner=PairedRunner(ok(data)))("this-machine")
+                self.assertEqual(expected, readings.get(("claude", "acct")))

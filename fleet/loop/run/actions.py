@@ -105,19 +105,24 @@ def off_loop_host(host, agent, machine):
     return agent in machine.get("goal_first", ()) and host != machine["accounts"].get("local_host", "local")
 
 
-def launch_worker(orca, accounts, machine, seat, *, run, worktree, brief, title, request, excluded_models=(),
-                  environment=None, prepare=None):
+def launch_worker(orca, accounts, machine, seat, **launch):
+    session, _ = launch_with_base(orca, accounts, machine, seat, **launch)
+    return session
+
+
+def launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, title, request, excluded_models=(),
+                     environment=None, prepare=None):
     current = getattr(orca, "coordinator", None)
     if current:
         orca.coordinator = coordinator(accounts) or current
     for attempt in range(2):
-        session, seat = launch_attempt(orca, accounts, machine, seat, run=run, worktree=worktree, brief=brief,
-                                       title=title, request=request, attempt=attempt, excluded_models=excluded_models,
-                                       prepare=prepare)
+        session, seat, base = launch_attempt(orca, accounts, machine, seat, run=run, worktree=worktree, brief=brief,
+                                             title=title, request=request, attempt=attempt,
+                                             excluded_models=excluded_models, prepare=prepare)
         if session is not None:
             if environment is not None:
                 publish_environment(orca, accounts, session, environment, run=run if launched(session.dispatch) else None)
-            return session
+            return session, base
     failure = OrcaError("Fleet could not verify the leased account for either worker. Both workers were stopped.")
     failure.refused = True
     raise failure
@@ -151,10 +156,10 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
     intent = {"run": run, "host": seat.host, "account": seat.account, "route": seat.route, "tier": seat.tier,
               "orca_account": account, **({"operation": operation, "brief": prompt} if goal_first else {})}
 
-    reserved_here = False
+    reserved_here, base = False, None
 
     def reserve():
-        nonlocal reserved_here
+        nonlocal reserved_here, base
         prior = accounts.check_state(key)["result"]
         if prior is None:
             if any(row.key == account_key(seat) and row.reason == SIGN_IN_REQUIRED for row in accounts.list_accounts()):
@@ -163,6 +168,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
             prior = accounts.record_first(key, first)
         if {name: value for name, value in prior.items() if name not in ("checked_at", "execution_host", "base")} != intent:
             raise OrcaError("this worker request already reserved a different seat or way of starting; retry it")
+        base = prior.get("base")
         reserved_here = True
 
     def note_host(host):
@@ -187,9 +193,9 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
     ran_on = started["account"]
     if ran_on == account:
         return LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route,
-                            seat.tier), seat
+                            seat.tier), seat, base
     refuse_misrouted(orca, accounts, request, started, intent | {"ran_on": ran_on})
-    return None, seat
+    return None, seat, None
 
 
 def refuse_misrouted(orca, accounts, request, started, record):
@@ -203,7 +209,7 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
     path = orca.ensure_worktree(repo=project.hosts[seat.host], branch=info.branch,
                                 base=project.base_branch)
     remote = seat.host != machine["accounts"].get("local_host", "local")
-    session = launch_worker(
+    return launch_with_base(
         orca, accounts, machine, seat, run=run, worktree=path,
         brief=worker_brief(project, info, restarted=action.kind == "restart", remote_worktree=path if remote else None),
         title=f"#{info.issue} coder", request=key,
@@ -211,7 +217,6 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
                                       remote_worktree=path if remote else None, tracking_url=tracking_url),
         prepare=(lambda: worktree_head(orca, path) if fenced() else None) if action.role == "coder" else None,
     )
-    return launched_base(accounts, key), session
 
 
 def start(tracking, orca, accounts, project, info, seat, action, *, run, machine):
@@ -219,7 +224,7 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     tracking.write_card(project.repository, action.issue, "stage", "Coding")
     remote = seat.host != machine["accounts"].get("local_host", "local")
     try:
-        base, session = start_worker(orca, accounts, project, info, seat, action,
+        session, base = start_worker(orca, accounts, project, info, seat, action,
                                      request_key(project, action, claim=seat.claim),
                                      run=run, machine=machine, tracking_url=tracking.url if remote else None)
     except OrcaError as error:
@@ -234,10 +239,6 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
             pass
         record_session_base(store, action.issue, session.dispatch, base)
     write_lease_card(tracking, project, action.issue, session.route)
-
-
-def launched_base(accounts, request):
-    return (accounts.check_state(worker_start_key(worker_request(accounts, request)))["result"] or {}).get("base")
 
 
 def fence(orca, session):
@@ -279,7 +280,7 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
                 if (seat.host, seat.account, seat.route.split("/")[0]) == (
                         account.key.host, account.key.account, account.key.agent):
                     raise RuntimeError("the chosen account just reached its limit; the retry picks another")
-    base, session = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, lease=lease),
+    session, base = start_worker(orca, accounts, project, info, seat, action, request_key(project, action, lease=lease),
                                  run=run, machine=machine, tracking_url=tracking_url,
                                  fenced=lambda: old.host == seat.host and fence(old_orca, old))
     with open_project(project.database, accounts=machine["accounts"]) as store:

@@ -112,8 +112,13 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answer
 
 def _deliver(context, group):
     orca, store, log, tab, answered, asked = context
+    try:
+        current = {decision.message_id: decision for decision in store.list_decisions()}
+    except AccountsStoreError as error:
+        log(f"fleet loop: mail read failed: {error}")
+        return False
     clean = True
-    for decision in group:
+    for decision in (current[decision.message_id] for decision in group if decision.message_id in current):
         try:
             if (asked and decision.kind == "question" and decision.forward_id is None and decision.answer is None
                     and not asked(decision.message_id, decision.sender)):

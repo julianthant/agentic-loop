@@ -1,6 +1,7 @@
 import io
 import json
 from contextlib import redirect_stderr
+from dataclasses import replace
 from unittest.mock import patch
 
 from fleet.loop.run.inputs import TrackingError
@@ -34,6 +35,26 @@ class ReleaseTest(ControlsCase):
             self.assertEqual(self.fleet(*ARGS)[0], 0)
         github.return_value.comment.assert_not_called()
         self.assertEqual(self.tracking.cards, REQUEUED)
+
+    def test_explicit_release_discards_the_saved_round_during_coding_and_before_retry(self):
+        for coding in (True, False):
+            with self.subTest(coding=coding):
+                self.assertEqual(self.fleet("start", "7")[0], 0)
+                [coder] = self.leases()
+                with open_project(self.database) as store:
+                    store.complete_round(REPO, 7, dispatch=coder.session.dispatch, terminal=coder.session.terminal,
+                                         branch="task/a", worktree="/saved", pushed="a" * 40)
+                    store.settle_round_ci(store.ticket_round(REPO, 7), "ci_failed", notes="failed job")
+                    if coding:
+                        store.open_round_lease(store.ticket_round(REPO, 7),
+                                               replace(coder.session, dispatch="retry", terminal="retry-pane"),
+                                               managed=False, base=None)
+                with patch("fleet.cli.release.GitHub", autospec=True):
+                    self.assertEqual(self.fleet(*BASE, "--request", f"round-{coding}")[0], 0)
+                with open_project(self.database) as store:
+                    self.assertIsNone(store.ticket_round(REPO, 7))
+                self.assertEqual(self.leases(), [])
+                self.assertEqual(self.tracking.rows[0]["card"]["status"]["name"], "Todo")
 
     def test_a_retry_finishes_the_card_after_a_failed_write(self):
         self.assertEqual(self.fleet("start", "7")[0], 0)

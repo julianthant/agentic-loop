@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from fleet.cli import main
 from fleet.github.checkout import git
-from fleet.loop.run.inputs import TrackingClient
+from fleet.loop.run.inputs import TrackingClient, TrackingError
 from fleet.orca import OrcaError
 from fleet.store import open_project
 from fleet.tracking.api import Project as TrackedProject, Tracking, make_server
@@ -25,8 +25,10 @@ def run(sha=SHA, branch=BRANCH, conclusion="failure", number=101, **fields):
 
 
 class RoundPoller(FakePoller):
+    branch = BRANCH
+
     def issue(self, repository, number):
-        return row(number, status="In Progress"), {"cards": []}
+        return row(number, status="In Progress", body=f"Branch: `{self.branch}`"), {"cards": []}
 
     def commit_runs(self, repository, sha, deadline):
         return {"data": {101: run(sha)}, "stale": False, "error": None}
@@ -48,7 +50,8 @@ class CodingRoundsTest(LoopCase):
         self.tracking.ci_errors = self.ci_errors
         self.reports = []
         self.remote_head = self.enterContext(patch("fleet.github.client.GitHub.branch_head", return_value=SHA))
-        server = make_server(("127.0.0.1", 0), Tracking({REPO: TrackedProject(self.project.database)}, RoundPoller()))
+        self.poller = RoundPoller()
+        server = make_server(("127.0.0.1", 0), Tracking({REPO: TrackedProject(self.project.database)}, self.poller))
         self.addCleanup(server.server_close)
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
@@ -123,6 +126,41 @@ class CodingRoundsTest(LoopCase):
             self.check()
         self.assertEqual((self.ticket().state, self.leases(), self.starts()), ("ci_green", [], []))
 
+    def test_cancelled_ci_without_another_attempt_raises_one_decision(self):
+        self.push()
+        self.runs(run(conclusion="cancelled"))
+        for _ in range(3):
+            result = self.check()
+        [decision] = result["decisions"]
+        self.assertIn("cancelled", decision["reason"])
+        self.assertIn("101", decision["reason"])
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_failed", 0))
+        self.assertEqual((self.leases(), self.starts()), ([], []))
+
+    def test_retry_repairs_a_partial_card_write_for_the_current_coder(self):
+        self.push()
+        self.tracking.rows[0]["card"].update(stage={"name": "CI running"}, agent={"text": "previous route"})
+        self.runs(run())
+        self.check()
+        write_card = self.tracking.write_card
+
+        def fail_agent(repo, issue, field, value):
+            if field == "agent":
+                raise TrackingError("card write failed")
+            write_card(repo, issue, field, value)
+
+        with patch.object(self.tracking, "write_card", fail_agent):
+            self.check()
+        [lease] = self.leases()
+        with open_project(self.project.database) as store:
+            store.set_stage(1, "coder", "Fixing", None)
+        self.check()
+        self.assertEqual(len(self.starts()), 1)
+        self.assertEqual(self.leases()[0].session, lease.session)
+        self.assertEqual(self.tracking.rows[0]["card"], {
+            "status": {"name": "In Progress"}, "stage": {"name": "Fixing"}, "agent": {"text": lease.session.route},
+        })
+
     def test_closed_ticket_discards_its_unleased_round(self):
         self.push()
         self.tracking.rows[0]["state"] = "closed"
@@ -169,6 +207,22 @@ class CodingRoundsTest(LoopCase):
                   run(number=104, path=".github/workflows/other.yml", conclusion="success"))
         self.check()
         self.assertEqual((self.ticket().state, self.leases(), self.starts()), ("ci_pending", [], []))
+
+    def test_feasibility_ticket_uses_its_own_branch_for_the_handoff_and_ci(self):
+        self.poller.branch = "feasibility/a"
+        self.tracking.rows[0]["body"] = "Branch: `feasibility/a`"
+        self.progress.write_text(SHA, encoding="utf-8")
+        code, output = self.invoke("--pushed", SHA)
+        self.assertEqual(code, 1, output)
+        self.assertIn("branch does not match the open ticket", output)
+        self.assertEqual(git(self.worktree, "checkout", "--orphan", self.poller.branch)[0], 0)
+        self.push()
+        self.runs(run(conclusion="success"))
+        self.check()
+        self.assertEqual(self.ticket().state, "ci_pending")
+        self.runs(run(branch=self.poller.branch, number=102, conclusion="success"))
+        self.check()
+        self.assertEqual((self.ticket().state, self.leases(), self.starts()), ("ci_green", [], []))
 
     def test_live_legacy_coder_lease_blocks_loop_ci(self):
         self.push()

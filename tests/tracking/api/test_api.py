@@ -259,7 +259,8 @@ class TrackingHTTPTest(TestCase):
         status, lease = self.request(url, role | {"action": "update"} | owner)
         self.assertEqual(status, 200)
         self.assertIsNone(lease["prompted_at"])
-        event = {"kind": "tool-start", "id": "remote-tool", "timeout": 3600, "model": "gpt-luna"}
+        event = {"kind": "tool-start", "id": "remote-tool", "timeout": 3600,
+                 "model": "gpt-luna", "session_id": "lead-session"}
         hook = role | {"action": "update", "event": event} | owner
         self.assertEqual(self.request(url, hook | {"terminal": "wrong"})[0], 409)
         self.assertEqual(self.request(url, hook | {"event": event | {"timeout": True}})[0], 400)

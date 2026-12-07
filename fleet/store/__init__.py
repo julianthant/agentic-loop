@@ -119,7 +119,12 @@ def validate_lease_event(event):
     model = event.get("model")
     if model is not None and not valid_model_id(model):
         raise ValueError("Expected a model identifier or null")
-    fields = event.keys() - {"model"}
+    session_id = event.get("session_id")
+    if session_id is not None and (not isinstance(session_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session_id)):
+        raise ValueError("Expected a valid session identifier or null")
+    if model is not None and not valid_model_id(session_id):
+        raise ValueError("A model observation needs its session identifier")
+    fields = event.keys() - {"model", "session_id"}
     kind = event.get("kind")
     if kind in ("prompt", "stop") and fields == {"kind"}:
         return event

@@ -106,10 +106,32 @@ class LeaseCommandTest(unittest.TestCase):
             with self.subTest(model=model):
                 tail = json.dumps({"type": "tool_result", "output": "x" * 70_000})
                 transcript.write_text("\n".join([*(json.dumps(row) for row in records), tail, "{partial"]))
-                payload = {"hook_event_name": "PreToolUse", "tool_use_id": model, "transcript_path": str(transcript)}
+                payload = {"hook_event_name": "PreToolUse", "tool_use_id": model, "transcript_path": str(transcript),
+                           "session_id": "lead-session"}
                 with patch.dict(os.environ, env, clear=True), patch("sys.stdin", io.StringIO(json.dumps(payload))):
                     self.assertEqual(main(["lease", "hook"]), 0)
                 self.assertEqual(self.store.list_leases()[0].harness["model"], model)
+
+    def test_subagent_and_nested_session_hooks_do_not_replace_the_lead_model(self):
+        self.add_leases()
+        env = self.env | {"FLEET_REPO": "example/project", "FLEET_ISSUE": "42", "FLEET_ROLE": "coder"}
+        base = {"hook_event_name": "UserPromptSubmit", "session_id": "lead-session",
+                "transcript_path": str(self.path.with_name("lead.jsonl"))}
+        Path(base["transcript_path"]).write_text(json.dumps({
+            "type": "turn_context", "payload": {"model": "gpt-sol"},
+        }))
+
+        def hook(payload):
+            with patch.dict(os.environ, env, clear=True), patch("sys.stdin", io.StringIO(json.dumps(payload))):
+                self.assertEqual(main(["lease", "hook"]), 0)
+
+        hook(base)
+        hook(base | {"agent_id": "agent-1", "model": "gpt-luna",
+                     "transcript_path": str(self.path.with_name("subagent.jsonl"))})
+        hook(base | {"session_id": "nested-session", "model": "gpt-luna",
+                     "transcript_path": str(self.path.with_name("nested.jsonl"))})
+        lease = self.store.list_leases()[0]
+        self.assertEqual((lease.harness["model"], lease.harness["model_session_id"]), ("gpt-sol", "lead-session"))
 
     def test_remote_heartbeat_posts_the_owner_without_opening_local_sqlite(self):
         self.add_leases()

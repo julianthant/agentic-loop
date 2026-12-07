@@ -46,7 +46,7 @@ class HarnessLivenessTest(LoopCase):
         [lease] = self.leases()
         with open_project(self.project.database, clock=self.clock) as store:
             store.update_lease(lease.issue, lease.role, dispatch=lease.session.dispatch, terminal=lease.session.terminal,
-                               event={"kind": "prompt", "model": model})
+                               event={"kind": "prompt", "model": model, "session_id": "lead-session"})
 
     def test_unknown_model_and_matching_manual_reroute_clear_drift(self):
         self.tracking.rows[0]["card"]["status"]["name"] = "In Progress"

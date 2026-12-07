@@ -30,8 +30,11 @@ def lifecycle_event(payload):
     if not isinstance(payload, dict):
         return None
     event = _event(payload)
-    if event is not None and ("transcript_path" in payload or "model" in payload):
+    session = payload.get("session_id")
+    if (event is not None and "agent_id" not in payload and isinstance(session, str) and session
+            and ("transcript_path" in payload or "model" in payload)):
         event["model"] = reported_model(payload)
+        event["session_id"] = session
     return event
 
 

@@ -222,10 +222,10 @@ class AccountsStore:
                 _write_check(connection, request, record)
             return None, reason
 
-    def reservations(self, change, *args):
+    def reservations(self, change, *args, **fields):
         with self._check_state(write=True) as connection:
             seats.create(connection)
-            return change(connection, *args)
+            return change(connection, *args, **fields)
 
     def retire_start(self, request, issued, key, now, **proof):
         with self._check_state(write=True) as connection:

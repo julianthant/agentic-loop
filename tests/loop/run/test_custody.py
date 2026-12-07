@@ -1,4 +1,5 @@
 from dataclasses import replace
+from time import time
 
 from fleet.loop.decide import Action
 from fleet.loop.run import actions
@@ -9,6 +10,7 @@ from fleet.loop.run.seating import dispatch_seat
 from fleet.orca.adapter import OrcaError
 from fleet.orca.fake import FakeOrca
 from fleet.store import open_project
+from fleet.store.accounts import AccountKey, UsageReading
 
 from .support import MACHINE, ROUTE, LoopCase, row
 
@@ -79,6 +81,8 @@ class IncumbentTest(CustodyCase):
 
     def test_a_cross_account_replacement_keeps_the_incumbent_charged_until_its_stop_is_proven(self):
         lease, info = self.incumbent()
+        self.accounts.record_pass({AccountKey("mac", "codex", name): UsageReading(time(), ())
+                                   for name in ("acct-mac", "acct-mac-2")}, now=time())
         successor = self.restart(lease, info, "acct-mac-2")
         self.assertEqual(self.leases()[0].session, successor)
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):

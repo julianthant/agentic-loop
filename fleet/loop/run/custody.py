@@ -1,9 +1,10 @@
 from pathlib import Path
 from time import time
+from uuid import UUID
 
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.custody import host_lock
-from fleet.orca.failure import settled_worker_start
+from fleet.orca.failure import discovery_retry, opened_terminals, settled_worker_start
 from fleet.orca.harness import read_harness
 from fleet.orca.launch import absent, launched, stopped
 from fleet.store import StoreError, displaced_workers, events, open_project, seats
@@ -29,6 +30,43 @@ def restart_request_key(accounts, project, action, lease):
 
 def saved_intent(accounts, request):
     return accounts.check_state(worker_start_key(worker_request(accounts, request)))["result"]
+
+
+def start_status(orca, request):
+    command = ("orchestration", "request-show", "--request", str(request), "--full")
+    status = orca.call(*command)
+    host = getattr(orca, "environment", None)
+    if status.get("state") == "absent" and host not in (None, "local"):
+        return orca.call(*command, "--on", host)
+    return status
+
+
+def recover_start(orca, issued, saved, worktree, title):
+    agent, model, effort = saved["route"].split("/")
+    if operation := saved.get("operation"):
+        if not worktree:
+            return None
+        return orca.start_worker(worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
+                                 account=saved["orca_account"], run=saved["run"], brief=saved["brief"],
+                                 title=f"{title} · {model}", request=issued, goal_first=True, operation=operation,
+                                 launch_host=saved.get("execution_host"))
+    request = retry_id(issued)
+    status = start_status(orca, request)
+    receipt = status.get("receipt") or {}
+    if agent == "codex" and (receipt.get("state"), receipt.get("turnStart")) == ("outcome_unknown", "unobserved"):
+        retry = start_status(orca, discovery_retry(UUID(request)))
+        if retry.get("state") != "absent":
+            status, receipt = retry, retry.get("receipt") or {}
+    if (status.get("state"), status.get("method")) != ("completed", "orchestration.workerStart"):
+        return None
+    dispatch = receipt.get("dispatchId")
+    terminals = [effect["id"] for effect in receipt.get("effects") or []
+                 if effect.get("kind") == "terminal" and effect.get("role") == "agent" and effect.get("id")]
+    if dispatch and len(terminals) == 1:
+        return {"dispatch": dispatch, "terminal": terminals[0]}
+    if not dispatch and (receipt.get("state") or receipt.get("status")) == "failed" and not opened_terminals(receipt):
+        return {}  # Orca recorded a definite refusal without a worker or terminal.
+    return None
 
 
 def note_worker_refusal(accounts, request, issued, **proof):

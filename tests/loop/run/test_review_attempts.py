@@ -113,20 +113,23 @@ class ReviewAttemptTest(ReviewCase):
         with patch.object(orca, "call", create=True, return_value=receipt) as lookup:
             self.clock.now += 61
             self.check()
-            self.assertEqual((self.attempt(), self.leases(), worker["state"]), (attempt, [], "ready"))
+            pending = self.attempt()
+            self.assertEqual((pending.request, pending.phase, self.leases(), worker["state"]),
+                             (attempt.request, "starting", [], "ready"))
             self.assertIn(dispatch, self.accounts.reservations(seats.unresolved))
             self.clock.now += 61
             self.check()
-        self.assertIsNone(self.attempt())
-        self.assertEqual((self.leases(), worker["state"], len(self.reviewers())), ([], "stopped", 1))
+        self.assertEqual(worker["state"], "stopped")
+        self.assertNotIn(dispatch, {lease.session.dispatch for lease in self.leases()})
         self.assertIn(dispatch, self.accounts.reservations(seats.exits))
-        self.assertEqual(self.accounts.reservations(seats.unresolved), {})
+        self.assertNotIn(dispatch, self.accounts.reservations(seats.unresolved))
         lookup.assert_any_call("orchestration", "request-show", "--request", retry_id(issued), "--full")
         self.assertEqual([fields for verb, fields in orca.calls if verb == "stop_worker" and fields.get("dispatch") == dispatch],
                          [{"dispatch": dispatch, "terminal": terminal}] * 2)
 
     def test_a_moved_head_keeps_the_lost_start_until_the_exact_worker_stops(self):
         self.settle_obsolete_start(lambda: setattr(self.remote_head, "return_value", "8" * 40))
+        self.assertEqual((self.attempt(), self.leases(), len(self.reviewers())), (None, [], 1))
         self.assertIn("moved from the handed-off", self.ticket().blocked)
 
     def test_a_changed_run_settles_the_old_worker_before_starting_a_new_one(self):

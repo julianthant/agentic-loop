@@ -57,6 +57,12 @@ class ReviewAttempts:
         row = self._connection.execute("SELECT * FROM review_attempts WHERE issue = ?", (issue,)).fetchone()
         return ReviewAttempt(**row) if row else None
 
+    def starting_reviews(self, repo):
+        return self._connection.execute(
+            "SELECT a.issue, COALESCE(t.fix_rounds, 0) FROM review_attempts AS a "
+            "LEFT JOIN tickets AS t ON t.issue = a.issue AND t.repository = ? WHERE a.phase = 'starting'",
+            (repo,)).fetchall()
+
     def _claim_attempt(self, issue, sha, request, expected):
         current = self.review_attempt(issue)
         if current is not None and current.phase == "starting":
@@ -70,7 +76,8 @@ class ReviewAttempts:
     def _admit_attempt(self, issue, sha, request, expected):
         return self._connection.execute(
             "UPDATE review_attempts SET phase = 'starting' WHERE issue = ? AND sha = ? AND request = ? "
-            "AND expected IS ? AND phase IN ('claimed', 'starting')", (issue, sha, request, expected)).rowcount == 1
+            "AND expected IS ? AND dispatch IS NULL AND phase IN ('claimed', 'starting')",
+            (issue, sha, request, expected)).rowcount == 1
 
     def release_attempt(self, issue, request, *, settled=False):
         with self._transaction(immediate=True):
@@ -78,7 +85,14 @@ class ReviewAttempts:
                 "DELETE FROM review_attempts WHERE issue = ? AND request = ? AND "
                 "(phase = 'claimed' OR (phase = 'starting' AND ?))", (issue, request, settled)).rowcount == 1
 
+    def stop_attempt(self, issue, request, dispatch):
+        with self._transaction(immediate=True):
+            return self._connection.execute(
+                "UPDATE review_attempts SET dispatch = ? WHERE issue = ? AND request = ? "
+                "AND phase = 'starting' AND (dispatch IS NULL OR dispatch = ?)",
+                (dispatch, issue, request, dispatch)).rowcount == 1
+
     def bind_attempt(self, issue, request, sha, dispatch):
         return self._connection.execute(
             "UPDATE review_attempts SET phase = 'bound', dispatch = ? WHERE issue = ? AND request = ? AND sha = ? "
-            "AND phase = 'starting'", (dispatch, issue, request, sha)).rowcount == 1
+            "AND phase = 'starting' AND dispatch IS NULL", (dispatch, issue, request, sha)).rowcount == 1

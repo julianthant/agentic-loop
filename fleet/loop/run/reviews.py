@@ -3,16 +3,18 @@
 from functools import partial
 
 from fleet.accounts.pick import pick_seat
+from fleet.config.machine import orca_account
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.run import actions, rounds, settlement
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import reviewer_brief
-from fleet.loop.run.custody import replacement_lock, stop_confirmed, stop_reserved_worker
+from fleet.loop.run.custody import (exited, note_worker_refusal, recover_start, replacement_lock, saved_intent,
+                                    stop_confirmed, stop_reserved_worker, worker_request, worker_start_key)
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
 from fleet.orca.worker_environment import lease_environment
-from fleet.store import open_project
+from fleet.store import open_project, seats
 from fleet.store.verdicts import VERDICT_STAGE
 
 
@@ -32,7 +34,9 @@ def pick(loop, info, state, seats, accounts, now):
 
 def clear_ui(loop, project, state):
     with open_project(project.database) as store:
-        if store.match_unleased_round(state) and rounds.current_head(store, state):
+        attempt = store.review_attempt(state.issue)
+        if (not attempt or attempt.phase != "starting") and store.match_unleased_round(state) \
+                and rounds.current_head(store, state):
             store.clear_review(state)
 
 
@@ -42,14 +46,32 @@ def start(loop, project, info, seat, action, state, dead=None):
         start_review(loop, project, seat, state, dead, occupant)
 
 
-def start_review(loop, project, seat, state, dead, occupant):
+def reviewable(loop, store, state, dead):
     repo, issue = state.key
     ticket, current_info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
-    if not ticket.open or ticket.open_blockers or current_info.branch != state.branch:
-        return
+    return (ticket.open and not ticket.open_blockers and current_info.kind.casefold() != "ui"
+            and current_info.branch == state.branch and
+            (not held_or_nonwork(ticket) or dead and store.recoverable_hold(issue)
+             and not held_or_nonwork(ticket, frozenset({issue}))))
+
+
+def same_seat(loop, project, state, intent):
+    host, account = intent["host"], intent["account"]
+    configured = loop.machine["accounts"].get(account, {})
+    return (host in project.hosts and host in configured.get("hosts", ())
+            and intent["route"].split("/")[0] == configured.get("agent")
+            and intent["orca_account"] == orca_account(loop.machine, account)
+            and (intent["run"], host, intent["tier"]) == (loop.run_id, state.host, state.tier))
+
+
+def start_review(loop, project, seat, state, dead, occupant, *, recovering=False):
+    repo, issue = state.key
+    run = loop.run_id
     with open_project(project.database) as store:
-        if held_or_nonwork(ticket) and not (dead and store.recoverable_hold(issue)
-                                            and not held_or_nonwork(ticket, frozenset({issue}))):
+        attempt = store.review_attempt(issue)
+        if not recovering and attempt and attempt.phase == "starting":
+            return
+        if not reviewable(loop, store, state, dead):
             return
         if not (store.match_dead_review(state, dead.session) if dead else store.match_unleased_round(state)):
             return
@@ -73,12 +95,12 @@ def start_review(loop, project, seat, state, dead, occupant):
 
     def admit():
         with open_project(project.database) as store:
-            if not store.admit_loop_review(state, request, outgoing):
+            if run != loop.run_id or not store.admit_loop_review(state, request, outgoing):
                 raise OrcaError("the loop no longer owns this reviewer start")
 
     try:
         session = actions.launch_worker(
-            orca, loop.accounts, loop.machine, seat, run=loop.run_id, worktree=state.worktree,
+            orca, loop.accounts, loop.machine, seat, run=run, worktree=state.worktree,
             excluded_models=excluded, brief=brief, title=f"#{issue} reviewer", request=request,
             environment=environment, occupant=occupant, replacement_locked=True, before_reserve=admit,
         )
@@ -91,22 +113,92 @@ def start_review(loop, project, seat, state, dead, occupant):
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
             fallback = session.route.split("/")[1] in excluded
-            owned = rounds.current_head(store, state) and (
+            intent = saved_intent(loop.accounts, request)
+            owned = (intent and same_seat(loop, project, state, intent) and reviewable(loop, store, state, dead)
+                     and rounds.current_head(store, state)
+                     and not (recovering and exited(orca, session.dispatch, session.terminal))) and (
                 store.replace_review_lease(state, dead.session, session, request, fallback=fallback) if dead else
                 store.open_review_lease(state, session, request, fallback=fallback,
                                         managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES)))
     if not owned:
-        if stop_reserved_worker(orca, loop.accounts, request, session.dispatch, session.terminal):
-            release(project, issue, request, settled=True)
-        raise OrcaError("the ticket or its head changed before the reviewer could be leased")
+        stop_start(loop, project, orca, issue, request, session.dispatch, session.terminal)
 
 
 def release(project, issue, request, *, settled=False):
     with open_project(project.database) as store:
         store.release_attempt(issue, request, settled=settled)
+        if settled:
+            store.cancel_replacement(request)
+
+
+def stop_start(loop, project, orca, issue, request, dispatch, terminal):
+    with open_project(project.database) as store:
+        if not store.stop_attempt(issue, request, dispatch):
+            return
+    if stop_reserved_worker(orca, loop.accounts, request, dispatch, terminal):
+        release(project, issue, request, settled=True)
+
+
+def reconcile_start(loop, project, issue):
+    occupant = (project.database, issue, "reviewer")
+    with replacement_lock(*occupant):
+        reconcile_attempt(loop, project, issue, occupant)
+
+
+def reconcile_attempt(loop, project, issue, occupant):
+    with open_project(project.database) as store:
+        attempt = store.review_attempt(issue)
+        if not attempt or attempt.phase != "starting":
+            return
+        state = store.ticket_round(project.repository, issue)
+        leases = [lease for lease in store.list_leases() if lease.issue == issue]
+    request = attempt.request
+    issued = worker_request(loop.accounts, request)
+    key = worker_start_key(issued)
+    saved = loop.accounts.check_state(key)["result"]
+    if not saved:
+        release(project, issue, request, settled=True)
+        return
+    host = saved["host"]
+    if host in loop._down() or (orca := loop.orcas.get(host)) is None:
+        return
+    if attempt.dispatch:
+        terminal = loop.accounts.reservations(seats.custody, attempt.dispatch).get("terminal")
+        if terminal:
+            stop_start(loop, project, orca, issue, request, attempt.dispatch, terminal)
+        return
+
+    dead = next((lease for lease in leases if lease.session.dispatch == attempt.expected), None)
+    with open_project(project.database) as store:
+        eligible = (state and not state.blocked and state.state in ("ci_green", "reviewing")
+                    and state.head_sha == attempt.sha and request == rounds.request_key(state, attempt.expected)
+                    and (not attempt.expected or dead) and reviewable(loop, store, state, dead)
+                    and rounds.current_head(store, state) and same_seat(loop, project, state, saved))
+    if eligible:
+        if not leases or dead:
+            seat = actions.saved_seat(loop.accounts, request)
+            start_review(loop, project, seat, state, dead, occupant, recovering=True)
+        return
+    recovered = recover_start(orca, issued, saved, state and state.worktree, f"#{issue} reviewer")
+    if recovered is None:
+        return
+    if not recovered:
+        if note_worker_refusal(loop.accounts, request, issued):
+            release(project, issue, request, settled=True)
+        return
+    dispatch, terminal = recovered["dispatch"], recovered["terminal"]
+    loop.accounts.reservations(seats.note_dispatch, key, dispatch, terminal=terminal, host=host,
+                               worktree=state and state.worktree, pane=recovered.get("pane"),
+                               execution_host=recovered.get("execution_host") or saved.get("execution_host"))
+    stop_start(loop, project, orca, issue, request, dispatch, terminal)
 
 
 def settle_verdicts(loop, project, leases):
+    with open_project(project.database) as store:
+        starting = store.starting_reviews(project.repository)
+    for issue, attempt in starting:
+        loop.jobs.submit((project.repository, "review", issue, "reviewer", attempt),
+                         partial(reconcile_start, loop, project, issue))
     down = loop._down()
     for lease in leases:
         if lease.role == "reviewer" and lease.stage == VERDICT_STAGE and lease.session.host in loop.orcas \

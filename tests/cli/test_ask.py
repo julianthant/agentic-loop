@@ -60,6 +60,29 @@ class AskCommandTest(unittest.TestCase):
         self.assertGreater(lease.updated_at, 1000)
         self.assertIsNone(lease.prompted_at)
 
+    def test_a_local_question_waits_in_the_project_store_from_before_it_is_sent(self):
+        database = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "project.sqlite3")
+        session = LeaseSession("ctx_one", "pane-one", "mac", "", "codex/gpt/medium", "normal")
+        with open_project(database) as store:
+            store.open_lease(13, "coder", repository="example/project", stage="Fixing", session=session)
+        env = {"FLEET_DB": database, "FLEET_ISSUE": "13", "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": "ctx_one"}
+        seen = []
+
+        class Watching(Runner):
+            def __call__(self, argv, timeout):
+                with open_project(database) as store:
+                    seen.append(store.waiting_dispatches())
+                return super().__call__(argv, timeout)
+
+        self.assertEqual(self.invoke(Watching(ok({"messageId": "msg_1"})), "Merge?", **env)[0], 0)
+        self.assertEqual(seen, [{"ctx_one"}])
+        with open_project(database) as store:
+            self.assertEqual([row["id"] for row in store._connection.execute("SELECT id FROM questions")], ["msg_1"])
+        code, _, _ = self.invoke(Runner((1, json.dumps({"ok": False, "error": "no run"}))), "Again?", **env)
+        with open_project(database) as store:
+            self.assertEqual((code, [row["id"] for row in store._connection.execute("SELECT id FROM questions")]),
+                             (1, ["msg_1"]))
+
     def test_a_question_that_cannot_renew_the_lease_still_counts_as_sent(self):
         database = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "project.sqlite3")
         env = {"FLEET_DB": database, "FLEET_ISSUE": "13", "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": "ctx_one"}

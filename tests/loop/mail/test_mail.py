@@ -28,10 +28,11 @@ class MailTest(TestCase):
         self.logs = []
         self.answers = []
 
-    def check(self, *batch, taken=True):
+    def check(self, *batch, taken=True, asked=None):
         self.orca.inbox = list(batch)
-        check_mail(self.orca, self.store, self.logs.append, now=lambda: 100,
-                   answered=lambda sender, answer: self.answers.append((sender, answer)) or taken)
+        return check_mail(self.orca, self.store, self.logs.append, now=lambda: 100, asked=asked,
+                          answered=lambda question, sender, answer: self.answers.append((question, sender, answer))
+                          or taken)
 
     def calls(self, method):
         return [fields for name, fields in self.orca.calls if name == method]
@@ -83,25 +84,25 @@ class MailTest(TestCase):
         self.assertIn("replaces any decision you made yourself", reply["body"])
         self.assertIn("fleet track", reply["body"])
         self.assertEqual(self.store.list_decisions(), [])
-        self.assertEqual(self.answers, [("ctx_worker", None)])
+        self.assertEqual(self.answers, [("m1", "ctx_worker", None)])
 
     def test_an_answer_is_kept_for_the_session_until_its_lease_takes_it(self):
         self.check(message("m1", "question"), message("m2", "worker_done", outcome="failed"))
         forwards = {decision.message_id: decision.forward_id for decision in self.store.list_decisions()}
         failing = [RuntimeError("database is locked")]
 
-        def answered(sender, answer):
+        def answered(question, sender, answer):
             if failing:
                 raise failing.pop()
-            self.answers.append((sender, answer))
+            self.answers.append((question, sender, answer))
             return True
 
         self.orca.inbox = [message("a1", "status", thread=forwards["m1"], body="Yes"),
                            message("a2", "status", thread=forwards["m2"], body="Restart it")]
-        check_mail(self.orca, self.store, self.logs.append, now=lambda: 100, answered=answered)
+        self.assertFalse(check_mail(self.orca, self.store, self.logs.append, now=lambda: 100, answered=answered))
         self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m1"])
         self.check()
-        self.assertEqual(self.answers, [("ctx_worker", None)])
+        self.assertEqual(self.answers, [("m1", "ctx_worker", None)])
         self.assertEqual(self.store.list_decisions(), [])
 
     def test_a_previously_stored_answer_to_a_stuck_decision_is_never_relayed(self):
@@ -221,3 +222,13 @@ class MailTest(TestCase):
         self.assertEqual(forwarded, ["m2"])
         self.check()
         self.assertTrue(all(decision.forward_id for decision in self.store.list_decisions()))
+
+    def test_a_question_is_registered_by_its_id_and_the_poll_reports_failures(self):
+        asked = []
+        self.assertTrue(self.check(message("m1", "question"), asked=lambda question, sender: asked.append(
+            (question, sender)) or True))
+        self.assertEqual(asked, [("m1", "ctx_worker")])
+        self.assertFalse(self.check(message("m2", "question"), asked=lambda question, sender: False))
+        self.orca.fail_next("read_mail")
+        self.assertFalse(self.check())
+        self.assertTrue(self.check())

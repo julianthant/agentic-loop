@@ -1,8 +1,10 @@
 import json
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
-from fleet.loop.run.questions import answer_leases
+from fleet.loop.run.harness import restart_unless_live
+from fleet.loop.run.questions import admit, answer_leases
 from fleet.store import Decision, DecisionsStore, open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 from tests.loop.run.support import LoopCase, row
@@ -16,13 +18,19 @@ class QuestionTest(LoopCase):
         self.decisions = DecisionsStore(self.accounts.path)
         self.orca = self.orcas["mac"]
 
-    def ask(self, sender="ctx_old_1", answer=None):
-        self.decisions.add(Decision("msg_q", "question", sender, "#1: Merge?", "#1: Merge?", self.clock.now,
-                                    forward_id="msg_fwd", answer=answer))
+    def ask(self, sender="ctx_old_1", answer=None, question="msg_q"):
+        self.decisions.add(Decision(question, "question", sender, "#1: Merge?", "#1: Merge?", self.clock.now,
+                                    forward_id=f"{question}_fwd", answer=answer))
 
     def answers(self):
         with open_project(self.project.database) as store:
-            return store.answers()
+            return {row["id"]: row["answer"] for row in store._connection.execute("SELECT id, answer FROM questions")}
+
+    def admit(self, lease, projects=None):
+        ran = []
+        result = admit(self.orca, self.accounts.path, self.logs.append, projects or [self.project], self.project, lease,
+                       lambda current: ran.append(current.session.dispatch) or "ran", accounts=None)
+        return result, ran
 
     def calls(self, method):
         return [fields for name, fields in self.orca.calls if name == method]
@@ -52,13 +60,14 @@ class QuestionTest(LoopCase):
         self.ask(answer="Yes, merge it.")
         self.orca.fail_next("reply", code="dispatch_inactive")
         self.check()
-        self.assertEqual(self.answers(), {(1, "coder"): "Yes, merge it."})
+        self.assertEqual(self.answers(), {"msg_q": "Yes, merge it."})
         self.check()
         [start] = self.calls("start_worker")
         self.assertIn("Yes, merge it.", start["brief"])
         self.assertIn("fleet track", start["brief"])
         [lease] = self.leases()
         self.assertEqual((lease.restarts, lease.session.dispatch, self.answers()), (1, "ctx_1", {}))
+        self.assertEqual(self.decisions.list_decisions(), [])
         self.assertIn(("stop_worker", {"dispatch": "ctx_old_1", "terminal": "term_old_1"}), self.orca.calls)
 
     def test_a_question_that_arrives_as_the_harness_dies_keeps_the_coder_waiting(self):
@@ -89,7 +98,100 @@ class QuestionTest(LoopCase):
         self.open_lease(age=60)
         broken = SimpleNamespace(repository="example-org/broken", database=self.dir)
         logs = []
-        self.assertTrue(answer_leases([broken, self.project], logs.append, "ctx_old_1", "Yes, merge it."))
-        self.assertEqual(self.answers(), {(1, "coder"): "Yes, merge it."})
-        self.assertFalse(answer_leases([broken], logs.append, "ctx_old_1", "Yes, merge it."))
+        self.assertTrue(answer_leases([broken, self.project], logs.append, "msg_q", "ctx_old_1", "Yes, merge it."))
+        self.assertEqual(self.answers(), {"msg_q": "Yes, merge it."})
+        self.assertFalse(answer_leases([broken], logs.append, "msg_r", "ctx_old_1", "Yes, merge it."))
         self.assertTrue(logs)
+
+    def test_an_answer_with_no_owning_lease_stays_listed_until_the_owner_appears(self):
+        self.ask(answer="Yes, merge it.")
+        self.orca.fail_next("reply", code="dispatch_inactive")
+        self.check()
+        self.assertEqual([decision.message_id for decision in self.decisions.list_decisions()], ["msg_q"])
+        self.open_lease(age=60)
+        self.orca.fail_next("reply", code="dispatch_inactive")
+        self.check()
+        self.assertEqual((self.answers(), self.decisions.list_decisions()), ({"msg_q": "Yes, merge it."}, []))
+
+    def test_two_answers_for_an_ended_session_go_into_one_restart_in_order(self):
+        self.open_lease(age=60)
+        self.ask(answer="First answer.", question="msg_q1")
+        self.ask(answer="Second answer.", question="msg_q2")
+        self.orca.fail_next("reply", code="dispatch_inactive")
+        self.orca.fail_next("reply", code="dispatch_inactive")
+        self.check()
+        self.assertEqual(self.answers(), {"msg_q1": "First answer.", "msg_q2": "Second answer."})
+        self.check()
+        [start] = self.calls("start_worker")
+        self.assertLess(start["brief"].index("First answer."), start["brief"].index("Second answer."))
+        self.assertEqual(self.answers(), {})
+
+    def test_an_answer_that_misses_the_frozen_brief_reaches_the_successor(self):
+        self.open_lease(age=60)
+        [old] = self.leases()
+        with open_project(self.project.database) as store:
+            store.hold_answer("msg_q1", "ctx_old_1", "In the brief.")
+            store.freeze_brief(old, "launch")
+            store.hold_answer("msg_q2", "ctx_old_1", "After the brief.")
+            store.bind_launch("launch", "ctx_new")
+            store.restart_session(old, replace(old.session, dispatch="ctx_new", terminal="term_new"))
+        self.check()
+        [sent] = [call for call in self.calls("send_text") if "After the brief." in call["text"]]
+        self.assertEqual(sent["terminal"], "term_new")
+        self.assertNotIn("In the brief.", sent["text"])
+        self.assertEqual(self.answers(), {})
+
+    def test_a_queued_wake_does_nothing_once_a_question_is_registered(self):
+        self.open_lease(age=3 * 60 * 60)
+        [queued] = self.leases()
+        with open_project(self.project.database) as store:
+            store.open_question("ask:local", "ctx_old_1")
+        self.assertEqual(self.admit(queued), (None, []))
+        with open_project(self.project.database) as store:
+            store.drop_question("ask:local")
+        self.ask()
+        self.assertEqual(self.admit(queued), (None, []))
+        self.decisions.resolve("msg_q")
+        self.assertEqual(self.admit(queued), ("ran", ["ctx_old_1"]))
+
+    def test_unknown_mail_state_defers_a_queued_wake(self):
+        self.open_lease(age=3 * 60 * 60)
+        [queued] = self.leases()
+        self.orca.fail_next("read_mail")
+        self.assertEqual(self.admit(queued), (None, []))
+        broken = SimpleNamespace(repository="example-org/broken", database=self.dir)
+        self.orca.inbox = [{"id": "msg_q", "type": "question", "subject": "#1: Merge?", "body": "#1: Merge?",
+                            "from_handle": "dispatch:ctx_other", "payload": json.dumps({"dispatchId": "ctx_other"})}]
+        self.assertEqual(self.admit(queued, [broken, self.project]), (None, []))
+        self.assertEqual(self.admit(queued), ("ran", ["ctx_old_1"]))
+        self.assertEqual(self.calls("send_text"), [])
+
+    def test_a_live_reply_inside_a_queued_dead_harness_restart_keeps_the_session(self):
+        self.open_lease(age=3 * 60 * 60)
+        [queued] = self.leases()
+        self.ask(answer="Yes, merge it.")
+        restarted = []
+        result = restart_unless_live(self.orca, self.project, queued, self.accounts, self.clock,
+                                     lambda: restarted.append(True), None, self.loop._admit)
+        self.assertEqual((result, restarted), (None, []))
+        [reply] = self.calls("reply")
+        self.assertTrue(reply["body"].endswith("Yes, merge it."))
+        [lease] = self.leases()
+        self.assertEqual((lease.session.dispatch, lease.restarts), ("ctx_old_1", 0))
+
+    def test_a_waiting_coder_leaves_the_switch_seat_to_another_coder(self):
+        full = (UsageWindow("session", 100, time.time() + 3600),)
+        self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(time.time(), full),
+                                   AccountKey("mac", "codex", "acct-mac-2"): UsageReading(time.time(), ())},
+                                  now=time.time())
+        self.tracking.rows = [row(status="In Progress"),
+                              row(2, status="In Progress", body="Tier: normal\nKind: backend\nBranch: `task/b`")]
+        self.open_lease(age=60)
+        self.open_lease(age=60, issue=2)
+        self.ask()
+        records = self.check()["actions"]
+        self.assertEqual({record["issue"] for record in records if record["kind"] == "switch"}, {2})
+        [start] = self.calls("start_worker")
+        self.assertIn("#2", start["title"])
+        self.assertEqual({lease.issue: lease.session.account for lease in self.leases()},
+                         {1: "acct-mac", 2: "acct-mac-2"})

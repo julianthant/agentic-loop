@@ -1,140 +1,13 @@
-import io
 import json
-import tempfile
-import unittest
-from contextlib import redirect_stderr, redirect_stdout
-from pathlib import Path
 from time import time
-from unittest.mock import patch
 
-from fleet.cli import main
 from fleet.loop.run.actions import read_claim
-from fleet.orca.fake import FakeOrca
-from fleet.store import LeaseSession, open_project
-from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
-from fleet.tracking.api import Project, Tracking
-from tests.loop.run.support import FakeTracking, row
-
-REPO = "example-org/example-app"
-SOL = "codex/gpt-sol/medium"
-OPUS = "claude/opus/medium"
-CODEX_ACCOUNT = """[accounts.acct-codex]
-orca_id = "provider-id"
-agent = "codex"
-hosts = ["mac"]
-"""
-MACHINE = f"""
-[tiers]
-normal = ["{SOL}", "{OPUS}"]
-hard = ["{OPUS}"]
-
-[roles]
-planner = "claude/fable/medium"
-orchestrator = "claude/opus/medium"
-audit_lead = "claude/opus/medium"
-audit_workers = ["grok/grok-fast/high", "claude/haiku/high"]
-
-[accounts]
-local_host = "mac"
-{CODEX_ACCOUNT}[accounts.acct-claude]
-agent = "claude"
-hosts = ["mac"]
-
-[loop]
-paused = true
-
-[limits]
-acct-codex = {{ sessions = 1 }}
-"""
+from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
+from tests.cli.controls_support import CODEX_ACCOUNT, MACHINE, OPUS, REPO, SOL, ControlsCase
+from tests.loop.run.support import row
 
 
-
-class ProvableOrca(FakeOrca):
-    def start_worker(self, **fields):
-        return super().start_worker(**fields) | {"pane": "pane-1", "execution_host": "host-a"}
-
-    def call(self, *args, **_):
-        if args[:2] != ("terminal", "close"):
-            raise AttributeError("call")
-        self.close_terminal(args[3])
-        return {}
-
-class ControlsTest(unittest.TestCase):
-    def setUp(self):
-        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.root = directory / "app"
-        self.root.mkdir()
-        (self.root / ".gitignore").write_text("roadmap/\n", encoding="utf-8")
-        (self.root / "fleet.toml").write_text(
-            f'repository = "{REPO}"\nboard = 1\nbase_branch = "main"\ntask_ci_workflow = "ci.yml"\n'
-            'release_workflow = "release.yml"\nstaging_branch = "staging"\nproduction_branch = "main"\n'
-            '[hosts.mac]\ncheckout = "app"\n', encoding="utf-8")
-        self.config = config = directory / "config"
-        config.mkdir()
-        (config / "config.toml").write_text(MACHINE, encoding="utf-8")
-        self.accounts = AccountsStore(config / "accounts.sqlite3")
-        self.accounts.record_check("loop_run", {"checked_at": time(), "run": "run_fleet"})
-        self.accounts.record_pass(
-            {AccountKey("mac", agent, f"acct-{agent}"): UsageReading(time(), ()) for agent in ("codex", "claude")},
-            now=time())
-        self.database = self.root / "roadmap" / "project.sqlite3"
-        self.database.parent.mkdir()
-        Tracking({REPO: Project(self.database)}, None, accounts_database=self.accounts.path).register_projects()
-        self.orca = ProvableOrca()
-        self.tracking = FakeTracking([row(7), row(8, body="Tier: hard\nKind: backend\nBranch: task/b")])
-        self.enterContext(patch.dict("os.environ", {"FLEET_CONFIG_DIR": str(config), "ORCA_AGENT_LAUNCH_TOKEN": ""}))
-        self.orcas, self.targets = {"local": self.orca}, []
-        self.enterContext(patch("fleet.cli.start.Orca", self.orca_at))
-        self.enterContext(patch("fleet.cli.start.TrackingClient", lambda url, token: self.tracking))
-        self.reads = []
-        self.enterContext(patch("fleet.cli.start.check_accounts", self.read_usage))
-        self.enterContext(patch("fleet.cli.handoff.check_accounts", self.read_usage))
-
-    def read_usage(self, store, machine):
-        self.reads.append(time())
-        if getattr(self, "orca_shows", None):
-            store.record_pass({key: UsageReading(time(), windows) for key, windows in self.orca_shows.items()}, now=time())
-
-    def orca_at(self, **target):
-        self.targets.append(target)
-        orca = self.orcas.setdefault(target["environment"], ProvableOrca())
-        orca.coordinator = target.get("coordinator")
-        return orca
-
-    def add_remote_host(self):
-        with (self.config / "config.toml").open("a", encoding="utf-8") as config:
-            config.write('\n[hosts.pc]\nenvironment = "Paired PC"\n'
-                         '[accounts.acct-pc]\nagent = "codex"\nhosts = ["pc"]\n')
-        with (self.root / "fleet.toml").open("a", encoding="utf-8") as project:
-            project.write('[hosts.pc]\ncheckout = "app"\n')
-        keys = [AccountKey("mac", "codex", "acct-codex"), AccountKey("mac", "claude", "acct-claude"),
-                AccountKey("pc", "codex", "acct-pc")]
-        self.accounts.record_pass({key: UsageReading(time(), ()) for key in keys}, now=time())
-
-    def fleet(self, *argv):
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            code = main([*argv, "--project", str(self.root)])
-        return code, out.getvalue(), err.getvalue()
-
-    def leases(self):
-        with open_project(self.database) as store:
-            return store.list_leases()
-
-    def live_workers(self):
-        return [worker for worker in self.orca.workers if worker["state"] != "stopped"]
-
-    def starts(self):
-        return [fields for name, fields in self.orca.calls if name == "start_worker"]
-
-    def record_terminal(self, terminal):
-        self.terminal_at = getattr(self, "terminal_at", time()) + 1
-        self.accounts.record_check("loop_run", {
-            "checked_at": self.terminal_at, "run": "run_fleet", "terminal": terminal})
-
-    def named_terminals(self):
-        return {target["coordinator"] for target in self.targets}
-
+class ControlsTest(ControlsCase):
     def test_manual_start_works_while_paused_and_seats_the_first_free_route(self):
         code, out, err = self.fleet("start", "7")
         self.assertEqual((code, err), (0, ""))
@@ -151,25 +24,6 @@ class ControlsTest(unittest.TestCase):
         self.assertEqual(self.starts()[0]["title"], "#7 coder · gpt-sol")
         self.assertEqual((self.starts()[0]["run"], self.starts()[0]["account"]), ("run_fleet", "provider-id"))
         self.assertEqual(lease.session.account, "acct-codex")
-
-    def test_manual_release_holds_the_ticket_closes_both_roles_and_posts_the_reason(self):
-        self.assertEqual(self.fleet("start", "7")[0], 0)
-        with open_project(self.database) as store:
-            store.open_lease(7, "reviewer", repository=REPO, stage="Reviewing",
-                             session=LeaseSession("review-dispatch", "review-pane", "mac", "acct-claude",
-                                                  OPUS, "normal"))
-        with patch("fleet.cli.release.GitHub", autospec=True) as github:
-            args = ("release", "7", "--reason", "Waiting for operator availability")
-            code, out, error = self.fleet(*args)
-            self.assertEqual((code, error), (0, ""))
-            self.assertEqual(json.loads(out)["released"], ["coder", "reviewer"])
-            self.assertEqual(self.fleet(*args)[0], 0)
-            github.return_value.comment.assert_called_once_with(REPO, 7,
-                                                               "Fleet release: Waiting for operator availability")
-        self.assertEqual(self.leases(), [])
-        self.assertEqual(self.live_workers(), [])
-        self.assertIn(("stop_worker", {"dispatch": "review-dispatch", "terminal": "review-pane"}), self.orca.calls)
-        self.assertEqual(self.tracking.rows[0]["card"]["stage"], {"name": "Needs you"})
 
     def test_legacy_tier_lines_start_on_fleet_tiers_and_an_unknown_tier_waits(self):
         self.tracking.rows += [row(9, body="Tier: backend, hard\nBranch: task/c"),

@@ -8,6 +8,7 @@ from fleet.config.machine import load_machine
 from . import events
 from .activity import lease_occupied
 from .lease_rows import AccountAgentMismatch, Lease, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch
+from .questions import QuestionLeases
 
 CREATE_LEASES = """
 CREATE TABLE leases (
@@ -30,7 +31,7 @@ CREATE TABLE leases (
 MANAGED_HARNESS = '{"managed":true}'
 
 
-class ProjectStore:
+class ProjectStore(QuestionLeases):
     def __init__(self, connection, clock, *, accounts=None):
         self._connection = connection
         self._clock = clock
@@ -236,8 +237,7 @@ class ProjectStore:
         self._connection.execute(
             """UPDATE leases SET escalations = ?, escalation_reason = ?, escalated_at = ?
                WHERE issue = ? AND role = 'coder' AND escalations < ?""",
-            (number, reason, self._clock(), issue, number),
-        )
+            (number, reason, self._clock(), issue, number))
 
     def promote_coder(self, issue, session, number, reason, *, log=None):
         self._validate_account(session)

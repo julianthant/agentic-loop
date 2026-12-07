@@ -27,12 +27,9 @@ def tell_to_hand_off(orca, lease, reason, *, database):
     return True
 
 
-def tell_to_resume(orca, lease, database):
-    with open_project(database) as store:
-        canceled = store.forget_move(lease.session.dispatch)
-    if canceled and orca is not None:
-        orca.send_text(lease.session.terminal,
-                       "Your account no longer has to give up this session: carry on working on your ticket.")
+def tell_to_resume(orca, lease):
+    orca.send_text(lease.session.terminal,
+                   "Your account no longer has to give up this session: carry on working on your ticket.")
 
 
 def tell_to_write_handoff(orca, lease, reason):

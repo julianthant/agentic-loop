@@ -2,10 +2,11 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from fleet.orca import OrcaError
+from fleet.store import open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
 from .support import REPO, row
-from .test_rounds import FAILURE, RoundCase, run
+from .test_rounds import FAILURE, SHA, RoundCase, run
 
 
 class ParkedRoundsTest(RoundCase):
@@ -35,6 +36,34 @@ class ParkedRoundsTest(RoundCase):
         self.assertIn(FAILURE, mail["body"])
         self.assertEqual([lease.session for lease in self.leases()], [self.original])
         self.assertFalse(self.closed())
+
+    def test_woken_coder_cannot_hand_back_the_previous_head(self):
+        self.push()
+        self.runs(run())
+        for _ in range(4):
+            self.check()
+        code, output = self.invoke("--pushed", SHA)
+        self.assertEqual(code, 1, output)
+        self.assertIn("must push a new head", output)
+        self.assertEqual([(lease.session, lease.stage) for lease in self.leases()], [(self.original, "Coding")])
+        self.assertEqual((self.ticket().state, self.ticket().source), ("coding", "ci"))
+        self.assertFalse(self.closed())
+
+    def test_restarting_a_waking_lease_keeps_the_new_coder_and_round(self):
+        self.push()
+        self.runs(run())
+        self.check()
+        self.check()
+        [waking] = self.leases()
+        self.assertEqual(waking.stage, "Waking")
+        replacement = replace(self.original, dispatch="ctx_replacement", terminal="term_replacement")
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.restart_session(waking, replacement))
+        self.check()
+        self.assertEqual([(lease.session, lease.stage) for lease in self.leases()], [(replacement, "Coding")])
+        self.assertEqual((self.ticket().state, self.ticket().source), ("coding", "ci"))
+        self.assertTrue(self.closed())
+        self.assertEqual(self.mails(), [])
 
     def test_expired_terminal_is_closed_and_the_round_starts_cold(self):
         self.push()
@@ -84,7 +113,6 @@ class ParkedRoundsTest(RoundCase):
         self.assertEqual(self.mails(), [])
         self.assertFalse(self.closed())
 
-
     def test_context_at_handoff_threshold_starts_cold(self):
         self.write_context(350_000)
         self.push()
@@ -102,7 +130,6 @@ class ParkedRoundsTest(RoundCase):
         self.check()
         self.assertTrue(self.closed())
         self.assertEqual((self.leases(), self.starts(), self.mails()), ([], [], []))
-
 
     def test_lost_mail_receipt_retries_the_same_request(self):
         self.push()
@@ -126,7 +153,6 @@ class ParkedRoundsTest(RoundCase):
         self.assertEqual(len(self.orca.woken), 1)
         self.assertEqual([lease.session for lease in self.leases()], [self.original])
         self.assertEqual(self.starts(), [])
-
 
     def test_context_from_another_provider_session_cannot_authorize_a_wake(self):
         self.transcript.rename(self.transcript.with_name("rollout-synthetic-different-session.jsonl"))

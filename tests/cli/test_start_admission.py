@@ -36,13 +36,14 @@ class StartAdmissionTest(unittest.TestCase):
             store.open_lease(3, "coder", repository="example-org/other", stage="Coding",
                              session=LeaseSession("ctx_other", "term_other", "mac", "acct-codex", SOL, "normal"))
         served = {REPO: Project(self.database)}
-        Tracking(served | {"example-org/other": Project(other)}, None, accounts_database=self.accounts.path)
+        tracking = Tracking(served | {"example-org/other": Project(other)}, None, accounts_database=self.accounts.path)
+        tracking.register_projects()
         self.claim(8)
         code, _, err = self.fleet("start", "8")
         self.assertNotEqual(code, 0)
         self.assertIn("no free sessions", err)
         self.assertEqual(self.orca.workers, [])
-        Tracking(served, None, accounts_database=self.accounts.path)
+        Tracking(served, None, accounts_database=self.accounts.path).register_projects()
         self.claim(8)
         self.assertEqual(self.fleet("start", "8")[0], 0)
 

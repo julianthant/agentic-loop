@@ -227,10 +227,10 @@ class AccountsStore:
             seats.create(connection)
             return change(connection, *args)
 
-    def retire_start(self, request, issued, key, now, dispatch=None):
+    def retire_start(self, request, issued, key, now, **proof):
         with self._check_state(write=True) as connection:
-            seats.retire(connection, request, issued, key, now, dispatch,
-                         read_check=self._check_row, write_check=_write_check)
+            return seats.retire(connection, request, issued, key, now,
+                                read_check=self._check_row, write_check=_write_check, **proof)
 
     def record_quota_hold(self, key, *, resets_at, now=None):
         with self._connect() as connection:

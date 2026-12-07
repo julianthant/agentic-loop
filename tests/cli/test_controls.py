@@ -68,7 +68,7 @@ class ControlsTest(unittest.TestCase):
             now=time())
         self.database = self.root / "roadmap" / "project.sqlite3"
         self.database.parent.mkdir()
-        Tracking({REPO: Project(self.database)}, None, accounts_database=self.accounts.path)
+        Tracking({REPO: Project(self.database)}, None, accounts_database=self.accounts.path).register_projects()
         self.orca = FakeOrca()
         self.tracking = FakeTracking([row(7), row(8, body="Tier: hard\nKind: backend\nBranch: task/b")])
         self.enterContext(patch.dict("os.environ", {"FLEET_CONFIG_DIR": str(config), "ORCA_AGENT_LAUNCH_TOKEN": ""}))
@@ -162,6 +162,7 @@ class ControlsTest(unittest.TestCase):
         self.assertEqual(self.tracking.rows[0]["card"]["stage"], {"name": "Needs you"})
 
     def test_a_start_from_an_agent_terminal_reruns_in_a_plain_terminal(self):
+        before = self.database.read_bytes()
         self.orca.terminal_replies = [(0, '{"issue": 7}\n'), (75, "fleet start: waiting: no seat\n")]
         with patch.dict("os.environ", {"ORCA_AGENT_LAUNCH_TOKEN": "token"}), \
                 patch("sys.argv", ["bin/fleet", "start", "7", "--route", SOL]):
@@ -172,7 +173,7 @@ class ControlsTest(unittest.TestCase):
         # The plain terminal has neither this directory nor this environment, so both travel as arguments.
         self.assertEqual(fields["argv"][-8:], ["start", "7", "--route", SOL, "--project", str(self.root.resolve()),
                                               "--tracking", "http://127.0.0.1:8790"])
-        self.assertEqual((self.database.exists(), self.tracking.cards), (False, []))
+        self.assertEqual((self.database.read_bytes(), self.tracking.cards), (before, []))
 
     def test_legacy_tier_lines_start_on_fleet_tiers_and_an_unknown_tier_waits(self):
         self.tracking.rows += [row(9, body="Tier: backend, hard\nBranch: task/c"),

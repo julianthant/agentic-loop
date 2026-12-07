@@ -87,7 +87,8 @@ class LoopCase(unittest.TestCase):
         self.project = Project(REPO, self.dir, self.dir / "project.sqlite3", "main",
                                {host: f"/checkouts/{host}" for host in self.hosts})
         self.accounts = AccountsStore(self.dir / "accounts.sqlite3")
-        Tracking({REPO: TrackedProject(self.project.database)}, None, accounts_database=self.accounts.path)
+        tracking = Tracking({REPO: TrackedProject(self.project.database)}, None, accounts_database=self.accounts.path)
+        tracking.register_projects()
         self.accounts.record_pass({AccountKey(host, "codex", f"acct-{host}"): UsageReading(time(), ())
                                    for host in self.hosts}, now=time())
         self.orcas = {host: FakeOrca() for host in self.hosts}

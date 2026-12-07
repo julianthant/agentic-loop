@@ -150,7 +150,7 @@ class CommandCase(unittest.TestCase):
         self.addCleanup(config.cleanup)
         self.config = config.name
         Tracking({REPO: Project(Path(self.config) / "project.sqlite3")}, None,
-                 accounts_database=Path(self.config) / "accounts.sqlite3")
+                 accounts_database=Path(self.config) / "accounts.sqlite3").register_projects()
         AccountsStore(Path(self.config) / "accounts.sqlite3").record_check(
             "loop_run", {"checked_at": time(), "run": "run_fleet"})
 

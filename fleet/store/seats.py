@@ -101,14 +101,15 @@ def issued_request(request, refusal):
     return f"{request}:retry:{count}" if count else request
 
 
-def retire(connection, request, issued, key, now, dispatch, *, read_check, write_check):
+def retire(connection, request, issued, key, now, *, read_check, write_check, dispatch=None, unissued=False):
     kind = refusal_kind(request)
     prior = read_check(connection, kind)["result"] or {}
-    if issued_request(request, prior) != issued:
-        return
+    if issued_request(request, prior) != issued or (unissued and read_check(connection, key)["result"] is not None):
+        return False
     create(connection)
     if dispatch is not None and not dispatched(connection, key, dispatch):
-        return
+        return False
     settle(connection, key, now)
     write_check(connection, kind, {"checked_at": max(now, prior.get("checked_at", 0) + 1),
                                    "count": prior.get("count", 0) + 1})
+    return True

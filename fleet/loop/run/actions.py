@@ -92,8 +92,8 @@ def worker_start_key(issued):
     return f"worker_start:{retry_id(issued)}"
 
 
-def note_worker_refusal(accounts, request, issued, *, dispatch=None):
-    accounts.retire_start(request, issued, worker_start_key(issued), time(), dispatch)
+def note_worker_refusal(accounts, request, issued, **proof):
+    return accounts.retire_start(request, issued, worker_start_key(issued), time(), **proof)
 
 
 def stop_reserved_worker(orca, accounts, request, dispatch, terminal):
@@ -190,10 +190,9 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         )
     except OrcaError as error:
         error.fleet_issued = issued
-        if error.refused and not reserved_here and accounts.check_state(key)["result"] is not None:
-            error.refused = False
         if error.refused:
-            note_worker_refusal(accounts, request, issued)
+            error.refused = note_worker_refusal(accounts, request, issued, unissued=not reserved_here)
+        if error.refused:
             text = f"{error} {(error.code or '').replace('_', ' ')}"
             if provider_unreachable(text):
                 accounts.record_unreachable(account_key(seat), at=time())

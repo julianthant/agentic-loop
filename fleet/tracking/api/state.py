@@ -48,6 +48,8 @@ class Tracking:
         self.card_writer = card_writer
         self.accounts = AccountsStore(accounts_database) if accounts_database is not None else None
         self.decisions = DecisionsStore(accounts_database) if accounts_database is not None else None
+
+    def register_projects(self):
         if self.accounts is not None:
             for project in self.projects.values():
                 if not project.database.is_file():

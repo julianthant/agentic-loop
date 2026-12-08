@@ -34,6 +34,7 @@ from fleet.store.questions import release_fence
 
 INTERVAL = 60
 POLL = 1
+MAIL_JOIN = 5
 __all__ = ["INTERVAL", "Loop", "Project"]
 class Loop:
     def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print,
@@ -164,6 +165,7 @@ class Loop:
         accounts = configured_usage(self.accounts, self.machine, now=now)
         decisions = list(model_drift(self._live, now))
         decisions.extend(restart_mail_flags(self.accounts.path, self._live))
+        self.jobs.join(("mail",), MAIL_JOIN)
         for project, rows in prepared:
             work, flags = self._check_project(project, rows, project_leases[project.repository], seats, accounts,
                                                  switching[project.repository], moves, last_calls, now, snapshots)

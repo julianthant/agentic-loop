@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- fleet install fills the @…@ values for this machine and writes the result to LaunchAgents. -->
 <plist version="1.0">
 <dict>
     <key>Label</key>
@@ -9,7 +8,14 @@
     <array>
         <string>/bin/sh</string>
         <string>-c</string>
-        <string>export GH_TOKEN="${GH_TOKEN:-$(gh auth token)}"; exec "$0" serve "$@"</string>
+        <string>if [ -z "${GH_TOKEN:-$GITHUB_TOKEN}" ]; then
+for pause in 2 5 10 20 0; do
+if token=$(gh auth token) &amp;&amp; [ -n "$token" ]; then export GH_TOKEN="$token"; unset FLEET_TOKEN_ERROR; break; fi
+export FLEET_TOKEN_ERROR="$(gh auth token 2&gt;&amp;1 &gt;/dev/null)"
+sleep "$pause"
+done
+fi
+exec "$0" serve "$@"</string>
         <string>@FLEET@</string>
         <string>@SERVE_ARGUMENTS@</string>
     </array>

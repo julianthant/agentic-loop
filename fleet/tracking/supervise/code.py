@@ -6,11 +6,16 @@ from threading import Condition
 from time import time
 
 from fleet.github.checkout import git
+from fleet.orca import OrcaError
 from fleet.tracking.api import Tracking
 from fleet.tracking.api.http import APIError, parse_target
+from fleet.tracking.supervise import Supervisor
 
 CODE_ROOT = Path(__file__).resolve().parents[3]
 LOOP_CODE = "loop_code"
+RETRY_FIRST = 30
+RETRY_CAP = 600
+WAKE_AFTER_ATTEMPTS = 4
 
 
 def checkout_head(root):
@@ -143,9 +148,36 @@ def restart_record(accounts, target):
     return accounts.check_state(f"serve_restart:{target}")["result"]
 
 
-def record_restart(accounts, target, outcome, *, error=None):
-    record = {"checked_at": time(), "target": target, "outcome": outcome, "error": error}
+def record_restart(accounts, target, outcome, *, error=None, attempts=0, woken=False, retry_at=None):
+    record = {"checked_at": time(), "target": target, "outcome": outcome, "error": error,
+              "attempts": attempts, "woken": woken, "retry_at": retry_at}
     return accounts.record_check(f"serve_restart:{target}", record)["result"]
+
+
+def retry_delay(attempts):
+    return min(RETRY_FIRST * 2 ** (attempts - 1), RETRY_CAP)
+
+
+def failed_start(restart, error, *, permanent):
+    cause = f": {error.__cause__}" if getattr(error, "__cause__", None) else ""
+    attempts = restart.get("attempts", 0) + 1
+    return {"outcome": "failed" if permanent else "retrying",
+            "error": f"Fleet tracking failed to start: {error}{cause}", "attempts": attempts,
+            "woken": restart.get("woken", False), "retry_at": None if permanent else time() + retry_delay(attempts)}
+
+
+def wake_after_retries(orca, restart):
+    if restart["outcome"] != "retrying" or restart["woken"] or restart["attempts"] < WAKE_AFTER_ATTEMPTS:
+        return False
+    terminal = Supervisor(None, None, [], orca, worktree=None, loop_command=None).orchestrator()
+    if terminal is None:
+        return False
+    try:
+        orca.send_text(terminal, f"fleet serve has failed {restart['attempts']} starts at {restart['target']} and keeps "
+                                 f"retrying; tracking and the loop are down. {' '.join(restart['error'].split())}")
+    except OrcaError:
+        return False
+    return True
 
 
 def exit_when_stale(root, started, flight, stop_server, *, launchd, accounts):

@@ -1,12 +1,16 @@
 import contextlib
 import io
+import os
 import plistlib
+import shlex
 import tempfile
 import unittest
 from argparse import Namespace
 from pathlib import Path
+from unittest import mock
 
 from fleet.cli import install
+from fleet.github.checkout import git
 
 PROJECT = """repository = "example-org/example-app"
 board = 1
@@ -62,6 +66,31 @@ class InstallTest(unittest.TestCase):
         code, out = self.install(port=8800)
         self.assertEqual(code, 0)
         self.assertIn("up to date", out)
+
+    def test_token_read_is_retried_until_it_answers_and_a_failure_keeps_its_cause(self):
+        script = plistlib.loads(install.TEMPLATE.read_bytes())["ProgramArguments"][2]
+        tools = self.dir / "tools"
+        tools.mkdir()
+        fakes = {"sleep": "exit 0",
+                 "gh": 'echo x >> "$CALLS"; [ $(wc -l < "$CALLS") -gt "$FAILURES" ] && echo fixture && exit 0; '
+                       'echo "keyring timed out" >&2; exit 1',
+                 "fleet": 'echo "${GH_TOKEN-unset}|${FLEET_TOKEN_ERROR-}"'}
+        for name, body in fakes.items():
+            (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+            (tools / name).chmod(0o755)
+        for failures, expected in ((4, "fixture|"), (1000, "unset|keyring timed out")):
+            calls = self.dir / f"calls-{failures}"
+            command = shlex.join(["/bin/sh", "-c", script, str(tools / "fleet")])
+            env = {"PATH": f"{tools}:{os.environ['PATH']}", "CALLS": str(calls), "FAILURES": str(failures),
+                   "GH_TOKEN": "", "GITHUB_TOKEN": ""}
+            with mock.patch.dict("os.environ", env):
+                os.environ.pop("GH_TOKEN")
+                code, output = git(self.dir, "-c", "alias.launch=!" + command, "launch")
+            self.assertEqual(code, 0, output)
+            token, cause = output.strip().splitlines()[-1].split("|")
+            self.assertEqual(token, expected.split("|")[0])
+            if token == "unset":
+                self.assertEqual(cause, "keyring timed out")
 
     def test_refuses_a_root_without_fleet_toml(self):
         (self.root / "fleet.toml").unlink()

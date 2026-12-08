@@ -229,12 +229,8 @@ def check_ci(loop, project, state):
     repo, sha = state.repository, state.head_sha
     workflow = loop.tracking.task_workflow(repo)
     run = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
-    if workflow:
-        try:
-            if routed := route_conflict(loop, project, state, run):
-                return routed
-        except (GitHubError, OrcaError, TrackingError) as error:
-            loop.log(f"fleet loop: #{state.issue} conflict preview: {error}")
+    if workflow and (routed := route_conflict(loop, project, state)):
+        return routed
     if not run or run.get("status") != "completed" or stale_run(state, run):
         return state
     conclusion = run.get("conclusion")
@@ -257,12 +253,16 @@ def check_ci(loop, project, state):
             return store.ticket_round(*state.key)
 
 
-def route_conflict(loop, project, state, run):
+def route_conflict(loop, project, state):
+    if state.blocked or not (pull := LandingPulls(state.repository, state.branch, project.base_branch).find()):
+        return None
+    if pull["headRefOid"] != state.head_sha:
+        raise GitHubError("the ticket pull request head does not match the round")
     git = LandingGit(loop.orcas[state.host], state.worktree, state.branch, project.base_branch)
     base = landing.base_head(project)
     git.fetch_base(base)
     _, paths = git.merge_tree(state.head_sha, base)
-    if state.blocked or not paths or run and not LandingPulls(state.repository, state.branch, project.base_branch).find():
+    if not paths:
         return None
     notes = "\n".join((f"Merge base {base} into the task branch and resolve:", *paths))
     with open_project(project.database) as store:

@@ -149,7 +149,7 @@ class LandingPulls:
 
     def required_checks(self, pull):
         result = gh(["pr", "checks", str(pull["number"]), "--repo", self.repo,
-                     "--required", "--json", "bucket,name,link,completedAt"], None)
+                     "--required", "--json", "bucket,name,link,startedAt,completedAt"], None)
         stderr = result.stderr.decode(errors="replace").strip()
         if result.returncode == 1 and stderr.startswith("no required checks reported"):
             return False, []
@@ -175,6 +175,10 @@ class LandingPulls:
 
     def rewrite(self, number, title, body):
         self.github.rest("PATCH", f"repos/{self.repo}/pulls/{number}", {"title": title, "body": body})
+
+    def touch(self, number, title, body):
+        self.rewrite(number, title, f"{body}\n")
+        self.rewrite(number, title, body)
 
     def cli(self, verb, number, *args):
         result = gh(["pr", verb, str(number), "--repo", self.repo, *args], None)

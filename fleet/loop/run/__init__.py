@@ -63,6 +63,7 @@ class Loop:
         self._results_lock, self._seat_lock = Lock(), Lock()
         self._in_flight, self._live, self._seats = {}, (), None
         self._moves, self._last_calls, self._blocker_samples = {}, set(), {}
+        self._metadata_requests = {}
 
     def run(self, stop, poll=POLL):
         while not stop.is_set():

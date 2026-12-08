@@ -267,11 +267,14 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
             _, checks = pulls.required_checks(pull)
             if sample != latest_landing_run(loop.tracking, state, workflow):
                 return
+            stale = [metadata_stale(project, pull, sample, job.get("started_at")) for job in failed]
             other = [row for row in checks if row["bucket"] in ("fail", "cancel")
                      and (row["name"], row["bucket"]) != (rounds.METADATA_CHECK, "fail")]
             if not other:
-                recheck_metadata(loop, project, pulls, pull, [(job.get("completed_at"), job.get("id")) for job in failed])
-                raise LandingWait("waiting for a fresh PR metadata result on the landing head")
+                if all(stale):
+                    recheck_metadata(loop, project, state, pulls, pull, sample, [job.get("id") for job in failed])
+                    raise LandingWait("waiting for a fresh PR metadata result on the landing head")
+                raise LandingWait("PR metadata failed on the landing head after the PR edit")
             retry_required_checks(store, state, project.base_branch, number, other)
             return
         if rounds.stale_run(state, sample):
@@ -288,6 +291,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
             store.settle_landing(state, "push")
         else:
             pending, checks = pulls.required_checks(pull)
+            runs = {run["id"]: run for run in loop.tracking.commit_runs(repo, state.head_sha).values()}
             current = pulls.find()
             if (not current or (current["number"], current["headRefOid"]) != (number, state.head_sha)
                     or (current["title"], current["body"]) != (title, body)):
@@ -296,14 +300,18 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
             if red:
                 pulls.draft(current)
                 if all(row["name"] == rounds.METADATA_CHECK and row["bucket"] == "fail" for row in red):
-                    recheck_metadata(loop, project, pulls, current,
-                                     [(row.get("completedAt"), check_job(row)) for row in red])
+                    if all(row_stale(project, current, runs, row) for row in red):
+                        recheck_metadata(loop, project, state, pulls, current, runs, [check_job(row) for row in red])
                     return
                 admitted = rounds.admitted_failure(state)
                 retry_required_checks(store, state, project.base_branch, number,
                                       [row for row in red if not rounds.stale_check(admitted, row)])
                 return
-            if pending or state.blocked or not verified(checks, current):
+            if pending or state.blocked:
+                return
+            if any(row_stale(project, current, runs, row) for row in checks if row["name"] == rounds.METADATA_CHECK):
+                recheck_metadata(loop, project, state, pulls, current, runs,
+                                 [check_job(row) for row in checks if row["name"] == rounds.METADATA_CHECK])
                 return
             if sample != latest_landing_run(loop.tracking, state, workflow):
                 return
@@ -317,20 +325,49 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         store.settle_landing(state, "landing", blocked=f"Landing CI ended with {conclusion or 'no conclusion'}.")
 
 
+def check_ids(row):
+    found = re.search(r"/actions/runs/([0-9]+)/job/([0-9]+)", row.get("link") or "")
+    return (int(found[1]), found[2]) if found else (None, None)
+
+
 def check_job(row):
-    found = re.search(r"/actions/runs/[0-9]+/job/([0-9]+)", row.get("link") or "")
-    return found and found[1]
+    return check_ids(row)[1]
 
 
-def recheck_metadata(loop, project, pulls, pull, results):
+def metadata_source(project):
+    return configuration(project).get("metadata_source", "event")
+
+
+def metadata_stale(project, pull, run, started):
+    created = timestamp(run.get("created_at")) if metadata_source(project) == "event" else timestamp(started)
     edited = timestamp(pull.get("lastEditedAt"))
-    if any(timestamp(completed) > edited for completed, _ in results):
-        raise LandingWait("PR metadata failed on the landing head after the PR edit")
-    if not edited or loop.clock() - edited < EDIT_RECHECK_SECONDS:
+    return bool(edited) and created <= edited
+
+
+def row_stale(project, pull, runs, row):
+    return metadata_stale(project, pull, runs.get(check_ids(row)[0]) or {}, row.get("startedAt"))
+
+
+def recheck_metadata(loop, project, state, pulls, pull, runs, jobs):
+    runs = runs.values() if isinstance(runs, dict) else [runs]
+    edited = timestamp(pull.get("lastEditedAt"))
+    if loop.clock() - edited < EDIT_RECHECK_SECONDS:
         return
-    if not configuration(project).get("allow_ci_rerun", True) or not all(job for _, job in results):
+    if any(run.get("status") != "completed" and timestamp(run.get("created_at")) > edited for run in runs):
+        return
+    key = (pulls.repo, pull["number"], state.head_sha)
+    asked = loop._metadata_requests.get(key)
+    if metadata_source(project) == "event":
+        if asked is None:
+            loop._metadata_requests[key] = loop.clock()
+            pulls.touch(pull["number"], pull["title"], pull["body"])
+        return
+    if asked is not None and loop.clock() - asked < EDIT_RECHECK_SECONDS:
+        return
+    if not configuration(project).get("allow_ci_rerun", True) or not all(jobs):
         raise LandingWait("PR metadata is stale and Fleet cannot rerun it for this project")
-    for _, job in results:
+    loop._metadata_requests[key] = loop.clock()
+    for job in jobs:
         pulls.github.rerun_job(pulls.repo, job)
 
 
@@ -340,12 +377,6 @@ def retry_required_checks(store, state, base, number, failed):
     evidence = [[row["name"], row["bucket"] == "fail", row.get("completedAt")] for row in failed]
     failure = rounds.failure_record(state, base, [number], checks=evidence)
     store.settle_landing(state, "landing_retry", notes=notes, failure=failure)
-
-
-def verified(checks, pull):
-    edited = timestamp(pull.get("lastEditedAt"))
-    return all(row["bucket"] in ("pass", "skipping") and timestamp(row.get("completedAt")) > edited
-               for row in checks if row["name"] == rounds.METADATA_CHECK)
 
 
 def latest_landing_run(tracking, state, workflow):

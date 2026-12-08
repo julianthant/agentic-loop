@@ -197,7 +197,7 @@ once after upgrading so the terminal is recorded. A start Orca refused, with no 
 is retried under a new request. A start whose outcome is unknown still joins the same request.
 
 Planner, audit and ticket-check sessions hold no lease and start in the project checkout. A repeated
-planner start for the same issue, or audit or ticket check on the same UTC day, finds the first one. Before landing CI, the loop writes `pr-body.md` (optional first line `Title: ...`) and the closing line to the draft PR. A metadata-only failure keeps the round in landing, and Fleet reruns that job if the PR edit left its result stale.
+planner start for the same issue, or audit or ticket check on the same UTC day, finds the first one. Before landing CI, the loop writes `pr-body.md` (optional first line `Title: ...`) and the closing line to the draft PR. A metadata-only failure keeps the round in landing, and Fleet asks for one fresh metadata check on the head when the PR edit left its result stale: a PR edit event by default, or a job rerun when the project's `fleet.toml` sets `metadata_source = "live"` for checks that read live PR metadata.
 
 ## Loop decisions
 

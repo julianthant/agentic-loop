@@ -296,7 +296,7 @@ class Loop:
                    and leases_by_key[action.issue, action.role].stage != WAKING_STAGE] + planned_rounds
         closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
                                         self.orcas, self._down, self._closed_pending, self.log,
-                                        accounts=self.machine["accounts"], rounds=states)
+                                        accounts=self.machine["accounts"], rounds=states, check_store=self.accounts)
         records += outcomes
         for action in planned:
             if action.issue in switching or action.issue in closed:
@@ -320,7 +320,7 @@ class Loop:
     def _release(self, project, lease, accounts):
         reason = partial(release_reason_now, self.tracking, project.repository, lease.issue, self.machine["tiers"])
         with advisor_lock(project.repository, lease.issue), release_fence(project.database, lease, reason()) as admitted:
-            released = admitted and release(self.orcas[lease.session.host], project, lease, accounts=accounts)
+            released = admitted and release(self.orcas[lease.session.host], project, lease, accounts=accounts, check_store=self.accounts)
         if released:
             with self._results_lock:
                 self._released.append({"repository": project.repository, "issue": lease.issue, "role": lease.role,

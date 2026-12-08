@@ -40,7 +40,7 @@ def wake(loop, project, store, tickets, now):
         if lease is None or row["issue"] in recovering or ticket is None or not ticket.open or held_or_nonwork(ticket):
             continue
         exempt.add(lease.session.dispatch)
-        if (row["state"] == "held" and not loop.paused
+        if (row["state"] == "held" and row["dispatch"] == lease.session.dispatch and not loop.paused
                 and lease.session.host in loop.orcas and lease.session.host not in loop._down()):
             loop.jobs.submit((project.repository, "custody", row["seq"], *lease.session.worker_identity),
                              partial(_mail, loop, project, row, lease.session))

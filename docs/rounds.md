@@ -66,21 +66,20 @@ to the next ticket in line, and the loop mails that session in the check the rel
 requests. The mail asks the coder to run `take` again and use the resource only once
 that reports it granted. `take` refuses while the loop is paused or the ticket is
 closed or on hold, leaving a pending grant intact. The loop restarts a dead coder
-with a pending grant even if its ticket is queued for another resource, and the
-grant follows the replacement until the exit is confirmed. Repeating a take or release is safe. A release by
-any other coder is refused.
+with a pending grant even if its ticket is queued for another resource. Repeating
+a take or release is safe. A release by any other coder is refused.
 
-Custody belongs to the ticket. A replacement coder inherits what its ticket holds and
-is told by mail, and keeps its place in the queue by running `take` again. Ending the
-coder lease, including `fleet done`, frees what the ticket holds and leaves its queues.
-So does a confirmed exit of the coder's process: the next loop check drops its holds and
-queue entries, mails the next holder and restarts the coder, which runs `take` again.
+A live handoff carries the ticket's holdings and queue positions to the successor.
+Ending the coder lease, including `fleet done`, frees what the ticket holds and
+removes its queue entries. A confirmed exit also clears those entries, even when
+the successor was already started in response to the dead worker. The successor
+can then run `take` again, and the loop mails the next holder.
 
 The orchestrator can change a queue from the project checkout (or with `--project`);
 coders and reviewers are refused. `fleet custody order <resource> <issue>...` puts the
 named waiters first in that order, keeps the others in their order behind them and leaves
 the holder in place. `fleet custody release <resource> --issue <n>` frees the resource
-for a holder that cannot release it.
+for a holder that cannot release it. If supplied, `--repo` must match the selected project.
 
 A hold older than the resource's `max_minutes` (default 60) raises one Needs a decision
 flag that names the holder. Fleet leaves the resource held.

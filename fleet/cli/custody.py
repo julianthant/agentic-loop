@@ -59,6 +59,8 @@ def _orchestrate(args, role):
         return 1
     try:
         c = controls(args)
+        if args.action == "release" and args.repo and args.repo.casefold() != c.project.repository.casefold():
+            raise ValueError("--repo does not match the selected project repository")
         with open_project(c.project.database) as store:
             if args.action == "order":
                 result = custody.reorder(store, args.resource, args.issues)

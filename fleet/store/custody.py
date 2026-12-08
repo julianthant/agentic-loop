@@ -24,6 +24,26 @@ CUSTODY_SCHEMA = (
     """CREATE TRIGGER IF NOT EXISTS retell_replaced_custody_holder AFTER UPDATE OF dispatch, terminal ON leases
     WHEN OLD.role = 'coder' AND (OLD.dispatch != NEW.dispatch OR OLD.terminal != NEW.terminal)
     BEGIN UPDATE custody SET told = 0 WHERE issue = OLD.issue AND state = 'held'; END""",
+    # Older custody rows kept the dispatch that first took the resource, even after handoff.
+    """UPDATE custody SET dispatch = (SELECT dispatch FROM leases WHERE role = 'coder' AND issue = custody.issue)
+    WHERE EXISTS (SELECT 1 FROM leases WHERE role = 'coder' AND issue = custody.issue)
+      AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'inherit_live_custody')""",
+    # Keep custody bound to an observed-dead worker until its exit receipt arrives.
+    """CREATE TRIGGER IF NOT EXISTS inherit_live_custody AFTER UPDATE OF dispatch ON leases
+    WHEN OLD.role = 'coder' AND OLD.dispatch != NEW.dispatch
+    BEGIN
+        DELETE FROM custody WHERE issue = OLD.issue AND dispatch = OLD.dispatch AND EXISTS (
+            SELECT 1 FROM worker_exits WHERE dispatch = OLD.dispatch AND terminal = OLD.terminal
+              AND exited_at IS NOT NULL);
+        UPDATE custody SET dispatch = NEW.dispatch WHERE issue = OLD.issue AND dispatch = OLD.dispatch
+          AND COALESCE(json_extract(OLD.harness, '$.liveness'), '') NOT IN ('exited', 'dead')
+          AND COALESCE(json_extract(OLD.harness, '$.terminal_state'), '') NOT IN ('exited', 'released');
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS drop_confirmed_exit_custody AFTER UPDATE OF exited_at ON worker_exits
+    WHEN NEW.role = 'coder' AND NEW.exited_at IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM leases WHERE issue = NEW.issue AND role = 'coder'
+          AND dispatch = NEW.dispatch AND terminal != NEW.terminal)
+    BEGIN DELETE FROM custody WHERE issue = NEW.issue AND dispatch = NEW.dispatch; END""",
 )
 
 
@@ -34,7 +54,9 @@ class NotHolder(Exception):
 def take(store, resource, issue, *, dispatch, terminal, acquire=True):
     with store.owned_lease(issue, "coder", dispatch=dispatch, terminal=terminal):
         db = store._connection
-        state = _state(db, resource, issue)
+        row = db.execute("SELECT state, dispatch FROM custody WHERE resource = ? AND issue = ?",
+                         (resource, issue)).fetchone()
+        state = row and row["state"]
         if not acquire and state != "held":
             raise NotHolder(f"{resource} is no longer configured; issue {issue} cannot acquire it.")
         if state in (None, "released"):
@@ -43,8 +65,9 @@ def take(store, resource, issue, *, dispatch, terminal, acquire=True):
             db.execute("INSERT INTO custody (resource, issue, dispatch, state, since, told) VALUES (?, ?, ?, ?, ?, ?)",
                        (resource, issue, dispatch, "queued" if busy else "held", store._clock(), 0 if busy else 1))
         else:
-            db.execute("UPDATE custody SET dispatch = ?, told = (state = 'held') WHERE resource = ? AND issue = ?",
-                       (dispatch, resource, issue))
+            if row["dispatch"] != dispatch:
+                raise NotHolder(f"Waiting for the previous coder's exit confirmation for {resource}.")
+            db.execute("UPDATE custody SET told = (state = 'held') WHERE resource = ? AND issue = ?", (resource, issue))
         holder, queue = _line(db, resource)
     waiting = [row["issue"] for row in queue]
     return {"granted": holder["issue"] == issue, "holder": holder["issue"],
@@ -103,7 +126,7 @@ def listing(store, resource):
 
 def waiting(store):
     return [dict(row) for row in store._connection.execute(
-        "SELECT seq, resource, issue, state FROM custody "
+        "SELECT seq, resource, issue, state, dispatch FROM custody "
         "WHERE state = 'queued' OR state = 'held' AND told = 0 ORDER BY seq")]
 
 

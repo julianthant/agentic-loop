@@ -206,7 +206,8 @@ class CustodyWakeTest(LoopCase):
 
     def check_after_settlement(self):
         request = self.accounts.request_check("loop")["request_id"]
-        self.check(request)
+        with patch.object(self.orcas["mac"], "worker_state", return_value={}):
+            self.check(request)
         self.assertEqual(self.line(), (2, [3]))
         self.assertEqual(self.mailed(), [])
         follow_up = self.accounts.check_state("loop")

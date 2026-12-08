@@ -4,8 +4,6 @@ from types import SimpleNamespace
 
 
 class FakeGh:
-    """Answers gh api calls the way GitHub would and records each one."""
-
     def __init__(self, missing=(), fail=(), resumed=None):
         self.calls = []
         self.missing = set(missing)
@@ -43,6 +41,8 @@ class FakeGh:
             return {"addSubIssue": {"subIssue": {"id": variables["child"]}}}
         if name == "AddCard":
             return {"addProjectV2ItemById": {"item": {"id": "CARD"}}}
+        if name == "Cards":
+            return {"node": {"projectItems": {"nodes": [{"id": "CARD", "project": {"id": "BOARD"}}]}}}
         if name == "CardField":
             return {"node": {"id": "CARD", "isArchived": False,
                              "current": self.status and {"name": self.status},

@@ -94,6 +94,13 @@ class TicketCommandTest(unittest.TestCase):
         report = json.loads(err)
         self.assertEqual((code, report["number"], report["done"]), (1, 41, ["issue", "parent", "card"]))
 
+    def test_card_the_board_added_first_is_reused(self):
+        gh = FakeGh(fail={"AddCard"})
+        code, _, err = self.invoke(BODY, gh)
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(gh.names()[3:6], ["AddCard", "Cards", "CardField"])
+
     def test_unknown_blocker_is_refused_before_the_issue_is_created(self):
         gh = FakeGh(missing={4})
         code, _, err = self.invoke(BODY, gh)

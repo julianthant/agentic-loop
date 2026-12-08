@@ -23,6 +23,14 @@ Set an agent's window to zero to disable reuse. Fleet's lifecycle hook reads
 context usage from the Claude or Codex provider transcript for the current lease.
 A missing session or token reading causes a cold start.
 
+A later coder can hand back the same branch head using its existing task CI.
+Fleet reads the latest run for the configured workflow, branch and SHA. A green
+run returns the round to `ci_green` and an active run returns it to
+`ci_pending`. Both preserve the round counts on the current tier and reuse CI
+without dispatching a run. A failed run is named in the refusal, subject to the
+[PR metadata recheck](#same-head-pr-metadata-recheck). A FIX verdict still
+requires a new head.
+
 The loop reads task CI for that SHA and branch. Red CI returns to a coder on the same tier
 in the same worktree and includes the progress note and failed job errors in
 the brief. Three red rounds on the tier put the ticket on the decision list.
@@ -34,6 +42,42 @@ Run `fleet done --blocked <reason>` to end the session and put the reason on
 the decision list. A coder whose session disappears before `fleet done` can
 be restarted in the same round. Tickets using the existing workflow keep
 their coder lease until the coder explicitly hands off the round.
+
+An open ticket's round appears under Needs a decision after more than 15 minutes
+without progress if it has no lease, flag, open blocker, pending CI or landing
+wait, or planned action. The idle flag clears when the round moves or gets a
+lease. A round parked for an operator decision keeps its existing reason.
+
+## Resource custody
+
+A project names each resource that one coder may use at a time in `fleet.toml`:
+
+```toml
+[custody.timing-window]
+host = "mac"
+```
+
+A coder runs `fleet custody take <resource>`. A free resource is granted at once.
+Otherwise the coder joins the queue in arrival order, the command prints the holder
+and the position and exits 75, and the coder ends its turn. The loop sends a queued
+ticket's coder no automated prompt and does not restart it, except to deliver an
+operator's answer. `fleet custody release <resource>` passes the resource
+to the next ticket in line, and the loop mails that session in the check the release
+requests. The mail asks the coder to run `take` again and use the resource only once
+that reports it granted. `take` refuses while the loop is paused or the ticket is
+closed or on hold, leaving a pending grant intact. The loop restarts a dead coder
+with a pending grant even if its ticket is queued for another resource, and the
+grant follows the replacement. Repeating a take or release is safe. A release by
+any other coder is refused.
+
+Custody belongs to the ticket. A replacement coder inherits what its ticket holds and
+is told by mail, and keeps its place in the queue by running `take` again. Ending the
+coder lease, including `fleet done`, frees what the ticket holds and leaves its queues.
+
+`GET /api/custody?repo=<owner/name>` lists each resource with its host, holder, the
+time it was taken and the queue in order. A resource removed from `fleet.toml` while
+held or queued stays listed as `retired`: its holder can confirm and release it, its
+queue drains, and no new take is accepted.
 
 ## Loop-routed review
 
@@ -116,3 +160,10 @@ after `PR metadata` passes later than the last body edit.
 After a merge, the loop completes the card and removes the ticket's recorded
 terminals, advisor checkout, Orca worktrees and branches. Failed removals stay
 in the project database for a retry. `fleet cleanup` reads the same records.
+
+## Issues filed outside Fleet
+
+The loop checks open issues without a Project card against the same ticket lines
+as `fleet ticket`. When the named milestone is open, it sets the milestone and
+blockers before adding a Todo card. An issue labeled `later` gets a card and
+remains on hold. A refusal is logged once per issue per UTC day.

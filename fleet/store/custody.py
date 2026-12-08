@@ -1,0 +1,117 @@
+NOW = "((julianday('now') - 2440587.5) * 86400.0)"
+PROMOTE = f"""UPDATE custody SET state = 'held', since = {NOW}, told = 0 WHERE seq = (
+    SELECT MIN(seq) FROM custody WHERE resource = OLD.resource AND state = 'queued')"""
+
+CUSTODY_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS custody (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        resource TEXT NOT NULL,
+        issue INTEGER NOT NULL,
+        dispatch TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('held', 'queued', 'released')),
+        since REAL NOT NULL,
+        told INTEGER NOT NULL,
+        UNIQUE (resource, issue)
+    )""",
+    "CREATE UNIQUE INDEX IF NOT EXISTS one_custody_holder ON custody (resource) WHERE state = 'held'",
+    f"""CREATE TRIGGER IF NOT EXISTS pass_released_custody AFTER UPDATE OF state ON custody
+    WHEN OLD.state = 'held' AND NEW.state = 'released' BEGIN {PROMOTE}; END""",
+    f"""CREATE TRIGGER IF NOT EXISTS pass_dropped_custody AFTER DELETE ON custody
+    WHEN OLD.state = 'held' BEGIN {PROMOTE}; END""",
+    """CREATE TRIGGER IF NOT EXISTS delete_coder_custody AFTER DELETE ON leases
+    WHEN OLD.role = 'coder'
+    BEGIN DELETE FROM custody WHERE issue = OLD.issue; END""",
+    """CREATE TRIGGER IF NOT EXISTS retell_replaced_custody_holder AFTER UPDATE OF dispatch, terminal ON leases
+    WHEN OLD.role = 'coder' AND (OLD.dispatch != NEW.dispatch OR OLD.terminal != NEW.terminal)
+    BEGIN UPDATE custody SET told = 0 WHERE issue = OLD.issue AND state = 'held'; END""",
+)
+
+
+class NotHolder(Exception):
+    pass
+
+
+def take(store, resource, issue, *, dispatch, terminal, acquire=True):
+    with store.owned_lease(issue, "coder", dispatch=dispatch, terminal=terminal):
+        db = store._connection
+        state = _state(db, resource, issue)
+        if not acquire and state != "held":
+            raise NotHolder(f"{resource} is no longer configured; issue {issue} cannot acquire it.")
+        if state in (None, "released"):
+            busy = db.execute("SELECT 1 FROM custody WHERE resource = ? AND state = 'held'", (resource,)).fetchone()
+            db.execute("DELETE FROM custody WHERE resource = ? AND issue = ?", (resource, issue))
+            db.execute("INSERT INTO custody (resource, issue, dispatch, state, since, told) VALUES (?, ?, ?, ?, ?, ?)",
+                       (resource, issue, dispatch, "queued" if busy else "held", store._clock(), 0 if busy else 1))
+        else:
+            db.execute("UPDATE custody SET dispatch = ?, told = (state = 'held') WHERE resource = ? AND issue = ?",
+                       (dispatch, resource, issue))
+        holder, queue = _line(db, resource)
+    waiting = [row["issue"] for row in queue]
+    return {"granted": holder["issue"] == issue, "holder": holder["issue"],
+            "position": waiting.index(issue) + 1 if issue in waiting else 0}
+
+
+def release(store, resource, issue, *, dispatch, terminal):
+    with store.owned_lease(issue, "coder", dispatch=dispatch, terminal=terminal):
+        state = _state(store._connection, resource, issue)
+        if state not in ("held", "released"):
+            raise NotHolder(f"Issue {issue} does not hold {resource}.")
+        store._connection.execute(
+            "UPDATE custody SET state = 'released' WHERE resource = ? AND issue = ?", (resource, issue))
+
+
+def listing(store, resource):
+    holder, queue = _line(store._connection, resource)
+    return {"holder": holder, "queue": queue}
+
+
+def waiting(store):
+    return [dict(row) for row in store._connection.execute(
+        "SELECT seq, resource, issue, state FROM custody "
+        "WHERE state = 'queued' OR state = 'held' AND told = 0 ORDER BY seq")]
+
+
+def parked(store, issue, *, exited):
+    row = store._connection.execute(
+        "SELECT state FROM custody WHERE issue = ? AND (state = 'queued' OR state = 'held' AND told = 0) "
+        "ORDER BY (state = 'held') DESC LIMIT 1", (issue,)).fetchone()
+    return row is not None and (not exited or row["state"] == "queued")
+
+
+def involved(store, resource, issue):
+    return _state(store._connection, resource, issue) is not None
+
+
+def named(store):
+    return [row["resource"] for row in store._connection.execute(
+        "SELECT DISTINCT resource FROM custody WHERE state != 'released' ORDER BY resource")]
+
+
+def grant_pending(store, seq, issue, session):
+    if not store._connection.execute(
+            "SELECT 1 FROM custody WHERE seq = ? AND state = 'held' AND told = 0", (seq,)).fetchone():
+        return False
+    return any(lease.issue == issue and lease.role == "coder" and not lease.exited
+               and lease.session.worker_identity == session.worker_identity for lease in store.list_leases())
+
+
+def told(store, seq, issue, session):
+    with store._transaction(immediate=True):
+        if not grant_pending(store, seq, issue, session):
+            return
+        store._connection.execute("UPDATE custody SET told = 1 WHERE seq = ?", (seq,))
+        store._connection.execute(
+            "UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE issue = ? AND role = 'coder'",
+            (store._clock(), issue))
+
+
+def _state(db, resource, issue):
+    row = db.execute("SELECT state FROM custody WHERE resource = ? AND issue = ?", (resource, issue)).fetchone()
+    return row and row["state"]
+
+
+def _line(db, resource):
+    rows = db.execute("SELECT issue, state, since FROM custody WHERE resource = ? AND state != 'released' "
+                      "ORDER BY seq", (resource,)).fetchall()
+    holder = next(({"issue": row["issue"], "since": row["since"]} for row in rows if row["state"] == "held"), None)
+    return holder, [{"issue": row["issue"], "since": row["since"]} for row in rows if row["state"] == "queued"]

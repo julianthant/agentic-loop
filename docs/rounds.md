@@ -35,6 +35,11 @@ the decision list. A coder whose session disappears before `fleet done` can
 be restarted in the same round. Tickets using the existing workflow keep
 their coder lease until the coder explicitly hands off the round.
 
+An open ticket's round appears under Needs a decision after more than 15 minutes
+without progress if it has no lease, flag, open blocker, pending CI or landing
+wait, or planned action. The idle flag clears when the round moves or gets a
+lease. A round parked for an operator decision keeps its existing reason.
+
 ## Resource custody
 
 A project names each resource that one coder may use at a time in `fleet.toml`:
@@ -50,14 +55,19 @@ and the position and exits 75, and the coder ends its turn. The loop sends a que
 ticket's coder no automated prompt and does not restart it, except to deliver an
 operator's answer. `fleet custody release <resource>` passes the resource
 to the next ticket in line, and the loop mails that session in the check the release
-requests. Repeating a take or release is safe. A release by any other coder is refused.
+requests. The mail asks the coder to run `take` again and use the resource only once
+that reports it granted. A paused loop keeps the grant pending until it resumes. A
+promoted ticket that is closed, on hold, or whose session is observed dead is not
+mailed; a dead session is restarted and the grant follows the replacement. Repeating a take or release is safe. A release by any other coder is refused.
 
 Custody belongs to the ticket. A replacement coder inherits what its ticket holds and
 is told by mail, and keeps its place in the queue by running `take` again. Ending the
 coder lease, including `fleet done`, frees what the ticket holds and leaves its queues.
 
 `GET /api/custody?repo=<owner/name>` lists each resource with its host, holder, the
-time it was taken and the queue in order.
+time it was taken and the queue in order. A resource removed from `fleet.toml` while
+held or queued stays listed as `retired`: its holder can confirm and release it, its
+queue drains, and no new take is accepted.
 
 ## Loop-routed review
 

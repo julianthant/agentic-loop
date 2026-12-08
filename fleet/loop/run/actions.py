@@ -24,9 +24,11 @@ from fleet.orca.launch import launch_operation, launched
 from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED
+from fleet.store.tickets import PUBLISHING
 
 SIGN_IN_COOLDOWN = 30 * 60
 MANAGED_LEASE_ROUTES = ("claude/", "codex/")
+WITH_THE_LOOP = frozenset({*PUBLISHING, "push", "landing", "landing_check"})
 
 
 class AccountHeld(OrcaError):
@@ -293,13 +295,13 @@ class NewWorktree:
 
 
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None,
-                 answers=(), fenced=lambda: True, round_state=None, replacement_locked=False):
+                 answers=(), fenced=lambda: True, round_state=None, replacement_locked=False, resumed=False):
     ensure = partial(orca.ensure_worktree, repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
     workspace = (NewWorktree(ensure, project.database, info.issue, seat.host)
                  if action.kind == "start" else None)
     path = round_state.worktree if round_state else None if workspace else ensure()
     remote = seat.host != machine["accounts"].get("local_host", "local")
-    describe = partial(worker_brief, project, info, restarted=action.kind == "restart", answers=answers)
+    describe = partial(worker_brief, project, info, restarted=resumed or action.kind == "restart", answers=answers)
     if round_state:
         brief = round_brief(orca, project, info, round_state, remote=remote)
     elif remote and workspace:
@@ -319,14 +321,25 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
         replacement_locked=replacement_locked)
 
 
-def start(tracking, orca, accounts, project, info, seat, action, *, run, machine):
+def admit_start(project, issue, force=False):
+    with open_project(project.database) as store:
+        state = store.ticket_round(project.repository, issue)
+    if state and state.state in WITH_THE_LOOP and not force:
+        raise RuntimeError(f"#{issue}'s round is {state.state}: wait for the loop, or run fleet start {issue} --force")
+    return state
+
+
+def start(tracking, orca, accounts, project, info, seat, action, *, run, machine, force=False):
+    previous = admit_start(project, action.issue, force)
+    forced = previous and previous.state in WITH_THE_LOOP
     tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
     tracking.write_card(project.repository, action.issue, "stage", "Coding")
     remote = seat.host != machine["accounts"].get("local_host", "local")
     request = request_key(project, action, claim=seat.claim)
     try:
         session, base = start_worker(orca, accounts, project, info, seat, action, request,
-                                     run=run, machine=machine, tracking_url=tracking.url if remote else None)
+                                     run=run, machine=machine, tracking_url=tracking.url if remote else None,
+                                     resumed=previous is not None)
     except OrcaError as error:
         if error.refused or isinstance(error, AccountHeld):
             tracking.write_card(project.repository, action.issue, "agent", None)
@@ -334,7 +347,8 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     with open_project(project.database, accounts=machine["accounts"]) as store:
         try:
             store.open_lease(action.issue, "coder", repository=project.repository, stage="Coding",
-                             session=session, managed=session.route.startswith(MANAGED_LEASE_ROUTES), log="started")
+                             session=session, managed=session.route.startswith(MANAGED_LEASE_ROUTES),
+                             log=("started", f"forced over a {previous.state} round") if forced else "started")
         except LeaseExists:
             lost = not any((row.issue, row.role, row.session.dispatch) == (action.issue, "coder", session.dispatch)
                            for row in store.list_leases())

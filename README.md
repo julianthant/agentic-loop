@@ -202,7 +202,7 @@ once after upgrading so the terminal is recorded. A start Orca refused, with no 
 is retried under a new request. A start whose outcome is unknown still joins the same request.
 
 Planner, audit and ticket-check sessions hold no lease and start in the project checkout. A repeated
-planner start for the same issue, or audit or ticket check on the same UTC day, finds the first one. Before landing CI, the loop writes `pr-body.md` (optional first line `Title: ...`) and the closing line to the draft PR. A metadata-only failure keeps the round in landing; Fleet takes the verdict only from the PR metadata run the edit triggered on the head, never a replay, and records a decision if none appears within 10 minutes.
+planner start for the same issue, or audit or ticket check on the same UTC day, finds the first one. Before landing CI, the loop writes `pr-body.md` (optional first line `Title: ...`) and the closing line to the draft PR. The required PR metadata verdict comes from a PR-event run for that PR and landing head created after the recorded write. An event fired earlier can qualify if GitHub creates its run after the write. Fleet keeps metadata-only failures in landing and records a decision if no qualifying run appears within 10 minutes.
 
 ## Loop decisions
 

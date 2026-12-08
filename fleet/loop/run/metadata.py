@@ -1,11 +1,13 @@
+import hashlib
+import json
 import re
 
 from fleet.config.project import load_project
 from fleet.loop.escalation import timestamp
 
 EDIT_RUN_DEADLINE_SECONDS = 600
-ABSENT_ROW_SECONDS = 120
 EVENTS = ("pull_request", "pull_request_target")
+MISSING_EDIT_RUN = "no PR metadata run for the edited title and body appeared on the landing head within 10 minutes"
 
 
 def configuration(project):
@@ -17,19 +19,50 @@ def run_id(row):
     return int(found[1]) if found else None
 
 
-def edit_run(run, pull, head):
-    return bool(run) and (run.get("event") in EVENTS and run.get("head_sha") == head
-                          and pull["number"] in [item.get("number") for item in run.get("pull_requests") or []]
-                          and timestamp(run.get("created_at")) > timestamp(pull.get("lastEditedAt")))
+def revision(title, body):
+    return hashlib.sha256(json.dumps([title, body]).encode()).hexdigest()
 
 
-def gate(loop, pull, head, runs, ids):
-    edited = timestamp(pull.get("lastEditedAt"))
-    if not edited or (ids and all(edit_run(runs.get(item), pull, head) for item in ids)):
-        return None
-    age = loop.clock() - edited
-    if not ids and age >= ABSENT_ROW_SECONDS:
-        return None
-    if age >= EDIT_RUN_DEADLINE_SECONDS:
-        return "no PR metadata run for the edited title and body appeared on the landing head within 10 minutes"
+def receipt(number, written_at, head, title, body):
+    return json.dumps({"number": number, "at": timestamp(written_at), "write_head": head,
+                       "revision": revision(title, body)})
+
+
+def edit_run(run, number, head, edited):
+    return (run.get("event") in EVENTS and run.get("head_sha") == head
+            and any(item.get("number") == number for item in run.get("pull_requests") or [])
+            and timestamp(run.get("created_at")) > edited)
+
+
+def gate(loop, state, pull, receipt, runs, checks, name):
+    if (receipt["number"], receipt["revision"]) != (pull["number"], revision(pull["title"], pull["body"])):
+        return "the PR metadata changed after Fleet recorded it"
+    edited = receipt["at"]
+    if not edited:
+        return "GitHub did not supply a timestamp for the landing PR metadata"
+    rows = {run_id(row): row["bucket"] for row in checks if row["name"] == name}
+    waiting = False
+    for run in sorted(runs, key=lambda run: (timestamp(run.get("created_at")), run["id"]), reverse=True):
+        if not edit_run(run, pull["number"], state.head_sha, edited):
+            continue
+        if bucket := rows.get(run["id"]):
+            if bucket == "pass":
+                return None
+            if bucket in ("fail", "cancel"):
+                return "PR metadata ended unsuccessfully on the landing head after the PR edit"
+            return ""
+        if run.get("status") != "completed":
+            waiting = True
+            continue
+        jobs = loop.tracking.jobs(state.repository, run["id"])
+        matching = [job for job in jobs if job.get("name") == name]
+        if matching:
+            if any(job.get("status") != "completed" for job in matching):
+                return ""
+            if all(job.get("conclusion") == "success" for job in matching):
+                return None
+            return "PR metadata ended unsuccessfully on the landing head after the PR edit"
+        waiting |= not jobs
+    if not waiting and loop.clock() - edited >= EDIT_RUN_DEADLINE_SECONDS:
+        return MISSING_EDIT_RUN
     return ""

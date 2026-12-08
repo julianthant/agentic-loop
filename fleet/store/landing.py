@@ -1,4 +1,12 @@
 class LandingRounds:
+    def record_landing_write(self, current, receipt):
+        with self._transaction(immediate=True):
+            if not self.match_unleased_round(current):
+                return False
+            self._connection.execute("UPDATE tickets SET landing_write = ? WHERE repository = ? AND issue = ?",
+                                     (receipt, *current.key))
+            return True
+
     def enter_landing(self, current, state, *, head=None, base=None, notes=None):
         with self._transaction(immediate=True):
             if not self.match_unleased_round(current):

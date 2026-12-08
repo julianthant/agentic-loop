@@ -32,7 +32,7 @@ TICKETS_SCHEMA = """CREATE TABLE IF NOT EXISTS tickets (
     source TEXT,
     reviewed_sha TEXT,
     landing_base TEXT,
-    failure TEXT,
+    failure TEXT, landing_write TEXT,
     resume_rounds INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (repository, issue)
 )"""
@@ -49,10 +49,9 @@ def migrate_tickets(connection):
             "ORDER BY started_at DESC LIMIT 1) WHERE coder_route IS NULL")
     connection.execute(TICKETS_SCHEMA)
     columns = {row["name"] for row in connection.execute("PRAGMA table_info(tickets)")}
-    if "failure" not in columns:
-        connection.execute("ALTER TABLE tickets ADD COLUMN failure TEXT")
-    if "resume_rounds" not in columns:
-        connection.execute("ALTER TABLE tickets ADD COLUMN resume_rounds INTEGER NOT NULL DEFAULT 0")
+    for name, kind in (("failure", "TEXT"), ("landing_write", "TEXT"), ("resume_rounds", "INTEGER NOT NULL DEFAULT 0")):
+        if name not in columns:
+            connection.execute(f"ALTER TABLE tickets ADD COLUMN {name} {kind}")
     connection.execute(PARKED_SCHEMA)
     connection.execute(RESET_WAKING_STAGE)
     migrate_verdicts(connection)
@@ -82,6 +81,7 @@ class TicketRound:
     landing_base: str | None = None
     failure: str | None = None
     resume_rounds: int = 0
+    landing_write: str | None = None
 
     @property
     def key(self):

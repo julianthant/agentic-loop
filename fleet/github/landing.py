@@ -1,6 +1,7 @@
 import json
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 from fleet.github.checkout import PINNED, _credentials, git
 from fleet.github.client import GitHub, GitHubError, gh
@@ -8,9 +9,10 @@ from fleet.github.tickets import task_branch_problem
 from fleet.store.authors import COMMIT
 
 PULL_FIELDS = """
-    id number state isDraft title body lastEditedAt headRefOid headRefName baseRefName
+    id number state isDraft title body updatedAt lastEditedAt headRefOid headRefName baseRefName
     autoMergeRequest { enabledAt }
     headRepository { nameWithOwner }
+    baseRef { branchProtectionRule { requiresStatusChecks requiredStatusCheckContexts } }
 """
 FIND_PULL = """
 query LandingPull($owner: String!, $name: String!, $branch: String!) {
@@ -145,7 +147,18 @@ class LandingPulls:
     def create(self, title, body):
         return self.github.rest("POST", f"repos/{self.repo}/pulls",
                                 {"head": self.branch, "base": self.base, "title": title,
-                                 "draft": True, "body": body})["number"]
+                                 "draft": True, "body": body})
+
+    def requires_check(self, name, pull=None):
+        rule = ((pull or {}).get("baseRef") or {}).get("branchProtectionRule") or {}
+        if rule.get("requiresStatusChecks") and name in rule.get("requiredStatusCheckContexts", []):
+            return True
+        result = gh(["api", "--paginate", f"repos/{self.repo}/rules/branches/{quote(self.base, safe='')}", "--jq",
+                     '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context'],
+                    None)
+        if result.returncode:
+            raise GitHubError("could not read required checks: base branch rules unavailable")
+        return name in result.stdout.decode().splitlines()
 
     def required_checks(self, pull):
         result = gh(["pr", "checks", str(pull["number"]), "--repo", self.repo,
@@ -174,7 +187,7 @@ class LandingPulls:
         self.cli("merge", number, "--auto", "--merge", "--match-head-commit", head)
 
     def rewrite(self, number, title, body):
-        self.github.rest("PATCH", f"repos/{self.repo}/pulls/{number}", {"title": title, "body": body})
+        return self.github.rest("PATCH", f"repos/{self.repo}/pulls/{number}", {"title": title, "body": body})
 
     def cli(self, verb, number, *args):
         result = gh(["pr", verb, str(number), "--repo", self.repo, *args], None)

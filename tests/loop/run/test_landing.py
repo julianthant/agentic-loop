@@ -37,6 +37,8 @@ class LandingCase(ReviewCase):
         self.writes = []
         self.enterContext(patch("fleet.github.client.GitHub.graphql", side_effect=self.github_query))
         self.enterContext(patch("fleet.github.client.GitHub.rest", side_effect=self.github_rest))
+        self.metadata_required = self.enterContext(patch("fleet.github.landing.LandingPulls.requires_check",
+                                                         return_value=False))
         self.remote_head.side_effect = lambda repo, branch: self.remote_sha(branch)
         self.tracking.jobs = lambda repo, run_id: [{"name": "checks", "status": "completed", "conclusion": "failure"}]
 
@@ -90,7 +92,7 @@ class LandingCase(ReviewCase):
                        "headRepository": {"nameWithOwner": REPO}}
         else:
             self.pr.update(fields)
-        return self.pr
+        return self.pr | {"updated_at": "2026-01-01T00:00:00Z"}
 
     def conflict(self):
         self.reviewed = self.commit_file("shared.txt", "task edits the same line\n")

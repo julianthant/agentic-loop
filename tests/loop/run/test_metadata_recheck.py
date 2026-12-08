@@ -41,6 +41,7 @@ def landing(head, created=PASSED_AT, number=102, **fields):
 class MetadataRecheckTest(LandingCase):
     def setUp(self):
         super().setUp()
+        self.metadata_required.return_value = True
         self.required = []
         self.gh = self.enterContext(patch("fleet.github.landing.gh", side_effect=self.run_gh))
         self.poller.commit_runs = lambda repo, sha, deadline: {"data": {}, "stale": False, "error": None}
@@ -53,9 +54,7 @@ class MetadataRecheckTest(LandingCase):
 
     def github_rest(self, method, path, fields):
         pull = super().github_rest(method, path, fields)
-        if method == "PATCH":
-            pull["lastEditedAt"] = REWRITTEN_AT
-        return pull
+        return pull | {"updated_at": REWRITTEN_AT if method == "PATCH" else BEFORE_AT}
 
     def jobs_read(self, jobs, attempt=1):
         self.poller.attempt_jobs = lambda repo, run_id, asked, deadline: {
@@ -140,6 +139,7 @@ class MetadataRecheckTest(LandingCase):
             self.check()
         self.assertEqual(self.pr.get("title"), "Reviewed title")
         self.assertEqual(self.pr["body"], "Closes #1\n\nReviewed evidence.")
+        self.pr["lastEditedAt"] = PASSED_AT
         head = self.remote_sha()
         self.assertNotEqual(head, self.reviewed)
         self.runs(run(head, conclusion="success", number=102))
@@ -187,7 +187,7 @@ class MetadataRecheckTest(LandingCase):
         self.runs(landing(head, FAILED_AT), unrelated | {"head_sha": head})
         self.polls(4)
         self.assertEqual(self.merges(), [])
-        matching = landing(head, PASSED_AT, number=103, path=".github/workflows/pr.yml")
+        matching = landing(head, PASSED_AT, number=103, path=".github/workflows/pr.yml", action="labeled")
         self.runs(landing(head, FAILED_AT), unrelated | {"head_sha": head}, matching)
         self.required = [check(bucket="pass", at=PASSED_AT, run=103)]
         self.check()
@@ -265,9 +265,9 @@ class MetadataRecheckTest(LandingCase):
         self.polls(4)
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds, self.coders()), ("landing", 0, []))
 
-    def test_an_unedited_pr_is_not_gated_on_metadata_freshness(self):
+    def test_a_new_pr_can_land_with_metadata_from_its_landing_head(self):
         self.approve()
-        self.runs(run(self.remote_sha(), conclusion="success", number=102))
+        self.runs(landing(self.remote_sha(), FAILED_AT))
         self.required = [check(bucket="pass")]
         self.check()
         self.assertTrue(self.merges())
@@ -277,7 +277,7 @@ class MetadataRecheckTest(LandingCase):
         self.assert_decision_after_ten_minutes()
 
     def test_metadata_deadline_is_independent_of_absent_or_pending_task_ci(self):
-        head = self.stale_gate()
+        head = self.stale_gate(check())
         self.runs()
         self.assert_decision_after_ten_minutes()
         self.runs(run(head, status="in_progress", conclusion=None))
@@ -286,6 +286,20 @@ class MetadataRecheckTest(LandingCase):
     def test_stale_required_metadata_cancellation_stays_in_landing(self):
         self.stale_gate(check(bucket="cancel"))
         self.assert_decision_after_ten_minutes()
+
+    def test_workflow_failure_with_cancelled_metadata_waits_for_an_edit_run_without_a_check_row(self):
+        self.approve()
+        head = self.remote_sha()
+        old = run(head, number=102, created_at=FAILED_AT)
+        self.runs(old)
+        self.tracking.jobs = lambda repo, run_id: [job() | {"status": "completed"}]
+        self.required = [check(bucket="cancel")]
+        self.edit()
+        self.assert_waiting("landing", rounds=0)
+        self.runs(old, landing(head, number=103, path=".github/workflows/pr.yml", status="queued"))
+        self.clock.now += 500
+        self.assertEqual(self.reasons(), [])
+        self.assert_waiting("landing", rounds=0)
 
     def test_metadata_only_workflow_failure_stays_in_landing(self):
         self.approve()
@@ -379,8 +393,9 @@ class MetadataRecheckTest(LandingCase):
         owner = self.task_failure(pull_requests=[{"number": 16, "base": {"ref": "release"}}])
         self.refused(self.reviewed, owner)
 
-    def test_an_existing_ticket_table_gains_the_failure_column(self):
+    def test_an_existing_ticket_table_gains_the_landing_evidence_columns(self):
         with open_project(self.project.database) as store:
             store._connection.execute("ALTER TABLE tickets DROP COLUMN failure")
+            store._connection.execute("ALTER TABLE tickets DROP COLUMN landing_write")
         with open_project(self.project.database) as store:
             self.assertIsNone(store.ticket_round(REPO, 1))

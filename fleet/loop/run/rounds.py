@@ -3,6 +3,7 @@ from functools import partial
 from pathlib import Path
 
 from fleet.github.client import GitHubError
+from fleet.github.landing import LandingGit, LandingPulls
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.run import actions, landing, parking, settlement
@@ -21,6 +22,7 @@ FIX_LIMIT = 3
 IDLE_ROUND_SECONDS = 15 * 60
 METADATA_CHECK = "PR metadata"
 RESUME = "resume_blocked"
+BASE_CONFLICT = "base conflict: waiting for a coder"
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry", RESUME})
 
 
@@ -94,6 +96,10 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                 pending.append(state)
             if gate_hold:
                 condition = "landing-gate"
+        elif conflicted(state):
+            reason = None
+            if issue not in leased and not ticket.open_blockers:
+                planned.append(Action("ci_retry", issue, "coder", state.ci_rounds, state.tier))
         elif state.state in ("ci_failed", "landing_retry") and not reason:
             landing_retry = state.state == "landing_retry"
             if state.ci_rounds >= ROUND_LIMIT:
@@ -123,6 +129,10 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             flags.append({"repository": state.repository, "issue": issue, "tier": state.tier,
                           "condition": condition, "at": state.updated_at, "reason": reason})
     return pending, planned, flags
+
+
+def conflicted(state):
+    return state.state == "ci_failed" and state.blocked == BASE_CONFLICT
 
 
 def dead_reviewer(state, leases, now, answered=False):
@@ -219,6 +229,8 @@ def check_ci(loop, project, state):
     repo, sha = state.repository, state.head_sha
     workflow = loop.tracking.task_workflow(repo)
     run = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
+    if workflow and (routed := route_conflict(loop, project, state)):
+        return routed
     if not run or run.get("status") != "completed" or stale_run(state, run):
         return state
     conclusion = run.get("conclusion")
@@ -241,6 +253,24 @@ def check_ci(loop, project, state):
             return store.ticket_round(*state.key)
 
 
+def route_conflict(loop, project, state):
+    pulls = [] if state.blocked else LandingPulls(state.repository, state.branch, project.base_branch).listed()
+    if not (pull := next((row for row in pulls if row["baseRefName"] == project.base_branch), None)):
+        return None
+    if pull["headRefOid"] != state.head_sha:
+        raise GitHubError("the ticket pull request head does not match the round")
+    git = LandingGit(loop.orcas[state.host], state.worktree, state.branch, project.base_branch)
+    base = landing.base_head(project)
+    git.fetch_base(base)
+    _, paths = git.merge_tree(state.head_sha, base)
+    if not paths:
+        return None
+    notes = "\n".join((f"Merge base {base} into the task branch and resolve:", *paths))
+    with open_project(project.database) as store:
+        if store.settle_round_ci(state, "ci_failed", notes=notes, blocked=BASE_CONFLICT):
+            return store.ticket_round(*state.key)
+
+
 def reconcile_round(loop, project, state, watch_ci):
     try:
         with replacement_lock(project.database, state.issue, "reviewer", blocking=False):
@@ -250,7 +280,7 @@ def reconcile_round(loop, project, state, watch_ci):
                 except (GitHubError, OrcaError, StoreError, TrackingError) as error:
                     loop.log(f"fleet loop: #{state.issue} CI: {error}")
             if state is None or state.state not in PUBLISHING:
-                return
+                return "conflict" if state and conflicted(state) else None
             fresh = loop.tracking.fresh_issue(*state.key)
             ticket, _ = read_ticket(fresh, loop.machine["tiers"])
             if ticket.open and not held_or_nonwork(ticket):

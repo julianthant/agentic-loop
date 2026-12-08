@@ -15,7 +15,7 @@ from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
 from fleet.loop.run.custody import reconcile
-from fleet.loop.run.dispatch import dispatch_action
+from fleet.loop.run.dispatch import conflict_dispatches, dispatch_action
 from fleet.loop.run.harness import observations, ping_host
 from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
 from fleet.loop.run.jobs import Jobs
@@ -211,7 +211,7 @@ class Loop:
             return [], flags
         parking.maintain(self, project, parked, states, now)
         leases_by_key = {(lease.issue, lease.role): lease for lease in leases}
-        records, fresh_reviews = [], {}
+        records, fresh_reviews = [], conflict_dispatches(self, project, pending, infos, seats, accounts, now, parked)
         for lease in leases:
             info = infos.get(lease.issue)
             if lease.stage == WAKING_STAGE or lease.issue in switching or info and (

@@ -7,6 +7,7 @@ from fleet.store.run_breaker import mark_woken, pending_wakes
 
 INTERVAL = 10
 LOOP_DOWN_AFTER = 120
+STARTUP_WINDOW = 120
 LOOP_TITLE = "fleet loop"
 ORCHESTRATOR_TITLE = "orchestrator"
 KEEP_WOKEN = 200
@@ -127,24 +128,17 @@ class Supervisor:
 
     def _note_reload_failure(self, now, error=None):
         from fleet.tracking.supervise.code import (
-            note_failed_start, recorded_code, remember_start_wake, wake_is_pending)
+            note_failed_start, recorded_code, remember_start_wake, replacement_failure, wake_is_pending)
         code = recorded_code(self.checks)
-        if not code["stale"] or not code["head"]:
-            return
         if error is None:
-            opened = (self.checks.check_state("loop_tab")["result"] or {}).get("terminal")
-            if not opened or self._replacement_alive(opened):
-                return
-            error = "the replacement loop is not running"
+            error = replacement_failure(self.checks, now, STARTUP_WINDOW, LOOP_DOWN_AFTER)
+        elif not code["stale"] or not code["head"]:
+            return
+        if not error or not code["head"]:
+            return
         failure = note_failed_start(self.checks, code["head"], error, now)
         if wake_is_pending(failure) and self._wake_start_failure(failure):
             remember_start_wake(self.checks, code["head"])
-
-    def _replacement_alive(self, terminal):
-        try:
-            return bool(self.orca.terminal_alive(terminal))
-        except (OrcaError, TimeoutError, OSError):
-            return True
 
     def _wake_start_failure(self, failure):
         terminal = orchestrator(self.orca)

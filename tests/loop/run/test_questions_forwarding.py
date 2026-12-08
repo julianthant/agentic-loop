@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from fleet.cli import ask
 from fleet.loop.mail.registration import register
+from fleet.orca import OrcaError
 from fleet.loop.run.questions import mail_job
 from fleet.store import DecisionsStore, open_project
 from tests.loop.run.support import LoopCase, drain_relays, row
@@ -74,6 +75,40 @@ class QuestionForwardingTest(LoopCase):
                 drain_relays()
                 self.assertEqual(decisions.list_decisions(), [])
                 self.assertEqual(decisions.journaled(), [])
+
+    def test_a_replaced_workers_threaded_reply_in_the_inbox_is_relayed_once_even_when_the_inbox_read_failed_first(self):
+        for unread in (False, True):
+            with self.subTest(unread=unread):
+                issue = 8 if unread else 9
+                self.open_lease(age=60, issue=issue)
+                lease = next(lease for lease in self.leases() if lease.issue == issue)
+                orca = self.orcas["mac"]
+                orca.titles["term_operator"] = "Current turn"
+                register(self.accounts, "term_operator")
+                decisions = DecisionsStore(self.accounts.path)
+                poll = mail_job(orca, self.accounts.path, self.logs.append, [self.project])
+                question = f"msg_q{issue}"
+                with open_project(self.project.database) as store:
+                    store.open_question(question, lease.session.dispatch)
+                orca.inbox = [{"id": question, "type": "question", "body": "Which base?",
+                               "from_handle": f"dispatch:{lease.session.dispatch}"}]
+                poll()
+                drain_relays()
+                [forwarded] = decisions.list_decisions()
+                with open_project(self.project.database) as store:
+                    store.restart_session(lease, replace(lease.session, dispatch=f"ctx_new_{issue}",
+                                                         terminal=f"term_new_{issue}"))
+                orca.inbox = [{"id": f"msg_answer{issue}", "type": "status", "thread_id": forwarded.forward_id,
+                               "body": "main"}]
+                if unread:
+                    with patch.object(orca, "read_mail", side_effect=OrcaError("down", code="timeout")):
+                        poll()
+                        drain_relays()
+                    self.assertEqual([d.message_id for d in decisions.list_decisions()], [question])
+                poll()
+                drain_relays()
+                self.assertEqual(decisions.list_decisions(), [])
+                self.assertEqual([mail["message_id"] for name, mail in orca.calls if name == "reply"].count(question), 1)
 
     def test_ended_rounds_supersede_forwarded_questions_and_queued_mail(self):
         for issue in range(1, 7):

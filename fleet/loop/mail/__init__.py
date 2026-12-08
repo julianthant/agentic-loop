@@ -66,31 +66,47 @@ def _inline(works):
     return {asker for asker, work in works.items() if not work()}
 
 
+def completed_batch(orca, request):
+    status = orca.mail_receipt(request)
+    if (status.get("state"), status.get("method")) != ("completed", "orchestration.check"):
+        return None
+    receipt = status.get("receipt") or {}
+    batch = receipt.get("messages")
+    if (not isinstance(batch, list) or receipt.get("count") != len(batch)
+            or not all(isinstance(message, dict) for message in batch)
+            or receipt.get("cancelled") or receipt.get("connectionLost") or receipt.get("timedOut")
+            or batch and receipt.get("deliveryAcknowledged") is not True):
+        return None
+    return batch
+
+
 def _read_batch(orca, request):
     try:
         return orca.read_mail(request=request)
     except OrcaError as error:
         if error.code != "request_mismatch":
             raise
-        status = orca.mail_receipt(request)
-        if status.get("state") == "completed" and status.get("method") == "orchestration.check":
-            batch = (status.get("receipt") or {}).get("messages")
-            if isinstance(batch, list):
-                return batch
-        raise
+        batch = completed_batch(orca, request)
+        if batch is None:
+            raise
+        return batch
+
+
+def keep_identified(log, batch):
+    messages = []
+    for message in batch:
+        if not message.get("id"):
+            log(f"fleet loop: mail without an id ({message.get('type')} from {sender_of(message)}): dropped")
+        else:
+            messages.append(message)
+    return messages
 
 
 def intake_mail(orca, store, log, request=None):
     try:
         if request is None:
             request = store.read_request(f"fleet:mail:read:{uuid4()}")
-        batch = _read_batch(orca, request)
-        messages = []
-        for message in batch:
-            if not message.get("id"):
-                log(f"fleet loop: mail without an id ({message.get('type')} from {sender_of(message)}): dropped")
-            else:
-                messages.append(message)
+        messages = keep_identified(log, _read_batch(orca, request))
         store.journal(request, messages)
     except (OrcaError, AccountsStoreError) as error:
         log(f"fleet loop: mail read failed: {error}")
@@ -142,10 +158,10 @@ def _asker(canonical, decision):
     return canonical(decision.sender) if decision.kind in WORKER_MAIL_KINDS else None
 
 
-def _supersede(store, log, journal, pending, retired):
+def _supersede(store, log, journal, pending, retired, confirmed):
     threads = {message.get("thread_id") for message in journal}
     candidates = {row.message_id: row.sender for row in pending if row.kind == "question" and row.answer is None
-                  and (row.forward_id is None or row.forward_id not in threads)}
+                  and (row.forward_id is None or confirmed and row.forward_id not in threads)}
     decisions = {row.message_id for row in pending}
     candidates.update((message["id"], sender_of(message)) for message in journal
                       if message.get("type") in QUESTION_TYPES and message["id"] not in decisions)
@@ -171,15 +187,16 @@ def _settle_stranded(store, log, journal, pending, canonical, retired):
 
 
 def check_mail(orca, store, log=print, *, now=time, answered=None, asked=None,
-               intake=True, canonical=_plain, accepts=lambda _: True, relay=_inline, retired=None):
+               intake=True, canonical=_plain, accepts=lambda _: True, relay=_inline, retired=None, confirmed=True):
     read_ok = not intake or intake_mail(orca, store, log) is not None
     try:
         journal, pending = store.journaled(), store.list_decisions()
         if retired is not None:
-            superseded = _supersede(store, log, journal, pending, retired)
+            superseded = _supersede(store, log, journal, pending, retired, confirmed and read_ok)
             journal = [message for message in journal if message["id"] not in superseded]
             pending = [decision for decision in pending if decision.message_id not in superseded]
-            settled, replies = _settle_stranded(store, log, journal, pending, canonical, retired)
+            settled, replies = (_settle_stranded(store, log, journal, pending, canonical, retired)
+                                if confirmed and read_ok else (set(), set()))
             journal = [message for message in journal if message["id"] not in replies]
             pending = [decision for decision in pending if decision.message_id not in settled]
     except (AccountsStoreError, StoreError) as error:

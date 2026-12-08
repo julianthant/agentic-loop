@@ -94,7 +94,6 @@ class SwitchJobsTest(LoopCase):
         self.assertEqual((switched["to"], switched["route"]), ("acct-mac-2", ROUTE))
         self.assertIn("Account switch: acct-mac -> acct-mac-2", progress.read_text(encoding="utf-8"))
 
-        # The now-limited successor can queue its own switch in this check.
         [record] = [record for record in self.loop.check()["actions"]
                     if record["kind"] == "switch" and record["attempt"] == 1]
         self.assertTrue(record["state"].startswith("started: "), record)

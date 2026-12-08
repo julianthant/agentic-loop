@@ -18,8 +18,7 @@ from fleet.store.accounts import AccountsStore
 from fleet.tracking.api import Project, make_server
 from fleet.tracking.api.http import write_lease as real_write
 from fleet.tracking.supervise.code import (
-    CodeTracking, InFlight, checkout_head, exit_when_stale, record_loop_start, report, restart_record,
-    stale_loop_notice,
+    CodeTracking, InFlight, checkout_head, exit_when_stale, record_loop_start, report, restart_record, stale_loop_notice,
 )
 from tests.tracking.api.test_api import FakePoller
 
@@ -252,7 +251,7 @@ class IdleExitTest(CodeCase):
 
 
 class FailedRestartTest(CodeCase):
-    def test_failed_replacement_serves_status_and_skips_repeated_start_for_that_sha(self):
+    def test_failed_replacement_serves_status_and_the_next_process_tries_the_start_again(self):
         self.advance()
         target = checkout_head(self.root)
         stop = mock.Mock()
@@ -275,9 +274,9 @@ class FailedRestartTest(CodeCase):
               mock.patch("fleet.cli.serve.CODE_ROOT", self.root),
               mock.patch("fleet.cli.serve.started_by_launchd", return_value=True),
               mock.patch("fleet.cli.serve.make_server", side_effect=capture),
-              mock.patch("fleet.cli.serve.projects_at", side_effect=ImportError("Startup fault")) as setup,
+              mock.patch("fleet.cli.serve.projects_at", side_effect=ValueError("Startup fault")) as setup,
               ThreadPoolExecutor(max_workers=1) as executor):
-            for _ in range(2):
+            for attempt in (1, 2):
                 worker = executor.submit(serve, args)
                 server = servers.get(timeout=5)
                 try:
@@ -287,6 +286,7 @@ class FailedRestartTest(CodeCase):
                         body = json.load(response)
                     self.assertEqual(body["restart"]["target"], target)
                     self.assertEqual(body["restart"]["outcome"], "failed")
+                    self.assertEqual(body["restart"]["attempts"], attempt)
                     self.assertTrue(body["restart"]["error"])
                     self.assertFalse(worker.done())
                     with self.assertRaises(HTTPError) as denied:
@@ -300,4 +300,4 @@ class FailedRestartTest(CodeCase):
                 finally:
                     server.shutdown()
                 self.assertEqual(worker.result(timeout=5), 0)
-            setup.assert_called_once_with(args.roots)
+            self.assertEqual(setup.call_count, 2)

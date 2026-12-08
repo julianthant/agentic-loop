@@ -8,7 +8,6 @@ from time import time
 from fleet.github.checkout import git
 from fleet.loop.run.advisor import UNSENT, receipted, zero_recipients
 from fleet.orca import OrcaError
-from fleet.store.accounts import AccountsStoreError
 from fleet.tracking.api import Tracking
 from fleet.tracking.api.http import APIError, parse_target
 from fleet.tracking.supervise import orchestrator
@@ -17,7 +16,8 @@ CODE_ROOT = Path(__file__).resolve().parents[3]
 LOOP_CODE = "loop_code"
 RETRY_FIRST = 30
 RETRY_CAP = 600
-WAKE_AFTER_ATTEMPTS = 4
+WAKE_AFTER_ATTEMPTS = 3
+RESTART_DEFAULTS = {"error": None, "attempts": 0, "retry_at": None, "woken": False, "wake_round": 0}
 
 
 def checkout_head(root):
@@ -146,10 +146,6 @@ def stale_loop_notice(root, started, log=print):
     return stale
 
 
-RESTART_DEFAULTS = {"error": None, "attempts": 0, "woken": False, "retry_at": None, "wake_error": None,
-                    "wake_round": 0, "wake_target": None, "wake_attempts": None}
-
-
 def restart_record(accounts, target):
     stored = accounts.check_state(f"serve_restart:{target}")["result"]
     return None if stored is None else RESTART_DEFAULTS | stored
@@ -160,112 +156,47 @@ def record_restart(accounts, target, outcome, **fields):
     return accounts.record_check(f"serve_restart:{target}", record)["result"]
 
 
-class RestartReceipt:
-    def __init__(self, accounts, target, clock=time):
-        self.accounts, self.target, self.clock = accounts, target, clock
-        self.record, self.synced, self.known = None, True, False
-
-    def load(self):
-        try:
-            stored = restart_record(self.accounts, self.target) if self.accounts.path.is_file() else None
-        except AccountsStoreError as error:
-            cause = error.__cause__ or error
-            if self.record is None:
-                print(f"fleet serve: could not read the restart receipt: {error}", file=sys.stderr)
-            self.record = RESTART_DEFAULTS | {"checked_at": time(), "target": self.target, "outcome": "unknown",
-                                              "error": f"the restart receipt is unreadable: {cause}"}
-            self.known, self.synced = False, True
-            return self.record
-        self.record, self.known, self.synced = stored, True, True
-        return stored
-
-    @property
-    def waiting(self):
-        return self.record["outcome"] == "retrying" and self.clock() < self.record["retry_at"]
-
-    @property
-    def ready(self):
-        record = self.record
-        if not (self.known and self.synced):
-            return False
-        return record is None or record["outcome"] not in ("failed", "unknown") and not self.waiting
-
-    def pending_wake(self):
-        record = self.record
-        if record is None or not self.known or record["woken"] or record["wake_error"] is None:
-            return {}
-        return {key: record[key] for key in ("wake_error", "wake_round", "wake_target", "wake_attempts")}
-
-    def save(self, **changes):
-        self.record = self.record | changes | {"checked_at": time()}
-        self.synced = False
-        self.sync()
-        return self.record
-
-    def sync(self):
-        if not self.known:
-            self.load()
-            return
-        if self.synced:
-            return
-        try:
-            self.accounts.record_check(f"serve_restart:{self.target}", self.record)
-            self.synced = True
-        except AccountsStoreError as error:
-            print(f"fleet serve: could not record the restart: {error}", file=sys.stderr)
-
-
 def retry_delay(attempts):
     return min(RETRY_FIRST * 2 ** (attempts - 1), RETRY_CAP)
 
 
-def failed_start(restart, error, *, permanent, now):
-    cause = f": {error.__cause__}" if getattr(error, "__cause__", None) else ""
-    attempts = restart.get("attempts", 0) + 1
-    return {"outcome": "failed" if permanent else "retrying",
-            "error": f"Fleet tracking failed to start: {error}{cause}", "attempts": attempts,
-            "retry_at": None if permanent else now + retry_delay(attempts)}
+def failed_start(restart, error, *, now):
+    cause = f": {error.__cause__}" if error.__cause__ else ""
+    attempts = restart["attempts"] + 1
+    return restart | {"checked_at": now, "outcome": "failed", "error": f"Fleet tracking failed to start: {error}{cause}",
+                      "attempts": attempts, "retry_at": now + retry_delay(attempts)}
 
 
-def wake_after_retries(orca, receipt):
-    restart = receipt.record
-    if restart is None or not receipt.known or restart["woken"]:
-        return
-    if restart.get("wake_error") is None:
-        if restart["outcome"] not in ("retrying", "starting") or restart["attempts"] < WAKE_AFTER_ATTEMPTS:
-            return
-        restart = receipt.save(wake_error=restart["error"], wake_target=receipt.target,
-                               wake_attempts=restart["attempts"])
-    round_ = restart["wake_round"]
-    origin = restart["wake_target"] or receipt.target
-    request = f"fleet:serve:restart-wake:{origin}:{round_}"
+def wake_after_failures(orca, accounts, restart):
+    if restart["woken"] or restart["attempts"] < WAKE_AFTER_ATTEMPTS:
+        return restart
+    target, round_ = restart["target"], restart["wake_round"]
+    request = f"fleet:serve:restart-wake:{target}:{round_}"
+    key = f"serve_restart:{target}"
     try:
         status = orca.mail_receipt(request, service=True)
         if not receipted(status):
             if status.get("state") == "completed" and zero_recipients(status.get("receipt")):
-                receipt.save(wake_round=round_ + 1)
-                return
+                return accounts.record_check(key, restart | {"wake_round": round_ + 1})["result"]
             terminal = orchestrator(orca)
             if status.get("state") != "absent" or terminal is None:
-                return
-            ended = "" if restart["outcome"] in ("retrying", "starting") else " It has since started."
+                return restart
             orca.send_mail(to=terminal, kind="handoff", subject="fleet serve could not start", request=request,
-                           service=True, body=f"fleet serve failed {restart['wake_attempts'] or restart['attempts']} "
-                           f"starts at {origin}; tracking and the loop were down.{ended} {restart['wake_error']}")
+                           service=True, body=f"fleet serve failed {restart['attempts']} starts at {target}; "
+                           f"tracking and the loop are down and it keeps retrying. {restart['error']}")
     except OrcaError as error:
         if error.code in UNSENT or zero_recipients(error.receipt):
-            receipt.save(wake_round=round_ + 1)
-        else:
-            print(f"fleet serve: the orchestrator wake is unconfirmed: {error}", file=sys.stderr)
-        return
-    receipt.save(woken=True)
+            return accounts.record_check(key, restart | {"wake_round": round_ + 1})["result"]
+        print(f"fleet serve: the orchestrator wake is unconfirmed: {error}", file=sys.stderr)
+        return restart
+    return accounts.record_check(key, restart | {"woken": True})["result"]
 
 
-def exit_when_stale(root, started, flight, stop_server, *, launchd, accounts, carry=dict):
+def exit_when_stale(root, started, flight, stop_server, *, launchd, accounts):
     def remember(target):
         if restart_record(accounts, target) is not None:
             return False
-        record_restart(accounts, target, "exiting", **carry())
+        record_restart(accounts, target, "exiting")
         return True
 
     def step():

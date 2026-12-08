@@ -25,7 +25,7 @@ from fleet.loop.run.release import release
 from fleet.loop.run.seating import coders, seatable
 from fleet.loop.run.stray_admission import check_admission
 from fleet.loop.run.sweeps import check_sweep
-from fleet.loop.run.switch import switch_limited
+from fleet.loop.run.switch import switch_limited, switch_seats
 from fleet.store import StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.authors import reviewer_exclusions
@@ -291,7 +291,7 @@ class Loop:
             return {**record, "state": "skipped: host down"}
         if self._held(lease):
             return {**record, "state": "waiting: open question"}
-        others = [seat for seat in seats
+        others = [seat for seat in switch_seats(self, seats)
                   if (seat.repository, seat.issue, seat.role) != (lease.repository, lease.issue, lease.role)]
         coder = next((seat for seat in others
                       if (seat.repository, seat.issue, seat.role) == (lease.repository, lease.issue, "coder")), None)

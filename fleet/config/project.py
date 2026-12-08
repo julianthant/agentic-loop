@@ -48,8 +48,6 @@ def load_project(root, *, known_hosts=None):
     for key in ("size_ceilings", "pr_ci_workflow"):
         if not isinstance(config.get(key, ""), str):
             raise ConfigError(f"{path}: '{key}' must be a str")
-    if config.get("metadata_source", "event") not in ("event", "live"):
-        raise ConfigError(f"{path}: 'metadata_source' must be 'event' or 'live'")
     allowed = config.get("landing_allow_paths", [])
     if not isinstance(allowed, list) or any(
         not isinstance(name, str) or not name or Path(name).is_absolute() or PureWindowsPath(name).drive

@@ -7,10 +7,10 @@ from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
 from fleet.accounts.usage import check_accounts, configured_usage
 from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
-from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
+from fleet.loop.decide import DEAD_AGE, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
 from fleet.loop.run import actions, custody_wake, full_suite, landing, log as decision_log, parking, reviews, rounds, tells
-from fleet.loop.run.actions import Project, Seat
+from fleet.loop.run.actions import Project
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
@@ -22,11 +22,11 @@ from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.pulls import MainPulls
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers, restart_mail_flags, waiting_sessions
 from fleet.loop.run.release import release
-from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import coders, seatable
 from fleet.loop.run.stray_admission import check_admission
 from fleet.loop.run.sweeps import check_sweep
-from fleet.store import Lease, LeaseSession, StoreError, lease_activity, open_project
+from fleet.loop.run.switch import switch_limited
+from fleet.store import StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.authors import reviewer_exclusions
 from fleet.store.parked import WAKING_STAGE
@@ -62,7 +62,8 @@ class Loop:
         self.full_suite = full_suite.FullSuite(self)
         self._results_lock, self._seat_lock = Lock(), Lock()
         self._in_flight, self._live, self._seats = {}, (), None
-        self._moves, self._last_calls, self._blocker_samples, self._metadata_requests = {}, set(), {}, {}
+        self._switches = {}
+        self._moves, self._last_calls, self._blocker_samples = {}, set(), {}
 
     def run(self, stop, poll=POLL):
         while not stop.is_set():
@@ -156,7 +157,7 @@ class Loop:
         switching, snapshots = {}, {(project.repository.casefold(), row["number"]): row.get("state")
                                     for project, rows in prepared for row in rows}
         for project, rows in prepared:
-            switches = self._switch_limited(project, rows, project_leases[project.repository], seats, accounts, now)
+            switches = switch_limited(self, project, rows, project_leases[project.repository], seats, accounts, now)
             switching[project.repository] = {record["issue"] for record in switches}
             records += switches
         accounts = configured_usage(self.accounts, self.machine, now=now)
@@ -182,62 +183,6 @@ class Loop:
         self.pulls.forget_reported()
         return result
 
-    def _switch_limited(self, project, rows, leases, seats, accounts, now):
-        if self.paused:
-            return []
-        entries = {}
-        for row in rows:
-            ticket, info = read_ticket(row, self.machine["tiers"])
-            entries[ticket.issue] = (ticket, info)
-        records = []
-        for lease in leases:
-            ticket, info = entries.get(lease.issue, (None, None))
-            session = lease.session
-            if (lease.role != "coder" or lease.stage == WAKING_STAGE or ticket is None or not ticket.open
-                    or held_or_nonwork(ticket) or self._held(lease)
-                    or session.host in self._down() or session.host not in self.orcas or session.host not in project.hosts):
-                continue
-            account = next((a for a in accounts if a.key == actions.account_key(session)), None)
-            life = lease_activity(lease.harness, now)
-            reason = actions.switch_reason(self.orcas[session.host], self.accounts, lease, account, now, clock=self.clock,
-                                           dead=lease.exited or life == "dead"
-                                           or (life is None and now - lease.updated_at >= DEAD_AGE))
-            if reason:
-                accounts[:] = configured_usage(self.accounts, self.machine, now=now)
-                records.append(self._switch(project, lease, info, reason, seats, accounts, now))
-        return records
-
-    def _switch(self, project, lease, info, reason, seats, accounts, now):
-        session = lease.session
-        action = Action("restart", lease.issue, "coder", lease.restarts + 1, session.tier)
-        key = (project.repository, "restart", lease.issue, "coder", action.attempt)
-        record = {"repository": project.repository, "issue": lease.issue, "role": "coder", "kind": "switch",
-                  "attempt": action.attempt, "tier": session.tier, "account": session.account}
-        if (state := self.jobs.state(key)) != "idle":
-            return {**record, "state": state}
-        if lease.stage == "Merging" and actions.pr_mid_merge(project.repository, info.branch):
-            return {**record, "state": "waiting: mid-merge"}
-        others = [seat for seat in seats if seat is not lease]
-        free = [a for a in seatable(accounts, self.machine) if a.key.host == session.host]
-        pick = pick_seat(session.tier, info.kind, "coder", self.machine["tiers"], free, others, now=now,
-                         limits=self.machine["limits"])
-        if pick.route is None:
-            return {**record, "state": f"waiting: {reason}; " + "; ".join(pick.wait_reasons)}
-        seat = Seat(session.host, pick.account.account, pick.route, session.tier)
-        held = Lease(lease.issue, "coder", project.repository, "Coding", None,
-                     LeaseSession("pending", "pending", seat.host, seat.account, seat.route, seat.tier),
-                     0, now, now, None, 0)
-        seats[:] = [*others, held]
-        self._in_flight[key] = held
-        machine = self.machine
-
-        def switch(current):
-            actions.record_switch(self.accounts, project, lease, reason, seat, now, local=session.host == self.local_host)
-            restart(self.orcas[session.host], self.orcas[session.host], self.accounts, project, info, seat,
-                    action, lease, run=self.run_id, machine=machine, log=("switched_account", f"from {session.account}: {reason}"),
-                    tracking_url=self.tracking.url if session.host != self.local_host else None)
-        return {**record, "state": self._submit(key, partial(self._admit, project, lease, switch))
-                + f": {reason}, to {seat.account}"}
     def _check_project(self, project, rows, leases, seats, accounts, switching, moves, last_calls, now, snapshots):
         tickets, infos = {}, {}
         for row in rows:
@@ -327,9 +272,9 @@ class Loop:
                                        "kind": "release", "attempt": lease.restarts, "tier": lease.session.tier,
                                        "state": "released: held"})
 
-    def _admit(self, project, lease, work, *, recovery=False):
+    def _admit(self, project, lease, work, *, recovery=False, carry_answers=True):
         return admit(self.orcas.get(self.local_host), self.accounts.path, self.log, self.projects, project, lease, work,
-                     accounts=self.machine["accounts"], recovery=recovery, clock=self.clock)
+                     accounts=self.machine["accounts"], recovery=recovery, carry_answers=carry_answers, clock=self.clock)
 
     def _project(self, lease):
         return next(project for project in self.projects if project.repository == lease.repository)

@@ -1,11 +1,12 @@
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import patch
 
 from fleet.loop.decide import DEAD_AGE
 from fleet.loop.run import custody_wake, questions
 from fleet.loop.run.backstop import PROGRESS_PROMPT
 from fleet.loop.run.inputs import read_ticket
-from fleet.store import custody, open_project
+from fleet.store import DecisionsStore, custody, open_project
 from tests.loop.run.support import LoopCase, row
 from tests.loop.run.test_harness import shown
 
@@ -162,26 +163,66 @@ class CustodyWakeTest(LoopCase):
         self.check()
         self.assertEqual(self.mailed(), ["term_old_2"])
 
-    def test_exited_promoted_coder_restarts_even_while_queued_for_another_resource(self):
+    def exit_coder(self, issue):
+        self.orcas["mac"].harness[self.sessions[issue].dispatch] = shown(self.clock, verdict="exited")
+        self.check()
+        self.check()
+
+    def line(self, resource="window"):
+        with open_project(self.project.database) as store:
+            listed = custody.listing(store, resource)
+        return listed["holder"]["issue"], [row["issue"] for row in listed["queue"]]
+
+    def test_exited_holder_is_dropped_and_the_next_session_woken(self):
+        self.exit_coder(1)
+        self.assertEqual(self.line(), (2, [3]))
+        self.assertEqual(self.mailed(), ["term_old_2"])
+
+    def test_exited_waiter_leaves_every_queue_and_is_restarted(self):
         self.custody(custody.take, 1, "copy")
         self.custody(custody.take, 2, "copy")
-        old = self.sessions[2]
-        orca = self.orcas["mac"]
-        orca.harness[old.dispatch] = shown(self.clock, verdict="exited")
-        self.check()
-        self.assertEqual(orca.workers, [])
+        self.exit_coder(2)
+        self.assertEqual(self.line(), (1, [3]))
+        self.assertEqual(self.line("copy"), (1, []))
+        self.assertEqual(len(self.orcas["mac"].workers), 1)
 
-        self.custody(custody.release, 1)
-        self.check()
-        (worker,) = orca.workers
-        replacement = next(lease for lease in self.leases() if lease.issue == 2)
-        self.assertEqual(replacement.session.dispatch, worker["dispatchId"])
-        self.assertNotEqual(replacement.session.dispatch, old.dispatch)
-        self.check()
-        self.assertEqual(self.mailed(), [replacement.session.terminal])
+    def test_ended_lease_wakes_the_next_session(self):
         with open_project(self.project.database) as store:
-            self.assertEqual(custody.listing(store, "window")["holder"]["issue"], 2)
-            self.assertEqual([row["issue"] for row in custody.listing(store, "copy")["queue"]], [2])
+            store.delete_lease(1, "coder")
+        self.check()
+        self.assertEqual(self.line(), (2, [3]))
+        self.assertEqual(self.mailed(), ["term_old_2"])
+
+    def limit(self, extra=""):
+        example = Path(__file__).resolve().parents[3] / "docs" / "config" / "fleet.toml"
+        (self.dir / "fleet.toml").write_text(example.read_text() + f'\n[custody.window]\nhost = "laptop"\n{extra}')
+
+    def overdue(self):
+        return [flag for flag in self.check()["decisions"] if flag["condition"] == "custody:window"]
+
+    def listed(self):
+        return [row.subject for row in DecisionsStore(self.accounts.path).list_decisions() if "window" in row.subject]
+
+    def test_hold_past_its_limit_raises_one_decision_and_stays_held(self):
+        self.limit("max_minutes = 5\n")
+        self.clock.now += 299
+        self.assertEqual(self.overdue(), [])
+        self.clock.now += 2
+        (first,) = self.overdue()
+        (second,) = self.overdue()
+        self.assertEqual((first["issue"], first["at"]), (1, second["at"]))
+        self.assertEqual(self.listed(), ["#1 has held window for more than 5 minutes"])
+        self.assertEqual(self.line(), (1, [2, 3]))
+        self.custody(custody.release, 1)
+        self.assertEqual(self.overdue(), [])
+        self.assertEqual(self.listed(), [])
+
+    def test_hold_limit_defaults_to_an_hour(self):
+        self.limit()
+        self.clock.now += 3599
+        self.assertEqual(self.overdue(), [])
+        self.clock.now += 2
+        self.assertEqual([flag["issue"] for flag in self.overdue()], [1])
 
     def test_promoted_ticket_on_hold_or_closed_is_not_woken(self):
         self.custody(custody.release, 1)

@@ -253,6 +253,7 @@ class Loop:
                   and (lease.issue not in states or states[lease.issue].state == "coding")]
         pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now, *self._reviewer_answers.get(
             project.repository, ((), ())), evidence=rounds.blocker_states(self, project.repository, states, snapshots))
+        round_flags += self.custody_flags.get(project.repository, [])
         try:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
                                    self.orcas if not self.paused else {}, self.progress_window, self._admit)

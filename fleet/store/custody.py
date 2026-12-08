@@ -60,6 +60,42 @@ def release(store, resource, issue, *, dispatch, terminal):
             "UPDATE custody SET state = 'released' WHERE resource = ? AND issue = ?", (resource, issue))
 
 
+def force_release(store, resource, issue):
+    with store._transaction(immediate=True):
+        if _state(store._connection, resource, issue) not in ("held", "released"):
+            raise NotHolder(f"Issue {issue} does not hold {resource}.")
+        store._connection.execute(
+            "UPDATE custody SET state = 'released' WHERE resource = ? AND issue = ?", (resource, issue))
+
+
+def reorder(store, resource, issues):
+    with store._transaction(immediate=True):
+        db = store._connection
+        rows = {row["issue"]: row for row in db.execute(
+            "SELECT * FROM custody WHERE resource = ? AND state != 'released' ORDER BY seq", (resource,))}
+        if absent := [issue for issue in issues if issue not in rows]:
+            raise NotHolder(f"Issue {absent[0]} neither holds nor waits for {resource}.")
+        queued = [issue for issue, row in rows.items() if row["state"] == "queued"]
+        named = [issue for issue in dict.fromkeys(issues) if issue in queued]
+        db.execute("DELETE FROM custody WHERE resource = ? AND state = 'queued'", (resource,))
+        db.executemany(
+            "INSERT INTO custody (resource, issue, dispatch, state, since, told) VALUES (?, ?, ?, ?, ?, ?)",
+            [tuple(rows[issue])[1:] for issue in dict.fromkeys(named + queued)])
+        return listing(store, resource)
+
+
+def drop_exited(store, issue, session):
+    with store._transaction(immediate=True):
+        if any(lease.issue == issue and lease.role == "coder" and lease.exited
+               and lease.session.worker_identity == session.worker_identity for lease in store.list_leases()):
+            store._connection.execute("DELETE FROM custody WHERE issue = ?", (issue,))
+
+
+def holds(store):
+    return [dict(row) for row in store._connection.execute(
+        "SELECT resource, issue, since FROM custody WHERE state = 'held' ORDER BY resource")]
+
+
 def listing(store, resource):
     holder, queue = _line(store._connection, resource)
     return {"holder": holder, "queue": queue}

@@ -1,8 +1,12 @@
 from functools import partial
 
+from fleet.config.project import ConfigError, load_project
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.run.inputs import read_ticket
 from fleet.store import StoreError, custody, lease_activity, open_project
+
+
+MAX_MINUTES = 60
 
 
 def gone(lease, now):
@@ -10,12 +14,13 @@ def gone(lease, now):
 
 
 def exemptions(loop, prepared, now):
-    exempt = set()
+    exempt, loop.custody_flags = set(), {}
     for project, rows in prepared:
         tickets = {ticket.issue: ticket for ticket, _ in (read_ticket(row, loop.machine["tiers"]) for row in rows)}
         try:
             with open_project(project.database, accounts=loop.machine["accounts"]) as store:
                 exempt |= wake(loop, project, store, tickets, now)
+                loop.custody_flags[project.repository] = overdue(loop, project, store, now)
         except StoreError as error:
             loop.log(f"fleet loop: {project.repository}: {error}")
     return exempt
@@ -23,6 +28,9 @@ def exemptions(loop, prepared, now):
 
 def wake(loop, project, store, tickets, now):
     leases = {lease.issue: lease for lease in store.list_leases() if lease.role == "coder"}
+    for lease in leases.values():
+        if lease.exited:
+            custody.drop_exited(store, lease.issue, lease.session)
     waiting = custody.waiting(store)
     recovering = {row["issue"] for row in waiting if row["state"] == "held"
                   and (lease := leases.get(row["issue"])) is not None and gone(lease, now)}
@@ -37,6 +45,31 @@ def wake(loop, project, store, tickets, now):
             loop.jobs.submit((project.repository, "custody", row["seq"], *lease.session.worker_identity),
                              partial(_mail, loop, project, row, lease.session))
     return exempt
+
+
+def overdue(loop, project, store, now):
+    held = custody.holds(store)
+    if not held:
+        return []
+    try:
+        named = load_project(project.root).get("custody", {})
+    except (ConfigError, OSError) as error:
+        loop.log(f"fleet loop: {project.repository}: custody limits use the default: {error}")
+        named = {}
+    tiers = {lease.issue: lease.session.tier for lease in store.list_leases() if lease.role == "coder"}
+    flags = []
+    for row in held:
+        resource, issue = row["resource"], row["issue"]
+        minutes = named.get(resource, {}).get("max_minutes", MAX_MINUTES)
+        if type(minutes) not in (int, float) or not minutes > 0:
+            loop.log(f"fleet loop: {project.repository}: custody.{resource}.max_minutes must be a positive number")
+            minutes = MAX_MINUTES
+        due = row["since"] + minutes * 60
+        if now >= due and issue in tiers:
+            flags.append({"repository": project.repository, "issue": issue, "tier": tiers[issue],
+                          "condition": f"custody:{resource}", "at": due,
+                          "reason": f"has held {resource} for more than {minutes:g} minutes"})
+    return flags
 
 
 def _mail(loop, project, row, session):

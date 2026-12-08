@@ -34,6 +34,7 @@ def release_ticket(c, number, reason, request):
         operation = _operation(c, number, reason, request)
         if not operation["finished"]:
             Release(c, number, operation).run()
+            c.accounts.request_check("loop", follow_up=True)
     return _result(operation)
 
 

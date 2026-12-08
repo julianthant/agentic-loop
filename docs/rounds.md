@@ -67,12 +67,23 @@ requests. The mail asks the coder to run `take` again and use the resource only 
 that reports it granted. `take` refuses while the loop is paused or the ticket is
 closed or on hold, leaving a pending grant intact. The loop restarts a dead coder
 with a pending grant even if its ticket is queued for another resource, and the
-grant follows the replacement. Repeating a take or release is safe. A release by
+grant follows the replacement until the exit is confirmed. Repeating a take or release is safe. A release by
 any other coder is refused.
 
 Custody belongs to the ticket. A replacement coder inherits what its ticket holds and
 is told by mail, and keeps its place in the queue by running `take` again. Ending the
 coder lease, including `fleet done`, frees what the ticket holds and leaves its queues.
+So does a confirmed exit of the coder's process: the next loop check drops its holds and
+queue entries, mails the next holder and restarts the coder, which runs `take` again.
+
+The orchestrator can change a queue from the project checkout (or with `--project`);
+coders and reviewers are refused. `fleet custody order <resource> <issue>...` puts the
+named waiters first in that order, keeps the others in their order behind them and leaves
+the holder in place. `fleet custody release <resource> --issue <n>` frees the resource
+for a holder that cannot release it.
+
+A hold older than the resource's `max_minutes` (default 60) raises one Needs a decision
+flag that names the holder. Fleet leaves the resource held.
 
 `GET /api/custody?repo=<owner/name>` lists each resource with its host, holder, the
 time it was taken and the queue in order. A resource removed from `fleet.toml` while

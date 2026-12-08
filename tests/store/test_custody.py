@@ -57,3 +57,28 @@ class CustodyStoreTest(TestCase):
         self.assertEqual(self.line(), (1, [3]))
         self.store.delete_lease(1, "coder")
         self.assertEqual(self.line(), (3, []))
+
+    def test_reorder_moves_named_waiters_first_without_displacing_the_holder(self):
+        self.owners[4] = self.lease(4)
+        for issue in (1, 2, 3, 4):
+            self.take(issue)
+        custody.reorder(self.store, "window", [4, 1])
+        self.assertEqual(self.line(), (1, [4, 2, 3]))
+        self.release(1)
+        self.assertEqual(self.line(), (4, [2, 3]))
+
+    def test_reorder_refuses_a_ticket_outside_the_line_and_changes_nothing(self):
+        for issue in (1, 2):
+            self.take(issue)
+        with self.assertRaises(custody.NotHolder):
+            custody.reorder(self.store, "window", [2, 3])
+        self.assertEqual(self.line(), (1, [2]))
+
+    def test_forced_release_frees_only_the_holder_and_repeats_safely(self):
+        for issue in (1, 2, 3):
+            self.take(issue)
+        with self.assertRaises(custody.NotHolder):
+            custody.force_release(self.store, "window", 2)
+        custody.force_release(self.store, "window", 1)
+        custody.force_release(self.store, "window", 1)
+        self.assertEqual(self.line(), (2, [3]))

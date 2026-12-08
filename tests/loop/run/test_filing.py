@@ -355,26 +355,34 @@ class FilingTest(FilingFixture):
         first, second = (ticket_lines(bug["body"])["Branch"] for bug in self.gh.created)
         self.assertNotEqual(first, second)
 
-    def test_a_large_shared_cause_stays_within_github_limits(self):
+    def test_a_large_shared_cause_lists_every_file_within_github_limits(self):
         paths = [f"tests/large/test_{number:04d}_{'x' * 38}.py" for number in range(1101)]
         sha = self.commit_files(paths)
-        red = [{"path": path, "error": "boom"} for path in paths]
-        self.record(sha, red)
+        flaky = set(paths[1000:])
+        red = [{"path": path, "error": "boom"} for path in paths] + [{"path": "tests/test_a.py", "error": "other"}]
+        self.record(sha, red, retry={row["path"]: None if row["path"] in flaky else row["error"] for row in red})
         self.gh.lose_create = True
         with self.assertRaises(GitHubError):
             self.file()
         self.file()
-        self.assertEqual(len(self.gh.created), 1)
+        self.assertEqual(len(self.gh.created), 2)
         self.assertIn("more files", ticket_lines(self.gh.created[0]["body"])["Owned paths"])
-        self.assertEqual({bug["path"] for bug in bug_tickets(self.database)}, set(paths))
-        self.assertEqual({bug["stage"] for bug in bug_tickets(self.database)}, {"complete"})
+        self.assertEqual(len(bug_tickets(self.database)), 1102)
+        group = self.listed("All 1101 files of this Bug.")
+        for path in paths:
+            outcome = "flaky, first run: fail, rerun: pass" if path in flaky else "first run: fail, rerun: fail"
+            self.assertIn(f"- `{path}`: {outcome}", group)
+        self.assertIn("Suspect merges after last green unknown", group)
+        self.assertNotIn("tests/test_a.py", group)
         self.record(self.LATER, red)
-        self.record(self.MERGE, [], passed=paths)
+        self.record(self.MERGE, [], passed=[row["path"] for row in red])
         self.file()
-        self.assertEqual(len(self.gh.comments()), 2)
+        fixed = self.listed(f"fixed at {self.MERGE}")
+        for path in paths:
+            self.assertIn(f"- `{path}`", fixed)
+        self.assertNotIn("tests/test_a.py", fixed)
         for _, body in self.gh.comments():
             self.assertLessEqual(len(body), 65536)
-            self.assertIn("more files", body)
         self.assertEqual(unfiled_runs(self.database), [])
 
     def test_the_configured_milestone_title_keeps_its_spacing(self):

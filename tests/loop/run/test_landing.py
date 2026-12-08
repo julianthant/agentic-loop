@@ -38,6 +38,7 @@ class LandingCase(ReviewCase):
         self.enterContext(patch("fleet.github.client.GitHub.graphql", side_effect=self.github_query))
         self.enterContext(patch("fleet.github.client.GitHub.rest", side_effect=self.github_rest))
         self.remote_head.side_effect = lambda repo, branch: self.remote_sha(branch)
+        self.tracking.jobs = lambda repo, run_id: [{"name": "checks", "status": "completed", "conclusion": "failure"}]
 
     def command(self, *args, path=None):
         code, output = git(path or self.worktree, *args)
@@ -68,7 +69,7 @@ class LandingCase(ReviewCase):
             self.check()
 
     def draft(self, merge_state):
-        self.pr = {"number": 16, "id": "PR_16", "isDraft": True, "body": "Existing draft",
+        self.pr = {"number": 16, "id": "PR_16", "isDraft": True, "title": "Existing title", "body": "Existing draft",
                    "headRefName": BRANCH, "baseRefName": "main", "autoMergeRequest": None,
                    "headRepository": {"nameWithOwner": REPO}, "mergeStateStatus": merge_state}
 
@@ -83,11 +84,12 @@ class LandingCase(ReviewCase):
         self.writes.append((method, path, fields))
         if method == "POST":
             self.created += 1
-            self.pr = {"number": 16, "id": "PR_16", "isDraft": fields["draft"], "body": fields["body"],
+            self.pr = {"number": 16, "id": "PR_16", "isDraft": fields["draft"],
+                       "title": fields["title"], "body": fields["body"],
                        "headRefName": BRANCH, "baseRefName": "main", "autoMergeRequest": None,
                        "headRepository": {"nameWithOwner": REPO}}
         else:
-            self.pr["body"] = fields["body"]
+            self.pr.update(fields)
         return self.pr
 
     def conflict(self):
@@ -316,7 +318,8 @@ class LandingTest(LandingCase):
     def test_required_check_failure_holds_ready_and_starts_a_coder_even_with_green_workflow(self):
         self.approve()
         self.runs(run(self.remote_sha(), conclusion="success"))
-        payload = b'[{"bucket":"fail","name":"required check","link":"https://github.test/check"}]'
+        payload = (b'[{"bucket":"fail","name":"required check","link":"https://github.test/check"},'
+                   b'{"bucket":"fail","name":"PR metadata","link":"https://github.test/metadata"}]')
         with patch("fleet.github.landing.gh", return_value=SimpleNamespace(returncode=0, stdout=payload, stderr=b"")) as gh:
             for _ in range(4):
                 self.check()

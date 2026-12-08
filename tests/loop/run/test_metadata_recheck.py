@@ -2,6 +2,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from fleet.loop.run.rounds import failure_record
 from fleet.store import open_project
 
 from .support import REPO
@@ -64,6 +65,13 @@ class MetadataRecheckTest(LandingCase):
         head = self.remote_sha()
         self.runs(run(head, conclusion=conclusion, number=102))
         self.required = list(required)
+        # Reconstruct a round opened by the old loop for same-head handback coverage.
+        state = self.ticket()
+        evidence = {"run": [102, 1]} if conclusion == "failure" else {
+            "checks": [[row["name"], row["bucket"] == "fail", row["completedAt"]] for row in required]}
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.settle_landing(state, "landing_retry", notes="Previous landing failure.",
+                                                 failure=failure_record(state, "main", [16], **evidence)))
         self.polls(4)
         return head, self.owner()
 
@@ -121,13 +129,22 @@ class MetadataRecheckTest(LandingCase):
         self.check()
         self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
 
-    def test_a_new_metadata_failure_after_the_recheck_spends_a_retry(self):
+    def test_a_new_metadata_failure_after_the_recheck_waits_without_spending_a_retry(self):
         head, owner = self.landing_failure(check())
         self.edit()
         self.push(head, owner=owner)
         self.required = [check(at=PASSED_AT)]
         self.polls(4)
-        self.assertEqual((self.ticket().state, self.ticket().ci_rounds, len(self.leases())), ("coding", 2, 1))
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds, len(self.leases())), ("landing", 1, 0))
+
+    def test_metadata_only_workflow_failure_stays_in_landing(self):
+        self.approve()
+        head = self.remote_sha()
+        self.runs(run(head, number=102))
+        self.tracking.jobs = lambda repo, run_id: [
+            {"name": "PR metadata", "status": "completed", "conclusion": "failure"}]
+        self.polls(4)
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds, self.coders()), ("landing", 0, []))
 
     def test_red_landing_run_is_ignored_until_a_fresh_run_appears(self):
         head, owner = self.landing_failure(conclusion="failure")

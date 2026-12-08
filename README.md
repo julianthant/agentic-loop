@@ -201,6 +201,10 @@ planner start for the same issue, or audit or ticket check on the same UTC day, 
 
 ## Loop decisions
 
+Before landing CI, the loop writes the saved `pr-body.md` with the closing line to the draft PR.
+An optional first line of `Title: ...` supplies a title. A PR edit triggers the metadata recheck on
+projects that listen for it. A metadata-only failure keeps the round in landing.
+
 `fleet.loop.decide.decide(tickets, leases, now)` returns one check's actions without running them.
 The loop starts an open Task or Bug in Todo with a milestone, no open blocker, no live lease and
 no over-ceiling file shared with a live ticket. Both the loop and `fleet start` skip other issue types.

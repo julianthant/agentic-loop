@@ -10,7 +10,7 @@ from fleet.github.tickets import task_branch_problem
 from fleet.store.authors import COMMIT
 
 PULL_FIELDS = """
-    id number state isDraft body lastEditedAt headRefOid headRefName baseRefName
+    id number state isDraft title body lastEditedAt headRefOid headRefName baseRefName
     autoMergeRequest { enabledAt }
     headRepository { nameWithOwner }
 """
@@ -144,10 +144,10 @@ class LandingPulls:
             if not receipt["convertPullRequestToDraft"]["pullRequest"]["isDraft"]:
                 raise GitHubError("GitHub did not confirm the ticket draft")
 
-    def create(self, title, issue):
+    def create(self, title, body):
         return self.github.rest("POST", f"repos/{self.repo}/pulls",
                                 {"head": self.branch, "base": self.base, "title": title,
-                                 "draft": True, "body": f"Refs #{issue}"})["number"]
+                                 "draft": True, "body": body})["number"]
 
     def required_checks(self, pull):
         result = gh(["pr", "checks", str(pull["number"]), "--repo", self.repo,
@@ -165,20 +165,18 @@ class LandingPulls:
             raise GitHubError(f"could not read required checks: {stderr or error}") from error
         return any(row["bucket"] == "pending" for row in rows), rows
 
-    def enable(self, pull, head, body):
+    def enable(self, pull, head):
         if pull["headRefOid"] != head:
             raise GitHubError("pull request head changed before enabling landing")
         number = pull["number"]
         if pull["autoMergeRequest"]:
             return
-        if pull["body"] != body:
-            self.rewrite(number, body)
         if pull["isDraft"]:
             self.cli("ready", number)
         self.cli("merge", number, "--auto", "--merge", "--match-head-commit", head)
 
-    def rewrite(self, number, body):
-        self.github.rest("PATCH", f"repos/{self.repo}/pulls/{number}", {"body": body})
+    def rewrite(self, number, title, body):
+        self.github.rest("PATCH", f"repos/{self.repo}/pulls/{number}", {"title": title, "body": body})
 
     def cli(self, verb, number, *args):
         result = gh(["pr", verb, str(number), "--repo", self.repo, *args], None)

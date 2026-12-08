@@ -23,18 +23,17 @@ def exemptions(loop, prepared, now):
 
 def wake(loop, project, store, tickets, now):
     leases = {lease.issue: lease for lease in store.list_leases() if lease.role == "coder"}
+    waiting = custody.waiting(store)
+    recovering = {row["issue"] for row in waiting if row["state"] == "held"
+                  and (lease := leases.get(row["issue"])) is not None and gone(lease, now)}
     exempt = set()
-    for row in custody.waiting(store):
+    for row in waiting:
         lease, ticket = leases.get(row["issue"]), tickets.get(row["issue"])
-        if lease is None or ticket is None or not ticket.open or held_or_nonwork(ticket):
-            continue
-        if row["state"] == "queued":
-            exempt.add(lease.session.dispatch)
-            continue
-        if gone(lease, now):
+        if lease is None or row["issue"] in recovering or ticket is None or not ticket.open or held_or_nonwork(ticket):
             continue
         exempt.add(lease.session.dispatch)
-        if not loop.paused and lease.session.host in loop.orcas and lease.session.host not in loop._down():
+        if (row["state"] == "held" and not loop.paused
+                and lease.session.host in loop.orcas and lease.session.host not in loop._down()):
             loop.jobs.submit((project.repository, "custody", row["seq"], *lease.session.worker_identity),
                              partial(_mail, loop, project, row, lease.session))
     return exempt

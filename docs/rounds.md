@@ -64,9 +64,11 @@ ticket's coder no automated prompt and does not restart it, except to deliver an
 operator's answer. `fleet custody release <resource>` passes the resource
 to the next ticket in line, and the loop mails that session in the check the release
 requests. The mail asks the coder to run `take` again and use the resource only once
-that reports it granted. A paused loop keeps the grant pending until it resumes. A
-promoted ticket that is closed, on hold, or whose session is observed dead is not
-mailed; a dead session is restarted and the grant follows the replacement. Repeating a take or release is safe. A release by any other coder is refused.
+that reports it granted. `take` refuses while the loop is paused or the ticket is
+closed or on hold, leaving a pending grant intact. The loop restarts a dead coder
+with a pending grant even if its ticket is queued for another resource, and the
+grant follows the replacement. Repeating a take or release is safe. A release by
+any other coder is refused.
 
 Custody belongs to the ticket. A replacement coder inherits what its ticket holds and
 is told by mail, and keeps its place in the queue by running `take` again. Ending the

@@ -72,9 +72,10 @@ def waiting(store):
 
 
 def parked(store, issue, *, exited):
-    pending = "" if exited else " OR state = 'held' AND told = 0"
-    return store._connection.execute(
-        f"SELECT 1 FROM custody WHERE issue = ? AND (state = 'queued'{pending})", (issue,)).fetchone() is not None
+    row = store._connection.execute(
+        "SELECT state FROM custody WHERE issue = ? AND (state = 'queued' OR state = 'held' AND told = 0) "
+        "ORDER BY (state = 'held') DESC LIMIT 1", (issue,)).fetchone()
+    return row is not None and (not exited or row["state"] == "queued")
 
 
 def involved(store, resource, issue):

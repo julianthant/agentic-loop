@@ -96,6 +96,13 @@ class CustodyHTTPTest(TestCase):
         self.promote()
         self.tracking.accounts.record_check("loop", {"checked_at": 1.0, "paused": True})
         self.assert_take_refused_with_pending_grant()
+        self.tracking.accounts.record_check("loop", {"checked_at": 2.0, "paused": False})
+        self.assertTrue(self.request(8)[1]["granted"])
+
+    def test_configured_pause_refuses_confirmation_before_the_next_loop_check(self):
+        self.promote()
+        (self.database.parent.parent / "config.toml").write_text("[loop]\npaused = true\n")
+        self.assert_take_refused_with_pending_grant()
 
     def test_closed_ticket_cannot_confirm_its_pending_grant(self):
         self.promote()

@@ -1,4 +1,7 @@
+from fleet.config.machine import load_machine
 from fleet.config.project import ConfigError, load_project
+from fleet.loop.decide import held_or_nonwork
+from fleet.loop.run.inputs import read_ticket
 from fleet.store import LeaseNotFound, SessionMismatch, custody, open_project
 
 from .leases import OWNER_FIELDS, require_text
@@ -37,7 +40,9 @@ def write_custody(tracking, repo, issue, body):
     try:
         with open_project(project.database) as store:
             if action == "take":
-                return custody.take(store, resource, issue, acquire=resource in named, **owner)
+                with tracking.cards.lock_for(repo, issue):
+                    _check_take(tracking, repo, issue)
+                    return custody.take(store, resource, issue, acquire=resource in named, **owner)
             custody.release(store, resource, issue, **owner)
     except LeaseNotFound as error:
         raise APIError(404, "Unknown coder lease") from error
@@ -46,6 +51,23 @@ def write_custody(tracking, repo, issue, body):
     if tracking.accounts is not None:
         tracking.accounts.request_check("loop", follow_up=True)
     return {"released": True}
+
+
+def _check_take(tracking, repo, issue):
+    sample = tracking.issue(repo, issue, comments=False, fresh=True)
+    row = sample.get("data")
+    if sample.get("stale") or not isinstance(row, dict):
+        raise APIError(503, "Ticket state unavailable")
+    ticket, _ = read_ticket(row)
+    if not ticket.open or held_or_nonwork(ticket):
+        raise APIError(409, "The ticket must be open and eligible to take custody")
+    try:
+        configured_pause = load_machine()["paused"]
+    except ConfigError as error:
+        raise APIError(503, "Machine configuration unavailable") from error
+    loop_result = tracking.check_state("loop")["result"] or {}
+    if configured_pause or loop_result.get("paused"):
+        raise APIError(409, "The Fleet loop is paused")
 
 
 def _involved(project, resource, issue):

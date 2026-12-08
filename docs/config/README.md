@@ -55,6 +55,9 @@ defaults to zero. Restart tracking after changing it. Use `fleet test-slot take 
 before running WSL checks and `fleet test-slot release` when they stop. When the slots are
 full, run the checks in CI.
 
+The [full-suite runner](../rounds.md#full-suite-runner) uses the same table: set
+`environment` to the paired Orca environment of the WSL host.
+
 Fleet reads `orca account list` on every configured host at each seat choice (`fleet start`,
 `restart`, `reroute`, `review`, `plan`, `handoff` and each loop check) and picks from that reading;
 there is no periodic checker. The last reading is kept in `accounts.sqlite3` in the machine

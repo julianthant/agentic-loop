@@ -1,5 +1,3 @@
-"""Reads a project's committed fleet.toml."""
-
 import tomllib
 from pathlib import Path, PureWindowsPath
 
@@ -28,7 +26,6 @@ def read_toml(path):
 
 
 def load_project(root, *, known_hosts=None):
-    """Return the validated fleet.toml at root; a relative host checkout is relative to that host's home."""
     path = root / "fleet.toml"
     if not path.is_file():
         raise ConfigError(f"{path}: missing")
@@ -59,4 +56,19 @@ def load_project(root, *, known_hosts=None):
     if work_dir is not None and (not isinstance(work_dir, str) or not work_dir or Path(work_dir).is_absolute()
                                  or ".." in Path(work_dir).parts):
         raise ConfigError(f"{path}: 'work_dir' must be a folder inside the project")
+    _check_full_suite(path, config)
     return config
+
+
+def _check_full_suite(path, config):
+    if "full_suite" not in config:
+        return
+    suite = config["full_suite"]
+    command = suite.get("command") if isinstance(suite, dict) else None
+    if not isinstance(command, list) or not command or not all(isinstance(part, str) and part for part in command):
+        raise ConfigError(f"{path}: 'full_suite.command' must be a non-empty list of strings")
+    minutes = suite.get("timeout_minutes", 60)
+    if type(minutes) is not int or minutes < 1:
+        raise ConfigError(f"{path}: 'full_suite.timeout_minutes' must be a positive integer")
+    if "wsl" not in config["hosts"]:
+        raise ConfigError(f"{path}: 'full_suite' needs 'hosts.wsl.checkout'")

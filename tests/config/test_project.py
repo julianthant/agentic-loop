@@ -57,6 +57,18 @@ class ProjectConfigTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "landing_allow_paths"):
                 self.load(f"landing_allow_paths = {bad}\n" + EXAMPLE)
 
+    def test_full_suite_needs_a_command_a_limit_and_the_runner_checkout(self):
+        wsl = '\n[hosts.wsl]\ncheckout = "app"\n'
+        table = '\n[full_suite]\ncommand = ["run"]\n'
+        self.assertEqual(self.load(EXAMPLE + wsl + table)["full_suite"], {"command": ["run"]})
+        for bad, key in ((table.replace('["run"]', '"run"'), "full_suite.command"),
+                         (table.replace('["run"]', "[]"), "full_suite.command"),
+                         (table + "timeout_minutes = 0\n", "full_suite.timeout_minutes")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, key):
+                self.load(EXAMPLE + wsl + bad)
+        with self.assertRaisesRegex(ConfigError, "hosts.wsl.checkout"):
+            self.load(EXAMPLE + table)
+
     def test_missing_file_is_refused(self):
         with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(ConfigError, "missing"):
             load_project(Path(folder))

@@ -146,6 +146,9 @@ def load_machine(environ=os.environ):
             cap = target.get("test_slots", 0) if isinstance(target, dict) else None
             if type(cap) is not int or cap < 0:
                 raise ConfigError(f"{path}: '{key}.test_slots' must be a nonnegative integer")
+            environment = target.get("environment", "unset")
+            if not isinstance(environment, str) or not environment.strip() or not environment.isprintable():
+                raise ConfigError(f"{path}: '{key}.environment' must name a paired Orca environment")
             continue
         environment = target.get("environment") if isinstance(target, dict) else None
         if (not isinstance(environment, str) or not environment.isprintable() or environment != environment.strip()

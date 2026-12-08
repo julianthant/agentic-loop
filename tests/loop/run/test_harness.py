@@ -3,9 +3,10 @@ from dataclasses import replace
 
 from fleet.loop.run import Loop
 from fleet.loop.run.harness import HUNG_PROMPT
-from fleet.store import open_project
+from fleet.store import LeaseSession, events, open_project
 
-from .support import MACHINE, LoopCase, quiet_pull
+from .support import MACHINE, REPO, ROUTE, LoopCase, quiet_pull
+from .test_rounds import RoundCase, run
 
 
 def shown(clock, verdict="live", activity="working", output_ago=20):
@@ -122,6 +123,22 @@ class HarnessLivenessTest(LoopCase):
         [lease] = self.leases()
         self.assertEqual(lease.restarts, 1)
         self.assertEqual(lease.harness, {"managed": True})
+
+
+class ExitedLeaseRoundTest(RoundCase):
+    def test_an_exited_coder_lease_on_a_handed_off_round_is_removed_and_ci_goes_on(self):
+        self.push()
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.open_lease(1, "coder", repository=REPO, stage="Coding",
+                             session=LeaseSession("ctx_dup", "term_dup", "mac", "acct-mac", ROUTE, "normal"))
+        events.confirm_exit(self.project.database, "ctx_dup", self.clock.now)
+        self.runs(run(conclusion="success"))
+        self.check()
+        self.assertEqual((self.ticket().state, self.leases()), ("ci_pending", []))
+        self.check()
+        self.assertNotEqual(self.ticket().state, "ci_pending")
+        self.assertEqual([lease for lease in self.leases() if lease.role == "coder"], [])
+        self.assertEqual([call for call in self.starts() if "coder" in call.get("title", "")], [])
 
 
 if __name__ == "__main__":

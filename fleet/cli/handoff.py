@@ -9,6 +9,7 @@ from fleet.accounts.usage import check_accounts
 from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
+from fleet.loop.mail.registration import register
 from fleet.loop.run.actions import AccountHeld, Seat, launch_with_base, saved_seat, seat_full, worktree_head
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
@@ -22,8 +23,10 @@ from fleet.store.events import by_hand
 
 def add_parser(verbs):
     parser = verbs.add_parser("handoff", help="hand this session's ticket or the orchestrator to a new session")
-    parser.add_argument("--file", type=Path, required=True, help="the handoff this session wrote")
-    parser.add_argument("--orchestrator", action="store_true", help="hand off the orchestrator")
+    parser.add_argument("--file", type=Path, help="the handoff this session wrote")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--orchestrator", action="store_true", help="hand off the orchestrator")
+    mode.add_argument("--register-orchestrator", action="store_true", help="register this session for orchestrator mail")
     parser.add_argument("--issue", type=_issue_number, default=os.environ.get("FLEET_ISSUE") or None)
     parser.add_argument("--role", type=_role, default=os.environ.get("FLEET_ROLE") or None)
     parser.add_argument("--dispatch", default=os.environ.get("FLEET_DISPATCH_ID") or None,
@@ -36,6 +39,13 @@ def add_parser(verbs):
 
 
 def run(args, c):
+    if args.register_orchestrator:
+        if not args.terminal or not c.orca().terminal_alive(args.terminal):
+            raise Refused("use a live orchestrator terminal via ORCA_TERMINAL_HANDLE or --from")
+        register(c.accounts, args.terminal)
+        return {"role": "orchestrator", "terminal": args.terminal}
+    if args.file is None:
+        raise Refused("a handoff needs --file")
     handoff = args.file.read_text(encoding="utf-8")
     if args.orchestrator:
         return orchestrator(c, args.file.resolve(), args.terminal)
@@ -155,5 +165,6 @@ def orchestrator(c, path, old_terminal):
     orca = c.orca()
     handle = orca.open_terminal(worktree=c.project.hosts[c.host], title="orchestrator",
                                 command=shlex.join([agent, *flags[agent], prompt]))
+    register(c.accounts, handle)
     orca.call("terminal", "close", "--terminal", old_terminal, "--tab")
     return {"role": "orchestrator", "route": c.machine["roles"]["orchestrator"], "terminal": handle}

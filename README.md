@@ -110,7 +110,7 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
 - `fleet verdict PUSH|FIX --body-file <file>` records a loop-started review. The loop publishes the result, retires the reviewer and routes the next round
   ([coding rounds](docs/rounds.md)). A coder-started reviewer publishes its result, reports to its coder and releases its lease. `fleet verdict DIAGNOSIS --round <k> --body-file <file>`
   posts `Diagnosis: round <k>` with the cause, fix plan and tests that must fail first. The advisor uses
-  the round from its request. Fleet tells the coder once per round and keeps the advisor lease for follow-ups.
+  the round from its request. Fleet tells the coder once per round with a handoff message that wakes it, and keeps the advisor lease for follow-ups. Fleet records one delivery per ticket and round and sends it on the coder lease's host. If no coder can be reached, the command exits 0 and the loop sends it to the ticket's current coder, including one bound later.
 - Legacy coders can use `fleet close-spawned <n> [--all]` to close the ticket's recorded, done terminals by handle, on
   each terminal's original host. Only the current coder can run it. `--all` also closes live
   spawned sessions. The ledger follows the coder lease across session replacements.
@@ -275,12 +275,8 @@ Codex starts are serialized per Orca host. Fleet holds the selected account thro
 startup and stops a Codex dispatch that is still waiting for readiness when its
 startup budget expires, before restoring the previous selection.
 
-CI is the default for coder checks. To use WSL, set `test_slots` under `[hosts.wsl]`
-in the tracking machine's config. The cap defaults to zero. Before starting WSL checks,
-run `fleet test-slot take --host wsl` from the coder session. If it prints `waiting:`
-and exits 75, run the checks in CI. Run `fleet test-slot release` after the checks stop.
-Fleet also clears a reservation when its coder lease expires, finishes, or transfers to
-another session. The roadmap lists each holder's issue and reservation age.
+Coders and reviewers run task tests, typecheck and lint in GitHub task CI only.
+WSL runs the dedicated [full-suite runner](docs/rounds.md#full-suite-runner).
 
 In machine config, map each remote project or account host key to its saved Orca environment
 name. For example, project `[hosts.build]` and account `hosts = ["build"]` use this machine entry:

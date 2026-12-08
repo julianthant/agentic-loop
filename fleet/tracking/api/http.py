@@ -1,5 +1,3 @@
-"""Standard-library HTTP service for the tracking API."""
-
 import json
 import re
 from shutil import copyfileobj
@@ -23,6 +21,7 @@ from .custody import read_custody, write_custody
 from .events import Observer
 from .holds import card_arguments, write_field
 from .leases import write_lease
+from .runner import BODY_LIMIT, read_runner, write_runner
 from .state import APIError
 from .test_slots import write_test_slot
 
@@ -30,7 +29,7 @@ JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
 PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", "ci-errors", "artifact", "custody", *JOB_READS}
 QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha", "cursor"},
            "artifacts": {"repo", "number", "name"}, "events": {"repo", "since", "limit"},
-           "issues": {"repo", "number", "fresh"}, "runs": {"repo", "sha"}}
+           "issues": {"repo", "number", "fresh"}, "runs": {"repo", "sha"}, "runner": {"repo", "sha", "run", "log", "state"}}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slots"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
 
@@ -139,13 +138,13 @@ def make_server(address, tracking, *, token=None, host_names=()):
         def do_POST(self):
             self.dispatch(self.write)
 
-        def body(self):
+        def body(self, limit=65536):
             lengths = self.headers.get_all("Content-Length", [])
             if (self.headers.get_content_type() != "application/json"
                     or self.headers.get("Transfer-Encoding") or len(lengths) != 1
                     or not re.fullmatch(r"[1-9][0-9]{0,5}", lengths[0])
-                    or int(lengths[0]) > 65536):
-                raise APIError(400, "Expected a JSON object of at most 64 KiB")
+                    or int(lengths[0]) > limit):
+                raise APIError(400, f"Expected a JSON object of at most {limit} bytes")
             try:
                 body = json.loads(self.rfile.read(int(lengths[0])), parse_constant=invalid_constant,
                                   parse_float=finite_float, object_pairs_hook=unique_fields)
@@ -168,6 +167,10 @@ def make_server(address, tracking, *, token=None, host_names=()):
                         raise APIError(400, "Expected an empty force-check body")
                     return self.send_json(tracking.write_check(kind), 202)
                 return self.send_json(tracking.write_check(kind, check_result(kind, body)))
+            if route == "runner":
+                if not repo or params:
+                    raise APIError(400, "Expected repo")
+                return self.send_json(write_runner(tracking, repo, self.body(BODY_LIMIT)))
             if route not in {"cards", "leases", "test-slots", "custody"}:
                 raise APIError(404, "Unknown route")
             if not repo:
@@ -223,6 +226,10 @@ def make_server(address, tracking, *, token=None, host_names=()):
                 return self.send_json(tracking.event_page(repo, since and int(since), limit))
             if route == "events":
                 return self.stream()
+            if route == "runner":
+                if not repo:
+                    raise APIError(400, "Expected repo")
+                return self.send_json(read_runner(tracking, repo, params))
             if route == "artifact" and repo:
                 tracking.project(repo)
                 try:

@@ -9,7 +9,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, custody_wake, log as decision_log, parking, reviews, rounds, tells
+from fleet.loop.run import actions, custody_wake, full_suite, landing, log as decision_log, parking, reviews, rounds, tells
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
@@ -20,7 +20,7 @@ from fleet.loop.run.harness import observations, ping_host
 from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.pulls import MainPulls
-from fleet.loop.run.questions import admit, mail_job, relay_late_answers, waiting_sessions
+from fleet.loop.run.questions import admit, mail_job, relay_late_answers, restart_mail_flags, waiting_sessions
 from fleet.loop.run.release import release
 from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import coders, seatable
@@ -58,8 +58,8 @@ class Loop:
         self.hosts_down = set()
         self._hosts_lock = Lock()
         self.next_check_at, self._tried_request = 0, 0
-        self._sweeps = {}
-        self._released, self._closed_pending = [], {}
+        self._released, self._closed_pending, self._sweeps = [], {}, {}
+        self.full_suite = full_suite.FullSuite(self)
         self._results_lock, self._seat_lock = Lock(), Lock()
         self._in_flight, self._live, self._seats = {}, (), None
         self._moves, self._last_calls, self._blocker_samples = {}, set(), {}
@@ -143,7 +143,7 @@ class Loop:
             records.extend(self._released)
             self._released = []
         for project in self.projects:
-            records.extend(self.pulls.check(project))
+            records += self.pulls.check(project) + self.full_suite.check(project)
         prepared = []
         for project in self.projects:
             if project.repository not in project_leases:
@@ -160,7 +160,8 @@ class Loop:
             switching[project.repository] = {record["issue"] for record in switches}
             records += switches
         accounts = configured_usage(self.accounts, self.machine, now=now)
-        decisions = list(model_drift((lease for leases in project_leases.values() for lease in leases), now))
+        decisions = list(model_drift(self._live, now))
+        decisions.extend(restart_mail_flags(self.accounts.path, self._live))
         for project, rows in prepared:
             work, flags = self._check_project(project, rows, project_leases[project.repository], seats, accounts,
                                                  switching[project.repository], moves, last_calls, now, snapshots)
@@ -253,11 +254,10 @@ class Loop:
                   and (lease.issue not in states or states[lease.issue].state == "coding")]
         pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now, *self._reviewer_answers.get(
             project.repository, ((), ())), evidence=rounds.blocker_states(self, project.repository, states, snapshots))
-        round_flags += self.custody_flags.get(project.repository, [])
+        round_flags += landing.flags(self, project, pending) + self.custody_flags.get(project.repository, [])
         try:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
-                                   self.orcas if not self.paused else {}, self.progress_window, self._admit)
-            flags += round_flags
+                                   self.orcas if not self.paused else {}, self.progress_window, self._admit) + round_flags
             publish_backstop(self.accounts, project.repository, flags)
         except (StoreError, AccountsStoreError) as error:
             self.log(f"fleet loop: {project.repository}: {error}")

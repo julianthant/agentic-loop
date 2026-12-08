@@ -89,7 +89,9 @@ flag that names the holder. Fleet leaves the resource held.
 `GET /api/custody?repo=<owner/name>` lists each resource with its host, holder, the
 time it was taken and the queue in order. A resource removed from `fleet.toml` while
 held or queued stays listed as `retired`: its holder can confirm and release it, its
-queue drains, and no new take is accepted.
+queue drains, and no new take is accepted. The roadmap page shows the same list as a
+Custody panel, absent for a project with no resources, and marks a hold older than two
+hours the way it marks a Needs a decision item.
 
 ## Loop-routed review
 
@@ -172,6 +174,119 @@ after `PR metadata` passes later than the last body edit.
 After a merge, the loop completes the card and removes the ticket's recorded
 terminals, advisor checkout, Orca worktrees and branches. Failed removals stay
 in the project database for a retry. `fleet cleanup` reads the same records.
+
+## Full-suite runner
+
+A project opts in with `[full_suite]` in `fleet.toml`: `command` (a list of
+arguments), `timeout_minutes` (default 60) and `[hosts.wsl]` `checkout`. The
+machine config names the paired remote host with `hosts.wsl.environment`. A project
+without the table gets no runs. The run is not a required check and blocks nothing.
+
+When the `base_branch` head differs from the last recorded run, the loop starts a
+run in the WSL checkout. The checkout is dedicated to the runner: Fleet fetches
+`origin`, detaches at the requested commit, checks for local changes, and runs the
+command there. A dirty checkout records `not run` and keeps the local changes,
+including ignored files that would be overwritten by checkout.
+Each project runs one at a time, off the loop thread. Heads that arrive during a run are skipped and
+only the newest is run next. A paused loop starts and collects nothing.
+
+Command contract:
+
+- Fleet appends `--sha <full-sha>` and sets `FLEET_RESULT_FILE`.
+- Exit 0 is green, 1 is red files and any other code is could-not-run.
+- The command writes one JSON object to `FLEET_RESULT_FILE`, listing each file:
+  `{"files": [{"path": "...", "status": "pass" | "fail", "error": "first error or null"}]}`.
+  Fleet validates every row, including passing files. When a path appears more than once,
+  a failure takes precedence and Fleet keeps the first failing row's error. Other keys are ignored.
+  Invalid results and exit codes that disagree with the file are could-not-run.
+
+Tracking keeps the last 50 runs of a project: SHA, start, duration, `pass`, `fail`
+or `not run`, the reason, each red file with its first error and the log, saved
+under `roadmap/runner/`. A run is `not run` when the host is unreachable, the
+checkout is missing or cannot move to the head, or the time limit passes. It is
+not retried until the head changes. Tracking reserves the run ID before WSL can
+start the command. An expired reservation can collect a completed receipt but
+cannot start the command. If no receipt supplies a duration, an expired run records
+the elapsed time since reservation. A late receipt cannot add a second outcome.
+
+Tracking compares the initial file results with the settled failures from the latest
+completed suite run. A passing file that was red is newly green. A failure that was
+already confirmed or still red is still red. The other failures are newly red,
+including all failures on a project's first run. Flaky or unconfirmed failures
+can be newly red again. A missing file shows no recovery. A `not run` suite creates
+no groups and leaves the comparison base intact, even after the base ages out of the run list.
+
+When files are newly red, Fleet runs the same command once at the same SHA
+before publishing the comparison. For that invocation only, `FLEET_RERUN_FILES`
+points to a JSON array of the newly red paths. A command supporting file
+selection reads that file and reports a status for each requested path using
+the same result and exit-code contract. A command without file selection can
+ignore it and rerun the full suite once. Fleet uses only the requested files
+from that result.
+
+`GET /api/runner?repo=<owner/name>` returns each run's `comparison` with
+`base_sha`, `newly_red`, `still_red`, and `newly_green`. A newly red file
+contains the initial error and the rerun outcome. A second failure is
+`confirmed`, a pass is `flaky`, and a missing or unsuccessful rerun is
+`unconfirmed`. The entry records the first red SHA, the last observed green SHA,
+and the first-parent merge commits after the green SHA through the red SHA.
+An unknown green SHA or unavailable merge history is recorded as null. Runs
+recorded before comparison support and `not run` suites have a null comparison.
+Add `log=confirmation` to the runner API request to read the rerun log when available.
+
+`fleet runner log [--sha <sha> | --run <id>]` prints the full log. `fleet runner errors [--sha <sha>]`
+prints every red file with its full first error. Both default to the last recorded
+run and take `--repo`.
+
+### Automatic Bugs
+
+After each completed run, the loop files every confirmed or flaky newly red file
+as a Bug labelled `auto-filed`, through the same validation and creation path as
+`fleet ticket`. Fleet creates the label and checks that the issue carries it.
+Files share one Bug only when their first error is identical.
+`[full_suite]` `milestone` names the open milestone for these tickets and the
+optional `parent` names their parent issue, such as `"#12"`. A body that fails
+validation, including one with no milestone, files nothing and is logged.
+
+Only a normalized path of a file at the tested commit is filed. Paths with
+control characters, backticks, commas, angle brackets or backslashes are logged
+and skipped. Error text is never published. The Bug and its
+comments carry the recognized error types, the tracked module the error points at
+and a fingerprint, and the `fleet runner log --run <id>` command that reads the
+run log through `FLEET_API_URL` and `FLEET_API_TOKEN`. The Bug names the suspect merges, runs on the `normal` tier and stops
+when the file is green on a later run. A flaky Bug records both outcomes. Each
+file has a `Runner key:` line made from its path and original error.
+
+The project database records each Bug before it is created, and that record is
+the only proof that Fleet owns an issue. A labelled issue found on GitHub is
+never adopted. An open Bug in the record with the same key gets a comment instead
+of a second ticket. A create with a lost reply is recovered through its own
+record's marker, whether
+the issue is open or closed. If it was closed before that read, the loop logs the
+decision and files no second Bug for that run; a later newly red run files as for
+any closed Bug. If the label was removed before that read, it stays removed and
+the Bug is replaced like any unlabelled Bug. Each create has its own
+identity in that marker and in its branch name. An issue whose label is not yet
+confirmed is left out of `tickets`. A label removed from a Bug is not restored, and stray admission
+leaves an auto-filed issue alone until its record is complete.
+
+A filed Bug lists every file with its rerun outcome and suspect merges in full.
+When the merge list does not fit GitHub's size limit, the body names the last
+green SHA, the first red SHA, the merge count and the `git log` command that
+lists them all.
+A run in which one cause has more than 10 newly red files writes no ticket or
+comment and is logged; the circuit breaker's configured limit and its wake of the
+orchestrator are separate work. A body over GitHub's size limit is refused and
+logged. The milestone title is used exactly as configured.
+
+Each later run adds one comment to the open Bug of a still red file, and
+`fixed at <sha>` to the open Bug of a newly green file. The loop never closes a
+Bug. Pending filing work is kept when old runs are trimmed. Failed GitHub writes
+are retried, and later runs of the same files wait for them. A retry finds an
+issue or comment whose reply was lost, and confirms that a Bug is still open and
+labelled before using it. A run with pending work or an open Bug filed from it
+keeps its record and log. `/api/runner?repo=…&state=1` lists the
+open auto-filed issue numbers in `tickets`.
 
 ## Issues filed outside Fleet
 

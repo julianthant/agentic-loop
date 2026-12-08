@@ -4,13 +4,21 @@ from time import time
 from uuid import uuid4
 
 from fleet.loop.mail import QUESTION_TYPES, SUPERSEDES, check_mail, intake_mail, send_leased_mail, sender_of
+from fleet.loop.mail.registration import forget, registration
 from fleet.loop.run import custody_wake
-from fleet.loop.run.relays import RELAY_WAIT, relay_each, start_relays
+from fleet.loop.run.advisor import UNSENT, advisor_lock, receipted, relay_diagnosis
+from fleet.loop.run.relays import RELAY_WAIT, relay_each, start_relay, start_relays
 from fleet.orca import OrcaError
-from fleet.store import DecisionsStore, StoreError, custody, open_project
-from fleet.store.accounts import AccountsStoreError
+from fleet.store import Decision, DecisionsStore, StoreError, custody, open_project
+from fleet.store.accounts import AccountsStore, AccountsStoreError
+from fleet.store.diagnoses import pending_diagnoses
 
+RECOVERY_WAIT = 30.0
+UNKNOWN = "skipped: mail state could not be confirmed"
+INBOX_UNKNOWN = "skipped: inbox read could not be confirmed"
+SLOW = "skipped: the mail relay is still running"
 _ACTIVE = set()
+_SLOW_RELAYS, _SKIPS = {}, {}
 
 
 def cancel_replacement(database, request, accounts):
@@ -93,7 +101,7 @@ def _route_projects(orca, store, log, projects):
     return start_relays((str(store.path), "routing", uuid4()), works)
 
 
-def poll_mail(orca, path, log, projects, only=None):
+def poll_mail(orca, path, log, projects, only=None, *, recovery=False):
     store = DecisionsStore(path)
     try:
         durable = store.has_mail()
@@ -101,14 +109,7 @@ def poll_mail(orca, path, log, projects, only=None):
         log(f"fleet loop: mail read failed: {error}")
         return None
     if only is not None:
-        pending = start_relays((str(path), "targeted", uuid4()),
-                               {only: lambda: _project_mail(orca, store, log, projects[0], only) == set()}) if durable else None
-        read = intake_mail(orca, store, log)
-        if read is None:
-            return None
-        if pending and read == 0:
-            return pending(RELAY_WAIT)
-        return _project_mail(orca, store, log, projects[0], only)
+        return _seat_mail(orca, store, log, projects[0], only, durable, recovery)
     pending = _route_projects(orca, store, log, projects) if durable else None
     read = intake_mail(orca, store, log)
     if read or pending is None:
@@ -116,8 +117,119 @@ def poll_mail(orca, path, log, projects, only=None):
     pending(RELAY_WAIT)
 
 
+def _restart_inbox(orca, store, log, request=None):
+    read = intake_mail(orca, store, log, request)
+    if read is not None:
+        return read
+    try:
+        if request is None:
+            request, _, _ = store.custody()
+        if request is None:
+            return None
+        status = orca.mail_receipt(request)
+        if (status.get("state"), status.get("method")) != ("completed", "orchestration.check"):
+            return None
+        receipt = status.get("receipt") or {}
+        batch = receipt.get("messages")
+        if (not isinstance(batch, list) or receipt.get("count") != len(batch)
+                or not all(isinstance(message, dict) for message in batch)
+                or receipt.get("cancelled") or receipt.get("connectionLost") or receipt.get("timedOut")
+                or batch and receipt.get("deliveryAcknowledged") is not True):
+            return None
+        messages = []
+        for message in batch:
+            if message.get("id"):
+                messages.append(message)
+            else:
+                log(f"fleet loop: mail without an id ({message.get('type')} from {sender_of(message)}): dropped")
+        store.journal(request, messages)
+    except (OrcaError, AccountsStoreError) as error:
+        log(f"fleet loop: inbox receipt recovery failed: {error}")
+        return None
+    fresh = intake_mail(orca, store, log)
+    return None if fresh is None else fresh + len(batch)
+
+
+def _seat_mail(orca, store, log, project, seat, durable, recovery):
+    key = (str(store.path), seat)
+    pending = _SLOW_RELAYS.pop(key, None)
+    if pending is None and durable:
+        pending = start_relay((str(store.path), "targeted", uuid4(), seat),
+                              lambda: _project_mail(orca, store, log, project, seat) == set())
+    read = (_restart_inbox if recovery else intake_mail)(orca, store, log)
+    if read is None:
+        return INBOX_UNKNOWN
+    if read or pending is None:
+        return _project_mail(orca, store, log, project, seat)
+    clean = pending(RECOVERY_WAIT if recovery else RELAY_WAIT)
+    if clean is None:
+        _SLOW_RELAYS[key] = pending
+        return SLOW
+    return set() if clean else {seat}
+
+
+def _skipped(path, log, seat, lease, reason, now):
+    repository, issue, role = seat
+    dispatch = lease.session.dispatch
+    key = (str(path), seat)
+    previous = _SKIPS.get(key)
+    count = previous[2] + 1 if previous and previous[0] == dispatch else 1
+    at = previous[3] if count > 1 else now
+    _SKIPS[key] = (dispatch, reason, count, at)
+    limit = _skip_limit(reason)
+    if count >= limit:
+        cause = reason.removeprefix("skipped: ")
+        sender = _skip_sender(seat)
+        try:
+            DecisionsStore(path).sync_backstop(sender, [Decision(
+                f"{sender}:{role}:restart-mail-skips:{cause}", "stuck", sender,
+                f"#{issue} {role} restart skipped {limit} times in a row: {cause}",
+                f"https://github.com/{repository}/issues/{issue}", at)])
+        except AccountsStoreError as error:
+            log(f"fleet loop: {error}")
+    return reason
+
+
+def _mail_confirmed(path, log, seat):
+    _SKIPS.pop((str(path), seat), None)
+    try:
+        DecisionsStore(path).sync_backstop(_skip_sender(seat), [])
+    except AccountsStoreError as error:
+        log(f"fleet loop: {error}")
+
+
+def _skip_limit(reason):
+    return 3 if reason == SLOW else 2
+
+
+def restart_mail_flags(path, leases):
+    for lease in leases:
+        seat = (lease.repository, lease.issue, lease.role)
+        if skipped := _SKIPS.get((str(path), seat)):
+            dispatch, reason, count, at = skipped
+            if dispatch == lease.session.dispatch and count >= _skip_limit(reason):
+                yield {"repository": lease.repository, "issue": lease.issue, "tier": lease.session.tier,
+                       "condition": "restart-mail", "reason": reason.replace("skipped: ", "Restart blocked: ", 1),
+                       "at": at}
+
+
+def _skip_sender(seat):
+    repository, issue, _ = seat
+    return f"{repository}#{issue}"
+
+
 def mail_job(orca, path, log, projects):
-    return partial(poll_mail, orca, path, log, projects)
+    def check():
+        accounts = AccountsStore(path)
+        try:
+            record = registration(accounts)
+            if (terminal := record.get("terminal")) and not orca.terminal_alive(terminal):
+                forget(accounts, record)
+        except (OrcaError, AccountsStoreError) as error:
+            log(f"fleet loop: orchestrator check failed: {error}")
+        return poll_mail(orca, path, log, projects)
+
+    return check
 
 
 def _claim(project, lease, accounts, recovery, token, clock=time):
@@ -138,18 +250,19 @@ def _claim(project, lease, accounts, recovery, token, clock=time):
     return current, answered, aliases
 
 
-def _asking(orca, path, log, aliases, carried):
+def _asking(orca, path, log, aliases, carried, recovery):
     store = DecisionsStore(path)
     while True:
         request, questions, journal = store.custody()
         questions.extend((message["id"], sender_of(message)) for message in journal
                          if message.get("type") in QUESTION_TYPES)
         if any(sender in aliases and question not in carried for question, sender in questions):
-            return True
+            return "skipped: operator mail is pending or could not be checked"
         if request is None:
-            return False
-        if orca is None or intake_mail(orca, store, log, request) is None:
-            return True
+            return None
+        read = _restart_inbox if recovery else intake_mail
+        if orca is None or read(orca, store, log, request) is None:
+            return INBOX_UNKNOWN
 
 
 def _release(project, lease, accounts, log, token):
@@ -164,25 +277,35 @@ def _release(project, lease, accounts, log, token):
 def admit(orca, path, log, projects, project, lease, work, *, accounts=None, recovery=False, clock=time):
     seat = (project.repository, lease.issue, lease.role)
     if orca is not None:
-        affected = poll_mail(orca, path, log, [project], only=seat)
-        if affected is None or seat in affected:
-            log(f"fleet loop: {project.repository}#{lease.issue}: mail state unknown; the {lease.role} is left alone")
-            return "skipped: mail state could not be confirmed" if recovery else None
+        affected = poll_mail(orca, path, log, [project], only=seat, recovery=recovery)
+        if affected is None or isinstance(affected, str) or seat in affected:
+            reason = affected if isinstance(affected, str) else UNKNOWN
+            log(f"fleet loop: {project.repository}#{lease.issue}: {reason.removeprefix('skipped: ')}; "
+                f"the {lease.role} is left alone")
+            return _skipped(path, log, seat, lease, reason, clock()) if recovery else None
     token = uuid4().hex
     _ACTIVE.add(token)
+    confirmed = False
     try:
         claim = _claim(project, lease, accounts, recovery, token, clock)
         if isinstance(claim, str):
+            confirmed = True
             return f"skipped: {claim}" if recovery else None
         current, carried, aliases = claim
-        if _asking(orca, path, log, aliases, carried if recovery else set()):
-            return "skipped: operator mail is pending or could not be checked" if recovery else None
+        hold = _asking(orca, path, log, aliases, carried if recovery else set(), recovery)
+        if recovery and hold == INBOX_UNKNOWN:
+            return _skipped(path, log, seat, lease, hold, clock())
+        confirmed = True
+        if hold:
+            return hold if recovery else None
         return work(current)
     except AccountsStoreError as error:
         if recovery:
             raise
         log(f"fleet loop: {error}")
     finally:
+        if recovery and confirmed:
+            _mail_confirmed(path, log, seat)
         _release(project, lease, accounts, log, token)
 
 
@@ -194,15 +317,29 @@ def _late(project, orcas, log, path):
     try:
         with open_project(project.database) as store:
             late = store.late_answers()
+            diagnoses = pending_diagnoses(store)
     except StoreError as error:
         log(f"fleet loop: {project.repository}: late answer: {error}")
         return False
     seats = {}
     for question, issue, role, _ in late:
         seats.setdefault((project.repository, issue, role), []).append(question)
-    failed = relay_each(str(path), {seat: partial(_send_late, project, orcas, log, seat[1:], items)
-                                    for seat, items in seats.items()})
-    return not failed
+    works = {seat: partial(_send_late, project, orcas, log, seat[1:], items) for seat, items in seats.items()}
+    works |= {(project.repository, issue, "diagnosis", round_no):
+              partial(_send_diagnosis, project, orcas, log, issue, round_no) for issue, round_no in diagnoses}
+    return not relay_each(str(path), works)
+
+
+def _send_diagnosis(project, orcas, log, issue, round_no):
+    try:
+        with advisor_lock(project.repository, issue, blocking=False):
+            relay_diagnosis(project.database, project.repository, issue, round_no, orcas.get)
+    except BlockingIOError:
+        return False
+    except (StoreError, OrcaError) as error:
+        log(f"fleet loop: {project.repository}#{issue}: diagnosis round {round_no}: {error}")
+        return False
+    return True
 
 
 def _late_target(project, orcas, log, seat, question):
@@ -222,9 +359,8 @@ def _late_target(project, orcas, log, seat, question):
     if current and (dispatch, terminal, host) == (current.dispatch, current.terminal, current.host):
         return taken
     status = orcas[host].mail_receipt(request)
-    receipt = status.get("receipt") or {}
     with open_project(project.database) as store:
-        if (receipt.get("message") or {}).get("id") or receipt.get("messageId"):
+        if receipted(status):
             store.settle_late(question, dispatch)
             return None
         if status.get("state") != "absent":
@@ -243,7 +379,7 @@ def _deliver_late(project, orcas, question, dispatch, terminal, host, request, s
     try:
         orcas[host].send_mail(to=terminal, kind="handoff", subject=subject, body=body, request=request)
     except OrcaError as error:
-        if error.code in {"consumer_fenced", "dispatch_inactive", "terminal_not_found", "terminal_handle_stale"}:
+        if error.code in UNSENT:
             _reject_late(project, question, dispatch)
         raise
     with open_project(project.database) as store:

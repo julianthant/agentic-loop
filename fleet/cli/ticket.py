@@ -7,9 +7,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from fleet.github.client import GitHub, GitHubError
-from fleet.github.tickets import (
-    TicketFailed, TicketRefused, check_branch, milestone_number, publish, ticket_lines, ticket_refs,
-)
+from fleet.github.tickets import TicketFailed, TicketRefused, create_ticket
 
 
 def add_parser(verbs):
@@ -22,14 +20,8 @@ def add_parser(verbs):
 
 def run(args):
     try:
-        title, body, lines = parse(args.body_file.read_text(encoding="utf-8"))
-        check_branch(lines["Branch"])
-        repo, board = project(args.project)
-        refs = ticket_refs(lines, repo)
-        result = publish(GitHub(), repo, board, title=title, body=body,
-                         milestone=milestone(repo, lines["Milestone"]),
-                         parent=refs.get("Parent", [None])[0], blockers=refs.get("Blocked by", ()),
-                         resume=args.issue)
+        result = create_ticket(GitHub(), args.body_file.read_text(encoding="utf-8"),
+                               lambda: project(args.project), milestones, resume=args.issue)
     except TicketFailed as failure:
         report = {"error": str(failure), "done": failure.done}
         if failure.issue:
@@ -45,13 +37,6 @@ def run(args):
     return 0
 
 
-def parse(text):
-    head, _, body = text.lstrip().partition("\n")
-    if not head.startswith("# ") or not head[2:].strip():
-        raise TicketRefused("the body file must start with a '# <title>' line")
-    return head[2:].strip(), body.strip() + "\n", ticket_lines(body)
-
-
 def project(name):
     projects = [entry for entry in tracking("projects")
                 if name.casefold() in (entry["repository"].casefold(), entry["repository"].split("/")[1].casefold())]
@@ -60,11 +45,11 @@ def project(name):
     return projects[0]["repository"], projects[0]["board"]
 
 
-def milestone(repo, title):
+def milestones(repo):
     sample = tracking("milestones", repo=repo)
     if sample.get("stale") or not isinstance(sample.get("data"), dict):
         raise TicketRefused("milestones are not available from tracking yet")
-    return milestone_number(sample["data"].values(), title)
+    return sample["data"].values()
 
 
 def tracking(route, **query):

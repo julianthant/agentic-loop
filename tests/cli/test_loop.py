@@ -95,6 +95,7 @@ class LoopStartupTest(unittest.TestCase):
                 patch("fleet.cli.loop.projects_at", return_value=[project]),
                 patch("fleet.cli.loop.Orca", return_value=Orca(runner)),
                 patch("fleet.cli.loop.Loop") as loop,
+                patch("fleet.cli.loop.checkout_head", return_value="a" * 40) as head,
             ):
                 def check(_):
                     last_run_command = [argv for argv in runner.calls if argv[1] == "orchestration"][-1]
@@ -109,7 +110,13 @@ class LoopStartupTest(unittest.TestCase):
 
                 loop.return_value.run.side_effect = check
                 self.assertEqual(main(["loop", folder, "--paused"]), 0)
-                self.assertEqual(coordinator(AccountsStore(root / "accounts.sqlite3")), "pane-first")
+                accounts = AccountsStore(root / "accounts.sqlite3")
+                self.assertEqual(coordinator(accounts), "pane-first")
+                code_root = Path(__file__).resolve().parents[2]
+                self.assertNotEqual(root.resolve(), code_root)
+                head.assert_called_once_with(code_root)
+                recorded = accounts.check_state("loop_code")["result"]
+                self.assertEqual((recorded["root"], recorded["commit"]), (str(code_root), "a" * 40))
                 os.environ["ORCA_TERMINAL_HANDLE"] = "pane-second"
                 (root / "config.toml").write_text("[loop]\npaused = true\n", encoding="utf-8")
                 self.assertEqual(main(["loop", folder]), 0)

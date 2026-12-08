@@ -28,18 +28,27 @@ def receipt(number, written_at, head, title, body):
                        "revision": revision(title, body)})
 
 
+def written_at(saved, pull):
+    saved = json.loads(saved) if saved else {}
+    if saved.get("number") != pull["number"]:
+        saved = {}
+    if saved.get("revision") == revision(pull["title"], pull["body"]):
+        return saved["at"]
+    edited = timestamp(pull.get("lastEditedAt"))
+    return edited if edited > saved.get("at", 0) else 0
+
+
 def edit_run(run, number, head, edited):
     return (run.get("event") in EVENTS and run.get("head_sha") == head
             and any(item.get("number") == number for item in run.get("pull_requests") or [])
             and timestamp(run.get("created_at")) > edited)
 
 
-def gate(loop, state, pull, receipt, runs, checks, name):
-    if (receipt["number"], receipt["revision"]) != (pull["number"], revision(pull["title"], pull["body"])):
-        return "the PR metadata changed after Fleet recorded it"
-    edited = receipt["at"]
+def gate(loop, state, pull, runs, checks, name):
+    edited = written_at(state.landing_write, pull)
     if not edited:
-        return "GitHub did not supply a timestamp for the landing PR metadata"
+        return ("the PR metadata changed after Fleet recorded it" if state.landing_write
+                else "GitHub did not supply a timestamp for the landing PR metadata")
     rows = {run_id(row): row["bucket"] for row in checks if row["name"] == name}
     waiting = False
     for run in sorted(runs, key=lambda run: (timestamp(run.get("created_at")), run["id"]), reverse=True):
@@ -63,6 +72,6 @@ def gate(loop, state, pull, receipt, runs, checks, name):
                 return None
             return "PR metadata ended unsuccessfully on the landing head after the PR edit"
         waiting |= not jobs
-    if not waiting and loop.clock() - edited >= EDIT_RUN_DEADLINE_SECONDS:
+    if not waiting and loop.clock() - max(edited, state.updated_at) >= EDIT_RUN_DEADLINE_SECONDS:
         return MISSING_EDIT_RUN
     return ""

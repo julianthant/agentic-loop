@@ -145,12 +145,13 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             self._connection.execute(
                 "INSERT OR REPLACE INTO tickets (repository, issue, state, head_sha, branch, worktree, ci_rounds, tier, "
                 "updated_at, host, dispatch, terminal, blocked, fix_rounds, coder_route, reviewed_sha, landing_base, "
-                "failure, resume_rounds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "failure, resume_rounds, landing_write) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (repo, issue, next_state, pushed, branch, worktree,
                  previous.ci_rounds if same_tier else 0, owner["tier"], self._clock(), owner["host"], dispatch,
                  terminal, blocked, previous.fix_rounds if same_tier else 0, previous.coder_route if reuse else owner["route"],
                  previous.reviewed_sha if landing else None, previous.landing_base if landing and not repeated else None,
-                 recheck if repeated else None, previous.resume_rounds if same_tier and blocked else 0),
+                 recheck if repeated else None, previous.resume_rounds if same_tier and blocked else 0,
+                 previous.landing_write if previous else None),
             )
             self.own_worktree(issue, owner["host"], worktree, branch)
             if pushed:

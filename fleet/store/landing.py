@@ -7,6 +7,11 @@ class LandingRounds:
                                      (receipt, *current.key))
             return True
 
+    def record_landing_push(self, current):
+        with self._transaction(immediate=True):
+            self._connection.execute("UPDATE tickets SET updated_at = ? WHERE repository = ? AND issue = ? "
+                                     "AND head_sha = ?", (self._clock(), *current.key, current.head_sha))
+
     def enter_landing(self, current, state, *, head=None, base=None, notes=None):
         with self._transaction(immediate=True):
             if not self.match_unleased_round(current):

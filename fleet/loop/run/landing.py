@@ -1,4 +1,3 @@
-import json
 import re
 from pathlib import Path
 
@@ -247,6 +246,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
             return
     if observed != state.head_sha:
         git.push(observed, state.head_sha)
+        store.record_landing_push(state)
     if pull is None or changed or observed != state.head_sha:
         return
     number = pull["number"]
@@ -254,7 +254,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     runs = loop.tracking.commit_runs(repo, state.head_sha).values()
     sample = rounds.latest_run(runs, state, workflow)
     if not sample or sample.get("status") != "completed":
-        if not metadata_pending(loop, state, store, pulls, pull, runs):
+        if not metadata_pending(loop, state, pulls, pull, runs):
             pulls.draft(pull)
         return
     conclusion = sample.get("conclusion")
@@ -273,7 +273,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
             other = [row for row in checks if row["bucket"] in ("fail", "cancel")
                      and row["name"] != rounds.METADATA_CHECK]
             if not other:
-                metadata_pending(loop, state, store, pulls, pull, runs, checks, required=True)
+                metadata_pending(loop, state, pulls, pull, runs, checks, required=True)
                 return
             retry_required_checks(store, state, project.base_branch, number, other)
             return
@@ -306,7 +306,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
                 retry_required_checks(store, state, project.base_branch, number,
                                       [row for row in red if not rounds.stale_check(admitted, row)])
                 return
-            if metadata_pending(loop, state, store, pulls, current, runs, checks) or pending or state.blocked:
+            if metadata_pending(loop, state, pulls, current, runs, checks) or pending or state.blocked:
                 return
             if sample != latest_landing_run(loop.tracking, state, workflow):
                 return
@@ -320,22 +320,11 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         store.settle_landing(state, "landing", blocked=f"Landing CI ended with {conclusion or 'no conclusion'}.")
 
 
-def metadata_pending(loop, state, store, pulls, pull, runs, checks=(), *, required=False):
+def metadata_pending(loop, state, pulls, pull, runs, checks=(), *, required=False):
     name = rounds.METADATA_CHECK
     if not (required or any(row["name"] == name for row in checks) or pulls.requires_check(name, pull)):
         return False
-    if state.landing_write:
-        receipt = json.loads(state.landing_write)
-    else:
-        at = pull.get("updatedAt") or pull.get("lastEditedAt")
-        if not at:
-            pulls.draft(pull)
-            raise LandingWait("GitHub did not supply a timestamp for the landing PR metadata")
-        saved = metadata.receipt(pull["number"], at, pull["headRefOid"], pull["title"], pull["body"])
-        if not store.record_landing_write(state, saved):
-            return True
-        receipt = json.loads(saved)
-    wait = metadata.gate(loop, state, pull, receipt, runs, checks, name)
+    wait = metadata.gate(loop, state, pull, runs, checks, name)
     if wait is not None:
         pulls.draft(pull)
         if wait:

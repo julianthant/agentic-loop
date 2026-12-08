@@ -9,7 +9,7 @@ from fleet.github.tickets import task_branch_problem
 from fleet.store.authors import COMMIT
 
 PULL_FIELDS = """
-    id number state isDraft title body updatedAt lastEditedAt headRefOid headRefName baseRefName
+    id number state isDraft title body lastEditedAt headRefOid headRefName baseRefName
     autoMergeRequest { enabledAt }
     headRepository { nameWithOwner }
     baseRef { branchProtectionRule { requiresStatusChecks requiredStatusCheckContexts } }

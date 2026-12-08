@@ -67,11 +67,16 @@ def _project_mail(orca, store, log, project, only=None):
     if failed:
         return None
     aliases = {name: (project.repository, *owner) for name, owner in names[0].items()}
+
+    def retired(candidates):
+        with open_project(project.database) as database:
+            return database.retired_questions(candidates)
+
     return check_mail(orca, store, log, intake=False, canonical=aliases.get,
                       accepts=lambda seat: seat is not None and only in (None, seat),
                       relay=partial(relay_each, str(store.path)),
                       answered=partial(answer_leases, [project], log),
-                      asked=partial(register_question, [project], log))
+                      asked=partial(register_question, [project], log), retired=retired)
 
 
 def _general_mail(orca, store, log):

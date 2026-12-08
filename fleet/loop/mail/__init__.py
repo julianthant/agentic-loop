@@ -6,7 +6,7 @@ from uuid import uuid4
 from fleet.loop.mail.registration import forget, log_waiting, registration
 from fleet.orca import OrcaError
 from fleet.orca.failure import TERMINAL_GONE
-from fleet.store import Decision
+from fleet.store import Decision, StoreError
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 QUESTION_TYPES = ("question", "escalation")
@@ -66,11 +66,26 @@ def _inline(works):
     return {asker for asker, work in works.items() if not work()}
 
 
+def _read_batch(orca, request):
+    try:
+        return orca.read_mail(request=request)
+    except OrcaError as error:
+        if error.code != "request_mismatch":
+            raise
+        # A replacement coordinator may be unable to replay the completed read.
+        status = orca.mail_receipt(request)
+        if status.get("state") == "completed" and status.get("method") == "orchestration.check":
+            batch = (status.get("receipt") or {}).get("messages")
+            if isinstance(batch, list):
+                return batch
+        raise
+
+
 def intake_mail(orca, store, log, request=None):
     try:
         if request is None:
             request = store.read_request(f"fleet:mail:read:{uuid4()}")
-        batch = orca.read_mail(request=request)
+        batch = _read_batch(orca, request)
         messages = []
         for message in batch:
             if not message.get("id"):
@@ -128,12 +143,29 @@ def _asker(canonical, decision):
     return canonical(decision.sender) if decision.kind in WORKER_MAIL_KINDS else None
 
 
+def _supersede(store, log, journal, pending, retired):
+    threads = {message.get("thread_id") for message in journal}
+    candidates = {row.message_id: row.sender for row in pending if row.kind == "question" and row.answer is None
+                  and (row.forward_id is None or row.forward_id not in threads)}
+    decisions = {row.message_id for row in pending}
+    candidates.update((message["id"], sender_of(message)) for message in journal
+                      if message.get("type") in QUESTION_TYPES and message["id"] not in decisions)
+    superseded = store.supersede(retired(candidates))
+    for question in superseded:
+        log(f"fleet loop: mail {question}: superseded")
+    return superseded
+
+
 def check_mail(orca, store, log=print, *, now=time, answered=None, asked=None,
-               intake=True, canonical=_plain, accepts=lambda _: True, relay=_inline):
+               intake=True, canonical=_plain, accepts=lambda _: True, relay=_inline, retired=None):
     read_ok = not intake or intake_mail(orca, store, log) is not None
     try:
         journal, pending = store.journaled(), store.list_decisions()
-    except AccountsStoreError as error:
+        if retired is not None:
+            superseded = _supersede(store, log, journal, pending, retired)
+            journal = [message for message in journal if message["id"] not in superseded]
+            pending = [decision for decision in pending if decision.message_id not in superseded]
+    except (AccountsStoreError, StoreError) as error:
         log(f"fleet loop: mail read failed: {error}")
         return None
     forwarded = {decision.forward_id: decision for decision in pending if decision.forward_id}
@@ -196,7 +228,7 @@ def _deliver(context, mine):
 def _forward(orca, store, log, decision):
     accounts = AccountsStore(store.path)
     record = registration(accounts)
-    terminal = record.get("terminal")
+    terminal = store.forward_target(decision.message_id, record.get("terminal"))
     if terminal:
         try:
             forward_id = orca.send_mail(
@@ -206,7 +238,9 @@ def _forward(orca, store, log, decision):
         except OrcaError as error:
             if error.code not in TERMINAL_GONE:
                 raise
-            forget(accounts, record)
+            store.release_forward(decision.message_id, terminal)
+            if record.get("terminal") == terminal:
+                forget(accounts, record)
         else:
             store.mark_forwarded(decision.message_id, forward_id)
             return

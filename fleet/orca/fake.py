@@ -128,6 +128,8 @@ class FakeOrca:
 
     def mail_receipt(self, request, *, service=False):
         self.record("mail_receipt", request=request)
+        if request in self.reads:
+            return {"state": "completed", "method": "orchestration.check", "receipt": {"messages": self.reads[request]}}
         if request not in self.sent:
             return {"state": "absent"}
         return {"state": "completed", "method": "orchestration.send", "receipt": {"messageId": self.sent[request]}}

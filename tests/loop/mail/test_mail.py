@@ -104,6 +104,23 @@ class MailTest(TestCase):
         self.assertEqual(len(self.store.list_decisions()), 1)
         self.assertEqual(len(self.calls("send_mail")), 1)
 
+    def test_a_forward_with_a_lost_record_replays_to_the_original_terminal(self):
+        mark = self.store.mark_forwarded
+
+        def fail(*_):
+            raise AccountsStoreError("database is locked")
+
+        self.store.mark_forwarded = fail
+        self.check(message("m1", "question"))
+        self.store.mark_forwarded = mark
+        register(AccountsStore(self.store.path), "term_successor")
+        self.check()
+
+        first, retry = self.calls("send_mail")
+        self.assertEqual(first, retry)
+        [listed] = self.store.list_decisions()
+        self.assertEqual(listed.forward_id, self.orca.sent[first["request"]])
+
     def test_answer_is_relayed_to_the_sender_once_and_the_item_leaves_the_list(self):
         self.check(message("m1", "question"))
         forward_id = self.store.list_decisions()[0].forward_id

@@ -121,11 +121,15 @@ const queued = T(4)
 const released = T(5, { state: 'closed', round: round('coding', { blocked: dependency }) })
 const custody = { resource: 'test copy', host: null, retired: false, holder: null, queue: [{ issue: 4, since: 1 }] }
 const waitRows = [parked, T(2), needingRuling, queued, released]
-assert.deepEqual(waitingItems(waitRows, [dependencyFlag], [custody], REPO).map((item) => item.row.number), [1, 4])
+assert.deepEqual(waitingItems(waitRows, [custody], REPO).map((item) => item.row.number), [1, 4])
 assert.deepEqual(decisions(waitRows, [dependencyFlag], [custody], REPO).map((item) => item.row.number), [3])
-assert.deepEqual(waitingItems([parked, T(2, { state: 'closed' })], [], [], REPO), [])
+assert.deepEqual(waitingItems([parked, T(2, { state: 'closed' })], [], REPO), [])
 assert.deepEqual(asks(T(1, { round: round('coding', { blocked: 'Waiting on: orchestrator to review the request' }) })),
   ['Waiting on: orchestrator to review the request'])
+const copy = T(1, { round: round('coding', { blocked: 'Waiting on: issue:2. The copy proof waits for its turn.' }) })
+assert.deepEqual(waitingItems([copy, T(2, { state: 'closed' })], [], REPO).map((item) => item.row.number), [1])
+const crossProject = T(1, { round: round('coding', { blocked: 'Waiting on: ticket:o/other#2' }) })
+assert.deepEqual(waitingItems([crossProject], [], REPO, { 'o/other': [T(2)] }).map((item) => item.row.number), [1])
 
 const only = build([
   T(1, { round: round('ci_pending') }), T(2, { card: null, round: round('reviewing') }), T(3, { card: null, round: round('landing') }),

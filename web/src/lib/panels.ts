@@ -61,14 +61,64 @@ export function redRuns(runs: Run[], info: ProjectInfo | undefined) {
 
 const landingFlag = (row: Row, flag: Backstop) => flag.condition === 'landing-round' || !!row.round?.state.startsWith('landing')
 
-export const decisions = (rows: Row[], flags: Backstop[] = []) =>
+const humanWait = /\b(?:operator|orchestrator)\b/i
+const issueWait = /^Waiting on:\s*(?:issue|ticket):\s*/i
+const issueRef = /^(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|(?:([\w.-]+\/[\w.-]+)?#)?)([1-9]\d*)\b/i
+const nextRef = /^(?:\s*[,/]\s*(?:and\s+)?|\s+(?:and\s+)?)(?:(?:issue|ticket):\s*)?/i
+const custodyWait = /^(?:Waiting on:\s*(?:custody\b|(?:the )?(?:copy|timing) (?:turn|window)\b))|\b(?:custody|copy|timing)\b[^.!?]*\bwait(?:s|ing)? (?:for|on)\b[^.!?]*\bturn\b/i
+
+function waitsForIssue(row: Row, rows: Row[], repo: string, otherProjects: Record<string, Row[]>) {
+  const reason = row.round?.blocked?.trim() ?? ''
+  if (row.round?.state !== 'coding' || !issueWait.test(reason) || humanWait.test(reason)) return false
+  let detail = reason.replace(issueWait, '').replaceAll('`', '')
+  let hasOpen = false
+  let match = issueRef.exec(detail)
+  while (match) {
+    const project = (match[1] ?? match[2] ?? repo).toLowerCase()
+    const number = Number(match[3])
+    const issue = (project === repo.toLowerCase() ? rows : otherProjects[project])?.find((r) => r.number === number)
+    const linked = row.blocked_by?.find((r) =>
+      r.number === number && (r.repository?.nameWithOwner ?? repo).toLowerCase() === project)
+    const state = issue?.state ?? linked?.state.toLowerCase()
+    if (state !== 'open' && state !== 'closed') return false
+    hasOpen ||= state === 'open'
+    detail = detail.slice(match[0].length)
+    if (!nextRef.test(detail)) break
+    detail = detail.replace(nextRef, '')
+    match = issueRef.exec(detail)
+  }
+  return hasOpen
+}
+
+const waitReason = (row: Row, rows: Row[], resources: CustodyResource[], repo: string, otherProjects: Record<string, Row[]>) => {
+  const blocked = row.round?.blocked?.trim()
+  if (blocked && !humanWait.test(blocked) && (custodyWait.test(blocked) || waitsForIssue(row, rows, repo, otherProjects))) return blocked
+  const resource = resources.find((r) => r.queue.some((entry) => entry.issue === row.number))
+  return resource ? `Waiting for ${resource.resource}` : null
+}
+
+export const waitingItems = (rows: Row[], resources: CustodyResource[] = [], repo = '', otherProjects: Record<string, Row[]> = {}) =>
+  rows.filter((row) => isOpen(row) && !isMerged(row)).flatMap((row) => {
+    const step = waitReason(row, rows, resources, repo, otherProjects)
+    return step ? [{ row, key: `${row.number}:wait`, step }] : []
+  })
+
+export const decisions = (rows: Row[], flags: Backstop[] = [], resources: CustodyResource[] = [], repo = '',
+  otherProjects: Record<string, Row[]> = {}) =>
   rows.filter(isOpen).flatMap((row) => {
     const item = (key: string, kind: string, text?: string | null) => ({ row, key: `${row.number}:${key}`, step: text?.trim() || kind })
     const operatorHold = !isMerged(row) && row.card?.stage?.name === 'Needs you' && !row.waiting?.question_hold
+    const blocked = row.round?.blocked?.trim()
+    const wait = isMerged(row) ? null : waitReason(row, rows, resources, repo, otherProjects)
+    const activeFlags = flags.filter((flag) => flag.issue === row.number && !(wait && flag.condition === 'ci-round' &&
+      (flag.reason === wait || flag.reason.startsWith(`${wait} (unresolved: `))))
+    const operatorWait = !isMerged(row) && !operatorHold && blocked && humanWait.test(blocked) &&
+      /^Waiting on:/i.test(blocked) && !activeFlags.some((flag) => flag.reason === blocked)
     return [
       ...(row.waiting?.questions ?? []).map((q) => item(q.id, 'Unanswered question', q.text)),
       ...(operatorHold ? [item('hold', 'Operator hold')] : []),
-      ...flags.filter((flag) => flag.issue === row.number).map((flag) =>
+      ...(operatorWait ? [item('operator', blocked)] : []),
+      ...activeFlags.map((flag) =>
         item(`${flag.tier}:${flag.condition}`, landingFlag(row, flag) ? 'Merge needs a person' : 'Loop flag', flag.reason)),
     ]
   })

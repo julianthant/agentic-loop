@@ -78,7 +78,9 @@ def step(checkout, home, request):
         try:
             fcntl.flock(alive, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return {"state": "running" if job["id"] == request["id"] else "busy", "sha": job["sha"]}
+            return {"state": "running" if job["id"] == request.get("id") else "busy", "sha": job["sha"]}
+        if not request:
+            return {"state": "ready"}
         if job and job["id"] == request["id"]:
             return {"state": "done", "done": json.loads(read(home / "done.json") or "null")}
         for name in ("done.json", "result.json", "log"):
@@ -119,12 +121,14 @@ def main():
     home.mkdir(exist_ok=True)
     if action == "supervise":
         supervise(checkout, home, request["command"], request["sha"], request["limit"])
-    elif action == "probe":
-        print(json.dumps({"state": "ready"}))
     else:
         with open(home / "gate", "a") as gate:
             fcntl.flock(gate, fcntl.LOCK_EX)
-            print(json.dumps(page(home, request) if action == "page" else step(checkout, home, request)))
+            if action == "page":
+                reply = page(home, request)
+            else:
+                reply = step(checkout, home, request)
+            print(json.dumps(reply))
 
 
 main()
@@ -185,24 +189,34 @@ class FullSuite:
         if run is None and (head is None or state["last_sha"] == head):
             return None
         limit = suite.get("timeout_minutes", 60) * 60
-        fresh = run is None
-        if fresh:
+        environment = self.loop.machine["hosts"].get(WSL_HOST, {}).get("environment")
+        checkout = config["hosts"][WSL_HOST]["checkout"]
+        reason = None
+        orca = None
+        if not paired_wsl(environment):
+            reason = "hosts.wsl.environment must name a paired Orca environment"
+        elif run is None:
+            try:
+                orca = self.connect(environment)
+                probe = self._call(orca, "probe", checkout, {})
+            except (OrcaError, OSError, ValueError) as error:
+                reason = f"the runner host is unreachable: {error}"
+            else:
+                if probe["state"] == "busy":
+                    return f"waiting: runner is still occupied by {probe['sha'][:7]}"
+                if probe["state"] == "missing":
+                    reason = "the runner checkout is missing"
+        if run is None:
             now = self.loop.clock()
             proposed = {"id": uuid4().hex, "sha": head, "started_at": now, "deadline": now + limit + GRACE}
             run = send("POST", "runner", where, {"reserve": proposed})["pending"]
-            if run is None:
+            if run is None or run["id"] != proposed["id"]:
                 return None
-            fresh = run["id"] == proposed["id"]
-        environment = self.loop.machine["hosts"].get(WSL_HOST, {}).get("environment")
-        if not paired_wsl(environment):
-            return self._record(project, run, "hosts.wsl.environment must name a paired Orca environment")
-        checkout = config["hosts"][WSL_HOST]["checkout"]
-        started = not fresh
+        if reason:
+            return self._record(project, run, reason)
         try:
-            orca = self.connect(environment)
-            if fresh and self._call(orca, "probe", checkout, {})["state"] == "missing":
-                return self._record(project, run, "the runner checkout is missing")
-            started = True
+            if orca is None:
+                orca = self.connect(environment)
             reply = self._call(orca, "step", checkout, run | {"command": suite["command"], "limit": limit})
             if reply["state"] == "busy":
                 return f"waiting: runner is still occupied by {reply['sha'][:7]}"
@@ -215,7 +229,7 @@ class FullSuite:
             result = b"".join(self._pages(orca, checkout, run["id"], "result"))
             log = self._save_log(project, orca, checkout, run["id"])
         except (OrcaError, OSError, ValueError) as error:
-            if started and self.loop.clock() < run["deadline"]:
+            if self.loop.clock() < run["deadline"]:
                 return f"waiting: runner host unreachable: {error}"
             return self._record(project, run, f"the runner host is unreachable: {error}")
         outcome, reason, red = outcome_of(reply["done"], result)

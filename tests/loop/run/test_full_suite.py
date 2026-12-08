@@ -216,14 +216,17 @@ class FullSuiteTest(TestCase):
         self.check()
         self.assertEqual(self.runs(), [])
         self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
-        newest, _ = self.commit("green")
+        skipped, _ = self.commit("red")
         self.loop.clock = lambda: time() + 7200
         self.check()
         self.assertEqual([(run["sha"], run["outcome"]) for run in self.runs()], [(first, "not run")])
+        self.host.down = False
+        self.assertIn("still occupied", self.check()[0])
+        newest, _ = self.commit("green")
         self.go.touch()
         self.drain()
-        self.host.down = False
         self.run_until(2)
+        self.assertNotIn(skipped, [run["sha"] for run in self.runs()])
         self.check()
         self.assertEqual([(run["sha"], run["outcome"]) for run in self.runs()],
                          [(newest, "pass"), (first, "not run")])

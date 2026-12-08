@@ -149,8 +149,8 @@ class RestartMailTest(AskerCase):
         self.ask(self.first.session.dispatch, "msg_a", answer="Yes, merge it.")
 
     def recover(self):
-        ran = []
-        result = admit(self.orca, self.accounts.path, self.logs.append, [self.project], self.project, self.first,
+        ran, (lease, _) = [], self.leases()
+        result = admit(self.orca, self.accounts.path, self.logs.append, [self.project], self.project, lease,
                        lambda current: ran.append(current.session.dispatch) or "ran", accounts=None, recovery=True)
         return result, ran
 

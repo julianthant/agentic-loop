@@ -77,7 +77,9 @@ coder lease, including `fleet done`, frees what the ticket holds and leaves its 
 `GET /api/custody?repo=<owner/name>` lists each resource with its host, holder, the
 time it was taken and the queue in order. A resource removed from `fleet.toml` while
 held or queued stays listed as `retired`: its holder can confirm and release it, its
-queue drains, and no new take is accepted.
+queue drains, and no new take is accepted. The roadmap page shows the same list as a
+Custody panel, absent for a project with no resources, and marks a hold older than two
+hours the way it marks a Needs a decision item.
 
 ## Loop-routed review
 

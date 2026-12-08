@@ -120,7 +120,8 @@ class FilingFixture(TestCase):
         tracking = SimpleNamespace(
             issues=lambda repo: self.rows, project_board=lambda repo: 5, fresh_issue=self.fresh_issue,
             milestones=lambda repo: self.milestones)
-        self.loop = SimpleNamespace(tracking=tracking, log=self.logs.append)
+        self.now = 0
+        self.loop = SimpleNamespace(tracking=tracking, log=self.logs.append, clock=lambda: self.now)
         self.enterContext(patch("fleet.loop.run.filing.GitHub", lambda: GitHub(self.gh)))
 
     def fresh_issue(self, repo, number):
@@ -142,6 +143,10 @@ class FilingFixture(TestCase):
             report = {"red": failed, "passed": [path for path, error in retry.items() if not error],
                       "merges": {self.GREEN: [self.MERGE] if merges is None else list(merges)}}
             self.send(run | {"outcome": "fail" if failed else "pass"}, report, True)
+
+    def record_unavailable(self, run):
+        reserve_run(self.database, {key: run[key] for key in ("id", "sha", "started_at")} | {"deadline": 100})
+        self.assertEqual(self.send(run, {"red": [], "passed": []}, False), "recorded")
 
     def send(self, run, report, confirmation):
         record_page(self.database, run["id"], 1, json.dumps(report).encode(), confirmation=confirmation)

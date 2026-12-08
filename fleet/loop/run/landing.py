@@ -18,6 +18,7 @@ from fleet.store.tickets import moved
 
 LANDING_STATES = frozenset({"push", "landing", "landing_check"})
 GATE_PENDING = "gate pending: "
+NO_BASE = "no fresh base branch head for landing"
 SAFE_GITHUB_REASONS = frozenset({
     "landing requires the ticket's configured task branch",
     "landing worktree does not match the ticket branch",
@@ -53,7 +54,7 @@ def host_unavailable(loop, project, state, down):
 
 def decision_reason(error, state):
     kind, _, detail = error.partition(": ")
-    if kind == "LandingWait":
+    if kind == "LandingWait" or detail == NO_BASE:
         return detail
     if kind == "GitHubError":
         if detail in SAFE_GITHUB_REASONS:
@@ -239,7 +240,7 @@ def finish_merged(loop, project, state, store, row):
 def base_head(project):
     head = fresh_head(project.repository, project.base_branch)
     if not head:
-        raise LandingWait("no fresh base branch head for landing")
+        raise TrackingError(NO_BASE)
     return head
 
 

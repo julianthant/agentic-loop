@@ -7,6 +7,13 @@ Fleet reads two files.
   tiers, role models, accounts and limits. Set `FLEET_CONFIG_DIR` to read another folder. Never
   commit it. See [config.toml](config.toml).
 
+On the loop host, `fleet loop` keeps terminal log lines and a check-by-check action history in
+`loop-logs/YYYY-MM-DD.log` under the machine configuration directory. Lines use UTC timestamps.
+At its first write of each UTC day, the loop removes dated files more than 14 days old.
+Action entries retain safe reasons such as `skipped: host down` and omit private details.
+In the event feed, `by hand` marks events from the manual start, restart, reroute, release and
+handoff commands.
+
 ## fleet.toml
 
 | Key | Required | Meaning |

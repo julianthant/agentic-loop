@@ -287,9 +287,7 @@ class ProjectStore(QuestionLeases, TicketRounds):
                  lease.session.terminal, lease.restarts),
             )
             if result.rowcount == 1:
-                if log == "restarted" and reroute and session.tier == lease.session.tier and reroute["route"] in (None, session.route):
-                    log = ("rerouted", reroute["text"])
-                self._write_event(lease.issue, lease.role, session, log)
+                self._write_event(lease.issue, lease.role, session, events.restart_log(log, reroute, lease.session, session))
             return result.rowcount == 1
 
     def _record_spawned(self, issue, session, owner):

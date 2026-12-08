@@ -40,7 +40,7 @@ class StartAdmissionTest(unittest.TestCase):
         code, _, err = self.fleet("start", "7", "--force")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual([lease.issue for lease in self.leases()], [7])
-        self.assertEqual(start_events(self.database), ["forced over a ci_pending round"])
+        self.assertEqual(start_events(self.database), ["by hand: forced over a ci_pending round"])
 
     def test_a_round_waiting_for_a_coder_starts_from_its_handoff(self):
         for issue, state, flags in ((7, "fix", ()), (8, "ci_failed", ("--force",))):
@@ -49,7 +49,7 @@ class StartAdmissionTest(unittest.TestCase):
                 code, _, err = self.fleet("start", str(issue), *flags)
                 self.assertEqual((code, err), (0, ""))
                 self.assertIn("A session before you stopped: read ", self.starts()[-1]["brief"])
-        self.assertEqual(start_events(self.database), ["", ""])
+        self.assertEqual(start_events(self.database), ["by hand", "by hand"])
 
     def test_a_start_from_an_agent_terminal_reruns_in_a_plain_terminal(self):
         before = self.database.read_bytes()

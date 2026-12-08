@@ -3,9 +3,9 @@ from fleet.orca.advisor import stop_advisor
 from fleet.store import open_project
 
 
-def release(orca, project, lease, *, accounts=None):
+def release(orca, project, lease, *, accounts=None, log="released"):
     if lease.role == "reviewer":
-        return stop_lease(orca, project.database, lease)
+        return stop_lease(orca, project.database, lease, log=log)
     number = lease.issue
     with open_project(project.database, accounts=accounts) as store:
         current = {row.role: row for row in store.list_leases() if row.issue == number}
@@ -14,11 +14,11 @@ def release(orca, project, lease, *, accounts=None):
     if lease.role == "advisor":
         return release_advisor(orca, project.database, number, current["advisor"],
                                mark=lambda row: mark_releasing(project.database, row),
-                               delete=lambda row: delete_lease(project.database, row))
+                               delete=lambda row: delete_lease(project.database, row, log=log))
     if "advisor" in current:
         return False
     release_advisor(orca, project.database, number, None, mark=None, delete=None)
-    return stop_lease(orca, project.database, lease)
+    return stop_lease(orca, project.database, lease, log=log)
 
 
 def mark_releasing(db, lease):
@@ -28,12 +28,12 @@ def mark_releasing(db, lease):
             store.set_stage(lease.issue, lease.role, "Releasing", commit)
 
 
-def stop_lease(orca, db, lease):
+def stop_lease(orca, db, lease, *, log):
     session = lease.session
     stop_advisor(orca, session.dispatch, session.terminal)
-    return delete_lease(db, lease)
+    return delete_lease(db, lease, log=log)
 
 
-def delete_lease(db, lease):
+def delete_lease(db, lease, *, log):
     with open_project(db) as store:
-        return store.delete_lease(lease.issue, lease.role, session=lease.session, log="released")
+        return store.delete_lease(lease.issue, lease.role, session=lease.session, log=log)

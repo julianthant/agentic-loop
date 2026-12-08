@@ -8,6 +8,7 @@ KINDS = ("started", "ended", "restarted", "rerouted", "handed_off", "switched_ac
          "reviewer_started", "verdict_posted", "worker_exited")
 RETENTION = 7 * 24 * 60 * 60
 PAGE_LIMIT = 1000
+TEXT_LIMIT = 200
 FIELDS = ("id", "at", "repository", "issue", "role", "kind", "route", "account", "dispatch", "text")
 
 SCHEMA = (
@@ -41,18 +42,32 @@ COLUMNS = "(at, issue, role, kind, route, account, dispatch, text) VALUES (?, ?,
 INSERT = f"INSERT INTO events {COLUMNS}"
 
 
+def by_hand(kind, text=""):
+    if text and text != "by hand" and not text.startswith("by hand: "):
+        text = f"by hand: {text}"
+    return kind, text[:TEXT_LIMIT] or "by hand"
+
+
+def restart_log(log, reroute, previous, successor):
+    manual = log == by_hand("restarted")
+    if (manual or log == "restarted") and reroute and successor.tier == previous.tier \
+            and reroute["route"] in (None, successor.route):
+        return by_hand("rerouted", reroute["text"]) if manual else ("rerouted", reroute["text"])
+    return log
+
+
 def checked(log):
     kind, text = (log, "") if isinstance(log, str) else log
     if kind not in KINDS:
         raise ValueError(f"Unknown event kind {kind!r}")
-    if not isinstance(text, str) or len(text) > 200 or any(ord(char) < 32 for char in text):
+    if not isinstance(text, str) or len(text) > TEXT_LIMIT or any(ord(char) < 32 for char in text):
         raise ValueError("Expected an event text of at most 200 printable characters")
     return kind, text
 
 
 def write(connection, at, issue, role, session, log):
     kind, text = (log, "") if isinstance(log, str) else log
-    kind, text = checked((kind, " ".join(text.split())[:200]))
+    kind, text = checked((kind, " ".join(text.split())[:TEXT_LIMIT]))
     connection.execute(INSERT,
                        (at, issue, role, kind, session.route, session.account, session.dispatch, text))
 

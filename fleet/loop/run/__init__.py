@@ -9,7 +9,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, custody_wake, parking, reviews, rounds, tells
+from fleet.loop.run import actions, custody_wake, log as decision_log, parking, reviews, rounds, tells
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
@@ -24,6 +24,7 @@ from fleet.loop.run.questions import admit, mail_job, relay_late_answers, waitin
 from fleet.loop.run.release import release
 from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import coders, seatable
+from fleet.loop.run.stray_admission import check_admission
 from fleet.loop.run.sweeps import check_sweep
 from fleet.store import Lease, LeaseSession, StoreError, lease_activity, open_project
 from fleet.store.accounts import AccountsStoreError
@@ -34,10 +35,9 @@ from fleet.store.questions import release_fence
 INTERVAL = 60
 POLL = 1
 __all__ = ["INTERVAL", "Loop", "Project"]
-
 class Loop:
     def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print,
-                 read_usage=None, pull=fast_forward, read_machine=None):
+                 read_usage=None, pull=fast_forward, read_machine=None, log_actions=None):
         self.read_usage = read_usage or (lambda: check_accounts(accounts, self.machine))
         self.read_machine = read_machine
         self.local_host = machine["accounts"].get("local_host", "local")
@@ -52,7 +52,7 @@ class Loop:
         self.clock = clock
         self.progress_window = max(1, int(environ.get("FLEET_PROGRESS_WINDOW_SECONDS", STUCK_SECONDS)))
         self.jobs = jobs or Jobs()
-        self.log = log
+        self.log, self.log_actions = log, log_actions
         self.pull = pull
         self.pulls = MainPulls(lambda root, branch: self.pull(root, branch), accounts.path, clock, self._submit)
         self.hosts_down = set()
@@ -164,6 +164,7 @@ class Loop:
         for project, rows in prepared:
             work, flags = self._check_project(project, rows, project_leases[project.repository], seats, accounts,
                                                  switching[project.repository], moves, last_calls, now, snapshots)
+            check_admission(self, project, rows, now)
             records += work
             decisions += flags
         with self._hosts_lock:
@@ -176,7 +177,7 @@ class Loop:
             result["request_id"] = request_id
         if config_error:
             result["config_error"] = config_error
-        self.accounts.record_check("loop", result)
+        decision_log.record_check(self.accounts, result, self.log_actions)
         self.pulls.forget_reported()
         return result
 
@@ -236,7 +237,6 @@ class Loop:
                     tracking_url=self.tracking.url if session.host != self.local_host else None)
         return {**record, "state": self._submit(key, partial(self._admit, project, lease, switch))
                 + f": {reason}, to {seat.account}"}
-
     def _check_project(self, project, rows, leases, seats, accounts, switching, moves, last_calls, now, snapshots):
         tickets, infos = {}, {}
         for row in rows:
@@ -376,7 +376,6 @@ class Loop:
             tells.tell_to_resume(orca, current, database=project.database)
             self._moves.pop(current.session.dispatch, None)
         self._admit(project, lease, tell)
-
     def _last_call(self, project, lease, reason):
         host, dispatch = lease.session.host, lease.session.dispatch
         state = f"handoff due: {reason}"

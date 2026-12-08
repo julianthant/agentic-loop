@@ -19,6 +19,51 @@ Blocked by: #3
 
 
 class StrayAdmissionTest(LoopCase):
+    def test_lost_add_card_receipt_sets_todo_on_retry(self):
+        self.check_admission_retry("AddCard")
+
+    def test_failed_status_write_sets_todo_on_retry(self):
+        self.check_admission_retry("SetCardField")
+
+    def test_retry_preserves_an_existing_status(self):
+        self.check_admission_retry("AddCard", existing_status="In Progress")
+
+    def check_admission_retry(self, failure, existing_status=None):
+        held = row(body=BODY)
+        held.update(card=None, milestone=None, labels=[{"name": HOLD_LABEL}])
+        self.tracking.rows = [held]
+        self.tracking.milestones = lambda repo: {"1": {"number": 1, "title": "M1", "state": "open"}}
+        self.tracking.project_board = lambda repo: 5
+        items = []
+        target = {"id": "I1", "number": 1, "url": "https://example.test/1", "state": "OPEN",
+                  "milestone": None, "parent": None, "projectItems": {"nodes": items}, "blockedBy": {"nodes": []}}
+        gh = FakeGh(fail={failure}, resumed=target)
+
+        def call(args, payload):
+            response = gh(args, payload)
+            if gh.names()[-1] == "AddCard":
+                items.append({"id": "CARD", "project": {"id": "BOARD"}})
+            return response
+
+        with patch.object(GitHub, "__init__", lambda client: setattr(client, "_run", call)):
+            self.check()
+            self.assertTrue(any("ticket admission failed" in line and failure in line for line in self.logs))
+            self.assertIsNone(gh.status)
+            held["card"] = {"id": "CARD", "status": None}
+            gh.status = existing_status
+            if existing_status:
+                held["card"]["status"] = {"name": existing_status}
+            gh.fail.clear()
+            self.check()
+            self.check()
+
+        self.assertEqual(existing_status or "Todo", gh.status)
+        self.assertEqual(1, len(items))
+        self.assertEqual(1, gh.names().count("AddCard"))
+        self.assertEqual(1, gh.names().count("AddBlockedBy"))
+        self.assertEqual(int(failure == "SetCardField") + int(existing_status is None),
+                         gh.names().count("SetCardField"))
+
     def test_complete_held_issue_is_added_once_and_incomplete_issue_is_logged_daily(self):
         held = row(body=BODY)
         held.update(card=None, milestone=None, labels=[{"name": HOLD_LABEL}])

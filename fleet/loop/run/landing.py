@@ -1,5 +1,4 @@
 import re
-import time
 from pathlib import Path
 
 from fleet.config.project import load_project
@@ -271,7 +270,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
             other = [row for row in checks if row["bucket"] in ("fail", "cancel")
                      and (row["name"], row["bucket"]) != (rounds.METADATA_CHECK, "fail")]
             if not other:
-                recheck_metadata(project, pulls, pull, [(job.get("completed_at"), job.get("id")) for job in failed])
+                recheck_metadata(loop, project, pulls, pull, [(job.get("completed_at"), job.get("id")) for job in failed])
                 raise LandingWait("waiting for a fresh PR metadata result on the landing head")
             retry_required_checks(store, state, project.base_branch, number, other)
             return
@@ -297,7 +296,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
             if red:
                 pulls.draft(current)
                 if all(row["name"] == rounds.METADATA_CHECK and row["bucket"] == "fail" for row in red):
-                    recheck_metadata(project, pulls, current,
+                    recheck_metadata(loop, project, pulls, current,
                                      [(row.get("completedAt"), check_job(row)) for row in red])
                     return
                 admitted = rounds.admitted_failure(state)
@@ -323,11 +322,11 @@ def check_job(row):
     return found and found[1]
 
 
-def recheck_metadata(project, pulls, pull, results):
+def recheck_metadata(loop, project, pulls, pull, results):
     edited = timestamp(pull.get("lastEditedAt"))
     if any(timestamp(completed) > edited for completed, _ in results):
         raise LandingWait("PR metadata failed on the landing head after the PR edit")
-    if not edited or time.time() - edited < EDIT_RECHECK_SECONDS:
+    if not edited or loop.clock() - edited < EDIT_RECHECK_SECONDS:
         return
     if not configuration(project).get("allow_ci_rerun", True) or not all(job for _, job in results):
         raise LandingWait("PR metadata is stale and Fleet cannot rerun it for this project")

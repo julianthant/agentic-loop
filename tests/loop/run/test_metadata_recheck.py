@@ -157,9 +157,12 @@ class MetadataRecheckTest(LandingCase):
         self.approve()
         self.runs(run(self.remote_sha(), conclusion="success", number=102))
         self.required = [check()]
-        self.edit(at=datetime.now(timezone.utc).isoformat())
+        self.pr["lastEditedAt"] = datetime.fromtimestamp(self.clock.now, timezone.utc).isoformat()
         self.polls(4)
         self.reruns.assert_not_called()
+        self.clock.now += 121
+        self.check()
+        self.reruns.assert_called_once_with(REPO, "7")
 
     def test_stale_metadata_workflow_red_reruns_only_that_job(self):
         self.approve()

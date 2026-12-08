@@ -1,5 +1,6 @@
 import os
 from dataclasses import replace
+from threading import Event
 from unittest.mock import patch
 
 from fleet.cli.track import api
@@ -31,12 +32,12 @@ class BlockedRoundsTest(RoundCase):
         with patch.object(self.tracking, "fresh_issue", side_effect=lookup):
             for _ in range(3):
                 result = self.check()
-            self.assertEqual([flag["reason"] for flag in result["decisions"]], [reason])
+            self.assertEqual(result["decisions"], [])
             self.assertEqual(self.starts(), [])
             other["state"] = "closed"
             for _ in range(3):
                 result = self.check()
-            self.assertEqual([flag["reason"] for flag in result["decisions"]], [reason])
+            self.assertEqual(result["decisions"], [])
             self.assertEqual(self.starts(), [])
             local["state"] = "closed"
             for _ in range(4):
@@ -51,8 +52,11 @@ class BlockedRoundsTest(RoundCase):
         self.assertEqual(result["decisions"], [])
 
     def test_operator_and_orchestrator_reasons_remain_flagged(self):
+        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
         for reason in ("Waiting on: operator to rule on issue:2",
-                       "Waiting on: orchestrator to rule on ticket:2"):
+                       "Waiting on: orchestrator to rule on ticket:2",
+                       "Waiting on: issue:2 then operator ruling",
+                       "Waiting on: ticket:2 and orchestrator approval"):
             with self.subTest(reason=reason):
                 self.assertEqual(self.invoke("--blocked", reason)[0], 0)
                 with patch.object(self.tracking, "fresh_issue", side_effect=TrackingError("unexpected lookup")):
@@ -71,23 +75,76 @@ class BlockedRoundsTest(RoundCase):
         self.assertEqual(result["decisions"], [])
         self.assertEqual(self.starts(), [])
 
+    def test_every_reference_in_a_supported_list_keeps_the_round_parked(self):
+        self.tracking.rows.extend([row(2, status="In Progress") | {"state": "closed"},
+                                   row(3, status="In Progress")])
+        for detail in ("#2/#3", "2/3", "2, 3", "2 and 3", f"2, https://github.com/{REPO}/issues/3"):
+            with self.subTest(detail=detail):
+                reason = f"Waiting on: issue:{detail}"
+                self.assertEqual(self.invoke("--blocked", reason)[0], 0)
+                result = self.check()
+                self.assertEqual((self.starts(), self.ticket().blocked, result["decisions"]), ([], reason, []))
+                self.open_lease(age=0)
+
+    def test_unread_reference_keeps_the_round_parked_and_flagged(self):
+        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        for detail in ("2 then 3", "2 and https://example.org/work/item", "2 and issue:unknown"):
+            with self.subTest(detail=detail):
+                reason = f"Waiting on: issue:{detail}"
+                self.assertEqual(self.invoke("--blocked", reason)[0], 0)
+                result = self.check()
+                self.assertEqual(self.starts(), [])
+                self.assertIn(detail, result["decisions"][0]["reason"])
+                self.open_lease(age=0)
+
     def test_an_unavailable_reference_is_named_in_the_decision(self):
         reason = "Waiting on: issue:2 and ticket:unknown/project#3"
         self.assertEqual(self.invoke("--blocked", reason)[0], 0)
         self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
         fresh_issue = self.tracking.fresh_issue
+        pending = Event()
 
         def lookup(repo, number):
             if repo == "unknown/project":
+                pending.wait(5)
                 raise TrackingError("no fresh issues for unknown/project")
             return fresh_issue(repo, number)
 
         with patch.object(self.tracking, "fresh_issue", side_effect=lookup):
-            for _ in range(3):
-                result = self.check()
+            try:
+                self.assertEqual(self.loop.check()["decisions"], [])
+                self.assertEqual(self.loop.check()["decisions"], [])
+            finally:
+                pending.set()
+            self.jobs.wait(5)
+            result = self.check()
         self.assertEqual([flag["reason"] for flag in result["decisions"]],
                          [f"{reason} (unresolved: unknown/project#3)"])
         self.assertEqual((self.starts(), self.leases(), self.ticket().blocked), ([], [], reason))
+
+    def test_closed_blocker_cannot_resume_until_the_previous_coder_stops(self):
+        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
+        orca = self.orcas["mac"]
+        with patch.object(orca, "stop_worker", side_effect=OrcaError("stop failed")):
+            self.check()
+            self.assertEqual((self.starts(), self.leases()), ([], []))
+        self.clock.now += 61
+        self.check()
+        self.assertEqual((len(self.starts()), len(self.leases())), (1, 1))
+
+    def test_repeated_automatic_resumes_reach_a_durable_limit(self):
+        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        owner = None
+        for _ in range(3):
+            self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2", owner=owner)[0], 0)
+            self.check()
+            [lease] = self.leases()
+            owner = lease.session.dispatch, lease.session.terminal
+        self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2", owner=owner)[0], 0)
+        result = self.check()
+        self.assertEqual((len(self.starts()), self.leases()), (3, []))
+        self.assertIn("3 dependency resumes", result["decisions"][0]["reason"])
 
     def test_a_reopened_blocker_in_fresh_tracking_prevents_a_stale_snapshot_start(self):
         reason = "Waiting on: issue:2"

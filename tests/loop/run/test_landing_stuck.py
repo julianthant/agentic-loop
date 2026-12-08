@@ -1,6 +1,7 @@
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from fleet.loop.run.reviews import advance_unleased
 from fleet.store import open_project
 
 from .test_landing import LandingCase
@@ -45,6 +46,31 @@ class StuckRoundTest(LandingCase):
         self.assertIn("shared.txt", coder["brief"])
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("coding", 2))
         self.assertEqual(self.remote_sha(), self.reviewed)
+
+    def assert_dirty_draft_with_a_run_starts_a_conflict_coder(self, **fields):
+        self.conflict()
+        self.draft("DIRTY")
+        self.push(self.reviewed)
+        self.runs(run(self.reviewed, **fields))
+        self.check()
+        [coder] = self.coders()
+        self.assertIn(f"Merge base {self.base}", coder["brief"])
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("coding", 0))
+
+    def test_ci_pending_conflict_with_a_queued_run_starts_a_conflict_coder(self):
+        self.assert_dirty_draft_with_a_run_starts_a_conflict_coder(status="queued", conclusion=None)
+
+    def test_ci_pending_conflict_with_a_green_run_starts_a_conflict_coder(self):
+        self.assert_dirty_draft_with_a_run_starts_a_conflict_coder(conclusion="success")
+
+    def test_a_read_that_outlives_its_check_assigns_no_seat(self):
+        dispatch = Mock()
+        self.loop._seats = []
+        with patch("fleet.loop.run.rounds.reconcile_round", return_value="conflict"):
+            advance_unleased(self.loop, self.project, None, False, dispatch, [])
+            dispatch.assert_not_called()
+            advance_unleased(self.loop, self.project, None, False, dispatch, self.loop._seats)
+        dispatch.assert_called_once_with()
 
     def test_push_recovers_a_prepared_merge_despite_finder_files(self):
         self.review_push()

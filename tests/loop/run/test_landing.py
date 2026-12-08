@@ -141,8 +141,8 @@ class LandingTest(LandingCase):
 
     def test_unleased_push_routes_dirty_draft_with_untracked_file_to_landing_coder(self):
         self.conflict()
-        self.draft("DIRTY")
         self.review_push()
+        self.draft("DIRTY")
         previous_base = self.command("rev-parse", f"{self.base}^")
         with open_project(self.project.database) as store:
             self.assertTrue(store.enter_landing(self.ticket(), "push", base=previous_base))

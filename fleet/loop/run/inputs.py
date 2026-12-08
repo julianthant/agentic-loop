@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from fleet.config.machine import DEFAULT_TIERS
+from fleet.github.tickets import branch_name
 from fleet.loop.decide import Ticket, release_reason
 
 TIMEOUT = 5
@@ -29,6 +30,13 @@ class TrackingClient:
 
     def fresh_issue(self, repo, number):
         return self._sample(repo, "issues", dict, number=number, fresh=1)
+
+    def milestones(self, repo):
+        return self._sample(repo, "milestones", dict)
+
+    def project_board(self, repo):
+        projects = self._send("GET", "projects", {})
+        return next((row["board"] for row in projects if row["repository"] == repo), None)
 
     def heads(self, repo):
         return self._sample(repo, "heads", dict)
@@ -103,8 +111,7 @@ def _line(body, name):
 
 
 def _branch(body):
-    match = re.match(r"`([^`]+)`|[^\s`]+", _line(body, "Branch") or "")
-    return (match.group(1) or match.group().rstrip(".,;:")).strip() if match else None
+    return branch_name(_line(body, "Branch"))
 
 
 LEGACY_TIERS = {"hard": "hard", "not multi-step": "normal", "easy": "normal", "simple": "normal",

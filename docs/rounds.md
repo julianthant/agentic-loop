@@ -23,6 +23,14 @@ Set an agent's window to zero to disable reuse. Fleet's lifecycle hook reads
 context usage from the Claude or Codex provider transcript for the current lease.
 A missing session or token reading causes a cold start.
 
+A later coder can hand back the same branch head using its existing task CI.
+Fleet reads the latest run for the configured workflow, branch and SHA. A green
+run returns the round to `ci_green` and an active run returns it to
+`ci_pending`. Both preserve the round counts on the current tier and reuse CI
+without dispatching a run. A failed run is named in the refusal, subject to the
+[PR metadata recheck](#same-head-pr-metadata-recheck). A FIX verdict still
+requires a new head.
+
 The loop reads task CI for that SHA and branch. Red CI returns to a coder on the same tier
 in the same worktree and includes the progress note and failed job errors in
 the brief. Three red rounds on the tier put the ticket on the decision list.
@@ -34,6 +42,11 @@ Run `fleet done --blocked <reason>` to end the session and put the reason on
 the decision list. A coder whose session disappears before `fleet done` can
 be restarted in the same round. Tickets using the existing workflow keep
 their coder lease until the coder explicitly hands off the round.
+
+An open ticket's round appears under Needs a decision after more than 15 minutes
+without progress if it has no lease, flag, open blocker, pending CI or landing
+wait, or planned action. The idle flag clears when the round moves or gets a
+lease. A round parked for an operator decision keeps its existing reason.
 
 ## Loop-routed review
 
@@ -116,3 +129,10 @@ after `PR metadata` passes later than the last body edit.
 After a merge, the loop completes the card and removes the ticket's recorded
 terminals, advisor checkout, Orca worktrees and branches. Failed removals stay
 in the project database for a retry. `fleet cleanup` reads the same records.
+
+## Issues filed outside Fleet
+
+The loop checks open issues without a Project card against the same ticket lines
+as `fleet ticket`. When the named milestone is open, it sets the milestone and
+blockers before adding a Todo card. An issue labeled `later` gets a card and
+remains on hold. A refusal is logged once per issue per UTC day.

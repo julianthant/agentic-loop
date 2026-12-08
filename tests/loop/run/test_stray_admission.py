@@ -43,6 +43,7 @@ class StrayAdmissionTest(LoopCase):
         with patch.object(GitHub, "__init__", lambda client: setattr(client, "_run", call)):
             self.check()
             self.check()
+            self.assertFalse(any("ticket admission failed" in line for line in self.logs), self.logs)
             self.assertEqual(1, gh.names().count("AddCard"))
             self.assertEqual(1, gh.names().count("SetCardField"))
             self.assertEqual(1, gh.names().count("AddBlockedBy"))

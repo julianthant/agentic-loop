@@ -1,6 +1,7 @@
 """Admit complete issues to their configured project board."""
 
 from functools import partial
+from time import time
 
 from fleet.github.client import GitHub
 from fleet.github.tickets import (
@@ -21,6 +22,10 @@ def _admit(loop, repo, rows, day):
     if state.get("day") != day:
         state.update(day=day, logged=[])
     pending = state["pending"]
+
+    def save():
+        loop.accounts.record_check(key, state | {"checked_at": time()})
+
     github = GitHub()
     board, milestones = None, None
     for row in rows:
@@ -34,7 +39,7 @@ def _admit(loop, repo, rows, day):
                 pending.pop(pending_key, None)
             else:
                 pending[pending_key] = item
-            loop.accounts.record_check(key, state)
+            save()
 
         try:
             if pending_key in pending:
@@ -62,7 +67,7 @@ def _admit(loop, repo, rows, day):
         except TicketRefused as error:
             if number not in state["logged"]:
                 state["logged"].append(number)
-                loop.accounts.record_check(key, state)
+                save()
                 loop.log(f"fleet loop: {repo}#{number}: stray ticket: {error}")
         except (RuntimeError, ValueError, KeyError, TypeError) as error:
             loop.log(f"fleet loop: {repo}#{number}: ticket admission failed: {error}")

@@ -50,13 +50,11 @@ class Project:
 
 
 class Tracking:
-    def __init__(self, projects, poller, *, card_writer=None, accounts_database=None, test_slot_cap=0):
+    def __init__(self, projects, poller, *, card_writer=None, accounts_database=None):
         self.projects = dict(projects)
         self.poller = poller
         self.events = Events()
         self.cards = Cards()
-        self.test_slot_cap = test_slot_cap
-        self.test_slot_lock = Lock()
         self.lease_locks = {repo: Lock() for repo in self.projects}
         self._check_locks = {kind: Lock() for kind in ("loop",)}
         self.card_writer = card_writer
@@ -251,14 +249,8 @@ class Tracking:
             for number, row in sample["data"].items()
         ]}
 
-    def test_slots(self, *, expire_before=None):
-        holders = []
-        for project in self.projects.values():
-            with open_project(project.database) as store:
-                if expire_before is not None:
-                    store.expire_test_slots(expire_before)
-                holders.extend(store.list_test_slots())
-        return {"capacity": self.test_slot_cap, "holders": holders}
+    def test_slots(self):
+        return {"capacity": 0, "holders": []}
 
     def check_state(self, kind):
         if kind == "accounts":
@@ -349,10 +341,7 @@ class Tracking:
             yield ("checks_health", None), {"error": "Check store unavailable"}
         else:
             yield ("checks_health", None), {"error": None}
-        try:
-            yield ("test-slots", None), self.test_slots()
-        except StoreError:
-            pass
+        yield ("test-slots", None), self.test_slots()
         yield ("status", None), self.status(include_age=False, snapshots=snapshots)
 
     def status(self, *, include_age=True, snapshots=None):

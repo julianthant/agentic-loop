@@ -84,33 +84,6 @@ class HarnessLeaseTest(unittest.TestCase):
         self.event("stop")
         self.assertEqual(liveness_action(self.lease(), self.now, 600, 900), "prompt")
 
-    def test_idle_coder_keeps_an_occupied_test_slot_until_death(self):
-        owner = {"dispatch": "start", "terminal": "pane-one"}
-        second = replace(self.session, dispatch="next", terminal="pane-two")
-        self.store.open_lease(43, "coder", repository="example/project", stage="coding", session=second)
-        request = {"action": "take", "capacity": 1, "cutoff": self.now - 900}
-        self.assertTrue(self.store.change_test_slot(42, owner=owner, **request))
-        self.event("stop")
-        self.store.expire_test_slots(request["cutoff"])
-        self.assertEqual([row["issue"] for row in self.store.list_test_slots()], [42])
-        second_owner = {"dispatch": second.dispatch, "terminal": second.terminal}
-        self.assertTrue(self.store.change_test_slot(42, owner=owner, **(request | {"capacity": False})))
-        self.assertFalse(self.store.change_test_slot(43, owner=second_owner, **(request | {"capacity": False})))
-        self.store.record_harness(self.lease(), {"liveness": "exited", "observed_at": self.now})
-        self.store.expire_test_slots(request["cutoff"])
-        self.assertTrue(self.store.change_test_slot(43, owner=second_owner, **request))
-
-    def test_a_long_tool_keeps_its_test_slot_until_its_deadline(self):
-        owner = {"dispatch": "start", "terminal": "pane-one"}
-        self.event("tool-start", id="long", timeout=3600)
-        self.now = 2000
-        self.assertTrue(self.store.change_test_slot(42, action="take", owner=owner, capacity=True, cutoff=1100))
-        self.store.expire_test_slots(1100)
-        self.assertEqual([row["issue"] for row in self.store.list_test_slots()], [42])
-        self.now = 4600
-        self.store.expire_test_slots(3700)
-        self.assertEqual(self.store.list_test_slots(), [])
-
     def test_every_session_change_forgets_the_old_observation(self):
         transfers = {
             "replace": lambda lease: self.store.replace_session(42, "coder", replace(self.session, dispatch="r")),

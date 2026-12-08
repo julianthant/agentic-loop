@@ -18,6 +18,25 @@ from fleet.store.tickets import moved
 
 LANDING_STATES = frozenset({"push", "landing", "landing_check"})
 GATE_PENDING = "gate pending: "
+SAFE_GITHUB_REASONS = frozenset({
+    "landing requires the ticket's configured task branch",
+    "landing worktree does not match the ticket branch",
+    "landing worktree has local changes",
+    "landing base moved during fetch",
+    "landing worktree moved before conflict routing",
+    "landing worktree changed during merge preparation",
+    "landing merge does not match the previewed tree or ancestry",
+    "landing worktree contains an unexpected commit",
+    "landing push no longer matches the prepared worktree",
+    "incomplete pull request search for the ticket branch",
+    "ticket branch has a pull request targeting a different base or more than one pull request",
+    "the ticket pull request already has auto-merge enabled",
+    "GitHub did not confirm the ticket draft",
+    "pull request head changed before enabling landing",
+})
+SAFE_FAILURE_PREFIX = re.compile(
+    r"^(could not preview the landing merge|could not read required checks|could not (?:ready|merge) PR #[0-9]+):"
+)
 
 
 class LandingWait(TrackingError):
@@ -32,6 +51,26 @@ def host_unavailable(loop, project, state, down):
     return state.host not in project.hosts or state.host not in loop.orcas or state.host in down
 
 
+def decision_reason(error, state):
+    kind, _, detail = error.partition(": ")
+    if kind == "LandingWait":
+        return detail
+    if kind == "GitHubError":
+        if detail in SAFE_GITHUB_REASONS:
+            return detail
+        if failure := SAFE_FAILURE_PREFIX.match(detail):
+            return failure[1]
+        if command := re.match(r"git ([a-z-]+) failed:", detail):
+            verb = "merge" if command[1] == "-c" else command[1]
+            return f"git {verb} failed during landing"
+        return "GitHub did not complete a landing request"
+    if kind == "TrackingError":
+        return "tracking did not supply fresh landing information"
+    if kind == "OrcaError":
+        return "the remote worktree operation failed during landing"
+    return f"landing could not advance from {state} ({kind})"
+
+
 def flags(loop, project, pending):
     down = loop._down()
     found = []
@@ -41,12 +80,7 @@ def flags(loop, project, pending):
         if host_unavailable(loop, project, state, down):
             reason = "the landing worktree host is unavailable"
         elif error := loop.jobs.error(job_key(state)):
-            if error.startswith("LandingWait: "):
-                reason = error.removeprefix("LandingWait: ")
-            elif command := re.match(r"GitHubError: git ([a-z-]+) failed:", error):
-                reason = f"git {command[1]} failed during landing"
-            else:
-                reason = f"landing could not advance from {state.state} ({error.partition(':')[0]})"
+            reason = decision_reason(error, state.state)
         else:
             continue
         found.append({"repository": state.repository, "issue": state.issue, "tier": state.tier,
@@ -289,9 +323,14 @@ def latest_landing_run(tracking, state, workflow):
 
 def pull_body(loop, project, state, path):
     if state.host == loop.local_host:
-        return path.read_text(encoding="utf-8")
+        try:
+            return path.read_text(encoding="utf-8")
+        except FileNotFoundError as error:
+            raise LandingWait("the landing pr-body.md is missing") from error
+        except (OSError, UnicodeError) as error:
+            raise LandingWait("the landing pr-body.md could not be read") from error
     remote = Path(state.worktree) / path.relative_to(project.root)
     code, body = loop.orcas[state.host].terminal_output(["cat", "--", str(remote)], timeout=15)
     if code:
-        raise TrackingError("the remote landing pr-body.md could not be read")
+        raise LandingWait("the remote landing pr-body.md could not be read")
     return body

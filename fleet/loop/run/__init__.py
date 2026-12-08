@@ -24,6 +24,7 @@ from fleet.loop.run.questions import admit, mail_job, relay_late_answers, waitin
 from fleet.loop.run.release import release
 from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import coders, seatable
+from fleet.loop.run.stray_admission import check_admission
 from fleet.loop.run.sweeps import check_sweep
 from fleet.store import Lease, LeaseSession, StoreError, lease_activity, open_project
 from fleet.store.accounts import AccountsStoreError
@@ -34,7 +35,6 @@ from fleet.store.questions import release_fence
 INTERVAL = 60
 POLL = 1
 __all__ = ["INTERVAL", "Loop", "Project"]
-
 class Loop:
     def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print,
                  read_usage=None, pull=fast_forward, read_machine=None):
@@ -164,6 +164,7 @@ class Loop:
         for project, rows in prepared:
             work, flags = self._check_project(project, rows, project_leases[project.repository], seats, accounts,
                                                  switching[project.repository], moves, last_calls, now, snapshots)
+            check_admission(self, project, rows, now)
             records += work
             decisions += flags
         with self._hosts_lock:
@@ -236,7 +237,6 @@ class Loop:
                     tracking_url=self.tracking.url if session.host != self.local_host else None)
         return {**record, "state": self._submit(key, partial(self._admit, project, lease, switch))
                 + f": {reason}, to {seat.account}"}
-
     def _check_project(self, project, rows, leases, seats, accounts, switching, moves, last_calls, now, snapshots):
         tickets, infos = {}, {}
         for row in rows:
@@ -376,7 +376,6 @@ class Loop:
             tells.tell_to_resume(orca, current, database=project.database)
             self._moves.pop(current.session.dispatch, None)
         self._admit(project, lease, tell)
-
     def _last_call(self, project, lease, reason):
         host, dispatch = lease.session.host, lease.session.dispatch
         state = f"handoff due: {reason}"

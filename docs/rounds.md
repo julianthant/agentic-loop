@@ -129,3 +129,10 @@ after `PR metadata` passes later than the last body edit.
 After a merge, the loop completes the card and removes the ticket's recorded
 terminals, advisor checkout, Orca worktrees and branches. Failed removals stay
 in the project database for a retry. `fleet cleanup` reads the same records.
+
+## Issues filed outside Fleet
+
+The loop checks open issues without a Project card against the same ticket lines
+as `fleet ticket`. When the named milestone is open, it sets the milestone and
+blockers before adding a Todo card. An issue labeled `later` gets a card and
+remains on hold. A refusal is logged once per issue per UTC day.

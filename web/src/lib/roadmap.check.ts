@@ -82,15 +82,36 @@ for (const pull_request of [{ number: 9, merged_at: 'x' }, raw]) {
 }
 
 const asks = (row: Row, flags: Parameters<typeof decisions>[1] = []) => decisions([row], flags).map((d) => d.step)
-for (const [card, hold] of [[stale, null], [held, 'question']] as const) {
-  assert.deepEqual(asks(at('coding', { asking: true, hold }, { card })), [card.step.text])
-  assert.deepEqual(asks(at('coding', { asking: false, hold }, { card })), [])
+const waiting = (question_hold: boolean, ...texts: (string | null)[]) =>
+  ({ question_hold, questions: texts.map((text, i) => ({ id: `msg_${i}`, text })) })
+const flag = { repository: REPO, issue: 1, tier: 'normal', condition: 'fix', reason: 'stuck: 3 FIX rounds' }
+
+for (const [card, linked] of [[stale, false], [held, true]] as const) {
+  assert.deepEqual(asks(T(1, { card, waiting: waiting(linked, 'Which table?') })), ['Which table?'])
+  assert.deepEqual(asks(at('coding', { asking: true }, { card, waiting: waiting(linked, 'Which table?') })), ['Which table?'])
+  assert.deepEqual(asks(T(1, { card, waiting: waiting(linked) })), [])
+  assert.deepEqual(asks(at('coding', {}, { card, waiting: linked ? waiting(true) : null })), [])
 }
-assert.deepEqual(asks(at('reviewing', { hold: 'operator' }, { card: held })), ['Pick one'])
-assert.deepEqual(asks(T(1, { card: held })), ['Pick one'])
-const flag = { repository: REPO, issue: 1, tier: 'normal', condition: 'fix', reason: 'stuck' }
-assert.deepEqual(asks(at('coding', { hold: 'question' }, { card: held }), [flag]), ['stuck'])
-assert.deepEqual(asks(T(1, { card: held, pull_request: raw }), [flag]), ['stuck'])
+for (const text of [null, '', '  ']) assert.deepEqual(asks(T(1, { card: stale, waiting: waiting(false, text) })), ['Unanswered question'])
+assert.deepEqual(asks(T(1, { waiting: waiting(false, 'One?', 'Two?') })), ['One?', 'Two?'])
+assert.equal(new Set(decisions([T(1, { waiting: waiting(false, 'One?', 'Two?') })]).map((d) => d.key)).size, 2)
+assert.deepEqual(asks(T(1, { pull_request: { number: 9, merged_at: 'x' }, waiting: waiting(false, 'Roll back?') })), ['Roll back?'])
+
+assert.deepEqual(asks(T(1, { card: held })), ['Operator hold'])
+assert.deepEqual(asks(at('reviewing', { hold: 'operator' }, { card: held })), ['Operator hold'])
+assert.deepEqual(asks(T(1, { card: stale })), [])
+
+assert.deepEqual(asks(at('coding', { blocked: 'Waiting on: operator' }, { card: stale })), [])
+assert.deepEqual(asks(T(1, { card: stale }), [flag]), [flag.reason])
+assert.deepEqual(asks(T(1, { card: held, pull_request: raw }), [flag]), [flag.reason])
+assert.deepEqual(asks(T(1, { card: stale }), [{ ...flag, reason: '' }]), ['Loop flag'])
+assert.deepEqual(asks(T(1, { state: 'closed', card: held, waiting: waiting(false, 'Late?') }), [flag]), [])
+
+const landing = { ...flag, condition: 'ci-round', reason: 'Landing CI ended with cancelled.' }
+assert.deepEqual(asks(at('landing', { blocked: landing.reason }), [landing]), [landing.reason])
+assert.deepEqual(asks(at('landing', {}), [{ ...landing, reason: '' }]), ['Merge needs a person'])
+assert.deepEqual(asks(at('coding', {}), [{ ...flag, condition: 'landing-round', reason: '' }]), ['Merge needs a person'])
+assert.deepEqual(asks(at('landing', {})), [])
 
 const only = build([
   T(1, { round: round('ci_pending') }), T(2, { card: null, round: round('reviewing') }), T(3, { card: null, round: round('landing') }),

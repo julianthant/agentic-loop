@@ -4,7 +4,8 @@ from unittest.mock import patch
 from fleet.accounts.pick import pick_seat
 from fleet.loop.decide import Action
 from fleet.loop.run.log import LoopLog
-from fleet.loop.run.seating import PickedSeat, coders
+from fleet.loop.run.actions import Seat
+from fleet.loop.run.seating import coders
 from fleet.store.accounts import AccountKey, AccountUsage, UsageReading, UsageWindow
 from tests.store.test_events import logged
 
@@ -93,7 +94,7 @@ class DecisionLogTest(LoopCase):
         ):
             cases += (("waiting: " + waiting(hot, limits={"private-account": rule}), f"waiting: {expected}"),)
         split = coders(Action("start", 7, "coder", 0, "normal"), "started",
-                       PickedSeat("mac", "private-account", ROUTE, "normal", split=(("codex", 1), ("claude", 0))))
+                       Seat("mac", "private-account", ROUTE, "normal", receipt=((("codex", 1), ("claude", 0)), None)))
         cases += (("started" + split, "started; coders codex 1, claude 0"),)
 
         log = LoopLog(self.dir)

@@ -1,10 +1,11 @@
 import unittest
 from datetime import UTC, datetime
+from unittest.mock import patch
 
 from fleet.loop.decide import Action
 from fleet.loop.run.actions import Seat
-from fleet.loop.run.seating import PickedSeat, coders
-from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
+from fleet.loop.run.seating import coders
+from fleet.store.accounts import AccountKey, AccountsStoreError, UsageReading, UsageWindow
 
 from .support import MACHINE, ROUTE, LoopCase, row
 from .test_run import HangingOrca
@@ -104,6 +105,19 @@ class CoderSplitTest(LoopCase):
         [start] = [action for action in self.check()["actions"] if action["kind"] == "start"]
         self.assertEqual(start["state"], "started; coders codex 1, claude 0; filling claude weekly 10% of 57% pace")
 
+    def test_a_failed_reservation_write_leaves_other_tickets_starting(self):
+        self.tracking.rows.append(row(3, body="Tier: normal\nKind: backend\nBranch: `task/c`"))
+        admit = self.accounts.admit
+
+        def locked(request, *args, **fields):
+            if "#1:" in request:
+                raise AccountsStoreError("database is locked")
+            return admit(request, *args, **fields)
+
+        with patch.object(self.accounts, "admit", locked):
+            self.check()
+        self.assertEqual(sorted(lease.issue for lease in self.leases()), [2, 3])
+
     def test_a_restart_receipt_carries_the_fill_pace_that_chose_its_seat(self):
         state = self.restart_state(AccountKey("mac", "codex", "acct-mac"))
         self.assertRegex(state, r"; filling codex weekly 10% of 57% pace$")
@@ -117,9 +131,11 @@ class CoderSplitStateTest(unittest.TestCase):
         start = Action("start", 1, "coder", 0, "normal")
         pace = "claude weekly 10% of 43% pace"
         split = (("codex", 3), ("claude", 5))
-        picked = PickedSeat("pc", "acct-pc", CLAUDE, "normal", split=split, fill=pace)
+        picked = Seat("pc", "acct-pc", CLAUDE, "normal", receipt=(split, pace))
         self.assertEqual(coders(start, "started", picked), f"; coders codex 3, claude 5; filling {pace}")
-        one_agent = PickedSeat("pc", "acct-pc", CLAUDE, "normal", split=split[1:], fill=pace)
-        self.assertEqual(coders(start, "started", one_agent), f"; filling {pace}")
+        one_agent = Seat("pc", "acct-pc", CLAUDE, "normal", receipt=(split[1:], pace))
+        self.assertEqual(coders(start, "started", one_agent), f"; coders claude 5; filling {pace}")
+        unfilled = Seat("pc", "acct-pc", CLAUDE, "normal", receipt=(split[1:], None))
+        self.assertEqual(coders(start, "started", unfilled), "; coders claude 5")
         self.assertEqual(coders(start, "waiting: host down", picked), "")
         self.assertEqual(coders(start, "started", Seat("pc", "acct-pc", CLAUDE, "normal")), "")

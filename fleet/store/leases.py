@@ -12,8 +12,6 @@ from .lease_rows import AccountAgentMismatch, Lease, LeaseExists, LeaseNotFound,
 from .questions import QuestionLeases
 from .tickets import TicketRounds
 
-SESSION_COLUMNS = ("dispatch", "terminal", "host", "account", "route", "tier")
-
 CREATE_LEASES = """CREATE TABLE leases (
     issue INTEGER NOT NULL CHECK (issue > 0),
     role TEXT NOT NULL CHECK (role IN ('coder', 'reviewer', 'advisor')),
@@ -326,8 +324,7 @@ class ProjectStore(QuestionLeases, TicketRounds):
         with self._transaction():
             gone = self._connection.execute(f"DELETE FROM leases WHERE {match} RETURNING *", values).fetchall()
             if gone:
-                fields = ("dispatch", "terminal", "host", "account", "route", "tier")
-                self._write_event(issue, role, LeaseSession(*(gone[0][name] for name in fields)), log)
+                self._write_event(issue, role, LeaseSession(**known(LeaseSession, gone[0])), log)
             return bool(gone)
 
     def expire_test_slots(self, cutoff):
@@ -392,12 +389,12 @@ class ProjectStore(QuestionLeases, TicketRounds):
                 raise LeaseNotFound(f"No lease for issue {issue} ({role}).")
 
     def _lease(self, row, now, spawned):
-        fields = known(Lease, row) | {name: row[name] for name in (*SESSION_COLUMNS, "exited_at") if name in row.keys()}
+        fields = known(Lease, row)
+        session = known(LeaseSession, row)
         fields["coder_routes"] = json.loads(fields["coder_routes"])
         harness = json.loads(fields["harness"] or "null")
-        fields["harness"] = (harness or {}) | {"confirmed_exit": True} if fields.pop("exited_at") is not None else harness
+        fields["harness"] = (harness or {}) | {"confirmed_exit": True} if row["exited_at"] is not None else harness
         fields["same_model_fallback"] = bool(fields["same_model_fallback"])
-        if self._account_mismatch(fields["account"], fields["route"]):
-            fields["account"] = ""
-        session = LeaseSession(**{name: fields.pop(name) for name in SESSION_COLUMNS})
-        return Lease(**fields, session=session, age_seconds=max(0, now - fields["updated_at"]), spawned=spawned)
+        if self._account_mismatch(session["account"], session["route"]):
+            session["account"] = ""
+        return Lease(**fields, session=LeaseSession(**session), age_seconds=max(0, now - fields["updated_at"]), spawned=spawned)

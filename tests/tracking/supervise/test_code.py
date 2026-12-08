@@ -1,4 +1,3 @@
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,15 +5,11 @@ from threading import Event, Thread
 from http.client import HTTPConnection
 from unittest import mock
 
+from fleet.github.checkout import git
 from fleet.store.accounts import AccountsStore
 from fleet.tracking.supervise.code import (
     InFlight, exit_when_stale, record_loop_start, report, stale_loop_notice, CodeTracking, checkout_head,
 )
-
-
-def commit(root, message):
-    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com",
-                    "commit", "--allow-empty", "-m", message], check=True, capture_output=True)
 
 
 class CodeCase(unittest.TestCase):
@@ -22,13 +17,19 @@ class CodeCase(unittest.TestCase):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = directory / "checkout"
         self.root.mkdir()
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        commit(self.root, "first")
+        self.git("init", "-q")
+        self.git("config", "user.name", "Fleet Tests")
+        self.git("config", "user.email", "fleet@localhost")
+        self.git("commit", "--allow-empty", "-m", "first")
         self.started = checkout_head(self.root)
         self.accounts = AccountsStore(directory / "accounts.sqlite3")
 
+    def git(self, *args):
+        code, output = git(self.root, *args)
+        self.assertEqual(code, 0, output)
+
     def advance(self):
-        commit(self.root, "second")
+        self.git("commit", "--allow-empty", "-m", "second")
 
 
 class ReportTest(CodeCase):

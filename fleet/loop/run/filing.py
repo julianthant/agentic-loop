@@ -152,7 +152,7 @@ class _Filing:
                 continue
             if not bug["complete"]:
                 unfinished.setdefault((bug["issue"], bug["origin"]), []).append(entry)
-            if bug["origin"] != self.run["id"] or bug["complete"]:
+            if bug["origin"] != self.run["id"]:
                 existing.setdefault(bug["issue"], []).append(entry)
         for (issue, origin), rows in unfinished.items():
             self._create(rows, resume=issue, origin=origin)

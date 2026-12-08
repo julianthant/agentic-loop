@@ -123,7 +123,7 @@ class CustodyStoreTest(TestCase):
         self.take(1)
         old = next(lease.session for lease in self.store.list_leases() if lease.issue == 1)
         with self.store._connection as db:
-            db.execute("DROP TRIGGER drop_confirmed_exit_custody")
+            db.execute("DROP TRIGGER drop_unreserved_exit_custody")
             for trigger in db.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name IN "
                                       "('inherit_live_custody', 'carry_handoff_custody')").fetchall():
                 db.execute(f'DROP TRIGGER "{trigger[0]}"')

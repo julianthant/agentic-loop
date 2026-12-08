@@ -1,0 +1,32 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from fleet.store import LeaseSession, open_project
+from fleet.tracking.api import Project, Tracking
+
+from .test_api import FakePoller
+
+
+class RoundPayloadTest(TestCase):
+    def test_issues_carry_the_stored_round(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        tracking = Tracking({
+            name: Project(Path(directory.name) / f"{index}.sqlite3")
+            for index, name in enumerate(("team/project", "team/other"))
+        }, FakePoller())
+
+        def rounds(repo):
+            return [tracking.read("issues", repo, None)["data"][0]["round"],
+                    tracking.read("issues", repo, 7)["data"]["round"]]
+
+        self.assertEqual(rounds("team/project"), [None, None])
+        with open_project(tracking.project("team/project").database) as store:
+            store.open_lease(7, "coder", repository="team/project", stage="Coding",
+                             session=LeaseSession("dispatch", "terminal", "local", "", "codex/model/high", "normal"))
+            store.complete_round("team/project", 7, dispatch="dispatch", terminal="terminal",
+                                 branch="task/x", worktree="worktree", blocked="No access")
+        expected = {"state": "coding", "ci_rounds": 0, "fix_rounds": 0, "blocked": "No access"}
+        self.assertEqual(rounds("team/project"), [expected, expected])
+        self.assertEqual(rounds("team/other"), [None, None])

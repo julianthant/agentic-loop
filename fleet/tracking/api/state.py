@@ -14,6 +14,9 @@ from .cards import Cards
 from .events import Events
 
 
+ROUND_FIELDS = ("state", "ci_rounds", "fix_rounds", "blocked")
+
+
 class APIError(Exception):
     def __init__(self, status, message):
         super().__init__(message)
@@ -76,6 +79,11 @@ class Tracking:
         with open_project(self.project(repo).database) as store:
             return [asdict(lease) for lease in store.list_leases()]
 
+    def rounds(self, repo):
+        with open_project(self.project(repo).database) as store:
+            return {number: {field: getattr(row, field) for field in ROUND_FIELDS}
+                    for number, row in store.ticket_rounds(repo).items()}
+
     def issue(self, repo, number, *, comments=True, fresh=False):
         self.project(repo)
         sources = self.poller.snapshot(repo)
@@ -91,7 +99,7 @@ class Tracking:
             sample = {"last_good_at": time(), "age_seconds": 0, "stale": False, "error": None}
         leases = [lease for lease in self.leases(repo) if lease["issue"] == number]
         data = self.issue_row(repo, number, row, details, leases, sources["pulls"]["data"] or {},
-                              tracked=tracked)
+                              round_state=self.rounds(repo).get(number), tracked=tracked)
         with open_project(self.project(repo).database) as store:
             data["coder_sessions"] = coder_sessions(store, number)
         if comments:
@@ -109,7 +117,7 @@ class Tracking:
             raise APIError(409, "Multiple issues have that exact title")
         return rows[0]
 
-    def issue_row(self, repo, number, row, details, leases, pulls, *, tracked=True):
+    def issue_row(self, repo, number, row, details, leases, pulls, *, round_state=None, tracked=True):
         cards = [card for card in details.get("cards", []) if not card.get("isArchived")]
         refs = details.get("pull_requests", [])
         pull = next((ref for ref in refs if ref["state"] == "OPEN"), refs[0] if refs else None)
@@ -118,7 +126,8 @@ class Tracking:
         revision = details.get("card_revision", 0)
         card = self.cards.read(repo, number, cards[0] if cards else None, revision, tracked=tracked)
         public_details = {key: value for key, value in details.items() if key not in {"card_revision", "cards"}}
-        return row | public_details | {"card": card, "leases": leases, "pull_request": pull}
+        return row | public_details | {"card": card, "leases": leases, "pull_request": pull,
+                                       "round": round_state}
 
     def _write_card_field(self, card_id, field, value):
         writer = self.card_writer
@@ -199,8 +208,10 @@ class Tracking:
         leases = {}
         for lease in rows:
             leases.setdefault(lease["issue"], []).append(lease)
+        rounds = self.rounds(repo)
         return sample | {"data": [
-            self.issue_row(repo, number, row, details.get(number, {}), leases.get(number, []), pulls)
+            self.issue_row(repo, number, row, details.get(number, {}), leases.get(number, []), pulls,
+                           round_state=rounds.get(number))
             for number, row in sample["data"].items()
         ]}
 

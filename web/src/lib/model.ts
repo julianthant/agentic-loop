@@ -9,11 +9,12 @@ export type Harness = {
 export type Lease = { role: string; stage: string; restarts: number; escalations?: number; updated_at: number; session?: Session | null; harness?: Harness | null; same_model_fallback?: boolean }
 export type Pull = { number: number; title?: string; html_url?: string; url?: string; draft?: boolean; merged_at?: string | null; state?: string }
 export type Card = { status?: { name: string } | null; stage?: { name: string } | null; step?: { text: string } | null } | null
+export type Round = { state: string; ci_rounds: number; fix_rounds: number; blocked: string | null }
 export type Row = {
   number: number; title: string; state: 'open' | 'closed'; html_url?: string
   milestone: { number: number; title: string } | null
   parent: Ref | null; sub_issues: Ref[]; card: Card; leases: Lease[]; labels?: { name: string }[]
-  type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string
+  type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string; round?: Round | null
 }
 export type Milestone = { number: number; title: string; open_issues: number; closed_issues: number; tickets?: { open: number; closed: number } }
 export type TestSlots = {

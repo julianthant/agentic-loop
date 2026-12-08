@@ -60,15 +60,40 @@ export function kindOf(row: Row): Kind {
 
 export const stepOf = (stage: string) => (/merg/i.test(stage) ? 3 : /review/i.test(stage) ? 2 : /\bci\b/i.test(stage) ? 1 : 0)
 
+const ROUND_LIMIT = 3
+const ROUND_STAGES: Record<string, [number, string]> = {
+  coding: [0, 'Coding'], fix: [0, 'Waiting for fixes'],
+  ci_pending: [1, 'Task CI running'], ci_failed: [1, 'Task CI failed'], ci_retry: [1, 'Task CI retry'],
+  ci_green: [2, 'Waiting for review'], reviewing: [2, 'Reviewing'],
+  push: [3, 'Ready to land'], landing: [3, 'Landing'], landing_check: [3, 'Landing'], landing_retry: [3, 'Landing retry'],
+}
+
+export function statusOf(row: Row) {
+  const round = row.round
+  const card = row.card?.stage?.name
+  const step = row.card?.step?.text ?? null
+  if (!round) return { label: card ?? KIND_LABEL[kindOf(row)], step, counters: null, blocked: null }
+  const you = card === 'Needs you'
+  const coding = round.state === 'coding' && row.leases.some((l) => l.role === 'coder')
+  return {
+    label: you ? card : round.blocked ? 'Blocked' : ROUND_STAGES[round.state]?.[1] ?? round.state,
+    step: you || (coding && !round.blocked) ? step : null,
+    counters: `CI ${round.ci_rounds}/${ROUND_LIMIT} · FIX ${round.fix_rounds}/${ROUND_LIMIT}`,
+    blocked: round.blocked,
+  }
+}
+
 export function trackOf(row: Row): Checkpoint[] | null {
   const card = row.card?.stage?.name ?? null
   const lease = newestLease(row)
   const pull = row.pull_request
-  if (!isOpen(row) || (!card && !lease && !pull)) return null
+  const round = row.round
+  if (!isOpen(row) || (!card && !lease && !pull && !round)) return null
   if (pull?.merged_at) return ['done', 'done', 'done', 'done']
   const stage = card && card !== 'Needs you' ? card : lease?.stage ?? null
-  const at = stage ? stepOf(stage) : pull ? 1 : 0
-  return STAGES.map((_, i) => (i < at ? 'done' : i > at ? 'pending' : card === 'Needs you' ? 'failed' : 'active'))
+  const at = (round && ROUND_STAGES[round.state]?.[0]) ?? (stage ? stepOf(stage) : pull ? 1 : 0)
+  const failed = card === 'Needs you' || !!round?.blocked || round?.state === 'ci_failed'
+  return STAGES.map((_, i) => (i < at ? 'done' : i > at ? 'pending' : failed ? 'failed' : 'active'))
 }
 
 export type Tally = { total: number; done: number; remaining: number } & Record<Kind, number>

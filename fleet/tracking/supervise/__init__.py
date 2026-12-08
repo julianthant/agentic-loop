@@ -40,7 +40,7 @@ def release_list(red, woken):
 
 
 class Supervisor:
-    def __init__(self, checks, poller, projects, orca, *, worktree, loop_command, clock=time):
+    def __init__(self, checks, poller, projects, orca, *, worktree, loop_command, clock=time, on_stale=None):
         """checks is the accounts store (its check rows hold the records); projects are fleet.toml configs."""
         self.checks = checks
         self.poller = poller
@@ -49,6 +49,7 @@ class Supervisor:
         self.worktree = worktree
         self.loop_command = loop_command
         self.clock = clock
+        self.on_stale = on_stale
 
     def run(self, stop):
         while True:
@@ -57,11 +58,15 @@ class Supervisor:
                 return
 
     def tick(self):
-        for step in (self.watch_loop, self.watch_release):
+        for step in (self.watch_loop, self.watch_release, self.watch_code):
             try:
                 step()
             except Exception as error:  # one failed step must not stop the other or the service
                 print(f"fleet serve: {step.__name__}: {error}", file=sys.stderr)
+
+    def watch_code(self):
+        if self.on_stale is not None:
+            self.on_stale()
 
     def watch_loop(self):
         now = self.clock()

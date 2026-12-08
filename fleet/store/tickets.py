@@ -2,6 +2,7 @@ import json
 from dataclasses import dataclass
 
 from .authors import record_session_base, write_head_author
+from .columns import known
 from .errors import StoreError
 from .landing import LandingRounds
 from .lease_rows import LeaseNotFound, SessionMismatch
@@ -99,10 +100,10 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
     def ticket_round(self, repo, issue):
         row = self._connection.execute("SELECT * FROM tickets WHERE repository = ? AND issue = ?",
                                        (repo, issue)).fetchone()
-        return TicketRound(**row) if row else None
+        return TicketRound(**known(TicketRound, row)) if row else None
 
     def ticket_rounds(self, repo):
-        return {row["issue"]: TicketRound(**row) for row in self._connection.execute(
+        return {row["issue"]: TicketRound(**known(TicketRound, row)) for row in self._connection.execute(
             "SELECT * FROM tickets WHERE repository = ?", (repo,))}
 
     def complete_round(self, repo, issue, *, dispatch, terminal, branch, worktree, pushed=None, blocked=None, recheck=None):

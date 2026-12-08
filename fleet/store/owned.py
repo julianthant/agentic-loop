@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from .columns import known
+
 
 OWNED_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS owned (
@@ -55,7 +57,7 @@ class OwnedResources:
         query = "SELECT * FROM owned"
         if issue is not None:
             query += " WHERE issue = ?"
-        return [Owned(**row) for row in self._connection.execute(query + " ORDER BY rowid",
+        return [Owned(**known(Owned, row)) for row in self._connection.execute(query + " ORDER BY rowid",
                                                                 () if issue is None else (issue,))]
 
     def owned_issues(self):

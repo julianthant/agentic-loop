@@ -7,9 +7,12 @@ from fleet.config.machine import load_machine
 
 from . import events
 from .activity import lease_occupied
+from .columns import known
 from .lease_rows import AccountAgentMismatch, Lease, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch
 from .questions import QuestionLeases
 from .tickets import TicketRounds
+
+SESSION_COLUMNS = ("dispatch", "terminal", "host", "account", "route", "tier")
 
 CREATE_LEASES = """CREATE TABLE leases (
     issue INTEGER NOT NULL CHECK (issue > 0),
@@ -389,12 +392,12 @@ class ProjectStore(QuestionLeases, TicketRounds):
                 raise LeaseNotFound(f"No lease for issue {issue} ({role}).")
 
     def _lease(self, row, now, spawned):
-        fields = dict(row)
+        fields = known(Lease, row) | {name: row[name] for name in (*SESSION_COLUMNS, "exited_at") if name in row.keys()}
         fields["coder_routes"] = json.loads(fields["coder_routes"])
         harness = json.loads(fields["harness"] or "null")
         fields["harness"] = (harness or {}) | {"confirmed_exit": True} if fields.pop("exited_at") is not None else harness
         fields["same_model_fallback"] = bool(fields["same_model_fallback"])
         if self._account_mismatch(fields["account"], fields["route"]):
             fields["account"] = ""
-        session = LeaseSession(**{name: fields.pop(name) for name in ("dispatch", "terminal", "host", "account", "route", "tier")})
+        session = LeaseSession(**{name: fields.pop(name) for name in SESSION_COLUMNS})
         return Lease(**fields, session=session, age_seconds=max(0, now - fields["updated_at"]), spawned=spawned)

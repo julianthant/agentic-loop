@@ -1,7 +1,7 @@
 import os
 import sys
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 
 from fleet.config.machine import WSL_HOST, config_dir, load_machine, orca_target
 from fleet.config.project import ConfigError, load_project
@@ -11,8 +11,10 @@ from fleet.loop.run.binding import bind
 from fleet.loop.run.inputs import TrackingClient
 from fleet.orca import Orca, OrcaError
 from fleet.store.accounts import AccountsStore, AccountsStoreError
+from fleet.tracking.supervise.code import checkout_head, record_loop_start, stale_loop_notice
 
 TAB_TITLE = "fleet loop"
+STALE_CHECK_SECONDS = 60
 
 
 def add_parser(verbs):
@@ -35,6 +37,12 @@ def projects_at(roots, machine):
         projects.append(Project(config["repository"], root, create_roadmap(root) / "project.sqlite3",
                                 config["base_branch"], hosts, config.get("work_dir")))
     return projects
+
+
+def watch_code(root, started, stop):
+    while not stop.wait(STALE_CHECK_SECONDS):
+        if stale_loop_notice(root, started):
+            return
 
 
 def run(args):
@@ -75,8 +83,18 @@ def run(args):
 
     loop = Loop(projects, TrackingClient(args.tracking, os.environ.get("FLEET_API_TOKEN")), orcas,
                 accounts, machine, run=run_id, paused=args.paused, read_machine=read_machine)
+    stop = Event()
+    root = args.roots[0].resolve()
+    started = checkout_head(root)
     try:
-        loop.run(Event())
+        record_loop_start(accounts, root, started)
+    except (AccountsStoreError, ValueError) as error:
+        print(f"fleet loop: could not record its commit: {error}", file=sys.stderr)
+    Thread(target=watch_code, args=(root, started, stop), daemon=True).start()
+    try:
+        loop.run(stop)
     except KeyboardInterrupt:
         pass
+    finally:
+        stop.set()
     return 0

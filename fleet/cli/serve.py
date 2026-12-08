@@ -11,9 +11,12 @@ from fleet.github.cards import CardWriter
 from fleet.orca import Orca
 from fleet.store import StoreError
 from fleet.store.accounts import AccountsStoreError
-from fleet.tracking.api import Project, Tracking, make_server
+from fleet.tracking.api import Project, make_server
 from fleet.tracking.poller import GitHubTransport, Poller
 from fleet.tracking.supervise import Supervisor
+from fleet.tracking.supervise.code import (
+    CodeTracking, InFlight, checkout_head, exit_when_stale, started_by_launchd,
+)
 
 
 def add_parser(verbs):
@@ -59,11 +62,14 @@ def serve(args):
         directory = config_dir()
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         poller = Poller(configs, transport)
-        tracking = Tracking(projects, poller, card_writer=CardWriter(poller.card_field, transport.graphql),
+        started = checkout_head(args.roots[0].resolve())
+        tracking = CodeTracking(projects, poller, root=args.roots[0].resolve(), started=started, card_writer=CardWriter(poller.card_field, transport.graphql),
                             accounts_database=directory / "accounts.sqlite3",
                             test_slot_cap=machine["hosts"].get(WSL_HOST, {}).get("test_slots", 0))
         with make_server((args.bind, args.port), tracking, token=os.environ.get("FLEET_API_TOKEN"),
                          host_names=args.host_name) as server:
+            flight = InFlight()
+            flight.watch(server)
             tracking.register_projects()
             stop = Event()
             worker = Thread(target=poller.run, args=(stop,), daemon=True)
@@ -71,7 +77,10 @@ def serve(args):
             address = "127.0.0.1" if args.bind == "0.0.0.0" else args.bind
             command = shlex.join(["fleet", "loop", *roots, "--tracking", f"http://{address}:{args.port}"])
             supervisor = Supervisor(tracking.accounts, poller, configs, Orca(timeout=30),
-                                    worktree=roots[0], loop_command=command)
+                                    worktree=roots[0], loop_command=command,
+                                    on_stale=exit_when_stale(args.roots[0].resolve(), started, flight,
+                                                             lambda: Thread(target=server.shutdown).start(),
+                                                             launchd=started_by_launchd()))
             supervisor_worker = Thread(target=supervisor.run, args=(stop,), daemon=True)
             worker.start()
             try:

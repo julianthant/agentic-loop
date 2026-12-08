@@ -118,7 +118,9 @@ export default function App() {
           {pending.length > 0 && (
             <Panel id="h-decisions" title="Needs a decision">
               <ul className="grid gap-1 text-sm">
-                {pending.map(({ row, step, key }) => <li key={key}>{link(row)} {row.title}{step && <span className="ml-2 text-you">{step}</span>}</li>)}
+                {pending.map(({ row, step, key }) => (
+                  <li key={key} className="min-w-0 break-words">{link(row)} {row.title}<p className="line-clamp-2 text-you" title={step}>{step}</p></li>
+                ))}
               </ul>
             </Panel>
           )}

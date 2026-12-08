@@ -53,7 +53,8 @@ def add_parser(verbs):
     parser.add_argument("issue", type=int)
     parser.add_argument("--route", type=route_arg, help="seat only this agent/model/effort route, or wait")
     parser.add_argument("--host", help="seat only this project host (default: balance across eligible agents on every project host)")
-    add_common(parser, lambda args, c: start(c, args.issue, args.route, args.host))
+    parser.add_argument("--force", action="store_true", help="start even when the ticket's round is with CI, review or landing")
+    add_common(parser, lambda args, c: start(c, args.issue, args.route, args.host, args.force))
 
 
 def add_common(parser, action):
@@ -142,7 +143,7 @@ def pick(c, tier, kind, *, override=None, replacing=None, hosts=None):
     return Seat(seat.account.host, seat.account.account, seat.route, tier)
 
 
-def start(c, number, route=None, host=None):
+def start(c, number, route=None, host=None, force=False):
     if host is not None and host not in c.project.hosts:
         raise Refused(f"{host!r} is not one of the project's hosts: {', '.join(c.project.hosts)}")
     ticket, info = find_ticket(c, number)
@@ -151,6 +152,7 @@ def start(c, number, route=None, host=None):
                       "only a Task or Bug issue starts")
     if coder_lease(c, number):
         raise Refused(f"#{number} already has a coder; use fleet restart")
+    actions.admit_start(c.project, number, force)
     if reason := unknown_tier(ticket.tier, c.machine["tiers"]):
         raise Waiting(reason)
     action = Action("start", number, "coder", 0, ticket.tier)
@@ -173,7 +175,7 @@ def start(c, number, route=None, host=None):
         seat = replace(pick(c, ticket.tier, info.kind, override=route, hosts=(host,) if host else tuple(c.project.hosts)),
                        claim=secrets.token_hex(6))
     actions.start(c.tracking, c.orca(seat.host), c.accounts, c.project, info, seat, action,
-                  run=require_run(c.accounts), machine=c.machine, log=by_hand("started"))
+                  run=require_run(c.accounts), machine=c.machine, force=force, log=by_hand("started"))
     lease = coder_lease(c, number)
     return {"issue": number, "route": lease.session.route, "account": lease.session.account, "dispatch": lease.session.dispatch,
             "terminal": lease.session.terminal}

@@ -1,9 +1,14 @@
+from dataclasses import replace
 from unittest.mock import patch
 
+from fleet.accounts.pick import pick_seat
+from fleet.loop.decide import Action
 from fleet.loop.run.log import LoopLog
+from fleet.loop.run.seating import coders
+from fleet.store.accounts import AccountKey, AccountUsage, UsageReading, UsageWindow
 from tests.store.test_events import logged
 
-from .support import LoopCase
+from .support import MACHINE, ROUTE, LoopCase, row
 
 
 class DecisionLogTest(LoopCase):
@@ -33,7 +38,61 @@ class DecisionLogTest(LoopCase):
              "resting: no recorded author for the reviewed head"),
             ("waiting: codex/model/medium: private-account; tier has no Claude route",
              "waiting: tier has no Claude route"),
+            ("queued: sign-in required, to private-account", "queued: sign-in required"),
+            ("started: private-window 100%, to private-account", "started: quota exhausted"),
+            ("waiting: unreachable; codex/model/medium: no free sessions", "waiting: unreachable; no free sessions"),
+            ("moving: usage-limit stop on the session", "moving: usage-limit stop on the session"),
+            ("resting: private-account: one session at 5-hour 87% >= 85%; codex/model/medium: no free sessions",
+             "resting: one session at a usage threshold; no free sessions"),
+            ("moving: private-account: one session at 5-hour 87% >= 85%", "moving: one session at a usage threshold"),
+            ("handoff due: private-account: 5-hour 98% >= 98%", "handoff due: usage near the limit"),
+            ("waiting: codex/model/medium: private-note 100%", "waiting"),
+            ("started; coders codex 2, claude private-account", "started"),
         )
+        now = self.clock.now
+        seat = AccountUsage(AccountKey("mac", "codex", "private-account"), True, None, (), now, now, False, None)
+        tiers = {"normal": [ROUTE, "claude/opus/medium"]}
+
+        def waiting(*accounts, **options):
+            pick = pick_seat("normal", options.pop("kind", "backend"), options.pop("role", "coder"),
+                             options.pop("tiers", {"normal": [ROUTE]}), accounts, self.leases(), now=now, **options)
+            self.assertIsNone(pick.route)
+            return "; ".join(pick.wait_reasons)
+
+        full = replace(seat, windows=(UsageWindow("session", 100, None),))
+        held = replace(seat, key=AccountKey("mac", "codex", "private-held"), quota_until=now + 100)
+        signed_out = replace(seat, key=AccountKey("mac", "codex", "private-signed-out"), reason="sign-in required")
+        cases += (
+            ("waiting: " + waiting(full, held, signed_out), "waiting: quota exhausted; quota hold; sign-in required"),
+            ("waiting: " + waiting(held, signed_out, tiers=tiers),
+             "waiting: quota hold; sign-in required; no configured account"),
+            ("waiting: the claimed seat: " + waiting(seat, limits={"private-account": {"sessions": 0}}),
+             "waiting: the claimed seat: no free sessions"),
+            ("waiting: " + waiting(replace(seat, reason="unreachable")), "waiting: unreachable"),
+            ("waiting: " + waiting(seat, role="advisor", coder_route=ROUTE), "waiting: same model as the coder"),
+            ("waiting: " + waiting(), "waiting: no configured account"),
+            ("waiting: " + waiting(replace(seat, available=False)), "waiting: account unavailable"),
+            ("waiting: " + waiting(replace(seat, windows=(UsageWindow("Other Models · Weekly", 20, None),))),
+             "waiting: usage source unavailable"),
+            ("waiting: " + waiting(replace(seat, stale=True)), "waiting: usage stale"),
+            ("waiting: " + waiting(replace(seat, observed_at=now - 2400)), "waiting: usage read failing"),
+            ("waiting: " + waiting(replace(seat, failure="private-diagnostic")), "waiting: usage read failed"),
+            ("waiting: " + waiting(seat, limits={"private-account": {"capacity": 1, "weights": {
+                ROUTE.split("/", 1)[1]: 2,
+            }}}), "waiting: capacity used"),
+            ("waiting: " + waiting(seat, kind="UI", override=ROUTE), "waiting: UI requires a Claude route"),
+        )
+        hot = replace(seat, windows=(UsageWindow("private-window, private-detail weekly", 96, None),))
+        self.open_lease(age=60, account="private-account")
+        for rule, expected in (
+            ({"stop": {"weekly": 95}}, "stopped at a usage threshold"),
+            ({"model_stop": {ROUTE.split("/")[1]: {"weekly": 95}}}, "stopped at a usage threshold"),
+            ({"one_session": {"weekly": 95}}, "one session at a usage threshold"),
+        ):
+            cases += (("waiting: " + waiting(hot, limits={"private-account": rule}), f"waiting: {expected}"),)
+        split = coders(Action("start", 7, "coder", 0, "normal"), {"tiers": tiers}, self.leases(), now, "started")
+        cases += (("started" + split, "started; coders codex 1, claude 0"),)
+
         log = LoopLog(self.dir)
         record = {"repository": self.project.repository, "issue": 7, "kind": "start", "role": "coder"}
         log.actions([record | {"state": state} for state, _ in cases])
@@ -43,6 +102,54 @@ class DecisionLogTest(LoopCase):
             [line.split(prefix, 1)[1] for line in path.read_text().splitlines()[1:]],
             [expected for _, expected in cases],
         )
+
+    def test_switch_log_keeps_the_reason_while_waiting_and_when_a_seat_frees(self):
+        self.loop.log_actions = LoopLog(self.dir).actions
+        self.tracking.rows = [row(1, status="In Progress")]
+        self.open_lease(age=60)
+        now = self.clock.now
+        current = AccountKey("mac", "codex", "acct-mac")
+        replacement = AccountKey("mac", "codex", "acct-mac-2")
+        self.accounts.record_quota_hold(current, resets_at=now + 600, now=now)
+        self.accounts.record_pass({replacement: UsageReading(now, (UsageWindow("session", 100, None),))}, now=now)
+        self.check()
+        self.clock.now += 61
+        self.accounts.record_pass({replacement: UsageReading(self.clock.now, ())}, now=self.clock.now)
+        self.check()
+
+        [path] = (self.dir / "loop-logs").glob("*.log")
+        prefix = f"{self.project.repository}#1 switch coder: "
+        self.assertEqual(
+            [line.split(prefix, 1)[1] for line in path.read_text().splitlines() if prefix in line],
+            ["waiting: quota hold; quota hold; quota exhausted", "started: quota hold"],
+        )
+
+    def test_threshold_moves_and_last_calls_keep_reasons_in_the_log(self):
+        self.loop.log_actions = LoopLog(self.dir).actions
+        self.tracking.rows = [row(1, status="In Progress"), row(2, status="In Progress")]
+        self.loop.machine = MACHINE | {"limits": {"acct-mac": {"one_session": {"session": 85}}}}
+        self.open_lease(issue=1, age=120)
+        self.open_lease(issue=2, age=60)
+        now = self.clock.now
+        current = AccountKey("mac", "codex", "acct-mac")
+        self.accounts.record_pass({current: UsageReading(now, (UsageWindow("session", 99, None),))}, now=now)
+        self.check()
+        self.clock.now += 61
+        replacement = AccountKey("mac", "codex", "acct-mac-2")
+        self.accounts.record_pass({replacement: UsageReading(self.clock.now, ())}, now=self.clock.now)
+        self.check()
+
+        [path] = (self.dir / "loop-logs").glob("*.log")
+        lines = path.read_text().splitlines()
+        move = f"{self.project.repository}#2 move coder: "
+        self.assertEqual(
+            [line.split(move, 1)[1] for line in lines if move in line],
+            ["resting: one session at a usage threshold; one session at a usage threshold",
+             "moving: one session at a usage threshold"],
+        )
+        self.assertTrue(any(line.endswith(f"{self.project.repository}#1 last call coder: handoff due: usage near the limit")
+                            for line in lines))
+        self.assertNotIn("acct-mac", "\n".join(lines))
 
     def test_each_check_persists_action_states_with_safe_reasons(self):
         self.loop.log_actions = LoopLog(self.dir).actions

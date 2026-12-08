@@ -27,25 +27,77 @@ SAFE_STATES = frozenset({
     "wake cancelled: terminal gone",
     "waking",
 })
-SAFE_WAIT_REASONS = frozenset({"tier has no configured routes", "tier has no Claude route",
-                               "no recorded author for the reviewed head"})
+SAFE_REASONS = frozenset({
+    "account unavailable",
+    "no configured account",
+    "no free sessions",
+    "no recorded author for the reviewed head",
+    "quota exhausted",
+    "quota hold",
+    "same model as the coder",
+    "sign-in required",
+    "the top tier only advises: no coder starts on it",
+    "tier has no Claude route",
+    "tier has no configured routes",
+    "UI requires a Claude route",
+    "unreachable",
+    "usage source unavailable",
+    "usage-limit stop on the session",
+})
 SAFE_PREFIXES = ("failed: fetch", "failed: merge --ff-only", "skipped: git status failed",
                  "skipped: not a git checkout", "waiting: the claimed seat")
 STATE_LABELS = frozenset({"failed", "handoff due", "idle", "moving", "needs a decision", "queued",
                           "released", "resting", "running", "skipped", "started", "waiting"})
+SWITCH_LABELS = frozenset({"idle", "queued", "running", "started", "waiting"})
+CODER_COUNT = r"(?:antigravity|claude|codex|grok) [0-9]+"
+PERCENT = r"[0-9]+(?:\.[0-9]+)?(?:e[+-][0-9]+)?%"
+
+
+def safe_reason(blocker):
+    if blocker in SAFE_REASONS:
+        return blocker
+    for reason in ("usage stale", "usage read failing", "usage read failed"):
+        if blocker.startswith(reason + ": "):
+            return reason
+    _, _, account_reason = blocker.partition(": ")
+    if account_reason.startswith("one session at "):
+        return "one session at a usage threshold"
+    if re.match(r"(?:\S+ )?stopped at ", account_reason):
+        return "stopped at a usage threshold"
+    if re.fullmatch(r"capacity [0-9]+ used", account_reason):
+        return "capacity used"
+    return None
+
+
+def segment_reasons(segment, kind):
+    route, _, blockers = segment.partition(": ")
+    if re.fullmatch(r"[^\s/:]+/[^\s/:]+/[^\s/:]+", route):
+        return list(dict.fromkeys(reason for part in blockers.split(", ") if (reason := safe_reason(part))))
+    if kind in SWITCH_LABELS:
+        before_target, target, _ = segment.rpartition(", to ")
+        if target:
+            segment = before_target
+        if re.fullmatch(rf".+ {PERCENT}", segment):
+            return ["quota exhausted"]
+    if kind == "handoff due" and re.fullmatch(rf".+: .+ {PERCENT} >= {PERCENT}", segment):
+        return ["usage near the limit"]
+    return [reason] if (reason := safe_reason(segment)) else []
 
 
 def action_state(state):
     if state in SAFE_STATES or re.fullmatch(r"(?:woke|started cold) after [0-9]+ seconds parked", state):
+        return state
+    if re.fullmatch(rf"started; coders {CODER_COUNT}(?:, {CODER_COUNT})+", state):
         return state
     if state.startswith("needs a decision: the claim is on ") and state.endswith(
         ", off the loop host, where a goal-first agent cannot start"
     ):
         return "needs a decision: the claim is off the loop host, where a goal-first agent cannot start"
     kind, _, details = state.partition(": ")
-    if kind in {"waiting", "resting"}:
+    if kind in SWITCH_LABELS or kind in {"handoff due", "moving", "resting"}:
         claimed = "the claimed seat: " if details.startswith("the claimed seat: ") else ""
-        reasons = [reason for reason in details.removeprefix(claimed).split("; ") if reason in SAFE_WAIT_REASONS]
+        reasons = [reason for segment in details.removeprefix(claimed).split("; ")
+                   for reason in segment_reasons(segment, kind)]
         if reasons:
             return f"{kind}: {claimed}" + "; ".join(reasons)
     for prefix in SAFE_PREFIXES:

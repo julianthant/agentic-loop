@@ -2,13 +2,15 @@ import json
 import time
 from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from dataclasses import replace
+from io import StringIO
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.cli import ask
-from fleet.loop.mail import ORCHESTRATOR_TAB
+from fleet.loop.mail.registration import register
 from fleet.loop.run.harness import restart_unless_live
 from fleet.loop.run.questions import admit, answer_leases, mail_job
 from fleet.orca import OrcaError
@@ -261,7 +263,8 @@ class QuestionTest(LoopCase):
         self.hold_failed_registration("escalation")
 
     def test_an_escalation_from_a_leased_coder_opens_its_wait_and_its_answer_settles_it(self):
-        self.orca.titles["term_orchestrator"] = ORCHESTRATOR_TAB
+        self.orca.titles["term_orchestrator"] = "Operator session"
+        register(self.accounts, "term_orchestrator")
         self.open_lease(age=60)
         [lease] = self.leases()
         self.orca.inbox = [{"id": "msg_e", "type": "escalation", "subject": "#1: Merge?", "body": "Merge?",
@@ -282,6 +285,34 @@ class QuestionTest(LoopCase):
         self.assertTrue(reply["body"].endswith("Yes, merge it."))
         self.assertEqual((self.answers(), self.decisions.list_decisions()), ({}, []))
 
+    def test_fleet_ask_and_orca_ask_each_forward_in_one_mail_check(self):
+        self.open_lease(age=60)
+        [lease] = self.leases()
+        terminal = lease.session.terminal
+        self.orca.titles["term_operator"] = "Current turn"
+        register(self.accounts, "term_operator")
+
+        def emit(sender, question, run):
+            self.assertEqual((sender, run), (terminal, "run_fleet"))
+            self.orca.inbox.append({"id": "fleet_ask", "type": "question", "from_handle": terminal,
+                                    "subject": question, "body": question})
+            return {"messageId": "fleet_ask"}
+
+        env = {"FLEET_DB": str(self.project.database), "FLEET_DISPATCH_ID": lease.session.dispatch,
+               "FLEET_RUN": "run_fleet"}
+        with (patch.dict("os.environ", env, clear=True), redirect_stdout(StringIO()),
+              patch("fleet.cli.ask.Orca", return_value=SimpleNamespace(ask=emit))):
+            self.assertEqual(ask.run(Namespace(sender=terminal, issue=None, question=["Which base?"])), 0)
+        self.orca.inbox.append({"id": "orca_ask", "type": "question", "body": "Which route?",
+                                "from_handle": f"dispatch:{lease.session.dispatch}",
+                                "payload": {"dispatchId": lease.session.dispatch}})
+
+        self.poll()
+
+        self.assertEqual(self.answers(), {"fleet_ask": None, "orca_ask": None})
+        self.assertCountEqual([(mail["to"], mail["body"]) for mail in self.calls("send_mail")],
+                              [("term_operator", "Which base?"), ("term_operator", "Which route?")])
+
     def test_an_admitted_action_does_not_block_unrelated_mail_or_work(self):
         self.open_lease(age=60)
         self.open_lease(age=60, issue=2)
@@ -298,7 +329,8 @@ class QuestionTest(LoopCase):
             action = executor.submit(self.loop._admit, self.project, first, slow)
             try:
                 self.assertTrue(admitted.wait(5))
-                self.orca.titles["term_orchestrator"] = ORCHESTRATOR_TAB
+                self.orca.titles["term_orchestrator"] = "Operator session"
+                register(self.accounts, "term_orchestrator")
                 self.orca.inbox = [{"id": "msg_first", "type": "question", "subject": "#1: Merge?",
                                     "body": "Merge?", "from_handle": first.session.terminal}]
                 self.ask(sender=second.session.dispatch, answer="Continue.", question="msg_second")

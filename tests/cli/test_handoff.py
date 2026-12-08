@@ -395,6 +395,16 @@ class HandoffTest(unittest.TestCase):
         self.assertTrue(opened["command"].startswith("claude --model opus --effort medium "))
         self.assertIn(str(path.resolve()), opened["command"])
         self.assertEqual(closed, [("terminal", "close", "--terminal", "term_old", "--tab")])
+        self.assertEqual(self.accounts_store().check_state("orchestrator")["result"]["terminal"], "term_plain_1")
+
+    def test_register_orchestrator_adopts_the_existing_terminal_without_opening_one(self):
+        self.orca.titles["term_operator"] = "Current turn"
+        with patch.dict(os.environ, {"ORCA_TERMINAL_HANDLE": "term_operator"}):
+            code, out, err = self.fleet("handoff", "--register-orchestrator")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["terminal"], "term_operator")
+        self.assertEqual(self.accounts_store().check_state("orchestrator")["result"]["terminal"], "term_operator")
+        self.assertNotIn("open_terminal", [name for name, _ in self.orca.calls])
 
     def accounts_store(self):
         return AccountsStore(self.root.parent / "config" / "accounts.sqlite3")

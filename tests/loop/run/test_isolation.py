@@ -4,6 +4,7 @@ from threading import Event
 from time import monotonic, sleep
 from unittest.mock import patch
 
+from fleet.loop.mail.registration import register
 from fleet.loop import mail
 from fleet.loop.run import Project, questions
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers
@@ -31,7 +32,8 @@ def until(condition, timeout=5):
 class AskerCustodyTest(AskerCase):
     def setUp(self):
         super().setUp()
-        self.orca.titles["term_orchestrator"] = "orchestrator"
+        self.orca.titles["term_orchestrator"] = "Operator session"
+        register(self.accounts, "term_orchestrator")
         self.poll = mail_job(self.orca, self.accounts.path, self.logs.append, [self.project])
 
     def replied(self):

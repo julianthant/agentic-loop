@@ -5,7 +5,7 @@ batch and sorts each message by type:
 
 | Mail | Pile | What the loop does |
 | --- | --- | --- |
-| `question` | forward | Lists it under "Needs a decision" and re-sends it to the tab titled `orchestrator`. |
+| `question` or `escalation` | forward | Lists it under "Needs a decision" and sends it to the registered orchestrator terminal. |
 | `worker_done` with outcome `failed` | forward | The same. |
 | A message in the thread of one of the loop's forwards | answer | Replies to the original message with the answer, then removes the item from the list. |
 | Anything else | drop | Writes one log line and drops it. |
@@ -18,6 +18,13 @@ restart its count, post a trusted `Ruling:` comment on the issue with exactly `R
 line two. The next three FIX verdicts on that tier open a new decision and send a new notification.
 For no-commit and after-advice flags, a trusted `Ruling:`, a coder escalation or a new pushed commit
 still resets the flag.
+
+From an existing orchestrator session, run `fleet handoff --register-orchestrator` once.
+`fleet handoff --orchestrator --file <handoff>` registers the successor before closing the old
+tab. Mail follows the registered handle when the tab is renamed. When the registration is
+missing or the terminal is gone, `GET /api/loop` reports `no orchestrator registered` in
+`orchestrator_status`. The loop logs each waiting item once and keeps it for the next registered
+session. After ten minutes without a forward, the existing question entry names the asker.
 
 When the checkout is behind and hits the same pull blocker twice in a row, the loop forwards one pull
 decision for the project to the orchestrator. The loop ignores replies to that item and clears it after

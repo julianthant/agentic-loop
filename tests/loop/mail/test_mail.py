@@ -3,7 +3,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from fleet.loop.mail import ORCHESTRATOR_TAB, check_mail, sort_mail
+from fleet.loop.mail import check_mail, sort_mail
+from fleet.loop.mail.registration import register
 from fleet.orca import OrcaError
 from fleet.orca.fake import FakeOrca
 from fleet.store import Decision, DecisionsStore
@@ -24,7 +25,8 @@ class MailTest(TestCase):
         self.addCleanup(directory.cleanup)
         self.store = DecisionsStore(Path(directory.name) / "accounts.sqlite3")
         self.orca = FakeOrca()
-        self.orca.titles["term_orchestrator"] = ORCHESTRATOR_TAB
+        self.orca.titles["term_orchestrator"] = "orchestrator"
+        register(AccountsStore(self.store.path), "term_orchestrator")
         self.logs = []
         self.answers = []
 
@@ -38,9 +40,9 @@ class MailTest(TestCase):
         return [fields for name, fields in self.orca.calls if name == method]
 
     def test_mail_follows_the_registered_terminal_after_its_tab_is_renamed(self):
-        AccountsStore(self.store.path).record_check("orchestrator", {"terminal": "term_orchestrator", "checked_at": 100})
+        AccountsStore(self.store.path).record_check("orchestrator", {"terminal": "term_orchestrator"})
         self.orca.titles["term_orchestrator"] = "Coding the latest turn"
-        self.orca.titles["term_other"] = ORCHESTRATOR_TAB
+        self.orca.titles["term_other"] = "orchestrator"
 
         self.check(message("q1", "question"))
 
@@ -244,14 +246,16 @@ class MailTest(TestCase):
         self.assertEqual(self.store.list_decisions(), [])
         self.assertEqual(self.answers, [("m1", "ctx_worker", "Yes")] * 2)
 
-    def test_missing_orchestrator_tab_keeps_the_item_listed_until_it_appears(self):
-        del self.orca.titles["term_orchestrator"]
+    def test_a_stale_registered_handle_keeps_the_item_and_logs_its_wait_once(self):
+        self.orca.fail_next("send_mail", code="terminal_handle_stale")
         self.check(message("m1", "question"))
-        self.assertIsNone(self.store.list_decisions()[0].forward_id)
-        self.assertEqual(self.calls("send_mail"), [])
-        self.orca.titles["term_new"] = ORCHESTRATOR_TAB
         self.check()
-        self.assertEqual([send["to"] for send in self.calls("send_mail")], ["term_new"])
+        self.assertIsNone(self.store.list_decisions()[0].forward_id)
+        self.assertEqual([send["to"] for send in self.calls("send_mail")], ["term_orchestrator"])
+        self.assertEqual(len([line for line in self.logs if "m1" in line and "no orchestrator registered" in line]), 1)
+        register(AccountsStore(self.store.path), "term_new")
+        self.check()
+        self.assertEqual([send["to"] for send in self.calls("send_mail")], ["term_orchestrator", "term_new"])
         self.assertIsNotNone(self.store.list_decisions()[0].forward_id)
 
     def test_a_malformed_message_does_not_lose_the_rest_of_its_batch(self):

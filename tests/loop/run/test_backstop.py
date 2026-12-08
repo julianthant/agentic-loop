@@ -4,6 +4,7 @@ from threading import Event
 from time import monotonic, sleep
 from unittest.mock import patch
 
+from fleet.loop.mail.registration import register
 from fleet.loop.decide import PROMPT_AGE
 from fleet.loop.run.backstop import PROGRESS_PROMPT, STUCK_SECONDS
 from fleet.store import DecisionsStore, LeaseSession, open_project
@@ -66,7 +67,8 @@ class BackstopTest(LoopCase):
 
     def test_a_fix_ruling_clears_the_decision_and_the_next_three_fixes_raise_it_again(self):
         self.start()
-        self.orcas["mac"].titles["operator-pane"] = "orchestrator"
+        self.orcas["mac"].titles["operator-pane"] = "Operator session"
+        register(self.accounts, "operator-pane")
         decisions = DecisionsStore(self.accounts.path)
         for sha in "abc":
             self.fix(sha, "normal")
@@ -103,7 +105,8 @@ class BackstopTest(LoopCase):
 
     def test_a_ruling_and_another_round_between_checks_refresh_the_listed_decision(self):
         self.start()
-        self.orcas["mac"].titles["operator-pane"] = "orchestrator"
+        self.orcas["mac"].titles["operator-pane"] = "Operator session"
+        register(self.accounts, "operator-pane")
         decisions = DecisionsStore(self.accounts.path)
         for sha in "abc":
             self.fix(sha, "normal")
@@ -135,7 +138,8 @@ class BackstopTest(LoopCase):
 
     def test_three_hours_without_commit_flag_once_and_clear_on_commit(self):
         self.start()
-        self.orcas["mac"].titles["operator-pane"] = "orchestrator"
+        self.orcas["mac"].titles["operator-pane"] = "Operator session"
+        register(self.accounts, "operator-pane")
         self.assertEqual(self.flags(), [])
         self.clock.now += STUCK_SECONDS
         self.assertEqual(self.flags(), [])
@@ -251,7 +255,8 @@ class BackstopTest(LoopCase):
 
     def test_hard_coder_stays_on_hard_and_flags_two_post_diagnosis_fixes(self):
         self.start("hard")
-        self.orcas["mac"].titles["operator-pane"] = "orchestrator"
+        self.orcas["mac"].titles["operator-pane"] = "Operator session"
+        register(self.accounts, "operator-pane")
         self.comment("Escalation 1: tests keep failing")
         self.fix("a", "hard")
         self.comment("Diagnosis: round 1\nTier: top\n\nCause.")

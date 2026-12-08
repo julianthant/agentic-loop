@@ -3,18 +3,19 @@ from functools import partial
 from time import time
 from uuid import uuid4
 
+from fleet.loop.mail.registration import forget, log_waiting, registration
 from fleet.orca import OrcaError
+from fleet.orca.failure import TERMINAL_GONE
 from fleet.store import Decision
-from fleet.store.accounts import AccountsStoreError
+from fleet.store.accounts import AccountsStore, AccountsStoreError
 
-ORCHESTRATOR_TAB = "orchestrator"
 QUESTION_TYPES = ("question", "escalation")
 WORKER_MAIL_KINDS = ("question", "failed report")
 SUPERSEDES = ("The orchestrator's answer to your question follows. It replaces any decision you made yourself "
               "after Orca said your coordinator stopped: act on it and undo what it contradicts. Run fleet track "
               "now to set your card's stage and step back to the work you resume.")
 
-__all__ = ["ORCHESTRATOR_TAB", "QUESTION_TYPES", "check_mail", "sender_of", "sort_mail"]
+__all__ = ["QUESTION_TYPES", "check_mail", "sender_of", "sort_mail"]
 
 
 def _payload(message):
@@ -108,7 +109,7 @@ def _asker(canonical, decision):
     return canonical(decision.sender) if decision.kind in WORKER_MAIL_KINDS else None
 
 
-def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answered=None, asked=None,
+def check_mail(orca, store, log=print, *, now=time, answered=None, asked=None,
                intake=True, canonical=_plain, accepts=lambda _: True, relay=_inline):
     read_ok = not intake or intake_mail(orca, store, log) is not None
     try:
@@ -126,7 +127,7 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answer
             inbox.setdefault(asker, []).append(("notice" if pile == "answer" and sender is None else pile, message))
     owner = partial(_asker, canonical)
     askers = set(inbox) | {owner(decision) for decision in pending if _relayable(decision)}
-    context = (orca, store, log, tab, answered, asked)
+    context = (orca, store, log, answered, asked)
     works = {asker: (lambda asker=asker: _receipts(store, log, now, inbox.get(asker, ()))
                      and _deliver(context, lambda decision: _relayable(decision) and owner(decision) == asker))
              for asker in askers if accepts(asker)}
@@ -135,7 +136,7 @@ def check_mail(orca, store, log=print, *, now=time, tab=ORCHESTRATOR_TAB, answer
 
 
 def _deliver(context, mine):
-    orca, store, log, tab, answered, asked = context
+    orca, store, log, answered, asked = context
     try:
         current = store.list_decisions()
     except AccountsStoreError as error:
@@ -165,19 +166,38 @@ def _deliver(context, mine):
                     continue
                 store.resolve(decision.message_id)
             elif decision.forward_id is None:
-                orchestrator = orca.find_tab(tab)
-                if orchestrator is None:
-                    log(f"fleet loop: no tab titled {tab}; {decision.message_id} waits for the next check")
-                    continue
-                forward_id = orca.send_mail(
-                    to=orchestrator, kind="question",
-                    subject=f"{decision.kind.capitalize()} from {decision.sender}: {decision.subject}",
-                    body=decision.body, request=f"fleet:mail:forward:{decision.message_id}:{orchestrator}")
-                store.mark_forwarded(decision.message_id, forward_id)
+                _forward(orca, store, log, decision)
         except Exception as error:
             clean = False
             log(f"fleet loop: mail {decision.message_id}: {type(error).__name__}: {error}")
     return clean
+
+
+def _forward(orca, store, log, decision):
+    accounts = AccountsStore(store.path)
+    record = registration(accounts)
+    terminal = record.get("terminal")
+    if terminal:
+        try:
+            forward_id = orca.send_mail(
+                to=terminal, kind="question",
+                subject=f"{decision.kind.capitalize()} from {decision.sender}: {decision.subject}",
+                body=decision.body, request=f"fleet:mail:forward:{decision.message_id}:{terminal}")
+        except OrcaError as error:
+            if error.code not in TERMINAL_GONE:
+                raise
+            forget(accounts, record)
+        else:
+            store.mark_forwarded(decision.message_id, forward_id)
+            return
+    log_waiting(store, decision, log)
+
+
+def overdue_question(decision, now):
+    if (decision.kind == "question" and decision.forward_id is None and decision.answer is None
+            and now - decision.received_at > 600):
+        return f"Question from {decision.sender} is still waiting to be forwarded"
+    return None
 
 
 def sender_of(message):

@@ -3,10 +3,11 @@ from pathlib import Path
 from uuid import uuid4
 
 from fleet.loop.mail import QUESTION_TYPES, SUPERSEDES, check_mail, intake_mail, sender_of
+from fleet.loop.mail.registration import forget, registration
 from fleet.loop.run.relays import RELAY_WAIT, relay_each, start_relays
 from fleet.orca import OrcaError
 from fleet.store import DecisionsStore, StoreError, open_project
-from fleet.store.accounts import AccountsStoreError
+from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 _ACTIVE = set()
 
@@ -115,7 +116,17 @@ def poll_mail(orca, path, log, projects, only=None):
 
 
 def mail_job(orca, path, log, projects):
-    return partial(poll_mail, orca, path, log, projects)
+    def check():
+        accounts = AccountsStore(path)
+        try:
+            record = registration(accounts)
+            if (terminal := record.get("terminal")) and not orca.terminal_alive(terminal):
+                forget(accounts, record)
+        except (OrcaError, AccountsStoreError) as error:
+            log(f"fleet loop: orchestrator check failed: {error}")
+        return poll_mail(orca, path, log, projects)
+
+    return check
 
 
 def _claim(project, lease, accounts, recovery, token):

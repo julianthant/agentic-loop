@@ -1,4 +1,3 @@
-
 import base64
 import hashlib
 import json
@@ -9,6 +8,7 @@ from shlex import join
 from time import monotonic, sleep
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
+from fleet.orca.advisor import mail_message, service_environment
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
 from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_start_receipt
 from fleet.orca.launch import launch_agent, launched
@@ -41,9 +41,9 @@ def run_command(argv, timeout):
     return run_orca(argv, timeout)[:2]
 
 
-def run_orca(argv, timeout):
+def run_orca(argv, timeout, **options):
     try:
-        reply = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+        reply = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False, **options)
     except subprocess.TimeoutExpired as error:
         raise TimeoutError(f"timed out after {timeout} s") from error
     return reply.returncode, reply.stdout, reply.stderr
@@ -73,17 +73,16 @@ class Orca:
         self.ssh_alias = ssh_alias
         self.coordinator = coordinator
 
-    def call(self, *args, timeout=None):
+    def call(self, *args, timeout=None, service=False):
         argv = [self.command, *args]
         remote = self.environment not in (None, "local")
         remote_account = remote and args[0] == "account"
         over_ssh = remote_account and self.ssh_alias is not None
-        if self.environment and args[0] != "account":
-            environment = self.environment
-            if remote and args[:2] == ("orchestration", "worker-start"):
+        if (environment := self.environment or ("local" if service else None)) and args[0] != "account":
+            if remote and not service and args[:2] == ("orchestration", "worker-start"):
                 argv += ["--on", environment]
                 environment = "local"
-            elif remote and args[0] == "orchestration" and args[1] in {"worker-stop", "worker-show", "request-show"}:
+            elif remote and not service and args[0] == "orchestration" and args[1] in {"worker-stop", "worker-show", "request-show"}:
                 environment = "local"
             argv += ["--environment", environment]
         argv.append("--json")
@@ -96,7 +95,8 @@ class Orca:
                 if over_ssh:
                     argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--",
                             self.ssh_alias, join(argv)]
-                code, stdout, *rest = self.runner(argv, timeout)
+                options = {"env": service_environment()} if service and self.runner is run_orca else {}
+                code, stdout, *rest = self.runner(argv, timeout, **options)
                 stderr = rest[0] if rest else ""
         except OSError as error:
             raise OrcaError(f"{' '.join(args[:2])}: {error}") from error
@@ -321,15 +321,15 @@ class Orca:
     def read_mail(self, *, request):
         return self.call("orchestration", "check", "--full", "--retry-request", retry_id(request)).get("messages") or []
 
-    def send_mail(self, *, to, kind, subject, body, request):
-        receipt = self.call("orchestration", "send", "--to", to, "--type", kind, "--subject", subject,
-                            "--body", body, "--retry-request", retry_id(request))
-        if not receipt.get("messageId"):
-            raise OrcaError(f"send to {to} left no message: {receipt.get('next') or json.dumps(receipt)}")
-        return receipt["messageId"]
+    def send_mail(self, *, to, kind, subject, body, request, service=False):
+        caller, options = (("--from", "Fleet"), {"service": True}) if service else ((), {})
+        receipt = self.call("orchestration", "send", *caller, "--to", to, "--type", kind, "--subject", subject,
+                            "--body", body, "--retry-request", retry_id(request), **options)
+        return mail_message(receipt, to)
 
-    def mail_receipt(self, request):
-        return self.call("orchestration", "request-show", "--request", retry_id(request), "--full")
+    def mail_receipt(self, request, *, service=False):
+        options = {"service": True} if service else {}
+        return self.call("orchestration", "request-show", "--request", retry_id(request), "--full", **options)
 
     def reply(self, message_id, body, *, request):
         return self.call("orchestration", "reply", "--id", message_id, "--body", body,

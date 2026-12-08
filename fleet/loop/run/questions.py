@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from fleet.loop.mail import QUESTION_TYPES, SUPERSEDES, check_mail, intake_mail, send_leased_mail, sender_of
 from fleet.loop.run import custody_wake
-from fleet.loop.run.advisor import UNSENT, receipted, relay_diagnosis
+from fleet.loop.run.advisor import UNSENT, advisor_lock, receipted, relay_diagnosis
 from fleet.loop.run.relays import RELAY_WAIT, relay_each, start_relay, start_relays
 from fleet.orca import OrcaError
 from fleet.store import Decision, DecisionsStore, StoreError, custody, open_project
@@ -259,7 +259,10 @@ def _late(project, orcas, log, path):
 
 def _send_diagnosis(project, orcas, log, issue, round_no):
     try:
-        relay_diagnosis(project.database, project.repository, issue, round_no, orcas.get)
+        with advisor_lock(project.repository, issue, blocking=False):
+            relay_diagnosis(project.database, project.repository, issue, round_no, orcas.get)
+    except BlockingIOError:
+        return False
     except (StoreError, OrcaError) as error:
         log(f"fleet loop: {project.repository}#{issue}: diagnosis round {round_no}: {error}")
         return False

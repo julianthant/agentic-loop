@@ -23,16 +23,16 @@ def pending_diagnoses(store):
         "SELECT issue, round FROM diagnoses WHERE NOT delivered ORDER BY issue, round")]
 
 
-def reserve_diagnosis(store, issue, round_no):
+def reserve_diagnosis(store, issue, round_no, coder):
     with store.question_admission():
-        coder = store._connection.execute(
+        current = store._connection.execute(
             "SELECT dispatch, terminal, host FROM leases WHERE issue = ? AND role = 'coder'", (issue,)).fetchone()
-        if coder is None or store.replacement_request(coder["dispatch"]):
+        if current is None or tuple(current) != coder or store.replacement_request(coder[0]):
             return None
         reserved = store._connection.execute(
-            f"UPDATE diagnoses SET dispatch = ?, terminal = ?, host = ? WHERE {ONE} AND NOT delivered",
+            f"UPDATE diagnoses SET dispatch = ?, terminal = ?, host = ? WHERE {ONE} AND NOT delivered AND dispatch IS NULL",
             (*coder, issue, round_no)).rowcount
-        return tuple(coder) if reserved else None
+        return coder if reserved else None
 
 
 def release_diagnosis(store, issue, round_no, dispatch):
@@ -43,8 +43,12 @@ def release_diagnosis(store, issue, round_no, dispatch):
 
 
 def settle_diagnosis(store, issue, round_no, dispatch):
-    with store.question_admission():
+    with store._connection:
         store._connection.execute(f"UPDATE diagnoses SET delivered = 1 WHERE {ONE} AND dispatch = ?",
                                   (issue, round_no, dispatch))
-        store._connection.execute("UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE dispatch = ?",
-                                  (store._clock(), dispatch))
+
+
+def link_diagnosis(store, issue, round_no, body):
+    with store._connection:
+        store._connection.execute(f"UPDATE diagnoses SET body = ? WHERE {ONE} AND NOT delivered AND dispatch IS NULL",
+                                  (body, issue, round_no))

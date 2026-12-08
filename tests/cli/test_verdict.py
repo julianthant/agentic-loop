@@ -271,24 +271,26 @@ class VerdictCommandTest(CommandCase):
         self.bind_coder(host="build")
         calls, delivered = [], {}
 
-        def runtime(argv, timeout):
+        def runtime(argv, *, env=None, **_):
             verb = argv[2]
             flags = dict(zip(argv[3:], argv[4:]))
+            self.assertTrue({"ORCA_TERMINAL_HANDLE", "ORCA_AGENT_SESSION_ID"}.isdisjoint(env or {}))
             calls.append((verb, flags))
-            server = flags.get("--on") or flags.get("--environment")
+            server = flags.get("--environment")
             if verb == "send":
                 delivered[server, flags["--retry-request"]] = flags["--to"]
-                if flags["--to"] == "pane-coder":
-                    return 1, "", "lost reply"
-                return ok({"messageId": "msg_duplicate"})
-            if (server, flags["--request"]) in delivered:
-                return ok({"state": "completed", "receipt": {"message": {"id": "msg_original"}}})
-            return ok({"state": "absent"})
+                code, out = (1, "") if flags["--to"] == "pane-coder" else ok({"messageId": "msg_duplicate"})
+            else:
+                receipt = {"state": "completed", "receipt": {"message": {"id": "msg_original"}}}
+                code, out = ok(receipt if (server, flags["--request"]) in delivered else {"state": "absent"})
+            return SimpleNamespace(returncode=code, stdout=out, stderr="lost reply" if code else "")
 
-        self.diagnose(Orca(runtime, environment="Paired Build"))
-        self.release_coder()
-        self.bind_coder("ctx_next", "pane-next")
-        self.relay({"mac": Orca(runtime, environment="local"), "build": Orca(runtime, environment="Paired Build")})
+        paired = Orca(environment="Paired Build")
+        with patch("fleet.orca.adapter.subprocess.run", side_effect=runtime):
+            self.diagnose(paired)
+            self.release_coder()
+            self.bind_coder("ctx_next", "pane-next")
+            self.relay({"mac": Orca(environment="local"), "build": paired})
         self.assertEqual(list(delivered.values()), ["pane-coder"], calls)
         self.assertEqual([verb for verb, _ in calls], ["send", "request-show"])
 
@@ -393,7 +395,3 @@ class VerdictCommandTest(CommandCase):
         self.assertIn("reviewer lease", output)
         self.assertEqual((self.github.posted, self.orca.sent), ([], []))
         self.assertIsNotNone(self.tracking.lease("reviewer"))
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -11,7 +11,7 @@ from fleet.loop.escalation import escalations, trusted
 from fleet.loop.run.advisor import advisor_lock, relay_diagnosis
 from fleet.orca import Orca, OrcaError
 from fleet.store import StoreError, open_project
-from fleet.store.diagnoses import record_diagnosis
+from fleet.store.diagnoses import link_diagnosis, record_diagnosis
 
 
 def add_parser(verbs):
@@ -65,16 +65,20 @@ def deliver(repo, number, verdict, findings, owner, *, round_no=None):
         return fail("FLEET_DB must name the project database")
     heading = f"Diagnosis: round {round_no}"
     found = next((c for c in comments if c["body"].split("\n", 1)[0].strip() == heading), None)
+    prefix = f"{heading} for #{number}"
+    next_step = f"Continue from your progress file. Follow up with fleet escalate {number} --reason."
+    with open_project(db) as store:
+        record_diagnosis(store, number, round_no, f"{prefix}\n\n{findings}\n\n"
+                         f"https://github.com/{repo}/issues/{number}\n{next_step}")
     url = found.get("html_url") if found else GitHub().comment(repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}")
-    tell_coder(db, repo, number, round_no, f"Diagnosis: round {round_no} for #{number}: {url} "
-               f"Continue from your progress file. Follow up with fleet escalate {number} --reason.")
+    with open_project(db) as store:
+        link_diagnosis(store, number, round_no, f"{prefix}: {url} {next_step}")
+    tell_coder(db, repo, number, round_no)
     print(url)
     return 0
 
 
-def tell_coder(db, repo, number, round_no, body):
-    with open_project(db) as store:
-        record_diagnosis(store, number, round_no, body)
+def tell_coder(db, repo, number, round_no):
     try:
         delivered = relay_diagnosis(db, repo, number, round_no,
                                     lambda host: Orca(timeout=10, **orca_target(load_machine(), host)))

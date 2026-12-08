@@ -11,8 +11,8 @@ from fleet.store.diagnoses import read_diagnosis, release_diagnosis, reserve_dia
 UNSENT = {"consumer_fenced", "dispatch_inactive", "terminal_not_found", "terminal_handle_stale"}
 
 
-def advisor_lock(repo, number):
-    return host_lock(f"advisor-{retry_id(f'{repo.casefold()}#{number}')}")
+def advisor_lock(repo, number, *, blocking=True):
+    return host_lock(f"advisor-{retry_id(f'{repo.casefold()}#{number}')}", blocking=blocking)
 
 
 def receipted(status):
@@ -20,18 +20,27 @@ def receipted(status):
     return bool((receipt.get("message") or {}).get("id") or receipt.get("messageId"))
 
 
+def zero_recipients(receipt):
+    count = (receipt or {}).get("recipients")
+    return type(count) is int and count == 0
+
+
 def relay_diagnosis(db, repo, issue, round_no, connect):
     def request(dispatch):
-        return f"fleet:{repo}#{issue}:diagnosis:{round_no}:{dispatch}:handoff"
+        return f"fleet:{repo.casefold()}#{issue}:diagnosis:{round_no}:{dispatch}:handoff"
 
     def write(change, *args):
         with open_project(db) as store:
             return change(store, issue, round_no, *args)
 
+    adapters = {}
+
     def reach(host):
-        if orca := connect(host):
-            return orca
-        raise OrcaError(f"host {host} is not configured")
+        if host not in adapters:
+            if (orca := connect(host)) is None:
+                raise OrcaError(f"host {host} is not configured")
+            adapters[host] = orca
+        return adapters[host]
 
     def target():
         with open_project(db) as store:
@@ -43,14 +52,17 @@ def relay_diagnosis(db, repo, issue, round_no, connect):
         if held := row["dispatch"]:
             if coder and (held, row["terminal"], row["host"]) == (coder.dispatch, coder.terminal, coder.host):
                 return held, row["terminal"], row["host"]
-            status = reach(row["host"]).mail_receipt(request(held))
+            status = reach(row["host"]).mail_receipt(request(held), service=True)
             if receipted(status):
                 write(settle_diagnosis, held)
                 return None
-            if status.get("state") != "absent":
+            no_recipients = status.get("state") == "completed" and zero_recipients(status.get("receipt"))
+            if status.get("state") != "absent" and not no_recipients:
                 raise OrcaError(f"waiting for the diagnosis receipt for dispatch {held}")
             write(release_diagnosis, held)
-        return write(reserve_diagnosis)
+        if coder:
+            reach(coder.host)
+            return write(reserve_diagnosis, (coder.dispatch, coder.terminal, coder.host))
 
     def send(dispatch, terminal, host):
         with open_project(db) as store:
@@ -58,9 +70,9 @@ def relay_diagnosis(db, repo, issue, round_no, connect):
         try:
             # Orca 1.4.293 keeps a worker's unthreaded status to its creator as a passive note (app.asar, orchestration.send).
             reach(host).send_mail(to=terminal, kind="handoff", subject=f"Diagnosis: round {round_no} for #{issue}",
-                                  body=body, request=request(dispatch))
+                                  body=body, request=request(dispatch), service=True)
         except OrcaError as error:
-            if error.code in UNSENT:
+            if error.code in UNSENT or zero_recipients(error.receipt):
                 write(release_diagnosis, dispatch)
             raise
         write(settle_diagnosis, dispatch)

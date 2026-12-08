@@ -94,6 +94,33 @@ class MetadataRecheckTest(LandingCase):
         self.assertEqual(self.pr["body"], "Closes #1\n\nCorrected on GitHub only.")
         self.assertEqual((self.remote_sha(), len(self.reviewers())), (head, 1))
 
+    def test_landing_corrects_the_draft_body_before_pushing_and_waits_out_old_metadata_red(self):
+        self.draft("CLEAN")
+        self.pr["body"] = "Refs #1"
+        self.body.write_text("Title: Reviewed title\n\nCloses #1\n\nReviewed evidence.\n", encoding="utf-8")
+        self.review_push()
+        self.check()
+
+        def write(method, path, fields):
+            self.assertEqual(self.remote_sha(), self.reviewed)
+            return self.github_rest(method, path, fields)
+
+        with patch("fleet.github.client.GitHub.rest", side_effect=write):
+            self.check()
+        self.assertEqual(self.pr.get("title"), "Reviewed title")
+        self.assertEqual(self.pr["body"], "Closes #1\n\nReviewed evidence.")
+        self.assertEqual(len(self.writes), 1)
+        head = self.remote_sha()
+        self.assertNotEqual(head, self.reviewed)
+        self.runs(run(head, conclusion="success", number=102))
+        self.required = [check()]
+        self.polls(4)
+        self.assertEqual((self.ticket().ci_rounds, self.coders(), self.merges()), (0, [], []))
+        self.assertEqual(len(self.writes), 1)
+        self.required = [check(bucket="pass", at=PASSED_AT)]
+        self.check()
+        self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
+
     def test_a_new_metadata_failure_after_the_recheck_spends_a_retry(self):
         head, owner = self.landing_failure(check())
         self.edit()

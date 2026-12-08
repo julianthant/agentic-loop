@@ -253,7 +253,7 @@ class LandingTest(LandingCase):
         self.assertEqual((self.ticket().state, self.leases(), self.coders()), ("landing", [], []))
         self.assertEqual(self.created, 1)
         self.assertTrue(self.pr["isDraft"])
-        self.assertNotIn("Closes", self.pr["body"])
+        self.assertEqual(self.pr["body"], "Closes #1\n\nReviewed task evidence.")
         self.runs(run(merged_head, conclusion="success", number=102))
         with patch("fleet.github.landing.gh", return_value=SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")) as gh:
             self.check()

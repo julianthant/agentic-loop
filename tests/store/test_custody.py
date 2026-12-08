@@ -1,8 +1,9 @@
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from fleet.store import LeaseSession, custody, open_project
+from fleet.store import LeaseSession, custody, events, open_project
 
 
 class CustodyStoreTest(TestCase):
@@ -57,3 +58,104 @@ class CustodyStoreTest(TestCase):
         self.assertEqual(self.line(), (1, [3]))
         self.store.delete_lease(1, "coder")
         self.assertEqual(self.line(), (3, []))
+
+    def restart(self, issue, observation=None):
+        old = next(lease for lease in self.store.list_leases() if lease.issue == issue)
+        if observation is not None:
+            self.store.record_harness(old, {**observation, "observed_at": 1})
+        new = replace(old.session, dispatch=f"restarted_{issue}")
+        self.assertTrue(self.store.restart_session(old, new))
+        self.owners[issue] = {"dispatch": new.dispatch, "terminal": new.terminal}
+        return old.session.dispatch
+
+    def test_the_old_exit_receipt_drops_a_restarted_holder_or_waiter(self):
+        for observation in (None, {"liveness": "live"}, {"connected": False}):
+            for issue, left in ((1, (2, [])), (2, (1, []))):
+                with self.subTest(observation=observation, issue=issue):
+                    self.setUp()
+                    self.take(1)
+                    self.take(2)
+                    events.confirm_exit(self.database, self.restart(issue, observation), 2)
+                    self.assertEqual(self.line(), left)
+
+    def test_a_successor_that_takes_before_the_old_receipt_keeps_its_place(self):
+        for issue, granted, position in ((1, True, 0), (2, False, 1)):
+            with self.subTest(issue=issue):
+                self.setUp()
+                self.take(1)
+                self.take(2)
+                old = self.restart(issue)
+                self.assertEqual(self.take(issue), {"granted": granted, "holder": 1, "position": position})
+                events.confirm_exit(self.database, old, 2)
+                self.assertEqual(self.line(), (1, [2]))
+
+    def test_project_upgrade_replaces_the_liveness_inferring_transfer(self):
+        self.take(1)
+        with self.store._connection as db:
+            db.execute("DROP TRIGGER IF EXISTS carry_handoff_custody")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS inherit_live_custody AFTER UPDATE OF dispatch ON leases
+                WHEN OLD.role = 'coder' AND OLD.dispatch != NEW.dispatch
+                BEGIN UPDATE custody SET dispatch = NEW.dispatch WHERE issue = OLD.issue AND dispatch = OLD.dispatch;
+                END""")
+        with open_project(self.database):
+            pass
+        events.confirm_exit(self.database, self.restart(1, {"liveness": "live"}), 2)
+        self.assertEqual(self.line(), (None, []))
+
+    def test_a_live_handoff_or_promotion_carries_custody_despite_a_stale_exit_observation(self):
+        for promote in (False, True):
+            with self.subTest(promote=promote):
+                self.take(1)
+                self.take(2)
+                old = next(lease for lease in self.store.list_leases() if lease.issue == 1)
+                self.store.record_harness(old, {"liveness": "exited", "observed_at": 1})
+                new = replace(old.session, dispatch=f"successor_{promote}", tier="hard" if promote else "normal")
+                if promote:
+                    with self.store.owned_lease(1, "coder", **self.owners[1]):
+                        self.store.promote_coder(1, new, 1, "promotion", log="handed_off")
+                else:
+                    self.store.replace_session(1, "coder", new, previously=old.session, log="handed_off")
+                self.owners[1] = {"dispatch": new.dispatch, "terminal": new.terminal}
+                events.confirm_exit(self.database, old.session.dispatch, 2)
+                self.assertEqual(self.line(), (1, [2]))
+
+    def test_project_upgrade_binds_legacy_custody_to_the_current_coder(self):
+        self.take(1)
+        old = next(lease.session for lease in self.store.list_leases() if lease.issue == 1)
+        with self.store._connection as db:
+            db.execute("DROP TRIGGER drop_unreserved_exit_custody")
+            for trigger in db.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name IN "
+                                      "('inherit_live_custody', 'carry_handoff_custody')").fetchall():
+                db.execute(f'DROP TRIGGER "{trigger[0]}"')
+        new = replace(old, dispatch="successor")
+        self.store.replace_session(1, "coder", new, previously=old, log="handed_off")
+        with open_project(self.database) as upgraded:
+            (pending,) = custody.waiting(upgraded)
+            self.assertEqual(pending["dispatch"], new.dispatch)
+            events.confirm_exit(self.database, old.dispatch, 2)
+            self.assertEqual(custody.listing(upgraded, "window")["holder"]["issue"], 1)
+
+    def test_reorder_moves_named_waiters_first_without_displacing_the_holder(self):
+        self.owners[4] = self.lease(4)
+        for issue in (1, 2, 3, 4):
+            self.take(issue)
+        custody.reorder(self.store, "window", [4, 1])
+        self.assertEqual(self.line(), (1, [4, 2, 3]))
+        self.release(1)
+        self.assertEqual(self.line(), (4, [2, 3]))
+
+    def test_reorder_refuses_a_ticket_outside_the_line_and_changes_nothing(self):
+        for issue in (1, 2):
+            self.take(issue)
+        with self.assertRaises(custody.NotHolder):
+            custody.reorder(self.store, "window", [2, 3])
+        self.assertEqual(self.line(), (1, [2]))
+
+    def test_forced_release_frees_only_the_holder_and_repeats_safely(self):
+        for issue in (1, 2, 3):
+            self.take(issue)
+        with self.assertRaises(custody.NotHolder):
+            custody.force_release(self.store, "window", 2)
+        custody.force_release(self.store, "window", 1)
+        custody.force_release(self.store, "window", 1)
+        self.assertEqual(self.line(), (2, [3]))

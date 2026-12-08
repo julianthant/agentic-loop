@@ -203,10 +203,11 @@ def watch_exits(orcas, accounts, database, proven, down):
     confirmed = False
     for known in events.watched(database):
         dispatch, host = known["dispatch"], known["host"]
-        if dispatch in proven or (host in orcas and host not in down and gone(
-                orcas[host], dispatch, {**accounts.reservations(seats.custody, dispatch), **known})):
-            events.confirm_exit(database, dispatch, now)
-            confirmed = True
+        terminal = known["terminal"]
+        reservation = accounts.reservations(seats.custody, dispatch)
+        proved = dispatch in proven and (reservation.get("host"), reservation.get("terminal")) == (host, terminal)
+        if proved or (host in orcas and host not in down and gone(orcas[host], dispatch, reservation | known)):
+            confirmed |= events.confirm_exit(database, dispatch, now, terminal=terminal, host=host)
     events.forget_confirmed_exits(database)
     if confirmed:
-        accounts.request_check("loop")
+        accounts.request_check("loop", follow_up=True)

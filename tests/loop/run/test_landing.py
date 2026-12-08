@@ -123,7 +123,8 @@ class LandingTest(LandingCase):
         self.assertEqual(self.ticket().state, "push")
         self.assertEqual(self.remote_sha(), self.reviewed)
         self.assertIsNone(self.pr)
-        self.assertIn("gate pending: copy proof", [item["reason"] for item in self.check()["decisions"]])
+        self.assertIn(f"gate pending: copy proof (head {self.reviewed[:10]})",
+                      [item["reason"] for item in self.check()["decisions"]])
 
         row["comments"].append({"author_association": "OWNER",
                                 "body": f"Ruling: copy proof gate **cleared** for {self.reviewed} "
@@ -136,7 +137,8 @@ class LandingTest(LandingCase):
         result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
         with patch("fleet.github.landing.gh", return_value=result) as gh:
             self.check()
-            self.assertIn("gate pending: copy proof", [item["reason"] for item in self.check()["decisions"]])
+            self.assertIn(f"gate pending: copy proof (head {head[:10]})",
+                          [item["reason"] for item in self.check()["decisions"]])
             self.assertTrue(all(call.args[0][1] == "checks" for call in gh.call_args_list))
             self.assertTrue(self.pr["isDraft"])
             gh.reset_mock()
@@ -159,7 +161,7 @@ class LandingTest(LandingCase):
         self.approve()
         self.tracking.rows[0]["body"] += "\nGate: copy proof\n"
         self.check()
-        self.assertEqual(self.ticket().blocked, "gate pending: copy proof")
+        self.assertEqual(self.ticket().blocked, f"gate pending: copy proof (head {self.remote_sha()[:10]})")
 
         self.tracking.pull_requests["16"] = {
             "number": 16, "state": "MERGED", "base": {"ref": "main"},

@@ -1,5 +1,3 @@
-"""Land a reviewed head after its worker hands custody to the loop."""
-
 import re
 from pathlib import Path
 
@@ -28,20 +26,28 @@ def gate_pending(gate, comments, head):
     name = re.escape(gate).replace(r"\ ", "[ -]")
     gate_label = rf"(?:{name} )?gate"
     target = r"(?:[\w-]+ head |head |commit )?([0-9a-f]{7,40})"
+    ending = r"(?: \([^()]*\))?(?:\.|:?$)"
     clear = re.compile(
-        rf"(?:the )?{gate_label} cleared(?: (?:for|at|on)|:)? {target}(?:(?: and|[.;,]) carries to {target})?(?:\.|$)",
+        rf"(?:the )?{gate_label} cleared(?: (?:for|at|on)|:)? {target}"
+        rf"(?:(?: and|[.;,]) carries to {target})?{ending}",
         re.IGNORECASE,
     )
-    carry = re.compile(rf"(?:the )?cleared {gate_label} carries to {target}(?:\.|$)", re.IGNORECASE)
+    carry = re.compile(rf"(?:the )?cleared {gate_label} carries to {target}{ending}", re.IGNORECASE)
+    saw_clearance = False
     for comment in trusted(comments):
         if not comment["body"].startswith("Ruling:"):
             continue
         lines = comment["body"].removeprefix("Ruling:").replace("**", "").replace("`", "").splitlines()
         for line in lines:
-            match = clear.match(line.strip()) or carry.match(line.strip())
+            line = line.strip()
+            match = clear.match(line)
+            if match:
+                saw_clearance = True
+            elif saw_clearance:
+                match = carry.match(line)
             if match and any(sha and head.startswith(sha.lower()) for sha in match.groups()):
                 return None
-    return GATE_PENDING + gate
+    return f"{GATE_PENDING}{gate} (head {head[:10]})"
 
 
 def update_gate(store, state, row, gate):
@@ -110,7 +116,8 @@ def finish_merged(loop, project, state, store, row):
         head, base = pull.get("head") or {}, pull.get("base") or {}
         if ((head.get("ref"), head.get("sha"), base.get("ref")) != (state.branch, state.head_sha, project.base_branch)
                 or ((head.get("repo") or {}).get("full_name") or "").casefold() != repo.casefold()):
-            store.hold_round(state, "A recorded PR merged on a different head or base. Inspect before cleaning up.")
+            store.hold_round(state, "A recorded PR merged on a different head or base. Inspect before cleaning up.",
+                             replace=state.blocked)
         else:
             finish_closed(project, row, pull, loop.tracking, loop.orcas, loop._down(), set(project.hosts), loop.log,
                           owned=True, owned_worktrees=True)

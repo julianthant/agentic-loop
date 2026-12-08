@@ -82,14 +82,17 @@ def read_runner(tracking, repo, params):
         if params != {"state": "1"}:
             raise APIError(400, "Expected state=1")
         return runner_state(database)
-    sha, log = params.get("sha"), params.get("log")
+    sha, ident, log = params.get("sha"), params.get("run"), params.get("log")
     if sha is not None and not re.fullmatch(r"[0-9a-f]{7,40}", sha) or log not in (None, "1", "confirmation"):
         raise APIError(400, "Expected a commit SHA and log=1 or log=confirmation")
-    runs = [run for run in list_runs(database) if sha is None or run["sha"].startswith(sha)]
+    if ident is not None and (sha is not None or not _id(ident)):
+        raise APIError(400, "Expected a run ID without a commit SHA")
+    runs = [run for run in list_runs(database)
+            if (sha is None or run["sha"].startswith(sha)) and ident in (None, run["id"])]
     if log is None:
         return {"runs": runs}
     if not runs:
-        raise APIError(404, "No full-suite run is recorded for that commit")
+        raise APIError(404, "No matching full-suite run is recorded")
     run = runs[0]
     location = (run["comparison"] or {}).get("confirmation_log") if log == "confirmation" else run["log"]
     path = database.parent / location if location else None

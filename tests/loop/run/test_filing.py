@@ -85,9 +85,11 @@ class FilingTest(TestCase):
         self.assertEqual(lines["Owned paths"], "tests/test_a.py, app/core.py")
         self.assertEqual(lines["Stop when"], "`tests/test_a.py` is green on a later full-suite run.")
         self.assertEqual((lines["Tier"], lines["Parent"]), ("normal", "#9"))
-        link = f"](http://127.0.0.1:8790/api/runner?repo=example-org%2Fexample-app&sha={self.RED}&log=1)"
-        for text in (self.MERGE, self.GREEN, self.RED, link, "Runner key: "):
+        command = f"fleet runner log --run {2:032x} --repo {REPO}"
+        for text in (self.MERGE, self.GREEN, self.RED, command, "Runner key: "):
             self.assertIn(text, bug["body"])
+        for text in ("http://", "https://"):
+            self.assertNotIn(text, bug["body"])
         self.assertIn(("AddSubIssue", {"parent": "I9", "child": "I41"}), self.gh.calls)
         self.assertEqual(runner_state(self.database)["tickets"], [41])
         self.assertEqual(unfiled_runs(self.database), [])

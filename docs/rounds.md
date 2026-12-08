@@ -222,7 +222,7 @@ An unknown green SHA or unavailable merge history is recorded as null. Runs
 recorded before comparison support and `not run` suites have a null comparison.
 Add `log=confirmation` to the runner API request to read the rerun log when available.
 
-`fleet runner log [--sha <sha>]` prints the full log. `fleet runner errors [--sha <sha>]`
+`fleet runner log [--sha <sha> | --run <id>]` prints the full log. `fleet runner errors [--sha <sha>]`
 prints every red file with its full first error. Both default to the last recorded
 run and take `--repo`.
 
@@ -240,8 +240,8 @@ Only a normalized path of a file at the tested commit is filed. Paths with
 control characters, backticks, commas, angle brackets or backslashes are logged
 and skipped. Error text is never published. The Bug and its
 comments carry the recognized error types, the tracked module the error points at
-and a fingerprint, and link the run log on the Fleet machine's default tracking
-address. The Bug names the suspect merges, runs on the `normal` tier and stops
+and a fingerprint, and the `fleet runner log --run <id>` command that reads the
+run log through `FLEET_API_URL` and `FLEET_API_TOKEN`. The Bug names the suspect merges, runs on the `normal` tier and stops
 when the file is green on a later run. A flaky Bug records both outcomes. Each
 file has a `Runner key:` line made from its path and original error. An open Bug
 with the same key gets a comment instead of a second ticket.

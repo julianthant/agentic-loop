@@ -2,7 +2,6 @@ import builtins
 import re
 from hashlib import sha256
 from pathlib import PurePosixPath
-from urllib.parse import urlencode
 
 from fleet.github.checkout import git
 from fleet.github.client import GitHub, GitHubError
@@ -15,7 +14,6 @@ from fleet.store.runs import (
 )
 
 LABEL = "auto-filed"
-TRACKING_PAGE = "http://127.0.0.1:8790"
 KEY = re.compile(r"^Runner key: ([0-9a-f]{16}) `([^`]+)`\s*$", re.MULTILINE)
 ORIGIN = re.compile(r"<!-- fleet-runner:([0-9a-f]{32}):create -->")
 PLAIN_PATH = re.compile(r"[\w+./-]+")
@@ -223,8 +221,7 @@ class _Filing:
         return self.loop.tracking.milestones(repo).values()
 
     def _log_link(self):
-        query = urlencode({"repo": self.repo, "sha": self.run["sha"], "log": 1})
-        return f"[Run log for {self.run['sha'][:7]}]({TRACKING_PAGE}/api/runner?{query}) on the Fleet machine."
+        return f"Run log: `fleet runner log --run {self.run['id']} --repo {self.repo}`"
 
     def _summary(self, error):
         types = dict.fromkeys(word for word in re.findall(r"\w+", error) if word in ERROR_TYPES)

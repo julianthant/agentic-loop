@@ -11,7 +11,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from fleet.orca.advisor import mail_message, service_environment
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
 from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_settled, worker_start_receipt
-from fleet.orca.launch import launch_agent, launched, read_stored_launch
+from fleet.orca.launch import launch_agent, launched
 from fleet.orca.profile import claude_account
 
 PAGE_LIMIT = 100
@@ -207,9 +207,6 @@ class Orca:
                                          lambda prepared: start(*(prepared or (worktree, brief))))
         self.rename_tab(started["terminal"], title)
         return started
-
-    def launch_receipt(self, operation):
-        return read_stored_launch(operation)
 
     def _start_on_account(self, lock_name, agent, account, reselect, before_start, start):
         with host_lock(lock_name) as lock:

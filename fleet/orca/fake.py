@@ -80,10 +80,6 @@ class FakeOrca:
     def bind_worker_environment(self, terminal, values):
         self.record("bind_worker_environment", terminal=terminal, values=values)
 
-    def launch_receipt(self, operation):
-        self.record("launch_receipt", operation=operation)
-        return self.launch_receipts.get(operation) or {"state": "absent"}
-
     def interrupt(self, terminal):
         self.record("interrupt", terminal=terminal)
         return {}

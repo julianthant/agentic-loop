@@ -1,13 +1,11 @@
-import unittest
-from unittest.mock import patch
-
 from pathlib import Path
+from unittest.mock import patch
 
 from fleet.loop.run import rounds
 from fleet.loop.run.custody import saved_intent
 from fleet.orca.adapter import retry_id
 from fleet.orca.failure import discovery_retry
-from fleet.orca.launch import launch_dispatch, receipt_from_operation
+from fleet.orca.worker_environment import write_environment
 from fleet.store import open_project
 
 from .test_landing import LandingCase
@@ -73,30 +71,8 @@ class RecoveredLaunchTest(LandingCase):
                 "prompt": {"outcome": "handed-to-terminal"},
             }
 
-        self.queue_conflict()
-        self.loop.machine = {**self.loop.machine, "goal_first": ["codex"]}
-        started = len(self.starts())
-        bound = self.brief_after_binding()
-        seen = self.lose(plant)
-        brief = saved_intent(self.accounts, seen["request"])["brief"]
-        dispatch = launch_dispatch(seen["request"])
-        self.pr = None
-        self.check()
-        self.check()
-        self.assertEqual(self.calls("agent", "launch"), [])
-        self.assertEqual(len(self.starts()), started)
-        [lease] = self.leases()
-        self.assertEqual((lease.session.dispatch, lease.session.terminal, lease.session.account),
-                         (dispatch, "term_goal", "acct-mac"))
-        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("coding", 2))
-        [(environment, text)] = bound
-        self.assertEqual(environment["values"], {
-            "FLEET_REPO": self.project.repository, "FLEET_ISSUE": "1", "FLEET_ROLE": "coder",
-            "FLEET_PROJECT": str(self.project.database.parent.parent),
-            "FLEET_DB": str(self.project.database),
-            "FLEET_DISPATCH_ID": dispatch, "FLEET_RUN": "run_fleet",
-        })
-        self.assertEqual(text, brief)
+        self.assert_goal_first_stays_reserved(plant)
+        self.assertFalse(any(name == "launch_receipt" for name, _ in self.orcas["mac"].calls))
 
     def brief_after_binding(self):
         seen = []
@@ -156,6 +132,7 @@ class RecoveredLaunchTest(LandingCase):
         seen = self.lose(plant)
         self.assertFalse(any(name == "bind_worker_environment" for name, _ in self.orcas["mac"].calls))
         self.orcas["mac"].terminal_replies.append((0, self.progress.read_text(encoding="utf-8")))
+        self.orcas["mac"].terminal_replies.insert(0, (0, ""))
         self.pr["baseRefName"] = "wrong-base"
         self.check()
         self.check()
@@ -174,7 +151,10 @@ class RecoveredLaunchTest(LandingCase):
             },
         }])
         names = [name for name, _ in self.orcas["mac"].calls]
+        self.assertLess(names.index("terminal_output"), names.index("bind_worker_environment"))
         self.assertLess(names.index("bind_worker_environment"), names.index("send_text"))
+        shown = next(fields["argv"] for name, fields in self.orcas["mac"].calls if name == "terminal_output")
+        self.assertEqual(shown[:4], ["fleet", "lease", "show", "term_recovered"])
 
     def test_a_lost_local_acceptance_stores_the_binding_before_the_brief(self):
         self.queue_conflict()
@@ -218,7 +198,7 @@ class RecoveredLaunchTest(LandingCase):
         [lease] = self.leases()
         self.assertNotEqual(reserved, "orca-used")
         self.assertEqual((lease.session.account, lease.session.dispatch, lease.session.terminal),
-                         ("orca-used", "ctx_receipt", "term_receipt"))
+                         (reserved, "ctx_receipt", "term_receipt"))
 
     def store_worker_receipt(self, request, dispatch, terminal, *, account="acct-mac", host=None, **outcome):
         self.orcas["mac"].request_receipts[(host, request)] = {
@@ -343,20 +323,78 @@ class RecoveredLaunchTest(LandingCase):
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_pending", 2))
         self.assertIsNone(saved_intent(self.accounts, rounds.request_key(self.ticket())))
 
+    def test_an_unobserved_receipt_account_stays_reserved(self):
+        self.queue_conflict()
+        started = len(self.starts())
 
-class StoredLaunchReceiptTest(unittest.TestCase):
-    def test_a_succeeded_operation_row_is_the_launch_receipt(self):
-        self.assertEqual(receipt_from_operation({
-            "outcome": {"status": "succeeded", "launch": {
-                "accountId": "orca-used",
-                "outcome": {"kind": "terminal", "handle": "term_goal", "paneKey": "pane_goal"},
-                "prompt": {"outcome": "handed-to-terminal"},
-            }},
-        }), {
-            "accountId": "orca-used",
-            "outcome": {"kind": "terminal", "handle": "term_goal", "paneKey": "pane_goal"},
-            "prompt": {"outcome": "handed-to-terminal"},
-        })
+        def plant(request, _operation):
+            self.store_worker_receipt(retry_id(request), "ctx_unseen", "term_unseen", account=None)
 
-    def test_an_unsucceeded_operation_row_is_absent(self):
-        self.assertEqual(receipt_from_operation({"outcome": {"status": "failed"}}), {"state": "absent"})
+        self.lose(plant)
+        self.pr = None
+        self.check()
+        self.check()
+        self.assertEqual((len(self.starts()), self.leases(), self.ticket().state, self.ticket().ci_rounds),
+                         (started, [], "ci_failed", 2))
+        self.assertIsNotNone(saved_intent(self.accounts, rounds.request_key(self.ticket())))
+        self.assertIsNone(self.accounts.read_worker_environment("term_unseen"))
+        self.assertFalse(any(name in {"stop_worker", "send_text"} for name, _ in self.orcas["mac"].calls))
+
+    def test_a_terminal_that_already_holds_this_dispatch_is_leased_without_another_brief(self):
+        self.queue_conflict()
+
+        def plant(request, _operation):
+            self.store_worker_receipt(retry_id(request), "ctx_held", "term_held")
+
+        self.lose(plant)
+        values = {"FLEET_REPO": self.project.repository, "FLEET_ISSUE": "1", "FLEET_ROLE": "coder",
+                  "FLEET_PROJECT": str(self.project.database.parent.parent), "FLEET_DB": str(self.project.database),
+                  "FLEET_DISPATCH_ID": "ctx_held"}
+        write_environment(self.accounts, "term_held", values)
+        planted = self.accounts.read_worker_environment("term_held")
+        self.pr = None
+        with patch("fleet.loop.run.custody.publish_environment") as publish:
+            self.check()
+        [lease] = self.leases()
+        self.assertEqual((lease.session.dispatch, lease.session.terminal), ("ctx_held", "term_held"))
+        self.assertEqual(lease.session.account, saved_intent(self.accounts, rounds.request_key(self.ticket()))["account"])
+        self.assertFalse(publish.called)
+        self.assertFalse(any(name == "send_text" for name, _ in self.orcas["mac"].calls))
+        self.assertEqual(self.accounts.read_worker_environment("term_held"), planted)
+
+    def test_a_paired_terminal_that_already_holds_this_dispatch_is_not_briefed_again(self):
+        self.queue_conflict()
+
+        def plant(request, _operation):
+            self.orcas["mac"].environment = "paired"
+            self.store_worker_receipt(retry_id(request), "ctx_paired", "term_paired", host="paired")
+
+        self.loop.local_host = "other"
+        self.loop.machine = {**self.loop.machine, "accounts": {**self.loop.machine["accounts"], "local_host": "other"}}
+        self.lose(plant)
+        self.orcas["mac"].terminal_replies[:] = [(0, '{"values":{"FLEET_DISPATCH_ID":"ctx_paired"}}')] * 4
+        self.pr = None
+        self.check()
+        self.assertEqual((self.leases()[0].session.dispatch, self.leases()[0].session.terminal),
+                         ("ctx_paired", "term_paired"))
+        self.assertFalse(any(name in {"send_text", "bind_worker_environment"} for name, _ in self.orcas["mac"].calls))
+
+    def test_a_failed_brief_is_sent_on_the_next_pass_without_leaving_a_lease(self):
+        self.queue_conflict()
+        orca = self.orcas["mac"]
+
+        def plant(request, _operation):
+            self.store_worker_receipt(retry_id(request), "ctx_retry", "term_retry")
+
+        bound = self.brief_after_binding()
+        self.lose(plant)
+        self.pr = None
+        orca.fail_next("send_text")
+        self.check()
+        self.assertEqual((self.leases(), self.ticket().state), ([], "ci_failed"))
+        self.assertEqual(self.accounts.read_worker_environment("term_retry")["values"]["FLEET_DISPATCH_ID"], "ctx_retry")
+        self.check()
+        [lease] = self.leases()
+        self.assertEqual((lease.session.dispatch, lease.session.terminal), ("ctx_retry", "term_retry"))
+        self.assertEqual([text for _environment, text in bound], [bound[0][1], bound[0][1]])
+        self.assertIn("Merge base ", bound[0][1])

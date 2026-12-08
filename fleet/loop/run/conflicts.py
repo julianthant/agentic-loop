@@ -38,19 +38,16 @@ def conflict_round(state):
     return state.source == "ci" and (state.notes or "").startswith(CONFLICT_NOTES)
 
 
-def receipt_account(allowed, observed):
-    if not observed or observed != allowed:
-        return None
-    return observed
+def receipt_account(allowed, observed, leased):
+    if observed and observed == allowed:
+        return leased
+    return None
 
 
-def goal_coder(receipt):
-    if not isinstance(receipt, dict) or receipt.get("state") == "absent":
-        return None
-    outcome = receipt.get("outcome") if isinstance(receipt.get("outcome"), dict) else {}
-    handle = outcome.get("handle") if outcome.get("kind") == "terminal" else None
-    prompt = receipt.get("prompt") if isinstance(receipt.get("prompt"), dict) else {}
-    if not handle or prompt.get("outcome") != "handed-to-terminal":
-        return None
-    return {"terminal": handle, "pane": outcome.get("paneKey"), "account": receipt.get("accountId"),
-            "execution_host": outcome.get("executionHostId")}
+def holds_dispatch(record, dispatch):
+    values = record.get("values") if isinstance(record, dict) else None
+    return isinstance(values, dict) and values.get("FLEET_DISPATCH_ID") == dispatch
+
+
+def brief_outstanding(record, dispatch):
+    return isinstance(record, dict) and record.get("dispatch") == dispatch and record.get("sent") is not True

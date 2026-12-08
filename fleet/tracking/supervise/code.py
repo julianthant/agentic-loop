@@ -232,7 +232,7 @@ def wake_after_retries(orca, receipt):
     if restart is None or not receipt.known or restart["woken"]:
         return
     if restart.get("wake_error") is None:
-        if restart["outcome"] != "retrying" or restart["attempts"] < WAKE_AFTER_ATTEMPTS:
+        if restart["outcome"] not in ("retrying", "starting") or restart["attempts"] < WAKE_AFTER_ATTEMPTS:
             return
         restart = receipt.save(wake_error=restart["error"], wake_target=receipt.target,
                                wake_attempts=restart["attempts"])
@@ -248,7 +248,7 @@ def wake_after_retries(orca, receipt):
             terminal = orchestrator(orca)
             if status.get("state") != "absent" or terminal is None:
                 return
-            ended = "" if restart["outcome"] == "retrying" else " It has since started."
+            ended = "" if restart["outcome"] in ("retrying", "starting") else " It has since started."
             orca.send_mail(to=terminal, kind="handoff", subject="fleet serve could not start", request=request,
                            service=True, body=f"fleet serve failed {restart['wake_attempts'] or restart['attempts']} "
                            f"starts at {origin}; tracking and the loop were down.{ended} {restart['wake_error']}")

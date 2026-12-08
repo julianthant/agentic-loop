@@ -4,7 +4,6 @@ from fleet.loop.run import rounds
 from fleet.loop.run.custody import saved_intent
 from fleet.orca.adapter import retry_id
 from fleet.orca.failure import discovery_retry
-from fleet.orca.launch import launch_dispatch
 from fleet.store import open_project
 
 from .test_landing import LandingCase
@@ -42,41 +41,67 @@ class RecoveredLaunchTest(LandingCase):
         return [fields["args"] for name, fields in self.orcas["mac"].calls
                 if name == "call" and fields["args"][:len(prefix)] == prefix]
 
-    def test_a_lost_goal_first_acceptance_recovers_one_lease_when_the_pull_request_closes(self):
+    def assert_goal_first_stays_reserved(self, plant):
         self.queue_conflict()
         self.loop.machine = {**self.loop.machine, "goal_first": ["codex"]}
         started = len(self.starts())
-
-        def plant(request, operation):
-            self.orcas["mac"].launch_receipts[operation] = {
-                "accountId": "acct-mac",
-                "outcome": {"kind": "terminal", "handle": "term_recovered", "paneKey": "pane_recovered"},
-                "prompt": {"outcome": "handed-to-terminal"},
-            }
-
         seen = self.lose(plant)
-        self.assertIsNone(self.accounts.read_worker_environment("term_recovered"))
+        workers = list(self.orcas["mac"].workers)
         self.pr = None
         self.check()
         self.check()
-        self.assertEqual(len(self.starts()), started)
-        self.assertEqual(self.coders(), [])
-        [lease] = self.leases()
-        self.assertEqual((lease.role, lease.session.dispatch, lease.session.terminal),
-                         ("coder", launch_dispatch(seen["request"]), "term_recovered"))
-        binding = self.accounts.read_worker_environment(lease.session.terminal)["values"]
-        self.assertEqual(binding, {
-            "FLEET_REPO": self.project.repository, "FLEET_ISSUE": "1", "FLEET_ROLE": "coder",
-            "FLEET_PROJECT": str(self.project.database.parent.parent), "FLEET_DB": str(self.project.database),
-            "FLEET_DISPATCH_ID": lease.session.dispatch, "FLEET_RUN": "run_fleet",
-        })
-        self.assertEqual(self.ticket().state, "coding")
-        self.assertEqual(self.ticket().ci_rounds, 2)
+        self.assertEqual(self.calls("agent", "launch"), [])
+        self.assertEqual(self.orcas["mac"].workers, workers)
+        self.assertEqual((len(self.starts()), self.coders(), self.leases()), (started, [], []))
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_failed", 2))
         intent = saved_intent(self.accounts, rounds.request_key(self.ticket()))
         self.assertEqual(intent["operation"], seen["operation"])
         self.assertRegex(intent["operation"], r"^\d{13}-[0-9a-f]{32}$")
-        replay = self.calls("agent", "launch")[-1]
-        self.assertEqual(replay[replay.index("--retry-launch") + 1], seen["operation"])
+
+    def test_a_goal_first_stop_before_submission_launches_nothing_when_the_pull_request_closes(self):
+        self.assert_goal_first_stays_reserved(lambda _request, _operation: None)
+
+    def test_a_lost_goal_first_acceptance_stays_reserved_when_the_pull_request_closes(self):
+        def plant(_request, operation):
+            self.orcas["mac"].launch_receipts[operation] = {
+                "accountId": "acct-mac",
+                "outcome": {"kind": "terminal", "handle": "term_accepted", "paneKey": "pane_accepted"},
+                "prompt": {"outcome": "handed-to-terminal"},
+            }
+
+        self.assert_goal_first_stays_reserved(plant)
+
+    def change_the_ticket_during_recovery(self, *, stop_fails):
+        self.queue_conflict()
+        orca = self.orcas["mac"]
+
+        def plant(request, _operation):
+            self.store_worker_receipt(retry_id(request), "ctx_unleased", "term_unleased")
+            orca.workers.append({"dispatchId": "ctx_unleased", "terminal": "term_unleased",
+                                 "run": "run_fleet", "state": "ready"})
+
+        seen = self.lose(plant)
+
+        def change(*_args, **_kwargs):
+            with open_project(self.project.database) as store, store._transaction(immediate=True):
+                store._connection.execute("UPDATE tickets SET ci_rounds = 3, updated_at = updated_at + 1")
+
+        if stop_fails:
+            orca.fail_next("stop_worker", code="runtime_timeout")
+        with patch("fleet.loop.run.custody.publish_environment", change):
+            self.check()
+        self.assertEqual(self.leases(), [])
+        self.assertIn(("stop_worker", {"dispatch": "ctx_unleased", "terminal": "term_unleased"}), orca.calls)
+        [worker] = [row for row in orca.workers if row["dispatchId"] == "ctx_unleased"]
+        return worker["state"], saved_intent(self.accounts, seen["request"])
+
+    def test_a_recovered_coder_is_stopped_when_the_ticket_changes_during_recovery(self):
+        self.assertEqual(self.change_the_ticket_during_recovery(stop_fails=False), ("stopped", None))
+
+    def test_a_recovered_coder_keeps_its_seat_when_its_stop_is_unconfirmed(self):
+        state, intent = self.change_the_ticket_during_recovery(stop_fails=True)
+        self.assertEqual(state, "ready")
+        self.assertIsNotNone(intent)
 
     def test_a_lost_paired_host_acceptance_recovers_one_lease_when_the_pull_request_changes_base(self):
         self.queue_conflict()

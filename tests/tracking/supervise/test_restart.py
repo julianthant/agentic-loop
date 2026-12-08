@@ -10,12 +10,14 @@ from time import time
 from unittest import mock
 from urllib.request import urlopen
 
+import fleet.cli.serve as serve_module
 from fleet.cli.serve import serve
 from fleet.orca import OrcaError
 from fleet.store import accounts as account_store
 from fleet.store.accounts import AccountsStoreError
+from fleet.tracking.poller import Poller, Response
 from fleet.tracking.api import make_server
-from fleet.tracking.supervise.code import record_restart, restart_record, retry_delay
+from fleet.tracking.supervise.code import checkout_head, record_restart, restart_record, retry_delay
 from tests.tracking.supervise.test_code import CodeCase
 
 
@@ -25,6 +27,7 @@ class RestartCase(CodeCase):
         record_restart(self.accounts, self.started, "exiting")
         self.args = Namespace(roots=[self.root], bind="127.0.0.1", port=0, host_name=[])
         self.sent = {}
+        self.down = False
         self.orca = mock.Mock()
         self.orca.call.return_value = {"terminals": [{"title": "orchestrator", "handle": "orchestrator-pane"}]}
         self.orca.mail_receipt.side_effect = self.mail_receipt
@@ -51,6 +54,8 @@ class RestartCase(CodeCase):
         return server
 
     def mail_receipt(self, request, **_):
+        if self.down:
+            raise OrcaError("orca is down")
         return {"state": "completed", "receipt": {"messageId": "msg_1"}} if request in self.sent else {"state": "absent"}
 
     def send_mail(self, *, request, **message):
@@ -73,13 +78,52 @@ class RestartCase(CodeCase):
     def record(self):
         return restart_record(self.accounts, self.started)
 
-    def recover(self):
+    def run_the_supervisor_hook(self):
+        for _ in range(500):
+            if self.record()["outcome"] == "started":
+                break
+            Event().wait(0.01)
+        serve_module.Supervisor.call_args.kwargs["on_stale"]()
+
+    def drain(self):
         while not self.servers.empty():
             self.servers.get()
+
+    def fail_locked(self, error, mode="IMMEDIATE"):
+        self.drain()
+        with (mock.patch("fleet.cli.serve.projects_at", side_effect=error),
+              ThreadPoolExecutor(max_workers=1) as executor):
+            with self.locked(mode):
+                worker = executor.submit(serve, self.args)
+                self.servers.get(timeout=5)
+                Event().wait(0.2)
+                self.assertFalse(worker.done())
+            self.assertEqual(worker.result(timeout=10), 0)
+
+    def hold_then_release(self, mode, then):
+        self.drain()
+        with (mock.patch("fleet.cli.serve.projects_at", side_effect=AssertionError("startup is not reached"))
+              as setup, ThreadPoolExecutor(max_workers=1) as executor):
+            with self.locked(mode):
+                worker = executor.submit(serve, self.args)
+                server = self.servers.get(timeout=5)
+                with urlopen(f"http://127.0.0.1:{server.server_port}/api/status", timeout=5) as response:
+                    shown = json.load(response)["restart"]
+                Event().wait(0.2)
+                self.assertFalse(worker.done())
+            then(worker, server)
+        setup.assert_not_called()
+        return shown
+
+    def recover(self, during=None):
+        self.drain()
         with (mock.patch("fleet.cli.serve.projects_at", return_value=({}, [])) as setup,
               ThreadPoolExecutor(max_workers=1) as executor):
             worker = executor.submit(serve, self.args)
-            self.servers.get(timeout=5).shutdown()
+            server = self.servers.get(timeout=5)
+            if during:
+                during()
+            server.shutdown()
             self.assertEqual(worker.result(timeout=10), 0)
         setup.assert_called_once()
         self.assertEqual(self.record()["outcome"], "started")
@@ -104,20 +148,61 @@ class RetriedRestartTest(RestartCase):
         self.assertEqual(self.record()["outcome"], "retrying")
         self.assertIn("keyring timed out", self.record()["error"])
 
-    def test_a_locked_receipt_database_is_retried_and_recovers_at_the_same_sha(self):
-        with self.locked("EXCLUSIVE"):
-            self.fail(lambda roots: self.accounts.check_state("probe"))
-        self.fail(OSError("offline"))
-        self.assertEqual((self.record()["outcome"], self.record()["attempts"]), ("retrying", 2))
+    def test_an_unreadable_first_receipt_waits_and_then_starts_normally(self):
+        shown = self.hold_then_release("EXCLUSIVE", lambda worker, server: self.assertEqual(
+            worker.result(timeout=10), 0))
+        self.assertEqual(shown["outcome"], "unknown")
+        self.assertEqual(self.record()["outcome"], "exiting")
         self.recover()
 
-    def test_a_lock_taken_after_the_read_keeps_the_count_and_the_actual_error(self):
-        with self.locked("IMMEDIATE"):
-            self.fail(OSError("offline"))
-        self.assertEqual(self.record()["outcome"], "exiting")
+    def test_an_unreadable_retrying_receipt_keeps_its_deadline_count_and_error(self):
+        deadline = time() + 1
+        record_restart(self.accounts, self.started, "retrying", error="offline", attempts=2, retry_at=deadline)
+        self.hold_then_release("EXCLUSIVE", lambda worker, server: self.assertEqual(worker.result(timeout=10), 0))
+        self.assertGreaterEqual(time(), deadline)
+        self.assertEqual((self.record()["attempts"], self.record()["error"], self.record()["retry_at"]),
+                         (2, "offline", deadline))
+        self.recover()
+
+    def test_an_unreadable_failed_receipt_stays_status_only(self):
+        record_restart(self.accounts, self.started, "failed", error="bind", attempts=1)
+
+        def settle(worker, server):
+            Event().wait(0.2)
+            self.assertFalse(worker.done())
+            server.shutdown()
+            self.assertEqual(worker.result(timeout=10), 0)
+
+        shown = self.hold_then_release("EXCLUSIVE", settle)
+        self.assertEqual(shown["outcome"], "unknown")
+        self.assertEqual((self.record()["outcome"], self.record()["error"]), ("failed", "bind"))
+
+    def test_a_write_lock_after_the_read_keeps_the_count_and_the_actual_error(self):
+        self.fail_locked(OSError("offline"))
+        self.assertEqual((self.record()["outcome"], self.record()["attempts"]), ("retrying", 1))
         self.fail(OSError("still offline"))
         self.assertEqual(self.record()["attempts"], 2)
         self.assertIn("still offline", self.record()["error"])
+        self.recover()
+
+    def test_a_failed_first_github_read_is_retried_and_the_same_sha_recovers(self):
+        github = FlakyGitHub()
+        project = {"repository": "sample/first", "board": 2}
+        with (mock.patch("fleet.cli.serve.GitHubTransport", return_value=github),
+              mock.patch("fleet.cli.serve.Poller", Poller),
+              mock.patch("fleet.cli.serve.projects_at", return_value=({}, [project]))):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                self.assertEqual(executor.submit(serve, self.args).result(timeout=10), 0)
+            self.assertEqual((self.record()["outcome"], self.record()["attempts"]), ("retrying", 1))
+            self.assertIn("first GitHub read", self.record()["error"])
+            self.assertIn("OSError", self.record()["error"])
+            github.up = True
+            self.drain()
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                worker = executor.submit(serve, self.args)
+                self.servers.get(timeout=5).shutdown()
+                self.assertEqual(worker.result(timeout=10), 0)
+        self.assertEqual((self.record()["outcome"], self.record()["error"]), ("started", None))
 
     def test_the_status_server_reconciles_when_the_lock_clears(self):
         with (mock.patch("fleet.tracking.supervise.code.RETRY_FIRST", 60),
@@ -164,6 +249,36 @@ class RetriedRestartTest(RestartCase):
             self.assertEqual([retry_delay(n) for n in range(1, 8)], [30, 60, 120, 240, 480, 600, 600])
 
 
+class FlakyGitHub:
+    up = False
+
+    def rest(self, path, etag, deadline=None):
+        if not self.up:
+            raise OSError("offline")
+        return Response(200, {}, {"workflow_runs": []} if "/actions/runs?" in path else [])
+
+    def graphql(self, query, variables):
+        return Response(200, {}, {"data": {"rateLimit": {"cost": 1}, "nodes": []}})
+
+
+class MovedHeadTest(RestartCase):
+    def test_a_due_retry_waits_for_the_replacement_sha_to_be_recorded(self):
+        record_restart(self.accounts, self.started, "retrying", error="offline", attempts=1, retry_at=time() + 0.5)
+        self.drain()
+        with (mock.patch("fleet.cli.serve.projects_at", side_effect=AssertionError("not due")),
+              ThreadPoolExecutor(max_workers=1) as executor):
+            worker = executor.submit(serve, self.args)
+            self.servers.get(timeout=5)
+            with self.locked("IMMEDIATE"):
+                self.advance()
+                replacement = checkout_head(self.root)
+                Event().wait(1)
+                self.assertFalse(worker.done())
+                self.assertIsNone(restart_record(self.accounts, replacement))
+            self.assertEqual(worker.result(timeout=10), 0)
+        self.assertEqual(restart_record(self.accounts, replacement)["outcome"], "exiting")
+
+
 class RestartWakeTest(RestartCase):
     def fail_times(self, count):
         for _ in range(count):
@@ -182,8 +297,7 @@ class RestartWakeTest(RestartCase):
 
     def test_a_failed_acknowledgement_write_does_not_send_again(self):
         self.fail_times(3)
-        with self.locked("IMMEDIATE"):
-            self.fail_times(1)
+        self.fail_locked(OSError("offline"))
         self.fail_times(1)
         self.orca.send_mail.assert_called_once()
         self.assertTrue(self.record()["woken"])
@@ -199,6 +313,43 @@ class RestartWakeTest(RestartCase):
         self.fail_times(1)
         self.orca.send_mail.assert_called_once()
         self.assertTrue(self.record()["woken"])
+
+    def test_zero_recipients_allow_a_new_delivery_to_a_replacement_orchestrator(self):
+        def gone(**message):
+            error = OrcaError("send left no message")
+            error.receipt = {"recipients": 0}
+            raise error
+
+        self.orca.send_mail.side_effect = gone
+        self.fail_times(4)
+        self.assertFalse(self.record()["woken"])
+        self.orca.send_mail.side_effect = self.send_mail
+        self.fail_times(1)
+        self.assertTrue(self.record()["woken"])
+        self.assertEqual(list(self.sent), [f"fleet:serve:restart-wake:{self.started}:1"])
+
+    def test_a_lost_reply_that_delivered_nobody_is_sent_again_under_a_new_key(self):
+        def lost_reply(**message):
+            self.orca.mail_receipt.side_effect = lambda request, **_: {
+                "state": "completed", "receipt": {"recipients": 0}}
+            raise OrcaError("timed out")
+
+        self.orca.send_mail.side_effect = lost_reply
+        self.fail_times(5)
+        self.orca.send_mail.side_effect = self.send_mail
+        self.orca.mail_receipt.side_effect = self.mail_receipt
+        self.fail_times(1)
+        self.assertTrue(self.record()["woken"])
+
+    def test_a_wake_outage_is_settled_by_the_started_server_with_the_original_error(self):
+        self.down = True
+        self.fail_times(4)
+        self.assertFalse(self.record()["woken"])
+        self.down = False
+        self.recover(during=self.run_the_supervisor_hook)
+        self.assertTrue(self.record()["woken"])
+        self.orca.send_mail.assert_called_once()
+        self.assertIn("offline", self.orca.send_mail.call_args.kwargs["body"])
 
     def test_nothing_is_sent_while_the_earlier_send_is_unsettled(self):
         self.orca.mail_receipt.side_effect = None

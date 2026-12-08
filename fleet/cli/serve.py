@@ -17,7 +17,7 @@ from fleet.tracking.poller import GitHubTransport, Poller
 from fleet.tracking.supervise import INTERVAL, Supervisor
 from fleet.tracking.supervise.code import (
     CODE_ROOT, CodeTracking, InFlight, RestartReceipt, checkout_head, exit_when_stale, failed_start,
-    started_by_launchd, wake_after_retries,
+    report, started_by_launchd, wake_after_retries,
 )
 
 DRAIN_SECONDS = 10
@@ -69,7 +69,7 @@ def serve(args):
         if launchd and started:
             receipt = RestartReceipt(accounts, started)
             restart = receipt.load()
-        if restart and restart["outcome"] == "failed":
+        if restart and restart["outcome"] in ("failed", "unknown"):
             return serve_failed_restart(args, receipt)
         if restart and restart["outcome"] == "starting":
             died = RuntimeError("the previous start exited before it finished")
@@ -93,6 +93,8 @@ def serve(args):
         tracking = CodeTracking(projects, poller, root=CODE_ROOT, started=started,
                                 card_writer=CardWriter(poller.card_field, transport.graphql),
                                 accounts_database=accounts.path, restart=restart)
+        if restart and restart["outcome"] in PENDING:
+            first_read(poller, configs)
         binding = True
         with make_server((args.bind, args.port), tracking, token=os.environ.get("FLEET_API_TOKEN"),
                          host_names=args.host_name) as server:
@@ -111,6 +113,7 @@ def serve(args):
             def on_stale():
                 if receipt and receipt.record:
                     receipt.sync()
+                    wake_after_retries(Orca(timeout=30), receipt)
                 exit_stale()
 
             supervisor = Supervisor(tracking.accounts, poller, configs, Orca(timeout=30),
@@ -144,6 +147,15 @@ def serve(args):
     return 0
 
 
+def first_read(poller, configs):
+    poller.poll()
+    for config in configs:
+        for source, sample in poller.snapshot(config["repository"]).items():
+            if sample["last_good_at"] is None:
+                raise RuntimeError(f"the first GitHub read of {config['repository']} {source} failed: "
+                                   f"{sample['error'] or 'no data'}")
+
+
 def serve_failed_restart(args, receipt):
     started = receipt.target
     tracking = CodeTracking({}, None, root=CODE_ROOT, started=started, restart=receipt.record)
@@ -156,7 +168,7 @@ def serve_failed_restart(args, receipt):
                 self.write(route, repo, params)
 
             def write(self, route, repo, params):
-                self.send_json({"error": receipt.record["error"]}, 503)
+                self.send_json({"error": (receipt.record or {}).get("error")}, 503)
 
         server.RequestHandlerClass = StatusOnly
         flight = InFlight()
@@ -168,13 +180,13 @@ def serve_failed_restart(args, receipt):
             while not stop.wait(INTERVAL):
                 receipt.sync()
                 wake_after_retries(Orca(timeout=30), receipt)
-                tracking.restart = restart = receipt.record
+                tracking.restart = receipt.record
                 try:
                     step()
                 except AccountsStoreError as error:
                     print(f"fleet serve: could not record the next restart: {error}", file=sys.stderr)
-                due = restart["outcome"] == "retrying" and time() >= restart["retry_at"]
-                if due and flight.close_if_idle(lambda: True):
+                if (receipt.ready and not report(started, CODE_ROOT)["stale"]
+                        and flight.close_if_idle(lambda: True)):
                     server.shutdown()
 
         worker = Thread(target=watch, daemon=True)

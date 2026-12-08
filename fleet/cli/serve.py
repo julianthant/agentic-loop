@@ -17,7 +17,7 @@ from fleet.tracking.poller import GitHubTransport, Poller
 from fleet.tracking.supervise import INTERVAL, Supervisor
 from fleet.tracking.supervise.code import (
     CODE_ROOT, CodeTracking, InFlight, checkout_head, exit_when_stale, failed_start, record_restart, report,
-    restart_record, started_by_launchd, wake_after_failures,
+    restart_record, started_by_launchd, update_restart, wake_after_failures,
 )
 
 DRAIN_SECONDS = 10
@@ -70,7 +70,7 @@ def serve(args, *, clock=time):
         if restart and restart["outcome"] == "starting":
             raise RuntimeError("the previous start exited before it finished")
         if restart and restart["outcome"] in PENDING:
-            accounts.record_check(f"serve_restart:{started}", restart | {"outcome": "starting"})
+            restart = update_restart(accounts, restart, outcome="starting") | {"outcome": restart["outcome"]}
         token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
         try:
             transport = GitHubTransport(token)
@@ -126,9 +126,8 @@ def serve(args, *, clock=time):
 
 
 def serve_failed_restart(args, accounts, started, restart, clock):
-    key = f"serve_restart:{started}"
     try:
-        accounts.record_check(key, restart)
+        restart = update_restart(accounts, restart)
     except AccountsStoreError as failure:
         print(f"fleet serve: could not record the failed restart: {failure}", file=sys.stderr)
 

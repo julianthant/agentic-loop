@@ -156,6 +156,11 @@ def record_restart(accounts, target, outcome, **fields):
     return accounts.record_check(f"serve_restart:{target}", record)["result"]
 
 
+def update_restart(accounts, restart, **fields):
+    record = restart | fields | {"checked_at": max(time(), restart["checked_at"] + 0.001)}
+    return accounts.record_check(f"serve_restart:{restart['target']}", record)["result"]
+
+
 def retry_delay(attempts):
     return min(RETRY_FIRST * 2 ** (attempts - 1), RETRY_CAP)
 
@@ -163,7 +168,7 @@ def retry_delay(attempts):
 def failed_start(restart, error, *, now):
     cause = f": {error.__cause__}" if error.__cause__ else ""
     attempts = restart["attempts"] + 1
-    return restart | {"checked_at": now, "outcome": "failed", "error": f"Fleet tracking failed to start: {error}{cause}",
+    return restart | {"outcome": "failed", "error": f"Fleet tracking failed to start: {error}{cause}",
                       "attempts": attempts, "retry_at": now + retry_delay(attempts)}
 
 
@@ -172,12 +177,11 @@ def wake_after_failures(orca, accounts, restart):
         return restart
     target, round_ = restart["target"], restart["wake_round"]
     request = f"fleet:serve:restart-wake:{target}:{round_}"
-    key = f"serve_restart:{target}"
     try:
         status = orca.mail_receipt(request, service=True)
         if not receipted(status):
             if status.get("state") == "completed" and zero_recipients(status.get("receipt")):
-                return accounts.record_check(key, restart | {"wake_round": round_ + 1})["result"]
+                return update_restart(accounts, restart, wake_round=round_ + 1)
             terminal = orchestrator(orca)
             if status.get("state") != "absent" or terminal is None:
                 return restart
@@ -186,10 +190,10 @@ def wake_after_failures(orca, accounts, restart):
                            f"tracking and the loop are down and it keeps retrying. {restart['error']}")
     except OrcaError as error:
         if error.code in UNSENT or zero_recipients(error.receipt):
-            return accounts.record_check(key, restart | {"wake_round": round_ + 1})["result"]
+            return update_restart(accounts, restart, wake_round=round_ + 1)
         print(f"fleet serve: the orchestrator wake is unconfirmed: {error}", file=sys.stderr)
         return restart
-    return accounts.record_check(key, restart | {"woken": True})["result"]
+    return update_restart(accounts, restart, woken=True)
 
 
 def exit_when_stale(root, started, flight, stop_server, *, launchd, accounts):

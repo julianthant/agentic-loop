@@ -7,6 +7,7 @@ from fleet.config.machine import load_machine
 
 from . import events
 from .columns import known
+from .conflicts import ConflictRounds
 from .lease_rows import AccountAgentMismatch, Lease, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch
 from .questions import QuestionLeases
 from .tickets import TicketRounds
@@ -31,7 +32,7 @@ CREATE_LEASES = """CREATE TABLE leases (
 MANAGED_HARNESS = '{"managed":true}'
 
 
-class ProjectStore(QuestionLeases, TicketRounds):
+class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds):
     def __init__(self, connection, clock, *, accounts=None):
         self._connection = connection
         self._clock = clock

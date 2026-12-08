@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from . import seats
+from .conflicts import BASE_CONFLICT, RETIRE_CONFLICT
 from .accounts import _account_usage
 from .lease_rows import LeaseSession
 
@@ -90,7 +91,7 @@ class ParkedCoders:
                                      (request, parked.issue))
             return True
 
-    def finish_parked_wake(self, parked, *, cancelled=False):
+    def finish_parked_wake(self, parked, *, cancelled=False, retire=False):
         with self._transaction(immediate=True):
             if self.parked_coder(parked.issue) != parked:
                 return
@@ -102,9 +103,13 @@ class ParkedCoders:
                 self.delete_lease(parked.issue, "coder", session=parked.session, log=("ended", "wake cancelled"))
                 self._connection.execute(
                     "UPDATE tickets SET state = CASE source WHEN 'review' THEN 'fix' WHEN 'landing' THEN 'landing_retry' "
-                    "ELSE 'ci_failed' END, source = NULL WHERE issue = ? AND state = 'coding' AND source IS NOT NULL",
-                    (parked.issue,),
+                    "ELSE 'ci_failed' END, source = NULL, "
+                    "blocked = CASE WHEN source = 'ci' AND blocked IS NULL AND notes LIKE 'Merge base %' THEN ? "
+                    "ELSE blocked END WHERE issue = ? AND state = 'coding' AND source IS NOT NULL",
+                    (BASE_CONFLICT, parked.issue),
                 )
+                if retire:
+                    self._connection.execute(RETIRE_CONFLICT, (self._clock(), parked.issue))
                 self.mark_parked_closed(parked)
             else:
                 self._connection.execute("UPDATE leases SET stage = 'Coding' WHERE issue = ? AND role = 'coder' "

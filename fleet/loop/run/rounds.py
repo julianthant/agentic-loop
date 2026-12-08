@@ -1,5 +1,4 @@
 import json
-import re
 from functools import partial
 from pathlib import Path
 
@@ -7,6 +6,7 @@ from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.run import actions, landing, parking, settlement
+from fleet.loop.run._dependency_wait import blockers
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.custody import replacement_lock, stop_confirmed, stop_reserved_worker
 from fleet.loop.run.inputs import TrackingError, read_ticket
@@ -22,28 +22,6 @@ IDLE_ROUND_SECONDS = 15 * 60
 METADATA_CHECK = "PR metadata"
 RESUME = "resume_blocked"
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry", RESUME})
-DEPENDENCY_WAIT = re.compile(r"^Waiting on:\s*(?:issue|ticket):\s*", re.IGNORECASE)
-REPO = r"[\w.-]+/[\w.-]+"
-ISSUE_REF = re.compile(rf"(?:https://github\.com/({REPO})/issues/|(?:({REPO})?#)?)"
-                       r"([1-9]\d*)\b", re.IGNORECASE)
-NEXT_REF = re.compile(r"(?:\s*[,/]\s*(?:and\s+)?|\s+and\s+|\s+)(?:(?:issue|ticket):\s*)?", re.IGNORECASE)
-UNREAD_REF = re.compile(r"[\d#]|://|\b(?:issue|ticket)\s*:|\b(?:operator|orchestrator)\b", re.IGNORECASE)
-
-
-def blockers(state):
-    if state.state != "coding" or not (prefix := DEPENDENCY_WAIT.match(state.blocked or "")):
-        return frozenset()
-    detail = state.blocked[prefix.end():].replace("`", " ").lstrip()
-    refs = set()
-    while match := ISSUE_REF.match(detail):
-        refs.add(((match[1] or match[2] or state.repository).casefold(), int(match[3])))
-        tail = detail[match.end():]
-        separator = NEXT_REF.match(tail)
-        if separator and ISSUE_REF.match(tail, separator.end()):
-            detail = tail[separator.end():]
-            continue
-        return frozenset() if UNREAD_REF.search(tail) else frozenset(refs)
-    return frozenset()
 
 
 def blocker_states(loop, repository, states, snapshots):
@@ -56,7 +34,6 @@ def blocker_states(loop, repository, states, snapshots):
     else:
         loop._blocker_samples.pop(repository, None)
     return evidence
-
 
 def sample_blockers(loop, repository, refs):
     samples = {}

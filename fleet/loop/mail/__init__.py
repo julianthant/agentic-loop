@@ -4,6 +4,8 @@ from time import time
 from uuid import uuid4
 
 from fleet.loop.mail.registration import forget, log_waiting, registration
+from fleet.loop.mail.stops import (adopt_unleased, bound_stops, note_forward, silence, stop_message, stop_text,
+                                  suppress, unleased_pending)
 from fleet.orca import OrcaError
 from fleet.orca.failure import TERMINAL_GONE
 from fleet.store import Decision, StoreError
@@ -208,18 +210,28 @@ def check_mail(orca, store, log=print, *, now=time, answered=None, asked=None,
         if pile != "wait":
             asker = None if sender is None else canonical(sender)
             inbox.setdefault(asker, []).append(("notice" if pile == "answer" and sender is None else pile, message))
+    view = bound_stops(store.path)
+    clock = view.now if view is not None else now
+    adopted = adopt_unleased(inbox, accepts, view, sender_of) | unleased_pending(pending, canonical, accepts)
     owner = partial(_asker, canonical)
     askers = set(inbox) | {owner(decision) for decision in pending if _relayable(decision)}
-    context = (orca, store, log, answered, asked)
-    works = {asker: (lambda asker=asker: _receipts(store, log, now, inbox.get(asker, ()))
-                     and _deliver(context, lambda decision: _relayable(decision) and owner(decision) == asker))
+    if adopted and accepts(None):
+        askers.add(None)
+    stop_ids = {message["id"] for items in inbox.values() for _, message in items if stop_message(message)}
+    stop_ids.update(decision.message_id for decision in pending
+                    if decision.kind == "question" and decision.forward_id is None and decision.answer is None
+                    and stop_text(decision.subject, decision.body))
+    context = (orca, store, log, answered, asked, clock, view, stop_ids)
+    works = {asker: (lambda asker=asker: _receipts(store, log, clock, inbox.get(asker, ()))
+                     and _deliver(context, lambda decision: _relayable(decision) and (
+                         owner(decision) == asker or (asker is None and decision.message_id in adopted))))
              for asker in askers if accepts(asker)}
     affected = relay(works) - {None}
     return affected if read_ok else None
 
 
 def _deliver(context, mine):
-    orca, store, log, answered, asked = context
+    orca, store, log, answered, asked, clock, view, stop_ids = context
     try:
         current = store.list_decisions()
     except AccountsStoreError as error:
@@ -228,6 +240,10 @@ def _deliver(context, mine):
     clean = True
     for decision in filter(mine, current):
         try:
+            if decision.forward_id is None and decision.answer is None and suppress(
+                    decision, view, store, clock(), stop_ids):
+                silence(store, decision)
+                continue
             if (asked and decision.kind == "question" and decision.forward_id is None and decision.answer is None
                     and not asked(decision.message_id, decision.sender)):
                 clean = False
@@ -250,7 +266,7 @@ def _deliver(context, mine):
                     continue
                 store.resolve(decision.message_id)
             elif decision.forward_id is None:
-                _forward(orca, store, log, decision)
+                _forward(orca, store, log, decision, clock, view, stop_ids)
         except Exception as error:
             clean = False
             log(f"fleet loop: mail {decision.message_id}: {type(error).__name__}: {error}")
@@ -261,7 +277,7 @@ def _forward_request(decision, terminal):
     return f"fleet:mail:forward:{decision.message_id}:{terminal}"
 
 
-def _forward(orca, store, log, decision):
+def _forward(orca, store, log, decision, clock, view, stop_ids):
     accounts = AccountsStore(store.path)
     record = registration(accounts)
     registered = record.get("terminal")
@@ -272,6 +288,7 @@ def _forward(orca, store, log, decision):
         sent = (receipt.get("message") or {}).get("id") or receipt.get("messageId")
         if status.get("state") == "completed" and sent:
             store.mark_forwarded(decision.message_id, sent)
+            note_forward(store, decision, view, clock(), stop_ids)
             return
         if status.get("state") != "absent":
             raise OrcaError(f"waiting for the forward receipt from {terminal}")
@@ -291,6 +308,7 @@ def _forward(orca, store, log, decision):
                 forget(accounts, record)
         else:
             store.mark_forwarded(decision.message_id, forward_id)
+            note_forward(store, decision, view, clock(), stop_ids)
             return
     log_waiting(store, decision, log)
 

@@ -100,7 +100,8 @@ class Loop:
         self._waiting, self._answered, self._linked = set(waiting_sessions(self.accounts.path, self.log)), {}, {}
         self._reviewer_answers = {}
         if self.local_host in self.orcas:
-            self.jobs.submit(("mail",), mail_job(self.orcas[self.local_host], self.accounts.path, self.log, self.projects))
+            self.jobs.submit(("mail",), mail_job(self.orcas[self.local_host], self.accounts.path, self.log,
+                                                  self.projects, self.tracking))
         self.jobs.submit(("late answers",), partial(relay_late_answers, self.projects, self.orcas, self.log, self.accounts.path))
         records = self.jobs.take_results()
         project_leases, move_requests = {}, set()

@@ -120,10 +120,9 @@ def poll_mail(orca, path, log, projects, only=None, *, recovery=False, tracking=
         return None
     if only is not None:
         return _seat_mail(orca, store, log, projects[0], only, durable, recovery, view)
-    pending = _route_projects(orca, store, log, projects, view=view) if durable else None
     read = intake_mail(orca, store, log)
-    if read or pending is None:
-        pending = _route_projects(orca, store, log, projects, read is not None, view)
+    confirmed = bool(read) or read == 0 and not durable
+    pending = _route_projects(orca, store, log, projects, confirmed, view)
     pending(RELAY_WAIT)
     if read == 0:
         for project in projects:

@@ -34,9 +34,24 @@ query FiledIssues($owner: String!, $name: String!, $after: String) {
     issues(first: 100, after: $after) {
       nodes {
         number state body viewerDidAuthor labels(first: 100) { nodes { name } }
-        timelineItems(last: 100, itemTypes: [UNLABELED_EVENT]) { nodes { ... on UnlabeledEvent { label { name } } } }
+        timelineItems(last: 100, itemTypes: [UNLABELED_EVENT]) {
+          nodes { ... on UnlabeledEvent { label { name } } }
+          pageInfo { hasPreviousPage startCursor }
+        }
       }
       pageInfo { hasNextPage endCursor }
+    }
+  }
+}
+"""
+UNLABELLED = """
+query Unlabelled($owner: String!, $name: String!, $number: Int!, $before: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      timelineItems(last: 100, before: $before, itemTypes: [UNLABELED_EVENT]) {
+        nodes { ... on UnlabeledEvent { label { name } } }
+        pageInfo { hasPreviousPage startCursor }
+      }
     }
   }
 }
@@ -184,13 +199,33 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
     return {"number": issue["number"], "url": issue["url"]}
 
 
+def _earlier(timeline):
+    info = timeline["pageInfo"]
+    return info["startCursor"] if info["hasPreviousPage"] else None
+
+
+def was_unlabelled(github, repo, row, label):
+    if label in row["unlabelled"]:
+        return True
+    owner, name = repo.split("/")
+    before = row["unlabelled_before"]
+    while before is not None:
+        timeline = github.graphql(UNLABELLED, {"owner": owner, "name": name, "number": row["number"],
+                                               "before": before})["repository"]["issue"]["timelineItems"]
+        if any(event["label"]["name"] == label for event in timeline["nodes"]):
+            return True
+        before = _earlier(timeline)
+    return False
+
+
 def filed_issues(github, repo):
     owner, name = repo.split("/")
     rows, after = [], None
     while True:
         page = github.graphql(FILED_ISSUES, {"owner": owner, "name": name, "after": after})["repository"]["issues"]
         rows += [node | {"labels": node["labels"]["nodes"],
-                         "unlabelled": {event["label"]["name"] for event in node["timelineItems"]["nodes"]}}
+                         "unlabelled": {event["label"]["name"] for event in node["timelineItems"]["nodes"]},
+                         "unlabelled_before": _earlier(node["timelineItems"])}
                  for node in page["nodes"]]
         if not page["pageInfo"]["hasNextPage"]:
             return rows

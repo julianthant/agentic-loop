@@ -49,3 +49,11 @@ class LostReplyTest(FilingFixture):
         self.file()
         self.assertEqual((self.gh.labels[41], self.label_writes()), ([], []))
         self.assertEqual({bug["issue"] for bug in bug_tickets(self.database)}, {42})
+
+    def test_a_label_removal_older_than_a_page_of_unlabel_events_stays_removed(self):
+        self.lose_create()
+        self.gh.remove_label(41)
+        self.gh.unlabelled[41] += ["wontfix"] * 150
+        self.file()
+        self.assertEqual((self.gh.labels[41], self.label_writes()), ([], []))
+        self.assertEqual({bug["issue"] for bug in bug_tickets(self.database)}, {42})

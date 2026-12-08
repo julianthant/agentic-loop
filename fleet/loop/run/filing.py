@@ -4,7 +4,7 @@ from uuid import uuid4
 from fleet.github.checkout import git
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.tickets import (
-    TicketFailed, TicketRefused, create_ticket, filed_issues, issue_receipt, parse,
+    TicketFailed, TicketRefused, create_ticket, filed_issues, issue_receipt, parse, was_unlabelled,
 )
 from fleet.loop.run import filing_text as text
 from fleet.loop.run.inputs import TrackingError
@@ -172,7 +172,7 @@ class _Filing:
             if row["state"] != "OPEN":
                 self._concede(row["number"], mine, origin[1])
                 continue
-            stage = "labelled" if _labelled(row) or LABEL in row["unlabelled"] else "created"
+            stage = "labelled" if _labelled(row) or was_unlabelled(self.github, self.repo, row, LABEL) else "created"
             save_bug(self.database, row["number"], mine, stage=stage, origin=origin[1], identity=origin[2])
 
     def _concede(self, issue, keys, origin):

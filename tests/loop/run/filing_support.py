@@ -71,10 +71,11 @@ class Board(FakeGh):
             nodes = [{"number": row["number"], "body": row["body"], "viewerDidAuthor": True,
                       "state": self.states.get(row["number"], "open").upper(),
                       "labels": {"nodes": [{"name": label} for label in self.labels[row["number"]]]},
-                      "timelineItems": {"nodes": [{"label": {"name": label}}
-                                                  for label in self.unlabelled.get(row["number"], [])]}}
+                      "timelineItems": self.timeline(row["number"], None)}
                      for row in self.created]
             return {"repository": {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}}}
+        if name == "Unlabelled":
+            return {"repository": {"issue": {"timelineItems": self.timeline(variables["number"], variables["before"])}}}
         if name == "Receipt":
             number = variables["number"]
             bodies = [body for issue, body in self.comments() if issue == number] + self.older.get(number, [])
@@ -97,6 +98,13 @@ class Board(FakeGh):
                             "projectItems": {"nodes": [{"id": "CARD", "project": {"id": "BOARD"}}] if self.carded else []},
                             "blockedBy": {"nodes": []}}
         return super().graphql(name, variables)
+
+    def timeline(self, number, before):
+        events = self.unlabelled.get(number, [])
+        end = len(events) if before is None else int(before)
+        start = max(0, end - 100)
+        return {"nodes": [{"label": {"name": label}} for label in events[start:end]],
+                "pageInfo": {"hasPreviousPage": start > 0, "startCursor": str(start)}}
 
     def comments(self):
         return [(int(match[1]), body["body"]) for name, body in self.calls

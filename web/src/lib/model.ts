@@ -9,7 +9,7 @@ export type Harness = {
 export type Lease = { role: string; stage: string; restarts: number; escalations?: number; updated_at: number; session?: Session | null; harness?: Harness | null; same_model_fallback?: boolean }
 export type Pull = { number: number; title?: string; html_url?: string; url?: string; draft?: boolean; merged_at?: string | null; state?: string }
 export type Card = { status?: { name: string } | null; stage?: { name: string } | null; step?: { text: string } | null } | null
-export type Round = { state: string; ci_rounds: number; fix_rounds: number; blocked: string | null; asking?: boolean; hold?: 'operator' | 'question' | null }
+export type Round = { state: string; ci_rounds: number; fix_rounds: number; blocked: string | null; asking?: boolean; hold?: 'operator' | 'question' | null; waits_on?: { repository: string; number: number }[]; needs_person?: boolean }
 export type Waiting = { questions: { id: string; text: string | null }[]; question_hold: boolean }
 export type Row = {
   number: number; title: string; state: 'open' | 'closed'; html_url?: string

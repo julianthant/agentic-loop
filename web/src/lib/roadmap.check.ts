@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import type { Milestone, Ref, Round, Row } from './model.ts'
-import { decisions } from './panels.ts'
+import { decisions, waitingItems } from './panels.ts'
 import { build, harnessText, projectTotals, kindOf, statusOf, tally, trackOf, whoParts } from './roadmap.ts'
 
 const REPO = 'o/p'
@@ -101,7 +101,7 @@ assert.deepEqual(asks(T(1, { card: held })), ['Operator hold'])
 assert.deepEqual(asks(at('reviewing', { hold: 'operator' }, { card: held })), ['Operator hold'])
 assert.deepEqual(asks(T(1, { card: stale })), [])
 
-assert.deepEqual(asks(at('coding', { blocked: 'Waiting on: operator' }, { card: stale })), [])
+assert.deepEqual(asks(at('coding', { blocked: 'Waiting on: operator', needs_person: true }, { card: stale })), ['Waiting on: operator'])
 assert.deepEqual(asks(T(1, { card: stale }), [flag]), [flag.reason])
 assert.deepEqual(asks(T(1, { card: held, pull_request: raw }), [flag]), [flag.reason])
 assert.deepEqual(asks(T(1, { card: stale }), [{ ...flag, reason: '' }]), ['Loop flag'])
@@ -112,6 +112,50 @@ assert.deepEqual(asks(at('landing', { blocked: landing.reason }), [landing]), [l
 assert.deepEqual(asks(at('landing', {}), [{ ...landing, reason: '' }]), ['Merge needs a person'])
 assert.deepEqual(asks(at('coding', {}), [{ ...flag, condition: 'landing-round', reason: '' }]), ['Merge needs a person'])
 assert.deepEqual(asks(at('landing', {})), [])
+
+const dependency = 'Waiting on: issue:2 \u2014 rerun after merge'
+const dependencyFlag = { ...flag, condition: 'ci-round', reason: dependency }
+const on = (repository = REPO) => [{ repository, number: 2 }]
+const blockedBy = (number: number, blocked: string, o: Partial<Round> = {}) => T(number, { round: round('coding', { blocked, ...o }) })
+const parked = blockedBy(1, dependency, { waits_on: on() })
+const needingRuling = blockedBy(3, 'Waiting on: ticket:2 then orchestrator approval', { needs_person: true })
+const queued = T(4)
+const released = T(5, { state: 'closed', round: round('coding', { blocked: dependency, waits_on: on() }) })
+const custody = { resource: 'test copy', host: null, retired: false, holder: null, queue: [{ issue: 4, since: 1 }] }
+const waitRows = [parked, T(2), needingRuling, queued, released]
+const numbers = (items: { row: Row }[]) => items.map((item) => item.row.number)
+assert.deepEqual(numbers(waitingItems(waitRows, [custody], REPO)), [1, 4])
+assert.deepEqual(numbers(decisions(waitRows, [dependencyFlag], [custody], REPO)), [3])
+assert.deepEqual(waitingItems([parked, T(2, { state: 'closed' })], [], REPO), [])
+assert.deepEqual(waitingItems([parked], [], REPO), [])
+const unresolved = { ...dependencyFlag, reason: `${dependency} (unresolved: no blocker evidence)` }
+assert.deepEqual(numbers(decisions(waitRows, [unresolved], [custody], REPO)), [1, 3])
+for (const reason of ['Waiting on: custody.', 'Waiting on: issue:2', 'Waiting on: operator']) {
+  const unclassified = blockedBy(6, reason)
+  assert.deepEqual(waitingItems([unclassified, T(2)], [], REPO), [])
+  assert.deepEqual(decisions([unclassified, T(2)], [], [], REPO), [])
+  assert.deepEqual(numbers(decisions([unclassified, T(2)], [{ ...dependencyFlag, issue: 6, reason }], [], REPO)), [6])
+}
+const crossProject = blockedBy(1, 'Waiting on: ticket:Team/Other#2', { waits_on: on('team/other') })
+assert.deepEqual(numbers(waitingItems([crossProject], [], REPO, { 'Team/Other': [T(2)] })), [1])
+for (const reason of ['Waiting on: operator', 'Waiting on: custody. Please decide whether to deploy.']) {
+  const human = T(4, { leases: [lease('Coding')], round: round('coding', { blocked: reason, needs_person: true }) })
+  assert.deepEqual(waitingItems([human], [], REPO), [])
+  assert.deepEqual(numbers(waitingItems([human], [custody], REPO)), [4])
+  assert.deepEqual(decisions([human], [], [], REPO).map((item) => item.step), [reason])
+  assert.deepEqual(decisions([human], [], [custody], REPO).map((item) => item.step), [reason])
+}
+for (const target of ['#2', '3']) {
+  const reason = `Waiting on: issue:2. Release approval for ${target}`
+  const rows = [blockedBy(6, reason, { waits_on: on(), needs_person: true }), T(2)]
+  assert.deepEqual(waitingItems(rows, [], REPO), [])
+  assert.deepEqual(decisions(rows, [], [], REPO).map((item) => item.step), [reason])
+  assert.deepEqual(decisions(rows, [{ ...dependencyFlag, issue: 6, reason }], [], REPO).map((item) => item.step), [reason])
+}
+const operatorRepo = blockedBy(7, 'Waiting on: ticket:Team/Operator#2', { waits_on: on('team/operator') })
+const operatorFeed = { 'Team/Operator': [T(2)] }
+assert.deepEqual(numbers(waitingItems([operatorRepo], [], REPO, operatorFeed)), [7])
+assert.deepEqual(decisions([operatorRepo], [], [], REPO, operatorFeed), [])
 
 const only = build([
   T(1, { round: round('ci_pending') }), T(2, { card: null, round: round('reviewing') }), T(3, { card: null, round: round('landing') }),

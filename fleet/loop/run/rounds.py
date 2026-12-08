@@ -1,5 +1,3 @@
-"""Follow exact-head CI and start the next coder round from the saved worktree."""
-
 import json
 import re
 from functools import partial

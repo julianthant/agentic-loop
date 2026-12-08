@@ -45,7 +45,7 @@ class RoundPlanTest(LoopCase):
             for leases in ([], lease):
                 with self.subTest(state=state, leased=bool(leases)):
                     pending, actions, flags = plan({1: ticket}, {1: round_state}, leases, now=1961)
-                    if leases:  # The active coder lease owns the wait.
+                    if leases:
                         self.assertEqual((pending, actions, flags), ([], [], []))
                     elif disposition in ("task CI", "landing"):
                         self.assertEqual((pending, actions, flags), ([round_state], [], []))

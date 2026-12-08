@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from .columns import known
+
 ATTEMPTS_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS review_attempts (
         issue INTEGER PRIMARY KEY,
@@ -55,7 +57,7 @@ class ReviewAttempt:
 class ReviewAttempts:
     def review_attempt(self, issue):
         row = self._connection.execute("SELECT * FROM review_attempts WHERE issue = ?", (issue,)).fetchone()
-        return ReviewAttempt(**row) if row else None
+        return ReviewAttempt(**known(ReviewAttempt, row)) if row else None
 
     def starting_reviews(self, repo):
         return self._connection.execute(

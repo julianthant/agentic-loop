@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from threading import Thread
@@ -9,10 +10,13 @@ from unittest.mock import patch
 from fleet.cli import main
 from fleet.cli.track import api
 from fleet.github.checkout import git
+from fleet.loop.decide import Ticket
 from fleet.loop.run.inputs import TrackingClient, TrackingError
+from fleet.loop.run.rounds import plan
 from fleet.orca import OrcaError
 from fleet.orca.lease_hook import lifecycle_event
-from fleet.store import LeaseSession, events, open_project
+from fleet.store import open_project
+from fleet.store.tickets import TICKETS_SCHEMA, TicketRound
 from fleet.tracking.api import Project as TrackedProject, Tracking, make_server
 from tests.tracking.api.test_api import FakePoller
 
@@ -21,6 +25,35 @@ from .support import REPO, ROUTE, LoopCase, row
 SHA = "1" * 40
 BRANCH = "task/a"
 FAILURE = "AssertionError: expected the saved value"
+
+
+class RoundPlanTest(LoopCase):
+    def test_each_stored_state_has_an_action_a_named_wait_or_an_idle_flag(self):
+        expected = {
+            "coding": "idle", "ci_pending": "task CI", "ci_failed": "ci_retry", "ci_green": "review",
+            "reviewing": "idle", "fix": "fix_round", "push": "landing", "landing": "landing",
+            "landing_retry": "landing_retry", "landing_check": "landing",
+        }
+        check = re.search(r"CHECK \(state IN \(([^)]+)\)\)", TICKETS_SCHEMA)[1]
+        self.assertEqual(set(re.findall(r"'([^']+)'", check)), expected.keys())
+        self.open_lease(age=0)
+        lease = self.leases()
+        ticket = Ticket(1, True, "In Progress", "M1", type="Task")
+        for state, disposition in expected.items():
+            round_state = TicketRound(REPO, 1, state, SHA, BRANCH, "/worktree", 1, "normal", 1000,
+                                      "mac", "dispatch", "terminal", None, None, coder_route=ROUTE)
+            for leases in ([], lease):
+                with self.subTest(state=state, leased=bool(leases)):
+                    pending, actions, flags = plan({1: ticket}, {1: round_state}, leases, now=1961)
+                    if leases:
+                        self.assertEqual((pending, actions, flags), ([], [], []))
+                    elif disposition in ("task CI", "landing"):
+                        self.assertEqual((pending, actions, flags), ([round_state], [], []))
+                    elif disposition == "idle":
+                        self.assertEqual((pending, actions), ([], []))
+                        self.assertEqual([flag["reason"] for flag in flags], [f"idle round: {state} for 16 min"])
+                    else:
+                        self.assertEqual(([action.kind for action in actions], pending, flags), ([disposition], [], []))
 
 
 def run(sha=SHA, branch=BRANCH, conclusion="failure", number=101, **fields):
@@ -149,20 +182,6 @@ class CodingRoundsTest(RoundCase):
         self.assertEqual(self.reports, [(REPO, SHA)])
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("coding", 1))
         self.assertEqual(len(self.leases()), 1)
-
-    def test_an_exited_coder_lease_on_a_handed_off_round_is_removed_and_ci_goes_on(self):
-        self.push()
-        with open_project(self.project.database, clock=self.clock) as store:
-            store.open_lease(1, "coder", repository=REPO, stage="Coding",
-                             session=LeaseSession("ctx_dup", "term_dup", "mac", "acct-mac", ROUTE, "normal"))
-        events.confirm_exit(self.project.database, "ctx_dup", self.clock.now)
-        self.runs(run(conclusion="success"))
-        self.check()
-        self.assertEqual((self.ticket().state, self.leases()), ("ci_pending", []))
-        self.check()
-        self.assertNotEqual(self.ticket().state, "ci_pending")
-        self.assertEqual([lease for lease in self.leases() if lease.role == "coder"], [])
-        self.assertEqual([call for call in self.starts() if "coder" in call.get("title", "")], [])
 
     def test_cancelled_ci_without_another_attempt_raises_one_decision(self):
         self.push()

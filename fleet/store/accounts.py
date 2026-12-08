@@ -146,12 +146,12 @@ class AccountsStore:
         except sqlite3.Error as error:
             raise AccountsStoreError("Could not read the worker's Fleet lease environment") from error
 
-    def request_check(self, kind):
+    def request_check(self, kind, *, follow_up=False):
         with self._check_state(write=True) as connection:
             connection.execute("""
                 INSERT INTO fleet_checks (kind, requested) VALUES (?, 1)
-                ON CONFLICT (kind) DO UPDATE SET requested = requested + (requested = completed)
-            """, (kind,))
+                ON CONFLICT (kind) DO UPDATE SET requested = requested + (? OR requested = completed)
+            """, (kind, follow_up))
             return self._check_row(connection, kind)
 
     def record_check(self, kind, result):

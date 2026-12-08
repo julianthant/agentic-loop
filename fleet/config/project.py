@@ -55,6 +55,12 @@ def load_project(root, *, known_hosts=None):
         for name in allowed
     ):
         raise ConfigError(f"{path}: 'landing_allow_paths' must list repository-relative file paths")
+    custody = config.get("custody", {})
+    if not isinstance(custody, dict):
+        raise ConfigError(f"{path}: 'custody' must be a table")
+    for name, resource in custody.items():
+        if not isinstance(resource, dict) or resource.get("host") not in list(config["hosts"]):
+            raise ConfigError(f"{path}: 'custody.{name}.host' must name a host in 'hosts'")
     work_dir = config.get("work_dir")
     if work_dir is not None and (not isinstance(work_dir, str) or not work_dir or Path(work_dir).is_absolute()
                                  or ".." in Path(work_dir).parts):

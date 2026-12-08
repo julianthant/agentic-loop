@@ -27,7 +27,7 @@ class ControlEventTest(unittest.TestCase):
     def test_a_start_logs_started_once_with_its_route_and_account(self):
         lease = self.start()
         self.assertEqual(logged(self.database), [(7, "coder", "started", controls.SOL, "acct-codex",
-                                                  lease.session.dispatch, "")])
+                                                  lease.session.dispatch, "by hand")])
 
     def test_a_failed_start_logs_no_started_event(self):
         with patch.object(self.orca, "start_worker", side_effect=OrcaError("launch failed")):
@@ -43,6 +43,8 @@ class ControlEventTest(unittest.TestCase):
         reconcile({"mac": self.orca}, self.accounts, {})
         self.assertEqual(self.kinds(), Counter({(7, "coder", "started"): 1, (7, "coder", "restarted"): 1,
                                                 (7, "coder", "worker_exited"): 1}))
+        [restarted] = [row for row in logged(self.database) if row[2] == "restarted"]
+        self.assertEqual(restarted[6], "by hand")
         self.assertIn(old.session.dispatch, [row[5] for row in logged(self.database) if row[2] == "worker_exited"])
 
     def test_a_reroute_logs_rerouted_once_and_no_restart(self):
@@ -51,7 +53,7 @@ class ControlEventTest(unittest.TestCase):
         kinds = self.kinds()
         self.assertEqual((kinds[(7, "coder", "rerouted")], kinds[(7, "coder", "restarted")]), (1, 0))
         [rerouted] = [row for row in logged(self.database) if row[2] == "rerouted"]
-        self.assertEqual((rerouted[3], rerouted[6]), (controls.OPUS, "to hard"))
+        self.assertEqual((rerouted[3], rerouted[6]), (controls.OPUS, "by hand: to hard"))
 
     def test_the_same_route_still_logs_restarted_for_a_new_worker(self):
         old = self.start()
@@ -59,7 +61,7 @@ class ControlEventTest(unittest.TestCase):
         [new] = self.leases()
         self.assertNotEqual(new.session.dispatch, old.session.dispatch)
         records = [row for row in logged(self.database) if row[2] in ("rerouted", "restarted")]
-        self.assertEqual([(row[2], row[5]) for row in records], [("restarted", new.session.dispatch)])
+        self.assertEqual([(row[2], row[5], row[6]) for row in records], [("restarted", new.session.dispatch, "by hand")])
 
     def test_a_cross_provider_reroute_is_attributed_to_the_successor(self):
         self.start()
@@ -83,7 +85,8 @@ class ControlEventTest(unittest.TestCase):
                 [new] = self.leases()
                 self.assertEqual(new.session.route, controls.OPUS)
                 records = [row for row in logged(self.database) if row[2] in ("rerouted", "restarted")]
-                self.assertEqual([(row[2], row[5]) for row in records], [("rerouted", new.session.dispatch)])
+                self.assertEqual([(row[2], row[5], row[6]) for row in records],
+                                 [("rerouted", new.session.dispatch, f"by hand: to {target[1]}")])
 
     def test_a_handoff_logs_handed_off_once(self):
         old = self.start()
@@ -94,7 +97,7 @@ class ControlEventTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         [handed] = [row for row in logged(self.database) if row[2] == "handed_off"]
         [lease] = self.leases()
-        self.assertEqual((handed[5], handed[6]), (lease.session.dispatch, f"from {controls.SOL} on acct-codex"))
+        self.assertEqual((handed[5], handed[6]), (lease.session.dispatch, f"by hand: from {controls.SOL} on acct-codex"))
         self.assertEqual(self.kinds()[(7, "coder", "restarted")], 0)
 
     def test_a_release_logs_released_once_per_lease(self):
@@ -108,3 +111,4 @@ class ControlEventTest(unittest.TestCase):
                 self.assertEqual(self.fleet("release", "7", "--reason", "Operator away", "--request", "orchestrator-7")[0], 0)
         kinds = self.kinds()
         self.assertEqual((kinds[(7, "coder", "released")], kinds[(7, "reviewer", "released")]), (1, 1))
+        self.assertEqual([row[6] for row in logged(self.database) if row[2] == "released"], ["by hand", "by hand"])

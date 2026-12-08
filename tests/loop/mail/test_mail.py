@@ -216,6 +216,25 @@ class MailTest(TestCase):
         self.check()
         self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m1", "m2"])
 
+    def test_mail_resumes_after_a_coordinator_change_fences_the_read_replay(self):
+        request = self.store.read_request("previous-coordinator")
+        self.orca.reads[request] = [message("m1", "question")]
+        self.orca.fail_next("read_mail", code="request_mismatch")
+
+        self.check(message("m2", "question"))
+        self.check(*self.orca.inbox)
+
+        self.assertEqual([row.message_id for row in self.store.list_decisions()], ["m1", "m2"])
+        self.assertEqual([call["request"] for call in self.calls("mail_receipt")], [request])
+        self.assertEqual(len(self.calls("send_mail")), 2)
+
+    def test_a_mismatched_read_without_a_receipt_keeps_its_reservation(self):
+        request = self.store.read_request("previous-coordinator")
+        self.orca.fail_next("read_mail", code="request_mismatch")
+
+        self.assertIsNone(self.check())
+        self.assertEqual(self.store.read_request("another-request"), request)
+
     def test_a_failed_store_write_skips_the_relay_pass(self):
         self.check(message("m1", "question"))
         forward_id = self.store.list_decisions()[0].forward_id

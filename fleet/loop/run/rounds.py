@@ -9,7 +9,8 @@ from fleet.loop.run import actions, landing, parking, settlement
 from fleet.loop.run._dependency_wait import blockers
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
-from fleet.loop.run.custody import replacement_lock, stop_confirmed, stop_reserved_worker
+from fleet.loop.run.custody import (replacement_lock, stop_confirmed, stop_reserved_worker, worker_request,
+                                    worker_start_key)
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.orca import OrcaError
 from fleet.store import lease_occupied, open_project
@@ -318,7 +319,8 @@ def start(loop, project, info, seat, action, state, parked=None):
                 return
             if not stop_confirmed(loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal):
                 raise OrcaError("waiting for the coder that parked on a dependency to stop")
-    if conflicted(state):
+    request = request_key(state)
+    if conflicted(state) and not launch_issued(loop, state, request):
         notes = conflict_notes(loop, project, state)
         with open_project(project.database) as store:
             if notes is None:
@@ -326,7 +328,6 @@ def start(loop, project, info, seat, action, state, parked=None):
                 return "waiting: no open pull request into the base still conflicts"
             if (state := store.refresh_round_notes(state, notes)) is None:
                 return
-    request = request_key(state)
     if parked is not None:
         managed = parked.session.route.startswith(actions.MANAGED_LEASE_ROUTES)
         if outcome := parking.wake_or_close(loop, project, state, request, current_head, managed=managed):
@@ -348,6 +349,12 @@ def start(loop, project, info, seat, action, state, parked=None):
         raise OrcaError("the ticket changed before the coder round could be leased")
     reconcile_card(loop.tracking, project, issue, session)
     return f"started cold after {parking.age(parked, loop.clock())} seconds parked" if parked else "started"
+
+
+def launch_issued(loop, state, request):
+    issued = worker_request(loop.accounts, request)
+    return (loop.accounts.check_state(worker_start_key(issued))["result"] is not None
+            or loop.orcas[state.host].mail_receipt(issued).get("state") != "absent")
 
 
 def current_head(store, state):

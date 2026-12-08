@@ -1,9 +1,13 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from fleet.github.client import GitHubError
-from fleet.loop.run import parking
+from fleet.loop.run import parking, rounds
+from fleet.loop.run.conflicts import conflict_notes
 from fleet.loop.run.reviews import advance_unleased
+from fleet.orca import OrcaError
+from fleet.orca.failure import TERMINAL_GONE
 from fleet.store import open_project
 
 from .test_landing import LandingCase
@@ -194,6 +198,86 @@ class StuckRoundTest(LandingCase):
         [mail] = self.mails()
         self.assertIn(newer, mail["body"])
         self.assertNotIn(self.base, mail["body"])
+
+    def assert_conflict_kept(self, rounds_before=0):
+        state = self.ticket()
+        self.assertEqual((state.state, state.blocked, state.ci_rounds), ("ci_failed", rounds.BASE_CONFLICT, rounds_before))
+        self.assertTrue(rounds.conflicted(state))
+        self.assertIn("Merge base", state.notes)
+
+    def test_an_expired_parked_conflict_wake_keeps_the_conflict(self):
+        _, parked = self.wake_parked_conflict()
+        self.clock.now += 24 * 3600
+        self.assertIn("parking window elapsed", parking.deliver(self.loop, self.project, parked))
+        self.assertEqual(self.leases(), [])
+        self.assert_conflict_kept()
+
+    def test_a_gone_terminal_keeps_the_parked_conflict(self):
+        _, parked = self.wake_parked_conflict()
+        gone = OrcaError("gone", code=next(iter(TERMINAL_GONE)))
+        with patch.object(self.orcas["mac"], "send_mail", side_effect=gone):
+            self.assertIn("terminal gone", parking.deliver(self.loop, self.project, parked))
+        self.assert_conflict_kept()
+
+    def test_an_interrupted_cancellation_keeps_the_wake_and_then_retires_the_conflict(self):
+        _, parked = self.wake_parked_conflict()
+        self.pr = None
+        with patch.object(self.orcas["mac"], "close_terminal", side_effect=OrcaError("interrupted")):
+            with self.assertRaises(OrcaError):
+                parking.deliver(self.loop, self.project, parked)
+        self.assertEqual(self.ticket().state, "coding")
+        self.assertEqual(len(self.leases()), 1)
+        self.assertIn("cancelled", parking.deliver(self.loop, self.project, parked))
+        self.assertEqual((self.leases(), self.ticket().state, self.ticket().notes), ([], "ci_pending", None))
+
+    def test_a_delivered_wake_is_not_cancelled_when_the_pull_request_changes(self):
+        original, parked = self.wake_parked_conflict()
+        self.orcas["mac"].sent[parked.wake_request] = "msg_sent_1"
+        self.pr = None
+        self.assertIn("woke", parking.deliver(self.loop, self.project, parked))
+        self.assertNotIn(("close_terminal", {"terminal": original.terminal}), self.orcas["mac"].calls)
+        self.assertEqual([lease.session for lease in self.leases()], [original])
+        self.assertEqual(self.ticket().state, "coding")
+
+    def test_an_issued_cold_launch_is_not_retired_when_the_pull_request_changes(self):
+        self.queue_conflict()
+        self.orcas["mac"].sent[rounds.request_key(self.ticket())] = "msg_launch_1"
+        self.pr = None
+        self.check()
+        self.assertNotEqual(self.ticket().state, "ci_pending")
+
+    def test_a_base_that_moves_during_the_fetch_is_previewed_at_its_current_head(self):
+        self.queue_conflict()
+        self.advance_base("task edits the same line\n")
+        with patch("fleet.loop.run.landing.base_head", side_effect=[self.base, self.command("rev-parse", "main")] * 2):
+            self.assertIsNone(conflict_notes(self.loop, self.project, self.ticket()))
+        self.advance_base("a newer base edit\n")
+        newer = self.command("rev-parse", "main")
+        with patch("fleet.loop.run.landing.base_head", side_effect=[self.base, newer]):
+            self.assertIn(newer, conflict_notes(self.loop, self.project, self.ticket()))
+
+    def test_a_base_that_keeps_moving_during_the_fetch_defers_the_preview(self):
+        self.queue_conflict()
+        self.advance_base("a newer base edit\n")
+        with patch("fleet.loop.run.landing.base_head", return_value=self.base), self.assertRaises(GitHubError):
+            conflict_notes(self.loop, self.project, self.ticket())
+
+    def test_an_admitted_failure_survives_conflict_routing_and_retirement(self):
+        self.conflict()
+        self.draft("DIRTY")
+        self.push(self.reviewed)
+        self.runs()
+        failure = json.dumps({"head": self.reviewed, "base": "main", "pulls": [], "run": [101, 1], "admitted": True})
+        with open_project(self.project.database) as store, store._transaction(immediate=True):
+            store._connection.execute("UPDATE tickets SET ci_rounds = 2, failure = ?", (failure,))
+        with patch("fleet.loop.run.dispatch.dispatch_seat", return_value="waiting: no seat"):
+            self.check()
+        self.assertEqual(self.ticket().failure, failure)
+        self.advance_base("task edits the same line\n")
+        self.runs(run(self.reviewed, number=101, run_attempt=1))
+        for _ in range(3):
+            self.check()
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds, self.ticket().failure), ("ci_pending", 2, failure))
 
     def test_a_queued_conflict_starts_its_coder_when_a_seat_is_free(self):
         self.queue_conflict()

@@ -1,4 +1,9 @@
 CONFLICT_NOTES = "Merge base "
+BASE_CONFLICT = "base conflict: waiting for a coder"
+RETIRE_CONFLICT = (
+    "UPDATE tickets SET state = 'ci_pending', blocked = NULL, notes = NULL, updated_at = ? "
+    "WHERE issue = ? AND state = 'ci_failed' AND notes LIKE 'Merge base %'"
+)
 
 
 class ConflictRounds:
@@ -7,9 +12,7 @@ class ConflictRounds:
             if (current.state != "ci_failed" or not (current.notes or "").startswith(CONFLICT_NOTES)
                     or not self.match_unleased_round(current)):
                 return False
-            self._connection.execute(
-                "UPDATE tickets SET state = 'ci_pending', blocked = NULL, notes = NULL, updated_at = ? "
-                "WHERE repository = ? AND issue = ?", (self._clock(), *current.key))
+            self._connection.execute(RETIRE_CONFLICT, (self._clock(), current.issue))
             return True
 
     def refresh_round_notes(self, current, notes):

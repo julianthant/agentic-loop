@@ -74,7 +74,12 @@ class GitHub:
         return rows
 
     def rerun_failed_jobs(self, repo, run_id):
-        path = f"repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs"
+        self._rerun(f"repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs")
+
+    def rerun_job(self, repo, job_id):
+        self._rerun(f"repos/{repo}/actions/jobs/{job_id}/rerun")
+
+    def _rerun(self, path):
         result = self._run(["api", "--method", "POST", path], b"")
         if result.returncode:
             raise GitHubError(f"GitHub POST {path} failed: {_message(_json(result.stdout), result)}")

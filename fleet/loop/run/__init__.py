@@ -76,7 +76,19 @@ class Loop:
             except Exception as error:
                 self.log(f"fleet loop: check failed: {type(error).__name__}: {error}")
                 self.next_check_at = self.clock() + INTERVAL
+            if self._reload_exit():
+                return
             stop.wait(poll)
+
+    def _reload_exit(self):
+        from fleet.tracking.supervise.code import recorded_code
+        if not recorded_code(self.accounts)["stale"]:
+            return False
+        with self.jobs._lock:
+            if any(job["running"] for job in self.jobs._jobs.values()):
+                return False
+        self.log("fleet loop: the checkout moved past the commit this loop started from; exiting")
+        return True
 
     def check(self, request_id=0):
         with self._seat_lock:

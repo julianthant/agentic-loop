@@ -121,7 +121,9 @@ class CodeTracking(Tracking):
     def status(self, **kwargs):
         code = report(self.code_started, self.code_root)
         status = super().status(**kwargs) if self.poller is not None else {"sources": {}}
-        return status | {"code": code, "stale_code": code["stale"], "restart": self.restart}
+        body = status | {"code": code, "stale_code": code["stale"], "restart": self.restart}
+        failure = start_failure(self.accounts)
+        return body if failure is None else body | {"loop_start": failure}
 
     def check_state(self, kind):
         state = super().check_state(kind)
@@ -164,3 +166,40 @@ def exit_when_stale(root, started, flight, stop_server, *, launchd, accounts):
                   file=sys.stderr)
             stop_server()
     return step
+
+
+def recorded_code(accounts):
+    record = (accounts.check_state(LOOP_CODE)["result"] or {})
+    root = record.get("root")
+    if not root:
+        return {"started": record.get("commit"), "head": None, "stale": False}
+    return report(record.get("commit"), root)
+
+
+def note_failed_start(accounts, head, error, now):
+    key = f"loop_start:{head}"
+    current = accounts.check_state(key)["result"] or {}
+    if current.get("outcome") == "failed":
+        return None if current.get("woken") else current
+    record = {"checked_at": now, "target": head, "outcome": "failed", "error": str(error), "woken": False}
+    return accounts.record_check(key, record)["result"]
+
+
+def remember_start_wake(accounts, head):
+    key = f"loop_start:{head}"
+    current = accounts.check_state(key)["result"] or {}
+    if current.get("outcome") == "failed" and not current.get("woken"):
+        accounts.record_check(key, current | {"woken": True})
+
+
+def start_failure(accounts):
+    if accounts is None:
+        return None
+    code = recorded_code(accounts)
+    head = code["head"]
+    if not code["stale"] or not head:
+        return None
+    record = accounts.check_state(f"loop_start:{head}")["result"] or {}
+    if record.get("outcome") != "failed" or not record.get("error") or record.get("target") != head:
+        return None
+    return {"target": head, "outcome": "failed", "error": record["error"]}

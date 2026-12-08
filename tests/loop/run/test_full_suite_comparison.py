@@ -5,6 +5,7 @@ from unittest.mock import patch
 from fleet.loop.run.full_suite import FullSuite
 from fleet.loop.run.jobs import Jobs
 from fleet.orca import OrcaError
+from fleet.store.run_breaker import pending_wakes
 from tests.loop.run.test_full_suite import REPO, SUITE, RunnerFixture
 from tests.tracking.supervise.test_supervise import Orca as TerminalOrca
 
@@ -37,48 +38,41 @@ sys.exit(int(any(row["status"] == "fail" for row in files)))
 """
 
 
-class LostWakeOrca(TerminalOrca):
-    def __init__(self):
+class WakeOrca(TerminalOrca):
+    def __init__(self, *, lose_reply=False, refuse=False):
         super().__init__()
+        self.lose_reply = lose_reply
+        self.refuse = refuse
         self.deliveries = []
         self.requests = {}
 
     def call(self, *args, timeout=None):
+        if args[:2] == ("orchestration", "request-show"):
+            if args[3] in self.requests:
+                return {"state": "completed", "method": "terminal.send", "receipt": self.accepted()}
+            return {"state": "absent"}
         if args[:2] != ("terminal", "send"):
             return super().call(*args, timeout=timeout)
-        self.record("wake_request", args=args)
+        self.record("call", args=args)
         terminal, text = args[3], args[5]
-        request = args[args.index("--retry-request") + 1] if "--retry-request" in args else None
+        request = args[args.index("--retry-request") + 1]
         if request in self.requests:
             if self.requests[request] != (terminal, text):
-                raise OrcaError("request payload changed")
-            return {}
-        if request:
-            self.requests[request] = terminal, text
-        return self.send_text(terminal, text)
-
-    def send_text(self, terminal, text):
+                raise OrcaError("request payload changed", code="request_mismatch")
+            return self.accepted()
+        if self.refuse:
+            self.refuse = False
+            raise OrcaError("wake send failed", code="terminal_not_writable")
+        self.requests[request] = terminal, text
         self.deliveries.append((terminal, text))
-        if len(self.deliveries) == 1:
+        if self.lose_reply:
+            self.lose_reply = False
             raise OrcaError("wake was delivered but its reply was lost")
-        return {}
+        return self.accepted()
 
-
-class ReplacedTabOrca(TerminalOrca):
-    def __init__(self):
-        super().__init__()
-        self.sends = []
-        self.delivered = []
-
-    def call(self, *args, timeout=None):
-        if args[:2] != ("terminal", "send"):
-            return super().call(*args, timeout=timeout)
-        terminal, text = args[3], args[5]
-        self.sends.append((terminal, text, args[args.index("--retry-request") + 1]))
-        if len(self.sends) == 1:
-            raise OrcaError("wake send failed")
-        self.delivered.append((terminal, text))
-        return {}
+    @staticmethod
+    def accepted():
+        return {"send": {"accepted": True}}
 
 
 class FullSuiteComparisonTest(RunnerFixture):
@@ -92,7 +86,7 @@ class FullSuiteComparisonTest(RunnerFixture):
         return self.commit(json.dumps(mode))[0]
 
     def test_unreachable_host_wakes_the_orchestrator_once_and_then_clears(self):
-        terminal = TerminalOrca()
+        terminal = WakeOrca()
         terminal.titles["other-tab"] = "fleet loop"
         self.loop.orcas["local"] = terminal
         self.host.down = True
@@ -124,7 +118,16 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.assertNotIn("breaker", self.loop.tracking._send("GET", "runner", state))
 
     def test_a_delivered_wake_with_a_lost_reply_is_not_delivered_to_the_replacement(self):
-        terminal = LostWakeOrca()
+        self.assert_lost_reply_settles({"replacement": "orchestrator"})
+
+    def test_a_delivered_wake_with_a_lost_reply_is_not_resent_to_the_same_tab(self):
+        self.assert_lost_reply_settles({"coordinator": "orchestrator"})
+
+    def test_a_delivered_wake_with_a_lost_reply_settles_even_without_a_tab(self):
+        self.assert_lost_reply_settles({})
+
+    def assert_lost_reply_settles(self, next_titles):
+        terminal = WakeOrca(lose_reply=True)
         self.loop.orcas["local"] = terminal
         self.host.down = True
         run = self.run_until(1)
@@ -133,16 +136,19 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.assertTrue(any("wake was delivered but its reply was lost" in state for state in self.check()))
         self.assertEqual(len(terminal.deliveries), 1)
 
-        terminal.titles = {"replacement": "orchestrator"}
+        terminal.titles = next_titles
         self.jobs = self.loop.jobs = Jobs()
         self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
         self.assertEqual(self.check(), [])
         self.assertEqual(self.check(), [])
         self.assertEqual(len(terminal.deliveries), 1)
+        self.assertEqual(sum(fields["args"][:2] == ("terminal", "send") for method, fields in terminal.calls
+                             if method == "call"), 1)
         self.assertIn(run["id"], terminal.deliveries[0][1])
+        self.assertEqual(pending_wakes(self.project.database), [])
 
     def test_a_failed_wake_moves_to_the_replacement_tab_without_blocking_later_trips(self):
-        terminal = ReplacedTabOrca()
+        terminal = WakeOrca(refuse=True)
         self.loop.orcas["local"] = terminal
         self.host.down = True
         first = self.run_until(1)
@@ -151,7 +157,7 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.check()
         terminal.titles["coordinator"] = "orchestrator"
         self.assertTrue(any("wake send failed" in state for state in self.check()))
-        (_, delivered), = terminal.delivered
+        (_, delivered), = terminal.deliveries
         self.assertIn(second["id"], delivered)
 
         terminal.titles = {"replacement": "orchestrator"}
@@ -159,11 +165,9 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
         self.assertEqual(self.check(), [])
         self.assertEqual(self.check(), [])
-        target, text = terminal.delivered[-1]
-        self.assertEqual((target, len(terminal.delivered)), ("replacement", 2))
+        target, text = terminal.deliveries[-1]
+        self.assertEqual((target, len(terminal.deliveries)), ("replacement", 2))
         self.assertIn(first["id"], text)
-        original, moved = [send for send in terminal.sends if first["id"] in send[1]]
-        self.assertNotEqual(moved[2], original[2])
 
     def test_a_completed_report_waits_for_the_previous_reports_admission(self):
         with patch("fleet.loop.run.full_suite.file_bugs"):

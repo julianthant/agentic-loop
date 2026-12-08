@@ -4,7 +4,9 @@ from time import monotonic, sleep
 from unittest.mock import patch
 
 from fleet.loop.mail import check_mail
-from fleet.loop.run.questions import mail_job, relay_late_answers
+from fleet.loop.run import questions
+from fleet.loop.run.questions import admit, mail_job, relay_late_answers
+from fleet.orca import OrcaError
 from fleet.store import DecisionsStore, StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.questions import QuestionLeases
@@ -137,3 +139,52 @@ class AskerIsolationTest(AskerCase):
             self.assertEqual(store.waiting_dispatches(), {"ctx_old_1"})
             now[0] += 11 * 60
             self.assertEqual(store.waiting_dispatches(), set())
+
+
+class RestartMailTest(AskerCase):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(questions._SKIPS.clear)
+        self.addCleanup(questions._SLOW_RELAYS.clear)
+        self.ask(self.first.session.dispatch, "msg_a", answer="Yes, merge it.")
+
+    def recover(self):
+        ran, (lease, _) = [], self.leases()
+        result = admit(self.orca, self.accounts.path, self.logs.append, [self.project], self.project, lease,
+                       lambda current: ran.append(current.session.dispatch) or "ran", accounts=None, recovery=True)
+        return result, ran
+
+    def flags(self):
+        return [decision for decision in self.decisions.list_decisions() if decision.kind == "stuck"]
+
+    def test_a_restart_waits_for_a_relay_slower_than_the_loop_wait(self):
+        reply = self.orca.reply
+
+        def slow(*args, **kwargs):
+            sleep(0.3)
+            return reply(*args, **kwargs)
+
+        with patch.object(questions, "RELAY_WAIT", 0.05), patch.object(self.orca, "reply", slow):
+            self.assertEqual(self.recover(), ("skipped: lease changed before admission", []))
+        self.assertEqual(len(self.calls("reply")), 1)
+        self.assertEqual(self.recover(), ("ran", ["ctx_old_1"]))
+        self.assertEqual(self.flags(), [])
+
+    def test_a_restart_skipped_for_a_running_relay_retries_with_that_relays_result(self):
+        parked, release = self.park("reply", lambda *args, **kwargs: True)
+        with patch.object(questions, "RECOVERY_WAIT", 0.05):
+            for _ in range(4):
+                self.assertEqual(self.recover(), (questions.SLOW, []))
+            [flag] = self.flags()
+            self.assertIn("coder restart skipped 3 times in a row: the mail relay is still running", flag.subject)
+            release.set()
+            drain_relays()
+            self.assertEqual(self.recover(), ("ran", ["ctx_old_1"]))
+        self.assertEqual((len(self.calls("reply")), self.flags()), (1, []))
+
+    def test_a_failed_relay_still_holds_the_restart(self):
+        with patch.object(self.orca, "reply", side_effect=OrcaError("reply failed")):
+            for _ in range(3):
+                self.assertEqual(self.recover(), (questions.UNKNOWN, []))
+        [flag] = self.flags()
+        self.assertIn("mail state could not be confirmed", flag.subject)

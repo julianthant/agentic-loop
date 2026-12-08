@@ -1,7 +1,9 @@
 import unittest
 from dataclasses import replace
+from types import SimpleNamespace
 
 from fleet.loop.decide import Action, decide
+from fleet.loop.decide.liveness import exited_after_handoff
 from fleet.store.activity import HARNESS_FRESH
 from tests.loop.decide.test_decide import MINUTE, NOW, lease, ticket
 
@@ -79,6 +81,14 @@ class LivenessDecisionTest(unittest.TestCase):
         harness = {"managed": True}
         self.assertEqual(self.actions(leased(16 * MINUTE, harness)), [Action("prompt", 1, "coder", 0, "normal")])
         self.assertEqual(self.actions(leased(16 * MINUTE, harness, prompted=True)), [])
+
+    def test_only_a_confirmed_exit_after_the_round_left_coding_ends_the_coder_lease(self):
+        gone = leased(MINUTE, {"confirmed_exit": True})
+        for state, ended in (("ci_pending", True), ("ci_green", True), ("reviewing", True), ("coding", False)):
+            self.assertIs(exited_after_handoff(gone, SimpleNamespace(state=state)), ended, state)
+        self.assertFalse(exited_after_handoff(gone, None))
+        self.assertFalse(exited_after_handoff(leased(MINUTE, observed()), SimpleNamespace(state="ci_pending")))
+        self.assertFalse(exited_after_handoff(replace(gone, role="reviewer"), SimpleNamespace(state="reviewing")))
 
 
 if __name__ == "__main__":

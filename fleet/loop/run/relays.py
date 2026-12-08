@@ -5,11 +5,10 @@ RELAY_WAIT = 1.0
 _RUNNING, _LOCK = {}, Lock()
 
 
-def _start(key, work):
+def start_relay(key, work):
     with _LOCK:
         if key in _RUNNING:
-            done, results = _RUNNING[key]
-            return lambda timeout: done.wait(timeout) and bool(results and results[0])
+            return _result(*_RUNNING[key])
         done, results = _RUNNING[key] = Event(), []
 
     def run():
@@ -21,11 +20,15 @@ def _start(key, work):
             done.set()
 
     Thread(target=run, daemon=True).start()
-    return lambda timeout: done.wait(timeout) and bool(results and results[0])
+    return _result(done, results)
+
+
+def _result(done, results):
+    return lambda timeout: bool(results and results[0]) if done.wait(timeout) else None
 
 
 def start_relays(scope, works):
-    finished = {asker: _start((scope, asker), work) for asker, work in works.items()}
+    finished = {asker: start_relay((scope, asker), work) for asker, work in works.items()}
 
     def waiting(timeout):
         deadline = monotonic() + timeout

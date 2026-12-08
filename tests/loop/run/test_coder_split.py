@@ -65,6 +65,22 @@ class CoderSplitTest(LoopCase):
         [start] = [action for action in actions if action["kind"] == "start"]
         self.assertEqual(start["state"], "started; coders codex 2, claude 0")
 
+    def test_a_published_successor_keeps_its_live_incumbent_in_the_split(self):
+        self.orcas["mac"].screens["term_old_2"] = ["You've hit your usage limit."]
+        submit = self.jobs.submit
+
+        def finish_restart(key, work, **kwargs):
+            started = submit(key, work, **kwargs)
+            if isinstance(key, tuple) and len(key) > 1 and key[1] == "restart":
+                self.jobs.wait(5)
+            return started
+
+        with patch.object(self.jobs, "submit", finish_restart):
+            actions = self.check()["actions"]
+        self.assertIn("switch", [action["kind"] for action in actions])
+        [start] = [action for action in actions if action["kind"] == "start"]
+        self.assertEqual(start["state"], "started; coders codex 2, claude 0")
+
     def occupy(self, issue, host, account, route):
         session = LeaseSession(f"ctx_old_{issue}", f"term_old_{issue}", host, account, route, "normal")
         with open_project(self.project.database, clock=lambda: self.clock.now) as store:

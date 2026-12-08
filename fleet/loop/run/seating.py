@@ -1,11 +1,17 @@
 import secrets
+from dataclasses import dataclass
 from pathlib import Path
 
-from fleet.accounts.pick import coder_split, fill_notes, pick_seat
+from fleet.accounts.pick import coder_split, pick_seat
 from fleet.loop.run.actions import (Seat, claimed_seat, off_loop_host, request_key, saved_seat, worker_request,
                                     worker_start_key)
 from fleet.loop.run.custody import restart_request_key
 from fleet.store import open_project, seats as served
+
+
+@dataclass(frozen=True)
+class PickedSeat(Seat):
+    fill: str = ""
 
 
 def seatable(accounts, machine):
@@ -49,18 +55,21 @@ def dispatch_seat(store, machine, project, action, info, claim, accounts, seats,
     if pick.route is None:
         return "waiting: " + "; ".join(pick.wait_reasons)
     token = secrets.token_hex(6) if action.kind == "start" else ""
-    return Seat(pick.account.host, pick.account.account, pick.route, action.tier, token)
+    seat = Seat(pick.account.host, pick.account.account, pick.route, action.tier, token)
+    return PickedSeat(**vars(seat), fill=pick.fill) if pick.fill else seat
 
 
-def coders(action, machine, leases, now, state, accounts=()):
-    routes = machine["tiers"].get(action.tier, ())
-    if action.kind not in {"start", "restart"} or state != "started" or len({r.split("/")[0] for r in routes}) < 2:
+def coders(action, machine, leases, now, state, seat=None):
+    if action.kind not in {"start", "restart"} or state != "started":
         return ""
-    live = [lease for lease in leases if not lease.exited]
-    loads = coder_split(routes, live, now, machine.get("split"))
-    filling = fill_notes(routes, accounts, machine.get("limits", {}), now)
-    return "; coders " + ", ".join(f"{agent} {load}" for agent, load in loads) + "".join(
-        f"; filling {note}" for note in filling)
+    routes = machine["tiers"].get(action.tier, ())
+    receipt = ""
+    if len({route.split("/")[0] for route in routes}) > 1:
+        live = [lease for lease in leases if not lease.exited]
+        loads = coder_split(routes, live, now, machine.get("split"))
+        receipt = "; coders " + ", ".join(f"{agent} {load}" for agent, load in loads)
+    fill = getattr(seat, "fill", "")
+    return receipt + (f"; filling {fill}" if fill else "")
 
 
 def fleet_leases(accounts, database, replacing=None):

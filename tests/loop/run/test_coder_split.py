@@ -2,9 +2,9 @@ import unittest
 from datetime import UTC, datetime
 
 from fleet.loop.decide import Action
-from fleet.loop.run.seating import coders
+from fleet.loop.run.seating import PickedSeat, coders
 from fleet.store import Lease, LeaseSession
-from fleet.store.accounts import AccountKey, AccountUsage, UsageReading, UsageWindow
+from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
 from .support import MACHINE, ROUTE, LoopCase, row
 from .test_run import HangingOrca
@@ -65,19 +65,43 @@ class CoderSplitTest(LoopCase):
         [start] = [action for action in actions if action["kind"] == "start"]
         self.assertEqual(start["state"], "started; coders codex 1, claude 0")
 
-    def test_a_restart_receipt_shows_the_fill_pace(self):
-        self.clock.now += 16 * 60
+    def fill(self, key):
         now = self.clock.now
-        weekly = UsageWindow("weekly", 10, now + 3 * 86400)
-        self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(now, ()),
-                                   AccountKey("pc", "claude", "acct-pc"): UsageReading(now, (weekly,))}, now=now)
-        self.tracking.rows = [row(2, status="In Progress")]
+        readings = {AccountKey("mac", "codex", "acct-mac"): UsageReading(now, ()),
+                    AccountKey("mac", "codex", "acct-mac-2"): UsageReading(now, ()),
+                    AccountKey("pc", "claude", "acct-pc"): UsageReading(now, ())}
+        readings[key] = UsageReading(now, (UsageWindow("weekly", 10, now + 3 * 86400),))
+        self.accounts.record_pass(readings, now=now)
         fill_by = datetime.fromtimestamp(now + 5 * 86400, UTC).date().isoformat()
-        self.loop.machine = BALANCED | {"limits": {"acct-pc": {"fill_weekly_by": fill_by}}}
+        self.loop.machine = BALANCED | {"limits": {key.account: {"fill_weekly_by": fill_by}}}
+
+    def restart_state(self, key):
+        self.clock.now += 16 * 60
+        self.tracking.rows = [row(2, status="In Progress")]
+        self.fill(key)
         self.check()
         [state] = [action["state"] for action in self.check()["actions"]
                    if action["kind"] == "restart" and action["state"].startswith("started")]
-        self.assertRegex(state, r"; filling claude weekly 10% of 57% pace$")
+        return state
+
+    def test_a_start_receipt_carries_the_fill_pace_that_chose_its_seat(self):
+        self.fill(AccountKey("pc", "claude", "acct-pc"))
+        [start] = [action for action in self.check()["actions"] if action["kind"] == "start"]
+        self.assertEqual(start["state"], "started; coders codex 1, claude 0; filling claude weekly 10% of 57% pace")
+
+    def test_a_start_receipt_leaves_out_a_pace_when_another_seat_wins(self):
+        self.fill(AccountKey("pc", "claude", "acct-pc"))
+        self.orcas["pc"].down = True
+        self.loop.hosts_down.add("pc")
+        [start] = [action for action in self.check()["actions"] if action["kind"] == "start"]
+        self.assertEqual(start["state"], "started; coders codex 1, claude 0")
+
+    def test_a_restart_receipt_carries_the_fill_pace_that_chose_its_seat(self):
+        state = self.restart_state(AccountKey("mac", "codex", "acct-mac"))
+        self.assertRegex(state, r"; filling codex weekly 10% of 57% pace$")
+
+    def test_a_restart_pinned_to_another_host_shows_no_fill_pace(self):
+        self.assertNotIn("filling", self.restart_state(AccountKey("pc", "claude", "acct-pc")))
 
 
 class CoderSplitStateTest(unittest.TestCase):
@@ -87,10 +111,10 @@ class CoderSplitStateTest(unittest.TestCase):
         self.assertEqual(coders(start, BALANCED, seats, 50, "started"), "; coders codex 1, claude 1")
         weighted = BALANCED | {"split": {"normal": 3, "base": {"claude": 2}}}
         self.assertEqual(coders(start, weighted, seats, 50, "started"), "; coders codex 3, claude 5")
-        behind = AccountUsage(AccountKey("mac", "claude", "private"), True, None,
-                              (UsageWindow("weekly", 10, 4 * 86400),), 50, 50, False, None)
-        filling = BALANCED | {"limits": {"private": {"fill_weekly_by": "1970-01-04"}}}
-        self.assertEqual(coders(start, filling, seats, 50, "started", [behind]),
-                         "; coders codex 1, claude 1; filling claude weekly 10% of 43% pace")
+        pace = "claude weekly 10% of 43% pace"
+        filled = PickedSeat("pc", "acct-pc", CLAUDE, "normal", fill=pace)
+        self.assertEqual(coders(start, BALANCED, seats, 50, "started", filled),
+                         f"; coders codex 1, claude 1; filling {pace}")
+        self.assertEqual(coders(start, MACHINE, seats, 50, "started", filled), f"; filling {pace}")
         self.assertEqual(coders(start, MACHINE, seats, 50, "started"), "")
         self.assertEqual(coders(start, BALANCED, seats, 50, "waiting: host down"), "")

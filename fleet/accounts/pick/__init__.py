@@ -131,18 +131,6 @@ def fill_pace(account, rule, family, now):
     return "weekly {:g}% of {:.0f}% pace".format(*max(paces)) if paces else None
 
 
-def fill_notes(routes, accounts, limits, now):
-    notes = []
-    for route in routes:
-        for account in accounts:
-            if account.key.agent != route.split("/")[0]:
-                continue
-            rule = limits.get(account.key.account, {})
-            if pace := fill_pace(account, rule, model_family(account_route(route, rule)), now):
-                notes.append(f"{account.key.agent} {pace}")
-    return tuple(dict.fromkeys(notes))
-
-
 def account_limit(account, route, now):
     """Why a lease's account is at its limit for the route's model family (a hold or a 100% window), or None."""
     if account.reason == SIGN_IN_REQUIRED:

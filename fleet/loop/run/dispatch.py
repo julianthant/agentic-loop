@@ -43,11 +43,15 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
     else:
         seat = saved or dispatch_seat(loop.accounts, loop.machine, project, action, info, claim, accounts, seats,
                                       loop.orcas.keys() - down, host, now, lease)
+
+    def receipt(state):
+        return state + coders(action, loop.machine, loop._live, now, state, seat)
+
     if isinstance(seat, str):
         if parked is not None and not parked.closed and round_state and action.role == "coder":
-            return "started" if loop.jobs.submit(
+            return receipt("started" if loop.jobs.submit(
                 key, partial(rounds.start, loop, project, info, seat, action, round_state, parked),
-                report=record, retry=True) else loop.jobs.state(key)
+                report=record, retry=True) else loop.jobs.state(key))
         return seat
     if seat.host in down:
         return "waiting: host down"
@@ -61,16 +65,16 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
             return loop._submit(key, partial(reviews.start, loop, project, info, seat, action, round_state, dead))
         work = partial(rounds.start, loop, project, info, seat, action, round_state, parked)
         if parked is not None:
-            return "started" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key)
-        return loop._submit(key, work)
+            return receipt("started" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key))
+        return receipt(loop._submit(key, work))
     orca = loop.orcas[seat.host]
     if action.kind == "start":
-        return loop._submit(key, partial(actions.start, loop.tracking, orca, loop.accounts, project, info, seat, action,
-                                         run=loop.run_id, machine=loop.machine))
+        return receipt(loop._submit(key, partial(actions.start, loop.tracking, orca, loop.accounts, project, info, seat,
+                                                 action, run=loop.run_id, machine=loop.machine)))
     work = partial(restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action,
                    run=loop.run_id, machine=loop.machine,
                    tracking_url=loop.tracking.url if host != loop.local_host else None)
-    started = "started" + coders(action, loop.machine, loop._live, now, "started", accounts)
+    started = receipt("started")
 
     def run_restart():
         outcome = restart_unless_live(loop.orcas[host], project, lease, loop.accounts, loop.clock, work,

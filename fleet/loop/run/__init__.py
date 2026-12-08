@@ -23,7 +23,7 @@ from fleet.loop.run.pulls import MainPulls
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers, restart_mail_flags, waiting_sessions
 from fleet.loop.run.release import release
 from fleet.loop.run.restart import restart
-from fleet.loop.run.seating import coders, seatable
+from fleet.loop.run.seating import seatable
 from fleet.loop.run.stray_admission import check_admission
 from fleet.loop.run.sweeps import check_sweep
 from fleet.store import Lease, LeaseSession, StoreError, lease_activity, open_project
@@ -310,8 +310,7 @@ class Loop:
             if action.kind == "review" and lease is None:
                 fresh_reviews[action.issue] = record, dispatch
                 continue
-            state = dispatch()
-            records.append({**record, "state": state + coders(action, self.machine, self._live, now, state, accounts)})
+            records.append({**record, "state": dispatch()})
         reviews.settle_verdicts(self, project, leases, states.values(), pending, fresh_reviews, seats)
         if project.work_dir:
             records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))

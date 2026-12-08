@@ -35,7 +35,9 @@ class ReviewAttemptTest(ReviewCase):
 
     def test_a_coder_seated_before_start_admission_fences_the_loop_reviewer(self):
         orca = self.orcas["mac"]
-        launch = orca.start_worker
+        launch, shown = orca.start_worker, orca.worker_state.side_effect
+        orca.worker_state.side_effect = lambda dispatch, **kwargs: (
+            {"projection": {"liveness": {"verdict": "live"}}} if dispatch == LATE[0] else shown(dispatch, **kwargs))
 
         def seat_coder_before_admission(**kwargs):
             self.coder()

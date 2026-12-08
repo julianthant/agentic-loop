@@ -60,21 +60,29 @@ class ExitedCoderRestartTest(LoopCase):
                 raise OrcaError("request belongs to a previous run", code="request_mismatch")
             return read_mail(request=request)
 
+        batch = [{"id": "old-status", "type": "status"}]
         with (patch.object(self.orca, "read_mail", side_effect=read),
-              patch.object(self.orca, "mail_receipt", return_value={}) as receipt):
+              patch.object(self.orca, "mail_receipt") as receipt):
+            def set_receipt(count, acknowledged):
+                receipt.return_value = {"state": "completed", "method": "orchestration.check",
+                                        "receipt": {"deliveryAcknowledged": acknowledged, "count": count,
+                                                    "messages": batch}}
+
+            set_receipt(1, False)
             self.check()
             self.assertEqual(decisions.list_decisions(), [])
+            self.assertFalse(self.orca.reads)
+            set_receipt(2, True)
             states = self.restarts(self.check())
             self.assertIn("skipped: inbox read could not be confirmed", states)
             self.assertEqual(self.leases()[0].session, old.session)
             self.assertEqual(self.leases()[0].updated_at, old.updated_at)
             self.assertEqual(self.orca.workers, [])
+            self.assertFalse(self.orca.reads)
             [flag] = decisions.list_decisions()
             self.assertIn("inbox read could not be confirmed", flag.subject)
 
-            receipt.return_value = {"state": "completed", "method": "orchestration.check",
-                                    "receipt": {"deliveryAcknowledged": True, "count": 1,
-                                                "messages": [{"id": "old-status", "type": "status"}]}}
+            set_receipt(1, True)
             observed = self.check()
             self.assertTrue(any(flag["issue"] == old.issue and "inbox read" in flag["reason"]
                                 for flag in observed["decisions"]))

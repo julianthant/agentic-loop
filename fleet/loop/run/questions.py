@@ -136,8 +136,13 @@ def _restart_inbox(orca, store, log, request=None):
                 or receipt.get("cancelled") or receipt.get("connectionLost") or receipt.get("timedOut")
                 or batch and receipt.get("deliveryAcknowledged") is not True):
             return None
-        # A read replay can be refused after the Run changes, even with a saved batch.
-        store.journal(request, [message for message in batch if message.get("id")])
+        messages = []
+        for message in batch:
+            if message.get("id"):
+                messages.append(message)
+            else:
+                log(f"fleet loop: mail without an id ({message.get('type')} from {sender_of(message)}): dropped")
+        store.journal(request, messages)
     except (OrcaError, AccountsStoreError) as error:
         log(f"fleet loop: inbox receipt recovery failed: {error}")
         return None
@@ -168,17 +173,18 @@ def _skipped(path, log, seat, lease, reason, now):
     dispatch = lease.session.dispatch
     key = (str(path), seat)
     previous = _SKIPS.get(key)
-    count = previous[2] + 1 if previous and previous[:2] == (dispatch, reason) else 1
+    count = previous[2] + 1 if previous and previous[0] == dispatch else 1
     at = previous[3] if count > 1 else now
     _SKIPS[key] = (dispatch, reason, count, at)
     limit = _skip_limit(reason)
     if count >= limit:
         cause = reason.removeprefix("skipped: ")
+        sender = _skip_sender(seat)
         try:
-            DecisionsStore(path).add(Decision(
-                _skip_flag(seat), "stuck", f"{repository}#{issue}",
+            DecisionsStore(path).sync_backstop(sender, [Decision(
+                f"{sender}:{role}:restart-mail-skips:{cause}", "stuck", sender,
                 f"#{issue} {role} restart skipped {limit} times in a row: {cause}",
-                f"https://github.com/{repository}/issues/{issue}", at))
+                f"https://github.com/{repository}/issues/{issue}", at)])
         except AccountsStoreError as error:
             log(f"fleet loop: {error}")
     return reason
@@ -187,7 +193,7 @@ def _skipped(path, log, seat, lease, reason, now):
 def _mail_confirmed(path, log, seat):
     _SKIPS.pop((str(path), seat), None)
     try:
-        DecisionsStore(path).resolve(_skip_flag(seat))
+        DecisionsStore(path).sync_backstop(_skip_sender(seat), [])
     except AccountsStoreError as error:
         log(f"fleet loop: {error}")
 
@@ -207,9 +213,9 @@ def restart_mail_flags(path, leases):
                        "at": at}
 
 
-def _skip_flag(seat):
-    repository, issue, role = seat
-    return f"{repository}#{issue}:{role}:restart-mail-skips"
+def _skip_sender(seat):
+    repository, issue, _ = seat
+    return f"{repository}#{issue}"
 
 
 def mail_job(orca, path, log, projects):

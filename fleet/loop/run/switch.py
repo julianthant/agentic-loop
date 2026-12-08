@@ -100,7 +100,7 @@ def _queue(loop, project, lease, info, reason, seats, accounts, now):
         others = [other for other in switch_seats(loop, seats) if other is not lease]
         free = [a for a in seatable(accounts, loop.machine) if a.key.host == session.host]
         pick = pick_seat(session.tier, info.kind, "coder", loop.machine["tiers"], free, others, now=now,
-                         limits=loop.machine["limits"])
+                         limits=loop.machine["limits"], split=loop.machine.get("split"))
         if pick.route is None:
             return record | {"state": f"waiting: {reason}; " + "; ".join(pick.wait_reasons)}
         seat = actions.Seat(session.host, pick.account.account, pick.route, session.tier)

@@ -58,6 +58,7 @@ class Seat:
     tier: str
     claim: str = ""
     same_model_fallback: bool = False
+    receipt: tuple = ()
 
 
 def account_tag(account):
@@ -94,7 +95,7 @@ def request_key(project, action, *, claim):
 def saved_seat(accounts, request):
     saved = saved_intent(accounts, request)
     return saved and Seat(saved["host"], saved["account"], saved["route"], saved["tier"],
-                          same_model_fallback=saved.get("same_model_fallback", False))
+                          same_model_fallback=saved.get("same_model_fallback", False), receipt=saved.get("receipt", ()))
 
 
 def off_loop_host(host, agent, machine):
@@ -102,8 +103,7 @@ def off_loop_host(host, agent, machine):
 
 
 def launch_worker(orca, accounts, machine, seat, **launch):
-    session, _ = launch_with_base(orca, accounts, machine, seat, **launch)
-    return session
+    return launch_with_base(orca, accounts, machine, seat, **launch)[0]
 
 
 def launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, title, request, excluded_models=(),
@@ -160,7 +160,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         if (saved["run"], saved["host"]) != (run, seat.host):
             raise OrcaError("this worker request belongs to a different Run or host")
         seat = Seat(saved["host"], saved["account"], saved["route"], saved["tier"],
-                    same_model_fallback=saved.get("same_model_fallback", False))
+                    same_model_fallback=saved.get("same_model_fallback", False), receipt=saved.get("receipt", ()))
         account = saved["orca_account"]
     else:
         seat = replace(seat, route=account_route(seat.route, machine["limits"].get(seat.account, {})))
@@ -181,9 +181,9 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         operation = launch_operation(issued, int(time() * 1000)) if goal_first else None
         prompt = goal_first_brief(brief) if goal_first else brief
     intent = {"run": run, "host": seat.host, "account": seat.account, "route": seat.route, "tier": seat.tier,
-              "orca_account": account, **({"operation": operation, "brief": prompt} if goal_first else {})}
-    if seat.same_model_fallback:
-        intent["same_model_fallback"] = True
+              "orca_account": account, **({"operation": operation, "brief": prompt} if goal_first else {}),
+              **({"same_model_fallback": True} if seat.same_model_fallback else {}),
+              **({"receipt": seat.receipt} if seat.receipt else {})}
 
     reserved_here, fresh, base = False, False, None
 

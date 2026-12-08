@@ -22,7 +22,7 @@ from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.pulls import MainPulls
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers, restart_mail_flags, waiting_sessions
 from fleet.loop.run.release import release
-from fleet.loop.run.seating import coders, seatable
+from fleet.loop.run.seating import seatable
 from fleet.loop.run.stray_admission import check_admission
 from fleet.loop.run.sweeps import check_sweep
 from fleet.loop.run.switch import switch_limited, switch_seats
@@ -255,8 +255,7 @@ class Loop:
             if action.kind == "review" and lease is None:
                 fresh_reviews[action.issue] = record, dispatch
                 continue
-            state = dispatch()
-            records.append({**record, "state": state + coders(action, self.machine, self._live, now, state)})
+            records.append({**record, "state": dispatch()})
         reviews.settle_verdicts(self, project, leases, states.values(), pending, fresh_reviews, seats)
         if project.work_dir:
             records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))
@@ -305,7 +304,7 @@ class Loop:
             free_accounts = [account for account in seatable(accounts, self.machine) if account.key.host == host]
             pick = pick_seat(lease.session.tier, info.kind, lease.role, self.machine["tiers"], free_accounts, others,
                              now=now, limits=self.machine["limits"], author_models=excluded or () if lease.role == "reviewer" else (),
-                             excluded_models=excluded or () if lease.role != "reviewer" else ())
+                             excluded_models=excluded or () if lease.role != "reviewer" else (), split=self.machine.get("split"))
         free = pick.route is not None
         state = f"moving: {reason}" if free else f"resting: {reason}; " + "; ".join(pick.wait_reasons)
         if dispatch in self._moves and not free:

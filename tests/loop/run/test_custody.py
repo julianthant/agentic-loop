@@ -166,5 +166,6 @@ class ReplayBeforePickTest(CustodyCase):
         self.accounts.record_check(worker_start_key(request), {
             "run": "run_fleet", "host": "mac", "account": "acct-mac", "route": ROUTE, "tier": "normal",
             "orca_account": "acct-mac", "checked_at": self.clock.now})
-        self.assertEqual(dispatch_seat(*args, lease), Seat("mac", "acct-mac", ROUTE, "normal"))
+        self.assertEqual(dispatch_seat(*args, lease),
+                         Seat("mac", "acct-mac", ROUTE, "normal", receipt=((("codex", 0),), None)))
         self.assertTrue(dispatch_seat(*args, None).startswith("waiting:"))

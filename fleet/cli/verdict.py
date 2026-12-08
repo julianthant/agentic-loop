@@ -1,5 +1,3 @@
-"""fleet verdict: submit a review verdict or an advisor diagnosis."""
-
 import os
 import sys
 from pathlib import Path
@@ -8,8 +6,9 @@ from fleet.cli.lease import _issue_number
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.github.client import GitHub, GitHubError
 from fleet.loop.escalation import escalations, trusted
-from fleet.loop.run.advisor import advisor_lock
+from fleet.loop.run.advisor import advisor_lock, keep_diagnosis
 from fleet.orca import Orca, OrcaError
+from fleet.store import StoreError
 
 
 def add_parser(verbs):
@@ -38,7 +37,7 @@ def run(args):
             with advisor_lock(args.repo, args.issue):
                 return deliver(args.repo, args.issue, args.verdict, findings, owner, round_no=args.round)
         return deliver(args.repo, args.issue, args.verdict, findings, owner)
-    except (TrackingError, GitHubError, OrcaError) as error:
+    except (TrackingError, GitHubError, OrcaError, StoreError) as error:
         return fail(str(error))
 
 
@@ -63,13 +62,25 @@ def deliver(repo, number, verdict, findings, owner, *, round_no=None):
     found = next((c for c in comments if c["body"].split("\n", 1)[0].strip() == heading), None)
     url = found.get("html_url") if found else GitHub().comment(repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}")
     if coder := leases.get("coder"):
-        Orca(timeout=10).send_mail(
-            to=coder["session"]["terminal"], kind="status", subject=f"{heading} for #{number}",
-            body=f"{url} Continue from your progress file. Follow up with fleet escalate {number} --reason.",
-            request=f"fleet:{repo}#{number}:diagnosis:{round_no}:{coder['session']['dispatch']}",
-        )
+        send_diagnosis(repo, number, round_no, url, coder["session"])
+    else:
+        print(f"#{number} has no coder: the next one reads the diagnosis on the issue")
     print(url)
     return 0
+
+
+def send_diagnosis(repo, number, round_no, url, coder):
+    subject = f"Diagnosis: round {round_no} for #{number}"
+    body = f"{url} Continue from your progress file. Follow up with fleet escalate {number} --reason."
+    try:
+        # Orca 1.4.293 keeps a worker's unthreaded status to its creator as a passive note (app.asar, orchestration.send).
+        Orca(timeout=10).send_mail(to=coder["terminal"], kind="handoff", subject=subject, body=body,
+                                   request=f"fleet:{repo}#{number}:diagnosis:{round_no}:{coder['dispatch']}:handoff")
+    except OrcaError as error:
+        question = f"diagnosis:{repo}#{number}:{round_no}"
+        if not keep_diagnosis(os.environ.get("FLEET_DB"), question, coder["dispatch"], f"{subject}: {body}"):
+            raise
+        print(f"The coder was not reached ({error}). The diagnosis is kept for its next session.")
 
 
 def deliver_review(repo, number, verdict, findings, owner, leases, comments):

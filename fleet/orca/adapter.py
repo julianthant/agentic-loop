@@ -325,7 +325,7 @@ class Orca:
         receipt = self.call("orchestration", "send", "--to", to, "--type", kind, "--subject", subject,
                             "--body", body, "--retry-request", retry_id(request))
         if not receipt.get("messageId"):
-            raise OrcaError("send receipt lacks a message id")
+            raise OrcaError(f"send to {to} left no message: {receipt.get('next') or json.dumps(receipt)}")
         return receipt["messageId"]
 
     def mail_receipt(self, request):

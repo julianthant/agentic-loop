@@ -2,6 +2,8 @@ from threading import Event, Thread
 from time import monotonic
 
 from fleet.github.checkout import git
+from fleet.loop.run import INTERVAL
+from fleet.store.accounts import AccountsStoreError
 from fleet.tracking.supervise.code import checkout_head, record_loop_start
 
 from .support import LoopCase
@@ -90,6 +92,26 @@ class CodeReloadTest(LoopCase):
         stop.set()
         thread.join(5)
         self.assertFalse(thread.is_alive())
+
+    def test_a_raising_accounts_check_read_is_logged_and_the_cycle_continues(self):
+        def raising(kind):
+            self.clock.now += INTERVAL
+            raise AccountsStoreError("accounts check unreadable")
+
+        self.accounts.check_state = raising
+        started_at = self.clock.now
+        stop, ended, thread = self.start_cycle()
+        deadline = monotonic() + 5
+        while monotonic() < deadline and sum("accounts check unreadable" in line for line in self.logs) < 2:
+            Event().wait(0.01)
+        self.assertGreaterEqual(sum("accounts check unreadable" in line for line in self.logs), 2, self.logs)
+        self.assertGreaterEqual(self.clock.now - started_at, INTERVAL)
+        self.assertTrue(thread.is_alive(), self.logs)
+        self.assertEqual(ended, [])
+        stop.set()
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(ended, ["stop"], self.logs)
 
     def test_an_unreadable_head_does_not_end_the_cycle(self):
         plain = self.dir / "plain"

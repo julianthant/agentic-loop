@@ -73,11 +73,11 @@ class Loop:
                 if pending and pending != self._tried_request or self.clock() >= self.next_check_at:
                     self._tried_request = pending or self._tried_request
                     self.check(pending)
+                if self._reload_exit():
+                    return
             except Exception as error:
                 self.log(f"fleet loop: check failed: {type(error).__name__}: {error}")
                 self.next_check_at = self.clock() + INTERVAL
-            if self._reload_exit():
-                return
             stop.wait(poll)
 
     def _reload_exit(self):

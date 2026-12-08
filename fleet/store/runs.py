@@ -2,6 +2,8 @@ import json
 import re
 import sqlite3
 from contextlib import closing
+from hashlib import sha256
+from time import time
 
 from .errors import StoreError
 
@@ -30,6 +32,18 @@ FILED = """CREATE TABLE IF NOT EXISTS full_suite_filed (id TEXT NOT NULL, step T
 BUGS = """CREATE TABLE IF NOT EXISTS full_suite_bugs (
     key TEXT PRIMARY KEY, path TEXT NOT NULL, issue INTEGER, stage TEXT NOT NULL, origin TEXT NOT NULL,
     identity TEXT NOT NULL)"""
+EVIDENCE = """CREATE TABLE IF NOT EXISTS full_suite_evidence (
+    id TEXT PRIMARY KEY, digest TEXT, problem TEXT)"""
+TRIPS = """CREATE TABLE IF NOT EXISTS full_suite_trips (
+    id TEXT PRIMARY KEY, sha TEXT NOT NULL, reason TEXT NOT NULL, day INTEGER, active INTEGER NOT NULL,
+    woken INTEGER NOT NULL DEFAULT 0)"""
+ADMISSION = """CREATE TABLE IF NOT EXISTS full_suite_admission (position INTEGER PRIMARY KEY)"""
+ADMISSION_GREEN = """CREATE TABLE IF NOT EXISTS full_suite_admission_green (
+    id TEXT PRIMARY KEY, paths TEXT NOT NULL)"""
+CREATE_SLOTS = """CREATE TABLE IF NOT EXISTS full_suite_create_slots (
+    id TEXT NOT NULL, step TEXT NOT NULL, identity TEXT, PRIMARY KEY (id, step))"""
+CREATES = """CREATE TABLE IF NOT EXISTS full_suite_creates (
+    day INTEGER NOT NULL, identity TEXT NOT NULL, PRIMARY KEY (day, identity))"""
 
 
 def _pending(connection):
@@ -42,7 +56,7 @@ def _last_sha(connection):
     return row["sha"] if row else None
 
 
-def runner_state(path):
+def runner_state(path, *, now=None):
     with _database(path) as connection:
         connection.execute("BEGIN")
         state = {"pending": _pending(connection), "last_sha": _last_sha(connection)}
@@ -56,6 +70,11 @@ def runner_state(path):
                                   "WHERE issue IS NOT NULL AND stage != 'created' ORDER BY issue").fetchall()
         if rows:
             state["tickets"] = [row["issue"] for row in rows]
+        day = int((time() if now is None else now) // 86400)
+        trip = connection.execute("SELECT reason FROM full_suite_trips WHERE active = 1 AND (day IS NULL OR day = ?)",
+                                  (day,)).fetchone()
+        if trip:
+            state["breaker"] = dict(trip)
         return state
 
 
@@ -115,6 +134,8 @@ def record_run(path, run, *, pages=None, require_pending=False):
             if not valid_red(red):
                 raise ValueError("Invalid red evidence")
             run = run | {"red": red}
+        if run["outcome"] != "not run" and not _already_recorded(connection, run["id"]):
+            _remember_base(connection, run["sha"], (row["path"] for row in run["red"]))
         return _save_run(connection, run)
 
 
@@ -137,22 +158,54 @@ def record_report(path, run, *, pages, confirm_deadline, confirmation):
         if confirmation:
             initial = json.loads(staged["run"])
             comparison = json.loads(staged["comparison"])
+            passed = initial.pop("passed", None)
+            observed = _results(passed or (), initial["red"])
+            requested = {entry["path"] for entry in comparison["newly_red"]}
+            problem = None
+            if run["outcome"] == "not run":
+                problem = "the full-suite confirmation could not run; see the run results"
+            elif any(path not in observed or observed[path] != result
+                     for path, result in _results(report["passed"], report["red"]).items()
+                     if path not in requested and (passed is not None or path in observed)):
+                problem = "results on the same SHA disagree outside the requested rerun files"
             _settle(comparison, report, run)
             comparison["confirmation_log"] = run["log"]
-            _remember_green(connection, run["sha"], (entry["path"] for entry in comparison["newly_red"]
-                                                      if entry["status"] == "flaky"))
+            green = [entry["path"] for entry in comparison["newly_red"] if entry["status"] == "flaky"]
             initial["duration"] += run["duration"]
-            return "recorded", _save_run(connection, initial, comparison)
+            return "recorded", _save_report(connection, initial, comparison, None if passed is None else observed,
+                                            (passed or []) + green, problem)
         run = run | {"red": report["red"]}
         if run["outcome"] == "not run":
-            return "recorded", _save_run(connection, run)
+            problem = "the full suite could not run; see the run results"
+            if (run["reason"] or "").startswith("the runner host is unreachable"):
+                problem = "the full suite could not run because the runner host is unreachable"
+            return "recorded", _save_report(connection, run, None, None, (), problem)
         comparison = _compare(connection, run, report["passed"])
-        _remember_green(connection, run["sha"], report["passed"])
         if comparison["newly_red"]:
             connection.execute("INSERT INTO full_suite_confirmation VALUES (?, ?, ?, ?)",
-                               (ident, json.dumps(run), json.dumps(comparison), confirm_deadline))
+                               (ident, json.dumps(run | {"passed": report["passed"]}), json.dumps(comparison), confirm_deadline))
             return "confirming", []
-        return "recorded", _save_run(connection, run, comparison)
+        return "recorded", _save_report(connection, run, comparison, _results(report["passed"], run["red"]),
+                                        report["passed"])
+
+
+def _results(passed, red):
+    return dict.fromkeys(passed) | {row["path"]: row["error"] for row in red}
+
+
+def _save_report(connection, run, comparison, results, passed, problem=None):
+    digest = sha256(json.dumps(results, sort_keys=True).encode()).hexdigest() if results is not None else None
+    if digest and connection.execute(
+        "SELECT 1 FROM full_suite_evidence e JOIN full_suite_runs r ON e.id = r.id "
+        "WHERE r.sha = ? AND e.digest != ? AND e.problem IS NULL LIMIT 1", (run["sha"], digest)
+    ).fetchone():
+        problem = problem or "completed full-suite results on the same SHA disagree"
+    connection.execute("INSERT INTO full_suite_evidence VALUES (?, ?, ?)", (run["id"], digest, problem))
+    connection.execute("INSERT INTO full_suite_outbox (id, sha, comparison) VALUES (?, ?, ?)",
+                       (run["id"], run["sha"], json.dumps(comparison)))
+    if passed and not problem:
+        connection.execute("INSERT INTO full_suite_admission_green VALUES (?, ?)", (run["id"], json.dumps(passed)))
+    return _save_run(connection, run, comparison)
 
 
 def _remember_green(connection, sha, paths):
@@ -161,14 +214,8 @@ def _remember_green(connection, sha, paths):
 
 
 def _compare(connection, run, passed):
-    base = _last_completed(connection, KEPT)
-    prior = connection.execute("SELECT sha, red_paths FROM full_suite_base").fetchone() if base is None else None
-    if base:
-        sha, previous = base["sha"], _settled_red(base)
-    elif prior:
-        sha, previous = prior["sha"], set(json.loads(prior["red_paths"]))
-    else:
-        sha, previous = None, set()
+    base = connection.execute("SELECT sha, red_paths FROM full_suite_base").fetchone()
+    sha, previous = (base["sha"], set(json.loads(base["red_paths"]))) if base else (None, set())
     diff = {"base_sha": sha, "newly_red": [], "still_red": [],
             "newly_green": sorted(previous.intersection(passed))}
     for red in sorted(run["red"], key=lambda row: row["path"]):
@@ -180,17 +227,11 @@ def _compare(connection, run, passed):
     return diff
 
 
-def _last_completed(connection, window):
-    return connection.execute("SELECT r.id, r.sha, r.red, c.comparison FROM "
-                              "(SELECT rowid AS position, * FROM full_suite_runs ORDER BY rowid DESC LIMIT ?) r "
-                              "LEFT JOIN full_suite_comparisons c ON r.id = c.id WHERE r.outcome != 'not run' "
-                              "ORDER BY r.position DESC LIMIT 1", (window,)).fetchone()
+def _remember_base(connection, sha, paths):
+    connection.execute("INSERT OR REPLACE INTO full_suite_base VALUES (1, ?, ?)", (sha, json.dumps(sorted(paths))))
 
 
-def _settled_red(base):
-    if not base["comparison"]:
-        return {row["path"] for row in json.loads(base["red"])}
-    comparison = json.loads(base["comparison"])
+def _settled_red(comparison):
     return ({row["path"] for row in comparison["still_red"]}
             | {row["path"] for row in comparison["newly_red"] if row["status"] == "confirmed"})
 
@@ -217,14 +258,9 @@ def _save_run(connection, run, comparison=None):
                        f"({', '.join('?' * len(FIELDS))})", [row[field] for field in FIELDS])
     if comparison is not None:
         connection.execute("INSERT INTO full_suite_comparisons VALUES (?, ?)", (ident, json.dumps(comparison)))
-        connection.execute("INSERT OR IGNORE INTO full_suite_outbox (id, sha, comparison) VALUES (?, ?, ?)",
-                           (ident, run["sha"], json.dumps(comparison)))
     connection.execute("DELETE FROM full_suite_pages WHERE id IN (?, ?)", (ident, _page_id(ident, True)))
     connection.execute("DELETE FROM full_suite_confirmation WHERE id = ?", (ident,))
     connection.execute("DELETE FROM full_suite_pending WHERE id = ?", (ident,))
-    if base := _last_completed(connection, KEPT + 1):
-        connection.execute("INSERT OR REPLACE INTO full_suite_base VALUES (1, ?, ?)",
-                           (base["sha"], json.dumps(sorted(_settled_red(base)))))
     old = connection.execute("SELECT r.id, r.log, c.comparison FROM full_suite_runs r "
                              "LEFT JOIN full_suite_comparisons c ON r.id = c.id ORDER BY r.rowid DESC "
                              "LIMIT -1 OFFSET ?", (KEPT,)).fetchall()
@@ -232,7 +268,8 @@ def _save_run(connection, run, comparison=None):
                                                  "UNION SELECT origin FROM full_suite_bugs")}
     old = [row for row in old if row["id"] not in held]
     expired = {row["id"] for row in old}
-    connection.executemany("DELETE FROM full_suite_comparisons WHERE id = ?", [(ident,) for ident in expired])
+    for table in ("full_suite_comparisons", "full_suite_evidence"):
+        connection.executemany(f"DELETE FROM {table} WHERE id = ?", [(ident,) for ident in expired])
     connection.executemany("DELETE FROM full_suite_runs WHERE id = ?", [(ident,) for ident in expired])
     return [log for row in old for log in (row["log"], _confirmation_log(row["comparison"])) if log]
 
@@ -251,7 +288,9 @@ def list_runs(path):
 
 def unfiled_runs(path):
     with _database(path) as connection:
-        rows = connection.execute("SELECT id, sha, comparison FROM full_suite_outbox ORDER BY position").fetchall()
+        rows = connection.execute(
+            "SELECT o.id, o.sha, o.comparison, o.position, e.problem FROM full_suite_outbox o "
+            "LEFT JOIN full_suite_evidence e ON o.id = e.id ORDER BY o.position").fetchall()
     return [dict(row) | {"comparison": json.loads(row["comparison"])} for row in rows]
 
 
@@ -264,11 +303,13 @@ def filed_steps(path, ident):
 def mark_filed(path, ident, step):
     with _database(path) as connection:
         connection.execute("INSERT OR IGNORE INTO full_suite_filed VALUES (?, ?)", (ident, step))
+        connection.execute("DELETE FROM full_suite_create_slots WHERE id = ? AND step = ?", (ident, step))
 
 
 def finish_filing(path, ident):
     with _database(path) as connection:
-        for table in ("full_suite_outbox", "full_suite_filed"):
+        connection.execute("UPDATE full_suite_trips SET active = 0 WHERE id = ?", (ident,))
+        for table in ("full_suite_outbox", "full_suite_filed", "full_suite_create_slots"):
             connection.execute(f"DELETE FROM {table} WHERE id = ?", (ident,))
 
 
@@ -334,7 +375,9 @@ class _database:
             self.connection = sqlite3.connect(self.path)
             self.connection.row_factory = sqlite3.Row
             with self.connection:
-                for schema in (SCHEMA, PENDING, PAGES, CONFIRMATION, COMPARISONS, GREEN, BASE, OUTBOX, FILED, BUGS):
+                for schema in (SCHEMA, PENDING, PAGES, CONFIRMATION, COMPARISONS, GREEN, BASE,
+                               OUTBOX, FILED, BUGS, EVIDENCE, TRIPS, ADMISSION, CREATES, ADMISSION_GREEN,
+                               CREATE_SLOTS):
                     self.connection.execute(schema)
         except sqlite3.Error as error:
             raise StoreError(f"Project database error: {error}") from error

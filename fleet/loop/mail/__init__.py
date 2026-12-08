@@ -6,7 +6,7 @@ from uuid import uuid4
 from fleet.loop.mail.registration import forget, log_waiting, registration
 from fleet.orca import OrcaError
 from fleet.orca.failure import TERMINAL_GONE
-from fleet.store import Decision
+from fleet.store import Decision, StoreError
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 QUESTION_TYPES = ("question", "escalation")
@@ -66,17 +66,47 @@ def _inline(works):
     return {asker for asker, work in works.items() if not work()}
 
 
-def intake_mail(orca, store, log, request=None):
+def completed_batch(orca, request):
+    status = orca.mail_receipt(request)
+    if (status.get("state"), status.get("method")) != ("completed", "orchestration.check"):
+        return None
+    receipt = status.get("receipt") or {}
+    batch = receipt.get("messages")
+    if (not isinstance(batch, list) or receipt.get("count") != len(batch)
+            or not all(isinstance(message, dict) for message in batch)
+            or receipt.get("cancelled") or receipt.get("connectionLost") or receipt.get("timedOut")
+            or batch and receipt.get("deliveryAcknowledged") is not True):
+        return None
+    return batch
+
+
+def _read_batch(orca, request, recover=True):
+    try:
+        return orca.read_mail(request=request)
+    except OrcaError as error:
+        if error.code != "request_mismatch" or not recover:
+            raise
+        batch = completed_batch(orca, request)
+        if batch is None:
+            raise
+        return batch
+
+
+def keep_identified(log, batch):
+    messages = []
+    for message in batch:
+        if not message.get("id"):
+            log(f"fleet loop: mail without an id ({message.get('type')} from {sender_of(message)}): dropped")
+        else:
+            messages.append(message)
+    return messages
+
+
+def intake_mail(orca, store, log, request=None, recover=True):
     try:
         if request is None:
             request = store.read_request(f"fleet:mail:read:{uuid4()}")
-        batch = orca.read_mail(request=request)
-        messages = []
-        for message in batch:
-            if not message.get("id"):
-                log(f"fleet loop: mail without an id ({message.get('type')} from {sender_of(message)}): dropped")
-            else:
-                messages.append(message)
+        messages = keep_identified(log, _read_batch(orca, request, recover))
         store.journal(request, messages)
     except (OrcaError, AccountsStoreError) as error:
         log(f"fleet loop: mail read failed: {error}")
@@ -128,12 +158,46 @@ def _asker(canonical, decision):
     return canonical(decision.sender) if decision.kind in WORKER_MAIL_KINDS else None
 
 
+def _supersede(store, log, journal, pending, retired, confirmed):
+    threads = {message.get("thread_id") for message in journal}
+    candidates = {row.message_id: row.sender for row in pending if row.kind == "question" and row.answer is None
+                  and (row.forward_id is None or confirmed and row.forward_id not in threads)}
+    decisions = {row.message_id for row in pending}
+    candidates.update((message["id"], sender_of(message)) for message in journal
+                      if message.get("type") in QUESTION_TYPES and message["id"] not in decisions)
+    superseded = store.supersede(retired(candidates)) if candidates else set()
+    for question in superseded:
+        log(f"fleet loop: mail {question}: superseded")
+    return superseded
+
+
+def _settle_stranded(store, log, journal, pending, canonical, retired):
+    stranded = {row.message_id: row for row in pending if row.kind == "question"
+                and (row.answer is not None or row.forward_id is not None) and canonical(row.sender) is None}
+    stranded = {question: stranded[question] for question in retired({q: row.sender for q, row in stranded.items()})
+                if question in stranded} if stranded else {}
+    settled = store.settle_stranded({question: row.forward_id for question, row in stranded.items()})
+    for question, (replies, stored, forward_id) in settled.items():
+        outcome = f"; undeliverable reply {', '.join(replies)} dropped" if replies else ""
+        outcome += f"; stored answer undeliverable (forward {forward_id})" if stored else ""
+        log(f"fleet loop: mail {question}: its sender is gone; superseded{outcome}")
+    return set(settled), {reply for replies, _, _ in settled.values() for reply in replies}
+
+
 def check_mail(orca, store, log=print, *, now=time, answered=None, asked=None,
-               intake=True, canonical=_plain, accepts=lambda _: True, relay=_inline):
+               intake=True, canonical=_plain, accepts=lambda _: True, relay=_inline, retired=None, confirmed=True):
     read_ok = not intake or intake_mail(orca, store, log) is not None
     try:
         journal, pending = store.journaled(), store.list_decisions()
-    except AccountsStoreError as error:
+        if retired is not None:
+            superseded = _supersede(store, log, journal, pending, retired, confirmed and read_ok)
+            journal = [message for message in journal if message["id"] not in superseded]
+            pending = [decision for decision in pending if decision.message_id not in superseded]
+            settled, replies = (_settle_stranded(store, log, journal, pending, canonical, retired)
+                                if confirmed and read_ok else (set(), set()))
+            journal = [message for message in journal if message["id"] not in replies]
+            pending = [decision for decision in pending if decision.message_id not in settled]
+    except (AccountsStoreError, StoreError) as error:
         log(f"fleet loop: mail read failed: {error}")
         return None
     forwarded = {decision.forward_id: decision for decision in pending if decision.forward_id}
@@ -193,20 +257,38 @@ def _deliver(context, mine):
     return clean
 
 
+def _forward_request(decision, terminal):
+    return f"fleet:mail:forward:{decision.message_id}:{terminal}"
+
+
 def _forward(orca, store, log, decision):
     accounts = AccountsStore(store.path)
     record = registration(accounts)
-    terminal = record.get("terminal")
+    registered = record.get("terminal")
+    terminal = store.forward_target(decision.message_id, registered)
+    if registered and terminal and terminal != registered:
+        status = orca.mail_receipt(_forward_request(decision, terminal))
+        receipt = status.get("receipt") or {}
+        sent = (receipt.get("message") or {}).get("id") or receipt.get("messageId")
+        if status.get("state") == "completed" and sent:
+            store.mark_forwarded(decision.message_id, sent)
+            return
+        if status.get("state") != "absent":
+            raise OrcaError(f"waiting for the forward receipt from {terminal}")
+        store.release_forward(decision.message_id, terminal)
+        terminal = store.forward_target(decision.message_id, registered)
     if terminal:
         try:
             forward_id = orca.send_mail(
                 to=terminal, kind="question",
                 subject=f"{decision.kind.capitalize()} from {decision.sender}: {decision.subject}",
-                body=decision.body, request=f"fleet:mail:forward:{decision.message_id}:{terminal}")
+                body=decision.body, request=_forward_request(decision, terminal))
         except OrcaError as error:
             if error.code not in TERMINAL_GONE:
                 raise
-            forget(accounts, record)
+            store.release_forward(decision.message_id, terminal)
+            if record.get("terminal") == terminal:
+                forget(accounts, record)
         else:
             store.mark_forwarded(decision.message_id, forward_id)
             return

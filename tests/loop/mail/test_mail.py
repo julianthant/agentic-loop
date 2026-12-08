@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from fleet.loop.mail import check_mail, sort_mail
 from fleet.loop.mail.registration import register
@@ -103,6 +104,45 @@ class MailTest(TestCase):
         self.check()
         self.assertEqual(len(self.store.list_decisions()), 1)
         self.assertEqual(len(self.calls("send_mail")), 1)
+
+    def test_a_forward_with_a_lost_record_is_recovered_from_its_receipt(self):
+        mark = self.store.mark_forwarded
+
+        def fail(*_):
+            raise AccountsStoreError("database is locked")
+
+        self.store.mark_forwarded = fail
+        self.check(message("m1", "question"))
+        self.store.mark_forwarded = mark
+        register(AccountsStore(self.store.path), "term_successor")
+        self.check()
+
+        [first] = self.calls("send_mail")
+        [listed] = self.store.list_decisions()
+        self.assertEqual(listed.forward_id, self.orca.sent[first["request"]])
+
+    def test_an_undelivered_forward_follows_the_successor_registration(self):
+        self.orca.fail_next("send_mail")
+        self.check(message("m1", "question"))
+        register(AccountsStore(self.store.path), "term_successor")
+        self.check()
+
+        first, retry = self.calls("send_mail")
+        self.assertNotEqual(first["to"], "term_successor")
+        self.assertEqual(retry["to"], "term_successor")
+        [listed] = self.store.list_decisions()
+        self.assertEqual(listed.forward_id, self.orca.sent[retry["request"]])
+
+    def test_an_unsettled_forward_waits_before_following_the_successor(self):
+        self.orca.fail_next("send_mail")
+        self.check(message("m1", "question"))
+        register(AccountsStore(self.store.path), "term_successor")
+        with patch.object(self.orca, "mail_receipt", return_value={"state": "pending"}):
+            self.check()
+
+        self.assertEqual(len(self.calls("send_mail")), 1)
+        [listed] = self.store.list_decisions()
+        self.assertIsNone(listed.forward_id)
 
     def test_answer_is_relayed_to_the_sender_once_and_the_item_leaves_the_list(self):
         self.check(message("m1", "question"))
@@ -215,6 +255,25 @@ class MailTest(TestCase):
         self.store.receive = receive
         self.check()
         self.assertEqual([decision.message_id for decision in self.store.list_decisions()], ["m1", "m2"])
+
+    def test_mail_resumes_after_a_coordinator_change_fences_the_read_replay(self):
+        request = self.store.read_request("previous-coordinator")
+        self.orca.reads[request] = [message("m1", "question")]
+        self.orca.fail_next("read_mail", code="request_mismatch")
+
+        self.check(message("m2", "question"))
+        self.check(*self.orca.inbox)
+
+        self.assertEqual([row.message_id for row in self.store.list_decisions()], ["m1", "m2"])
+        self.assertEqual([call["request"] for call in self.calls("mail_receipt")], [request])
+        self.assertEqual(len(self.calls("send_mail")), 2)
+
+    def test_a_mismatched_read_without_a_receipt_keeps_its_reservation(self):
+        request = self.store.read_request("previous-coordinator")
+        self.orca.fail_next("read_mail", code="request_mismatch")
+
+        self.assertIsNone(self.check())
+        self.assertEqual(self.store.read_request("another-request"), request)
 
     def test_a_failed_store_write_skips_the_relay_pass(self):
         self.check(message("m1", "question"))

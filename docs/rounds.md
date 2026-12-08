@@ -274,10 +274,8 @@ A filed Bug lists every file with its rerun outcome and suspect merges in full.
 When the merge list does not fit GitHub's size limit, the body names the last
 green SHA, the first red SHA, the merge count and the `git log` command that
 lists them all.
-A run in which one cause has more than 10 newly red files writes no ticket or
-comment and is logged; the circuit breaker's configured limit and its wake of the
-orchestrator are separate work. A body over GitHub's size limit is refused and
-logged. The milestone title is used exactly as configured.
+A body over GitHub's size limit is refused and logged. The milestone title is
+used exactly as configured.
 
 Each later run adds one comment to the open Bug of a still red file, and
 `fixed at <sha>` to the open Bug of a newly green file. The loop never closes a
@@ -287,6 +285,30 @@ issue or comment whose reply was lost, and confirms that a Bug is still open and
 labelled before using it. A run with pending work or an open Bug filed from it
 keeps its record and log. `/api/runner?repo=…&state=1` lists the
 open auto-filed issue numbers in `tickets`.
+
+### Circuit breaker
+
+Before filing, Fleet checks each completed run. It stops filing when the suite
+or confirmation could not run, the number of newly red files exceeds
+`[full_suite].newly_red_limit` (default 10), or results at the same SHA disagree
+outside the requested confirmation files. A failure that passes on its own
+confirmation rerun is still eligible for a flaky Bug. Only admitted runs
+advance the comparison baseline and last-green SHAs. A suppressed failure can
+still qualify for filing in a later run.
+
+`[full_suite].daily_ticket_cap` defaults to 20 tickets per project per UTC day.
+Fleet skips the whole run if the cap is already reached or it cannot reserve one
+new ticket per eligible cause. Reservations cover a retry or a previous Bug
+closing during filing. They carry over at midnight until the cause is settled.
+Each issue POST charges the UTC day at the time of the write. A create with an
+uncertain reply keeps its charge for that day and is checked for an existing Bug
+before retrying.
+
+A run rejected at admission writes no Bug or comment. Fleet wakes the
+orchestrator through the same terminal lookup used for red staging CI and
+includes the reason, run ID and SHA. Wake retries replay the same Orca request.
+`/api/runner?repo=…&state=1` exposes the latest trip as `breaker: {reason}`. A
+healthy run clears the breaker. A daily-cap trip also clears at UTC midnight.
 
 ## Issues filed outside Fleet
 

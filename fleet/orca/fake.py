@@ -1,5 +1,5 @@
 
-from fleet.orca.adapter import OrcaError
+from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.launch import launch_dispatch
 
 
@@ -20,6 +20,8 @@ class FakeOrca:
         self.reads = {}
         self.ran_on = []
         self.harness = {}
+        self.launch_receipts = {}
+        self.request_receipts = {}
 
     def fail_next(self, method, *, code=None, request=None):
         self.failures.append((method, code, request))
@@ -125,6 +127,40 @@ class FakeOrca:
         if kind == "handoff" and request not in self.sent:
             self.woken[request] = to
         return self.sent.setdefault(request, f"msg_sent_{len(self.sent) + 1}")
+
+    def call(self, *args, **_kwargs):
+        self.record("call", args=args)
+        if args[:2] == ("orchestration", "request-show"):
+            return self._request_show(args)
+        if args[:2] == ("agent", "launch") and "--retry-launch" in args:
+            operation = args[args.index("--retry-launch") + 1]
+            if operation not in self.launch_receipts:
+                terminal = f"term_{len(self.workers) + 1}"
+                self.workers.append({"dispatchId": None, "terminal": terminal, "run": None, "state": "ready"})
+                self.launch_receipts[operation] = {"outcome": {"kind": "terminal", "handle": terminal},
+                                                   "prompt": {"outcome": "handed-to-terminal"}}
+            return self.launch_receipts[operation]
+        raise OrcaError(f"unexpected orca call: {' '.join(args[:2])}")
+
+    def _request_show(self, args):
+        request = args[args.index("--request") + 1]
+        on = args[args.index("--on") + 1] if "--on" in args else None
+        planted = self.request_receipts.get((on, request))
+        if planted is not None:
+            return planted
+        if on is not None:
+            return {"state": "absent"}
+        return self._stored_receipt(request)
+
+    def _stored_receipt(self, request):
+        for key, message in self.sent.items():
+            if request in (key, retry_id(key)):
+                return {"state": "completed", "method": "orchestration.send", "receipt": {"messageId": message}}
+        for key, batch in self.reads.items():
+            if request in (key, retry_id(key)):
+                return {"state": "completed", "method": "orchestration.check",
+                        "receipt": {"messages": batch, "count": len(batch), "deliveryAcknowledged": True}}
+        return {"state": "absent"}
 
     def mail_receipt(self, request, *, service=False):
         self.record("mail_receipt", request=request)

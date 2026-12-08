@@ -15,8 +15,8 @@ from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
 from fleet.loop.run.briefs import goal_first_brief, round_brief, worker_brief
-from fleet.loop.run.custody import (note_worker_refusal, replacement_lock, retire_restart_collision, saved_intent,
-                                    stop_reserved_worker, worker_request, worker_start_key)
+from fleet.loop.run.custody import (note_worker_refusal, reject_account, replacement_lock, retire_restart_collision,
+                                    saved_intent, stop_reserved_worker, worker_request, worker_start_key)
 from fleet.loop.run.harness import account_key, switch_reason as switch_reason
 from fleet.loop.run.questions import cancel_replacement
 from fleet.orca.adapter import OrcaError
@@ -267,9 +267,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
     if (ran_on := started["account"]) == account:
         return LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route,
                             seat.tier), seat, base
-    if not stop_reserved_worker(orca, accounts, request, started["dispatch"], started["terminal"]):
-        raise OrcaError(f"Orca has not confirmed the misrouted worker {started['dispatch']} stopped; its seat stays held")
-    accounts.record_check(f"account_mismatch:{started['dispatch']}", intent | {"ran_on": ran_on, "checked_at": time()})
+    reject_account(orca, accounts, request, started["dispatch"], started["terminal"], intent, ran_on)
     return None, seat, None
 
 

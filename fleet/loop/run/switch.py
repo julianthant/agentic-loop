@@ -32,7 +32,10 @@ def switch_seats(loop, seats):
         lease = switch.lease
         running = loop.jobs.state(switch.key) == "running"
         if successor := switch.successor:
-            occupied = [seat for seat in occupied if seat.session not in (lease.session, successor)]
+            incumbent = next((seat for seat in occupied if seat.session == lease.session), None)
+            occupied = [seat for seat in occupied if seat.session != successor and seat is not incumbent]
+            if incumbent is not None:
+                occupied.append(incumbent)
             occupied.append(replace(lease, session=successor, harness=None, updated_at=switch.queued_at))
             continue
         destination = switch.destination if running else actions.saved_seat(loop.accounts, switch.request)

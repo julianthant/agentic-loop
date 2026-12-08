@@ -117,3 +117,29 @@ class LandingDecisionTest(LandingCase):
             self.clock.now += 16 * 60 + 30
             decisions = self.check()["decisions"]
         self.assertEqual([(row["issue"], row["reason"]) for row in decisions], [(1, "push has not advanced for 16 min")])
+
+    def test_a_later_level_one_heading_is_the_written_title(self):
+        name = self.tracking.rows[0]["title"]
+        self.body.write_text(f"Title: {name}\n\nBefore.\n# Shipped title\nAfter.\n", encoding="utf-8")
+        self.approve()
+        self.assertEqual(self.pr["title"], "Shipped title")
+        self.assertNotEqual(self.pr["title"], name)
+        self.assertEqual(self.pr["body"], f"Closes #1\n\nTitle: {name}\n\nBefore.\n\nAfter.")
+        self.assertNotIn("# Shipped title", self.pr["body"])
+
+    def test_a_later_third_level_heading_is_the_written_title(self):
+        self.body.write_text("Before.\n### Third level title ###\nAfter.\n", encoding="utf-8")
+        self.approve()
+        self.assertEqual(self.pr["title"], "Third level title")
+        self.assertEqual(self.pr["body"], "Closes #1\n\nBefore.\n\nAfter.")
+        self.assertNotIn("### Third level title ###", self.pr["body"])
+
+    def test_landing_without_an_atx_heading_names_pr_body_and_skips_the_ticket_name(self):
+        name = self.tracking.rows[0]["title"]
+        self.body.write_text(f"Title: {name}\n\nNo heading here.\n", encoding="utf-8")
+        self.review_push()
+        self.check()
+        self.writes.clear()
+        self.assert_wait("the landing pr-body.md has no heading", "landing")
+        self.assertFalse(any(fields.get("title") == name for _, _, fields in self.writes))
+        self.assertIsNone(self.pr)

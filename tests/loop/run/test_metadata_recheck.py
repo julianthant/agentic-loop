@@ -113,9 +113,13 @@ class MetadataRecheckTest(MetadataCase):
     def test_required_check_recheck_waits_for_the_edit_run_and_keeps_the_github_body(self):
         head, owner = self.old_loop_landing_failure(check())
         self.edit()
+        self.pr["title"] = "GitHub title"
+        self.body.write_text("Title: File title\n\n# File title\n\nFile evidence only.\n", encoding="utf-8")
         self.push(head, owner=owner)
         self.assert_waiting("landing")
+        self.assertEqual(self.pr["title"], "GitHub title")
         self.assertEqual(self.pr["body"], "Closes #1\n\nCorrected on GitHub only.")
+        self.assertNotIn("File evidence only.", self.pr["body"])
         self.required = [check(bucket="pass", at=EDITED_AT)]
         self.assert_waiting("landing")
         self.required = [check(bucket="pass", at=PASSED_AT)]
@@ -128,7 +132,7 @@ class MetadataRecheckTest(MetadataCase):
     def test_landing_corrects_the_draft_body_before_pushing_and_waits_for_the_edit_run(self):
         self.draft("CLEAN")
         self.pr["body"] = "Refs #1"
-        self.body.write_text("Title: Reviewed title\n\nCloses #1\n\nReviewed evidence.\n", encoding="utf-8")
+        self.body.write_text("# Reviewed title\n\nCloses #1\n\nReviewed evidence.\n", encoding="utf-8")
         self.review_push()
         self.check()
 

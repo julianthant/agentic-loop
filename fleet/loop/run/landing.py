@@ -368,16 +368,17 @@ def latest_landing_run(tracking, state, workflow):
     return rounds.latest_run(tracking.commit_runs(state.repository, state.head_sha).values(), state, workflow)
 
 
-def landing_metadata(loop, project, state, pull, issue_title):
-    title = pull["title"] if pull else issue_title
+def landing_metadata(loop, project, state, pull, _issue_title):
     if pull and rounds.admitted_failure(state):
-        body = pull["body"].strip()
+        title, body = pull["title"], pull["body"].strip()
     else:
         path = progress_path(project.root, state.issue).with_name("pr-body.md")
-        body = pull_body(loop, project, state, path).strip()
-        first, _, rest = body.partition("\n")
-        if first.startswith("Title: ") and first[7:].strip():
-            title, body = first[7:].strip(), rest.strip()
+        lines = pull_body(loop, project, state, path).strip().splitlines()
+        pairs = ((index, re.sub(r"[ \t]+#+$", "", match[1]).strip()) for index, line in enumerate(lines) if (match := re.match(r"[ \t]{0,3}#{1,6}[ \t]+(.+)$", line)))
+        index, title = next(((index, text) for index, text in pairs if text), (None, None))
+        if title is None:
+            raise LandingWait("the landing pr-body.md has no heading")
+        body = "\n".join(lines[:index] + lines[index + 1:]).strip()
     closing = f"Closes #{state.issue}"
     if not re.search(rf"(?m)^{closing}[ \t]*\r?$", body):
         body = f"{closing}\n\n{body}".rstrip()

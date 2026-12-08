@@ -1,5 +1,5 @@
 from fleet.github.tickets import ticket_lines
-from fleet.store.runs import unfiled_runs
+from fleet.store.runs import runner_state, unfiled_runs
 from tests.loop.run.filing_support import CONFIG, FilingFixture
 
 
@@ -9,6 +9,7 @@ class FilingLimitTest(FilingFixture):
         sha = self.commit_files(paths)
         merges = [f"{number:040x}" for number in range(600)]
         self.record(self.GREEN, [], passed=paths)
+        self.file()
         self.record(sha, [{"path": path, "error": "boom"} for path in paths], merges=merges,
                     retry={path: "boom" if number else None for number, path in enumerate(paths)})
         self.file()
@@ -26,6 +27,7 @@ class FilingLimitTest(FilingFixture):
         sha = self.commit_files(paths)
         merges = [f"{number:040x}" for number in range(5000)]
         self.record(self.GREEN, [], passed=paths)
+        self.file()
         self.record(sha, [{"path": path, "error": "boom"} for path in paths], merges=merges)
         self.file()
         body = self.gh.created[0]["body"]
@@ -46,7 +48,7 @@ class FilingLimitTest(FilingFixture):
         self.record(sha, red + [{"path": "tests/test_b.py", "error": "other"}], passed=["tests/test_a.py"])
         self.file()
         self.assertEqual((self.gh.calls, unfiled_runs(self.database)), ([], []))
-        self.assertIn("one cause has 11 files, over the limit of 10", self.logs[-1])
+        self.assertIn("12 newly red files exceed the limit of 10", runner_state(self.database)["breaker"]["reason"])
 
     def test_a_surrounding_space_never_selects_another_milestone(self):
         self.milestones = {"4": {"number": 4, "title": "Full suite", "state": "open"}}

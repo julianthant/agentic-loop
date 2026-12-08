@@ -7,7 +7,7 @@ from fleet.loop.mail import ORCHESTRATOR_TAB, check_mail, sort_mail
 from fleet.orca import OrcaError
 from fleet.orca.fake import FakeOrca
 from fleet.store import Decision, DecisionsStore
-from fleet.store.accounts import AccountsStoreError
+from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 
 def message(id, type, *, outcome=None, thread=None, body="text"):
@@ -36,6 +36,16 @@ class MailTest(TestCase):
 
     def calls(self, method):
         return [fields for name, fields in self.orca.calls if name == method]
+
+    def test_mail_follows_the_registered_terminal_after_its_tab_is_renamed(self):
+        AccountsStore(self.store.path).record_check("orchestrator", {"terminal": "term_orchestrator"})
+        self.orca.titles["term_orchestrator"] = "Coding the latest turn"
+        self.orca.titles["term_other"] = ORCHESTRATOR_TAB
+
+        self.check(message("q1", "question"))
+
+        self.assertEqual([send["to"] for send in self.calls("send_mail")], ["term_orchestrator"])
+        self.assertEqual(self.calls("find_tab"), [])
 
     def test_each_mail_type_lands_in_its_pile(self):
         cases = [

@@ -7,6 +7,7 @@ from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 from fleet.tracking.api import Project, Tracking
 from tests.cli import test_controls as controls
+from tests.loop.run.test_actions import WITH_A_CODER, WITH_THE_LOOP, seed_round, start_events
 
 REPO, SOL = controls.REPO, controls.SOL
 
@@ -22,6 +23,32 @@ class StartAdmissionTest(unittest.TestCase):
     def claim(self, issue, account="acct-codex", route=SOL):
         card = next(row for row in self.tracking.rows if row["number"] == issue)["card"]
         card["agent"] = {"text": claim_text(Seat("mac", account, route, "hard", "0123456789ab"))}
+
+    def test_a_round_with_the_loop_is_refused_with_its_state_and_what_to_do(self):
+        for state in WITH_THE_LOOP:
+            with self.subTest(state=state):
+                seed_round(self.database, REPO, 7, state)
+                code, _, err = self.fleet("start", "7")
+                self.assertEqual(code, 1)
+                self.assertIn(f"#7's round is {state}", err)
+                self.assertIn("wait for the loop, or run fleet start 7 --force", err)
+                self.assertEqual((self.orca.workers, self.leases(), self.tracking.cards), ([], [], []))
+
+    def test_force_starts_a_round_with_the_loop_and_records_it_in_the_event(self):
+        seed_round(self.database, REPO, 7, "ci_pending")
+        code, _, err = self.fleet("start", "7", "--force")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual([lease.issue for lease in self.leases()], [7])
+        self.assertEqual(start_events(self.database), ["forced over a ci_pending round"])
+
+    def test_a_round_waiting_for_a_coder_starts_from_its_handoff(self):
+        for issue, state, flags in ((7, "fix", ()), (8, "ci_failed", ("--force",))):
+            with self.subTest(state=state):
+                seed_round(self.database, REPO, issue, state)
+                code, _, err = self.fleet("start", str(issue), *flags)
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn("A session before you stopped: read ", self.starts()[-1]["brief"])
+        self.assertEqual(start_events(self.database), ["", ""])
 
     def test_a_start_from_an_agent_terminal_reruns_in_a_plain_terminal(self):
         before = self.database.read_bytes()

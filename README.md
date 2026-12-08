@@ -213,8 +213,6 @@ An ended coder restarts with its saved answer. Every restart keeps the coder tie
 The loop prompts after three hours without a new commit, progress note or card stage change (`FLEET_PROGRESS_WINDOW_SECONDS`).
 Ten minutes after that prompt it flags the ticket if progress is still absent. The decision list also flags three FIX
 verdicts or two failed rounds after advice on hard. Each condition gets one item per tier.
-The roadmap's **Needs a decision** panel lists unanswered questions, operator holds and the loop's flags, including
-blocked merges. It never takes its text from the card Step.
 The FIX flag survives pushes and escalations. A trusted `Ruling:` comment with exactly `Resets: FIX count` on line two clears it and restarts the count.
 Closed tickets release any remaining leases. When a linked PR merged, the loop also sets the card Done,
 clears its agent fields, and uses the cleanup proof to remove published worktrees and report any it keeps.

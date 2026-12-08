@@ -22,6 +22,7 @@ from fleet.tracking.supervise.code import (
 
 DRAIN_SECONDS = 10
 FIRST_READ_STEP = 0.05
+ATTEMPT_SECONDS = 60
 PENDING = {"exiting", "retrying", "starting"}
 
 
@@ -164,33 +165,75 @@ class FirstRead:
         self.stop, self.clock, self.read = stop, clock, poller.poll
         self.lock, self.accepted = Lock(), Event()
         self.due, self.left = due or clock(), set(repositories)
+        self.attempt_end, self.generation, self.inflight = None, 0, set()
         tracking.restart = receipt.save(retry_at=self.due)
+        Thread(target=self._watch, daemon=True).start()
 
     def poll(self, repository):
-        while not self.accepted.is_set() and (repository not in self.left or self.clock() < self.due):
+        if self.accepted.is_set():
+            self.read(repository)
+            return
+        generation = None
+        while not self.accepted.is_set():
             if self.stop.wait(FIRST_READ_STEP):
                 return
-        self.read(repository)
-        with self.lock:
-            if self.accepted.is_set():
-                return
-            self.left.discard(repository)
-            if not self.left:
-                self.fail()
+            with self.lock:
+                if self.accepted.is_set() or repository in self.inflight or repository not in self.left:
+                    continue
+                if self.clock() < self.due:
+                    continue
+                generation = self._open(repository)
+                break
+        if generation is None:
+            return
+        try:
+            self.read(repository)
+        finally:
+            with self.lock:
+                self._close(repository, generation)
+
+    def _open(self, repository):
+        if self.attempt_end is None:
+            self.generation += 1
+            self.attempt_end = self.clock() + ATTEMPT_SECONDS
+            self.poller.limit_reads(ATTEMPT_SECONDS, self.clock)
+        self.inflight.add(repository)
+        return self.generation
+
+    def _close(self, repository, generation):
+        self.inflight.discard(repository)
+        if generation != self.generation or self.accepted.is_set():
+            return
+        self.left.discard(repository)
+        if not self.left:
+            self.fail()
+
+    def _watch(self):
+        while not self.stop.wait(FIRST_READ_STEP):
+            with self.lock:
+                if self.accepted.is_set():
+                    return
+                if self.attempt_end is not None and self.clock() >= self.attempt_end:
+                    self.fail()
 
     def fail(self):
+        if self.accepted.is_set() or self.attempt_end is None:
+            return
         errors = [f"{repository} {source}: {sample['error']}" for repository in self.repositories
                   for source, sample in self.poller.snapshot(repository).items() if sample["error"]]
         cause = RuntimeError(f"the first GitHub read has not succeeded: {errors[0] if errors else 'no response'}")
         late = failed_start(self.receipt.record, cause, permanent=False, now=self.clock())
         self.tracking.restart = self.receipt.save(**late | {"outcome": "starting"})
         self.due, self.left = late["retry_at"], set(self.repositories)
+        self.attempt_end = None
+        self.generation += 1
 
     def accept(self):
         with self.lock:
             if not self.accepted.is_set():
                 self.accepted.set()
                 self.tracking.restart = self.receipt.save(outcome="started", error=None, retry_at=None)
+                self.poller.limit_reads(None, self.clock)
 
 
 def serve_failed_restart(args, receipt):

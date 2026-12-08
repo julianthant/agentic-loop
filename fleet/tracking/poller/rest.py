@@ -22,12 +22,15 @@ class RepositoryReads:
         self._demand_pages = OrderedDict()
         self._tickets = {}
         self.accepted = lambda: None
+        self.deadline = UNBOUNDED
         self._release_workflow = project.get("release_workflow")
         self._release_branches = tuple(dict.fromkeys(
             project[key] for key in ("staging_branch", "production_branch") if project.get(key)
         ))
 
-    def _page(self, path, *, demand=False, allow_missing=False, deadline=UNBOUNDED):
+    def _page(self, path, *, demand=False, allow_missing=False, deadline=None):
+        if deadline is None:
+            deadline = self.deadline
         pages = self._demand_pages if demand else self._pages
         tag, cached = pages.get(path, (None, None))
         if demand and path in pages:
@@ -46,7 +49,9 @@ class RepositoryReads:
         return reply.data
 
     def _rows(self, endpoint, *, key=None, latest=False, max_pages=None, per_page=100, demand=False,
-              deadline=UNBOUNDED, **parameters):
+              deadline=None, **parameters):
+        if deadline is None:
+            deadline = self.deadline
         page, rows = 1, []
         while True:
             path = f"{self._root}/{endpoint}?{urlencode(dict(per_page=per_page, page=page, **parameters))}"
@@ -54,11 +59,26 @@ class RepositoryReads:
             batch = data.get(key) if key is not None and isinstance(data, dict) else data
             if not isinstance(batch, list) or any(not isinstance(row, dict) for row in batch):
                 raise PollUnavailable(f"GitHub REST returned an invalid list for {endpoint}")
-            self.accepted()
+            if self._ready(endpoint, batch):
+                self.accepted()
             rows.extend(batch)
             if latest or len(batch) < per_page or page == max_pages:
                 return rows
             page += 1
+
+    def _ready(self, endpoint, rows):
+        if endpoint in ("issues", "pulls", "milestones"):
+            return all("number" in row for row in rows)
+        if endpoint == "branches":
+            return all(self._branch_row(row) for row in rows)
+        if endpoint == "actions/runs" or endpoint.endswith("/runs"):
+            return all("id" in row for row in rows)
+        return True
+
+    @staticmethod
+    def _branch_row(row):
+        commit = row.get("commit")
+        return "name" in row and isinstance(commit, dict) and "sha" in commit
 
     def issues(self):
         recent = self._rows("issues", latest=True, state="all", sort="updated", direction="desc")

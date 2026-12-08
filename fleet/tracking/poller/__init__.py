@@ -1,5 +1,3 @@
-"""Per-project scheduling and snapshots for GitHub reads."""
-
 from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -8,7 +6,7 @@ from threading import TIMEOUT_MAX, Lock, Thread
 from time import time
 
 from .cards import CardScan
-from .deadline import UNBOUNDED, DeadlineReached
+from .deadline import UNBOUNDED, Deadline, DeadlineReached
 from .details import CARD_FIELD, IssueDetails
 from .lookup import IssueLookup, issue_summary
 from .quota import PollUnavailable, Quota
@@ -98,8 +96,6 @@ class ProjectPoll:
 
 
 class Poller:
-    """Construct with loaded project configs and an authenticated transport."""
-
     def __init__(self, projects, transport, *, clock=time, hourly_limits=None, floor=250):
         self._clock = clock
         self._transport = transport
@@ -112,6 +108,11 @@ class Poller:
     def on_accepted_page(self, callback):
         for project in self._projects.values():
             project.reads.accepted = callback
+
+    def limit_reads(self, budget, clock):
+        deadline = UNBOUNDED if budget is None else Deadline(budget, clock=clock)
+        for project in self._projects.values():
+            project.reads.deadline = deadline
 
     def snapshot(self, repository):
         return self._projects[repository].snapshot(self._clock())
@@ -246,13 +247,11 @@ class Poller:
         }
 
     def poll(self, repository=None):
-        """Poll the due projects once, or select a single configured repository."""
         projects = self._projects.values() if repository is None else (self._projects[repository],)
         for project in projects:
             self._poll_project(project)
 
     def run(self, stop):
-        """Poll independently until the caller sets its threading.Event."""
         threads = [Thread(target=self._run_project, args=(name, project, stop))
                    for name, project in self._projects.items()]
         for thread in threads:

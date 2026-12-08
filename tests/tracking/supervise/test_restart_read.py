@@ -67,10 +67,48 @@ class HeldRepositoryGitHub(FlakyGitHub):
 
 
 class HeldOfflineGitHub(FlakyGitHub):
+    def __init__(self):
+        super().__init__()
+        self.again = Event()
+        self.deadline = None
+        self.budget = None
+
     def rest(self, path, etag, deadline=None):
         self.paths.append(path)
-        self.release.wait(30)
+        if self.deadline is None and deadline is not None:
+            self.deadline = deadline
+            self.budget = deadline.left()
+        if len(self.paths) == 1:
+            self.release.wait(30)
+        elif len(self.paths) == 6:
+            self.again.wait(30)
         raise OSError("timed out")
+
+
+class MalformedGitHub(FlakyGitHub):
+    up = True
+    source = None
+    _valid = {
+        "issues": [{"number": 1}],
+        "pulls": [{"number": 2}],
+        "branches": [{"name": "main", "commit": {"sha": "abc"}}],
+        "runs": {"workflow_runs": [{"id": 9}]},
+        "milestones": [{"number": 4}],
+    }
+
+    def rest(self, path, etag, deadline=None):
+        self.paths.append(path)
+        kind = next((name for name, marker in (
+            ("issues", "/issues?"), ("pulls", "/pulls?"), ("branches", "/branches?"),
+            ("runs", "/actions/runs?"), ("milestones", "/milestones?"),
+        ) if marker in path), None)
+        if kind == self.source:
+            return Response(200, {}, self._valid[kind])
+        if kind == "runs":
+            return Response(200, {}, {"workflow_runs": [{}]})
+        if kind:
+            return Response(200, {}, [{}])
+        return Response(200, {}, {"message": "unexpected"})
 
 
 class RejectingGitHub(FlakyGitHub):
@@ -87,6 +125,7 @@ class RejectingGitHub(FlakyGitHub):
 class FirstReadTest(RestartCase):
     def setUp(self):
         super().setUp()
+        self.enterContext(mock.patch.dict("os.environ", {"FLEET_API_TOKEN": ""}))
         self.accounts.record_check(f"serve_restart:{self.started}", {
             "checked_at": time(), "target": self.started, "outcome": "exiting", "error": None})
 
@@ -104,6 +143,9 @@ class FirstReadTest(RestartCase):
                 yield server
             finally:
                 github.release.set()
+                again = getattr(github, "again", None)
+                if again is not None:
+                    again.set()
                 server.shutdown()
                 self.assertEqual(worker.result(timeout=15), 0)
 
@@ -163,12 +205,44 @@ class FirstReadTest(RestartCase):
             self.reaches(lambda record: record["outcome"] == "started")
             self.assertIsNone(self.record()["error"])
 
-    def test_a_read_still_in_flight_is_not_counted_as_failed_attempts(self):
+    def test_an_in_flight_read_expires_once_and_retries_only_after_backoff(self):
         github = HeldOfflineGitHub()
-        with self.serving(github):
-            self.now += 3600
-            self.assert_no_more_reads(github, 1, 0)
+        with mock.patch("fleet.tracking.supervise.code.RETRY_FIRST", 30), self.serving(github) as server:
+            self.reaches(lambda record: len(github.paths) == 1)
+            self.assertGreater(github.budget, 0)
+            self.assertLessEqual(github.budget, serve_module.ATTEMPT_SECONDS)
+            with urlopen(f"http://127.0.0.1:{server.server_port}/api/status", timeout=5) as response:
+                self.assertEqual(json.load(response)["restart"]["attempts"], 0)
+            self.now += serve_module.ATTEMPT_SECONDS
+            self.reaches(lambda record: record["attempts"] == 1)
             self.assertEqual(self.record()["outcome"], "starting")
+            self.assertIn("first GitHub read", self.record()["error"])
+            self.assertTrue(github.deadline.expired)
+            with urlopen(f"http://127.0.0.1:{server.server_port}/api/status", timeout=5) as response:
+                self.assertEqual(json.load(response)["restart"]["attempts"], 1)
+            self.now += 3600
+            self.assert_no_more_reads(github, 1, 1)
+            self.assertLess(self.record()["retry_at"], self.now)
+            github.release.set()
+            self.reaches(lambda record: len(github.paths) == 6 and record["attempts"] == 1)
+            github.again.set()
+            self.reaches(lambda record: record["attempts"] == 2)
+            self.assertEqual(len(github.paths), 10)
+
+    def test_a_malformed_row_does_not_start_until_a_valid_page(self):
+        for source in ("issues", "pulls", "branches", "runs", "milestones"):
+            with self.subTest(source=source):
+                record_restart(self.accounts, self.started, "exiting")
+                github = MalformedGitHub()
+                with mock.patch("fleet.tracking.supervise.code.RETRY_FIRST", 30), self.serving(github):
+                    self.reaches(lambda record: record["attempts"] == 1)
+                    self.assertEqual(self.record()["outcome"], "starting")
+                    github.source = source
+                    self.now = self.record()["retry_at"]
+                    self.reaches(lambda record: record["outcome"] == "started")
+                    sleep(0.2)
+                    self.assertIsNone(self.record()["error"])
+                    self.assertNotIn("page=2", "".join(github.paths))
 
     def test_rejected_responses_do_not_count_as_started(self):
         github = RejectingGitHub()

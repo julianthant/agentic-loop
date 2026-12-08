@@ -26,6 +26,50 @@ class AcceptedPageTest(unittest.TestCase):
             return Response(200, {}, {"message": "unexpected"}) if path.startswith(prefix) else reply
         return rest
 
+    def test_a_malformed_row_is_not_accepted_until_a_valid_page(self):
+        cases = (
+            ("/issues?per_page=100&page=1&state=all", [{}], [{"number": 1}]),
+            ("/pulls?per_page=100&page=1&state=open", [{}], [{"number": 2}]),
+            ("/branches?", [{"name": "main"}], [{"name": "main", "commit": {"sha": "abc"}}]),
+            ("/actions/runs?", {"workflow_runs": [{}]}, {"workflow_runs": [{"id": 9}]}),
+            ("/milestones?", [{}], [{"number": 4}]),
+        )
+        for marker, broken, valid in cases:
+            with self.subTest(marker=marker):
+                seen = self.accepted_after(marker, broken, None)
+                self.assertEqual(seen, [])
+                seen = self.accepted_after(marker, broken, valid, fresh=False)
+                self.assertEqual([path for path in seen if marker in path], seen)
+                self.assertEqual(len(seen), 1)
+                self.assertNotIn("page=2", seen[0])
+
+    def accepted_after(self, marker, broken, valid, fresh=True):
+        if fresh:
+            self.setUp()
+        seen = []
+        self.poller.on_accepted_page(lambda: seen.append(self.github.rest_calls[-1][0]))
+        self.github.rest = self.scripted(marker, broken, valid)
+        if not fresh:
+            self.clock.now += 3
+        self.poller.poll()
+        self.assertFalse(any("page=2" in path for path, _ in self.github.rest_calls))
+        return seen
+
+    def scripted(self, marker, broken, valid):
+        github = self.github
+
+        def rest(path, etag, deadline=None):
+            github.rest_calls.append((path, etag))
+            if valid is not None and marker in path:
+                return Response(200, {}, valid)
+            if "/actions/runs?" in path:
+                return Response(200, {}, broken if isinstance(broken, dict) else {"workflow_runs": [{}]})
+            if any(part in path for part in ("/issues?", "/pulls?", "/branches?", "/milestones?")):
+                return Response(200, {}, broken if isinstance(broken, list) else [{}])
+            return Response(200, {}, {"message": "unexpected"})
+
+        return rest
+
     def test_a_failed_ticket_count_leaves_the_milestone_and_is_retried(self):
         path = "/repos/sample/first/milestones?per_page=100&page=1&state=all"
         self.github.serve(path, [{"number": 3, "title": "Cut"}], '"one"')

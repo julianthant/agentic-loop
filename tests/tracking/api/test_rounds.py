@@ -33,11 +33,13 @@ class RoundPayloadTest(TestCase):
         self.assertEqual(rounds("team/other"), [None, None])
 
         with open_project(tracking.project("team/project").database) as store:
-            store.open_question("msg", "dispatch")
+            store.open_lease(7, "coder", repository="team/project", stage="Coding",
+                             session=LeaseSession("next", "terminal-2", "local", "", "codex/model/high", "normal"))
+            store.open_question("msg", "next")
             store.settle_hold(7, store.begin_link(7, "msg"), True)
         asked = expected | {"asking": True, "hold": "question"}
         self.assertEqual(rounds("team/project"), [asked, asked])
         with open_project(tracking.project("team/project").database) as store:
-            store.question_delivered("msg", "dispatch")
+            store.question_delivered("msg", "next")
         answered = expected | {"hold": "question"}
         self.assertEqual(rounds("team/project"), [answered, answered])

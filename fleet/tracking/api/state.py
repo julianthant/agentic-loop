@@ -81,7 +81,10 @@ class Tracking:
 
     def rounds(self, repo):
         with open_project(self.project(repo).database) as store:
+            aliases = store.seat_aliases()
+            asking = {aliases[dispatch][0] for dispatch in store.waiting_dispatches() if dispatch in aliases}
             return {number: {field: getattr(row, field) for field in ROUND_FIELDS}
+                    | {"asking": number in asking, "hold": (store.hold(number) or {}).get("kind")}
                     for number, row in store.ticket_rounds(repo).items()}
 
     def issue(self, repo, number, *, comments=True, fresh=False):

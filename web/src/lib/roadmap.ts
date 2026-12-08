@@ -51,9 +51,18 @@ export function whoParts(l: Lease, now: number, coder = l) {
   return { top, items, ageIndex: items.indexOf(age), stale: now - l.updated_at > STALE_LEASE, route: l.session?.route ?? undefined }
 }
 
+const isMerged = (row: Row) => !!row.pull_request?.merged_at
+const hasWork = (row: Row) => row.leases.length > 0 || row.card?.status?.name === 'In Progress'
+const awaitsOperator = (row: Row) => {
+  const card = row.card?.stage?.name === 'Needs you'
+  return row.round ? !!row.round.asking || (card && row.round.hold !== 'question') : card
+}
+
 export function kindOf(row: Row): Kind {
-  if (row.card?.stage?.name === 'Needs you') return 'you'
-  if (row.leases.length || row.card?.status?.name === 'In Progress') return 'run'
+  if (isMerged(row) && (row.round || hasWork(row) || awaitsOperator(row))) return 'run'
+  if (awaitsOperator(row)) return 'you'
+  if (row.round) return row.round.blocked ? 'blk' : 'run'
+  if (hasWork(row)) return 'run'
   if (stageOf(row) === 'Held') return 'held'
   return (row.blocked_by ?? []).some(refOpen) ? 'blk' : 'ready'
 }
@@ -72,12 +81,14 @@ export function statusOf(row: Row) {
   const round = row.round
   const card = row.card?.stage?.name
   const step = row.card?.step?.text ?? null
+  if (isMerged(row)) return { label: 'Merged', step: null, counters: null, blocked: null }
   if (!round) return { label: card ?? KIND_LABEL[kindOf(row)], step, counters: null, blocked: null }
-  const you = card === 'Needs you'
+  const you = awaitsOperator(row)
   const coding = round.state === 'coding' && row.leases.some((l) => l.role === 'coder')
+  const answered = card === 'Needs you' || /^waiting on: operator/i.test(step ?? '')
   return {
-    label: you ? card : round.blocked ? 'Blocked' : ROUND_STAGES[round.state]?.[1] ?? round.state,
-    step: you || (coding && !round.blocked) ? step : null,
+    label: you ? KIND_LABEL.you : round.blocked ? 'Blocked' : ROUND_STAGES[round.state]?.[1] ?? round.state,
+    step: you || (coding && !round.blocked && !answered) ? step : null,
     counters: `CI ${round.ci_rounds}/${ROUND_LIMIT} · FIX ${round.fix_rounds}/${ROUND_LIMIT}`,
     blocked: round.blocked,
   }
@@ -89,10 +100,10 @@ export function trackOf(row: Row): Checkpoint[] | null {
   const pull = row.pull_request
   const round = row.round
   if (!isOpen(row) || (!card && !lease && !pull && !round)) return null
-  if (pull?.merged_at) return ['done', 'done', 'done', 'done']
+  if (isMerged(row)) return ['done', 'done', 'done', 'done']
   const stage = card && card !== 'Needs you' ? card : lease?.stage ?? null
   const at = (round && ROUND_STAGES[round.state]?.[0]) ?? (stage ? stepOf(stage) : pull ? 1 : 0)
-  const failed = card === 'Needs you' || !!round?.blocked || round?.state === 'ci_failed'
+  const failed = awaitsOperator(row) || !!round?.blocked || round?.state === 'ci_failed'
   return STAGES.map((_, i) => (i < at ? 'done' : i > at ? 'pending' : failed ? 'failed' : 'active'))
 }
 
@@ -195,7 +206,7 @@ export function build(rows: Row[], milestones: Milestone[], repo: string) {
   const open = tickets.filter(isOpen)
   const of = (k: Kind) => open.filter((t) => kindOf(t) === k)
   const step = (t: Row) => trackOf(t)?.findIndex((c) => c !== 'done') ?? -1
-  const now = open.filter((t) => kindOf(t) === 'run' || (kindOf(t) === 'you' && (t.leases.length > 0 || t.card?.status?.name === 'In Progress')))
+  const now = open.filter((t) => t.round || kindOf(t) === 'run' || (kindOf(t) === 'you' && hasWork(t)))
     .sort((a, b) => rank(kindOf(a)) - rank(kindOf(b)) || step(b) - step(a) || a.number - b.number)
   const sections = [...milestones.map((ms) => ({ name: ms.title, number: ms.number as number | null })), { name: 'No milestone', number: null }]
     .map((s) => ({ ...s, rows: now.filter((t) => msOf(t) === s.number) })).filter((s) => s.rows.length)

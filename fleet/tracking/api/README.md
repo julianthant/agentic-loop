@@ -19,7 +19,7 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | GET route | Response |
 | --- | --- |
 | `/api/projects` | Configured repositories, board numbers, workflow names and branch names |
-| `/api/issues?repo=…` | Issue sample with bodies, issue `type`, card, GitHub issue links, leases, linked pull request and `round` (the stored `state`, `ci_rounds`, `fix_rounds` and `blocked`, or `null` with no round row) |
+| `/api/issues?repo=…` | Issue sample with bodies, issue `type`, card, GitHub issue links, leases, linked pull request and `round` (the stored `state`, `ci_rounds`, `fix_rounds` and `blocked`, `asking` for an unanswered question and `hold` as `operator`, `question` or `null`; the whole field is `null` with no round row) |
 | `/api/issues?repo=…&number=…` | One issue sample with up to 1,000 comments fetched on demand |
 | `/api/issue-lookup?repo=…&number=…` | Issue number, title, state and closure timestamp |
 | `/api/issue-lookup?repo=…&title=…` | Same fields for an exact, case-sensitive title |

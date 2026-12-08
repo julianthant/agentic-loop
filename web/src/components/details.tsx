@@ -102,7 +102,7 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
       <div className="flex flex-wrap items-center gap-2">
         <StatusBadge kind={kind} />
         {fs && <span className="text-xs text-muted-foreground">{row.sub_issues.length ? `${fs.done}/${fs.tickets.length} tickets closed${fs.running ? ` · ${fs.running} in progress` : ''}` : 'Not split into tickets yet'}</span>}
-        {!fs && (row.round || row.card?.stage?.name) && <span className="text-xs text-muted-foreground">{status.label}</span>}
+        {!fs && (row.round || row.card?.stage?.name || row.pull_request?.merged_at) && <span className="text-xs text-muted-foreground">{status.label}</span>}
       </div>
       {!fs && <RoundNotes status={status} />}
       {!fs && trackOf(row) && <StageTrack row={row} />}
@@ -132,13 +132,16 @@ export function Square({ m, row, wave }: { m: Model; row: Row; wave: number }) {
 
 export function TicketButton({ m, row, note, label }: { m: Model; row: Row; note: string; label?: string }) {
   const kind = kindOf(row)
+  const status = row.round && isOpen(row) ? statusOf(row) : null
+  const round = [status?.counters, status?.blocked].filter(Boolean).join(', ')
   return (
     <li>
       <Pop side="left" trigger={
-        <button type="button" aria-label={`#${row.number} ${row.title}, ${KIND_LABEL[kind]}, ${note}`} className={rowButton}>
+        <button type="button" aria-label={[`#${row.number} ${row.title}`, KIND_LABEL[kind], note, round].filter(Boolean).join(', ')} className={rowButton}>
           <Mark kind={kind} />
           <span className="truncate text-[13px] font-medium">{label ?? row.title}</span>
           <span className="max-w-[min(40vw,11rem)] truncate text-xs text-muted-foreground">{note}</span>
+          {status && <span className="col-start-2 col-end-[-1] grid text-left"><RoundNotes status={{ ...status, step: null }} /></span>}
         </button>
       }><Details m={m} row={row} /></Pop>
     </li>

@@ -278,8 +278,7 @@ def reconcile_round(loop, project, state, watch_ci):
 
 def failed_jobs(tracking, repo, sha, run):
     lines = [run.get("html_url") or f"Actions run {run['id']}"]
-    seen = {None}
-    cursor = None
+    seen, cursor = {None}, None
     while True:
         report = tracking.ci_errors(repo, sha, cursor)
         for job in report["jobs"]:

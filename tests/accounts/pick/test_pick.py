@@ -40,7 +40,7 @@ class PickSeatTests(unittest.TestCase):
             )
             for role, kind, coder_route, expected in cases:
                 if tier == "top" and role == "coder":
-                    continue  # the top tier only advises: test_no_coder_starts_on_the_top_tier
+                    continue
                 with self.subTest(tier=tier, role=role, kind=kind):
                     result = pick_seat(
                         tier, kind, role, DEFAULT_TIERS, accounts, (), now=NOW,
@@ -205,7 +205,6 @@ class PickSeatTests(unittest.TestCase):
         self.assertIsNone(c2.account)
         self.assertEqual(c2.wait_reasons, (f"{ag_claude_opus}: no free sessions",))
 
-        # Gemini still has room when only Claude is at its cap; an unlisted family defaults to 0 sessions.
         self.assertEqual(choose(gemini_high, leases=[lease(3, c1)]).account, seat_account.key)
         unlisted = choose(ag_gpt, leases=())
         self.assertIsNone(unlisted.account)
@@ -270,7 +269,6 @@ class PickSeatTests(unittest.TestCase):
             (f"{gemini}: quota exhausted",),
         )
 
-        # Tie-breaking compares only the active windows of the route's model family.
         low_gemini_high_claude = AccountUsage(
             AccountKey("host", "antigravity", "ag-a"), True, None,
             (

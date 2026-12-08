@@ -1,4 +1,5 @@
 import unittest
+from datetime import UTC, datetime
 
 from fleet.loop.decide import Action
 from fleet.loop.run.seating import coders
@@ -63,6 +64,20 @@ class CoderSplitTest(LoopCase):
         self.assertIn("switch", [action["kind"] for action in actions])
         [start] = [action for action in actions if action["kind"] == "start"]
         self.assertEqual(start["state"], "started; coders codex 1, claude 0")
+
+    def test_a_restart_receipt_shows_the_fill_pace(self):
+        self.clock.now += 16 * 60
+        now = self.clock.now
+        weekly = UsageWindow("weekly", 10, now + 3 * 86400)
+        self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(now, ()),
+                                   AccountKey("pc", "claude", "acct-pc"): UsageReading(now, (weekly,))}, now=now)
+        self.tracking.rows = [row(2, status="In Progress")]
+        fill_by = datetime.fromtimestamp(now + 5 * 86400, UTC).date().isoformat()
+        self.loop.machine = BALANCED | {"limits": {"acct-pc": {"fill_weekly_by": fill_by}}}
+        self.check()
+        [state] = [action["state"] for action in self.check()["actions"]
+                   if action["kind"] == "restart" and action["state"].startswith("started")]
+        self.assertRegex(state, r"; filling claude weekly 10% of 57% pace$")
 
 
 class CoderSplitStateTest(unittest.TestCase):

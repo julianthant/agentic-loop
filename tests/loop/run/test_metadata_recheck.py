@@ -53,6 +53,7 @@ class MetadataRecheckTest(LandingCase):
             "data": {"attempt": attempt, "jobs": jobs}, "error": None}
 
     def live(self):
+        self.allow_resolution()
         path = self.project.root / "fleet.toml"
         first, rest = path.read_text(encoding="utf-8").split("\n", 1)
         path.write_text(f'{first}\nmetadata_source = "live"\n{rest}', encoding="utf-8")
@@ -273,7 +274,8 @@ class MetadataRecheckTest(LandingCase):
         self.assert_waiting("landing")
         self.runs(run(head, conclusion="success", number=103))
         self.assert_waiting("landing")
-        self.required = [check(bucket="pass", at=PASSED_AT)]
+        self.required = [check(bucket="pass", at=PASSED_AT, run=103)]
+        self.runs(landing(head, PASSED_AT, number=103))
         self.check()
         self.assertEqual(len(self.merges()), 1)
 

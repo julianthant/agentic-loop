@@ -272,7 +272,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
                      and (row["name"], row["bucket"]) != (rounds.METADATA_CHECK, "fail")]
             if not other:
                 if all(stale):
-                    recheck_metadata(loop, project, state, pulls, pull, sample, [job.get("id") for job in failed])
+                    recheck_metadata(loop, project, state, pulls, pull, {sample["id"]: sample}, [job.get("id") for job in failed])
                     raise LandingWait("waiting for a fresh PR metadata result on the landing head")
                 raise LandingWait("PR metadata failed on the landing head after the PR edit")
             retry_required_checks(store, state, project.base_branch, number, other)

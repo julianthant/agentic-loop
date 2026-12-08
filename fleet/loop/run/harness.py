@@ -6,7 +6,7 @@ from fleet.accounts.pick import account_limit
 from fleet.accounts.usage import hold_for_screen_quota, sign_in_refused, unreachable_lines
 from fleet.accounts.usage.sources import network_kind
 from fleet.loop.decide import DEAD_AGE, PROMPT_AGE
-from fleet.loop.decide.liveness import liveness_action
+from fleet.loop.decide.liveness import exited_after_handoff, liveness_action
 from fleet.loop.run.custody import GONE, recover_idle_replacement
 from fleet.orca.adapter import OrcaError
 from fleet.orca.harness import read_harness
@@ -21,10 +21,22 @@ HUNG_PROMPT = ("The loop interrupted your last tool call after its declared dead
 
 def observations(project, leases, orcas, down, accounts, clock):
     for lease in leases:
+        if lease.role == "coder" and lease.exited:
+            yield (("exited lease", project.repository, lease.issue, lease.session.dispatch),
+                   partial(settle_exited, project, lease))
         host = lease.session.host
         if host in orcas and host not in down:
             yield (("harness", project.repository, lease.issue, lease.role, lease.session.dispatch),
                    partial(observe, orcas[host], project, lease, accounts, clock))
+
+
+def settle_exited(project, lease):
+    with open_project(project.database) as store:
+        current = next((row for row in store.list_leases()
+                        if (row.issue, row.role, row.session) == (lease.issue, lease.role, lease.session)), None)
+        if current and exited_after_handoff(current, store.ticket_round(project.repository, lease.issue)):
+            store.delete_lease(lease.issue, lease.role, session=lease.session,
+                               log=("ended", "exited after its round was handed off"))
 
 
 def observe(orca, project, lease, accounts, clock):

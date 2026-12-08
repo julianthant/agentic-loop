@@ -1,11 +1,12 @@
 import { TriangleAlert } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { CustodyPanel } from './components/custody.tsx'
 import { Milestones, NowTable, RoadmapGrid } from './components/board.tsx'
 import { Heading, Mark, Panel, Tabs, cn } from './components/ui.tsx'
 import { remaining, strays, type Row } from './lib/model.ts'
 import { build, type Model } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
-import { decisions, span } from './lib/panels.ts'
+import { custodyLines, decisions, span } from './lib/panels.ts'
 import { CiPanel, LoopButton, LoopPanel, nextRead } from './panels.tsx'
 import { UsageButton } from './usage.tsx'
 
@@ -115,10 +116,13 @@ export default function App() {
       {repo && (
         <>
           <CiPanel runs={store.runs[repo]} info={info[repo]} error={errors.runs} />
+          <CustodyPanel repo={repo} lines={custodyLines(store.custody[repo], rows ?? [], now)} error={errors.custody} />
           {pending.length > 0 && (
             <Panel id="h-decisions" title="Needs a decision">
               <ul className="grid gap-1 text-sm">
-                {pending.map(({ row, step, key }) => <li key={key}>{link(row)} {row.title}{step && <span className="ml-2 text-you">{step}</span>}</li>)}
+                {pending.map(({ row, step, key }) => (
+                  <li key={key} className="min-w-0 break-words">{link(row)} {row.title}<p className="line-clamp-2 text-you" title={step}>{step}</p></li>
+                ))}
               </ul>
             </Panel>
           )}

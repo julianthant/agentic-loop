@@ -19,7 +19,7 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | GET route | Response |
 | --- | --- |
 | `/api/projects` | Configured repositories, board numbers, workflow names and branch names |
-| `/api/issues?repo=…` | Issue sample with bodies, issue `type`, card, GitHub issue links, leases, linked pull request and `round` (the stored `state`, `ci_rounds`, `fix_rounds` and `blocked`, `asking` for an unanswered question and `hold` as `operator`, `question` or `null`; the whole field is `null` with no round row) |
+| `/api/issues?repo=…` | Issue sample with bodies, issue `type`, card, GitHub issue links, leases, linked pull request and `round` (the stored `state`, `ci_rounds`, `fix_rounds` and `blocked`, `asking` for an unanswered question and `hold` as `operator`, `question` or `null`; the whole field is `null` with no round row), and `waiting` (unanswered `questions` of live leases as `id` and `text`, and `question_hold` for a question-linked hold; `null` with neither). The page's **Needs a decision** panel lists these questions, operator holds and loop flags, and never takes its text from the card Step |
 | `/api/issues?repo=…&number=…` | One issue sample with up to 1,000 comments fetched on demand |
 | `/api/issue-lookup?repo=…&number=…` | Issue number, title, state and closure timestamp |
 | `/api/issue-lookup?repo=…&title=…` | Same fields for an exact, case-sensitive title |
@@ -36,8 +36,8 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/runner?repo=…&state=1` | Runner reservation and last recorded SHA |
 | `/api/runner?repo=…&sha=…&log=1` | `runs`, the recorded [full-suite runs](../../../docs/rounds.md#full-suite-runner), newest first, optionally only those of a SHA prefix. With `log=1`, the newest match as `run` and its `log` text or `null` |
 | `/api/leases?repo=…` | Lease rows with session (dispatch, terminal, host, account, route, tier), stage, age and restart count. Optionally filter by `number` |
-| `/api/status` | GitHub budgets, next poll time by project and source ages, staleness and errors |
-| `/api/loop` | Loop check request and latest result |
+| `/api/status` | GitHub budgets, next poll time by project and source ages, staleness and errors, and `code` (`started`, `head`, `stale`) with `stale_code: true` when the checkout moved past the commit serve started from. A managed restart includes a `restart` receipt with its target commit, outcome and any startup error |
+| `/api/loop` | Loop check request and latest result, plus `code` and `stale_code` for the commit the loop started from. A launchd-started serve that is stale and idle exits so launchd restarts it |
 | `/api/accounts` | The last usage reading a pick took: per-account windows, Orca `observed_at`, Fleet's verdict and `last_checked_at` |
 | `/api/events` | Server-sent change events |
 | `/api/events?repo=…&since=…&limit=…` | The project's session events after the `since` ID, oldest first, at most `limit` (default 100, at most 1,000). With `limit` alone, the newest events, still oldest first |

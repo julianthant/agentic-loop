@@ -285,19 +285,12 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(len(keys), 3)
         for key in keys:
             self.assertRegex(key, uuid)
-    def test_find_tab_reads_tab_titles_and_needs_exactly_one(self):
-        def layouts(*titles):
-            tabs = [{"title": title, "panes": {"type": "split", "children": [
-                {"type": "terminal", "handle": f"term_{index}", "title": "shell title"}]}}
-                for index, title in enumerate(titles)]
-            return ok({"terminals": [], "visualLayouts": [{"root": {"type": "group", "tabs": tabs}}]})
-        runner = Runner(layouts("other", "orchestrator"))
-        self.assertEqual(Orca(runner).find_tab("orchestrator"), "term_1")
-        self.assertEqual(runner.calls[0][2:], ["list", "--limit", "1000", "--include-visual-layouts", "--json"])
-        self.assertIsNone(Orca(Runner(layouts("orchestrator", "orchestrator"))).find_tab("orchestrator"))
-        self.assertIsNone(Orca(Runner(layouts("other"))).find_tab("orchestrator"))
-        with self.assertRaises(OrcaError):
-            Orca(Runner(ok({"truncated": True}))).find_tab("orchestrator")
+    def test_terminal_liveness_is_checked_by_handle(self):
+        live = Runner(ok({"terminal": {"connected": True, "title": "Current turn"}}))
+        self.assertTrue(Orca(live).terminal_alive("term_operator"))
+        self.assertEqual(live.calls[0][1:], ["terminal", "show", "--terminal", "term_operator", "--json"])
+        gone = Runner(ok({"terminal": {"connected": False}}))
+        self.assertFalse(Orca(gone).terminal_alive("term_operator"))
 
     def test_ping_uses_a_short_timeout(self):
         timeouts = []
@@ -327,7 +320,6 @@ class WorktreeTest(unittest.TestCase):
     def test_a_missing_worktree_is_created_once_from_base(self):
         runner = Runner(fail("selector_not_found"), ok({}), ok({"worktree": {"path": "/wt/a"}}))
         self.assertEqual(self.ensure(runner), "/wt/a")
-        # Orca refuses a retry request it never issued, so a first create carries none.
         self.assertEqual(runner.calls[1], [*CREATE, "--json"])
 
     def test_a_create_with_an_unknown_outcome_is_joined_by_the_request_orca_named(self):

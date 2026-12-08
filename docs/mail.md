@@ -5,7 +5,7 @@ batch and sorts each message by type:
 
 | Mail | Pile | What the loop does |
 | --- | --- | --- |
-| `question` | forward | Lists it under "Needs a decision" and re-sends it to the tab titled `orchestrator`. |
+| `question` or `escalation` | forward | Lists it under "Needs a decision" and sends it to the registered orchestrator terminal. |
 | `worker_done` with outcome `failed` | forward | The same. |
 | A message in the thread of one of the loop's forwards | answer | Replies to the original message with the answer, then removes the item from the list. |
 | Anything else | drop | Writes one log line and drops it. |
@@ -18,6 +18,13 @@ restart its count, post a trusted `Ruling:` comment on the issue with exactly `R
 line two. The next three FIX verdicts on that tier open a new decision and send a new notification.
 For no-commit and after-advice flags, a trusted `Ruling:`, a coder escalation or a new pushed commit
 still resets the flag.
+
+From an existing orchestrator session, run `fleet handoff --register-orchestrator` once.
+`fleet handoff --orchestrator --file <handoff>` registers the successor before closing the old
+tab. Mail follows the registered handle when the tab is renamed. When the registration is
+missing or the terminal is gone, `GET /api/loop` reports `no orchestrator registered` in
+`orchestrator_status`. The loop logs each waiting item once and keeps it for the next registered
+session. After ten minutes without a forward, the existing question entry names the asker.
 
 When the checkout is behind and hits the same pull blocker twice in a row, the loop forwards one pull
 decision for the project to the orchestrator. The loop ignores replies to that item and clears it after
@@ -73,8 +80,12 @@ relayed, the worker received the answer, and the list was empty again.
 - Orca auto-answers a worker's question with "Your coordinator stopped without answering your
   question … If an answer comes later, it still reaches you" when the coordinator's tab runs no
   agent, as the loop's tab does. A worker that keeps waiting gets the relayed answer later; a
-  worker that acts on the auto-answer may finish first. Then the relay fails with
-  `dispatch_inactive`, and the loop logs it and removes the item.
+  worker that acts on the auto-answer may finish first. If the threaded reply fails with
+  `dispatch_inactive` or `consumer_fenced`, the loop logs it and saves the answer for the
+  replacement session.
+- When a leased send returns `consumer_fenced`, Fleet reads the lease again and retries once
+  if the dispatch or terminal changed. If the late answer still cannot be sent, it stays saved
+  for the replacement.
 - `--retry-request` takes only a UUID. A UUID chosen by the client is accepted on first use and
   replays the first request on repeats, so the loop derives one from a stable key
   (`uuid5` of `fleet:mail:forward:<message id>:<orchestrator terminal>` or

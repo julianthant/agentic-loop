@@ -124,7 +124,7 @@ class HandoffTest(unittest.TestCase):
         def read_head(*_args):
             workers = self.live_workers()
             if not workers:
-                return "2" * 40  # The incumbent committed while stopping.
+                return "2" * 40
             return "1" * 40 if workers[0]["dispatchId"] == first.session.dispatch else "3" * 40
 
         def lose_first_reply(**fields):
@@ -382,19 +382,6 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("does not hold", err)
         self.assertEqual(len(self.orca.workers), 1)
-
-    def test_orchestrator_handoff_opens_a_tab_on_the_orchestrator_model_then_closes_the_old_one(self):
-        closed = []
-        self.orca.call = lambda *args: closed.append(args) or {}
-        path = self.root.parent / "orchestrator.md"
-        path.write_text("state\n", encoding="utf-8")
-        code, _, err = self.fleet("handoff", "--orchestrator", "--file", str(path), "--from", "term_old")
-        self.assertEqual((code, err), (0, ""))
-        [(_, opened)] = [call for call in self.orca.calls if call[0] == "open_terminal"]
-        self.assertEqual(opened["title"], "orchestrator")
-        self.assertTrue(opened["command"].startswith("claude --model opus --effort medium "))
-        self.assertIn(str(path.resolve()), opened["command"])
-        self.assertEqual(closed, [("terminal", "close", "--terminal", "term_old", "--tab")])
 
     def accounts_store(self):
         return AccountsStore(self.root.parent / "config" / "accounts.sqlite3")

@@ -1,5 +1,3 @@
-"""fleet handoff: a session hands its ticket, or the orchestrator its tab, to a new session."""
-
 import os
 import shlex
 from pathlib import Path
@@ -10,6 +8,7 @@ from fleet.accounts.usage import check_accounts
 from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
+from fleet.loop.mail.registration import register
 from fleet.loop.run.actions import AccountHeld, Seat, launch_with_base, saved_seat, seat_full, worktree_head
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
@@ -18,12 +17,15 @@ from fleet.loop.run.seating import seatable
 from fleet.orca.worker_environment import lease_environment
 from fleet.store import open_project, record_session_base
 from fleet.store.authors import reviewer_exclusions
+from fleet.store.events import by_hand
 
 
 def add_parser(verbs):
     parser = verbs.add_parser("handoff", help="hand this session's ticket or the orchestrator to a new session")
-    parser.add_argument("--file", type=Path, required=True, help="the handoff this session wrote")
-    parser.add_argument("--orchestrator", action="store_true", help="hand off the orchestrator")
+    parser.add_argument("--file", type=Path, help="the handoff this session wrote")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--orchestrator", action="store_true", help="hand off the orchestrator")
+    mode.add_argument("--register-orchestrator", action="store_true", help="register this session for orchestrator mail")
     parser.add_argument("--issue", type=_issue_number, default=os.environ.get("FLEET_ISSUE") or None)
     parser.add_argument("--role", type=_role, default=os.environ.get("FLEET_ROLE") or None)
     parser.add_argument("--dispatch", default=os.environ.get("FLEET_DISPATCH_ID") or None,
@@ -36,6 +38,13 @@ def add_parser(verbs):
 
 
 def run(args, c):
+    if args.register_orchestrator:
+        if not args.terminal or not c.orca().terminal_alive(args.terminal):
+            raise Refused("use a live orchestrator terminal via ORCA_TERMINAL_HANDLE or --from")
+        register(c.accounts, args.terminal)
+        return {"role": "orchestrator", "terminal": args.terminal}
+    if args.file is None:
+        raise Refused("a handoff needs --file")
     handoff = args.file.read_text(encoding="utf-8")
     if args.orchestrator:
         return orchestrator(c, args.file.resolve(), args.terminal)
@@ -46,7 +55,6 @@ def run(args, c):
 
 
 def ticket(c, number, role, dispatch, handoff):
-    """Move the lease to a successor. With no seat, keep the incumbent running."""
     _, info = find_ticket(c, number)
     with open_project(c.project.database) as store:
         leases = {lease.role: lease for lease in store.list_leases() if lease.issue == number}
@@ -100,7 +108,7 @@ def ticket(c, number, role, dispatch, handoff):
     with open_project(c.project.database) as store:
         store.replace_session(number, role, session, previously=old, spawned_by=spawned_by,
                               same_model_fallback=role == "reviewer" and session.route.split("/")[1] in excluded_models,
-                              log=("handed_off", f"from {old.route} on {old.account}"))
+                              log=by_hand("handed_off", f"from {old.route} on {old.account}"))
         store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)
         record_session_base(store, number, session.dispatch, base)
     if role == "coder":
@@ -112,7 +120,7 @@ def ticket(c, number, role, dispatch, handoff):
 
 
 def successor_seat(c, lease, kind, excluded_models, *, departing=True):
-    check_accounts(c.accounts, c.machine)  # the pick uses Orca's usage as of now
+    check_accounts(c.accounts, c.machine)
     now = time()
     with open_project(c.project.database) as store:
         seats = [other for other in store.list_leases()
@@ -136,7 +144,6 @@ def successor_brief(project, info, lease, path):
 
 
 def orchestrator(c, path, old_terminal):
-    """Open the successor in a tab titled orchestrator with the handoff prompt, then close this session's tab."""
     if not old_terminal:
         raise Refused("no session terminal; set ORCA_TERMINAL_HANDLE or pass --from")
     agent, model, effort = c.machine["roles"]["orchestrator"].split("/")
@@ -147,8 +154,8 @@ def orchestrator(c, path, old_terminal):
     if agent not in flags:
         raise Refused(f"the orchestrator route's agent {agent!r} has no launch command")
     orca = c.orca()
-    # shortcut: no request key on a plain terminal, so a rerun after the close failed opens a second tab.
     handle = orca.open_terminal(worktree=c.project.hosts[c.host], title="orchestrator",
                                 command=shlex.join([agent, *flags[agent], prompt]))
+    register(c.accounts, handle)
     orca.call("terminal", "close", "--terminal", old_terminal, "--tab")
     return {"role": "orchestrator", "route": c.machine["roles"]["orchestrator"], "terminal": handle}

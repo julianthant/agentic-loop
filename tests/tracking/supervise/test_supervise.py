@@ -1,10 +1,11 @@
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from fleet.orca.fake import FakeOrca
 from fleet.store.accounts import AccountsStore
-from fleet.tracking.supervise import Supervisor
+from fleet.tracking.supervise import LOOP_DOWN_AFTER, Supervisor
 
 REPO = "example-org/example-app"
 PROJECTS = [{"repository": REPO, "staging_branch": "staging", "production_branch": "main"}]
@@ -19,8 +20,6 @@ class Clock:
 
 
 class Orca(FakeOrca):
-    """The fake adapter plus the terminal list the supervisor reads through call()."""
-
     def call(self, *args, timeout=None):
         self.record("call", args=args)
         return {"terminals": [{"handle": handle, "title": title} for handle, title in self.titles.items()]}
@@ -66,6 +65,12 @@ class SupervisorCase(unittest.TestCase):
 
 
 class LoopTabTest(SupervisorCase):
+    def test_loop_outage_threshold_matches_the_page(self):
+        ui = Path(__file__).resolve().parents[3] / "web/src/lib/panels.ts"
+        match = re.search(r"^export const LOOP_DOWN_AFTER = (\d+)$", ui.read_text(), re.MULTILINE)
+        self.assertIsNotNone(match)
+        self.assertEqual(int(match[1]), LOOP_DOWN_AFTER)
+
     def test_no_reopen_while_checks_are_fresh(self):
         for _ in range(20):
             self.loop_checked(self.clock.now)
@@ -74,13 +79,13 @@ class LoopTabTest(SupervisorCase):
 
     def test_one_reopen_per_outage(self):
         self.loop_checked(self.clock.now)
-        for _ in range(30):  # 300 s without a check: one outage
+        for _ in range(30):
             self.tick()
         self.assertEqual(self.calls("open_terminal"), [
             {"worktree": "/checkouts/app", "title": "fleet loop", "command": "fleet loop /checkouts/app"}])
         self.assertEqual(self.accounts.check_state("loop_tab")["result"]["outage"], 1000.0)
 
-        self.loop_checked(self.clock.now)  # the reopened loop checks, then dies again
+        self.loop_checked(self.clock.now)
         for _ in range(30):
             self.tick()
         self.assertEqual(len(self.calls("open_terminal")), 2)
@@ -109,10 +114,10 @@ class LoopTabTest(SupervisorCase):
         self.assertEqual(self.accounts.check_state("loop_tab")["result"]["terminal"], "term_plain_1")
 
     def test_a_retried_open_never_adopts_an_earlier_outage_tab(self):
-        self.tick()  # the first outage opens term_plain_1; its loop checks, then dies and leaves the tab
+        self.tick()
         self.loop_checked(self.clock.now)
         self.orca.fail_next("open_terminal")
-        self.tick(200)  # the second outage's open fails
+        self.tick(200)
         self.tick()
         self.assertEqual(len(self.calls("open_terminal")), 3)
         self.assertEqual(self.accounts.check_state("loop_tab")["result"]["terminal"], "term_plain_2")
@@ -139,7 +144,7 @@ class LoopTabTest(SupervisorCase):
 class ReleaseWakeTest(SupervisorCase):
     def setUp(self):
         super().setUp()
-        self.loop_checked(10**9)  # keep the loop fresh so only wakes are sent
+        self.loop_checked(10**9)
         self.orca.titles["term_orch"] = "orchestrator"
 
     def wakes(self):
@@ -200,7 +205,7 @@ class ReleaseWakeTest(SupervisorCase):
         self.tick()
         self.tick()
         self.tick()
-        self.assertEqual(len(self.wakes()), 2)  # the failed attempt and one delivered wake
+        self.assertEqual(len(self.wakes()), 2)
 
 
 class IsolationTest(SupervisorCase):

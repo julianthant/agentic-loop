@@ -1,4 +1,4 @@
-import { awaitsOperator, type Row } from './model.ts'
+import { isMerged, isOpen, type Row } from './model.ts'
 
 export type LoopAction = { repository: string; issue: number; role: string; kind: string; state: string; tier?: string; account?: string }
 export type OverThreshold = { agent: string; account: string; reason: string }
@@ -22,6 +22,8 @@ export type Mail = {
   message_id: string; kind: string; sender: string; subject: string; body: string
   received_at: number; forward_id: string | null; answer: string | null
 }
+export type CustodyEntry = { issue: number; since: number }
+export type CustodyResource = { resource: string; host: string | null; retired: boolean; holder: CustodyEntry | null; queue: CustodyEntry[] }
 export type Status = { next_poll_at?: Record<string, number | null> }
 
 export const LOOP_DOWN_AFTER = 120
@@ -57,13 +59,19 @@ export function redRuns(runs: Run[], info: ProjectInfo | undefined) {
   })
 }
 
+const landingFlag = (row: Row, flag: Backstop) => flag.condition === 'landing-round' || !!row.round?.state.startsWith('landing')
+
 export const decisions = (rows: Row[], flags: Backstop[] = []) =>
-  rows.filter((row) => row.state === 'open').flatMap((row) => [
-    ...(awaitsOperator(row) ? [{ row, step: row.card?.step?.text ?? null, key: `${row.number}:card` }] : []),
-    ...flags.filter((flag) => flag.issue === row.number).map((flag) => ({
-      row, step: flag.reason, key: `${row.number}:${flag.tier}:${flag.condition}`,
-    })),
-  ])
+  rows.filter(isOpen).flatMap((row) => {
+    const item = (key: string, kind: string, text?: string | null) => ({ row, key: `${row.number}:${key}`, step: text?.trim() || kind })
+    const operatorHold = !isMerged(row) && row.card?.stage?.name === 'Needs you' && !row.waiting?.question_hold
+    return [
+      ...(row.waiting?.questions ?? []).map((q) => item(q.id, 'Unanswered question', q.text)),
+      ...(operatorHold ? [item('hold', 'Operator hold')] : []),
+      ...flags.filter((flag) => flag.issue === row.number).map((flag) =>
+        item(`${flag.tier}:${flag.condition}`, landingFlag(row, flag) ? 'Merge needs a person' : 'Loop flag', flag.reason)),
+    ]
+  })
 export const mailDecisions = (mail: Mail[] | null) => (mail ?? []).filter((m) => m.answer == null)
 
 export const loopMeta = (loop: LoopState | null, now: number) =>
@@ -112,3 +120,15 @@ export function byAgent(usage: Usage[], now: number) {
     return { agent, accounts: sorted, used: usedOf(best), reset: resets.length ? Math.min(...resets) : null }
   }).sort((a, b) => b.used - a.used)
 }
+
+export const HOLD_LIMIT = 2 * 3600
+
+export const custodyLines = (resources: CustodyResource[] | undefined, rows: Row[], now: number) =>
+  (resources ?? []).map((r) => {
+    const named = (entry: CustodyEntry) => ({ issue: entry.issue, title: rows.find((row) => row.number === entry.issue)?.title ?? null })
+    return {
+      resource: r.resource, host: r.host, retired: r.retired,
+      holder: r.holder && { ...named(r.holder), held: span(now - r.holder.since), over: now - r.holder.since > HOLD_LIMIT },
+      queue: r.queue.map(named),
+    }
+  })

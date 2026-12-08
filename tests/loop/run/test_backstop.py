@@ -4,10 +4,59 @@ from threading import Event
 from time import monotonic, sleep
 from unittest.mock import patch
 
+from fleet.loop.mail.registration import register
 from fleet.loop.decide import PROMPT_AGE
 from fleet.loop.run.backstop import PROGRESS_PROMPT, STUCK_SECONDS
 from fleet.store import DecisionsStore, LeaseSession, open_project
 from tests.loop.run.support import LoopCase, REPO, ROUTE, row
+
+from .test_rounds import RoundCase
+
+
+class IdleRoundBackstopTest(RoundCase):
+    def idle_review(self):
+        self.push()
+        with open_project(self.project.database, clock=self.clock) as store:
+            self.assertTrue(store.settle_round_ci(store.ticket_round(REPO, 1), "reviewing"))
+        self.clock.now += 900
+
+    def test_idle_flag_appears_after_fifteen_minutes_and_repeats_as_one_decision(self):
+        self.idle_review()
+        decisions = DecisionsStore(self.accounts.path)
+        self.assertEqual(self.check()["decisions"], [])
+        self.clock.now += 1
+        self.assertEqual([flag["reason"] for flag in self.check()["decisions"]],
+                         ["idle round: reviewing for 15 min"])
+        [decision] = decisions.list_decisions()
+        self.clock.now += 60
+        self.check()
+        self.assertEqual(decisions.list_decisions(), [decision])
+        self.open_lease(age=0)
+        self.check()
+        self.assertEqual(decisions.list_decisions(), [])
+
+    def test_idle_flag_clears_when_round_moves_to_task_ci(self):
+        self.idle_review()
+        self.clock.now += 60
+        decisions = DecisionsStore(self.accounts.path)
+        self.check()
+        self.assertEqual(len(decisions.list_decisions()), 1)
+        self.open_lease(age=0)
+        self.push(sha="2" * 40)
+        self.check()
+        self.assertEqual(decisions.list_decisions(), [])
+
+    def test_an_open_dependency_suppresses_the_idle_flag(self):
+        self.idle_review()
+        self.tracking.rows[0]["blocked_by"] = [{"number": 2, "state": "OPEN"}]
+        self.clock.now += 60
+        self.assertEqual(self.check()["decisions"], [])
+
+    def test_an_operator_wait_keeps_its_existing_flag(self):
+        reason = "Waiting on: operator to select the correct base"
+        self.assertEqual(self.invoke("--blocked", reason)[0], 0)
+        self.clock.now = self.ticket().updated_at + 961
+        self.assertEqual([flag["reason"] for flag in self.check()["decisions"]], [reason])
 
 
 class BackstopTest(LoopCase):
@@ -66,7 +115,8 @@ class BackstopTest(LoopCase):
 
     def test_a_fix_ruling_clears_the_decision_and_the_next_three_fixes_raise_it_again(self):
         self.start()
-        self.orcas["mac"].titles["operator-pane"] = "orchestrator"
+        self.orcas["mac"].titles["operator-pane"] = "Operator session"
+        register(self.accounts, "operator-pane")
         decisions = DecisionsStore(self.accounts.path)
         for sha in "abc":
             self.fix(sha, "normal")
@@ -103,7 +153,8 @@ class BackstopTest(LoopCase):
 
     def test_a_ruling_and_another_round_between_checks_refresh_the_listed_decision(self):
         self.start()
-        self.orcas["mac"].titles["operator-pane"] = "orchestrator"
+        self.orcas["mac"].titles["operator-pane"] = "Operator session"
+        register(self.accounts, "operator-pane")
         decisions = DecisionsStore(self.accounts.path)
         for sha in "abc":
             self.fix(sha, "normal")
@@ -135,7 +186,8 @@ class BackstopTest(LoopCase):
 
     def test_three_hours_without_commit_flag_once_and_clear_on_commit(self):
         self.start()
-        self.orcas["mac"].titles["operator-pane"] = "orchestrator"
+        self.orcas["mac"].titles["operator-pane"] = "Operator session"
+        register(self.accounts, "operator-pane")
         self.assertEqual(self.flags(), [])
         self.clock.now += STUCK_SECONDS
         self.assertEqual(self.flags(), [])
@@ -251,7 +303,8 @@ class BackstopTest(LoopCase):
 
     def test_hard_coder_stays_on_hard_and_flags_two_post_diagnosis_fixes(self):
         self.start("hard")
-        self.orcas["mac"].titles["operator-pane"] = "orchestrator"
+        self.orcas["mac"].titles["operator-pane"] = "Operator session"
+        register(self.accounts, "operator-pane")
         self.comment("Escalation 1: tests keep failing")
         self.fix("a", "hard")
         self.comment("Diagnosis: round 1\nTier: top\n\nCause.")

@@ -128,16 +128,13 @@ class FakeOrca:
 
     def mail_receipt(self, request):
         self.record("mail_receipt", request=request)
-        return {"state": "completed", "method": "orchestration.send"} if request in self.sent else {"state": "absent"}
+        if request not in self.sent:
+            return {"state": "absent"}
+        return {"state": "completed", "method": "orchestration.send", "receipt": {"messageId": self.sent[request]}}
 
     def reply(self, message_id, body, *, request):
         self.record("reply", message_id=message_id, body=body, request=request)
         return {"messageId": self.sent.setdefault(request, f"msg_sent_{len(self.sent) + 1}")}
-
-    def find_tab(self, title):
-        self.record("find_tab", title=title)
-        handles = [handle for handle, name in self.titles.items() if name == title]
-        return handles[0] if len(handles) == 1 else None
 
     def ping(self, timeout=10):
         self.record("ping", timeout=timeout)
@@ -146,6 +143,10 @@ class FakeOrca:
     def terminal_output(self, argv, timeout):
         self.record("terminal_output", argv=argv, timeout=timeout)
         return self.terminal_replies.pop(0)
+
+    def terminal_alive(self, terminal):
+        self.record("terminal_alive", terminal=terminal)
+        return terminal in self.titles
 
     def ensure_worktree(self, *, repo, branch, base, on_create=None, on_receipt=None):
         self.record("ensure_worktree", repo=repo, branch=branch, base=base)

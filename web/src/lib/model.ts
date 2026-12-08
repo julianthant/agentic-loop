@@ -1,4 +1,4 @@
-import { mergeEvents, type AccountsState, type LoopState, type Mail, type Run, type SessionEvent, type Status } from './panels.ts'
+import { mergeEvents, type AccountsState, type CustodyResource, type LoopState, type Mail, type Run, type SessionEvent, type Status } from './panels.ts'
 export type Ref = { number: number; state: string; repository?: { nameWithOwner: string } }
 export type Session = { host?: string | null; route?: string | null; account?: string | null }
 export type Harness = {
@@ -10,11 +10,12 @@ export type Lease = { role: string; stage: string; restarts: number; escalations
 export type Pull = { number: number; title?: string; html_url?: string; url?: string; draft?: boolean; merged_at?: string | null; state?: string }
 export type Card = { status?: { name: string } | null; stage?: { name: string } | null; step?: { text: string } | null } | null
 export type Round = { state: string; ci_rounds: number; fix_rounds: number; blocked: string | null; asking?: boolean; hold?: 'operator' | 'question' | null }
+export type Waiting = { questions: { id: string; text: string | null }[]; question_hold: boolean }
 export type Row = {
   number: number; title: string; state: 'open' | 'closed'; html_url?: string
   milestone: { number: number; title: string } | null
   parent: Ref | null; sub_issues: Ref[]; card: Card; leases: Lease[]; labels?: { name: string }[]
-  type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string; round?: Round | null
+  type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string; round?: Round | null; waiting?: Waiting | null
 }
 export type Milestone = { number: number; title: string; open_issues: number; closed_issues: number; tickets?: { open: number; closed: number } }
 export type TestSlots = {
@@ -22,12 +23,12 @@ export type TestSlots = {
 }
 export type Store = {
   issues: Record<string, Row[]>; milestones: Record<string, Milestone[]>; runs: Record<string, Run[]>
-  events: Record<string, SessionEvent[]>
+  events: Record<string, SessionEvent[]>; custody: Record<string, CustodyResource[]>
   loop: LoopState | null; accounts: AccountsState | null; status: Status | null; decisions: Mail[] | null; testSlots: TestSlots | null
 }
 export type Ticket = { row: Row; stage: string; step: string | null; lease: { role: string; age: number; restarts: number } | null }
 
-export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, events: {}, loop: null, accounts: null, status: null, decisions: null, testSlots: null }
+export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, events: {}, custody: {}, loop: null, accounts: null, status: null, decisions: null, testSlots: null }
 const byNumber = (a: { number: number }, b: { number: number }) => a.number - b.number
 const toList = (data: unknown): Milestone[] => Object.values((data ?? {}) as Record<string, Milestone>).sort(byNumber)
 
@@ -40,6 +41,10 @@ export function apply(store: Store, name: string, repo: string | null, data: unk
   if ((name === 'events' || name === 'event') && repo && data) {
     const incoming = (Array.isArray(data) ? data : [data]) as SessionEvent[]
     return { ...store, events: { ...store.events, [repo]: mergeEvents(store.events[repo] ?? [], incoming) } }
+  }
+  if (name === 'custody' && repo && data) {
+    const resources = (data as { resources?: unknown }).resources
+    if (Array.isArray(resources)) return { ...store, custody: { ...store.custody, [repo]: resources as CustodyResource[] } }
   }
   if (name === 'status' && data) return { ...store, status: data as Status }
   if (name === 'test-slots' && data) return { ...store, testSlots: data as TestSlots }

@@ -5,6 +5,8 @@ from time import time
 
 from fleet.config.machine import WSL_HOST
 from fleet.github.cards import CARD_FIELDS, CardFieldError
+from fleet.loop.mail import overdue_question
+from fleet.loop.mail.registration import NO_ORCHESTRATOR, registration
 from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.events import PAGE_LIMIT, ProjectEvents
@@ -15,6 +17,14 @@ from .events import Events
 
 
 ROUND_FIELDS = ("state", "ci_rounds", "fix_rounds", "blocked")
+
+
+def question_text(decision, now):
+    if decision is None:
+        return None
+    if overdue := overdue_question(decision, now):
+        return f"{overdue}. {decision.body}"
+    return decision.body
 
 
 class APIError(Exception):
@@ -87,6 +97,25 @@ class Tracking:
                     | {"asking": number in asking, "hold": (store.hold(number) or {}).get("kind")}
                     for number, row in store.ticket_rounds(repo).items()}
 
+    def waiting(self, repo):
+        try:
+            mail = {} if self.decisions is None else {row.message_id: row for row in self.decisions.list_decisions()}
+        except AccountsStoreError:
+            mail = {}
+        with open_project(self.project(repo).database) as store:
+            held = store.question_holds()
+            asked = {}
+            for lease in store.list_leases():
+                asked.setdefault(lease.issue, set()).update(store.question_ids(lease)[1])
+        waiting, now = {}, time()
+        for number in held.keys() | asked.keys():
+            questions = [{"id": question, "text": question_text(mail.get(question), now)}
+                         for question in sorted(asked.get(number, ()))
+                         if question not in mail or mail[question].answer is None]
+            if questions or number in held:
+                waiting[number] = {"questions": questions, "question_hold": number in held}
+        return waiting
+
     def issue(self, repo, number, *, comments=True, fresh=False):
         self.project(repo)
         sources = self.poller.snapshot(repo)
@@ -102,7 +131,8 @@ class Tracking:
             sample = {"last_good_at": time(), "age_seconds": 0, "stale": False, "error": None}
         leases = [lease for lease in self.leases(repo) if lease["issue"] == number]
         data = self.issue_row(repo, number, row, details, leases, sources["pulls"]["data"] or {},
-                              round_state=self.rounds(repo).get(number), tracked=tracked)
+                              round_state=self.rounds(repo).get(number), waiting=self.waiting(repo).get(number),
+                              tracked=tracked)
         with open_project(self.project(repo).database) as store:
             data["coder_sessions"] = coder_sessions(store, number)
         if comments:
@@ -120,7 +150,7 @@ class Tracking:
             raise APIError(409, "Multiple issues have that exact title")
         return rows[0]
 
-    def issue_row(self, repo, number, row, details, leases, pulls, *, round_state=None, tracked=True):
+    def issue_row(self, repo, number, row, details, leases, pulls, *, round_state=None, waiting=None, tracked=True):
         cards = [card for card in details.get("cards", []) if not card.get("isArchived")]
         refs = details.get("pull_requests", [])
         pull = next((ref for ref in refs if ref["state"] == "OPEN"), refs[0] if refs else None)
@@ -133,7 +163,7 @@ class Tracking:
         card = self.cards.read(repo, number, cards[0] if cards else None, revision, tracked=tracked)
         public_details = {key: value for key, value in details.items() if key not in {"card_revision", "cards"}}
         return row | public_details | {"card": card, "leases": leases, "pull_request": pull,
-                                       "round": round_state}
+                                       "round": round_state, "waiting": waiting}
 
     def _write_card_field(self, card_id, field, value):
         writer = self.card_writer
@@ -214,10 +244,10 @@ class Tracking:
         leases = {}
         for lease in rows:
             leases.setdefault(lease["issue"], []).append(lease)
-        rounds = self.rounds(repo)
+        rounds, waiting = self.rounds(repo), self.waiting(repo)
         return sample | {"data": [
             self.issue_row(repo, number, row, details.get(number, {}), leases.get(number, []), pulls,
-                           round_state=rounds.get(number))
+                           round_state=rounds.get(number), waiting=waiting.get(number))
             for number, row in sample["data"].items()
         ]}
 
@@ -231,12 +261,17 @@ class Tracking:
         return {"capacity": self.test_slot_cap, "holders": holders}
 
     def check_state(self, kind):
-        if self.accounts is None:
-            return {"last_checked_at": None, "usage": []} if kind == "accounts" else {"request_id": 0, "pending": False, "result": None}
         if kind == "accounts":
+            if self.accounts is None:
+                return {"last_checked_at": None, "usage": []}
             return {"last_checked_at": self.accounts.last_checked_at(),
                     "usage": [asdict(row) for row in self.accounts.list_accounts() if row.key.host != WSL_HOST]}
-        return self.accounts.check_state(kind)
+        state = (self.accounts.check_state(kind) if self.accounts is not None
+                 else {"request_id": 0, "pending": False, "result": None})
+        if kind == "loop":
+            registered = self.accounts is not None and registration(self.accounts).get("terminal")
+            state["orchestrator_status"] = "registered" if registered else NO_ORCHESTRATOR
+        return state
 
     def publish_events(self, now=None):
         now = time() if now is None else now
@@ -267,7 +302,16 @@ class Tracking:
         return self.event_logs[repo].page(since, limit)
 
     def decision_list(self):
-        return [] if self.decisions is None else [asdict(row) for row in self.decisions.list_decisions()]
+        if self.decisions is None:
+            return []
+        now = time()
+        listed = []
+        for decision in self.decisions.list_decisions():
+            item = asdict(decision)
+            if overdue := overdue_question(decision, now):
+                item["subject"] = f"{overdue}. {decision.subject}"
+            listed.append(item)
+        return listed
 
     def write_check(self, kind, result=None):
         if self.accounts is None:

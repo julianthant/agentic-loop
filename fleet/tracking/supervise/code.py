@@ -1,6 +1,7 @@
 import os
 import sys
 from contextlib import contextmanager
+from math import inf, nextafter
 from pathlib import Path
 from threading import Condition
 from time import time
@@ -180,16 +181,22 @@ def note_failed_start(accounts, head, error, now):
     key = f"loop_start:{head}"
     current = accounts.check_state(key)["result"] or {}
     if current.get("outcome") == "failed":
-        return None if current.get("woken") else current
+        return current
     record = {"checked_at": now, "target": head, "outcome": "failed", "error": str(error), "woken": False}
     return accounts.record_check(key, record)["result"]
+
+
+def wake_is_pending(failure):
+    return bool(failure) and failure.get("outcome") == "failed" and not failure.get("woken")
 
 
 def remember_start_wake(accounts, head):
     key = f"loop_start:{head}"
     current = accounts.check_state(key)["result"] or {}
-    if current.get("outcome") == "failed" and not current.get("woken"):
-        accounts.record_check(key, current | {"woken": True})
+    if not wake_is_pending(current):
+        return
+    later = nextafter(current["checked_at"], inf)
+    accounts.record_check(key, current | {"woken": True, "checked_at": later})
 
 
 def start_failure(accounts):

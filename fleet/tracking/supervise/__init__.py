@@ -126,7 +126,8 @@ class Supervisor:
                                               "stale": stale})
 
     def _note_reload_failure(self, now, error=None):
-        from fleet.tracking.supervise.code import note_failed_start, recorded_code, remember_start_wake
+        from fleet.tracking.supervise.code import (
+            note_failed_start, recorded_code, remember_start_wake, wake_is_pending)
         code = recorded_code(self.checks)
         if not code["stale"] or not code["head"]:
             return
@@ -135,8 +136,8 @@ class Supervisor:
             if not opened or self._replacement_alive(opened):
                 return
             error = "the replacement loop is not running"
-        pending = note_failed_start(self.checks, code["head"], error, now)
-        if pending and self._wake_start_failure(pending):
+        failure = note_failed_start(self.checks, code["head"], error, now)
+        if wake_is_pending(failure) and self._wake_start_failure(failure):
             remember_start_wake(self.checks, code["head"])
 
     def _replacement_alive(self, terminal):

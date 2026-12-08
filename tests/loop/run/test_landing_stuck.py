@@ -164,7 +164,7 @@ class StuckRoundTest(LandingCase):
         self.draft("DIRTY")
         self.push(self.reviewed)
         self.runs()
-        with patch("fleet.loop.run.parking.deliver") as deliver:
+        with patch("fleet.loop.run.parking.deliver", return_value="held") as deliver:
             for _ in range(4):
                 self.check()
         return original, deliver.call_args.args[2]

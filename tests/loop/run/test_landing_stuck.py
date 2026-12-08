@@ -1,6 +1,8 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from fleet.store import open_project
+
 from .test_landing import LandingCase
 from .test_rounds import run
 
@@ -29,17 +31,39 @@ class StuckRoundTest(LandingCase):
         self.assertEqual([call.args[0][1] for call in gh.call_args_list], ["checks", "ready", "merge"])
         self.assertEqual((self.leases(), self.coders()), ([], []))
 
-    def test_ci_pending_conflict_without_a_task_run_starts_a_conflict_coder(self):
+    def test_ci_pending_conflict_without_a_task_run_starts_a_conflict_coder_in_one_check(self):
         self.conflict()
         self.draft("DIRTY")
         self.push(self.reviewed)
         self.runs()
-        self.check()
-        self.assertEqual(self.ticket().state, "ci_failed")
+        with open_project(self.project.database) as store:
+            store._connection.execute("UPDATE tickets SET ci_rounds = 2")
         self.check()
         [coder] = self.coders()
         self.assertIn(f"Merge base {self.base}", coder["brief"])
         self.assertIn("shared.txt", coder["brief"])
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("coding", 2))
+        self.assertEqual(self.remote_sha(), self.reviewed)
+
+    def test_push_recovers_a_prepared_merge_despite_finder_files(self):
+        self.review_push()
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.enter_landing(self.ticket(), "push", base=self.base))
+        self.command("merge", "--no-edit", "--no-ff", self.base)
+        prepared = self.command("rev-parse", "HEAD")
+        self.finder_files()
+        self.check()
+        self.assertEqual((self.ticket().state, self.ticket().head_sha), ("landing", prepared))
+
+    def test_landing_keeps_finder_files_in_a_checkout_on_another_branch(self):
+        self.review_push()
+        self.check()
+        self.assertEqual(self.ticket().state, "landing")
+        self.command("switch", "-c", "elsewhere")
+        self.finder_files()
+        self.check()
+        self.assertTrue((self.worktree / ".DS_Store").exists())
+        self.assertTrue((self.worktree / "web" / ".DS_Store").exists())
         self.assertEqual(self.remote_sha(), self.reviewed)
 
     def test_ci_pending_without_a_conflict_keeps_waiting_for_its_task_run(self):

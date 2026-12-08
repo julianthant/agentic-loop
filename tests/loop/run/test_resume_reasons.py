@@ -48,6 +48,9 @@ class RecordedReasonsTest(RoundCase):
     def test_bare_space_list_with_prose_resumes_after_both_close(self):
         self.assert_resumes("Waiting on: issue:2 3 both need to merge", 2, 3)
 
+    def test_mixed_list_with_prose_resumes_after_all_close(self):
+        self.assert_resumes("Waiting on: issue:2, 3 and 4 to merge", 2, 3, 4)
+
     def test_repository_reference_without_a_prefix_resumes(self):
         self.assert_repository_reference_resumes("other/project#3, then rebuild 2 clones.")
 
@@ -71,7 +74,7 @@ class RecordedReasonsTest(RoundCase):
 
     def test_ambiguous_additional_wait_keeps_the_round_parked(self):
         self.tracking.rows.extend([row(2, status="In Progress") | {"state": "closed"},
-                                   row(3, status="In Progress")])
+                                   row(3, status="In Progress"), row(4, status="In Progress")])
         for detail in ("issue:2. Ticket:3 must close too.",
                        "issue:2 - ticket:3 must close too",
                        "issue:2; also wait for #3 to close",
@@ -82,6 +85,13 @@ class RecordedReasonsTest(RoundCase):
                        "issue:2, 3 (both)",
                        "issue:2, 3: the follow-up",
                        "issue:2, and 3 to merge",
+                       "issue:2, 3, 4 to merge",
+                       "issue:2 and 3, 4 to merge",
+                       "issue:2; 3",
+                       "issue:2 - 3",
+                       "issue:2. 3 too",
+                       "issue:2, also 3",
+                       "issue:2 to merge, 3 too",
                        "issue:2, 59 is the schema on the development copy."):
             reason = f"Waiting on: {detail}"
             with self.subTest(reason=reason):

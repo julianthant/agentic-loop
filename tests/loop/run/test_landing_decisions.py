@@ -124,14 +124,14 @@ class LandingDecisionTest(LandingCase):
         self.approve()
         self.assertEqual(self.pr["title"], "Shipped title")
         self.assertNotEqual(self.pr["title"], name)
-        self.assertEqual(self.pr["body"], f"Closes #1\n\nTitle: {name}\n\nBefore.\n\nAfter.")
+        self.assertEqual(self.pr["body"], f"Closes #1\n\nTitle: {name}\n\nBefore.\nAfter.")
         self.assertNotIn("# Shipped title", self.pr["body"])
 
     def test_a_later_third_level_heading_is_the_written_title(self):
         self.body.write_text("Before.\n### Third level title ###\nAfter.\n", encoding="utf-8")
         self.approve()
         self.assertEqual(self.pr["title"], "Third level title")
-        self.assertEqual(self.pr["body"], "Closes #1\n\nBefore.\n\nAfter.")
+        self.assertEqual(self.pr["body"], "Closes #1\n\nBefore.\nAfter.")
         self.assertNotIn("### Third level title ###", self.pr["body"])
 
     def test_landing_without_an_atx_heading_names_pr_body_and_skips_the_ticket_name(self):

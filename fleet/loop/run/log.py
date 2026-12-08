@@ -94,6 +94,8 @@ def action_state(state):
     ):
         return "needs a decision: the claim is off the loop host, where a goal-first agent cannot start"
     kind, _, details = state.partition(": ")
+    if kind == "failed" and f"skipped: {details}" in SAFE_STATES:
+        return state
     if kind in SWITCH_LABELS or kind in {"handoff due", "moving", "resting"}:
         claimed = "the claimed seat: " if details.startswith("the claimed seat: ") else ""
         reasons = [reason for segment in details.removeprefix(claimed).split("; ")

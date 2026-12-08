@@ -36,8 +36,9 @@ class StuckRoundTest(LandingCase):
         self.draft("DIRTY")
         self.push(self.reviewed)
         self.runs()
-        with open_project(self.project.database) as store:
+        with open_project(self.project.database) as store, store._transaction(immediate=True):
             store._connection.execute("UPDATE tickets SET ci_rounds = 2")
+        self.assertEqual(self.ticket().ci_rounds, 2)
         self.check()
         [coder] = self.coders()
         self.assertIn(f"Merge base {self.base}", coder["brief"])

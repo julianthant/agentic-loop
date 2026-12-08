@@ -163,7 +163,7 @@ class SwitchTest(LoopCase):
         self.open_lease(age=60)
         orca = self.orcas["mac"]
         orca.screens["term_old_1"] = ["API Error: Payment past due. Update your payment method."]
-        self.clock.now = time.time() + 1
+        when = self.clock.now = time.time() + 1
         [record] = self.check()["actions"]
         self.assertEqual(record["kind"], "switch")
         self.assertEqual(record["state"], "queued")
@@ -172,7 +172,6 @@ class SwitchTest(LoopCase):
 
         key = AccountKey("mac", "codex", "acct-mac")
         alternate = AccountKey("mac", "codex", "acct-mac-2")
-        when = self.clock.now
         self.accounts.record_pass({key: None, alternate: UsageReading(when + 1, ())}, now=when + 1)
         self.assertEqual(self.accounts.list_accounts(now=when + 1)[0].reason, "sign-in required")
         self.accounts.record_pass({key: UsageReading(when, ()), alternate: UsageReading(when + 1, ())}, now=when + 1)
@@ -308,8 +307,7 @@ class SwitchTest(LoopCase):
 
         with patch("fleet.loop.run.actions.switch_reason", answered):
             self.check()
-            [record] = [record for record in self.check()["actions"]
-                        if record["kind"] == "switch" and record["state"] != "queued"]
+        [record] = [record for record in self.jobs.take_results() if record["kind"] == "switch"]
         self.assertEqual(record["state"], "failed: operator question is pending")
         self.assertEqual([name for name, _ in orca.calls if name == "start_worker"], [])
         self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
@@ -326,10 +324,10 @@ class SwitchTest(LoopCase):
             self.switch_states()
             states = [state for _ in range(3) for state in self.switch_states()]
             self.assertFalse([state for state in states if state.startswith("started")], states)
-            self.assertEqual(states.count("failed: mail state could not be confirmed"), 3, states)
+            self.assertEqual(states.count("failed: inbox read could not be confirmed"), 3, states)
             self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
             [stuck] = [d for d in DecisionsStore(self.accounts.path).list_decisions() if d.kind == "stuck"]
-            self.assertIn("mail state could not be confirmed", stuck.subject)
+            self.assertIn("inbox read could not be confirmed", stuck.subject)
 
             orca.read_mail = read_mail
             self.switch_states()

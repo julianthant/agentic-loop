@@ -3,6 +3,7 @@ from threading import Event
 from unittest.mock import patch
 
 from fleet.loop.run import actions
+from fleet.loop.run.custody import replacement_lock
 from fleet.orca.adapter import OrcaError
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
@@ -61,6 +62,14 @@ class SwitchJobsTest(LoopCase):
         successor = self.leases()[0].session
         self.assertEqual((successor.account, successor.route), ("acct-mac-2", ROUTE))
         self.assertNotEqual(successor.terminal, "term_old_1")
+
+    def test_a_switch_waits_for_a_briefly_held_replacement_lock(self):
+        with replacement_lock(self.project.database, 1, "coder"):
+            self.loop.check()
+            self.jobs.wait(0.5)
+        self.jobs.wait(5)
+
+        self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
 
     def test_ambiguous_launch_replays_the_saved_seat_when_usage_changes(self):
         progress = self.dir / "roadmap" / "tickets" / "1" / "progress.md"

@@ -11,9 +11,8 @@ from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
 
 
 def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now=time, tracking_url=None,
-            log="restarted", committed=lambda session: None, cleanup_failed=lambda reason: None,
-            wait_for_lock=True):
-    with replacement_lock(project.database, lease.issue, lease.role, blocking=wait_for_lock):
+            log="restarted", committed=lambda session: None, cleanup_failed=lambda reason: None):
+    with replacement_lock(project.database, lease.issue, lease.role):
         if old_orca is not None:
             recover_replacement(old_orca, accounts, project.database, lease)
         return _restart(orca, old_orca, accounts, project, info, seat, action, lease, run=run, machine=machine,

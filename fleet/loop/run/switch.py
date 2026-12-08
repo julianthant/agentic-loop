@@ -132,7 +132,7 @@ def _switch(loop, project, info, action, switch, record, now):
                        action, current, run=loop.run_id, machine=loop.machine,
                        log=("switched_account", f"from {old.account}: {reason}"),
                        tracking_url=loop.tracking.url if seat.host != loop.local_host else None,
-                       committed=committed, cleanup_failed=cleanup, wait_for_lock=False)
+                       committed=committed, cleanup_failed=cleanup)
 
     if lease.stage == "Merging" and actions.pr_mid_merge(project.repository, info.branch):
         return "waiting: mid-merge"

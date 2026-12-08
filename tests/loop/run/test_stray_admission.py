@@ -1,0 +1,56 @@
+from unittest.mock import patch
+
+from fleet.github.client import GitHub
+from fleet.loop.decide import HOLD_LABEL
+from tests.github.fake import FakeGh
+from tests.loop.run.support import LoopCase, row
+
+BODY = """Outcome: Restore the failing check.
+Stop when: Task CI passes.
+Owned paths: tests/
+Branch: `task/check`
+Checks: Task CI
+Skills: tdd
+Kind: backend
+Tier: normal
+Milestone: M1
+Blocked by: #3
+"""
+
+
+class StrayAdmissionTest(LoopCase):
+    def test_complete_held_issue_is_added_once_and_incomplete_issue_is_logged_daily(self):
+        held = row(body=BODY)
+        held.update(card=None, milestone=None, labels=[{"name": HOLD_LABEL}])
+        incomplete = row(number=2, body=BODY.replace("Checks: Task CI\n", ""))
+        incomplete["card"] = None
+        self.tracking.rows = [held, incomplete, row(number=3, status="Backlog")]
+        self.tracking.milestones = lambda repo: {"1": {"number": 1, "title": "M1", "state": "open"}}
+        self.tracking.project_board = lambda repo: 5
+        target = {"id": "I1", "number": 1, "url": "https://example.test/1", "state": "OPEN",
+                  "parent": None, "projectItems": {"nodes": []}, "blockedBy": {"nodes": []}}
+        gh = FakeGh(resumed=target)
+
+        def call(args, payload):
+            response = gh(args, payload)
+            if gh.names()[-1] == "AddCard":
+                target["projectItems"]["nodes"].append({"id": "CARD", "project": {"id": "BOARD"}})
+            return response
+
+        with patch.object(GitHub, "__init__", lambda client: setattr(client, "_run", call)):
+            self.check()
+            self.check()
+            self.assertEqual(1, gh.names().count("AddCard"))
+            self.assertEqual(1, gh.names().count("SetCardField"))
+            self.assertEqual(1, gh.names().count("AddBlockedBy"))
+            self.assertIn(("AddBlockedBy", {"issue": "I1", "blocker": "I3"}), gh.calls)
+            self.assertIn(("PATCH repos/example-org/example-app/issues/1", {"milestone": 1}), gh.calls)
+            self.assertEqual("Todo", gh.status)
+            self.assertEqual(1, sum("#2" in line and "missing 'Checks:'" in line for line in self.logs))
+
+            held["card"] = {"status": {"name": "Todo"}}
+            held["milestone"] = {"title": "M1"}
+            self.clock.now += 86400
+            self.check()
+            self.assertEqual([], self.leases())
+            self.assertEqual(2, sum("#2" in line and "missing 'Checks:'" in line for line in self.logs))

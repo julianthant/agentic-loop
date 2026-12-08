@@ -9,6 +9,54 @@ from fleet.loop.run.backstop import PROGRESS_PROMPT, STUCK_SECONDS
 from fleet.store import DecisionsStore, LeaseSession, open_project
 from tests.loop.run.support import LoopCase, REPO, ROUTE, row
 
+from .test_rounds import RoundCase
+
+
+class IdleRoundBackstopTest(RoundCase):
+    def idle_review(self):
+        self.push()
+        with open_project(self.project.database, clock=self.clock) as store:
+            self.assertTrue(store.settle_round_ci(store.ticket_round(REPO, 1), "reviewing"))
+        self.clock.now += 900
+
+    def test_idle_flag_appears_after_fifteen_minutes_and_repeats_as_one_decision(self):
+        self.idle_review()
+        decisions = DecisionsStore(self.accounts.path)
+        self.assertEqual(self.check()["decisions"], [])
+        self.clock.now += 1
+        self.assertEqual([flag["reason"] for flag in self.check()["decisions"]],
+                         ["idle round: reviewing for 15 min"])
+        [decision] = decisions.list_decisions()
+        self.clock.now += 60
+        self.check()
+        self.assertEqual(decisions.list_decisions(), [decision])
+        self.open_lease(age=0)
+        self.check()
+        self.assertEqual(decisions.list_decisions(), [])
+
+    def test_idle_flag_clears_when_round_moves_to_task_ci(self):
+        self.idle_review()
+        self.clock.now += 60
+        decisions = DecisionsStore(self.accounts.path)
+        self.check()
+        self.assertEqual(len(decisions.list_decisions()), 1)
+        self.open_lease(age=0)
+        self.push(sha="2" * 40)
+        self.check()
+        self.assertEqual(decisions.list_decisions(), [])
+
+    def test_an_open_dependency_suppresses_the_idle_flag(self):
+        self.idle_review()
+        self.tracking.rows[0]["blocked_by"] = [{"number": 2, "state": "OPEN"}]
+        self.clock.now += 60
+        self.assertEqual(self.check()["decisions"], [])
+
+    def test_an_operator_wait_keeps_its_existing_flag(self):
+        reason = "Waiting on: operator to select the correct base"
+        self.assertEqual(self.invoke("--blocked", reason)[0], 0)
+        self.clock.now = self.ticket().updated_at + 961
+        self.assertEqual([flag["reason"] for flag in self.check()["decisions"]], [reason])
+
 
 class BackstopTest(LoopCase):
     def start(self, tier="normal"):

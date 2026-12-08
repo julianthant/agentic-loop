@@ -1,4 +1,4 @@
-import { awaitsOperator, type Row } from './model.ts'
+import { isMerged, isOpen, type Row } from './model.ts'
 
 export type LoopAction = { repository: string; issue: number; role: string; kind: string; state: string; tier?: string; account?: string }
 export type OverThreshold = { agent: string; account: string; reason: string }
@@ -57,13 +57,19 @@ export function redRuns(runs: Run[], info: ProjectInfo | undefined) {
   })
 }
 
+const landingFlag = (row: Row, flag: Backstop) => flag.condition === 'landing-round' || !!row.round?.state.startsWith('landing')
+
 export const decisions = (rows: Row[], flags: Backstop[] = []) =>
-  rows.filter((row) => row.state === 'open').flatMap((row) => [
-    ...(awaitsOperator(row) ? [{ row, step: row.card?.step?.text ?? null, key: `${row.number}:card` }] : []),
-    ...flags.filter((flag) => flag.issue === row.number).map((flag) => ({
-      row, step: flag.reason, key: `${row.number}:${flag.tier}:${flag.condition}`,
-    })),
-  ])
+  rows.filter(isOpen).flatMap((row) => {
+    const item = (key: string, kind: string, text?: string | null) => ({ row, key: `${row.number}:${key}`, step: text?.trim() || kind })
+    const operatorHold = !isMerged(row) && row.card?.stage?.name === 'Needs you' && !row.waiting?.question_hold
+    return [
+      ...(row.waiting?.questions ?? []).map((q) => item(q.id, 'Unanswered question', q.text)),
+      ...(operatorHold ? [item('hold', 'Operator hold')] : []),
+      ...flags.filter((flag) => flag.issue === row.number).map((flag) =>
+        item(`${flag.tier}:${flag.condition}`, landingFlag(row, flag) ? 'Merge needs a person' : 'Loop flag', flag.reason)),
+    ]
+  })
 export const mailDecisions = (mail: Mail[] | null) => (mail ?? []).filter((m) => m.answer == null)
 
 export const loopMeta = (loop: LoopState | null, now: number) =>

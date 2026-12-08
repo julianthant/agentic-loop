@@ -35,6 +35,11 @@ the decision list. A coder whose session disappears before `fleet done` can
 be restarted in the same round. Tickets using the existing workflow keep
 their coder lease until the coder explicitly hands off the round.
 
+An open ticket's round appears under Needs a decision after more than 15 minutes
+without progress if it has no lease, flag, open blocker, pending CI or landing
+wait, or planned action. The idle flag clears when the round moves or gets a
+lease. A round parked for an operator decision keeps its existing reason.
+
 ## Loop-routed review
 
 Green task CI on the handed-off head starts one reviewer in the saved

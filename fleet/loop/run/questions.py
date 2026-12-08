@@ -127,7 +127,7 @@ def _claim(project, lease, accounts, recovery, token):
         answered, unresolved = store.question_ids(current)
         if unresolved or answered and not recovery:
             return "operator question is pending"
-        if current.role == "coder" and not answered and custody.queued(store, current.issue):
+        if current.role == "coder" and not answered and custody.parked(store, current.issue, exited=current.exited):
             return "the ticket is queued for a resource"
         if store.wake_in_progress(current.session.dispatch, _ACTIVE - {token}):
             return "another wake is in progress"

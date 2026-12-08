@@ -71,3 +71,16 @@ class CustodyHTTPTest(TestCase):
         status, body = self.request(7, resource="other")
         self.assertEqual(status, 404)
         self.assertIn("window", body["error"])
+
+    def test_a_retired_resource_stays_visible_and_drainable(self):
+        self.request(7)
+        self.request(8)
+        (self.database.parent.parent / "fleet.toml").write_text(EXAMPLE)
+        (listed,) = self.request()[1]["resources"]
+        self.assertEqual((listed["resource"], listed["retired"], listed["holder"]["issue"]), ("window", True, 7))
+        self.assertEqual(self.request(8, "take")[0], 404)
+        self.assertEqual(self.request(7, "release")[0], 200)
+        (listed,) = self.request()[1]["resources"]
+        self.assertEqual(listed["holder"]["issue"], 8)
+        self.assertEqual(self.request(8, "release")[0], 200)
+        self.assertEqual(self.request()[1]["resources"], [])

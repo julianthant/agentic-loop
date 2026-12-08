@@ -16,8 +16,11 @@ def read_custody(tracking, repo):
     project = tracking.project(repo)
     named = resources(project)
     with open_project(project.database) as store:
-        return {"resources": [{"resource": name, "host": entry["host"], **custody.listing(store, name)}
-                              for name, entry in named.items()]}
+        listed = [{"resource": name, "host": entry["host"], "retired": False, **custody.listing(store, name)}
+                  for name, entry in named.items()]
+        listed += [{"resource": name, "host": None, "retired": True, **custody.listing(store, name)}
+                   for name in custody.named(store) if name not in named]
+        return {"resources": listed}
 
 
 def write_custody(tracking, repo, issue, body):
@@ -28,7 +31,7 @@ def write_custody(tracking, repo, issue, body):
         require_text(body[key], key)
     project, resource = tracking.project(repo), body["resource"]
     named = resources(project)
-    if resource not in named:
+    if resource not in named and not (action == "release" and _active(project, resource)):
         raise APIError(404, f"Unknown custody resource {resource!r}; fleet.toml names: {', '.join(named) or 'none'}")
     owner = {key: body[key] for key in OWNER_FIELDS}
     try:
@@ -43,3 +46,8 @@ def write_custody(tracking, repo, issue, body):
     if tracking.accounts is not None:
         tracking.accounts.request_check("loop", follow_up=True)
     return {"released": True}
+
+
+def _active(project, resource):
+    with open_project(project.database) as store:
+        return resource in custody.named(store)

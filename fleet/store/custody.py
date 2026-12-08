@@ -69,9 +69,15 @@ def waiting(store):
         "WHERE state = 'queued' OR state = 'held' AND told = 0 ORDER BY seq")]
 
 
-def queued(store, issue):
+def parked(store, issue, *, exited):
+    pending = "" if exited else " OR state = 'held' AND told = 0"
     return store._connection.execute(
-        "SELECT 1 FROM custody WHERE issue = ? AND state = 'queued'", (issue,)).fetchone() is not None
+        f"SELECT 1 FROM custody WHERE issue = ? AND (state = 'queued'{pending})", (issue,)).fetchone() is not None
+
+
+def named(store):
+    return [row["resource"] for row in store._connection.execute(
+        "SELECT DISTINCT resource FROM custody WHERE state != 'released' ORDER BY resource")]
 
 
 def grant_pending(store, seq, issue, session):

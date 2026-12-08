@@ -2,7 +2,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from fleet.loop.decide import DEAD_AGE
-from fleet.loop.run import custody_wake
+from fleet.loop.run import custody_wake, questions
 from fleet.loop.run.backstop import PROGRESS_PROMPT
 from fleet.store import custody, open_project
 from tests.loop.run.support import LoopCase, row
@@ -106,3 +106,44 @@ class CustodyWakeTest(LoopCase):
         self.replace_session(1)
         self.check()
         self.assertEqual(self.mailed(), ["term_new"])
+
+    def test_same_dispatch_terminal_replacement_gets_its_own_mail(self):
+        self.custody(custody.release, 1)
+        (job,) = self.scheduled_mail()
+        lease = next(lease for lease in self.leases() if lease.issue == 2)
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.restart_session(lease, replace(lease.session, terminal="term_same"))
+        job()
+        self.assertEqual(self.mailed(), [])
+        self.check()
+        self.assertEqual(self.mailed(), ["term_same"])
+        requests = [fields["request"] for name, fields in self.orcas["mac"].calls if name == "send_mail"]
+        self.assertIn("term_same", requests[0])
+
+    def test_grant_mail_tells_the_recipient_to_confirm_before_use(self):
+        self.custody(custody.release, 1)
+        self.check()
+        (body,) = [fields["body"] for name, fields in self.orcas["mac"].calls if name == "send_mail"]
+        self.assertIn("fleet custody take window", body)
+
+    def test_promoted_coder_is_not_admitted_before_its_grant_is_delivered(self):
+        self.custody(custody.release, 1)
+        lease = next(lease for lease in self.leases() if lease.issue == 2)
+        result = questions._claim(self.project, lease, None, False, "tok")
+        self.assertEqual(result, "the ticket is queued for a resource")
+
+    def test_exited_promoted_coder_is_still_recoverable(self):
+        self.custody(custody.release, 1)
+        lease = next(lease for lease in self.leases() if lease.issue == 2)
+        lease = replace(lease, harness={"confirmed_exit": True})
+        with open_project(self.project.database) as store:
+            self.assertFalse(custody.parked(store, 2, exited=lease.exited))
+
+    def test_paused_loop_keeps_the_grant_pending_until_resume(self):
+        self.custody(custody.release, 1)
+        self.loop.paused = True
+        self.check()
+        self.assertEqual(self.mailed(), [])
+        self.loop.paused = False
+        self.check()
+        self.assertEqual(self.mailed(), ["term_old_2"])

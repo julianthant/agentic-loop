@@ -16,6 +16,7 @@ from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
 from fleet.loop.escalation import NEXT_TIER, escalations, trusted
+from fleet.loop.mail import send_leased_mail
 from fleet.loop.run.actions import (Seat, launch_worker, saved_intent, stop_reserved_worker, worker_request,
                                     worker_start_key)
 from fleet.loop.run.advisor import advisor_lock, advisor_paths, read_pending, release_advisor, save_pending
@@ -104,12 +105,19 @@ def advise(args, owner):
         pending_file.unlink(missing_ok=True)
         url = escalate(repo, number, comments, round_no, args.reason, args.commit)
         record(where, owner, round_no, args.reason)
-        session = old["session"]
-        Orca(timeout=10).send_mail(
-            to=session["terminal"], kind="dispatch", subject=f"Follow-up from the coder for #{number}",
+        def resolve_advisor():
+            for row in api("leases", **where):
+                if row["role"] == "advisor" and row["stage"] != "Releasing":
+                    return row["session"]["dispatch"], row["session"]["terminal"]
+
+        orca = Orca(timeout=10)
+        message = send_leased_mail(resolve_advisor, lambda dispatch, terminal: orca.send_mail(
+            to=terminal, kind="dispatch", subject=f"Follow-up from the coder for #{number}",
             body=question(round_no, args.reason, args.commit, url),
-            request=f"fleet:{repo}#{number}:advisor:{session['dispatch']}:round:{round_no}",
-        )
+            request=f"fleet:{repo}#{number}:advisor:{dispatch}:round:{round_no}",
+        ))
+        if message is None:
+            return fail(f"#{number} has no current advisor lease for the follow-up")
         print(f"#{number} advisor asked again: {url}")
         return 0
     if closing:

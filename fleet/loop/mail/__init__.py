@@ -17,6 +17,23 @@ SUPERSEDES = ("The orchestrator's answer to your question follows. It replaces a
 __all__ = ["ORCHESTRATOR_TAB", "QUESTION_TYPES", "check_mail", "sender_of", "sort_mail"]
 
 
+def send_leased_mail(resolve, deliver):
+    """Resolve (dispatch, terminal, ...) and retry one definite fence against a new destination."""
+    target = resolve()
+    if target is None:
+        return None
+    for attempt in range(2):
+        try:
+            return deliver(*target)
+        except OrcaError as error:
+            if error.code != "consumer_fenced":
+                raise
+            replacement = None if attempt else resolve()
+            if replacement is None or replacement[:2] == target[:2]:
+                raise OrcaError(f"mail to dispatch {target[0]} was fenced: {error}", error.code) from error
+            target = replacement
+
+
 def _payload(message):
     payload = message.get("payload")
     if isinstance(payload, str):
@@ -154,9 +171,9 @@ def _deliver(context, mine):
                     orca.reply(decision.message_id, f"{SUPERSEDES}\n\n{decision.answer}",
                                request=f"fleet:mail:relay:{decision.message_id}")
                 except OrcaError as error:
-                    if error.code != "dispatch_inactive":
+                    if error.code not in {"dispatch_inactive", "consumer_fenced"}:
                         raise
-                    log(f"fleet loop: mail {decision.message_id}: its sender has finished; answer not relayed")
+                    log(f"fleet loop: mail {decision.message_id}: answer held after {error.code}")
                     undelivered = decision.answer
                 if (answered and decision.kind == "question"
                         and not answered(decision.message_id, decision.sender, undelivered)):

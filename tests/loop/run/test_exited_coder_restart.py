@@ -1,4 +1,7 @@
-from fleet.store import events, open_project
+from unittest.mock import patch
+
+from fleet.orca import OrcaError
+from fleet.store import DecisionsStore, events, open_project
 
 from .support import LoopCase, row
 from .test_harness import shown
@@ -44,6 +47,78 @@ class ExitedCoderRestartTest(LoopCase):
                             for state in states), states)
         [worker] = self.orca.workers
         self.assertEqual(self.leases()[0].session.dispatch, worker["dispatchId"])
+
+    def test_restart_recovers_a_mismatched_inbox_read_after_two_skips_on_one_lease(self):
+        self.open_lease(age=16 * 60)
+        [old] = self.leases()
+        decisions = DecisionsStore(self.accounts.path)
+        stale = decisions.read_request("mail-from-previous-run")
+        read_mail = self.orca.read_mail
+
+        def read(*, request):
+            if request == stale:
+                raise OrcaError("request belongs to a previous run", code="request_mismatch")
+            return read_mail(request=request)
+
+        batch = [{"id": "old-status", "type": "status"}]
+        with (patch.object(self.orca, "read_mail", side_effect=read),
+              patch.object(self.orca, "mail_receipt") as receipt):
+            def set_receipt(count, acknowledged):
+                receipt.return_value = {"state": "completed", "method": "orchestration.check",
+                                        "receipt": {"deliveryAcknowledged": acknowledged, "count": count,
+                                                    "messages": batch}}
+
+            set_receipt(1, False)
+            self.check()
+            self.assertEqual(decisions.list_decisions(), [])
+            self.assertFalse(self.orca.reads)
+            set_receipt(2, True)
+            states = self.restarts(self.check())
+            self.assertIn("skipped: inbox read could not be confirmed", states)
+            self.assertEqual(self.leases()[0].session, old.session)
+            self.assertEqual(self.leases()[0].updated_at, old.updated_at)
+            self.assertEqual(self.orca.workers, [])
+            self.assertFalse(self.orca.reads)
+            [flag] = decisions.list_decisions()
+            self.assertIn("inbox read could not be confirmed", flag.subject)
+
+            set_receipt(1, True)
+            observed = self.check()
+            self.assertTrue(any(flag["issue"] == old.issue and "inbox read" in flag["reason"]
+                                for flag in observed["decisions"]))
+
+        self.assertIn("started", self.restarts(self.check()))
+        [worker] = self.orca.workers
+        self.assertEqual(self.leases()[0].session.dispatch, worker["dispatchId"])
+        self.assertTrue(any("mail old-status" in line for line in self.logs))
+        self.assertTrue(self.orca.reads)
+        self.assertEqual(decisions.list_decisions(), [])
+
+    def test_restart_keeps_the_question_hold_from_a_recovered_inbox(self):
+        self.open_lease(age=16 * 60)
+        [old] = self.leases()
+        decisions = DecisionsStore(self.accounts.path)
+        stale = decisions.read_request("mail-from-previous-run")
+        self.orca.inbox = [{"id": "worker-question", "type": "question", "from_handle": old.session.terminal,
+                            "subject": "May I proceed?", "body": "Please confirm."}]
+        read_mail = self.orca.read_mail
+
+        def read(*, request):
+            if request == stale:
+                raise OrcaError("request belongs to a previous run", code="request_mismatch")
+            return read_mail(request=request)
+
+        with (patch.object(self.orca, "read_mail", side_effect=read),
+              patch.object(self.orca, "mail_receipt", return_value={
+                  "state": "completed", "method": "orchestration.check", "receipt": {"count": 0, "messages": []},
+              })):
+            self.check()
+            self.check()
+
+        [question] = decisions.list_decisions()
+        self.assertEqual((question.message_id, question.kind), ("worker-question", "question"))
+        self.assertEqual(self.leases()[0].session, old.session)
+        self.assertEqual(self.orca.workers, [])
 
     def test_restart_reports_started_only_after_a_launch_receipt(self):
         self.open_lease(age=16 * 60)

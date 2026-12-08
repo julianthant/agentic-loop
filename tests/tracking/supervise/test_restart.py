@@ -33,11 +33,13 @@ class RestartCase(CodeCase):
         self.orca.mail_receipt.side_effect = self.mail_receipt
         self.orca.send_mail.side_effect = self.send_mail
         self.servers = Queue()
+        poller = mock.Mock()
+        poller.return_value.status.return_value = {}
         for target, value in (("fleet.cli.serve.config_dir", mock.Mock(return_value=self.accounts.path.parent)),
                               ("fleet.cli.serve.CODE_ROOT", self.root),
                               ("fleet.cli.serve.started_by_launchd", mock.Mock(return_value=True)),
                               ("fleet.cli.serve.Orca", mock.Mock(return_value=self.orca)),
-                              ("fleet.cli.serve.Poller", mock.Mock()),
+                              ("fleet.cli.serve.Poller", poller),
                               ("fleet.cli.serve.Supervisor", mock.Mock()),
                               ("fleet.cli.serve.load_machine", mock.Mock()),
                               ("fleet.cli.serve.make_server", self.capture),

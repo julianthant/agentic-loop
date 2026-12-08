@@ -108,12 +108,16 @@ def serve(args, *, clock=time):
             address = "127.0.0.1" if args.bind == "0.0.0.0" else args.bind
             command = shlex.join(["fleet", "loop", *roots, "--tracking", f"http://{address}:{args.port}"])
             exit_stale = exit_when_stale(CODE_ROOT, started, flight, lambda: Thread(target=server.shutdown).start(),
-                                         launchd=launchd, accounts=accounts)
+                                         launchd=launchd, accounts=accounts,
+                                         carry=receipt.pending_wake if receipt else dict)
 
             def on_stale():
-                if receipt and receipt.record:
-                    receipt.sync()
-                    wake_after_retries(Orca(timeout=30), receipt)
+                try:
+                    if receipt and receipt.record:
+                        receipt.sync()
+                        wake_after_retries(Orca(timeout=30), receipt)
+                except Exception as error:
+                    print(f"fleet serve: could not settle the restart wake: {error}", file=sys.stderr)
                 exit_stale()
 
             supervisor = Supervisor(tracking.accounts, poller, configs, Orca(timeout=30),
@@ -149,11 +153,16 @@ def serve(args, *, clock=time):
 
 def first_read(poller, configs):
     poller.poll()
+    failures = []
     for config in configs:
         for source, sample in poller.snapshot(config["repository"]).items():
-            if sample["last_good_at"] is None:
-                raise RuntimeError(f"the first GitHub read of {config['repository']} {source} failed: "
-                                   f"{sample['error'] or 'no data'}")
+            if source == "issue_details":
+                continue
+            if sample["last_good_at"] is not None:
+                return
+            failures.append(f"{config['repository']} {source}: {sample['error'] or 'no data'}")
+    if failures:
+        raise RuntimeError(f"the first GitHub read failed everywhere: {failures[0]}")
 
 
 def serve_failed_restart(args, receipt):
@@ -173,7 +182,8 @@ def serve_failed_restart(args, receipt):
         server.RequestHandlerClass = StatusOnly
         flight = InFlight()
         flight.watch(server)
-        step = exit_when_stale(CODE_ROOT, started, flight, server.shutdown, launchd=True, accounts=receipt.accounts)
+        step = exit_when_stale(CODE_ROOT, started, flight, server.shutdown, launchd=True, accounts=receipt.accounts,
+                               carry=receipt.pending_wake)
         stop = Event()
 
         def settle():

@@ -273,6 +273,95 @@ class FlakyGitHub:
         return Response(200, {}, {"data": {"rateLimit": {"cost": 1}, "nodes": []}})
 
 
+class PartialDetailsGitHub(FlakyGitHub):
+    up = True
+
+    def rest(self, path, etag, deadline=None):
+        if "/actions/runs?" not in path and "/issues?" in path:
+            return Response(200, {}, [{"number": 1, "node_id": "I_1"}])
+        return super().rest(path, etag, deadline)
+
+    def graphql(self, query, variables):
+        return Response(200, {}, {"data": {"rateLimit": {"cost": 1}, "nodes": [None]}})
+
+
+class IsolatedReadFailureTest(RestartCase):
+    def test_one_issue_with_incomplete_details_does_not_keep_the_server_down(self):
+        project = {"repository": "sample/first", "board": 2}
+        with (mock.patch("fleet.cli.serve.GitHubTransport", return_value=PartialDetailsGitHub()),
+              mock.patch("fleet.cli.serve.Poller", Poller),
+              mock.patch("fleet.cli.serve.projects_at", return_value=({}, [project]))):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                worker = executor.submit(self.serve, self.args)
+                self.servers.get(timeout=5).shutdown()
+                self.assertEqual(worker.result(timeout=10), 0)
+        self.assertEqual((self.record()["outcome"], self.record()["error"]), ("started", None))
+
+
+class LegacyReceiptTest(RestartCase):
+    def write_legacy(self):
+        self.accounts.record_check(f"serve_restart:{self.started}", {
+            "checked_at": time(), "target": self.started, "outcome": "exiting", "error": None})
+
+    def test_a_receipt_from_the_previous_code_still_reaches_the_wake_threshold(self):
+        self.write_legacy()
+        self.fail(OSError("offline"))
+        self.assertEqual(self.record()["attempts"], 1)
+        for _ in range(3):
+            self.fail(OSError("offline"))
+        self.orca.send_mail.assert_called_once()
+
+    def test_stale_code_exits_after_a_legacy_receipt_even_when_the_wake_raises(self):
+        self.write_legacy()
+        self.orca.mail_receipt.side_effect = AttributeError("no such method")
+
+        def moved():
+            self.run_the_supervisor_hook()
+            self.advance()
+            serve_module.Supervisor.call_args.kwargs["on_stale"]()
+            self.assertEqual(restart_record(self.accounts, checkout_head(self.root))["outcome"], "exiting")
+
+        self.recover(during=moved)
+
+
+class PendingWakeTest(RestartCase):
+    def test_a_wake_pending_when_the_code_moves_is_delivered_once_by_the_replacement(self):
+        for _ in range(3):
+            self.fail(OSError("offline"))
+        self.down = True
+
+        def moving(*_):
+            self.advance()
+            raise OSError("offline")
+
+        self.drain()
+        with (mock.patch("fleet.cli.serve.projects_at", side_effect=moving),
+              ThreadPoolExecutor(max_workers=1) as executor):
+            self.assertEqual(executor.submit(self.serve, self.args).result(timeout=10), 0)
+        replacement = checkout_head(self.root)
+        self.assertEqual(restart_record(self.accounts, replacement)["outcome"], "exiting")
+        self.orca.send_mail.assert_not_called()
+        self.down = False
+        self.drain()
+        with (mock.patch("fleet.cli.serve.projects_at", return_value=({}, [])),
+              ThreadPoolExecutor(max_workers=1) as executor):
+            worker = executor.submit(self.serve, self.args)
+            server = self.servers.get(timeout=5)
+            for _ in range(500):
+                if restart_record(self.accounts, replacement)["outcome"] == "started":
+                    break
+                Event().wait(0.01)
+            hook = serve_module.Supervisor.call_args.kwargs["on_stale"]
+            hook()
+            hook()
+            server.shutdown()
+            self.assertEqual(worker.result(timeout=10), 0)
+        self.orca.send_mail.assert_called_once()
+        self.assertEqual(list(self.sent), [f"fleet:serve:restart-wake:{self.started}:0"])
+        self.assertIn("offline", self.orca.send_mail.call_args.kwargs["body"])
+        self.assertTrue(restart_record(self.accounts, replacement)["woken"])
+
+
 class MovedHeadTest(RestartCase):
     def test_a_due_retry_waits_for_the_replacement_sha_to_be_recorded(self):
         deadline = self.now + 60

@@ -12,11 +12,11 @@ from fleet.github.checkout import git
 from fleet.loop.run.inputs import TrackingClient, TrackingError
 from fleet.orca import OrcaError
 from fleet.orca.lease_hook import lifecycle_event
-from fleet.store import open_project
+from fleet.store import LeaseSession, events, open_project
 from fleet.tracking.api import Project as TrackedProject, Tracking, make_server
 from tests.tracking.api.test_api import FakePoller
 
-from .support import REPO, LoopCase, row
+from .support import REPO, ROUTE, LoopCase, row
 
 SHA = "1" * 40
 BRANCH = "task/a"
@@ -149,6 +149,20 @@ class CodingRoundsTest(RoundCase):
         self.assertEqual(self.reports, [(REPO, SHA)])
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("coding", 1))
         self.assertEqual(len(self.leases()), 1)
+
+    def test_an_exited_coder_lease_on_a_handed_off_round_is_removed_and_ci_goes_on(self):
+        self.push()
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.open_lease(1, "coder", repository=REPO, stage="Coding",
+                             session=LeaseSession("ctx_dup", "term_dup", "mac", "acct-mac", ROUTE, "normal"))
+        events.confirm_exit(self.project.database, "ctx_dup", self.clock.now)
+        self.runs(run(conclusion="success"))
+        self.check()
+        self.assertEqual((self.ticket().state, self.leases()), ("ci_pending", []))
+        self.check()
+        self.assertNotEqual(self.ticket().state, "ci_pending")
+        self.assertEqual([lease for lease in self.leases() if lease.role == "coder"], [])
+        self.assertEqual([call for call in self.starts() if "coder" in call.get("title", "")], [])
 
     def test_cancelled_ci_without_another_attempt_raises_one_decision(self):
         self.push()

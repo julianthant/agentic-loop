@@ -1,5 +1,3 @@
-"""fleet ticket: publish one complete issue from a ticket body, or refuse it."""
-
 import json
 import os
 import sys
@@ -48,7 +46,6 @@ def run(args):
 
 
 def parse(text):
-    """Return the title, the issue body and each label's value; refuse a malformed ticket."""
     head, _, body = text.lstrip().partition("\n")
     if not head.startswith("# ") or not head[2:].strip():
         raise TicketRefused("the body file must start with a '# <title>' line")

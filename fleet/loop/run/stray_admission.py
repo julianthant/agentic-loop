@@ -1,5 +1,3 @@
-"""Admit complete issues to their configured project board."""
-
 from functools import partial
 from time import time
 

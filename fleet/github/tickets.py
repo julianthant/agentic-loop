@@ -1,9 +1,3 @@
-"""Publish one ticket: the issue, its parent, its board card in Todo and its blockers.
-
-Every step after the issue is skipped when GitHub already shows it, so a run that
-failed partway resumes from the created issue number.
-"""
-
 import re
 
 from fleet.github.client import GitHubError
@@ -110,7 +104,6 @@ def milestone_number(rows, title):
 
 
 def publish(github, repo, board, *, title, body, milestone, parent=None, blockers=(), resume=None):
-    """Return {"number", "url"}; refs are (owner/name, number) pairs, milestone a number."""
     project, ids, issue = _resolve(github, repo, board, [parent, *blockers] if parent else list(blockers), resume)
     done = []
     try:
@@ -158,7 +151,6 @@ def _missing_blockers(issue, blockers, ids):
 
 
 def _resolve(github, repo, board, refs, resume):
-    """Look up the node ids the writes need; refuse before any write when one is missing."""
     params, fields = ["$owner: String!", "$board: Int!"], [
         "owner: repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $board) { id } } }"]
     variables = {"owner": repo.split("/")[0], "board": board}
@@ -199,7 +191,6 @@ def _add_card(github, project, issue):
     try:
         return _create_card(github, project, issue)
     except GitHubError:
-        # The board may add a new issue by itself between the read and this write.
         item = _card(github.graphql(READ_CARDS, {"issue": issue})["node"]["projectItems"], project)
         if item is None:
             raise

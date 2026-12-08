@@ -381,8 +381,7 @@ class FilingTest(FilingFixture):
         for path in paths:
             self.assertIn(f"- `{path}`", fixed)
         self.assertNotIn("tests/test_a.py", fixed)
-        for _, body in self.gh.comments():
-            self.assertLessEqual(len(body), 65536)
+        self.assertLessEqual(max(len(body) for _, body in self.gh.comments()), 65536)
         self.assertEqual(unfiled_runs(self.database), [])
 
     def test_the_configured_milestone_title_keeps_its_spacing(self):

@@ -1,6 +1,13 @@
-from fleet.loop.mail.registration import register
-from fleet.loop.run.questions import mail_job
+from queue import Queue
+from threading import Barrier, Event, Lock, Thread
+from time import sleep
+from unittest.mock import patch
+
+from fleet.loop.mail.registration import forget, register, registration
+from fleet.loop.run import questions
+from fleet.loop.run.questions import admit, mail_job
 from fleet.store import DecisionsStore, open_project
+from fleet.store.accounts import AccountsStoreError
 from tests.loop.run.support import REPO, LoopCase, drain_relays, row
 
 WAITS = {
@@ -60,6 +67,25 @@ class IdleStopTest(LoopCase):
 
     def stored(self, message_id):
         return any(decision.message_id == message_id for decision in self.decisions.list_decisions())
+
+    def decision(self, message_id):
+        return next(row for row in self.decisions.list_decisions() if row.message_id == message_id)
+
+    def quote(self, message_id, kind, lease):
+        question = kind == "question"
+        return {"id": message_id, "type": kind,
+                "subject": "Worker stopped without reporting" if question else "Merge?",
+                "body": "Worker stopped without reporting" if question else "logs quote Worker stopped without reporting",
+                "from_handle": lease.session.terminal, "payload": {"dispatchId": lease.session.dispatch}}
+
+    def quiet_orchestrator(self):
+        forget(self.accounts, registration(self.accounts))
+
+    def seat(self, lease, *messages):
+        self.orca.inbox = list(messages)
+        admit(self.orca, self.accounts.path, self.logs.append, [self.project], self.project, lease,
+              lambda current: "ran", tracking=self.tracking, clock=lambda: self.clock.now)
+        drain_relays()
 
     def test_each_wait_on_the_round_or_the_card_is_recorded_and_not_forwarded(self):
         issue = 1
@@ -133,3 +159,186 @@ class IdleStopTest(LoopCase):
         reply = next(fields for name, fields in self.orca.calls if name == "reply")
         self.assertEqual(reply["message_id"], "ask-1")
         self.assertTrue(reply["body"].endswith("\n\nmain"))
+
+    def test_a_quoted_phrase_is_forwarded_later_and_a_real_stop_stays_held(self):
+        lease = self.live(8, step="Waiting on: review")
+        self.poll(self.quote("ask-now", "question", lease), self.quote("esc-now", "escalation", lease),
+                  notice("real-now", lease))
+        self.assertEqual([mail["body"] for mail in self.sends()], [
+            "Worker stopped without reporting", "logs quote Worker stopped without reporting"])
+        self.assertEqual(self.decision("ask-now").kind, "question")
+        self.assertIsNone(self.decision("ask-now").answer)
+        self.assertEqual(self.decision("real-now").kind, "idle stop")
+        self.assertEqual(self.decision("real-now").answer, "held")
+        self.quiet_orchestrator()
+        self.poll(self.quote("ask-later", "question", lease), self.quote("esc-later", "escalation", lease),
+                  notice("real-later", lease))
+        self.assertEqual(len(self.sends()), 2)
+        for message_id in ("ask-later", "esc-later"):
+            queued = self.decision(message_id)
+            self.assertEqual(queued.kind, "question")
+            self.assertIsNone(queued.answer)
+            self.assertIsNone(queued.forward_id)
+        self.assertEqual(self.decision("real-later").answer, "held")
+        register(self.accounts, "term_operator")
+        self.poll()
+        self.assertEqual([mail["body"] for mail in self.sends()[2:]], [
+            "Worker stopped without reporting", "logs quote Worker stopped without reporting"])
+        self.assertIsNone(self.decision("real-now").forward_id)
+        self.assertIsNone(self.decision("real-later").forward_id)
+
+    def test_admission_stores_a_card_only_wait_and_overlapping_polls_do_not_forward_it(self):
+        lease = self.live(9, step="Waiting on: ci")
+        self.seat(lease, notice("card-admit", lease))
+        self.assertEqual(self.sends(), [])
+        self.assertEqual(self.decision("card-admit").answer, "held")
+        release, arrived = [], []
+        real = self.tracking.issues
+
+        def issues(repo):
+            if len(arrived) < 2:
+                started, resume = Event(), Event()
+                arrived.append(started)
+                release.append(resume)
+                started.set()
+                self.assertTrue(resume.wait(5))
+            return real(repo)
+
+        self.tracking.issues = issues
+        mail = Thread(target=lambda: self.poll(notice("overlap-mail", lease)))
+        mail.start()
+        self.assertTrue(arrived[0].wait(5))
+        other = Thread(target=lambda: self.seat(lease))
+        other.start()
+        other.join(0.5)
+        self.assertEqual(self.sends(), [])
+        release[0].set()
+        mail.join(5)
+        other.join(5)
+        self.assertEqual(self.decision("overlap-mail").answer, "held")
+        admission = Thread(target=lambda: self.seat(lease, notice("overlap-admit", lease)))
+        admission.start()
+        self.assertTrue(arrived[1].wait(5))
+        regular = Thread(target=lambda: self.poll())
+        regular.start()
+        regular.join(0.5)
+        self.assertEqual(self.sends(), [])
+        release[1].set()
+        admission.join(5)
+        regular.join(5)
+        drain_relays()
+        self.assertEqual(self.sends(), [])
+        self.assertEqual(self.decision("overlap-admit").answer, "held")
+
+    def test_a_deleted_lease_is_forwarded_once_and_a_current_lease_keeps_admission(self):
+        gone = self.live(10, step="Waiting on: issue:4")
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.delete_lease(gone.issue, "coder", session=gone.session))
+        self.quiet_orchestrator()
+        self.poll(notice("deleted-lease", gone))
+        queued = self.decision("deleted-lease")
+        self.assertEqual(queued.kind, "stop")
+        self.assertIsNone(queued.answer)
+        self.assertEqual(self.sends(), [])
+        register(self.accounts, "term_operator")
+        self.poll()
+        self.assertEqual(len(self.sends()), 1)
+        self.assertIsNotNone(self.decision("deleted-lease").forward_id)
+        current = self.live(11, step="Editing the mail filter")
+        token = "stop-admission"
+        questions._ACTIVE.add(token)
+        try:
+            with open_project(self.project.database) as store:
+                store.claim_wake(current, token)
+            self.poll(notice("queued-lease", current))
+            held = self.decision("queued-lease")
+            self.assertEqual(held.kind, "stop")
+            self.assertIsNone(held.answer)
+            self.assertIsNone(held.forward_id)
+            self.assertEqual(len(self.sends()), 1)
+        finally:
+            questions._ACTIVE.discard(token)
+        with open_project(self.project.database) as store:
+            store.release_wake(token)
+        self.poll()
+        self.assertEqual(len(self.sends()), 2)
+        self.assertIsNotNone(self.decision("queued-lease").forward_id)
+
+    def test_overlapping_stop_ids_send_once_and_a_failed_receipt_is_reconciled(self):
+        pending, barrier, started, resume = Queue(), Barrier(2), Event(), Event()
+        pending.put(notice("id-a", sender="ctx_pair"))
+        pending.put(notice("id-b", sender="ctx_pair"))
+        original_read, original_send = self.orca.read_mail, self.orca.send_mail
+        read_lock = Lock()
+
+        def read_mail(*, request):
+            with read_lock:
+                if request not in self.orca.reads:
+                    self.orca.inbox = pending.get(timeout=5)
+                messages = original_read(request=request)
+            barrier.wait(5)
+            return messages
+
+        def send_mail(**kwargs):
+            if not started.is_set():
+                started.set()
+                if not resume.wait(5):
+                    raise TimeoutError("parked send was not released")
+            return original_send(**kwargs)
+
+        self.orca.read_mail, self.orca.send_mail = read_mail, send_mail
+
+        def run():
+            mail_job(self.orca, self.accounts.path, self.logs.append, [self.project], self.tracking,
+                     lambda: self.clock.now)()
+
+        threads = [Thread(target=run) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        self.assertTrue(started.wait(5))
+        sleep(0.5)
+        self.assertEqual(len(self.sends()), 1)
+        resume.set()
+        for thread in threads:
+            thread.join(5)
+        drain_relays()
+        self.assertEqual(len(self.sends()), 1)
+        forwarded = [row for row in self.decisions.list_decisions() if row.kind == "stop" and row.forward_id]
+        held = [row for row in self.decisions.list_decisions() if row.kind == "idle stop"]
+        self.assertEqual(len(forwarded), 1)
+        self.assertEqual(len(held), 1)
+        original = DecisionsStore.commit_stop_send
+        calls = {"n": 0}
+
+        def flaky(store, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise AccountsStoreError("Could not access the decision list")
+            return original(store, *args, **kwargs)
+
+        self.orca.read_mail, self.orca.send_mail = original_read, original_send
+        with patch.object(DecisionsStore, "commit_stop_send", flaky):
+            self.poll(notice("rate-a", sender="ctx_rate"))
+        self.assertEqual(len(self.sends()), 2)
+        self.assertIsNone(self.decision("rate-a").forward_id)
+        self.poll(notice("rate-b", sender="ctx_rate"))
+        self.assertEqual(len(self.sends()), 2)
+        self.assertIsNotNone(self.decision("rate-a").forward_id)
+        self.assertEqual(self.decision("rate-b").answer, "held")
+        marker = self.decision("stop-rate:ctx_rate")
+        self.assertEqual(marker.answer, "held")
+        self.assertLess(self.clock.now - marker.received_at, 3600)
+
+    def test_a_failed_hold_keeps_the_notice_and_does_not_send(self):
+        lease = self.live(12, blocked="Waiting on: custody")
+
+        def boom(store, message_id):
+            raise AccountsStoreError("Could not access the decision list")
+
+        with patch.object(DecisionsStore, "hold_notice", boom):
+            self.poll(notice("hold-fail", lease))
+        self.assertEqual(self.sends(), [])
+        kept = self.decision("hold-fail")
+        self.assertEqual(kept.kind, "stop")
+        self.assertIsNone(kept.answer)
+        self.assertIsNone(kept.forward_id)

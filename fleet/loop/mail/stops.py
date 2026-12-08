@@ -1,12 +1,19 @@
+import json
 import re
+from threading import Lock
 
-from fleet.store import Decision, StoreError, open_project
+from fleet.loop.mail.registration import forget, log_waiting, registration
+from fleet.orca import OrcaError
+from fleet.orca.failure import TERMINAL_GONE
+from fleet.store import StoreError, open_project
+from fleet.store.accounts import AccountsStore
 
-PHRASE = "stopped without reporting"
+NOTICE = "worker stopped without reporting"
 HOUR = 3600
 HELD = "held"
 _WAIT = re.compile(r"^\s*Waiting on:\s*(issue|ticket|custody|ci|review)\b", re.IGNORECASE)
-_BOUND = {}
+_GUARD = Lock()
+_LOCKS = {}
 
 
 class StopView:
@@ -14,26 +21,21 @@ class StopView:
         self.orca, self.projects, self.tracking, self.now = orca, projects, tracking, now
 
 
-def bind_stops(path, orca, projects, tracking, now):
-    key = str(path)
-    _BOUND[key] = StopView(orca, projects, tracking, now)
-    return key
-
-
-def unbind_stops(key):
-    _BOUND.pop(key, None)
-
-
-def bound_stops(path):
-    return _BOUND.get(str(path))
-
-
-def stop_text(subject, body):
-    return PHRASE in f"{subject or ''}\n{body or ''}".casefold()
+def _payload(message):
+    payload = message.get("payload")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return {}
+    return payload if isinstance(payload, dict) else {}
 
 
 def stop_message(message):
-    return message.get("type") == "escalation" and stop_text(message.get("subject"), message.get("body"))
+    subject = (message.get("subject") or "").strip().casefold()
+    if message.get("type") != "escalation" or subject != NOTICE:
+        return False
+    return _payload(message).get("stopReason") in (None, "finished")
 
 
 def purposeful(text):
@@ -109,6 +111,11 @@ def _marker(key):
     return f"stop-rate:{key}"
 
 
+def _guard(path):
+    with _GUARD:
+        return _LOCKS.setdefault(str(path), Lock())
+
+
 def forwarded_at(store, key):
     marker = _marker(key)
     for decision in store.list_decisions():
@@ -117,27 +124,22 @@ def forwarded_at(store, key):
     return None
 
 
-def suppress(decision, view, store, now, stop_ids):
-    if view is None or decision.message_id not in stop_ids:
-        return False
-    if idle(view, decision.sender):
-        return True
-    last = forwarded_at(store, _rate_key(view, decision.sender))
+def _recent(store, key, now):
+    last = forwarded_at(store, key)
     return last is not None and now - last < HOUR
 
 
-def silence(store, decision):
-    store.resolve(decision.message_id)
-    store.add(Decision(decision.message_id, "idle stop", decision.sender, decision.subject, decision.body,
-                       decision.received_at, answer=HELD))
+def _request(decision, terminal):
+    return f"fleet:mail:forward:{decision.message_id}:{terminal}"
 
 
-def note_forward(store, decision, view, now, stop_ids):
-    if view is None or decision.message_id not in stop_ids:
-        return
-    marker = _marker(_rate_key(view, decision.sender))
-    store.resolve(marker)
-    store.add(Decision(marker, "stop rate", decision.sender, "", "", now, forward_id=marker, answer=HELD))
+def _sent(status):
+    receipt = status.get("receipt") or {}
+    return (receipt.get("message") or {}).get("id") or receipt.get("messageId")
+
+
+def _current(store, message_id):
+    return next((row for row in store.list_decisions() if row.message_id == message_id), None)
 
 
 def adopt_unleased(inbox, accepts, view, identify):
@@ -162,14 +164,85 @@ def adopt_unleased(inbox, accepts, view, identify):
     return adopted
 
 
-def unleased_pending(pending, canonical, accepts):
-    if not accepts(None):
+def unleased_pending(pending, canonical, accepts, view):
+    if view is None or not accepts(None):
         return set()
     found = set()
     for decision in pending:
-        if decision.kind != "question" or decision.forward_id is not None or decision.answer is not None:
+        if decision.kind != "stop" or decision.forward_id is not None or decision.answer is not None:
             continue
-        if not stop_text(decision.subject, decision.body) or accepts(canonical(decision.sender)):
+        if leased(view, decision.sender) or accepts(canonical(decision.sender)):
             continue
         found.add(decision.message_id)
     return found
+
+
+def _reconcile(orca, store, clock, view, key):
+    if forwarded_at(store, key) is not None:
+        return
+    terminal = registration(AccountsStore(store.path)).get("terminal")
+    marker = _marker(key)
+    for decision in store.list_decisions():
+        if decision.kind != "stop" or _rate_key(view, decision.sender) != key:
+            continue
+        sent = decision.forward_id
+        if sent is None and terminal:
+            status = orca.mail_receipt(_request(decision, terminal))
+            if status.get("state") == "completed":
+                sent = _sent(status)
+        if sent:
+            store.commit_stop_send(decision.message_id, sent, marker, decision.sender, clock())
+            return
+
+
+def _send(orca, store, log, decision, clock, key):
+    accounts = AccountsStore(store.path)
+    record = registration(accounts)
+    registered = record.get("terminal")
+    terminal = store.forward_target(decision.message_id, registered)
+    if registered and terminal and terminal != registered:
+        status = orca.mail_receipt(_request(decision, terminal))
+        sent = _sent(status) if status.get("state") == "completed" else None
+        if sent:
+            store.commit_stop_send(decision.message_id, sent, _marker(key), decision.sender, clock())
+            return
+        if status.get("state") != "absent":
+            raise OrcaError(f"waiting for the forward receipt from {terminal}")
+        store.release_forward(decision.message_id, terminal)
+        terminal = store.forward_target(decision.message_id, registered)
+    if terminal:
+        status = orca.mail_receipt(_request(decision, terminal))
+        sent = _sent(status) if status.get("state") == "completed" else None
+        if sent:
+            store.commit_stop_send(decision.message_id, sent, _marker(key), decision.sender, clock())
+            return
+        try:
+            forward_id = orca.send_mail(
+                to=terminal, kind="question", subject=f"Question from {decision.sender}: {decision.subject}",
+                body=decision.body, request=_request(decision, terminal))
+        except OrcaError as error:
+            if error.code not in TERMINAL_GONE:
+                raise
+            store.release_forward(decision.message_id, terminal)
+            if record.get("terminal") == terminal:
+                forget(accounts, record)
+        else:
+            store.commit_stop_send(decision.message_id, forward_id, _marker(key), decision.sender, clock())
+            return
+    log_waiting(store, decision, log)
+
+
+def deliver_stop(orca, store, log, decision, clock, view, asked):
+    key = _rate_key(view, decision.sender)
+    with _guard(store.path):
+        _reconcile(orca, store, clock, view, key)
+        current = _current(store, decision.message_id)
+        if current is None or current.kind != "stop" or current.forward_id is not None or current.answer is not None:
+            return True
+        if idle(view, current.sender) or _recent(store, key, clock()):
+            store.hold_notice(current.message_id)
+            return True
+        if asked and not asked(current.message_id, current.sender):
+            return False
+        _send(orca, store, log, current, clock, key)
+        return True

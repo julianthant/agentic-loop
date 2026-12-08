@@ -10,7 +10,7 @@ from .test_review_rounds import ReviewCase
 from .test_rounds import BRANCH, run
 
 
-class LandingTest(ReviewCase):
+class LandingCase(ReviewCase):
     def setUp(self):
         super().setUp()
         self.remote = self.dir / "remote"
@@ -108,6 +108,8 @@ class LandingTest(ReviewCase):
             encoding="utf-8",
         )
 
+
+class LandingTest(LandingCase):
     def test_clean_merge_carries_review_without_a_coder_and_opens_one_draft(self):
         self.approve()
         merged_head = self.remote_sha()

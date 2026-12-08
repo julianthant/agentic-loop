@@ -1,0 +1,191 @@
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fleet.store import open_project
+
+from .support import REPO
+from .test_landing import LandingCase
+from .test_rounds import BRANCH, run
+
+FAILED_AT = "2026-01-01T00:00:00Z"
+EDITED_AT = "2026-01-01T00:01:00Z"
+REWRITTEN_AT = "2026-01-01T00:02:00Z"
+PASSED_AT = "2026-01-01T00:03:00Z"
+
+
+def check(name="PR metadata", bucket="fail", at=FAILED_AT):
+    return {"name": name, "bucket": bucket, "completedAt": at, "link": "https://github.test/check"}
+
+
+def job(name="PR metadata", conclusion="failure", at=FAILED_AT):
+    return {"name": name, "conclusion": conclusion, "completed_at": at}
+
+
+class MetadataRecheckTest(LandingCase):
+    def setUp(self):
+        super().setUp()
+        self.required = []
+        self.gh = self.enterContext(patch("fleet.github.landing.gh", side_effect=self.run_gh))
+        self.poller.commit_runs = lambda repo, sha, deadline: {"data": {}, "stale": False, "error": None}
+        self.jobs_read([job()])
+
+    def run_gh(self, args, payload):
+        stdout = json.dumps(self.required).encode() if args[1] == "checks" else b""
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr=b"")
+
+    def github_rest(self, method, path, fields):
+        pull = super().github_rest(method, path, fields)
+        if method == "PATCH":
+            pull["lastEditedAt"] = REWRITTEN_AT
+        return pull
+
+    def jobs_read(self, jobs, attempt=1):
+        self.poller.attempt_jobs = lambda repo, run_id, asked, deadline: {
+            "data": {"attempt": attempt, "jobs": jobs}, "error": None}
+
+    def merges(self):
+        return [call.args[0] for call in self.gh.call_args_list if call.args[0][1] == "merge"]
+
+    def polls(self, count=3):
+        for _ in range(count):
+            self.check()
+
+    def owner(self):
+        [coder] = self.leases()
+        self.progress.write_text(f"Pushed `{self.remote_sha()}`.\n", encoding="utf-8")
+        return coder.session.dispatch, coder.session.terminal
+
+    def edit(self, body="Corrected on GitHub only.", at=EDITED_AT):
+        self.pr.update(body=body, lastEditedAt=at)
+
+    def landing_failure(self, *required, conclusion="success"):
+        self.approve()
+        head = self.remote_sha()
+        self.runs(run(head, conclusion=conclusion, number=102))
+        self.required = list(required)
+        self.polls(4)
+        return head, self.owner()
+
+    def refused(self, head, owner):
+        code, output = self.invoke("--pushed", head, owner=owner)
+        self.assertEqual(code, 1, output)
+        self.assertIn("must push a new head", output)
+        self.assertEqual(len(self.leases()), 1)
+
+    def assert_waiting(self, state, rounds=1):
+        self.polls()
+        ticket = self.ticket()
+        self.assertEqual((ticket.state, ticket.ci_rounds, ticket.blocked, self.leases()), (state, rounds, None, []))
+        self.assertEqual(self.merges(), [])
+
+    def test_required_check_recheck_waits_for_fresh_results_and_keeps_the_github_body(self):
+        head, owner = self.landing_failure(check())
+        self.edit()
+        self.push(head, owner=owner)
+        self.assert_waiting("landing")
+        self.assertEqual(self.pr["body"], "Closes #1\n\nCorrected on GitHub only.")
+        self.required = [check(bucket="pass", at=EDITED_AT)]
+        self.assert_waiting("landing")
+        self.required = [check(bucket="pass", at=PASSED_AT)]
+        self.check()
+        [merge] = self.merges()
+        self.assertEqual(merge[-2:], ["--match-head-commit", head])
+        self.assertEqual(self.pr["body"], "Closes #1\n\nCorrected on GitHub only.")
+        self.assertEqual((self.remote_sha(), len(self.reviewers())), (head, 1))
+
+    def test_a_new_metadata_failure_after_the_recheck_spends_a_retry(self):
+        head, owner = self.landing_failure(check())
+        self.edit()
+        self.push(head, owner=owner)
+        self.required = [check(at=PASSED_AT)]
+        self.polls(4)
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds, len(self.leases())), ("coding", 2, 1))
+
+    def test_red_landing_run_is_ignored_until_a_fresh_run_appears(self):
+        head, owner = self.landing_failure(conclusion="failure")
+        self.edit("Closes #1\n\nFixed.")
+        self.push(head, owner=owner)
+        self.required = [check()]
+        self.assert_waiting("landing")
+        self.runs(run(head, conclusion="success", number=103))
+        self.assert_waiting("landing")
+        self.required = [check(bucket="pass", at=PASSED_AT)]
+        self.check()
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_handback_is_refused_unless_the_opening_failure_is_metadata_with_a_later_edit(self):
+        head, owner = self.landing_failure(check())
+        self.refused(head, owner)
+        self.edit(at="2025-12-31T23:59:00Z")
+        self.refused(head, owner)
+        self.edit()
+        self.pr["baseRefName"] = "release"
+        self.refused(head, owner)
+        self.pr.update(baseRefName="main", number=17)
+        self.refused(head, owner)
+        self.pr["number"] = 16
+        for other in (check("checks"), check(bucket="cancel")):
+            with self.subTest(other=other):
+                self.required = [check(), other]
+                self.refused(head, owner)
+
+    def test_mixed_opening_checks_are_refused(self):
+        head, owner = self.landing_failure(check(), check("checks"))
+        self.required = [check()]
+        self.edit()
+        self.refused(head, owner)
+
+    def test_cancelled_opening_check_is_refused(self):
+        head, owner = self.landing_failure(check(bucket="cancel"))
+        self.required = [check()]
+        self.edit()
+        self.refused(head, owner)
+
+    def test_opening_check_without_a_completion_time_is_refused(self):
+        head, owner = self.landing_failure(check(at="0001-01-01T00:00:00Z"))
+        self.edit()
+        self.refused(head, owner)
+
+    def test_merge_conflict_round_is_refused(self):
+        self.conflict()
+        self.approve()
+        owner = self.owner()
+        self.pr = {"number": 16, "baseRefName": "main", "headRepository": {"nameWithOwner": REPO},
+                   "lastEditedAt": EDITED_AT}
+        self.refused(self.reviewed, owner)
+
+    def task_failure(self, **fields):
+        self.push(self.reviewed)
+        pulls = [{"number": 16, "base": {"ref": "main"}}]
+        self.runs(run(self.reviewed, **({"pull_requests": pulls} | fields)))
+        self.polls(4)
+        self.pr = {"number": 16, "baseRefName": "main", "headRefName": BRANCH, "body": "Fixed.",
+                   "headRepository": {"nameWithOwner": REPO}, "lastEditedAt": EDITED_AT}
+        return self.owner()
+
+    def test_task_ci_recheck_ignores_the_old_run_until_a_fresh_one_appears(self):
+        owner = self.task_failure()
+        self.push(self.reviewed, owner=owner)
+        self.assert_waiting("ci_pending")
+        self.runs(run(self.reviewed, conclusion="success", number=102))
+        self.check()
+        self.assertEqual(self.ticket().state, "ci_green")
+
+    def test_task_ci_handback_needs_complete_metadata_jobs_from_the_failed_attempt(self):
+        owner = self.task_failure()
+        for jobs, attempt in (([job(), job("checks")], 1), ([job(at=None)], 1), ([job(conclusion="cancelled")], 1),
+                              ([], 1), ([job()], 2)):
+            with self.subTest(jobs=jobs, attempt=attempt):
+                self.jobs_read(jobs, attempt)
+                self.refused(self.reviewed, owner)
+
+    def test_task_ci_run_without_a_pull_request_on_the_base_is_refused(self):
+        owner = self.task_failure(pull_requests=[{"number": 16, "base": {"ref": "release"}}])
+        self.refused(self.reviewed, owner)
+
+    def test_an_existing_ticket_table_gains_the_failure_column(self):
+        with open_project(self.project.database) as store:
+            store._connection.execute("ALTER TABLE tickets DROP COLUMN failure")
+        with open_project(self.project.database) as store:
+            self.assertIsNone(store.ticket_round(REPO, 1))

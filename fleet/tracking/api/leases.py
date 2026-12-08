@@ -1,17 +1,23 @@
 """Validate and apply lease operations from a session."""
 
+import json
 from dataclasses import asdict, fields
 from pathlib import PurePosixPath
 
 from fleet.github.client import GitHub, GitHubError
+from fleet.github.landing import LandingPulls
 from fleet.github.tickets import task_branch_problem
+from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.rounds import METADATA_CHECK, metadata_failed_at
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
                          valid_route, validate_lease_event, write_head_author)
 from fleet.store.authors import COMMIT
 from fleet.store.events import checked
 from fleet.store.tickets import RoundConflict
+from fleet.tracking.poller.deadline import Deadline
 
+from .ci_errors import PASSED
 from .state import APIError, stable_lease
 
 SESSION_FIELDS = {field.name for field in fields(LeaseSession)}
@@ -34,6 +40,7 @@ OPERATIONS = {
 FINDINGS_LIMIT = 65536
 PENDING_QUESTION = "ask:"
 LOGGED = {"open", "replace", "promote", "delete", "verdict"}
+RECHECK_SECONDS = 8
 
 
 def lease_arguments(body):
@@ -149,12 +156,14 @@ def write_lease(tracking, repo, number, body):
     action, role = lease_arguments(body)
     if action == "open":
         tracking.issue(repo, number, comments=False)
+    recheck = None
     if action == "done":
         validate_round_head(tracking, repo, number, body)
+        recheck = metadata_recheck(tracking, repo, number, body)
     with tracking.lease_locks[repo]:
         with open_project(project.database) as store:
             try:
-                result = apply_lease(store, repo, number, role, action, body)
+                result = apply_lease(store, repo, number, role, action, body, recheck)
             except LeaseNotFound as error:
                 if action != "delete":
                     raise APIError(404, "Unknown lease") from error
@@ -194,7 +203,50 @@ def validate_round_head(tracking, repo, number, body):
             raise APIError(409, "The pushed SHA is not the remote task branch head")
 
 
-def apply_lease(store, repo, number, role, action, body):
+def metadata_recheck(tracking, repo, number, body):
+    with open_project(tracking.project(repo).database) as store:
+        current = store.ticket_round(repo, number)
+    sha, branch = body.get("pushed"), body["branch"]
+    if not (current and current.failure and sha and (current.head_sha, current.branch) == (sha, branch)
+            and current.state == "coding" and current.source in ("ci", "landing")):
+        return None
+    failure = json.loads(current.failure)
+    if failure["head"] != sha or not failure["pulls"]:
+        return None
+    failed_at = metadata_failed_at(failure["checks"] if "checks" in failure
+                                   else failed_jobs(tracking, repo, *failure["run"]))
+    if failed_at is None:
+        return None
+    pulls = LandingPulls(repo, branch, failure["base"])
+    try:
+        edited = [pull for pull in pulls.listed()
+                  if pull["number"] in failure["pulls"]
+                  and (pull["headRefOid"], pull["baseRefName"]) == (sha, failure["base"])
+                  and timestamp(pull.get("lastEditedAt")) > failed_at]
+        if len(edited) != 1 or any(
+                row["bucket"] in ("fail", "cancel") and (row["name"], row["bucket"]) != (METADATA_CHECK, "fail")
+                for row in pulls.required_checks(edited[0])[1]):
+            return None
+    except GitHubError as error:
+        raise APIError(503, "Pull request unavailable") from error
+    return json.dumps(failure | {"admitted": True, "at": failed_at})
+
+
+def failed_jobs(tracking, repo, run_id, attempt):
+    sample = readable(tracking.poller.attempt_jobs(repo, run_id, attempt, Deadline(RECHECK_SECONDS)))
+    if sample["attempt"] != attempt:
+        return []
+    return [(job.get("name"), job.get("conclusion") in RED, job.get("completed_at"))
+            for job in sample["jobs"] if job.get("conclusion") not in PASSED]
+
+
+def readable(sample):
+    if sample["error"] or sample["data"] is None:
+        raise APIError(503, "CI jobs unavailable")
+    return sample["data"]
+
+
+def apply_lease(store, repo, number, role, action, body, recheck=None):
     author = body.get("author_route", body.get("legacy_base"))
     fallback = body.get("same_model_fallback", False)
     if action == "open":
@@ -214,7 +266,8 @@ def apply_lease(store, repo, number, role, action, body):
     if action == "done":
         try:
             return store.complete_round(repo, number, branch=body["branch"], worktree=body["worktree"],
-                                        pushed=body.get("pushed"), blocked=body.get("blocked"), **owner)
+                                        pushed=body.get("pushed"), blocked=body.get("blocked"), recheck=recheck,
+                                        **owner)
         except RoundConflict as error:
             raise APIError(409, str(error)) from error
     if action == "verdict":

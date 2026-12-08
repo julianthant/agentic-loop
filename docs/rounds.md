@@ -99,6 +99,20 @@ landing coder with the failed checks. Once the landing head is green, the loop
 adds the saved PR body and closing keyword, marks the PR ready and requests
 auto-merge for that exact head.
 
+### Same-head PR metadata recheck
+
+A coder can hand back the same head when the failure that opened the CI or
+landing round consists only of `PR metadata` failures with completion times, and
+the body of the same PR, against the same base and head, was edited afterwards.
+Fleet also refuses the handback while another required check is red. A merge
+conflict, a cancelled check or any other failed job needs a new head.
+
+Fleet ignores the acknowledged result while GitHub still reports it and waits for
+a fresh one. It dispatches no rerun, so the repository's metadata workflow must
+run on the PR `edited` event. Landing keeps the PR body from GitHub instead of
+`pr-body.md`. It adds a missing closing keyword first and requests auto-merge only
+after `PR metadata` passes later than the last body edit.
+
 After a merge, the loop completes the card and removes the ticket's recorded
 terminals, advisor checkout, Orca worktrees and branches. Failed removals stay
 in the project database for a retry. `fleet cleanup` reads the same records.

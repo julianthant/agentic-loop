@@ -1,12 +1,13 @@
 """Land a reviewed head after its worker hands custody to the loop."""
 
+import re
 from pathlib import Path
 
 from fleet.config.project import load_project
 from fleet.finish import merged
 from fleet.github.landing import LandingGit, LandingPulls
 from fleet.loop.decide import held_or_nonwork
-from fleet.loop.escalation import RED
+from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run import parking, rounds
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
@@ -124,33 +125,58 @@ def check_landing(loop, project, state, store, git, pulls, observed, title):
     conclusion = sample.get("conclusion")
     if conclusion in RED:
         pulls.draft(pull)
+        if rounds.stale_run(state, sample):
+            return
         notes = rounds.failed_jobs(loop.tracking, repo, state.head_sha, sample)
         if sample == latest_landing_run(loop.tracking, state, workflow):
-            store.settle_landing(state, "landing_retry", notes=f"Landing CI failed on {state.head_sha}.\n{notes}")
+            failure = rounds.failure_record(state, project.base_branch, [number],
+                                            run=[sample["id"], sample.get("run_attempt")])
+            store.settle_landing(state, "landing_retry", notes=f"Landing CI failed on {state.head_sha}.\n{notes}",
+                                 failure=failure)
     elif conclusion == "success":
         if base_head(project) != state.landing_base:
             pulls.draft(pull)
             store.settle_landing(state, "push")
         else:
-            pending, failed = pulls.required_checks(pull)
+            pending, checks = pulls.required_checks(pull)
             current = pulls.find()
             if not current or (current["number"], current["headRefOid"]) != (number, state.head_sha):
                 return
+            admitted = rounds.admitted_failure(state)
+            failed = [row for row in checks
+                      if row["bucket"] in ("fail", "cancel") and not rounds.stale_check(admitted, row)]
             if failed:
                 pulls.draft(current)
-                notes = "\n".join((f"Required checks failed on {state.head_sha}.", *failed))
-                store.settle_landing(state, "landing_retry", notes=notes)
+                notes = "\n".join((f"Required checks failed on {state.head_sha}.",
+                                   *(f"{row['name']} {row.get('link') or ''}".rstrip() for row in failed)))
+                evidence = [[row["name"], row["bucket"] == "fail", row.get("completedAt")] for row in failed]
+                failure = rounds.failure_record(state, project.base_branch, [number], checks=evidence)
+                store.settle_landing(state, "landing_retry", notes=notes, failure=failure)
                 return
             if pending:
                 return
-            body_path = progress_path(project.root, issue).with_name("pr-body.md")
-            body = pull_body(loop, project, state, body_path)
+            if admitted:
+                body = current["body"]
+                if not re.search(rf"(?mi)^closes #{issue}\b", body):
+                    pulls.rewrite(number, f"Closes #{issue}\n\n{body.strip()}")
+                    return
+                if not verified(checks, current):
+                    return
+            else:
+                body_path = progress_path(project.root, issue).with_name("pr-body.md")
+                body = f"Closes #{issue}\n\n{pull_body(loop, project, state, body_path).strip()}"
             if sample != latest_landing_run(loop.tracking, state, workflow):
                 return
-            pulls.enable(current, state.head_sha, f"Closes #{issue}\n\n{body.strip()}")
+            pulls.enable(current, state.head_sha, body)
     else:
         pulls.draft(pull)
         store.settle_landing(state, "landing", blocked=f"Landing CI ended with {conclusion or 'no conclusion'}.")
+
+
+def verified(checks, pull):
+    edited = timestamp(pull.get("lastEditedAt"))
+    return all(row["bucket"] in ("pass", "skipping") and timestamp(row.get("completedAt")) > edited
+               for row in checks if row["name"] == rounds.METADATA_CHECK)
 
 
 def latest_landing_run(tracking, state, workflow):

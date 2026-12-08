@@ -10,7 +10,7 @@ from fleet.github.tickets import task_branch_problem
 from fleet.store.authors import COMMIT
 
 PULL_FIELDS = """
-    id number state isDraft body headRefOid headRefName baseRefName
+    id number state isDraft body lastEditedAt headRefOid headRefName baseRefName
     autoMergeRequest { enabledAt }
     headRepository { nameWithOwner }
 """
@@ -121,14 +121,17 @@ class LandingPulls:
         self.repo, self.branch, self.base = repo, branch, base
         self.github = GitHub()
 
-    def find(self):
+    def listed(self):
         owner, name = self.repo.split("/")
         response = self.github.graphql(FIND_PULL, {"owner": owner, "name": name, "branch": self.branch})
         query = response["repository"]["pullRequests"]
         if query.get("pageInfo", {}).get("hasNextPage"):
             raise GitHubError("incomplete pull request search for the ticket branch")
-        pulls = [pull for pull in query["nodes"]
-                 if ((pull.get("headRepository") or {}).get("nameWithOwner") or "").casefold() == self.repo.casefold()]
+        return [pull for pull in query["nodes"]
+                if ((pull.get("headRepository") or {}).get("nameWithOwner") or "").casefold() == self.repo.casefold()]
+
+    def find(self):
+        pulls = self.listed()
         if len(pulls) > 1 or pulls and pulls[0]["baseRefName"] != self.base:
             raise GitHubError("ticket branch has a pull request targeting a different base or more than one pull request")
         return pulls[0] if pulls else None
@@ -148,7 +151,7 @@ class LandingPulls:
 
     def required_checks(self, pull):
         result = gh(["pr", "checks", str(pull["number"]), "--repo", self.repo,
-                     "--required", "--json", "bucket,name,link"], None)
+                     "--required", "--json", "bucket,name,link,completedAt"], None)
         stderr = result.stderr.decode(errors="replace").strip()
         if result.returncode == 1 and stderr.startswith("no required checks reported"):
             return False, []
@@ -156,12 +159,11 @@ class LandingPulls:
             rows = json.loads(result.stdout)
             buckets = {"pass", "skipping", "pending", "fail", "cancel"}
             if (not isinstance(rows, list) or result.returncode not in (0, 1, 8)
-                    or any(row["bucket"] not in buckets for row in rows)):
+                    or any(row["bucket"] not in buckets or not isinstance(row["name"], str) for row in rows)):
                 raise ValueError("invalid required check result")
         except (ValueError, KeyError, TypeError) as error:
             raise GitHubError(f"could not read required checks: {stderr or error}") from error
-        failed = [f"{row['name']} {row.get('link') or ''}".rstrip() for row in rows if row["bucket"] in ("fail", "cancel")]
-        return any(row["bucket"] == "pending" for row in rows), failed
+        return any(row["bucket"] == "pending" for row in rows), rows
 
     def enable(self, pull, head, body):
         if pull["headRefOid"] != head:
@@ -170,10 +172,13 @@ class LandingPulls:
         if pull["autoMergeRequest"]:
             return
         if pull["body"] != body:
-            self.github.rest("PATCH", f"repos/{self.repo}/pulls/{number}", {"body": body})
+            self.rewrite(number, body)
         if pull["isDraft"]:
             self.cli("ready", number)
         self.cli("merge", number, "--auto", "--merge", "--match-head-commit", head)
+
+    def rewrite(self, number, body):
+        self.github.rest("PATCH", f"repos/{self.repo}/pulls/{number}", {"body": body})
 
     def cli(self, verb, number, *args):
         result = gh(["pr", verb, str(number), "--repo", self.repo, *args], None)

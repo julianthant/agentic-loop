@@ -103,13 +103,32 @@ def milestone_number(rows, title):
     return numbers[0]
 
 
-def publish(github, repo, board, *, title, body, milestone, parent=None, blockers=(), resume=None):
+def parse(text):
+    head, _, body = text.lstrip().partition("\n")
+    if not head.startswith("# ") or not head[2:].strip():
+        raise TicketRefused("the body file must start with a '# <title>' line")
+    return head[2:].strip(), body.strip() + "\n", ticket_lines(body)
+
+
+def create_ticket(github, text, project, milestones, *, resume=None, issue_type="Task", labels=()):
+    title, body, lines = parse(text)
+    check_branch(lines["Branch"])
+    repo, board = project()
+    refs = ticket_refs(lines, repo)
+    return publish(github, repo, board, title=title, body=body,
+                   milestone=milestone_number(milestones(repo), lines["Milestone"]),
+                   parent=refs.get("Parent", [None])[0], blockers=refs.get("Blocked by", ()),
+                   resume=resume, issue_type=issue_type, labels=labels)
+
+
+def publish(github, repo, board, *, title, body, milestone, parent=None, blockers=(), resume=None,
+            issue_type="Task", labels=()):
     project, ids, issue = _resolve(github, repo, board, [parent, *blockers] if parent else list(blockers), resume)
     done = []
     try:
         if issue is None:
-            created = github.rest("POST", f"repos/{repo}/issues",
-                                  {"title": title, "body": body, "milestone": milestone, "type": "Task"})
+            fields = {"title": title, "body": body, "milestone": milestone, "type": issue_type}
+            created = github.rest("POST", f"repos/{repo}/issues", fields | ({"labels": list(labels)} if labels else {}))
             issue = {"id": created["node_id"], "number": created["number"], "url": created["html_url"],
                      "parent": None, "projectItems": {"nodes": []}, "blockedBy": {"nodes": []}}
             done.append("issue")

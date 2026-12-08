@@ -226,6 +226,27 @@ Add `log=confirmation` to the runner API request to read the rerun log when avai
 prints every red file with its full first error. Both default to the last recorded
 run and take `--repo`.
 
+### Automatic Bugs
+
+After each completed run, the loop files every confirmed or flaky newly red file
+as a Bug labelled `auto-filed`, through the same validation and creation path as
+`fleet ticket`. Files share one Bug only when their first error is identical.
+`[full_suite]` `milestone` names the open milestone for these tickets and the
+optional `parent` names their parent issue, such as `"#12"`. A body that fails
+validation, including one with no milestone, files nothing and is logged.
+
+The Bug names the suspect merges, owns the red file and the repository module its
+first error points at, runs on the `normal` tier and stops when the file is green
+on a later run. A flaky Bug records both outcomes. Home directories and email
+addresses are removed from error text. Each file has a `Runner key:` line made
+from its path and error. An open Bug with the same key gets a comment instead of
+a second ticket.
+
+Each later run adds one comment to the open Bug of a still red file, and
+`fixed at <sha>` to the open Bug of a newly green file. The loop never closes a
+Bug. Failed GitHub writes are retried. `/api/runner?repo=…&state=1` lists the
+open auto-filed issue numbers in `tickets`.
+
 ## Issues filed outside Fleet
 
 The loop checks open issues without a Project card against the same ticket lines

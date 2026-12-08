@@ -34,11 +34,6 @@ class Board(FakeGh):
                                   "html_url": f"https://example.test/{number}"})
         return reply
 
-    def graphql(self, name, variables):
-        if name == "CardField":
-            self.status = None
-        return super().graphql(name, variables)
-
     def comments(self):
         return [(int(match[1]), body["body"]) for name, body in self.calls
                 if (match := re.search(r"/issues/(\d+)/comments$", name))]

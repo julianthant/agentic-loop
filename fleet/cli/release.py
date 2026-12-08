@@ -26,7 +26,13 @@ def add_parser(verbs):
     parser.add_argument("--reason", required=True, type=_text, help="reason to post on the issue")
     parser.add_argument("--request", type=_request, required=True,
                         help="caller's ID for this release; repeat the same ID to retry or replay it safely")
-    add_common(parser, lambda args, c: release_ticket(c, args.issue, args.reason, args.request))
+    add_common(parser, _release_and_wake)
+
+
+def _release_and_wake(args, c):
+    result = release_ticket(c, args.issue, args.reason, args.request)
+    c.accounts.request_check("loop", follow_up=True)
+    return result
 
 
 def release_ticket(c, number, reason, request):
@@ -34,7 +40,6 @@ def release_ticket(c, number, reason, request):
         operation = _operation(c, number, reason, request)
         if not operation["finished"]:
             Release(c, number, operation).run()
-            c.accounts.request_check("loop", follow_up=True)
     return _result(operation)
 
 

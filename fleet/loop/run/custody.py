@@ -210,4 +210,4 @@ def watch_exits(orcas, accounts, database, proven, down):
             confirmed |= events.confirm_exit(database, dispatch, now, terminal=terminal, host=host)
     events.forget_confirmed_exits(database)
     if confirmed:
-        accounts.request_check("loop")
+        accounts.request_check("loop", follow_up=True)

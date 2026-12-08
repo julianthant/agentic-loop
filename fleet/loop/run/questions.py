@@ -3,7 +3,8 @@ from pathlib import Path
 from time import time
 from uuid import uuid4
 
-from fleet.loop.mail import QUESTION_TYPES, SUPERSEDES, check_mail, intake_mail, send_leased_mail, sender_of
+from fleet.loop.mail import (QUESTION_TYPES, SUPERSEDES, check_mail, intake_mail, send_leased_mail,
+                            sender_of)
 from fleet.loop.mail.registration import forget, registration
 from fleet.loop.run import custody_wake
 from fleet.loop.run.advisor import UNSENT, advisor_lock, receipted, relay_diagnosis
@@ -62,16 +63,21 @@ def answer_leases(projects, log, question, sender, answer):
     return any(taken)
 
 
-def _project_mail(orca, store, log, project, only=None):
+def _project_mail(orca, store, log, project, only=None, confirmed=False, settle=False):
     names, failed = _each_project([project], log, lambda db: (db.release_wakes(_ACTIVE), db.seat_aliases())[1])
     if failed:
         return None
     aliases = {name: (project.repository, *owner) for name, owner in names[0].items()}
+
+    def retired(candidates):
+        with open_project(project.database) as database:
+            return database.retired_questions(candidates)
+
     return check_mail(orca, store, log, intake=False, canonical=aliases.get,
                       accepts=lambda seat: seat is not None and only in (None, seat),
-                      relay=partial(relay_each, str(store.path)),
+                      relay=(lambda works: set()) if settle else partial(relay_each, str(store.path)),
                       answered=partial(answer_leases, [project], log),
-                      asked=partial(register_question, [project], log))
+                      asked=partial(register_question, [project], log), retired=retired, confirmed=confirmed)
 
 
 def _general_mail(orca, store, log):
@@ -92,9 +98,9 @@ def _general_mail(orca, store, log):
                       accepts=lambda asker: asker is not False, relay=partial(relay_each, str(store.path)))
 
 
-def _route_projects(orca, store, log, projects):
+def _route_projects(orca, store, log, projects, confirmed=False):
     def project_mail(project):
-        return _project_mail(orca, store, log, project) == set()
+        return _project_mail(orca, store, log, project, confirmed=confirmed) == set()
 
     works = {project.repository: partial(project_mail, project) for project in projects}
     works[None] = lambda: _general_mail(orca, store, log) == set()
@@ -113,41 +119,11 @@ def poll_mail(orca, path, log, projects, only=None, *, recovery=False):
     pending = _route_projects(orca, store, log, projects) if durable else None
     read = intake_mail(orca, store, log)
     if read or pending is None:
-        pending = _route_projects(orca, store, log, projects)
+        pending = _route_projects(orca, store, log, projects, read is not None)
     pending(RELAY_WAIT)
-
-
-def _restart_inbox(orca, store, log, request=None):
-    read = intake_mail(orca, store, log, request)
-    if read is not None:
-        return read
-    try:
-        if request is None:
-            request, _, _ = store.custody()
-        if request is None:
-            return None
-        status = orca.mail_receipt(request)
-        if (status.get("state"), status.get("method")) != ("completed", "orchestration.check"):
-            return None
-        receipt = status.get("receipt") or {}
-        batch = receipt.get("messages")
-        if (not isinstance(batch, list) or receipt.get("count") != len(batch)
-                or not all(isinstance(message, dict) for message in batch)
-                or receipt.get("cancelled") or receipt.get("connectionLost") or receipt.get("timedOut")
-                or batch and receipt.get("deliveryAcknowledged") is not True):
-            return None
-        messages = []
-        for message in batch:
-            if message.get("id"):
-                messages.append(message)
-            else:
-                log(f"fleet loop: mail without an id ({message.get('type')} from {sender_of(message)}): dropped")
-        store.journal(request, messages)
-    except (OrcaError, AccountsStoreError) as error:
-        log(f"fleet loop: inbox receipt recovery failed: {error}")
-        return None
-    fresh = intake_mail(orca, store, log)
-    return None if fresh is None else fresh + len(batch)
+    if read == 0:
+        for project in projects:
+            _project_mail(orca, store, log, project, confirmed=True, settle=True)
 
 
 def _seat_mail(orca, store, log, project, seat, durable, recovery):
@@ -156,15 +132,16 @@ def _seat_mail(orca, store, log, project, seat, durable, recovery):
     if pending is None and durable:
         pending = start_relay((str(store.path), "targeted", uuid4(), seat),
                               lambda: _project_mail(orca, store, log, project, seat) == set())
-    read = (_restart_inbox if recovery else intake_mail)(orca, store, log)
+    read = intake_mail(orca, store, log, recovery=recovery)
     if read is None:
         return INBOX_UNKNOWN
     if read or pending is None:
-        return _project_mail(orca, store, log, project, seat)
+        return _project_mail(orca, store, log, project, seat, True)
     clean = pending(RECOVERY_WAIT if recovery else RELAY_WAIT)
     if clean is None:
         _SLOW_RELAYS[key] = pending
         return SLOW
+    _project_mail(orca, store, log, project, seat, True, True)
     return set() if clean else {seat}
 
 
@@ -260,8 +237,7 @@ def _asking(orca, path, log, aliases, carried, recovery):
             return "skipped: operator mail is pending or could not be checked"
         if request is None:
             return None
-        read = _restart_inbox if recovery else intake_mail
-        if orca is None or read(orca, store, log, request) is None:
+        if orca is None or intake_mail(orca, store, log, request, recovery=recovery) is None:
             return INBOX_UNKNOWN
 
 

@@ -23,7 +23,7 @@ class LostReplyTest(FilingFixture):
         self.record(self.LATER, [])
         self.file()
         both = [{"path": path, "error": "boom"} for path in ("tests/test_a.py", "tests/test_b.py")]
-        self.record(self.RED, both)
+        self.record(self.MERGE, both)
         self.gh.lose_create, self.gh.fail = True, {"comment"}
         with self.assertRaises(GitHubError):
             self.file()
@@ -39,6 +39,7 @@ class LostReplyTest(FilingFixture):
         self.gh.states[41] = "closed"
         self.file()
         self.record(self.LATER, [])
+        self.file()
         self.record(self.RED, [{"path": "tests/test_a.py", "error": "boom"}])
         self.file()
         self.assertEqual(self.creates(), 2)

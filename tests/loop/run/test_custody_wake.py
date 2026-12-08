@@ -8,6 +8,8 @@ from fleet.loop.run.backstop import PROGRESS_PROMPT
 from fleet.loop.run.custody import watch_exits
 from fleet.loop.run.inputs import read_ticket
 from fleet.store import DecisionsStore, custody, events, open_project
+from fleet.tracking.api import Project, Tracking
+from fleet.tracking.api.leases import write_lease
 from tests.loop.run.support import LoopCase, row
 from tests.loop.run.test_harness import shown
 
@@ -299,10 +301,15 @@ class CustodyWakeTest(LoopCase):
         self.assertEqual(self.line("copy"), (2, []))
         self.assertEqual(self.mailed(), ["term_old_2"])
 
-    def check_after_settlement(self):
+    def check_after_settlement(self, settle=None):
         request = self.accounts.request_check("loop")["request_id"]
-        with patch.object(self.orcas["mac"], "worker_state", return_value={}):
-            self.check(request)
+        if settle is None:
+            with patch.object(self.orcas["mac"], "worker_state", return_value={}):
+                self.check(request)
+        else:
+            self.assertEqual(self.scheduled_mail(), [])
+            settle()
+            self.accounts.record_check("loop", {"checked_at": self.clock.now, "request_id": request})
         self.assertEqual(self.line(), (2, [3]))
         self.assertEqual(self.mailed(), [])
         follow_up = self.accounts.check_state("loop")
@@ -314,6 +321,12 @@ class CustodyWakeTest(LoopCase):
     def test_automatic_release_requests_an_immediate_custody_wake(self):
         self.tracking.rows[0]["labels"] = [{"name": "later"}]
         self.check_after_settlement()
+
+    def test_exit_watcher_requests_an_immediate_custody_wake(self):
+        self.orcas["mac"].harness[self.sessions[1].dispatch] = shown(self.clock, verdict="exited")
+        self.check_after_settlement(
+            lambda: watch_exits(self.orcas, self.accounts, self.project.database, set(), ())
+        )
 
     def test_closed_ticket_finish_requests_an_immediate_custody_wake(self):
         ticket = self.tracking.rows[0]
@@ -336,6 +349,13 @@ class CustodyWakeTest(LoopCase):
         self.check()
         self.assertEqual(self.line(), (2, [3]))
         self.assertEqual(self.mailed(), ["term_old_2"])
+
+    def test_manual_finish_delete_requests_an_immediate_custody_wake(self):
+        repo = self.project.repository
+        tracking = Tracking({repo: Project(self.project.database)}, None, accounts_database=self.accounts.path)
+        session = self.sessions[1]
+        delete = {"action": "delete", "role": "coder", "dispatch": session.dispatch, "terminal": session.terminal}
+        self.check_after_settlement(lambda: write_lease(tracking, repo, 1, delete))
 
     def limit(self, extra=""):
         example = Path(__file__).resolve().parents[3] / "docs" / "config" / "fleet.toml"

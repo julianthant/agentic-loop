@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+from fleet.loop.mail import intake_mail
 from fleet.orca import OrcaError
 from fleet.store import DecisionsStore, events, open_project
 
@@ -93,6 +94,37 @@ class ExitedCoderRestartTest(LoopCase):
         self.assertTrue(any("mail old-status" in line for line in self.logs))
         self.assertTrue(self.orca.reads)
         self.assertEqual(decisions.list_decisions(), [])
+
+    def _restart_inbox_after_stale_receipt(self, fresh_fails):
+        decisions = DecisionsStore(self.accounts.path)
+        stale = decisions.read_request("mail-from-previous-run")
+        question = {"id": "worker-question", "type": "question", "from_handle": "term_worker", "body": "Proceed?"}
+        self.orca.inbox = [question]
+        read_mail = self.orca.read_mail
+
+        def read(*, request):
+            if request == stale:
+                raise OrcaError("request belongs to a previous run", code="request_mismatch")
+            if fresh_fails:
+                raise OrcaError("down", code="timeout")
+            return read_mail(request=request)
+
+        receipt = {"state": "completed", "method": "orchestration.check",
+                   "receipt": {"count": 1, "messages": [{"id": "old-status", "type": "status"}],
+                               "deliveryAcknowledged": True}}
+        with (patch.object(self.orca, "read_mail", side_effect=read),
+              patch.object(self.orca, "mail_receipt", return_value=receipt)):
+            return intake_mail(self.orca, decisions, self.logs.append, recovery=True), decisions
+
+    def test_a_valid_stale_receipt_is_followed_by_a_fresh_read_in_the_same_restart_attempt(self):
+        read, decisions = self._restart_inbox_after_stale_receipt(False)
+        self.assertEqual(read, 2)
+        self.assertEqual({message["id"] for message in decisions.journaled()}, {"old-status", "worker-question"})
+
+    def test_a_valid_stale_receipt_with_a_failed_fresh_read_fails_closed(self):
+        read, decisions = self._restart_inbox_after_stale_receipt(True)
+        self.assertIsNone(read)
+        self.assertEqual([message["id"] for message in decisions.journaled()], ["old-status"])
 
     def test_restart_keeps_the_question_hold_from_a_recovered_inbox(self):
         self.open_lease(age=16 * 60)

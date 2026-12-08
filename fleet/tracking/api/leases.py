@@ -165,6 +165,7 @@ def write_lease(tracking, repo, number, body):
             except LeaseNotFound as error:
                 if action != "delete":
                     raise APIError(404, "Unknown lease") from error
+                result = False
             except (SessionMismatch, LeaseExists, AuthorMismatch) as error:
                 raise APIError(409, str(error)) from error
             rows = [asdict(lease) for lease in store.list_leases()]
@@ -181,6 +182,8 @@ def write_lease(tracking, repo, number, body):
         if tracking.accounts is not None:
             tracking.accounts.request_check("loop", follow_up=True)
         return {"completed": True}
+    if action == "delete" and role == "coder" and result and tracking.accounts is not None:
+        tracking.accounts.request_check("loop", follow_up=True)
     return next((row for row in rows if row["issue"] == number and row["role"] == role), None)
 
 
@@ -344,4 +347,4 @@ def apply_lease(store, repo, number, role, action, body, recheck=None, same_head
         elif action == "promote":
             store.promote_coder(number, body["session"], body["number"], body["reason"], log=body.get("log"))
         else:
-            store.delete_lease(number, role, log=body.get("log"))
+            return store.delete_lease(number, role, log=body.get("log"))

@@ -254,10 +254,11 @@ identity in that marker and in its branch name. An issue whose label is not yet
 confirmed is left out of `tickets`. A label removed from a Bug is not restored, and stray admission
 leaves an auto-filed issue alone until its record is complete.
 
-A Bug body names at most 50 files within a size limit. When it leaves any out,
-comments on the Bug list every file with its rerun outcome and suspect merges.
-Long updates are split into several comments, so each names every affected file.
-The project database keeps every file's mapping.
+A filed Bug lists every file with its rerun outcome and suspect merges in full.
+A run in which one cause has more than 10 newly red files writes no ticket or
+comment and is logged; the circuit breaker's configured limit and its wake of the
+orchestrator are separate work. A body over GitHub's size limit is refused and
+logged. The milestone title is used exactly as configured.
 
 Each later run adds one comment to the open Bug of a still red file, and
 `fixed at <sha>` to the open Bug of a newly green file. The loop never closes a

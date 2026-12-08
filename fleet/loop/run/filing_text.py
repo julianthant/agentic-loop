@@ -10,13 +10,9 @@ PLAIN_PATH = re.compile(r"[\w+./-]+")
 UNSAFE = frozenset("`,<>\\")
 TOKEN = re.compile(r"\w[\w./\\-]*")
 FRAME = re.compile(r'File "([^"\r\n]+)"')
-PATH_LIMIT = 4096
+PATH_LIMIT = 1024
 TITLE_NAME = 200
-SHOWN_ITEMS = 50
-SHOWN_CHARACTERS = 6000
-SHOWN_MERGES = 100
-SHOWN_SPANS = 20
-PAGE_CHARACTERS = 30000
+BODY_LIMIT = 65536
 ERROR_TYPES = frozenset(name for name, value in vars(builtins).items()
                         if isinstance(value, type) and issubclass(value, BaseException))
 
@@ -72,52 +68,24 @@ def summary(root, sha, error):
     ))
 
 
+def _outcome(entry):
+    flaky = "flaky, " if entry["status"] == "flaky" else ""
+    return f"{flaky}first run: fail, rerun: {entry['rerun']['status']}"
+
+
 def outcomes(entries):
-    return [f"- `{entry['path']}`: {'flaky, ' if entry['status'] == 'flaky' else ''}"
-            f"first run: fail, rerun: {entry['rerun']['status']}" for entry in entries]
+    return [f"- `{entry['path']}`: {_outcome(entry)}" for entry in entries]
 
 
-def pages(lines):
-    found, page, used = [], [], 0
-    for line in lines:
-        if page and used + len(line) > PAGE_CHARACTERS:
-            found.append("\n".join(page))
-            page, used = [], 0
-        page.append(line)
-        used += len(line) + 1
-    return found + (["\n".join(page)] if page else [])
-
-
-def _spans(entries):
-    found = {}
+def _evidence(entries):
+    spans = {}
     for entry in entries:
-        span = (entry["last_green_sha"] or "unknown", entry["first_red_sha"], tuple(entry["merges"] or ()))
-        found.setdefault(span, []).append(entry)
-    return found
-
-
-def _merges(entries):
-    return list(dict.fromkeys(sha for entry in entries for sha in entry["merges"] or ()))
-
-
-def _shown_entries(entries):
-    used = 0
-    for count, entry in enumerate(entries):
-        used += len(entry["path"])
-        if count and (count == SHOWN_ITEMS or used > SHOWN_CHARACTERS):
-            return entries[:count]
-    return entries
-
-
-def truncated(entries):
-    return (len(_shown_entries(entries)) < len(entries) or len(_merges(entries)) > SHOWN_MERGES
-            or len(_spans(entries)) > SHOWN_SPANS)
-
-
-def listing(entries):
-    return [line for (green, red, merges), rows in _spans(entries).items()
-            for line in (f"Suspect merges after last green {green} through first red {red}:",
-                         *([f"- {sha}" for sha in merges] or ["- unknown"]), "Files:", *outcomes(rows))]
+        found = (entry["last_green_sha"] or "unknown", entry["first_red_sha"], tuple(entry["merges"] or ()))
+        spans.setdefault(found, []).append(entry)
+    return [line for (green, red, merges), rows in spans.items()
+            for line in ("", f"Suspect merges after last green {green} through first red {red}:",
+                         *([f"- {sha}" for sha in merges] or ["- unknown"]), "",
+                         *(f"Runner key: {key(row)} `{row['path']}`: {_outcome(row)}" for row in rows))]
 
 
 def _single(suite, name, default):
@@ -133,23 +101,14 @@ def _shown(path):
 
 def ticket(entries, identity, *, root, run, suite, log_link):
     paths = [entry["path"] for entry in entries]
-    shown = _shown_entries(entries)
-    hidden = len(entries) - len(shown)
-    more = f" and {hidden} more files listed in this Bug's comments" if hidden else ""
-    names = ", ".join(f"`{entry['path']}`" for entry in shown) + more
-    verb = "is" if len(paths) == 1 else "are"
     flaky = " (flaky)" if all(entry["status"] == "flaky" for entry in entries) else ""
     module = pointed_module(root, run["sha"], entries[0]["error"], paths)
-    owned = [entry["path"] for entry in shown] + ([module] if module else [])
-    merges = _merges(entries)
-    spans = list(dict.fromkeys((green, red) for green, red, _ in _spans(entries)))
-    complete = ["The comments list every file with its rerun outcome and suspect merges."]
-    return "\n".join((
+    body = "\n".join((
         f"# runner-red / {PurePosixPath(paths[0]).name[:TITLE_NAME]}{flaky}",
         "",
-        f"Outcome: {names} {verb} no longer red in the full suite.",
-        f"Stop when: {names} {verb} green on a later full-suite run.",
-        f"Owned paths: {', '.join(map(_shown, owned))}{more}",
+        "Outcome: no red file listed in this Bug fails the full suite.",
+        "Stop when: every red file listed in this Bug is green on a later full-suite run.",
+        f"Owned paths: {', '.join(map(_shown, paths + ([module] if module else [])))}",
         f"Branch: `task/runner-red/{key(entries[0])}-{identity}`",
         "Checks: the project's task CI on the pushed SHA.",
         f"Milestone: {_single(suite, 'milestone', '')}",
@@ -159,18 +118,15 @@ def ticket(entries, identity, *, root, run, suite, log_link):
         "Tier: normal",
         "Kind: backend",
         "Gate: none",
-        "",
-        *(f"Suspect merges: after last green {green} through first red {red}." for green, red in spans[:SHOWN_SPANS]),
-        *([f"- {sha}" for sha in merges[:SHOWN_MERGES]] or ["- unknown"]),
-        "",
-        *outcomes(shown),
-        *(complete if truncated(entries) else []),
+        *_evidence(entries),
         "",
         "First error, summarized. The run log has the full text.",
         summary(root, run["sha"], entries[0]["error"]),
         "",
         log_link,
         "",
-        *(f"Runner key: {key(entry)} `{entry['path']}`" for entry in shown),
         f"<!-- fleet-runner:{run['id']}:create:{identity} -->",
     ))
+    if len(body) > BODY_LIMIT:
+        raise TicketRefused(f"the body is {len(body)} characters, over GitHub's limit of {BODY_LIMIT}")
+    return body

@@ -11,7 +11,7 @@ class FilingTest(FilingFixture):
         self.assertEqual((bug["type"], bug["labels"], bug["milestone"]), ("Bug", ["auto-filed"], 2))
         lines = ticket_lines(bug["body"])
         self.assertEqual(lines["Owned paths"], "tests/test_a.py, app/core.py")
-        self.assertEqual(lines["Stop when"], "`tests/test_a.py` is green on a later full-suite run.")
+        self.assertEqual(lines["Stop when"], "every red file listed in this Bug is green on a later full-suite run.")
         self.assertEqual((lines["Tier"], lines["Parent"]), ("normal", "#9"))
         command = f"fleet runner log --run {2:032x} --repo {REPO}"
         for text in (self.MERGE, self.GREEN, self.RED, command, "Runner key: "):
@@ -355,34 +355,41 @@ class FilingTest(FilingFixture):
         first, second = (ticket_lines(bug["body"])["Branch"] for bug in self.gh.created)
         self.assertNotEqual(first, second)
 
-    def test_a_large_shared_cause_lists_every_file_within_github_limits(self):
-        paths = [f"tests/large/test_{number:04d}_{'x' * 38}.py" for number in range(1101)]
+    def test_a_cause_at_the_file_limit_is_filed_in_full_within_githubs_limit(self):
+        paths = ["/".join(("tests", "d" * 200, "e" * 200, "f" * 200, f"test_{number}.py")) for number in range(10)]
         sha = self.commit_files(paths)
-        flaky = set(paths[1000:])
-        red = [{"path": path, "error": "boom"} for path in paths] + [{"path": "tests/test_a.py", "error": "other"}]
-        self.record(sha, red, retry={row["path"]: None if row["path"] in flaky else row["error"] for row in red})
-        self.gh.lose_create = True
-        with self.assertRaises(GitHubError):
-            self.file()
+        merges = [f"{number:040x}" for number in range(600)]
+        self.record(self.GREEN, [], passed=paths)
+        self.record(sha, [{"path": path, "error": "boom"} for path in paths], merges=merges,
+                    retry={path: "boom" if number else None for number, path in enumerate(paths)})
         self.file()
-        self.assertEqual(len(self.gh.created), 2)
-        self.assertIn("more files", ticket_lines(self.gh.created[0]["body"])["Owned paths"])
-        self.assertEqual(len(bug_tickets(self.database)), 1102)
-        group = self.listed("All 1101 files of this Bug.")
-        for path in paths:
-            outcome = "flaky, first run: fail, rerun: pass" if path in flaky else "first run: fail, rerun: fail"
-            self.assertIn(f"- `{path}`: {outcome}", group)
-        self.assertIn("Suspect merges after last green unknown", group)
-        self.assertNotIn("tests/test_a.py", group)
-        self.record(self.LATER, red)
-        self.record(self.MERGE, [], passed=[row["path"] for row in red])
+        body = self.gh.created[0]["body"]
+        self.assertLessEqual(len(body), 65536)
+        self.assertEqual(ticket_lines(body)["Owned paths"], ", ".join(paths))
+        for number, path in enumerate(paths):
+            outcome = "first run: fail, rerun: fail" if number else "flaky, first run: fail, rerun: pass"
+            self.assertIn(f"`{path}`: {outcome}", body)
+        for merge in merges:
+            self.assertIn(f"- {merge}", body)
+
+    def test_a_cause_over_the_file_limit_stops_all_writes_for_its_run(self):
+        paths = [f"tests/many/test_{number}.py" for number in range(11)]
+        sha = self.commit_files(paths)
+        self.green_then_red({"tests/test_a.py": "old"})
+        self.gh.calls.clear()
+        red = [{"path": path, "error": "boom"} for path in paths]
+        self.record(sha, red + [{"path": "tests/test_b.py", "error": "other"}], passed=["tests/test_a.py"])
         self.file()
-        fixed = self.listed(f"fixed at {self.MERGE}")
-        for path in paths:
-            self.assertIn(f"- `{path}`", fixed)
-        self.assertNotIn("tests/test_a.py", fixed)
-        self.assertLessEqual(max(len(body) for _, body in self.gh.comments()), 65536)
-        self.assertEqual(unfiled_runs(self.database), [])
+        self.assertEqual((self.gh.calls, unfiled_runs(self.database)), ([], []))
+        self.assertIn("one cause has 11 files, over the limit of 10", self.logs[-1])
+
+    def test_a_surrounding_space_never_selects_another_milestone(self):
+        self.milestones = {"4": {"number": 4, "title": "Full suite", "state": "open"}}
+        self.record(self.GREEN, [], passed=["tests/test_a.py"])
+        self.record(self.RED, [{"path": "tests/test_a.py", "error": "boom"}])
+        self.file({**CONFIG, "full_suite": CONFIG["full_suite"] | {"milestone": "Full suite "}})
+        self.assertEqual(self.gh.created, [])
+        self.assertIn("no open milestone titled 'Full suite '", self.logs[0])
 
     def test_the_configured_milestone_title_keeps_its_spacing(self):
         self.milestones = {"3": {"number": 3, "title": "Full  suite", "state": "open"},

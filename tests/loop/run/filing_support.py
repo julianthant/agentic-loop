@@ -175,6 +175,3 @@ class FilingFixture(TestCase):
         for command in (("add", *paths), (*identity, "commit", "-q", "-m", "files")):
             self.assertEqual(git(self.root, *command)[0], 0)
         return git(self.root, "rev-parse", "HEAD")[1]
-
-    def listed(self, heading):
-        return "\n".join(body for issue, body in self.gh.comments() if issue == 41 and body.startswith(heading))

@@ -13,6 +13,7 @@ from fleet.store.runs import (
 )
 
 LABEL = "auto-filed"
+GROUP_LIMIT = 10
 ORIGIN = re.compile(r"<!-- fleet-runner:([0-9a-f]{32}):create:([0-9a-f]{12}) -->")
 
 
@@ -75,7 +76,7 @@ class _Filing:
 
     def file(self):
         comparison = self.run["comparison"]
-        groups = {}
+        groups, unsafe = {}, []
         for entry in comparison["newly_red"]:
             if entry["status"] not in ("confirmed", "flaky"):
                 continue
@@ -83,7 +84,14 @@ class _Filing:
                 cause = ("error", entry["error"]) if entry["error"] else ("path", entry["path"])
                 groups.setdefault(cause, []).append(entry)
             else:
-                self._step(f"path:{text.digest(entry['path'])}", text.refuse_path)
+                unsafe.append(entry["path"])
+        largest = max(map(len, groups.values()), default=0)
+        if largest > GROUP_LIMIT:
+            self.loop.log(f"fleet loop: {self.repo}: full-suite filing stopped for run {self.run['id']}: "
+                          f"one cause has {largest} files, over the limit of {GROUP_LIMIT}")
+            return
+        for path in unsafe:
+            self._step(f"path:{text.digest(path)}", text.refuse_path)
         for cause, entries in groups.items():
             self._step(f"new:{text.digest(chr(0).join(cause))}", lambda entries=entries: self._file_group(entries))
         sha = self.run["sha"]
@@ -94,10 +102,11 @@ class _Filing:
                 causes.setdefault(still[path], []).append(path)
             lines = [line for error, names in causes.items()
                      for line in ("", self._summary(error), *(f"- `{name}`" for name in names))]
-            self._comment_all(f"red:{issue}", issue, f"Still red at {sha}.", lines, self._log_link())
+            body = "\n".join((f"Still red at {sha}.", *lines, "", self._log_link()))
+            self._comment(f"red:{issue}", issue, body)
         for issue, paths in self._open_tickets(set(comparison["newly_green"])).items():
             lines = [f"- `{path}`" for path in paths]
-            self._comment_all(f"green:{issue}", issue, f"fixed at {sha}", lines, self._log_link())
+            self._comment(f"green:{issue}", issue, "\n".join((f"fixed at {sha}", "", *lines, "", self._log_link())))
 
     def _step(self, name, work):
         if name in self.done:
@@ -129,13 +138,6 @@ class _Filing:
 
         self._step(step, post)
         return not rejected
-
-    def _comment_all(self, step, issue, heading, lines, tail=""):
-        for number, page in enumerate(text.pages(lines)):
-            name = f"{step}:{number}" if number else step
-            if not self._comment(name, issue, "\n\n".join(filter(None, (heading, page, tail)))):
-                return False
-        return True
 
     def _confirm(self, issue, marker=None):
         receipt = issue_receipt(self.github, self.repo, issue, marker)
@@ -206,24 +208,12 @@ class _Filing:
             if origin != self.run["id"]:
                 existing.setdefault(issue, []).extend(rows)
         for issue, rows in existing.items():
-            tail = f"{self._summary(rows[0]['error'])}\n\n{self._log_link()}"
-            step, heading = f"again:{issue}:{text.key(rows[0])}", f"Newly red again at {self.run['sha']}."
-            if not self._comment_all(step, issue, heading, text.outcomes(rows), tail):
+            body = "\n".join((f"Newly red again at {self.run['sha']}.", "", *text.outcomes(rows), "",
+                              self._summary(rows[0]["error"]), "", self._log_link()))
+            if not self._comment(f"again:{issue}:{text.key(rows[0])}", issue, body):
                 fresh += rows
         if fresh:
             self._create(fresh, origin=self.run["id"], identity=self._intended(fresh), labels=[LABEL])
-        self._list_hidden(entries)
-
-    def _list_hidden(self, entries):
-        known, filed = self._known(), {}
-        for entry in entries:
-            bug = known.get(text.key(entry))
-            if bug and bug["stage"] == "complete" and bug["origin"] == self.run["id"]:
-                filed.setdefault(bug["issue"], []).append(entry)
-        for issue, rows in filed.items():
-            if text.truncated(rows):
-                heading = f"All {len(rows)} files of this Bug."
-                self._comment_all(f"files:{issue}", issue, heading, text.listing(rows))
 
     def _intended(self, entries):
         known = self._known()
@@ -252,7 +242,8 @@ class _Filing:
         try:
             issue = create_ticket(
                 self.github, self._render(entries, identity), self._board, self._milestones,
-                resume=resume, issue_type="Bug", labels=labels, keep_status=True)
+                resume=resume, issue_type="Bug", labels=labels, keep_status=True,
+                milestone_title=self.config["full_suite"].get("milestone"))
         except TicketRefused:
             forget_intent(self.database, keys)
             raise

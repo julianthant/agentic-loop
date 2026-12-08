@@ -132,13 +132,13 @@ def parse(text):
 
 
 def create_ticket(github, text, project, milestones, *, resume=None, issue_type="Task", labels=(),
-                  keep_status=False):
+                  keep_status=False, milestone_title=None):
     title, body, lines = parse(text)
     check_branch(lines["Branch"])
     repo, board = project()
     refs = ticket_refs(lines, repo)
     return publish(github, repo, board, title=title, body=body,
-                   milestone=milestone_number(milestones(repo), lines["Milestone"]),
+                   milestone=milestone_number(milestones(repo), milestone_title or lines["Milestone"]),
                    parent=refs.get("Parent", [None])[0], blockers=refs.get("Blocked by", ()),
                    resume=resume, issue_type=issue_type, labels=labels, keep_status=keep_status)
 

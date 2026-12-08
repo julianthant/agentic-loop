@@ -3,7 +3,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from fleet.store import LeaseSession, open_project
+from fleet.store import Decision, LeaseSession, open_project
 from fleet.tracking.api import Project, Tracking
 
 from .test_api import FakePoller
@@ -63,3 +63,33 @@ class RoundPayloadTest(TestCase):
             store.question_delivered("msg", "next")
         answered = asked | {"asking": False}
         self.assertEqual(rounds("team/project"), [answered, answered])
+
+    def test_issues_carry_open_questions_without_a_round(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        tracking = Tracking({"team/project": Project(root / "project.sqlite3")}, FakePoller(),
+                            accounts_database=root / "accounts.sqlite3")
+
+        def waiting():
+            listed = tracking.read("issues", "team/project", None)["data"][0]["waiting"]
+            self.assertEqual(tracking.read("issues", "team/project", 7)["data"]["waiting"], listed)
+            return listed
+
+        self.assertIsNone(waiting())
+        with open_project(tracking.project("team/project").database) as store:
+            store.open_lease(7, "coder", repository="team/project", stage="Coding",
+                             session=LeaseSession("dispatch", "terminal", "local", "", "codex/model/high", "normal"))
+            store.open_question("msg", "dispatch")
+        self.assertEqual(waiting(), {"questions": [{"id": "msg", "text": None}], "question_hold": False})
+
+        tracking.decisions.add(Decision("msg", "question", "dispatch", "Question", "Which table?", 1.0, "forward"))
+        with open_project(tracking.project("team/project").database) as store:
+            store.settle_hold(7, store.begin_link(7, "msg"), True)
+        self.assertEqual(waiting(), {"questions": [{"id": "msg", "text": "Which table?"}], "question_hold": True})
+
+        tracking.decisions.record_answer("forward", "The first")
+        self.assertEqual(waiting(), {"questions": [], "question_hold": True})
+        with open_project(tracking.project("team/project").database) as store:
+            store.question_delivered("msg", "dispatch")
+        self.assertEqual(waiting(), {"questions": [], "question_hold": True})

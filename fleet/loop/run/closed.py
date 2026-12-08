@@ -13,7 +13,8 @@ from fleet.store import forget_coder_sessions, open_project, session_issues
 from fleet.store.questions import release_fence
 
 
-def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pending, log, *, accounts, rounds):
+def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pending, log, *, accounts, rounds,
+                 check_store):
     repo = project.repository
     closed = {row["number"] for row in rows if row.get("state") == "closed"}
     known = {row["number"] for row in rows}
@@ -32,7 +33,8 @@ def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pe
     records = []
     for number in sorted(candidates):
         key = (repo, "closed", number)
-        work = partial(reconcile, project, number, jobs, tracking, orcas, down, pending, log, accounts=accounts)
+        work = partial(reconcile, project, number, jobs, tracking, orcas, down, pending, log,
+                       accounts=accounts, check_store=check_store)
         state = "started" if jobs.submit(key, work) else jobs.state(key)
         for action in actions:
             if action.issue == number and number in closed:
@@ -42,7 +44,7 @@ def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pe
     return closed, records
 
 
-def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, accounts):
+def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, accounts, check_store):
     repo = project.repository
     key = (repo, number)
     row = tracking.issue(repo, number)
@@ -93,7 +95,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
             lease = leases[action.role]
             with release_fence(project.database, lease, release_reason(ticket)) as admitted:
                 if admitted:
-                    release(orcas[lease.session.host], project, lease, accounts=accounts)
+                    release(orcas[lease.session.host], project, lease, accounts=accounts, check_store=check_store)
         with open_project(project.database, accounts=accounts) as store:
             if any(lease.issue == number for lease in store.list_leases()):
                 return

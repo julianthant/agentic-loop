@@ -66,13 +66,25 @@ to the next ticket in line, and the loop mails that session in the check the rel
 requests. The mail asks the coder to run `take` again and use the resource only once
 that reports it granted. `take` refuses while the loop is paused or the ticket is
 closed or on hold, leaving a pending grant intact. The loop restarts a dead coder
-with a pending grant even if its ticket is queued for another resource, and the
-grant follows the replacement. Repeating a take or release is safe. A release by
-any other coder is refused.
+with a pending grant even if its ticket is queued for another resource. Repeating
+a take or release is safe. A release by any other coder is refused.
 
-Custody belongs to the ticket. A replacement coder inherits what its ticket holds and
-is told by mail, and keeps its place in the queue by running `take` again. Ending the
-coder lease, including `fleet done`, frees what the ticket holds and leaves its queues.
+A handoff reserves the ticket's holdings and queue positions before fencing the old
+session. A successful handoff or promotion carries them to the successor. If a handoff
+is abandoned, a confirmed exit clears the old dispatch's entries.
+A restart leaves them with the old session until its exit is confirmed,
+which clears them and lets the loop mail the next holder. A successor that runs
+`take` before that confirmation keeps them. Ending the coder lease, including
+`fleet done`, frees what the ticket holds and removes its queue entries.
+
+The orchestrator can change a queue from the project checkout (or with `--project`);
+coders and reviewers are refused. `fleet custody order <resource> <issue>...` puts the
+named waiters first in that order, keeps the others in their order behind them and leaves
+the holder in place. `fleet custody release <resource> --issue <n>` frees the resource
+for a holder that cannot release it. If supplied, `--repo` must match the selected project.
+
+A hold older than the resource's `max_minutes` (default 60) raises one Needs a decision
+flag that names the holder. Fleet leaves the resource held.
 
 `GET /api/custody?repo=<owner/name>` lists each resource with its host, holder, the
 time it was taken and the queue in order. A resource removed from `fleet.toml` while

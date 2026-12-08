@@ -1,5 +1,3 @@
-"""fleet reroute: record a ticket's new tier or route, then restart its coder on it."""
-
 from dataclasses import replace
 
 from fleet.cli.restart import restart

@@ -45,7 +45,6 @@ class Controls:
 
     def orca(self, host=None):
         host = host or self.host
-        # Orca refuses a start from a terminal that is not the Run's coordinator, so name the loop's.
         return Orca(**orca_target(self.machine, host), coordinator=coordinator(self.accounts))
 
 
@@ -73,7 +72,6 @@ def route_arg(value):
 
 
 def relay(args):
-    """Rerun this command in a plain terminal: Orca lets no agent's terminal act as the loop's, which a start must."""
     session = [part for name, flag in getattr(args, "relay_session", ()) if getattr(args, name) is not None
                for part in (flag, str(Path(getattr(args, name)).resolve() if name == "file" else getattr(args, name)))]
     command = [sys.executable, str(Path(sys.argv[0]).resolve()), *sys.argv[1:], *session,
@@ -84,7 +82,7 @@ def relay(args):
 
 
 def guarded(args, action):
-    if os.environ.get("ORCA_AGENT_LAUNCH_TOKEN"):  # Orca gives this to an agent's terminal only
+    if os.environ.get("ORCA_AGENT_LAUNCH_TOKEN"):
         try:
             return relay(args)
         except (RuntimeError, OSError) as error:

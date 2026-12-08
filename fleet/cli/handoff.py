@@ -1,5 +1,3 @@
-"""fleet handoff: a session hands its ticket, or the orchestrator its tab, to a new session."""
-
 import os
 import shlex
 from pathlib import Path
@@ -47,7 +45,6 @@ def run(args, c):
 
 
 def ticket(c, number, role, dispatch, handoff):
-    """Move the lease to a successor. With no seat, keep the incumbent running."""
     _, info = find_ticket(c, number)
     with open_project(c.project.database) as store:
         leases = {lease.role: lease for lease in store.list_leases() if lease.issue == number}
@@ -113,7 +110,7 @@ def ticket(c, number, role, dispatch, handoff):
 
 
 def successor_seat(c, lease, kind, excluded_models, *, departing=True):
-    check_accounts(c.accounts, c.machine)  # the pick uses Orca's usage as of now
+    check_accounts(c.accounts, c.machine)
     now = time()
     with open_project(c.project.database) as store:
         seats = [other for other in store.list_leases()
@@ -137,7 +134,6 @@ def successor_brief(project, info, lease, path):
 
 
 def orchestrator(c, path, old_terminal):
-    """Open the successor in a tab titled orchestrator with the handoff prompt, then close this session's tab."""
     if not old_terminal:
         raise Refused("no session terminal; set ORCA_TERMINAL_HANDLE or pass --from")
     agent, model, effort = c.machine["roles"]["orchestrator"].split("/")
@@ -148,7 +144,6 @@ def orchestrator(c, path, old_terminal):
     if agent not in flags:
         raise Refused(f"the orchestrator route's agent {agent!r} has no launch command")
     orca = c.orca()
-    # shortcut: no request key on a plain terminal, so a rerun after the close failed opens a second tab.
     handle = orca.open_terminal(worktree=c.project.hosts[c.host], title="orchestrator",
                                 command=shlex.join([agent, *flags[agent], prompt]))
     orca.call("terminal", "close", "--terminal", old_terminal, "--tab")

@@ -1,5 +1,6 @@
 import io
 import os
+import stat
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -8,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fleet.cli import main
+from fleet.config.project import ConfigError
 from fleet.loop.run.actions import Project
 from fleet.loop.run.binding import coordinator
 from fleet.orca import Orca
@@ -16,6 +18,19 @@ from tests.orca.test_adapter import Runner, ok
 
 
 class LoopStartupTest(unittest.TestCase):
+    def test_startup_error_creates_a_private_config_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "missing-config"
+            with (
+                patch.dict(os.environ, {"FLEET_CONFIG_DIR": str(directory)}, clear=True),
+                patch("fleet.cli.loop.load_machine", side_effect=ConfigError("invalid config")),
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(main(["loop", folder]), 1)
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+            [log] = (directory / "loop-logs").glob("*.log")
+            self.assertIn("fleet loop: invalid config", log.read_text())
+
     def test_loop_mirrors_terminal_messages_to_a_dated_log_and_prunes_old_logs(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

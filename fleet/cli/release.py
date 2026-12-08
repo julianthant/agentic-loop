@@ -1,5 +1,3 @@
-"""Requeue a ticket and close the sessions recorded on its leases, resuming an unfinished release on retry."""
-
 import json
 import re
 from argparse import ArgumentTypeError

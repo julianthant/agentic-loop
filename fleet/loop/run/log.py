@@ -1,3 +1,4 @@
+import re
 import sys
 from datetime import UTC, date, datetime, timedelta
 from threading import Lock
@@ -19,7 +20,15 @@ SAFE_STATES = frozenset({
     "waiting: the top tier only advises: no coder starts on it",
     "released: held",
     "needs a decision: the claimed account is no longer configured or allows no sessions",
+    "ticket changed",
+    "wake cancelled: former lease no longer owns the round",
+    "wake cancelled: parking window elapsed",
+    "wake cancelled: task branch moved",
+    "wake cancelled: terminal gone",
+    "waking",
 })
+SAFE_WAIT_REASONS = frozenset({"tier has no configured routes", "tier has no Claude route",
+                               "no recorded author for the reviewed head"})
 SAFE_PREFIXES = ("failed: fetch", "failed: merge --ff-only", "skipped: git status failed",
                  "skipped: not a git checkout", "waiting: the claimed seat")
 STATE_LABELS = frozenset({"failed", "handoff due", "idle", "moving", "needs a decision", "queued",
@@ -27,14 +36,25 @@ STATE_LABELS = frozenset({"failed", "handoff due", "idle", "moving", "needs a de
 
 
 def action_state(state):
-    # Detailed states can contain account names or unrestricted command output.
-    if state in SAFE_STATES:
+    if state in SAFE_STATES or re.fullmatch(r"(?:woke|started cold) after [0-9]+ seconds parked", state):
         return state
+    if state.startswith("needs a decision: the claim is on ") and state.endswith(
+        ", off the loop host, where a goal-first agent cannot start"
+    ):
+        return "needs a decision: the claim is off the loop host, where a goal-first agent cannot start"
+    kind, _, details = state.partition(": ")
+    if kind in {"waiting", "resting"}:
+        claimed = "the claimed seat: " if details.startswith("the claimed seat: ") else ""
+        reasons = [reason for reason in details.removeprefix(claimed).split("; ") if reason in SAFE_WAIT_REASONS]
+        if reasons:
+            return f"{kind}: {claimed}" + "; ".join(reasons)
     for prefix in SAFE_PREFIXES:
         if state.startswith(prefix + ":"):
             return prefix
     if state.startswith("skipped: on "):
         return "skipped: off base branch"
+    if kind == "skipped" and " is inside the checkout at " in details:
+        return "skipped: worktree is inside the checkout"
     if state.startswith("waiting: unknown tier "):
         return "waiting: unknown tier"
     label = state.split(";", 1)[0].split(":", 1)[0]
@@ -71,7 +91,8 @@ class LoopLog:
             day = now.date()
             stamp = now.isoformat(timespec="seconds").replace("+00:00", "Z")
             try:
-                self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                self.directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                self.directory.mkdir(mode=0o700, exist_ok=True)
                 with (self.directory / f"{day}.log").open("a", encoding="utf-8", errors="backslashreplace") as log:
                     log.writelines(f"{stamp} {line}\n" for line in message.splitlines())
                 if day != self._pruned_on:

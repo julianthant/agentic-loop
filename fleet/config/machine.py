@@ -38,7 +38,7 @@ DEFAULT_ROLES = {
 
 
 def paired_wsl(environment):
-    return (isinstance(environment, str) and environment.isprintable()
+    return (isinstance(environment, str) and bool(environment) and environment.isprintable()
             and environment == environment.strip() and environment.casefold() != "local")
 
 

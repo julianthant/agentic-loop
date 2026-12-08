@@ -1,3 +1,4 @@
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from threading import Lock, local
@@ -7,6 +8,7 @@ from fleet.config.machine import WSL_HOST
 from fleet.github.cards import CARD_FIELDS, CardFieldError
 from fleet.loop.mail import overdue_question
 from fleet.loop.mail.registration import NO_ORCHESTRATOR, registration
+from fleet.loop.run._dependency_wait import blockers
 from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.events import PAGE_LIMIT, ProjectEvents
@@ -17,6 +19,14 @@ from .events import Events
 
 
 ROUND_FIELDS = ("state", "ci_rounds", "fix_rounds", "blocked")
+PERSON_WAIT = re.compile(r"\s*Waiting on:.*\b(?:operator|orchestrator|approval|approved?|approves|ruling|permission)\b",
+                         re.IGNORECASE | re.DOTALL)
+
+
+def wait_fields(row):
+    refs = blockers(row)
+    return {"waits_on": [{"repository": repository, "number": number} for repository, number in sorted(refs)],
+            "needs_person": not refs and bool(PERSON_WAIT.match(row.blocked or ""))}
 
 
 def question_text(decision, now):
@@ -92,7 +102,7 @@ class Tracking:
             aliases = store.seat_aliases()
             asking = {aliases[dispatch][0] for dispatch in store.waiting_dispatches() if dispatch in aliases}
             return {number: {field: getattr(row, field) for field in ROUND_FIELDS}
-                    | {"asking": number in asking, "hold": (store.hold(number) or {}).get("kind")}
+                    | {"asking": number in asking, "hold": (store.hold(number) or {}).get("kind")} | wait_fields(row)
                     for number, row in store.ticket_rounds(repo).items()}
 
     def waiting(self, repo):

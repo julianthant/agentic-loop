@@ -9,7 +9,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, parking, reviews, rounds, tells
+from fleet.loop.run import actions, log as decision_log, parking, reviews, rounds, tells
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
@@ -37,7 +37,7 @@ __all__ = ["INTERVAL", "Loop", "Project"]
 
 class Loop:
     def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print,
-                 read_usage=None, pull=fast_forward, read_machine=None):
+                 read_usage=None, pull=fast_forward, read_machine=None, log_actions=None):
         self.read_usage = read_usage or (lambda: check_accounts(accounts, self.machine))
         self.read_machine = read_machine
         self.local_host = machine["accounts"].get("local_host", "local")
@@ -52,7 +52,7 @@ class Loop:
         self.clock = clock
         self.progress_window = max(1, int(environ.get("FLEET_PROGRESS_WINDOW_SECONDS", STUCK_SECONDS)))
         self.jobs = jobs or Jobs()
-        self.log = log
+        self.log, self.log_actions = log, log_actions
         self.pull = pull
         self.pulls = MainPulls(lambda root, branch: self.pull(root, branch), accounts.path, clock, self._submit)
         self.hosts_down = set()
@@ -176,7 +176,7 @@ class Loop:
             result["request_id"] = request_id
         if config_error:
             result["config_error"] = config_error
-        self.accounts.record_check("loop", result)
+        decision_log.record_check(self.accounts, result, self.log_actions)
         self.pulls.forget_reported()
         return result
 

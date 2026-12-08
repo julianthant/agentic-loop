@@ -9,6 +9,7 @@ from fleet.config.roadmap import create_roadmap
 from fleet.loop.run import Loop, Project
 from fleet.loop.run.binding import bind
 from fleet.loop.run.inputs import TrackingClient
+from fleet.loop.run.log import LoopLog
 from fleet.orca import Orca, OrcaError
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
@@ -38,18 +39,19 @@ def projects_at(roots, machine):
 
 
 def run(args):
+    directory = config_dir()
+    log = LoopLog(directory)
     try:
         machine = load_machine()
         local_host = machine["accounts"].get("local_host", "local")
         projects = projects_at(args.roots, machine)
-        directory = config_dir()
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     except (ConfigError, OSError) as error:
-        print(f"fleet loop: {error}", file=sys.stderr)
+        log(f"fleet loop: {error}", file=sys.stderr)
         return 1
     handle = os.environ.get("ORCA_TERMINAL_HANDLE")
     if not handle:
-        print("fleet loop: start the loop in an Orca terminal", file=sys.stderr)
+        log("fleet loop: start the loop in an Orca terminal", file=sys.stderr)
         return 1
     local = Orca(environment="local")
     targets = {name: orca_target(machine, name) for project in projects for name in project.hosts}
@@ -59,12 +61,12 @@ def run(args):
     try:
         run_id = bind(local, handle, accounts)
     except (AccountsStoreError, OrcaError, OSError, ValueError) as error:
-        print(f"fleet loop: could not bind its Run: {error}", file=sys.stderr)
+        log(f"fleet loop: could not bind its Run: {error}", file=sys.stderr)
         return 1
     try:
         local.rename_tab(handle, TAB_TITLE)
     except OrcaError as error:
-        print(f"fleet loop: could not title the tab: {error}", file=sys.stderr)
+        log(f"fleet loop: could not title the tab: {error}", file=sys.stderr)
 
     def read_machine():
         current = load_machine()
@@ -74,7 +76,8 @@ def run(args):
         return current
 
     loop = Loop(projects, TrackingClient(args.tracking, os.environ.get("FLEET_API_TOKEN")), orcas,
-                accounts, machine, run=run_id, paused=args.paused, read_machine=read_machine)
+                accounts, machine, run=run_id, paused=args.paused, log=log, read_machine=read_machine,
+                log_actions=log.actions)
     try:
         loop.run(Event())
     except KeyboardInterrupt:

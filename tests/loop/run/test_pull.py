@@ -57,7 +57,7 @@ class FastForwardTest(unittest.TestCase):
 
         def switching(path, *args):
             if args[0] == "status" and "fetch" in git.verbs():
-                git.head = "task/x"  # the switch lands while the post-fetch scan runs
+                git.head = "task/x"
             return git(path, *args)
         self.assertEqual(fast_forward("/p", "main", switching).state, "skipped: on task/x, not main")
         self.assertIn("fetch", git.verbs())
@@ -181,7 +181,7 @@ class FastForwardTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             origin, local = self.clone_behind(folder)
             git(local, "branch", "saved-work")
-            commit(local, "--allow-empty", "-m", "unpushed")  # main moves on, so saved-work diverges from origin
+            commit(local, "--allow-empty", "-m", "unpushed")
             git(local, "branch", "-f", "saved-work", "HEAD")
             git(local, "reset", "-q", "--hard", "HEAD~1")
             saved = git(local, "rev-parse", "saved-work")[1]
@@ -206,7 +206,7 @@ class FastForwardTest(unittest.TestCase):
             commit(local, "--allow-empty", "-m", "unpushed")
             git(local, "branch", "saved-work", "HEAD")
             git(local, "reset", "-q", "--hard", "HEAD~1")
-            git(local, "tag", "main", "HEAD")  # a tag named like the base branch
+            git(local, "tag", "main", "HEAD")
             for key, value in (("remote.origin.fetch", "+refs/heads/main:refs/heads/saved-work"),
                                ("branch.main.mergeOptions", "--squash -s ours"), ("core.hooksPath", str(hooks))):
                 git(local, "config", "--add", key, value)
@@ -322,7 +322,7 @@ class LoopPullTest(LoopCase):
             raise RuntimeError("boom")
         result = self.loop_with(pull).check()
         self.jobs.wait(5)
-        self.assertEqual([action for action in result["actions"] if action["kind"] == "start"][0]["state"], "started")
+        self.assertEqual([action for action in result["actions"] if action["kind"] == "start"][0]["state"], "started; coders codex 0")
 
     def test_a_pull_that_worked_adds_no_action(self):
         self.assertEqual(self.pulls(self.loop_with(quiet_pull)), [])
@@ -363,10 +363,10 @@ class LoopPullTest(LoopCase):
         loop = self.loop_with(lambda *_: next(outcomes))
         loop.check()
         self.jobs.wait(5)
-        loop.check()  # reports the skip and starts the second pull
+        loop.check()
         self.jobs.wait(5)
         [action] = [a for a in loop.check()["actions"] if a["kind"] == "pull"] or [None]
-        self.assertIsNone(action)  # the skip was reported by the second check, not lost and not repeated
+        self.assertIsNone(action)
 
     def test_a_skip_is_reported_by_the_check_after_it_finishes_even_when_a_success_follows(self):
         outcomes = iter(map(PullResult, ["skipped: local changes", "fast-forwarded"]))
@@ -384,8 +384,8 @@ class LoopPullTest(LoopCase):
         def flaky(name, result):
             if name == "loop":
                 saves.append(result)
-            if name == "loop" and len(saves) == 2:  # the check that would publish the skip
-                self.jobs.wait(5)  # the next pull's outcome arrives during the failed save
+            if name == "loop" and len(saves) == 2:
+                self.jobs.wait(5)
                 raise OSError("disk full")
             return save(name, result)
         self.accounts.record_check = flaky

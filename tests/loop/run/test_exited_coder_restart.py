@@ -88,7 +88,7 @@ class ExitedCoderRestartTest(LoopCase):
             self.assertTrue(any(flag["issue"] == old.issue and "inbox read" in flag["reason"]
                                 for flag in observed["decisions"]))
 
-        self.assertIn("started", self.restarts(self.check()))
+        self.assertIn("started; coders codex 0", self.restarts(self.check()))
         [worker] = self.orca.workers
         self.assertEqual(self.leases()[0].session.dispatch, worker["dispatchId"])
         self.assertTrue(any("mail old-status" in line for line in self.logs))
@@ -163,7 +163,7 @@ class ExitedCoderRestartTest(LoopCase):
 
         orca.release.set()
         self.jobs.wait(5)
-        self.assertEqual(self.restarts(self.check()), ["started"])
+        self.assertEqual(self.restarts(self.check()), ["started; coders codex 0"])
         [receipt] = orca.starts.values()
         self.assertEqual(self.leases()[0].session.dispatch, receipt["dispatch"])
 

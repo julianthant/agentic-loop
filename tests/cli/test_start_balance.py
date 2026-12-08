@@ -9,7 +9,11 @@ OTHER = "example-org/other-app"
 
 
 class StartBalanceTest(unittest.TestCase):
-    setUp = controls.ControlsTest.setUp
+    def setUp(self):
+        controls.ControlsTest.setUp(self)
+        with (self.config / "config.toml").open("a", encoding="utf-8") as config:
+            config.write("[split]\nunleased = []\n")
+
     read_usage = controls.ControlsTest.read_usage
     orca_at = controls.ControlsTest.orca_at
     fleet = controls.ControlsTest.fleet

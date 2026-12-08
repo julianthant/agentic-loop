@@ -48,7 +48,7 @@ class SwitchJobsTest(LoopCase):
             try:
                 self.assertTrue(entered.wait(5))
                 records = {record["issue"]: record["state"] for record in check.result(timeout=5)["actions"]}
-                self.assertEqual(records, {1: "queued", 2: "started"})
+                self.assertEqual(records, {1: "queued", 2: "started; coders codex 2"})
                 self.assertTrue(dispatched.wait(5))
                 self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
                 self.assertIsNone(self.accounts.check_state(f"switch:{REPO}#1")["result"])
@@ -94,7 +94,6 @@ class SwitchJobsTest(LoopCase):
         self.assertEqual((switched["to"], switched["route"]), ("acct-mac-2", ROUTE))
         self.assertIn("Account switch: acct-mac -> acct-mac-2", progress.read_text(encoding="utf-8"))
 
-        # The now-limited successor can queue its own switch in this check.
         [record] = [record for record in self.loop.check()["actions"]
                     if record["kind"] == "switch" and record["attempt"] == 1]
         self.assertTrue(record["state"].startswith("started: "), record)

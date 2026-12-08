@@ -15,17 +15,17 @@ from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
 from fleet.loop.run.custody import reconcile
-from fleet.loop.run.dispatch import dispatch_action
+from fleet.loop.run.dispatch import conflict_dispatches, dispatch_action
 from fleet.loop.run.harness import observations, ping_host
 from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.pulls import MainPulls
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers, restart_mail_flags, waiting_sessions
 from fleet.loop.run.release import release
-from fleet.loop.run.seating import coders, seatable
+from fleet.loop.run.seating import seatable
 from fleet.loop.run.stray_admission import check_admission
 from fleet.loop.run.sweeps import check_sweep
-from fleet.loop.run.switch import switch_limited
+from fleet.loop.run.switch import switch_limited, switch_seats
 from fleet.store import StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.authors import reviewer_exclusions
@@ -211,7 +211,7 @@ class Loop:
             return [], flags
         parking.maintain(self, project, parked, states, now)
         leases_by_key = {(lease.issue, lease.role): lease for lease in leases}
-        records, fresh_reviews = [], {}
+        records, fresh_reviews = [], conflict_dispatches(self, project, pending, infos, seats, accounts, now, parked)
         for lease in leases:
             info = infos.get(lease.issue)
             if lease.stage == WAKING_STAGE or lease.issue in switching or info and (
@@ -255,8 +255,7 @@ class Loop:
             if action.kind == "review" and lease is None:
                 fresh_reviews[action.issue] = record, dispatch
                 continue
-            state = dispatch()
-            records.append({**record, "state": state + coders(action, self.machine, self._live, now, state)})
+            records.append({**record, "state": dispatch()})
         reviews.settle_verdicts(self, project, leases, states.values(), pending, fresh_reviews, seats)
         if project.work_dir:
             records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))
@@ -291,7 +290,7 @@ class Loop:
             return {**record, "state": "skipped: host down"}
         if self._held(lease):
             return {**record, "state": "waiting: open question"}
-        others = [seat for seat in seats
+        others = [seat for seat in switch_seats(self, seats)
                   if (seat.repository, seat.issue, seat.role) != (lease.repository, lease.issue, lease.role)]
         coder = next((seat for seat in others
                       if (seat.repository, seat.issue, seat.role) == (lease.repository, lease.issue, "coder")), None)
@@ -305,7 +304,7 @@ class Loop:
             free_accounts = [account for account in seatable(accounts, self.machine) if account.key.host == host]
             pick = pick_seat(lease.session.tier, info.kind, lease.role, self.machine["tiers"], free_accounts, others,
                              now=now, limits=self.machine["limits"], author_models=excluded or () if lease.role == "reviewer" else (),
-                             excluded_models=excluded or () if lease.role != "reviewer" else ())
+                             excluded_models=excluded or () if lease.role != "reviewer" else (), split=self.machine.get("split"))
         free = pick.route is not None
         state = f"moving: {reason}" if free else f"resting: {reason}; " + "; ".join(pick.wait_reasons)
         if dispatch in self._moves and not free:

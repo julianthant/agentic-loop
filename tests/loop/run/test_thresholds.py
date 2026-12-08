@@ -1,9 +1,9 @@
 from dataclasses import replace
 
-
 from fleet.loop.run import Loop
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.inputs import read_ticket
+from fleet.orca.adapter import OrcaError
 from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
@@ -26,8 +26,8 @@ class ThresholdMoveTests(LoopCase):
         reading = UsageReading(self.clock.now, (UsageWindow("session", session, None), UsageWindow("weekly", 10, None)))
         self.accounts.record_pass({AccountKey("mac", "codex", name): reading for name in names}, now=self.clock.now)
 
-    def lease(self, issue, *, age):
-        session = LeaseSession(f"ctx_{issue}", f"term_{issue}", "mac", "acct-plus", ROUTE, "normal")
+    def lease(self, issue, *, age, account="acct-plus"):
+        session = LeaseSession(f"ctx_{issue}", f"term_{issue}", "mac", account, ROUTE, "normal")
         with open_project(self.project.database, clock=lambda: self.clock.now - age) as store:
             store.open_lease(issue, "coder", repository=REPO, stage="Coding", session=session)
 
@@ -84,6 +84,26 @@ class ThresholdMoveTests(LoopCase):
         self.assertEqual([prompt["terminal"] for prompt in self.prompts()], ["term_2", "term_2"])
         self.assertTrue(all("fleet handoff" in prompt["text"] for prompt in self.prompts()))
 
+    def test_a_move_rests_while_a_pending_switch_holds_the_only_free_seat(self):
+        self.tracking.rows.append(row(3, status="In Progress", body="Tier: normal\nKind: backend\nBranch: `task/c`"))
+        self.lease(3, age=30, account="acct-mac")
+        self.loop.machine = {**self.loop.machine, "limits": LIMITS | {"acct-spare": {"sessions": 1}}}
+        self.accounts.record_pass({
+            AccountKey("mac", "codex", name): UsageReading(
+                self.clock.now, (UsageWindow("session", used, self.clock.now + 3600),))
+            for name, used in (("acct-plus", 87), ("acct-mac", 100), ("acct-spare", 10))}, now=self.clock.now)
+        start = self.orcas["mac"].start_worker
+
+        def lost_receipt(**fields):
+            start(**fields)
+            raise OrcaError("lost launch receipt")
+
+        self.orcas["mac"].start_worker = lost_receipt
+        for _ in range(2):
+            [(issue, state)] = self.moves(self.check())
+            self.assertEqual(issue, 2)
+            self.assertTrue(state.startswith("resting:"), state)
+
     def renew(self, issue):
         with open_project(self.project.database, clock=self.clock) as store:
             store.update_lease(issue, "coder", dispatch=f"ctx_{issue}", terminal=f"term_{issue}")
@@ -96,10 +116,10 @@ class ThresholdMoveTests(LoopCase):
         self.check()
         for _ in range(2):
             self.clock.now += 11 * 60
-            self.renew(1)  # the kept session works on
+            self.renew(1)
             result = self.check()
             self.assertIn(("prompt", "started"), self.kinds(result, 2))
-            self.renew(2)  # the resting session answers the lease prompt itself
+            self.renew(2)
         self.clock.now += 5 * 60
         self.renew(1)
         result = self.check()
@@ -111,7 +131,7 @@ class ThresholdMoveTests(LoopCase):
         self.usage("acct-plus")
         self.check()
         self.clock.now += 16 * 60
-        self.usage("acct-plus")  # Orca is read again at every check
+        self.usage("acct-plus")
         self.renew(1)
         [(kind, state)] = self.kinds(self.check(), 2)
         self.assertEqual(kind, "restart")

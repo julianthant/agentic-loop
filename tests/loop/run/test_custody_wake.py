@@ -228,6 +228,33 @@ class CustodyWakeTest(LoopCase):
     def test_delayed_exit_receipt_drops_custody_after_restart(self):
         self.check_delayed_exit_after_restart({"liveness": "exited"})
 
+    def test_successor_exit_does_not_release_the_predecessors_custody(self):
+        self.custody(custody.take, 2, "copy")
+        self.custody(custody.take, 1, "copy")
+        old = next(lease for lease in self.leases() if lease.issue == 1)
+        successor = replace(old.session, dispatch="ctx_new", terminal="term_new")
+        with open_project(self.project.database, clock=self.clock) as store:
+            self.assertTrue(store.restart_session(old, successor))
+        events.confirm_exit(self.project.database, successor.dispatch, self.clock.now)
+        self.wake()
+        self.assertEqual(self.line(), (1, [2, 3]))
+        self.assertEqual(self.line("copy"), (2, [1]))
+        events.confirm_exit(self.project.database, old.session.dispatch, self.clock.now)
+        self.assertEqual(self.line(), (2, [3]))
+        self.assertEqual(self.line("copy"), (2, []))
+
+    def test_exit_watch_follows_a_terminal_replacement_before_a_new_dispatch_restarts(self):
+        old = next(lease for lease in self.leases() if lease.issue == 1)
+        replacement = replace(old.session, terminal="term_same")
+        with open_project(self.project.database, clock=self.clock) as store:
+            self.assertTrue(store.restart_session(old, replacement))
+            current = next(lease for lease in store.list_leases() if lease.issue == 1)
+            self.assertTrue(store.restart_session(current, replace(replacement, dispatch="ctx_new", terminal="term_new")))
+        watched = {worker["dispatch"]: worker["terminal"] for worker in events.watched(self.project.database)}
+        self.assertEqual(watched[replacement.dispatch], replacement.terminal)
+        events.confirm_exit(self.project.database, replacement.dispatch, self.clock.now)
+        self.assertEqual(self.line(), (2, [3]))
+
     def test_restart_without_an_observation_drops_custody_on_exit(self):
         self.check_delayed_exit_after_restart(None)
 

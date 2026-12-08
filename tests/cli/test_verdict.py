@@ -100,10 +100,10 @@ class VerdictCommandTest(CommandCase):
         with open_project(self.database) as store:
             store.delete_lease(14, "coder")
 
-    def replace_coder(self):
+    def replace_coder(self, **session):
         with open_project(self.database) as store:
             [coder] = store.list_leases()
-            store.restart_session(coder, replace(coder.session, dispatch="ctx_next", terminal="pane-next"))
+            store.restart_session(coder, replace(coder.session, dispatch="ctx_next", terminal="pane-next", **session))
 
     def relay(self, orcas):
         logs = []
@@ -288,8 +288,7 @@ class VerdictCommandTest(CommandCase):
         paired = Orca(environment="Paired Build")
         with patch("fleet.orca.adapter.subprocess.run", side_effect=runtime):
             self.diagnose(paired)
-            self.release_coder()
-            self.bind_coder("ctx_next", "pane-next")
+            self.replace_coder(host="mac")
             self.relay({"mac": Orca(environment="local"), "build": paired})
         self.assertEqual(list(delivered.values()), ["pane-coder"], calls)
         self.assertEqual([verb for verb, _ in calls], ["send", "request-show"])
@@ -395,3 +394,7 @@ class VerdictCommandTest(CommandCase):
         self.assertIn("reviewer lease", output)
         self.assertEqual((self.github.posted, self.orca.sent), ([], []))
         self.assertIsNotNone(self.tracking.lease("reviewer"))
+
+
+if __name__ == "__main__":
+    unittest.main()

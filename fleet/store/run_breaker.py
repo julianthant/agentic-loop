@@ -4,6 +4,9 @@ from fleet.store.runs import _database
 def settle_admission(path, run, reason, cap_day):
     with _database(path) as connection:
         connection.execute("BEGIN IMMEDIATE")
+        ident = run["id"]
+        if not connection.execute("SELECT 1 FROM full_suite_outbox WHERE id = ?", (ident,)).fetchone():
+            return
         connection.execute("DELETE FROM full_suite_trips WHERE active = 0 AND woken = 1")
         latest = connection.execute("SELECT position FROM full_suite_admission").fetchone()
         active = latest is None or run["position"] > latest["position"]
@@ -11,13 +14,12 @@ def settle_admission(path, run, reason, cap_day):
             connection.execute("DELETE FROM full_suite_admission")
             connection.execute("INSERT INTO full_suite_admission VALUES (?)", (run["position"],))
             connection.execute("UPDATE full_suite_trips SET active = 0 WHERE active = 1")
-        ident = run["id"]
         if reason:
             connection.execute("INSERT INTO full_suite_trips (id, sha, reason, day, active) VALUES (?, ?, ?, ?, ?)",
                                (ident, run["sha"], reason, cap_day, active))
             connection.execute("DELETE FROM full_suite_outbox WHERE id = ?", (ident,))
         else:
-            connection.execute("INSERT INTO full_suite_filed VALUES (?, 'admitted')", (ident,))
+            connection.execute("INSERT OR IGNORE INTO full_suite_filed VALUES (?, 'admitted')", (ident,))
 
 
 def pending_wakes(path):

@@ -1,6 +1,5 @@
 from fleet.github.tickets import ticket_lines
-from fleet.store.runs import unfiled_runs
-from fleet.store.runs import runner_state
+from fleet.store.runs import runner_state, unfiled_runs
 from tests.loop.run.filing_support import CONFIG, FilingFixture
 
 

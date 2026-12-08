@@ -158,7 +158,8 @@ def record_report(path, run, *, pages, confirm_deadline, confirmation):
             problem = None
             if run["outcome"] == "not run":
                 problem = "the full-suite confirmation could not run; see the run results"
-            elif any(observed.get(path) != result for path, result in _results(report["passed"], report["red"]).items()
+            elif any(path not in observed or observed[path] != result
+                     for path, result in _results(report["passed"], report["red"]).items()
                      if path not in requested and (passed is not None or path in observed)):
                 problem = "results on the same SHA disagree outside the requested rerun files"
             _settle(comparison, report, run)

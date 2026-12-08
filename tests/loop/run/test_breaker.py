@@ -1,3 +1,4 @@
+from fleet.github.client import GitHubError
 from fleet.store.runs import runner_state
 from tests.loop.run.filing_support import CONFIG, FilingFixture
 
@@ -52,6 +53,20 @@ class BreakerTest(FilingFixture):
         self.file(self.config(daily_ticket_cap=2))
         self.assertIn("daily", self.breaker()["reason"])
         self.assertEqual((len(self.gh.created), self.gh.comments()), (1, []))
+
+    def test_a_create_with_a_lost_reply_counts_once_and_can_finish_at_the_cap(self):
+        config = self.config(daily_ticket_cap=1)
+        self.gh.lose_create = True
+        self.record(self.GREEN, [{"path": "tests/test_a.py", "error": "failure"}])
+        with self.assertRaises(GitHubError):
+            self.file(config)
+        self.file(config)
+        self.assertIsNone(self.breaker())
+        self.assertEqual(runner_state(self.database)["tickets"], [41])
+        self.record(self.RED, [{"path": "tests/test_b.py", "error": "new failure"}])
+        self.file(config)
+        self.assertIn("daily", self.breaker()["reason"])
+        self.assertEqual(len(self.gh.created), 1)
 
     def test_a_retry_of_one_file_does_not_hide_a_different_files_disagreement(self):
         self.record(self.GREEN, [{"path": "tests/test_a.py", "error": "failure"}],

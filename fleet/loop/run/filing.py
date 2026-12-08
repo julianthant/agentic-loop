@@ -23,7 +23,7 @@ def file_bugs(loop, project, config):
     runs = unfiled_runs(database)
     if not runs and not bug_tickets(database):
         return
-    _sync(loop, project)
+    synced = False
     failures, waiting = [], set()
     day = int(loop.clock() // 86400)
     suite = config["full_suite"]
@@ -51,12 +51,17 @@ def file_bugs(loop, project, config):
                                  day)
                 continue
             settle_admission(database, run, None, None)
+        if not synced:
+            _sync(loop, project)
+            synced = True
         filing.file()
         if filing.failures:
             failures += filing.failures
             waiting |= paths
         else:
             finish_filing(database, run["id"])
+    if not synced and bug_tickets(database):
+        _sync(loop, project)
     if failures:
         raise GitHubError("; ".join(failures))
 

@@ -110,8 +110,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
         with self._transaction(immediate=True):
             previous = self.ticket_round(repo, issue)
             owner = self._connection.execute(
-                "SELECT * FROM leases WHERE repository = ? AND issue = ? AND role = 'coder'", (repo, issue)
-            ).fetchone()
+                "SELECT * FROM leases WHERE repository = ? AND issue = ? AND role = 'coder'", (repo, issue)).fetchone()
             if (owner is None and previous and (previous.dispatch, previous.terminal, previous.branch, previous.worktree,
                                                 previous.blocked) == (dispatch, terminal, branch, worktree, blocked)
                     and (blocked is not None or previous.head_sha == pushed)):

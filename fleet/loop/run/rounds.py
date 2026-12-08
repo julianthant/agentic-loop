@@ -3,6 +3,7 @@ from functools import partial
 from pathlib import Path
 
 from fleet.github.client import GitHubError
+from fleet.github.landing import LandingGit
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.run import actions, landing, parking, settlement
@@ -219,6 +220,8 @@ def check_ci(loop, project, state):
     repo, sha = state.repository, state.head_sha
     workflow = loop.tracking.task_workflow(repo)
     run = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
+    if workflow and not run:
+        return route_conflict(loop, project, state)
     if not run or run.get("status") != "completed" or stale_run(state, run):
         return state
     conclusion = run.get("conclusion")
@@ -238,6 +241,19 @@ def check_ci(loop, project, state):
     with open_project(project.database) as store:
         if store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed",
                                  notes=notes, blocked=blocked, failure=failure):
+            return store.ticket_round(*state.key)
+
+
+def route_conflict(loop, project, state):
+    git = LandingGit(loop.orcas[state.host], state.worktree, state.branch, project.base_branch)
+    base = landing.base_head(project)
+    git.fetch_base(base)
+    _, paths = git.merge_tree(state.head_sha, base)
+    if not paths:
+        return state
+    notes = "\n".join((f"Merge base {base} into the task branch and resolve:", *paths))
+    with open_project(project.database) as store:
+        if store.settle_round_ci(state, "ci_failed", notes=notes):
             return store.ticket_round(*state.key)
 
 

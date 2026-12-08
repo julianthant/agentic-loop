@@ -150,6 +150,8 @@ def advance(loop, project, state):
             store.hold_round(state, moved(state, observed), replace=state.blocked)
             return
         git = LandingGit(orca, state.worktree, state.branch, project.base_branch)
+        if state.state != "push":
+            remove_finder_files(git)
         pulls = LandingPulls(repo, state.branch, project.base_branch)
         if state.state == "push":
             state = update_gate(store, state, row, info.gate)
@@ -176,8 +178,16 @@ def advance(loop, project, state):
             check_landing(loop, project, state, store, git, pulls, observed, row, info)
 
 
+def local_changes(git):
+    return git.checked("status", "--porcelain", "--ignore-submodules=none")
+
+
+def remove_finder_files(git):
+    git.checked("clean", "--force", "--quiet", "--", ":(top,glob)**/.DS_Store")
+
+
 def prepare_push(git, reviewed, base):
-    if not git.checked("status", "--porcelain", "--ignore-submodules=none"):
+    if not local_changes(git):
         return git.prepare(reviewed, base)
     root = git.checked("rev-parse", "--show-toplevel")
     same_root = Path(root).resolve() == Path(git.path).resolve() if git.local else root == git.path
@@ -187,9 +197,12 @@ def prepare_push(git, reviewed, base):
         raise LandingWait("landing worktree moved before conflict routing")
     git.fetch_base(base)
     _, paths = git.merge_tree(reviewed, base)
-    if not paths:
+    if paths:
+        return None, paths
+    remove_finder_files(git)
+    if local_changes(git):
         raise LandingWait("landing worktree has local changes")
-    return None, paths
+    return git.prepare(reviewed, base)
 
 
 def finish_merged(loop, project, state, store, row):

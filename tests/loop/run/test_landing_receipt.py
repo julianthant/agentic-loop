@@ -47,6 +47,18 @@ class LandingReceiptTest(MetadataCase):
         self.clock.now += 300
         self.assertEqual(self.reasons(), [])
 
+    def test_an_unchanged_body_with_no_recorded_write_is_written_again(self):
+        self.approve()
+        head = self.remote_sha()
+        with open_project(self.project.database) as store, store._connection:
+            store._connection.execute("UPDATE tickets SET landing_write = NULL")
+        self.pr["updatedAt"] = stamp(240)
+        self.required = [check(bucket="pass", at=PASSED_AT)]
+        self.runs(landing(head))
+        self.polls(2)
+        self.assertEqual(len(self.patches()), 1)
+        self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
+
     def test_an_existing_ticket_table_gains_the_landing_evidence_columns(self):
         with open_project(self.project.database) as store:
             store._connection.execute("ALTER TABLE tickets DROP COLUMN failure")

@@ -165,7 +165,9 @@ class RestartMailTest(AskerCase):
             return reply(*args, **kwargs)
 
         with patch.object(questions, "RELAY_WAIT", 0.05), patch.object(self.orca, "reply", slow):
-            self.assertEqual(self.recover(), ("ran", ["ctx_old_1"]))
+            self.assertEqual(self.recover(), ("skipped: lease changed before admission", []))
+        self.assertEqual(len(self.calls("reply")), 1)
+        self.assertEqual(self.recover(), ("ran", ["ctx_old_1"]))
         self.assertEqual(self.flags(), [])
 
     def test_a_restart_skipped_for_a_running_relay_retries_with_that_relays_result(self):

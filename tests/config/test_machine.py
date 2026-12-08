@@ -46,6 +46,11 @@ class MachineConfigTest(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "split"):
                 self.load(f"[split]\n{invalid}\n")
 
+    def test_a_listed_orchestrator_or_planner_route_is_a_config_error(self):
+        for name, table in (("orchestrator", ""), ("planner", '[split]\nunleased = ["planner"]\n')):
+            with self.subTest(name=name), self.assertRaisesRegex(ConfigError, f"roles.{name}"):
+                self.load(f'[roles]\n{name} = ["claude/opus/medium"]\n{table}')
+
     def test_a_fill_target_must_be_a_date(self):
         for value in ('"2026-12-10"', "2026-12-10"):
             self.assertIn("fill_weekly_by", self.load(f"[limits.a]\nfill_weekly_by = {value}\n")["limits"]["a"])

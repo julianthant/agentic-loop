@@ -119,6 +119,8 @@ def load_machine(environ=os.environ):
         for route in routes:
             check_route(path, f"tiers.{name}", route)
     for name, value in roles.items():
+        if name in UNLEASED_ROLES:
+            check_route(path, f"roles.{name}", value)
         for route in value if isinstance(value, list) else [value]:
             check_route(path, f"roles.{name}", route)
     limits = config.get("limits", {})

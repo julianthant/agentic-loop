@@ -45,7 +45,7 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
                                       loop.orcas.keys() - down, host, now, lease)
 
     def receipt(state):
-        return state + coders(action, loop.machine, loop._live, now, state, seat)
+        return state + coders(action, state, seat)
 
     if isinstance(seat, str):
         if parked is not None and not parked.closed and round_state and action.role == "coder":

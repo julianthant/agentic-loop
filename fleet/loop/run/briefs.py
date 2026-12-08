@@ -84,7 +84,7 @@ def landing_round(state):
     return state.state == "landing_retry" or state.state == "coding" and state.source == "landing"
 
 
-def round_brief(orca, project, info, state, *, remote, resumed=False):
+def round_brief(orca, project, info, state, *, remote, resumed=False, read_remote_progress=True):
     path = state.worktree
     source = "landing" if landing_round(state) else "review" if from_review(state) else "ci"
     brief = worker_brief(project, info, restarted=not resumed, remote_worktree=path if remote else None,
@@ -92,10 +92,12 @@ def round_brief(orca, project, info, state, *, remote, resumed=False):
     if not state.notes:
         return brief
     progress = progress_path(path if remote else project.root, info.issue)
-    if remote:
+    if not remote:
+        contents = progress.read_text(encoding="utf-8")
+    elif read_remote_progress:
         code, contents = orca.terminal_output(["cat", "--", str(progress)], timeout=15)
         if code:
             raise OrcaError("The remote worker's progress.md could not be read")
     else:
-        contents = progress.read_text(encoding="utf-8")
+        contents = ""
     return brief + round_notes(state, contents)

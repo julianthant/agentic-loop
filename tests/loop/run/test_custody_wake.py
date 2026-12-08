@@ -32,19 +32,32 @@ class CustodyWakeTest(LoopCase):
     def acted_on(self):
         return {record["issue"] for record in self.check()["actions"] if record["kind"] in ("prompt", "restart")}
 
-    def replace_session(self, issue):
+    def handoff(self, issue):
         lease = next(lease for lease in self.leases() if lease.issue == issue)
         with open_project(self.project.database, clock=self.clock) as store:
-            store.restart_session(lease, replace(lease.session, dispatch="ctx_new", terminal="term_new"))
+            store.replace_session(issue, "coder", replace(lease.session, dispatch="ctx_new", terminal="term_new"),
+                                  previously=lease.session, log="handed_off")
 
-    def scheduled_mail(self):
+    def wake(self):
         jobs = []
         with patch.object(self.loop.jobs, "submit", lambda key, work: jobs.append(work)), \
                 open_project(self.project.database, clock=self.clock) as store:
             tickets = {ticket.issue: ticket for ticket, _ in
                        (read_ticket(row, self.loop.machine["tiers"]) for row in self.tracking.rows)}
-            custody_wake.wake(self.loop, self.project, store, tickets, self.clock.now)
-        return jobs
+            exempt = custody_wake.wake(self.loop, self.project, store, tickets, self.clock.now)
+        return exempt, jobs
+
+    def scheduled_mail(self):
+        return self.wake()[1]
+
+    def test_successor_of_a_restarted_waiter_is_not_parked_on_the_old_entry(self):
+        old = next(lease for lease in self.leases() if lease.issue == 2)
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.restart_session(old, replace(old.session, dispatch="ctx_new", terminal="term_new"))
+        self.assertNotIn("ctx_new", self.wake()[0])
+        successor = next(lease for lease in self.leases() if lease.issue == 2)
+        result = questions._claim(self.project, successor, None, False, "tok", clock=self.clock)
+        self.assertNotEqual(result, "the ticket is queued for a resource")
 
     def test_delayed_mail_is_dropped_after_the_holder_released(self):
         self.custody(custody.release, 1)
@@ -59,7 +72,7 @@ class CustodyWakeTest(LoopCase):
     def test_delayed_mail_is_dropped_after_the_holder_was_replaced(self):
         self.custody(custody.release, 1)
         (job,) = self.scheduled_mail()
-        self.replace_session(2)
+        self.handoff(2)
         job()
         self.assertEqual(self.mailed(), [])
         self.check()
@@ -74,7 +87,7 @@ class CustodyWakeTest(LoopCase):
         self.assertEqual(self.mailed(), [])
 
     def test_replacement_waiter_is_not_prompted_or_restarted(self):
-        self.replace_session(3)
+        self.handoff(3)
         self.clock.now += DEAD_AGE
         self.assertEqual(self.acted_on(), {1})
 
@@ -108,18 +121,18 @@ class CustodyWakeTest(LoopCase):
 
     def test_replacement_holder_is_told(self):
         self.check()
-        self.replace_session(1)
+        self.handoff(1)
         self.check()
         self.assertEqual(self.mailed(), ["term_new"])
 
     def test_live_handoff_keeps_custody_after_the_old_dispatch_exits(self):
-        old = next(lease for lease in self.leases() if lease.issue == 1)
-        with open_project(self.project.database, clock=self.clock) as store:
-            store.replace_session(1, "coder", replace(old.session, dispatch="ctx_new", terminal="term_new"),
-                                  previously=old.session)
-        events.confirm_exit(self.project.database, old.session.dispatch, self.clock.now)
+        self.custody(custody.take, 2, "copy")
+        self.custody(custody.take, 1, "copy")
+        self.handoff(1)
+        events.confirm_exit(self.project.database, self.sessions[1].dispatch, self.clock.now)
         self.check()
         self.assertEqual(self.line(), (1, [2, 3]))
+        self.assertEqual(self.line("copy"), (2, [1]))
         self.assertEqual(self.mailed(), ["term_new"])
 
     def test_same_dispatch_terminal_replacement_gets_its_own_mail(self):
@@ -153,6 +166,30 @@ class CustodyWakeTest(LoopCase):
         lease = replace(lease, harness={"confirmed_exit": True})
         with open_project(self.project.database) as store:
             self.assertFalse(custody.parked(store, 2, exited=lease.exited))
+
+    def test_promoted_coder_restarts_while_queued_elsewhere_and_awaiting_exit_receipt(self):
+        self.custody(custody.take, 1, "copy")
+        self.custody(custody.take, 2, "copy")
+        old = self.sessions[2]
+        orca = self.orcas["mac"]
+        orca.harness[old.dispatch] = shown(self.clock, verdict="exited")
+        with patch.object(events, "confirm_exit"):
+            self.check()
+            self.assertEqual(orca.workers, [])
+            self.custody(custody.release, 1)
+            self.check()
+            [worker] = orca.workers
+            replacement = next(lease for lease in self.leases() if lease.issue == 2)
+            self.assertEqual(replacement.session.dispatch, worker["dispatchId"])
+            self.assertNotEqual(replacement.session.dispatch, old.dispatch)
+            self.assertEqual(self.line(), (2, [3]))
+            self.assertEqual(self.line("copy"), (1, [2]))
+            self.assertEqual(self.mailed(), [])
+        events.confirm_exit(self.project.database, old.dispatch, self.clock.now)
+        self.check()
+        self.assertEqual(self.line(), (3, []))
+        self.assertEqual(self.line("copy"), (1, []))
+        self.assertEqual(self.mailed(), ["term_old_3"])
 
     def test_paused_loop_keeps_the_grant_pending_until_resume(self):
         self.custody(custody.release, 1)
@@ -204,10 +241,10 @@ class CustodyWakeTest(LoopCase):
         self.custody(custody.take, 2, "copy")
         self.custody(custody.take, 1, "copy")
         old = next(lease for lease in self.leases() if lease.issue == 1)
-        if observation is not None:
-            with open_project(self.project.database, clock=self.clock) as store:
+        with open_project(self.project.database, clock=self.clock) as store:
+            if observation is not None:
                 store.record_harness(old, {**observation, "observed_at": self.clock.now})
-        self.replace_session(1)
+            self.assertTrue(store.restart_session(old, replace(old.session, dispatch="ctx_new", terminal="term_new")))
         self.check()
         self.assertEqual(self.line(), (1, [2, 3]))
         self.assertEqual(self.mailed(), [])

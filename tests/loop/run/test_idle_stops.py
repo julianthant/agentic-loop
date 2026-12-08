@@ -192,40 +192,35 @@ class IdleStopTest(LoopCase):
         self.seat(lease, notice("card-admit", lease))
         self.assertEqual(self.sends(), [])
         self.assertEqual(self.decision("card-admit").answer, "held")
-        release, arrived = [], []
-        real = self.tracking.issues
+        phase, started, resume = {"n": 0}, [Event(), Event()], [Event(), Event()]
+        real, gate = self.tracking.issues, Lock()
 
         def issues(repo):
-            if len(arrived) < 2:
-                started, resume = Event(), Event()
-                arrived.append(started)
-                release.append(resume)
-                started.set()
-                self.assertTrue(resume.wait(5))
+            with gate:
+                slot = phase["n"] if phase["n"] < 2 else None
+                if slot is not None:
+                    started[slot].set()
+            if slot is not None:
+                self.assertTrue(resume[slot].wait(5))
             return real(repo)
 
+        def overlap(first, second):
+            first.start()
+            self.assertTrue(started[phase["n"]].wait(5))
+            second.start()
+            second.join(0.5)
+            self.assertEqual(self.sends(), [])
+            resume[phase["n"]].set()
+            first.join(5)
+            second.join(5)
+            phase["n"] += 1
+
         self.tracking.issues = issues
-        mail = Thread(target=lambda: self.poll(notice("overlap-mail", lease)))
-        mail.start()
-        self.assertTrue(arrived[0].wait(5))
-        other = Thread(target=lambda: self.seat(lease))
-        other.start()
-        other.join(0.5)
-        self.assertEqual(self.sends(), [])
-        release[0].set()
-        mail.join(5)
-        other.join(5)
+        overlap(Thread(target=lambda: self.poll(notice("overlap-mail", lease))),
+                Thread(target=lambda: self.seat(lease)))
         self.assertEqual(self.decision("overlap-mail").answer, "held")
-        admission = Thread(target=lambda: self.seat(lease, notice("overlap-admit", lease)))
-        admission.start()
-        self.assertTrue(arrived[1].wait(5))
-        regular = Thread(target=lambda: self.poll())
-        regular.start()
-        regular.join(0.5)
-        self.assertEqual(self.sends(), [])
-        release[1].set()
-        admission.join(5)
-        regular.join(5)
+        overlap(Thread(target=lambda: self.seat(lease, notice("overlap-admit", lease))),
+                Thread(target=lambda: self.poll()))
         drain_relays()
         self.assertEqual(self.sends(), [])
         self.assertEqual(self.decision("overlap-admit").answer, "held")
@@ -248,7 +243,7 @@ class IdleStopTest(LoopCase):
         token = "stop-admission"
         questions._ACTIVE.add(token)
         try:
-            with open_project(self.project.database) as store:
+            with open_project(self.project.database) as store, store.question_admission():
                 store.claim_wake(current, token)
             self.poll(notice("queued-lease", current))
             held = self.decision("queued-lease")
@@ -274,17 +269,18 @@ class IdleStopTest(LoopCase):
         def read_mail(*, request):
             with read_lock:
                 if request not in self.orca.reads:
-                    self.orca.inbox = pending.get(timeout=5)
+                    self.orca.inbox = [pending.get(timeout=5), pending.get(timeout=5)]
                 messages = original_read(request=request)
             barrier.wait(5)
             return messages
 
         def send_mail(**kwargs):
+            result = original_send(**kwargs)
             if not started.is_set():
                 started.set()
                 if not resume.wait(5):
                     raise TimeoutError("parked send was not released")
-            return original_send(**kwargs)
+            return result
 
         self.orca.read_mail, self.orca.send_mail = read_mail, send_mail
 

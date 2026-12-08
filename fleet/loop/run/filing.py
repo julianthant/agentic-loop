@@ -1,20 +1,27 @@
 import re
+from copy import copy
+from functools import partial
 from uuid import uuid4
 
+from fleet.config.project import DAILY_TICKET_CAP, NEWLY_RED_LIMIT
 from fleet.github.checkout import git
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.tickets import (
-    TicketFailed, TicketRefused, create_ticket, issue_receipt, open_issues, parse,
+    TicketFailed, TicketRefused, create_ticket, filed_issues, issue_receipt, parse, was_unlabelled,
 )
 from fleet.loop.run import filing_text as text
 from fleet.loop.run.inputs import TrackingError
+from fleet.store.run_breaker import cap_reason, charge_create, defer_filing, settle_admission
 from fleet.store.runs import (
     bug_tickets, filed_steps, finish_filing, forget_bug, forget_intent, mark_filed, save_bug, unfiled_runs,
 )
 
 LABEL = "auto-filed"
-GROUP_LIMIT = 10
 ORIGIN = re.compile(r"<!-- fleet-runner:([0-9a-f]{32}):create:([0-9a-f]{12}) -->")
+
+
+class CreateCapReached(Exception):
+    pass
 
 
 def file_bugs(loop, project, config):
@@ -22,20 +29,42 @@ def file_bugs(loop, project, config):
     runs = unfiled_runs(database)
     if not runs and not bug_tickets(database):
         return
-    _sync(loop, project)
+    synced = False
     failures, waiting = [], set()
+    suite = config["full_suite"]
+    limit = suite.get("newly_red_limit", NEWLY_RED_LIMIT)
+    cap = suite.get("daily_ticket_cap", DAILY_TICKET_CAP)
     for run in runs:
-        paths = _paths(run["comparison"])
+        comparison = run["comparison"]
+        steps = filed_steps(database, run["id"])
+        admitted = "admitted" in steps
+        reason = run["problem"]
+        if not admitted and not reason and len(comparison["newly_red"]) > limit:
+            reason = f"{len(comparison['newly_red'])} newly red files exceed the limit of {limit}"
+        filing = _Filing(loop, project, config, run, steps, cap)
+        if not admitted and not settle_admission(database, run, reason, filing.day(), cap=cap,
+                                                steps=filing.create_steps() if not reason else ()):
+            continue
+        paths = _paths(comparison)
         if paths & waiting:
             waiting |= paths
             continue
-        filing = _Filing(loop, project, config, run)
-        filing.file()
+        if not synced:
+            _sync(loop, project)
+            synced = True
+        try:
+            filing.file()
+        except CreateCapReached as error:
+            defer_filing(database, run, cap_reason(cap), error.args[0])
+            waiting |= paths
+            continue
         if filing.failures:
             failures += filing.failures
             waiting |= paths
         else:
             finish_filing(database, run["id"])
+    if not synced and bug_tickets(database):
+        _sync(loop, project)
     if failures:
         raise GitHubError("; ".join(failures))
 
@@ -67,17 +96,20 @@ def _labelled(row):
 
 
 class _Filing:
-    def __init__(self, loop, project, config, run):
+    def __init__(self, loop, project, config, run, steps, cap):
         self.loop, self.project, self.config, self.run = loop, project, config, run
         self.repo, self.database = project.repository, project.database
-        self.done = filed_steps(self.database, run["id"])
+        self.cap = cap
+        self.done = steps
         self.failures = []
         self.github = GitHub()
 
-    def file(self):
-        comparison = self.run["comparison"]
+    def day(self):
+        return int(self.loop.clock() // 86400)
+
+    def _groups(self):
         groups, unsafe = {}, []
-        for entry in comparison["newly_red"]:
+        for entry in self.run["comparison"]["newly_red"]:
             if entry["status"] not in ("confirmed", "flaky"):
                 continue
             if text.safe(entry["path"]):
@@ -85,15 +117,24 @@ class _Filing:
                 groups.setdefault(cause, []).append(entry)
             else:
                 unsafe.append(entry["path"])
-        largest = max(map(len, groups.values()), default=0)
-        if largest > GROUP_LIMIT:
-            self.loop.log(f"fleet loop: {self.repo}: full-suite filing stopped for run {self.run['id']}: "
-                          f"one cause has {largest} files, over the limit of {GROUP_LIMIT}")
-            return
+        return groups, unsafe
+
+    def create_steps(self):
+        groups, _ = self._groups()
+        return {self._group_step(cause) for cause in groups} - self.done
+
+    @staticmethod
+    def _group_step(cause):
+        return f"new:{text.digest(chr(0).join(cause))}"
+
+    def file(self):
+        comparison = self.run["comparison"]
+        groups, unsafe = self._groups()
         for path in unsafe:
             self._step(f"path:{text.digest(path)}", text.refuse_path)
         for cause, entries in groups.items():
-            self._step(f"new:{text.digest(chr(0).join(cause))}", lambda entries=entries: self._file_group(entries))
+            step = self._group_step(cause)
+            self._step(step, partial(self._file_group, entries, step))
         sha = self.run["sha"]
         still = {row["path"]: row["error"] for row in comparison["still_red"]}
         for issue, paths in self._open_tickets(still).items():
@@ -160,16 +201,29 @@ class _Filing:
         intents = {key: known[key] for key in map(text.key, entries) if key in known and known[key]["issue"] is None}
         if not intents:
             return
-        for row in open_issues(self.github, self.repo):
+        for row in filed_issues(self.github, self.repo):
             body = row.get("body") or ""
             origin = ORIGIN.search(body)
             if not row["viewerDidAuthor"] or not origin:
                 continue
             mine = [(key, bug["path"]) for key, bug in intents.items()
                     if (bug["origin"], bug["identity"]) == origin.groups()]
-            if mine:
-                stage = "labelled" if _labelled(row) else "created"
-                save_bug(self.database, row["number"], mine, stage=stage, origin=origin[1], identity=origin[2])
+            if not mine:
+                continue
+            if row["state"] != "OPEN":
+                self._concede(row["number"], mine, origin[1])
+                continue
+            stage = "labelled" if _labelled(row) or was_unlabelled(self.github, self.repo, row, LABEL) else "created"
+            save_bug(self.database, row["number"], mine, stage=stage, origin=origin[1], identity=origin[2])
+
+    def _concede(self, issue, keys, origin):
+        if origin == self.run["id"]:
+            for key, _ in keys:
+                mark_filed(self.database, origin, f"closed:{key}")
+                self.done.add(f"closed:{key}")
+            self.loop.log(f"fleet loop: {self.repo}: #{issue} was closed before its create reply was read; "
+                          f"no second Bug is filed for run {origin}")
+        forget_intent(self.database, keys)
 
     def _owned(self, issue, origin, identity, stage):
         receipt = issue_receipt(self.github, self.repo, issue)
@@ -178,12 +232,13 @@ class _Filing:
                 and marked.groups() == (origin, identity)
                 and (stage == "created" or LABEL in receipt["labels"]))
 
-    def _file_group(self, entries):
+    def _file_group(self, entries, step):
         parse(self._render(entries, "0" * 12))
         entries = self._in_revision(entries)
         if not entries:
             return
         self._recover(entries)
+        entries = [entry for entry in entries if f"closed:{text.key(entry)}" not in self.done]
         known = self._known()
         for issue in {bug["issue"] for bug in map(known.get, map(text.key, entries)) if bug and bug["stage"] == "complete"}:
             self._confirm(issue)
@@ -213,7 +268,7 @@ class _Filing:
             if not self._comment(f"again:{issue}:{text.key(rows[0])}", issue, body):
                 fresh += rows
         if fresh:
-            self._create(fresh, origin=self.run["id"], identity=self._intended(fresh), labels=[LABEL])
+            self._create(fresh, origin=self.run["id"], identity=self._intended(fresh), labels=[LABEL], step=step)
 
     def _intended(self, entries):
         known = self._known()
@@ -235,13 +290,16 @@ class _Filing:
                 self._step(f"path:{text.digest(entry['path'])}", text.refuse_path)
         return found
 
-    def _create(self, entries, *, origin, identity, labels, resume=None):
+    def _create(self, entries, *, origin, identity, labels, resume=None, step=None):
         keys = [(text.key(entry), entry["path"]) for entry in entries]
+        github = self.github
         if resume is None:
             save_bug(self.database, None, keys, stage="intent", origin=origin, identity=identity)
+            github = copy(github)
+            github.rest = partial(self._create_rest, step, identity)
         try:
             issue = create_ticket(
-                self.github, self._render(entries, identity), self._board, self._milestones,
+                github, self._render(entries, identity), self._board, self._milestones,
                 resume=resume, issue_type="Bug", labels=labels, keep_status=True,
                 milestone_title=self.config["full_suite"].get("milestone"))
         except TicketRefused:
@@ -253,6 +311,13 @@ class _Filing:
                 save_bug(self.database, failure.issue["number"], keys, stage=stage, origin=origin, identity=identity)
             raise
         save_bug(self.database, issue["number"], keys, stage="complete", origin=origin, identity=identity)
+
+    def _create_rest(self, step, identity, method, path, fields=None):
+        if method == "POST" and path == f"repos/{self.repo}/issues":
+            charged, day = charge_create(self.database, self.loop.clock, self.run["id"], step, identity, self.cap)
+            if not charged:
+                raise CreateCapReached(day)
+        return self.github.rest(method, path, fields)
 
     def _summary(self, error):
         return text.summary(self.project.root, self.run["sha"], error)

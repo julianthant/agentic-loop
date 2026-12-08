@@ -66,13 +66,25 @@ to the next ticket in line, and the loop mails that session in the check the rel
 requests. The mail asks the coder to run `take` again and use the resource only once
 that reports it granted. `take` refuses while the loop is paused or the ticket is
 closed or on hold, leaving a pending grant intact. The loop restarts a dead coder
-with a pending grant even if its ticket is queued for another resource, and the
-grant follows the replacement. Repeating a take or release is safe. A release by
-any other coder is refused.
+with a pending grant even if its ticket is queued for another resource. Repeating
+a take or release is safe. A release by any other coder is refused.
 
-Custody belongs to the ticket. A replacement coder inherits what its ticket holds and
-is told by mail, and keeps its place in the queue by running `take` again. Ending the
-coder lease, including `fleet done`, frees what the ticket holds and leaves its queues.
+A handoff reserves the ticket's holdings and queue positions before fencing the old
+session. A successful handoff or promotion carries them to the successor. If a handoff
+is abandoned, a confirmed exit clears the old dispatch's entries.
+A restart leaves them with the old session until its exit is confirmed,
+which clears them and lets the loop mail the next holder. A successor that runs
+`take` before that confirmation keeps them. Ending the coder lease, including
+`fleet done`, frees what the ticket holds and removes its queue entries.
+
+The orchestrator can change a queue from the project checkout (or with `--project`);
+coders and reviewers are refused. `fleet custody order <resource> <issue>...` puts the
+named waiters first in that order, keeps the others in their order behind them and leaves
+the holder in place. `fleet custody release <resource> --issue <n>` frees the resource
+for a holder that cannot release it. If supplied, `--repo` must match the selected project.
+
+A hold older than the resource's `max_minutes` (default 60) raises one Needs a decision
+flag that names the holder. Fleet leaves the resource held.
 
 `GET /api/custody?repo=<owner/name>` lists each resource with its host, holder, the
 time it was taken and the queue in order. A resource removed from `fleet.toml` while
@@ -249,7 +261,11 @@ The project database records each Bug before it is created, and that record is
 the only proof that Fleet owns an issue. A labelled issue found on GitHub is
 never adopted. An open Bug in the record with the same key gets a comment instead
 of a second ticket. A create with a lost reply is recovered through its own
-record's marker. Each create has its own
+record's marker, whether
+the issue is open or closed. If it was closed before that read, the loop logs the
+decision and files no second Bug for that run; a later newly red run files as for
+any closed Bug. If the label was removed before that read, it stays removed and
+the Bug is replaced like any unlabelled Bug. Each create has its own
 identity in that marker and in its branch name. An issue whose label is not yet
 confirmed is left out of `tickets`. A label removed from a Bug is not restored, and stray admission
 leaves an auto-filed issue alone until its record is complete.
@@ -258,10 +274,8 @@ A filed Bug lists every file with its rerun outcome and suspect merges in full.
 When the merge list does not fit GitHub's size limit, the body names the last
 green SHA, the first red SHA, the merge count and the `git log` command that
 lists them all.
-A run in which one cause has more than 10 newly red files writes no ticket or
-comment and is logged; the circuit breaker's configured limit and its wake of the
-orchestrator are separate work. A body over GitHub's size limit is refused and
-logged. The milestone title is used exactly as configured.
+A body over GitHub's size limit is refused and logged. The milestone title is
+used exactly as configured.
 
 Each later run adds one comment to the open Bug of a still red file, and
 `fixed at <sha>` to the open Bug of a newly green file. The loop never closes a
@@ -271,6 +285,30 @@ issue or comment whose reply was lost, and confirms that a Bug is still open and
 labelled before using it. A run with pending work or an open Bug filed from it
 keeps its record and log. `/api/runner?repo=…&state=1` lists the
 open auto-filed issue numbers in `tickets`.
+
+### Circuit breaker
+
+Before filing, Fleet checks each completed run. It stops filing when the suite
+or confirmation could not run, the number of newly red files exceeds
+`[full_suite].newly_red_limit` (default 10), or results at the same SHA disagree
+outside the requested confirmation files. A failure that passes on its own
+confirmation rerun is still eligible for a flaky Bug. Only admitted runs
+advance the comparison baseline and last-green SHAs. A suppressed failure can
+still qualify for filing in a later run.
+
+`[full_suite].daily_ticket_cap` defaults to 20 tickets per project per UTC day.
+Fleet skips the whole run if the cap is already reached or it cannot reserve one
+new ticket per eligible cause. Reservations cover a retry or a previous Bug
+closing during filing. They carry over at midnight until the cause is settled.
+Each issue POST charges the UTC day at the time of the write. A create with an
+uncertain reply keeps its charge for that day and is checked for an existing Bug
+before retrying.
+
+A run rejected at admission writes no Bug or comment. Fleet wakes the
+orchestrator through the same terminal lookup used for red staging CI and
+includes the reason, run ID and SHA. Wake retries replay the same Orca request.
+`/api/runner?repo=…&state=1` exposes the latest trip as `breaker: {reason}`. A
+healthy run clears the breaker. A daily-cap trip also clears at UTC midnight.
 
 ## Issues filed outside Fleet
 

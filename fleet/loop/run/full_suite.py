@@ -10,6 +10,8 @@ from fleet.config.project import ConfigError, load_project
 from fleet.loop.run.filing import file_bugs
 from fleet.loop.run.inputs import TrackingError
 from fleet.orca import Orca, OrcaError
+from fleet.store.run_breaker import awaiting_admission
+from fleet.tracking.supervise import wake_runner_trips
 
 GRACE = 600
 CALL_TIMEOUT = 120
@@ -220,6 +222,10 @@ class FullSuite:
                                   report=report)
             self.loop.jobs.submit((project.repository, "file bugs"), partial(file_bugs, self.loop, project, config),
                                   report=report | {"kind": "bug filing"}, retry=True)
+            if orca := self.loop.orcas.get(self.loop.local_host):
+                self.loop.jobs.submit((project.repository, "runner wake"),
+                                      partial(wake_runner_trips, orca, project.repository, project.database),
+                                      report=report | {"kind": "runner wake"}, retry=True)
         return []
 
     def _work(self, project, config):
@@ -330,6 +336,8 @@ class FullSuite:
         return self._post(project, run, "not run", reason, report, None, None, confirmation, limit)
 
     def _post(self, project, run, outcome, reason, report, duration, log, confirmation, limit):
+        if not confirmation and outcome != "not run" and awaiting_admission(project.database):
+            return "waiting: the previous full-suite report is awaiting filing admission"
         ident = run["id"]
         if duration is None:
             now = self.loop.clock()

@@ -1,5 +1,4 @@
 import json
-import re
 from functools import partial
 from pathlib import Path
 
@@ -7,6 +6,7 @@ from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.run import actions, landing, parking, settlement
+from fleet.loop.run._dependency_wait import blockers
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.custody import replacement_lock, stop_confirmed, stop_reserved_worker
 from fleet.loop.run.inputs import TrackingError, read_ticket
@@ -22,28 +22,6 @@ IDLE_ROUND_SECONDS = 15 * 60
 METADATA_CHECK = "PR metadata"
 RESUME = "resume_blocked"
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry", RESUME})
-DEPENDENCY_WAIT = re.compile(r"^Waiting on:\s*(?:issue|ticket):\s*", re.IGNORECASE)
-REPO = r"[\w.-]+/[\w.-]+"
-ISSUE_REF = re.compile(rf"(?:https://github\.com/({REPO})/issues/|(?:({REPO})?#)?)"
-                       r"([1-9]\d*)\b", re.IGNORECASE)
-NEXT_REF = re.compile(r"(?:\s*[,/]\s*(?:and\s+)?|\s+and\s+|\s+)(?:(?:issue|ticket):\s*)?", re.IGNORECASE)
-UNREAD_REF = re.compile(r"[\d#]|://|\b(?:issue|ticket)\s*:|\b(?:operator|orchestrator)\b", re.IGNORECASE)
-
-
-def blockers(state):
-    if state.state != "coding" or not (prefix := DEPENDENCY_WAIT.match(state.blocked or "")):
-        return frozenset()
-    detail = state.blocked[prefix.end():].replace("`", " ").lstrip()
-    refs = set()
-    while match := ISSUE_REF.match(detail):
-        refs.add(((match[1] or match[2] or state.repository).casefold(), int(match[3])))
-        tail = detail[match.end():]
-        separator = NEXT_REF.match(tail)
-        if separator and ISSUE_REF.match(tail, separator.end()):
-            detail = tail[separator.end():]
-            continue
-        return frozenset() if UNREAD_REF.search(tail) else frozenset(refs)
-    return frozenset()
 
 
 def blocker_states(loop, repository, states, snapshots):
@@ -56,7 +34,6 @@ def blocker_states(loop, repository, states, snapshots):
     else:
         loop._blocker_samples.pop(repository, None)
     return evidence
-
 
 def sample_blockers(loop, repository, refs):
     samples = {}
@@ -109,6 +86,9 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                 planned.append(Action(RESUME, issue, "coder", 0, state.tier))
                 continue
         gate_hold = bool(reason and reason.startswith(landing.GATE_PENDING))
+        if state.state == "push" and not reason and ticket.open_blockers:
+            reason = "landing waits for " + ", ".join(f"#{number}" for number in ticket.open_blockers)
+            condition = "landing-round"
         if state.state == "ci_pending" or state.state in landing.LANDING_STATES and (not reason or gate_hold):
             if state.state == "ci_pending" or not ticket.open_blockers:
                 pending.append(state)
@@ -157,16 +137,16 @@ def dead_reviewer(state, leases, now, answered=False):
 def watch_pending(loop, project, pending):
     down = loop._down()
     for state in pending:
+        key = (state.repository, "round " + state.state, state.issue)
         if state.state in ("ci_failed", "landing_retry"):
             work = reset_ci_rounds
         elif state.state == "fix":
             work = reset_fix_rounds
-        elif state.state in landing.LANDING_STATES and state.host in loop.orcas and state.host not in down:
-            work = landing.advance
+        elif state.state in landing.LANDING_STATES and not landing.host_unavailable(loop, project, state, down):
+            key, work = landing.job_key(state), landing.advance
         else:
             continue
-        loop.jobs.submit((state.repository, "round " + state.state, state.issue),
-                         partial(work, loop, project, state))
+        loop.jobs.submit(key, partial(work, loop, project, state))
 
 
 def reset_ci_rounds(loop, project, state):

@@ -48,6 +48,8 @@ class DecisionsStore:
                 connection.execute(
                     "CREATE TABLE IF NOT EXISTS mail_journal (seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, "
                     "message TEXT NOT NULL)")
+                connection.execute("CREATE TABLE IF NOT EXISTS superseded_questions (id TEXT PRIMARY KEY)")
+                connection.execute("CREATE TABLE IF NOT EXISTS forward_targets (id TEXT PRIMARY KEY, terminal TEXT NOT NULL)")
                 yield connection
         except sqlite3.Error as error:
             raise AccountsStoreError("Could not access the decision list") from error
@@ -80,6 +82,20 @@ class DecisionsStore:
     def mark_forwarded(self, message_id, forward_id):
         with self._connect() as connection:
             connection.execute("UPDATE decisions SET forward_id = ? WHERE message_id = ?", (forward_id, message_id))
+            connection.execute("DELETE FROM forward_targets WHERE id = ?", (message_id,))
+
+    def forward_target(self, message_id, terminal):
+        with self._connect() as connection:
+            if terminal:
+                connection.execute(
+                    "INSERT OR IGNORE INTO forward_targets SELECT message_id, ? FROM decisions "
+                    "WHERE message_id = ? AND forward_id IS NULL AND answer IS NULL", (terminal, message_id))
+            target = connection.execute("SELECT terminal FROM forward_targets WHERE id = ?", (message_id,)).fetchone()
+            return target["terminal"] if target else None
+
+    def release_forward(self, message_id, terminal):
+        with self._connect() as connection:
+            connection.execute("DELETE FROM forward_targets WHERE id = ? AND terminal = ?", (message_id, terminal))
 
     def record_answer(self, forward_id, answer):
         with self._connect() as connection:
@@ -91,6 +107,42 @@ class DecisionsStore:
     def resolve(self, message_id):
         with self._connect() as connection:
             connection.execute("DELETE FROM decisions WHERE message_id = ?", (message_id,))
+
+    def supersede(self, questions):
+        if not questions:
+            return set()
+        settled = set()
+        with self._connect() as connection:
+            for question in questions:
+                if not connection.execute(
+                        "INSERT OR IGNORE INTO superseded_questions SELECT ? WHERE NOT EXISTS "
+                        "(SELECT 1 FROM decisions WHERE message_id = ? AND (answer IS NOT NULL OR forward_id IN "
+                        "(SELECT json_extract(message, '$.thread_id') FROM mail_journal)))",
+                        (question, question)).rowcount:
+                    continue
+                connection.execute("DELETE FROM decisions WHERE message_id = ?", (question,))
+                connection.execute("DELETE FROM mail_journal WHERE id = ?", (question,))
+                connection.execute("DELETE FROM forward_targets WHERE id = ?", (question,))
+                settled.add(question)
+        return settled
+
+    def settle_stranded(self, forwards):
+        outcomes = {}
+        with self._connect() as connection:
+            for question, forward_id in forwards.items():
+                held = connection.execute(
+                    "SELECT answer IS NOT NULL AS stored FROM decisions WHERE message_id = ?", (question,)).fetchone()
+                connection.execute("INSERT OR IGNORE INTO superseded_questions VALUES (?)", (question,))
+                connection.execute("DELETE FROM decisions WHERE message_id = ?", (question,))
+                connection.execute("DELETE FROM forward_targets WHERE id = ?", (question,))
+                rows = connection.execute(
+                    "SELECT id FROM mail_journal WHERE json_extract(message, '$.thread_id') = ?", (forward_id,)
+                ).fetchall() if forward_id else []
+                for row in rows:
+                    connection.execute("INSERT OR IGNORE INTO superseded_questions VALUES (?)", (row["id"],))
+                    connection.execute("DELETE FROM mail_journal WHERE id = ?", (row["id"],))
+                outcomes[question] = ([row["id"] for row in rows], bool(held and held["stored"]), forward_id)
+        return outcomes
 
     def list_decisions(self):
         with self._connect(write=False) as connection:
@@ -106,8 +158,10 @@ class DecisionsStore:
         with self._connect() as connection:
             if not connection.execute("DELETE FROM mail_read WHERE request = ?", (request,)).rowcount:
                 return
-            connection.executemany("INSERT OR IGNORE INTO mail_journal (id, message) VALUES (?, ?)",
-                                   ((message["id"], json.dumps(message)) for message in messages))
+            connection.executemany(
+                "INSERT OR IGNORE INTO mail_journal (id, message) SELECT ?, ? "
+                "WHERE NOT EXISTS (SELECT 1 FROM superseded_questions WHERE id = ?)",
+                ((message["id"], json.dumps(message), message["id"]) for message in messages))
 
     def journaled(self):
         with self._connect(write=False) as connection:

@@ -1,3 +1,6 @@
+from contextlib import contextmanager
+
+
 NOW = "((julianday('now') - 2440587.5) * 86400.0)"
 PROMOTE = f"""UPDATE custody SET state = 'held', since = {NOW}, told = 0 WHERE seq = (
     SELECT MIN(seq) FROM custody WHERE resource = OLD.resource AND state = 'queued')"""
@@ -14,6 +17,9 @@ CUSTODY_SCHEMA = (
         UNIQUE (resource, issue)
     )""",
     "CREATE UNIQUE INDEX IF NOT EXISTS one_custody_holder ON custody (resource) WHERE state = 'held'",
+    """CREATE TABLE IF NOT EXISTS custody_handoffs (
+        dispatch TEXT PRIMARY KEY, terminal TEXT NOT NULL, host TEXT NOT NULL
+    )""",
     f"""CREATE TRIGGER IF NOT EXISTS pass_released_custody AFTER UPDATE OF state ON custody
     WHEN OLD.state = 'held' AND NEW.state = 'released' BEGIN {PROMOTE}; END""",
     f"""CREATE TRIGGER IF NOT EXISTS pass_dropped_custody AFTER DELETE ON custody
@@ -24,6 +30,31 @@ CUSTODY_SCHEMA = (
     """CREATE TRIGGER IF NOT EXISTS retell_replaced_custody_holder AFTER UPDATE OF dispatch, terminal ON leases
     WHEN OLD.role = 'coder' AND (OLD.dispatch != NEW.dispatch OR OLD.terminal != NEW.terminal)
     BEGIN UPDATE custody SET told = 0 WHERE issue = OLD.issue AND state = 'held'; END""",
+    """UPDATE custody SET dispatch = (SELECT dispatch FROM leases WHERE role = 'coder' AND issue = custody.issue)
+    WHERE EXISTS (SELECT 1 FROM leases WHERE role = 'coder' AND issue = custody.issue)
+      AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('inherit_live_custody', 'carry_handoff_custody'))""",
+    """CREATE TRIGGER IF NOT EXISTS carry_handoff_custody AFTER UPDATE OF dispatch ON leases
+    WHEN OLD.role = 'coder' AND OLD.dispatch != NEW.dispatch AND NEW.restarts = OLD.restarts
+    BEGIN UPDATE custody SET dispatch = NEW.dispatch WHERE issue = OLD.issue AND dispatch = OLD.dispatch; END""",
+    "DROP TRIGGER IF EXISTS inherit_live_custody",
+    "DROP TRIGGER IF EXISTS drop_confirmed_exit_custody",
+    """CREATE TRIGGER IF NOT EXISTS drop_unreserved_exit_custody AFTER UPDATE OF exited_at ON worker_exits
+    WHEN NEW.role = 'coder' AND NEW.exited_at IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM custody_handoffs WHERE dispatch = NEW.dispatch
+                      AND terminal = NEW.terminal AND host = NEW.host)
+    BEGIN DELETE FROM custody WHERE issue = NEW.issue AND dispatch = NEW.dispatch; END""",
+    """CREATE TRIGGER IF NOT EXISTS settle_replaced_custody_handoff AFTER UPDATE OF dispatch ON leases
+    WHEN OLD.role = 'coder' AND OLD.dispatch != NEW.dispatch
+    BEGIN
+        DELETE FROM custody WHERE issue = OLD.issue AND dispatch = OLD.dispatch
+            AND NEW.restarts != OLD.restarts AND EXISTS (
+                SELECT 1 FROM worker_exits WHERE dispatch = OLD.dispatch AND terminal = OLD.terminal
+                    AND host = OLD.host AND exited_at IS NOT NULL);
+        DELETE FROM custody_handoffs WHERE dispatch = OLD.dispatch;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS forget_closed_custody_handoff AFTER DELETE ON leases
+    WHEN OLD.role = 'coder'
+    BEGIN DELETE FROM custody_handoffs WHERE dispatch = OLD.dispatch; END""",
 )
 
 
@@ -60,6 +91,57 @@ def release(store, resource, issue, *, dispatch, terminal):
             "UPDATE custody SET state = 'released' WHERE resource = ? AND issue = ?", (resource, issue))
 
 
+def force_release(store, resource, issue):
+    with store._transaction(immediate=True):
+        if _state(store._connection, resource, issue) not in ("held", "released"):
+            raise NotHolder(f"Issue {issue} does not hold {resource}.")
+        store._connection.execute(
+            "UPDATE custody SET state = 'released' WHERE resource = ? AND issue = ?", (resource, issue))
+
+
+def reorder(store, resource, issues):
+    with store._transaction(immediate=True):
+        db = store._connection
+        rows = {row["issue"]: row for row in db.execute(
+            "SELECT * FROM custody WHERE resource = ? AND state != 'released' ORDER BY seq", (resource,))}
+        if absent := [issue for issue in issues if issue not in rows]:
+            raise NotHolder(f"Issue {absent[0]} neither holds nor waits for {resource}.")
+        queued = [issue for issue, row in rows.items() if row["state"] == "queued"]
+        named = [issue for issue in dict.fromkeys(issues) if issue in queued]
+        db.execute("DELETE FROM custody WHERE resource = ? AND state = 'queued'", (resource,))
+        db.executemany(
+            "INSERT INTO custody (resource, issue, dispatch, state, since, told) VALUES (?, ?, ?, ?, ?, ?)",
+            [tuple(rows[issue])[1:] for issue in dict.fromkeys(named + queued)])
+        return listing(store, resource)
+
+
+@contextmanager
+def preserve_handoff(store, issue, session):
+    with store.owned_lease(issue, "coder", dispatch=session.dispatch, terminal=session.terminal):
+        store._connection.execute("INSERT OR REPLACE INTO custody_handoffs VALUES (?, ?, ?)",
+                                  (session.dispatch, session.terminal, session.host))
+    try:
+        yield
+    finally:
+        drop_exited(store, issue, session)
+
+
+def drop_exited(store, issue, session):
+    identity = session.dispatch, session.terminal, session.host
+    with store._transaction(immediate=True):
+        db = store._connection
+        db.execute("DELETE FROM custody_handoffs WHERE dispatch = ? AND terminal = ? AND host = ?", identity)
+        db.execute(
+            "DELETE FROM custody WHERE issue = ? AND dispatch = ? AND EXISTS ("
+            "SELECT 1 FROM worker_exits WHERE dispatch = custody.dispatch AND terminal = ? AND host = ? "
+            "AND exited_at IS NOT NULL)", (issue, *identity))
+
+
+def holds(store):
+    return [dict(row) for row in store._connection.execute(
+        "SELECT resource, issue, since FROM custody WHERE state = 'held' ORDER BY resource")]
+
+
 def listing(store, resource):
     holder, queue = _line(store._connection, resource)
     return {"holder": holder, "queue": queue}
@@ -67,13 +149,14 @@ def listing(store, resource):
 
 def waiting(store):
     return [dict(row) for row in store._connection.execute(
-        "SELECT seq, resource, issue, state FROM custody "
-        "WHERE state = 'queued' OR state = 'held' AND told = 0 ORDER BY seq")]
+        "SELECT seq, resource, issue, state, dispatch FROM custody JOIN leases USING (issue, dispatch) "
+        "WHERE role = 'coder' AND (state = 'queued' OR state = 'held' AND told = 0) ORDER BY seq")]
 
 
 def parked(store, issue, *, exited):
     row = store._connection.execute(
-        "SELECT state FROM custody WHERE issue = ? AND (state = 'queued' OR state = 'held' AND told = 0) "
+        "SELECT state FROM custody JOIN leases USING (issue, dispatch) "
+        "WHERE role = 'coder' AND issue = ? AND (state = 'queued' OR state = 'held' AND told = 0) "
         "ORDER BY (state = 'held') DESC LIMIT 1", (issue,)).fetchone()
     return row is not None and (not exited or row["state"] == "queued")
 

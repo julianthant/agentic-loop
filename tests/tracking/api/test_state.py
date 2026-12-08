@@ -1,3 +1,4 @@
+from dataclasses import replace
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -57,3 +58,18 @@ class OrchestratorStatusTest(TestCase):
         self.assertEqual(entries(900), ([{"id": "q", "text": overdue}], overdue))
         self.tracking.decisions.mark_forwarded("q", "fwd")
         self.assertEqual(entries(901), plain)
+
+    def test_restart_clears_the_old_question_from_waiting_before_mail_cleanup(self):
+        repo = "team/project"
+        with open_project(self.tracking.project(repo).database) as store:
+            session = LeaseSession("ctx_asker", "term_asker", "local", "", "codex/model/high", "normal")
+            store.open_lease(7, "coder", repository=repo, stage="Coding", session=session)
+            store.open_question("old", session.dispatch)
+            [lease] = store.list_leases()
+            successor = replace(session, dispatch="ctx_next", terminal="term_next")
+            store.restart_session(lease, successor)
+            store.open_question("new", successor.dispatch)
+        self.tracking.decisions.add(Decision("old", "question", session.dispatch, "Old question", "Old question", 1))
+        self.assertEqual(self.tracking.waiting(repo), {
+            7: {"questions": [{"id": "new", "text": None}], "question_hold": False},
+        })

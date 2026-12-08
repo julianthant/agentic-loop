@@ -46,6 +46,10 @@ class Jobs:
                 return "running"
             return "waiting" if self._clock() < job["retry_at"] else "idle"
 
+    def error(self, key):
+        with self._lock:
+            return self._jobs.get(key, {}).get("error")
+
     def wait(self, timeout):
         with self._lock:
             threads = list(self._threads)

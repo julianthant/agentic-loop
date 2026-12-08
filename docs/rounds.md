@@ -255,6 +255,9 @@ confirmed is left out of `tickets`. A label removed from a Bug is not restored, 
 leaves an auto-filed issue alone until its record is complete.
 
 A filed Bug lists every file with its rerun outcome and suspect merges in full.
+When the merge list does not fit GitHub's size limit, the body names the last
+green SHA, the first red SHA, the merge count and the `git log` command that
+lists them all.
 A run in which one cause has more than 10 newly red files writes no ticket or
 comment and is logged; the circuit breaker's configured limit and its wake of the
 orchestrator are separate work. A body over GitHub's size limit is refused and

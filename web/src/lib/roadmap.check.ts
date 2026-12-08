@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import type { Milestone, Ref, Round, Row } from './model.ts'
+import { decisions } from './panels.ts'
 import { build, harnessText, projectTotals, kindOf, statusOf, tally, trackOf, whoParts } from './roadmap.ts'
 
 const REPO = 'o/p'
@@ -67,11 +68,29 @@ assert.deepEqual(statusOf(at('reviewing', {}, { card: { stage: { name: 'Needs yo
 assert.deepEqual(statusOf(T(1, { card: stale })), { label: 'Coding', step: 'Waiting on: operator', counters: null, blocked: null })
 assert.deepEqual(statusOf(T(1)), { label: 'Available', step: null, counters: null, blocked: null })
 
-const merged = { number: 9, merged_at: 'x' }
-for (const row of [at('coding', { blocked: 'old', asking: true }, { card: stale, pull_request: merged }), T(1, { card: stale, pull_request: merged })]) {
-  assert.deepEqual(statusOf(row), { label: 'Merged', step: null, counters: null, blocked: null })
-  assert.deepEqual(trackOf(row), ['done', 'done', 'done', 'done'])
+const raw = { number: 9, state: 'MERGED', url: 'https://github.com/o/other/pull/9', repository: { nameWithOwner: 'o/other' } }
+for (const pull_request of [{ number: 9, merged_at: 'x' }, raw]) {
+  const spent = at('coding', { ci_rounds: 1, fix_rounds: 2, blocked: 'old', asking: true }, { card: held, pull_request })
+  const bare = T(1, { card: held, pull_request })
+  assert.deepEqual(statusOf(spent), { label: 'Merged', step: null, counters: 'CI 1/3 · FIX 2/3', blocked: null })
+  assert.deepEqual(statusOf(bare), { label: 'Merged', step: null, counters: null, blocked: null })
+  for (const row of [spent, bare]) {
+    assert.deepEqual(trackOf(row), ['done', 'done', 'done', 'done'])
+    assert.equal(kindOf(row), 'run')
+    assert.deepEqual(decisions([row]), [])
+  }
 }
+
+const asks = (row: Row, flags: Parameters<typeof decisions>[1] = []) => decisions([row], flags).map((d) => d.step)
+for (const [card, hold] of [[stale, null], [held, 'question']] as const) {
+  assert.deepEqual(asks(at('coding', { asking: true, hold }, { card })), [card.step.text])
+  assert.deepEqual(asks(at('coding', { asking: false, hold }, { card })), [])
+}
+assert.deepEqual(asks(at('reviewing', { hold: 'operator' }, { card: held })), ['Pick one'])
+assert.deepEqual(asks(T(1, { card: held })), ['Pick one'])
+const flag = { repository: REPO, issue: 1, tier: 'normal', condition: 'fix', reason: 'stuck' }
+assert.deepEqual(asks(at('coding', { hold: 'question' }, { card: held }), [flag]), ['stuck'])
+assert.deepEqual(asks(T(1, { card: held, pull_request: raw }), [flag]), ['stuck'])
 
 const only = build([
   T(1, { round: round('ci_pending') }), T(2, { card: null, round: round('reviewing') }), T(3, { card: null, round: round('landing') }),

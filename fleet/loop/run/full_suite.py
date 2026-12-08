@@ -17,7 +17,6 @@ HOST_SCRIPT = r"""
 import base64, fcntl, json, os, signal, subprocess, sys, time
 from pathlib import Path
 
-# Even incompressible output fits the 5,000-line Orca receipt.
 PAGE_BYTES = 96 * 1024
 
 

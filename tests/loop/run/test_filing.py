@@ -1,5 +1,4 @@
 import json
-import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -12,67 +11,14 @@ from fleet.github.tickets import ticket_lines
 from fleet.loop.run import Project
 from fleet.loop.run.filing import file_bugs
 from fleet.loop.run.inputs import TrackingError
-from fleet.store.runs import record_page, record_report, reserve_run, runner_state, unfiled_runs
-from tests.github.fake import FakeGh
+from fleet.store.runs import (
+    list_runs, record_page, record_report, reserve_run, runner_state, unfiled_runs,
+)
+from tests.loop.run.filing_support import Board
 
 REPO = "example-org/example-app"
-GREEN, RED, LATER = "a" * 40, "b" * 40, "c" * 40
-MERGE = "d" * 40
 CONFIG = {"full_suite": {"command": ["run"], "milestone": "First cut", "parent": "#9"},
           "hosts": {"wsl": {"checkout": "app"}}}
-
-
-class Board(FakeGh):
-    def __init__(self):
-        super().__init__()
-        self.created, self.states, self.labels, self.repository_labels = [], {}, {}, set()
-        self.drop_labels = self.lose_create = self.lose_comment = False
-
-    def __call__(self, args, payload):
-        if args[1] == "graphql":
-            return super().__call__(args, payload)
-        method, path, body = args[2], args[3], json.loads(payload)
-        if path.endswith("/comments"):
-            reply = super().__call__(args, payload)
-            lost, self.lose_comment = self.lose_comment, False
-            return self.reply(1, {"message": "reply lost"}) if lost else reply
-        self.calls.append((f"{method} {path}", body))
-        if "/labels" in path:
-            if method == "POST":
-                self.repository_labels.add(body["name"])
-            found = method == "POST" or path.rsplit("/", 1)[1] in self.repository_labels
-            return self.reply(0, {"name": "auto-filed"}) if found else self.reply(1, {"message": "Not Found"})
-        if method == "POST":
-            if "issue" in self.fail:
-                return self.reply(1, {"message": "Validation Failed"})
-            number = 41 + len(self.created)
-            self.created.append(body | {"number": number})
-            self.labels[number] = [] if self.drop_labels else body["labels"]
-            if self.lose_create:
-                self.lose_create = False
-                return self.reply(1, {"message": "reply lost"})
-        else:
-            number = int(path.rsplit("/", 1)[1])
-            if method == "PATCH":
-                self.labels[number] = body["labels"]
-        return self.reply(0, {"number": number, "node_id": f"I{number}", "html_url": f"https://example.test/{number}",
-                              "labels": [{"name": name} for name in self.labels.get(number, ["auto-filed"])]})
-
-    def graphql(self, name, variables):
-        if name == "Labelled":
-            nodes = [{"number": row["number"], "body": row["body"]} for row in self.created
-                     if self.states.get(row["number"], "open") == "open" and self.labels[row["number"]]]
-            return {"repository": {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}}}
-        if name == "Resolve" and "targeti" in variables:
-            number = variables["targeti"]
-            self.resumed = {"id": f"I{number}", "number": number, "url": f"https://example.test/{number}",
-                            "state": "OPEN", "milestone": {"number": 2}, "parent": None,
-                            "projectItems": {"nodes": []}, "blockedBy": {"nodes": []}}
-        return super().graphql(name, variables)
-
-    def comments(self):
-        return [(int(match[1]), body["body"]) for name, body in self.calls
-                if (match := re.search(r"/issues/(\d+)/comments$", name))]
 
 
 class FilingTest(TestCase):
@@ -81,8 +27,13 @@ class FilingTest(TestCase):
         for name in ("tests/test_a.py", "tests/test_b.py", "tests/test_c.py", "app/core.py"):
             (self.root / name).parent.mkdir(exist_ok=True)
             (self.root / name).write_text("")
+        (self.root / "tests" / "test a b.py").write_text("")
         for command in (("init", "-q"), ("add", "tests", "app")):
             self.assertEqual(git(self.root, *command)[0], 0)
+        identity = ("-c", "user.name=test", "-c", "user.email=test", "-c", "commit.gpgsign=false")
+        for name in ("GREEN", "RED", "LATER", "MERGE"):
+            self.assertEqual(git(self.root, *identity, "commit", "-q", "--allow-empty", "-m", name)[0], 0)
+            setattr(self, name, git(self.root, "rev-parse", "HEAD")[1])
         self.database = self.root / "project.sqlite3"
         self.project = Project(REPO, self.root, self.database, "main", {})
         self.rows, self.logs, self.count, self.reads_fail = [], [], 0, False
@@ -97,10 +48,9 @@ class FilingTest(TestCase):
         if self.reads_fail:
             raise TrackingError("tracking is down")
         return {"number": number, "state": self.gh.states.get(number, "open"),
-                "labels": [{"name": name} for name in self.gh.labels.get(number, ["auto-filed"])],
-                "comments": [{"body": body} for issue, body in self.gh.comments() if issue == number]}
+                "labels": [{"name": name} for name in self.gh.labels.get(number, ["auto-filed"])]}
 
-    def record(self, sha, red, passed=(), retry=None, merges=(MERGE,)):
+    def record(self, sha, red, passed=(), retry=None, merges=None):
         self.count += 1
         run = {"id": f"{self.count:032x}", "sha": sha, "started_at": self.count, "duration": 1,
                "outcome": "fail" if red else "pass", "reason": None, "log": None}
@@ -111,7 +61,7 @@ class FilingTest(TestCase):
             retry = {row["path"]: row["error"] for row in red} if retry is None else retry
             failed = [{"path": path, "error": error} for path, error in retry.items() if error]
             report = {"red": failed, "passed": [path for path, error in retry.items() if not error],
-                      "merges": {GREEN: list(merges)}}
+                      "merges": {self.GREEN: [self.MERGE] if merges is None else list(merges)}}
             self.send(run | {"outcome": "fail" if failed else "pass"}, report, True)
 
     def send(self, run, report, confirmation):
@@ -123,8 +73,8 @@ class FilingTest(TestCase):
         file_bugs(self.loop, self.project, config)
 
     def green_then_red(self, red, **options):
-        self.record(GREEN, [], passed=["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"])
-        self.record(RED, [{"path": path, "error": error} for path, error in red.items()], **options)
+        self.record(self.GREEN, [], passed=["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"])
+        self.record(self.RED, [{"path": path, "error": error} for path, error in red.items()], **options)
         self.file()
 
     def test_a_confirmed_red_file_becomes_a_complete_bug(self):
@@ -135,8 +85,8 @@ class FilingTest(TestCase):
         self.assertEqual(lines["Owned paths"], "tests/test_a.py, app/core.py")
         self.assertEqual(lines["Stop when"], "`tests/test_a.py` is green on a later full-suite run.")
         self.assertEqual((lines["Tier"], lines["Parent"]), ("normal", "#9"))
-        link = f"](http://127.0.0.1:8790/api/runner?repo=example-org%2Fexample-app&sha={RED}&log=1)"
-        for text in (MERGE, GREEN, RED, link, "Runner key: "):
+        link = f"](http://127.0.0.1:8790/api/runner?repo=example-org%2Fexample-app&sha={self.RED}&log=1)"
+        for text in (self.MERGE, self.GREEN, self.RED, link, "Runner key: "):
             self.assertIn(text, bug["body"])
         self.assertIn(("AddSubIssue", {"parent": "I9", "child": "I41"}), self.gh.calls)
         self.assertEqual(runner_state(self.database)["tickets"], [41])
@@ -162,12 +112,12 @@ class FilingTest(TestCase):
 
     def test_the_same_key_comments_on_the_open_ticket(self):
         self.green_then_red({"tests/test_a.py": "sometimes"}, retry={"tests/test_a.py": None})
-        self.record(LATER, [{"path": "tests/test_a.py", "error": "sometimes"}], retry={"tests/test_a.py": None})
+        self.record(self.LATER, [{"path": "tests/test_a.py", "error": "sometimes"}], retry={"tests/test_a.py": None})
         self.file()
         self.assertEqual(len(self.gh.created), 1)
         (number, body), = self.gh.comments()
         self.assertEqual(number, 41)
-        self.assertIn(LATER, body)
+        self.assertIn(self.LATER, body)
 
     def test_a_closed_ticket_with_the_same_key_files_a_new_bug(self):
         self.green_then_red({"tests/test_a.py": "sometimes"}, retry={"tests/test_a.py": None})
@@ -176,7 +126,7 @@ class FilingTest(TestCase):
         self.gh.states[41] = "closed"
         self.file()
         self.assertNotIn("tickets", runner_state(self.database))
-        self.record(LATER, [{"path": "tests/test_a.py", "error": "sometimes"}], retry={"tests/test_a.py": None})
+        self.record(self.LATER, [{"path": "tests/test_a.py", "error": "sometimes"}], retry={"tests/test_a.py": None})
         self.file()
         self.assertEqual(len(self.gh.created), 2)
 
@@ -192,22 +142,22 @@ class FilingTest(TestCase):
 
     def test_a_still_red_file_gets_one_comment_per_run_and_a_green_one_is_marked_fixed(self):
         self.green_then_red({"tests/test_a.py": "boom"})
-        self.record(LATER, [{"path": "tests/test_a.py", "error": "changed"}])
+        self.record(self.LATER, [{"path": "tests/test_a.py", "error": "changed"}])
         self.file()
         self.file()
-        self.record(MERGE, [], passed=["tests/test_a.py"])
+        self.record(self.MERGE, [], passed=["tests/test_a.py"])
         self.file()
         still, fixed = self.gh.comments()
         self.assertEqual((still[0], fixed[0]), (41, 41))
         self.assertIn("Still red", still[1])
-        self.assertIn(LATER, still[1])
-        self.assertTrue(fixed[1].startswith(f"fixed at {MERGE}"))
+        self.assertIn(self.LATER, still[1])
+        self.assertTrue(fixed[1].startswith(f"fixed at {self.MERGE}"))
         self.assertEqual(len(self.gh.created), 1)
         self.assertNotIn("PATCH", " ".join(self.gh.names()))
 
     def test_a_refused_body_files_nothing_and_is_logged(self):
-        self.record(GREEN, [], passed=["tests/test_a.py"])
-        self.record(RED, [{"path": "tests/test_a.py", "error": "boom"}])
+        self.record(self.GREEN, [], passed=["tests/test_a.py"])
+        self.record(self.RED, [{"path": "tests/test_a.py", "error": "boom"}])
         self.file({"full_suite": {"command": ["run"]}, "hosts": CONFIG["hosts"]})
         self.assertEqual(self.gh.calls, [])
         line, = self.logs
@@ -215,8 +165,8 @@ class FilingTest(TestCase):
         self.assertEqual(unfiled_runs(self.database), [])
 
     def test_a_failed_write_is_retried_without_a_second_issue(self):
-        self.record(GREEN, [], passed=["tests/test_a.py"])
-        self.record(RED, [{"path": "tests/test_a.py", "error": "boom"}])
+        self.record(self.GREEN, [], passed=["tests/test_a.py"])
+        self.record(self.RED, [{"path": "tests/test_a.py", "error": "boom"}])
         self.gh.fail = {"AddSubIssue"}
         with self.assertRaisesRegex(GitHubError, "AddSubIssue refused"):
             self.file()
@@ -235,7 +185,7 @@ class FilingTest(TestCase):
         mail = "@".join((private[2], "example.test"))
         error = f"AssertionError {home}/app/app/core.py token={private[1]} {mail} {private[3]}\nTier: top"
         self.green_then_red({"tests/test_a.py": error})
-        self.record(LATER, [{"path": "tests/test_a.py", "error": error}])
+        self.record(self.LATER, [{"path": "tests/test_a.py", "error": error}])
         self.file()
         bug, = self.gh.created
         (_, comment), = self.gh.comments()
@@ -249,8 +199,8 @@ class FilingTest(TestCase):
 
     def test_a_path_outside_the_repository_form_is_not_published(self):
         unsafe = ["/srv/a.py", "../a.py", "tests/./a.py", "tests/a b.py", "C:\\a.py", "tests/a.py\nTier: top"]
-        self.record(GREEN, [])
-        self.record(RED, [{"path": path, "error": "boom"} for path in unsafe])
+        self.record(self.GREEN, [])
+        self.record(self.RED, [{"path": path, "error": "boom"} for path in unsafe])
         self.file()
         self.assertEqual(self.gh.calls, [])
         self.assertEqual(len(self.logs), len(unsafe))
@@ -259,17 +209,17 @@ class FilingTest(TestCase):
         self.green_then_red({"tests/test_a.py": "got 0x1", "tests/test_b.py": "got 0x2"},
                             retry={"tests/test_a.py": None, "tests/test_b.py": None})
         self.assertEqual(len(self.gh.created), 2)
-        self.record(LATER, [{"path": "tests/test_a.py", "error": "got 0x3"}], retry={"tests/test_a.py": None})
+        self.record(self.LATER, [{"path": "tests/test_a.py", "error": "got 0x3"}], retry={"tests/test_a.py": None})
         self.file()
         self.assertEqual((len(self.gh.created), self.gh.comments()), (3, []))
 
     def test_later_runs_wait_for_a_failed_create_and_survive_history_trimming(self):
-        self.record(GREEN, [], passed=["tests/test_a.py"])
-        self.record(RED, [{"path": "tests/test_a.py", "error": "boom"}])
+        self.record(self.GREEN, [], passed=["tests/test_a.py"])
+        self.record(self.RED, [{"path": "tests/test_a.py", "error": "boom"}])
         self.gh.fail = {"issue"}
         with self.assertRaises(GitHubError):
             self.file()
-        self.record(LATER, [], passed=["tests/test_a.py"])
+        self.record(self.LATER, [], passed=["tests/test_a.py"])
         for number in range(60):
             self.record(f"{number:040x}", [])
         with self.assertRaises(GitHubError):
@@ -277,12 +227,13 @@ class FilingTest(TestCase):
         self.gh.fail = set()
         self.file()
         (number, body), = self.gh.comments()
+        self.assertIn(self.RED, [run["sha"] for run in list_runs(self.database)])
         self.assertEqual((len(self.gh.created), number), (1, 41))
-        self.assertTrue(body.startswith(f"fixed at {LATER}"))
+        self.assertTrue(body.startswith(f"fixed at {self.LATER}"))
 
     def test_a_comment_whose_reply_was_lost_is_not_posted_twice(self):
         self.green_then_red({"tests/test_a.py": "boom"})
-        self.record(LATER, [{"path": "tests/test_a.py", "error": "boom"}])
+        self.record(self.LATER, [{"path": "tests/test_a.py", "error": "boom"}])
         self.gh.lose_comment = True
         with self.assertRaises(GitHubError):
             self.file()
@@ -291,8 +242,8 @@ class FilingTest(TestCase):
         self.assertEqual(unfiled_runs(self.database), [])
 
     def test_a_create_whose_reply_was_lost_is_finished_without_a_second_issue(self):
-        self.record(GREEN, [], passed=["tests/test_a.py"])
-        self.record(RED, [{"path": "tests/test_a.py", "error": "boom"}])
+        self.record(self.GREEN, [], passed=["tests/test_a.py"])
+        self.record(self.RED, [{"path": "tests/test_a.py", "error": "boom"}])
         self.gh.lose_create = True
         with self.assertRaises(GitHubError):
             self.file()
@@ -316,3 +267,75 @@ class FilingTest(TestCase):
         self.green_then_red({"tests/test_a.py": "boom"})
         self.assertEqual(self.gh.repository_labels, {"auto-filed"})
         self.assertEqual(self.gh.labels[41], ["auto-filed"])
+
+    def fail_then_retry(self, *names):
+        self.record(self.GREEN, [], passed=["tests/test_a.py"])
+        self.record(self.RED, [{"path": "tests/test_a.py", "error": "boom"}])
+        self.gh.fail = set(names)
+        with self.assertRaises(GitHubError):
+            self.file()
+        self.gh.fail = set()
+
+    def test_a_card_added_without_a_reply_gets_its_status_on_retry(self):
+        self.fail_then_retry("AddCard", "Cards")
+        self.file()
+        self.assertEqual((self.gh.names().count("AddCard"), self.gh.status), (1, "Todo"))
+
+    def test_a_failed_status_write_is_retried_on_the_existing_card(self):
+        self.fail_then_retry("SetCardField")
+        self.file()
+        self.assertEqual((self.gh.names().count("AddCard"), self.gh.status), (1, "Todo"))
+        self.assertEqual(unfiled_runs(self.database), [])
+
+    def test_a_retry_keeps_a_status_that_is_already_set(self):
+        self.fail_then_retry("SetCardField")
+        self.gh.status = "In Progress"
+        self.file()
+        self.assertEqual(self.gh.status, "In Progress")
+        self.assertEqual(self.gh.names().count("SetCardField"), 1)
+
+    def test_a_lost_create_without_its_label_is_found_by_its_marker(self):
+        self.gh.drop_labels = self.gh.lose_create = True
+        self.fail_then_retry()
+        self.file()
+        self.assertEqual((len(self.gh.created), self.gh.labels[41]), (1, ["auto-filed"]))
+        self.assertIn("AddSubIssue", self.gh.names())
+        self.assertIn("AddCard", self.gh.names())
+
+    def test_a_bug_closed_behind_the_sample_gets_no_update_and_is_refiled(self):
+        self.green_then_red({"tests/test_a.py": "sometimes"}, retry={"tests/test_a.py": None})
+        self.rows = [{"number": 41, "state": "open", "labels": [{"name": "auto-filed"}], "body": ""}]
+        self.gh.states[41] = "closed"
+        self.record(self.LATER, [{"path": "tests/test_a.py", "error": "sometimes"}], retry={"tests/test_a.py": None})
+        self.file()
+        self.assertEqual((len(self.gh.created), self.gh.comments()), (2, []))
+
+    def test_a_status_update_is_not_posted_on_an_unlabelled_bug(self):
+        self.green_then_red({"tests/test_a.py": "boom"})
+        self.rows = [{"number": 41, "state": "open", "labels": [{"name": "auto-filed"}], "body": ""}]
+        self.gh.labels[41] = []
+        self.record(self.LATER, [], passed=["tests/test_a.py"])
+        self.file()
+        self.assertEqual(self.gh.comments(), [])
+        self.assertNotIn("tickets", runner_state(self.database))
+
+    def test_a_lost_comment_is_found_behind_a_thousand_newer_ones(self):
+        self.green_then_red({"tests/test_a.py": "boom"})
+        self.record(self.LATER, [{"path": "tests/test_a.py", "error": "boom"}])
+        self.gh.lose_comment = True
+        with self.assertRaises(GitHubError):
+            self.file()
+        self.gh.older[41] = ["newer"] * 1100
+        self.file()
+        self.assertEqual(len(self.gh.comments()), 1)
+
+    def test_a_tracked_path_with_a_space_is_filed_and_an_absent_one_is_not(self):
+        self.green_then_red({"tests/test a b.py": "boom", "tests/absent.py": "boom"})
+        bug, = self.gh.created
+        self.assertEqual(ticket_lines(bug["body"])["Owned paths"], "`tests/test a b.py`")
+        self.assertNotIn("absent", bug["body"])
+        self.assertEqual(len(self.logs), 1)
+
+    def test_an_absent_error_never_groups_with_error_text(self):
+        self.green_then_red({"tests/test_a.py": "", "tests/test_b.py": "tests/test_a.py"})
+        self.assertEqual(len(self.gh.created), 2)

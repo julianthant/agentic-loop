@@ -222,6 +222,9 @@ def _save_run(connection, run, comparison=None):
     old = connection.execute("SELECT r.id, r.log, c.comparison FROM full_suite_runs r "
                              "LEFT JOIN full_suite_comparisons c ON r.id = c.id ORDER BY r.rowid DESC "
                              "LIMIT -1 OFFSET ?", (KEPT,)).fetchall()
+    held = {row[0] for row in connection.execute("SELECT id FROM full_suite_outbox "
+                                                 "UNION SELECT origin FROM full_suite_bugs")}
+    old = [row for row in old if row["id"] not in held]
     expired = {row["id"] for row in old}
     if old and run["outcome"] == "not run" and (base := _last_completed(connection)) and base["id"] in expired:
         connection.execute("INSERT OR REPLACE INTO full_suite_base VALUES (1, ?, ?)",

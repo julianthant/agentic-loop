@@ -6,7 +6,9 @@ from urllib.parse import urlencode
 
 from fleet.github.checkout import git
 from fleet.github.client import GitHub, GitHubError
-from fleet.github.tickets import TicketFailed, TicketRefused, create_ticket, open_labelled, parse
+from fleet.github.tickets import (
+    TicketFailed, TicketRefused, create_ticket, issue_receipt, open_issues, parse,
+)
 from fleet.loop.run.inputs import TrackingError
 from fleet.store.runs import (
     adopt_bug, bug_tickets, filed_steps, finish_filing, forget_bug, mark_filed, save_bug, unfiled_runs,
@@ -14,9 +16,10 @@ from fleet.store.runs import (
 
 LABEL = "auto-filed"
 TRACKING_PAGE = "http://127.0.0.1:8790"
-KEY = re.compile(r"^Runner key: ([0-9a-f]{16}) (.+?)\s*$", re.MULTILINE)
+KEY = re.compile(r"^Runner key: ([0-9a-f]{16}) `([^`]+)`\s*$", re.MULTILINE)
 ORIGIN = re.compile(r"<!-- fleet-runner:([0-9a-f]{32}):create -->")
-SAFE_PATH = re.compile(r"[\w+.-]+(?:/[\w+.-]+)*")
+PLAIN_PATH = re.compile(r"[\w+./-]+")
+UNSAFE = frozenset("`,<>\\")
 TOKEN = re.compile(r"\w[\w./\\-]*")
 ERROR_TYPES = frozenset(name for name, value in vars(builtins).items()
                         if isinstance(value, type) and issubclass(value, BaseException))
@@ -93,11 +96,12 @@ class _Filing:
             if entry["status"] not in ("confirmed", "flaky"):
                 continue
             if _safe(entry["path"]):
-                groups.setdefault(entry["error"] or entry["path"], []).append(entry)
+                cause = ("error", entry["error"]) if entry["error"] else ("path", entry["path"])
+                groups.setdefault(cause, []).append(entry)
             else:
                 self._step(f"path:{_digest(entry['path'])}", _refuse_path)
         for cause, entries in groups.items():
-            self._step(f"new:{_digest(cause)}", lambda entries=entries: self._file_group(entries))
+            self._step(f"new:{_digest(chr(0).join(cause))}", lambda entries=entries: self._file_group(entries))
         sha = self.run["sha"]
         still = {row["path"]: row["error"] for row in comparison["still_red"]}
         for issue, paths in self._open_tickets(still).items():
@@ -124,11 +128,21 @@ class _Filing:
         marker = f"<!-- fleet-runner:{self.run['id']}:{step} -->"
 
         def post():
-            posted = self.loop.tracking.fresh_issue(self.repo, issue).get("comments") or []
-            if not any(marker in (comment.get("body") or "") for comment in posted):
+            complete = any(bug["complete"] for bug in bug_tickets(self.database) if bug["issue"] == issue)
+            receipt = self._confirm(issue, complete, marker)
+            if receipt and not receipt["posted"]:
                 self.github.comment(self.repo, issue, f"{body}\n\n{marker}")
 
         self._step(step, post)
+
+    def _confirm(self, issue, complete, marker=None):
+        receipt = issue_receipt(self.github, self.repo, issue, marker)
+        if receipt["open"] and (not complete or LABEL in receipt["labels"]):
+            return receipt
+        forget_bug(self.database, issue)
+
+    def _known(self):
+        return {bug["key"]: bug for bug in bug_tickets(self.database)}
 
     def _open_tickets(self, paths):
         found = {}
@@ -138,12 +152,21 @@ class _Filing:
         return {issue: sorted(names) for issue, names in sorted(found.items())}
 
     def _file_group(self, entries):
-        known = {bug["key"]: bug for bug in bug_tickets(self.database)}
+        parse(self._text(entries))
+        entries = self._in_revision(entries)
+        if not entries:
+            return
+        known = self._known()
+        targets = {(bug["issue"], bug["complete"]) for bug in map(known.get, map(_key, entries)) if bug}
+        for issue, complete in targets:
+            self._confirm(issue, complete)
+        known = self._known()
         if any(_key(entry) not in known for entry in entries):
-            parse(self._text(entries))
-            for row in open_labelled(self.github, self.repo, LABEL):
-                _adopt(self.database, row)
-            known = {bug["key"]: bug for bug in bug_tickets(self.database)}
+            for row in open_issues(self.github, self.repo):
+                origin = ORIGIN.search(row.get("body") or "")
+                if _labelled(row) or row["viewerDidAuthor"] and origin and origin[1] == self.run["id"]:
+                    _adopt(self.database, row)
+            known = self._known()
         fresh, existing, unfinished = [], {}, {}
         for entry in entries:
             bug = known.get(_key(entry))
@@ -162,6 +185,21 @@ class _Filing:
             self._comment(f"again:{issue}:{_key(rows[0])}", issue, body)
         if fresh:
             self._create(fresh, origin=self.run["id"])
+
+    def _in_revision(self, entries):
+        root, sha = self.project.root, self.run["sha"]
+        commit = ("cat-file", "-e", f"{sha}^{{commit}}")
+        if git(root, *commit)[0]:
+            git(root, "fetch", "--quiet", "origin")
+            if git(root, *commit)[0]:
+                raise TrackingError(f"the project checkout does not have {sha[:7]} yet")
+        found = []
+        for entry in entries:
+            if self._tracked(entry["path"]):
+                found.append(entry)
+            else:
+                self._step(f"path:{_digest(entry['path'])}", _refuse_path)
+        return found
 
     def _create(self, entries, *, origin, resume=None):
         keys = [(_key(entry), entry["path"]) for entry in entries]
@@ -200,6 +238,8 @@ class _Filing:
     def _pointed_module(self, error, red=()):
         found = None
         for token in TOKEN.findall(error):
+            if "/" not in token and "." not in token:
+                continue
             parts = token.replace("\\", "/").rstrip("./").split("/")
             if len(parts) > 1:
                 candidates = ["/".join(parts[start:]) for start in range(len(parts) - 1)]
@@ -212,9 +252,8 @@ class _Filing:
         return found
 
     def _tracked(self, name):
-        root = self.project.root
-        return (len(name) < 200 and _safe(name) and (root / name).is_file()
-                and git(root, "ls-files", "--error-unmatch", "--", name)[0] == 0)
+        return (len(name) < 200 and _safe(name)
+                and git(self.project.root, "cat-file", "-t", f"{self.run['sha']}:{name}") == (0, "blob"))
 
     def _text(self, entries):
         suite = self.config["full_suite"]
@@ -225,13 +264,13 @@ class _Filing:
         module = self._pointed_module(entries[0]["error"], paths)
         merges = dict.fromkeys(sha for entry in entries for sha in entry["merges"] or ())
         spans = dict.fromkeys((entry["last_green_sha"] or "unknown", entry["first_red_sha"]) for entry in entries)
-        keys = "\n".join(f"Runner key: {_key(entry)} {entry['path']}" for entry in entries)
+        keys = "\n".join(f"Runner key: {_key(entry)} `{entry['path']}`" for entry in entries)
         return "\n".join((
             f"# runner-red / {PurePosixPath(paths[0]).name}{flaky}",
             "",
             f"Outcome: {names} {verb} no longer red in the full suite.",
             f"Stop when: {names} {verb} green on a later full-suite run.",
-            f"Owned paths: {', '.join(paths + ([module] if module else []))}",
+            f"Owned paths: {', '.join(map(_shown, paths + ([module] if module else [])))}",
             f"Branch: `task/runner-red/{_key(entries[0])}-{self.run['sha'][:7]}`",
             "Checks: the project's task CI on the pushed SHA.",
             f"Milestone: {_line(suite.get('milestone', ''))}",
@@ -268,11 +307,16 @@ def _line(text):
 
 
 def _safe(path):
-    return SAFE_PATH.fullmatch(path) is not None and not {".", ".."} & set(path.split("/"))
+    return (path == path.strip() and path.isprintable() and not UNSAFE & set(path)
+            and not {"", ".", ".."} & set(path.split("/")))
+
+
+def _shown(path):
+    return path if PLAIN_PATH.fullmatch(path) else f"`{path}`"
 
 
 def _refuse_path():
-    raise TicketRefused("a result path is not a normalized repository-relative path")
+    raise TicketRefused("a result path is not a normalized path of a file at the tested commit")
 
 
 def _digest(text):

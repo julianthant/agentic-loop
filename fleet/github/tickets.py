@@ -28,11 +28,22 @@ query Cards($issue: ID!) {
   node(id: $issue) { ... on Issue { projectItems(first: 50) { nodes { id project { id } } } } }
 }
 """
-LABELLED = """
-query Labelled($owner: String!, $name: String!, $label: String!, $after: String) {
+OPEN_ISSUES = """
+query OpenIssues($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
-    issues(first: 100, after: $after, states: OPEN, labels: [$label]) {
-      nodes { number body } pageInfo { hasNextPage endCursor }
+    issues(first: 100, after: $after, states: OPEN) {
+      nodes { number body viewerDidAuthor labels(first: 100) { nodes { name } } }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}
+"""
+RECEIPT = """
+query Receipt($owner: String!, $name: String!, $number: Int!, $before: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      state labels(first: 100) { nodes { name } }
+      comments(last: 100, before: $before) { nodes { body } pageInfo { hasPreviousPage startCursor } }
     }
   }
 }
@@ -158,7 +169,7 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
             item = _add_card(github, project, issue["id"])
             done.append("card")
         if keep_status and not added:
-            _finish_admission(github, {"project": project, "item": item}, item, None)
+            _set_missing_status(github, project, item)
         else:
             github.set_card_field(item, "status", "Todo")
         done.append("status")
@@ -170,16 +181,29 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
     return {"number": issue["number"], "url": issue["url"]}
 
 
-def open_labelled(github, repo, label):
+def open_issues(github, repo):
     owner, name = repo.split("/")
     rows, after = [], None
     while True:
-        variables = {"owner": owner, "name": name, "label": label, "after": after}
-        page = github.graphql(LABELLED, variables)["repository"]["issues"]
-        rows += [node | {"labels": [{"name": label}]} for node in page["nodes"]]
+        page = github.graphql(OPEN_ISSUES, {"owner": owner, "name": name, "after": after})["repository"]["issues"]
+        rows += [node | {"labels": node["labels"]["nodes"]} for node in page["nodes"]]
         if not page["pageInfo"]["hasNextPage"]:
             return rows
         after = page["pageInfo"]["endCursor"]
+
+
+def issue_receipt(github, repo, number, marker=None):
+    owner, name = repo.split("/")
+    before = None
+    while True:
+        variables = {"owner": owner, "name": name, "number": number, "before": before}
+        issue = github.graphql(RECEIPT, variables)["repository"]["issue"]
+        comments = issue["comments"]
+        posted = marker is not None and any(marker in (node["body"] or "") for node in comments["nodes"])
+        if marker is None or posted or not comments["pageInfo"]["hasPreviousPage"]:
+            return {"open": issue["state"] == "OPEN", "posted": posted,
+                    "labels": {label["name"] for label in issue["labels"]["nodes"]}}
+        before = comments["pageInfo"]["startCursor"]
 
 
 def _ensure_label(github, repo, name):
@@ -235,10 +259,14 @@ def resume_existing_ticket(github, repo, board, number, attempt, save_attempt):
 def _finish_admission(github, attempt, item, save_attempt):
     if "item" not in attempt:
         save_attempt(attempt | {"item": item})
+    _set_missing_status(github, attempt["project"], item)
+
+
+def _set_missing_status(github, project, item):
     card = github.graphql(CARD_FIELD, {"item": item, "field": "Status"})["node"]
     if card is None:
         raise GitHubError("GitHub did not return the admission card")
-    if (card["id"] == item and card["project"]["id"] == attempt["project"]
+    if (card["id"] == item and card["project"]["id"] == project
             and not card["isArchived"] and card["current"] is None):
         github.set_card_field(item, "status", "Todo")
 

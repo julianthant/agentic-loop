@@ -1,10 +1,11 @@
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from fleet.orca.fake import FakeOrca
 from fleet.store.accounts import AccountsStore
-from fleet.tracking.supervise import Supervisor
+from fleet.tracking.supervise import LOOP_DOWN_AFTER, Supervisor
 
 REPO = "example-org/example-app"
 PROJECTS = [{"repository": REPO, "staging_branch": "staging", "production_branch": "main"}]
@@ -66,6 +67,12 @@ class SupervisorCase(unittest.TestCase):
 
 
 class LoopTabTest(SupervisorCase):
+    def test_loop_outage_threshold_matches_the_page(self):
+        ui = Path(__file__).resolve().parents[3] / "web/src/lib/panels.ts"
+        match = re.search(r"^export const LOOP_DOWN_AFTER = (\d+)$", ui.read_text(), re.MULTILINE)
+        self.assertIsNotNone(match)
+        self.assertEqual(int(match[1]), LOOP_DOWN_AFTER)
+
     def test_no_reopen_while_checks_are_fresh(self):
         for _ in range(20):
             self.loop_checked(self.clock.now)

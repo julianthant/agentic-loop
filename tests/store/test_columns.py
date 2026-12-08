@@ -1,65 +1,103 @@
+import json
 import tempfile
 import unittest
-from dataclasses import dataclass
+from dataclasses import fields, make_dataclass, replace
 from pathlib import Path
+from threading import Thread
+from unittest.mock import patch
+from urllib.request import urlopen
 
 from fleet.store import LeaseSession, open_project
-from fleet.store.columns import known
 from fleet.store.decisions import Decision, DecisionsStore
-from fleet.store.review_attempts import ReviewAttempt
-from fleet.store.verdicts import Verdict
+from fleet.store.events import ProjectEvents
+from fleet.store.tickets import TicketRound
+from fleet.tracking.api import Project, Tracking, make_server
+from tests.tracking.api.test_api import FakePoller
 
-REPO = "example/project"
+REPO = "team/project"
+SHA = "a" * 40
 CODER = LeaseSession("ctx_coder", "coder-pane", "mac", "", "codex/sol/medium", "normal")
-NEWER = "added_by_newer_code"
 
 
-@dataclass
-class Pair:
-    left: int
-    right: int
-
-
-class KnownTest(unittest.TestCase):
-    def setUp(self):
-        self.store = self.enterContext(open_project(":memory:"))
-
-    def test_drops_columns_the_class_does_not_name(self):
-        row = self.store._connection.execute(
-            "SELECT 1 AS left, 2 AS right, 3 AS failure, 4 AS resume_rounds").fetchone()
-        self.assertEqual(Pair(**known(Pair, row)), Pair(1, 2))
-
-    def test_every_row_dataclass_reads_a_row_with_an_unknown_column(self):
-        for cls in (Verdict, ReviewAttempt, Decision):
-            with self.subTest(cls=cls.__name__):
-                names = [name for name in cls.__dataclass_fields__] + [NEWER]
-                row = self.store._connection.execute(
-                    "SELECT " + ", ".join(f"1 AS {name}" for name in names)).fetchone()
-                self.assertNotIn(NEWER, known(cls, row))
-                cls(**known(cls, row))
+def hand_back(store, issue):
+    store.open_lease(issue, "coder", repository=REPO, stage="Coding", session=CODER)
+    store.complete_round(REPO, issue, dispatch=CODER.dispatch, terminal=CODER.terminal,
+                         branch="task/example", worktree="/checkouts/task", pushed=SHA)
 
 
 class ProjectRowsTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.database = self.directory / "project.sqlite3"
+
     def test_store_readers_ignore_a_column_added_by_newer_code(self):
-        database = Path(self.enterContext(tempfile.TemporaryDirectory())) / "project.sqlite3"
-        with open_project(database) as store:
-            store.open_lease(1, "coder", repository=REPO, stage="Coding", session=CODER)
-            store.complete_round(REPO, 1, dispatch=CODER.dispatch, terminal=CODER.terminal,
-                                 branch="task/example", worktree="/checkouts/task", pushed="a" * 40)
-            store.open_lease(2, "coder", repository=REPO, stage="Coding", session=CODER.__class__(
-                "ctx_two", "pane-two", "mac", "", "codex/sol/medium", "normal"))
+        with open_project(self.database) as store:
+            hand_back(store, 1)
+            coder = replace(CODER, dispatch="ctx_two", terminal="pane-two")
+            reviewer = replace(CODER, dispatch="ctx_review", terminal="pane-review")
+            store.open_lease(2, "coder", repository=REPO, stage="Coding", session=coder)
+            store.open_lease(2, "reviewer", repository=REPO, stage="Reviewing", session=reviewer,
+                             spawned_by={"dispatch": coder.dispatch, "terminal": coder.terminal})
             with store._connection as connection:
-                for table in ("tickets", "leases", "owned"):
-                    connection.execute(f"ALTER TABLE {table} ADD COLUMN {NEWER} TEXT")
-            self.assertEqual(store.ticket_round(REPO, 1).issue, 1)
+                connection.execute(
+                    "INSERT INTO review_attempts (issue, sha, request, owner, phase) VALUES (2, ?, 'r1', 'loop', 'starting')",
+                    (SHA,))
+                connection.execute(
+                    "INSERT INTO verdicts (repository, issue, sha, verdict, findings, recorded_at, tier, source,"
+                    " reviewer, terminal) VALUES (?, 1, ?, 'FIX', 'Review findings', 100, 'normal', 'review', ?, ?)",
+                    (REPO, SHA, reviewer.dispatch, reviewer.terminal))
+                for table in ("tickets", "leases", "spawned", "owned", "review_attempts", "verdicts", "parked_coders"):
+                    connection.execute(f"ALTER TABLE {table} ADD COLUMN added_by_newer_code TEXT DEFAULT 'new'")
+
+        with open_project(self.database) as store:
+            self.assertEqual(store.ticket_round(REPO, 1).head_sha, SHA)
             self.assertEqual(list(store.ticket_rounds(REPO)), [1])
-            self.assertEqual([lease.issue for lease in store.list_leases()], [2])
+            coder_lease, reviewer_lease = store.list_leases()
+            self.assertEqual(coder_lease.session, coder)
+            self.assertEqual(reviewer_lease.session, reviewer)
+            self.assertEqual(coder_lease.spawned, [
+                {"dispatch": reviewer.dispatch, "terminal": reviewer.terminal, "host": reviewer.host, "done": False},
+            ])
             self.assertTrue(store.owned(1))
+            self.assertEqual(store.parked_coder(1).session, CODER)
+            self.assertEqual(store.parked_coders(), {1: store.parked_coder(1)})
+            self.assertEqual(store.review_attempt(2).request, "r1")
+            verdict = store.canonical_verdict(REPO, 1, SHA)
+            self.assertEqual(verdict.findings, "Review findings")
+            self.assertEqual(store.reviewed_verdict(REPO, 1, reviewer.dispatch, reviewer.terminal), verdict)
+
+            self.assertTrue(store.delete_lease(2, "reviewer", session=reviewer, log=("ended", "test removal")))
+            self.assertEqual([row.role for row in store.list_leases()], ["coder"])
+            event = ProjectEvents(self.database, REPO).page(0)[-1]
+            self.assertEqual((event["dispatch"], event["kind"], event["text"]), (reviewer.dispatch, "ended", "test removal"))
 
     def test_decisions_ignore_a_column_added_by_newer_code(self):
-        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "decisions.sqlite3"
-        store = DecisionsStore(path)
-        store.add(Decision("m1", "question", "ctx_1", "Subject", "Body", 100))
+        store = DecisionsStore(self.directory / "decisions.sqlite3")
+        decision = Decision("m1", "question", "ctx_1", "Subject", "Body", 100)
+        store.add(decision)
         with store._connect() as connection:
-            connection.execute(f"ALTER TABLE decisions ADD COLUMN {NEWER} TEXT")
-        self.assertEqual([row.message_id for row in store.list_decisions()], ["m1"])
+            connection.execute("ALTER TABLE decisions ADD COLUMN added_by_newer_code TEXT DEFAULT 'new'")
+        self.assertEqual(store.list_decisions(), [decision])
+
+    def test_issue_read_replays_both_night_cases_with_an_older_ticket_reader(self):
+        with open_project(self.database) as store:
+            hand_back(store, 7)
+            with store._connection as connection:
+                connection.execute("ALTER TABLE tickets ADD COLUMN added_by_newer_code TEXT DEFAULT 'new'")
+                connection.execute("UPDATE tickets SET failure = 'transient', resume_rounds = 1 WHERE issue = 7")
+        tracking = Tracking({REPO: Project(self.database)}, FakePoller())
+        server = make_server(("127.0.0.1", 0), tracking)
+        self.addCleanup(server.server_close)
+        worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/api/issues?repo={REPO}&number=7"
+
+        for newer in ("failure", "resume_rounds"):
+            with self.subTest(column=newer):
+                older = make_dataclass("OlderTicketRound", [(field.name, field.type) for field in fields(TicketRound)
+                                                           if field.name != newer])
+                with patch("fleet.store.tickets.TicketRound", older), urlopen(url, timeout=2) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.load(response)["data"]["round"]["state"], "ci_pending")

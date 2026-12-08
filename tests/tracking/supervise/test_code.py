@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from subprocess import TimeoutExpired
 from threading import Event, Thread
 from http.client import HTTPConnection
 from unittest import mock
@@ -16,16 +17,19 @@ class CodeCase(unittest.TestCase):
     def setUp(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = directory / "checkout"
-        self.root.mkdir()
-        self.git("init", "-q")
-        self.git("config", "user.name", "Fleet Tests")
-        self.git("config", "user.email", "fleet@localhost")
-        self.git("commit", "--allow-empty", "-m", "first")
+        self.init_checkout(self.root)
         self.started = checkout_head(self.root)
         self.accounts = AccountsStore(directory / "accounts.sqlite3")
 
-    def git(self, *args):
-        code, output = git(self.root, *args)
+    def init_checkout(self, root):
+        root.mkdir()
+        self.git("init", "-q", root=root)
+        self.git("config", "user.name", "Fleet Tests", root=root)
+        self.git("config", "user.email", "fleet@localhost", root=root)
+        self.git("commit", "--allow-empty", "-m", "first", root=root)
+
+    def git(self, *args, root=None):
+        code, output = git(root or self.root, *args)
         self.assertEqual(code, 0, output)
 
     def advance(self):
@@ -43,6 +47,11 @@ class ReportTest(CodeCase):
 
     def test_unknown_start_is_never_stale(self):
         self.assertFalse(report(None, self.root)["stale"])
+
+    def test_git_timeout_leaves_head_unknown(self):
+        with mock.patch("fleet.tracking.supervise.code.git", side_effect=TimeoutExpired("git", 1)):
+            self.assertEqual(report(self.started, self.root),
+                             {"started": self.started, "head": None, "stale": False})
 
     def test_loop_notice_is_one_line_only_when_stale(self):
         lines = []
@@ -75,6 +84,20 @@ class StatusTest(CodeCase):
     def test_loop_that_never_recorded_its_commit_is_not_called_stale(self):
         self.advance()
         self.assertFalse(self.tracking().check_state("loop")["stale_code"])
+
+    def test_loop_compares_the_head_of_its_own_code_checkout(self):
+        loop_root = self.root.with_name("loop-checkout")
+        self.init_checkout(loop_root)
+        self.git("commit", "--allow-empty", "-m", "loop starts here", root=loop_root)
+        loop_started = checkout_head(loop_root)
+        record_loop_start(self.accounts, loop_root, loop_started)
+        tracking = self.tracking()
+
+        self.assertFalse(tracking.check_state("loop")["stale_code"])
+        self.assertEqual(tracking.check_state("loop")["code"]["head"], loop_started)
+        self.git("commit", "--allow-empty", "-m", "advance loop checkout", root=loop_root)
+        self.assertTrue(tracking.check_state("loop")["stale_code"])
+        self.assertFalse(tracking.status()["stale_code"])
 
 
 class IdleExitTest(CodeCase):

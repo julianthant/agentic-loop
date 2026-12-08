@@ -1,5 +1,3 @@
-"""Ticket resources outlive leases until cleanup acknowledges their removal."""
-
 from dataclasses import dataclass
 
 from .columns import known

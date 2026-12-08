@@ -1,23 +1,29 @@
 import os
 import sys
 from contextlib import contextmanager
+from pathlib import Path
+from subprocess import TimeoutExpired
 from threading import Lock
 from time import time
 
 from fleet.github.checkout import git
 from fleet.tracking.api import Tracking
 
+CODE_ROOT = Path(__file__).resolve().parents[3]
 LOOP_CODE = "loop_code"
 STREAM_ROUTE = "/api/events"
 
 
 def checkout_head(root):
-    code, head = git(root, "rev-parse", "--verify", "HEAD")
+    try:
+        code, head = git(root, "rev-parse", "--verify", "HEAD")
+    except (OSError, TimeoutExpired):
+        return None
     return head if code == 0 else None
 
 
 def report(started, root):
-    head = checkout_head(root)
+    head = checkout_head(root) if root is not None else None
     return {"started": started, "head": head, "stale": bool(started and head and started != head)}
 
 
@@ -30,8 +36,6 @@ def record_loop_start(accounts, root, started):
 
 
 class InFlight:
-    """Counts requests being handled; the page's event stream stays open for hours and never counts."""
-
     def __init__(self):
         self._lock = Lock()
         self._count = 0
@@ -70,8 +74,6 @@ class InFlight:
 
 
 class CodeTracking(Tracking):
-    """Tracking whose status and loop reads say whether their process runs older code than the checkout."""
-
     def __init__(self, *args, root, started, **kwargs):
         super().__init__(*args, **kwargs)
         self.code_root, self.code_started = root, started
@@ -85,7 +87,7 @@ class CodeTracking(Tracking):
         if kind != "loop":
             return state
         record = (super().check_state(LOOP_CODE)["result"] or {})
-        code = report(record.get("commit"), self.code_root)
+        code = report(record.get("commit"), record.get("root"))
         return state | {"code": code, "stale_code": code["stale"]}
 
 
@@ -97,7 +99,6 @@ def stale_loop_notice(root, started, log=print):
 
 
 def exit_when_stale(root, started, flight, stop_server, *, launchd):
-    """The supervisor step that stops a launchd-started serve once its code is stale and no request is running."""
     def step():
         if launchd and flight.idle and report(started, root)["stale"]:
             print("fleet serve: code changed under this process and it is idle; exiting for launchd to restart it",

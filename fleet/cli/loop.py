@@ -11,7 +11,7 @@ from fleet.loop.run.binding import bind
 from fleet.loop.run.inputs import TrackingClient
 from fleet.orca import Orca, OrcaError
 from fleet.store.accounts import AccountsStore, AccountsStoreError
-from fleet.tracking.supervise.code import checkout_head, record_loop_start, stale_loop_notice
+from fleet.tracking.supervise.code import CODE_ROOT, checkout_head, record_loop_start, stale_loop_notice
 
 TAB_TITLE = "fleet loop"
 STALE_CHECK_SECONDS = 60
@@ -46,6 +46,7 @@ def watch_code(root, started, stop):
 
 
 def run(args):
+    started = checkout_head(CODE_ROOT)
     try:
         machine = load_machine()
         local_host = machine["accounts"].get("local_host", "local")
@@ -84,13 +85,11 @@ def run(args):
     loop = Loop(projects, TrackingClient(args.tracking, os.environ.get("FLEET_API_TOKEN")), orcas,
                 accounts, machine, run=run_id, paused=args.paused, read_machine=read_machine)
     stop = Event()
-    root = args.roots[0].resolve()
-    started = checkout_head(root)
     try:
-        record_loop_start(accounts, root, started)
+        record_loop_start(accounts, CODE_ROOT, started)
     except (AccountsStoreError, ValueError) as error:
         print(f"fleet loop: could not record its commit: {error}", file=sys.stderr)
-    Thread(target=watch_code, args=(root, started, stop), daemon=True).start()
+    Thread(target=watch_code, args=(CODE_ROOT, started, stop), daemon=True).start()
     try:
         loop.run(stop)
     except KeyboardInterrupt:

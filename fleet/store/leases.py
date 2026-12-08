@@ -373,10 +373,10 @@ class ProjectStore(QuestionLeases, TicketRounds):
                WHERE dispatch = leases.dispatch AND terminal = leases.terminal) END AS exited_at FROM leases ORDER BY issue, role"""
         ).fetchall()
         spawned = {}
-        for issue, dispatch, terminal, host, done in self._connection.execute("SELECT * FROM spawned ORDER BY rowid"):
-            spawned.setdefault(issue, []).append(
-                {"dispatch": dispatch, "terminal": terminal, "host": host, "done": bool(done)}
-            )
+        for issue, dispatch, terminal, host, done in self._connection.execute(
+            "SELECT issue, dispatch, terminal, host, done FROM spawned ORDER BY rowid"
+        ):
+            spawned.setdefault(issue, []).append({"dispatch": dispatch, "terminal": terminal, "host": host, "done": bool(done)})
         now = self._clock()
         return [self._lease(row, now, spawned.get(row["issue"], []) if row["role"] == "coder" else []) for row in rows]
 

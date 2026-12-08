@@ -160,5 +160,6 @@ class FullSuiteComparisonTest(RunnerFixture):
             reply = self.loop.tracking._send("GET", "runner", {"repo": REPO, "log": "1"} | query)
             self.assertEqual(reply["run"]["id"], run)
         self.assertEqual(self.cli("log", "--run", middle), (0, f"running {second}\n"))
+        self.assertIn(f"full suite {second[:7]}", self.cli("errors", "--run", middle)[1])
         self.assertEqual(self.cli("log", "--run", "f" * 32)[0], 1)
         self.assertEqual(self.cli("log", "--run", older, "--sha", first)[0], 1)

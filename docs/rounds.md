@@ -222,7 +222,7 @@ An unknown green SHA or unavailable merge history is recorded as null. Runs
 recorded before comparison support and `not run` suites have a null comparison.
 Add `log=confirmation` to the runner API request to read the rerun log when available.
 
-`fleet runner log [--sha <sha> | --run <id>]` prints the full log. `fleet runner errors [--sha <sha>]`
+`fleet runner log [--sha <sha> | --run <id>]` prints the full log. `fleet runner errors [--sha <sha> | --run <id>]`
 prints every red file with its full first error. Both default to the last recorded
 run and take `--repo`.
 
@@ -253,6 +253,10 @@ record's marker. Each create has its own
 identity in that marker and in its branch name. An issue whose label is not yet
 confirmed is left out of `tickets`. A label removed from a Bug is not restored, and stray admission
 leaves an auto-filed issue alone until its record is complete.
+
+A Bug or comment for many files names the first 50 at most, within a size limit,
+and counts the rest; the run's errors list them all. The project database keeps
+every file's mapping.
 
 Each later run adds one comment to the open Bug of a still red file, and
 `fixed at <sha>` to the open Bug of a newly green file. The loop never closes a

@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from fleet.github.checkout import git
-from fleet.github.client import GitHub
+from fleet.github.client import GitHub, GitHubError
 from fleet.loop.run import Project
 from fleet.loop.run.filing import file_bugs
 from fleet.loop.run.inputs import TrackingError
@@ -31,6 +31,8 @@ class Board(FakeGh):
             self.carded = self.carded or "mutation AddCard" in json.loads(payload)["query"]
             return super().__call__(args, payload)
         method, path, body = args[2], args[3], json.loads(payload)
+        if len(body.get("body") or "") > 65536:
+            return self.reply(1, {"message": "body is too long"})
         if path.endswith("/comments"):
             reply = super().__call__(args, payload)
             lost, self.lose_comment = self.lose_comment, False
@@ -114,9 +116,10 @@ class FilingFixture(TestCase):
         self.project = Project(REPO, self.root, self.database, "main", {})
         self.rows, self.logs, self.count, self.reads_fail = [], [], 0, False
         self.gh = Board()
+        self.milestones = {"2": {"number": 2, "title": "First cut", "state": "open"}}
         tracking = SimpleNamespace(
             issues=lambda repo: self.rows, project_board=lambda repo: 5, fresh_issue=self.fresh_issue,
-            milestones=lambda repo: {"2": {"number": 2, "title": "First cut", "state": "open"}})
+            milestones=lambda repo: self.milestones)
         self.loop = SimpleNamespace(tracking=tracking, log=self.logs.append)
         self.enterContext(patch("fleet.loop.run.filing.GitHub", lambda: GitHub(self.gh)))
 
@@ -152,3 +155,23 @@ class FilingFixture(TestCase):
         self.record(self.GREEN, [], passed=["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"])
         self.record(self.RED, [{"path": path, "error": error} for path, error in red.items()], **options)
         self.file()
+
+    def fail_then_retry(self, *names):
+        self.record(self.GREEN, [], passed=["tests/test_a.py"])
+        self.record(self.RED, [{"path": "tests/test_a.py", "error": "boom"}])
+        self.gh.fail = set(names)
+        with self.assertRaises(GitHubError):
+            self.file()
+        self.gh.fail = set()
+
+    def label_writes(self):
+        return [name for name, _ in self.gh.calls if name.startswith("PATCH")]
+
+    def commit_files(self, paths):
+        for path in paths:
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text("")
+        identity = ("-c", "user.name=test", "-c", "user.email=test", "-c", "commit.gpgsign=false")
+        for command in (("add", *paths), (*identity, "commit", "-q", "-m", "files")):
+            self.assertEqual(git(self.root, *command)[0], 0)
+        return git(self.root, "rev-parse", "HEAD")[1]

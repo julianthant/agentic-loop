@@ -197,14 +197,6 @@ class FilingTest(FilingFixture):
         self.assertEqual(self.gh.repository_labels, {"auto-filed"})
         self.assertEqual(self.gh.labels[41], ["auto-filed"])
 
-    def fail_then_retry(self, *names):
-        self.record(self.GREEN, [], passed=["tests/test_a.py"])
-        self.record(self.RED, [{"path": "tests/test_a.py", "error": "boom"}])
-        self.gh.fail = set(names)
-        with self.assertRaises(GitHubError):
-            self.file()
-        self.gh.fail = set()
-
     def test_a_card_added_without_a_reply_gets_its_status_on_retry(self):
         self.fail_then_retry("AddCard", "Cards")
         self.file()
@@ -294,9 +286,6 @@ class FilingTest(FilingFixture):
         self.green_then_red({self.long: "boom"})
         self.assertEqual(ticket_lines(self.gh.created[0]["body"])["Owned paths"], self.long)
 
-    def label_writes(self):
-        return [name for name, _ in self.gh.calls if name.startswith("PATCH")]
-
     def test_a_stale_labelled_sample_never_readopts_an_unlabelled_bug(self):
         self.green_then_red({"tests/test_a.py": "boom"})
         self.rows = [{"number": 41, "state": "open", "labels": [{"name": "auto-filed"}],
@@ -365,3 +354,40 @@ class FilingTest(FilingFixture):
         self.file()
         first, second = (ticket_lines(bug["body"])["Branch"] for bug in self.gh.created)
         self.assertNotEqual(first, second)
+
+    def test_a_large_shared_cause_stays_within_github_limits(self):
+        paths = [f"tests/large/test_{number:04d}_{'x' * 38}.py" for number in range(1101)]
+        sha = self.commit_files(paths)
+        red = [{"path": path, "error": "boom"} for path in paths]
+        self.record(sha, red)
+        self.gh.lose_create = True
+        with self.assertRaises(GitHubError):
+            self.file()
+        self.file()
+        self.assertEqual(len(self.gh.created), 1)
+        self.assertIn("more files", ticket_lines(self.gh.created[0]["body"])["Owned paths"])
+        self.assertEqual({bug["path"] for bug in bug_tickets(self.database)}, set(paths))
+        self.assertEqual({bug["stage"] for bug in bug_tickets(self.database)}, {"complete"})
+        self.record(self.LATER, red)
+        self.record(self.MERGE, [], passed=paths)
+        self.file()
+        self.assertEqual(len(self.gh.comments()), 2)
+        for _, body in self.gh.comments():
+            self.assertLessEqual(len(body), 65536)
+            self.assertIn("more files", body)
+        self.assertEqual(unfiled_runs(self.database), [])
+
+    def test_the_configured_milestone_title_keeps_its_spacing(self):
+        self.milestones = {"3": {"number": 3, "title": "Full  suite", "state": "open"},
+                           "4": {"number": 4, "title": "Full suite", "state": "open"}}
+        self.record(self.GREEN, [], passed=["tests/test_a.py"])
+        self.record(self.RED, [{"path": "tests/test_a.py", "error": "boom"}])
+        self.file({**CONFIG, "full_suite": CONFIG["full_suite"] | {"milestone": "Full  suite"}})
+        self.assertEqual(self.gh.created[0]["milestone"], 3)
+
+    def test_a_milestone_of_two_lines_is_refused(self):
+        self.record(self.GREEN, [], passed=["tests/test_a.py"])
+        self.record(self.RED, [{"path": "tests/test_a.py", "error": "boom"}])
+        self.file({**CONFIG, "full_suite": CONFIG["full_suite"] | {"milestone": "First cut\nextra"}})
+        self.assertEqual(self.gh.calls, [])
+        self.assertIn("must be one line", self.logs[0])

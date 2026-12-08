@@ -15,7 +15,6 @@ from fleet.store.runs import (
 )
 
 LABEL = "auto-filed"
-KEY = re.compile(r"^Runner key: ([0-9a-f]{16}) `([^`]+)`\s*$", re.MULTILINE)
 ORIGIN = re.compile(r"<!-- fleet-runner:([0-9a-f]{32}):create:([0-9a-f]{12}) -->")
 PLAIN_PATH = re.compile(r"[\w+./-]+")
 UNSAFE = frozenset("`,<>\\")
@@ -23,6 +22,10 @@ TOKEN = re.compile(r"\w[\w./\\-]*")
 FRAME = re.compile(r'File "([^"\r\n]+)"')
 PATH_LIMIT = 4096
 TITLE_NAME = 200
+SHOWN_ITEMS = 50
+SHOWN_CHARACTERS = 6000
+UPDATE_CHARACTERS = 30000
+SHOWN_MERGES = 100
 ERROR_TYPES = frozenset(name for name, value in vars(builtins).items()
                         if isinstance(value, type) and issubclass(value, BaseException))
 
@@ -100,10 +103,14 @@ class _Filing:
         sha = self.run["sha"]
         still = {row["path"]: row["error"] for row in comparison["still_red"]}
         for issue, paths in self._open_tickets(still).items():
-            text = "\n\n".join(f"`{path}`\n{self._summary(still[path])}" for path in paths)
+            blocks = [f"`{path}`\n{self._summary(still[path])}" for path in _shortened(paths)]
+            blocks = _shortened(blocks, UPDATE_CHARACTERS)
+            text = "\n\n".join(blocks) + self._rest(len(paths) - len(blocks))
             self._comment(f"red:{issue}", issue, f"Still red at {sha}.\n\n{text}\n\n{self._log_link()}")
         for issue, paths in self._open_tickets(set(comparison["newly_green"])).items():
-            self._comment(f"green:{issue}", issue, f"fixed at {sha}\n\n" + "\n".join(f"- `{path}`" for path in paths))
+            shown = _shortened(paths)
+            text = "\n".join(f"- `{path}`" for path in shown) + self._rest(len(paths) - len(shown))
+            self._comment(f"green:{issue}", issue, f"fixed at {sha}\n\n{text}\n\n{self._log_link()}")
 
     def _step(self, name, work):
         if name in self.done:
@@ -162,9 +169,8 @@ class _Filing:
             origin = ORIGIN.search(body)
             if not row["viewerDidAuthor"] or not origin:
                 continue
-            listed = {key for key, _ in KEY.findall(body)}
             mine = [(key, bug["path"]) for key, bug in intents.items()
-                    if (bug["origin"], bug["identity"]) == origin.groups() and key in listed]
+                    if (bug["origin"], bug["identity"]) == origin.groups()]
             if mine:
                 stage = "labelled" if _labelled(row) else "created"
                 save_bug(self.database, row["number"], mine, stage=stage, origin=origin[1], identity=origin[2])
@@ -206,7 +212,9 @@ class _Filing:
             if origin != self.run["id"]:
                 existing.setdefault(issue, []).extend(rows)
         for issue, rows in existing.items():
-            body = (f"Newly red again at {self.run['sha']}.\n\n{_outcomes(rows)}\n\n"
+            shown = _shortened(rows, size=lambda row: len(row["path"]))
+            outcomes = _outcomes(shown) + self._rest(len(rows) - len(shown))
+            body = (f"Newly red again at {self.run['sha']}.\n\n{outcomes}\n\n"
                     f"{self._summary(rows[0]['error'])}\n\n{self._log_link()}")
             if not self._comment(f"again:{issue}:{_key(rows[0])}", issue, body):
                 fresh += rows
@@ -260,6 +268,10 @@ class _Filing:
     def _milestones(self, repo):
         return self.loop.tracking.milestones(repo).values()
 
+    def _rest(self, hidden):
+        command = f"fleet runner errors --run {self.run['id']} --repo {self.repo}"
+        return f"\n\nAnd {hidden} more files. `{command}` lists every red file of this run." if hidden else ""
+
     def _log_link(self):
         return f"Run log: `fleet runner log --run {self.run['id']} --repo {self.repo}`"
 
@@ -298,33 +310,38 @@ class _Filing:
     def _text(self, entries, identity):
         suite = self.config["full_suite"]
         paths = [entry["path"] for entry in entries]
-        names = ", ".join(f"`{path}`" for path in paths)
+        shown = entries[:len(_shortened(paths))]
+        hidden = len(paths) - len(shown)
+        more = f" and {hidden} more files of this run" if hidden else ""
+        names = ", ".join(f"`{entry['path']}`" for entry in shown) + more
         verb = "is" if len(paths) == 1 else "are"
         flaky = " (flaky)" if all(entry["status"] == "flaky" for entry in entries) else ""
         module = self._pointed_module(entries[0]["error"], paths)
-        merges = dict.fromkeys(sha for entry in entries for sha in entry["merges"] or ())
+        merges = list(dict.fromkeys(sha for entry in entries for sha in entry["merges"] or ()))
         spans = dict.fromkeys((entry["last_green_sha"] or "unknown", entry["first_red_sha"]) for entry in entries)
-        keys = "\n".join(f"Runner key: {_key(entry)} `{entry['path']}`" for entry in entries)
+        keys = "\n".join(f"Runner key: {_key(entry)} `{entry['path']}`" for entry in shown)
+        owned = [entry["path"] for entry in shown] + ([module] if module else [])
         return "\n".join((
             f"# runner-red / {PurePosixPath(paths[0]).name[:TITLE_NAME]}{flaky}",
             "",
             f"Outcome: {names} {verb} no longer red in the full suite.",
             f"Stop when: {names} {verb} green on a later full-suite run.",
-            f"Owned paths: {', '.join(map(_shown, paths + ([module] if module else [])))}",
+            f"Owned paths: {', '.join(map(_shown, owned))}{more}",
             f"Branch: `task/runner-red/{_key(entries[0])}-{identity}`",
             "Checks: the project's task CI on the pushed SHA.",
-            f"Milestone: {_line(suite.get('milestone', ''))}",
-            f"Parent: {_line(suite.get('parent', 'none'))}",
+            f"Milestone: {_single(suite, 'milestone', '')}",
+            f"Parent: {_single(suite, 'parent', 'none')}",
             "Blocked by: none",
             "Skills: diagnose, tdd, done-check, pr",
             "Tier: normal",
             "Kind: backend",
             "Gate: none",
             "",
-            *(f"Suspect merges: after last green {green} through first red {red}." for green, red in spans),
-            *([f"- {sha}" for sha in merges] or ["- unknown"]),
+            *(f"Suspect merges: after last green {green} through first red {red}." for green, red in list(spans)[:20]),
+            *([f"- {sha}" for sha in merges[:SHOWN_MERGES]] or ["- unknown"]),
+            *([f"- and {len(merges) - SHOWN_MERGES} earlier or later merges"] if len(merges) > SHOWN_MERGES else []),
             "",
-            _outcomes(entries),
+            _outcomes(shown) + self._rest(hidden),
             "",
             "First error, summarized. The run log has the full text.",
             self._summary(entries[0]["error"]),
@@ -342,8 +359,20 @@ def _outcomes(entries):
         f"first run: fail, rerun: {entry['rerun']['status']}" for entry in entries)
 
 
-def _line(text):
-    return " ".join(text.split())
+def _single(suite, name, default):
+    value = suite.get(name, default)
+    if value and value.splitlines() != [value]:
+        raise TicketRefused(f"'full_suite.{name}' must be one line")
+    return value
+
+
+def _shortened(items, budget=SHOWN_CHARACTERS, size=len):
+    used = 0
+    for count, item in enumerate(items):
+        used += size(item)
+        if count and (count == SHOWN_ITEMS or used > budget):
+            return items[:count]
+    return items
 
 
 def _safe(path):

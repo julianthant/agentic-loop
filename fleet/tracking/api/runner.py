@@ -1,7 +1,7 @@
 import re
 from base64 import b64decode
 
-from fleet.store.runs import FIELDS, list_runs, record_page, record_run, reserve_run, runner_state, valid_red
+from fleet.store.runs import FIELDS, list_runs, record_page, record_report, record_run, reserve_run, runner_state, valid_red
 
 from .state import APIError
 
@@ -17,19 +17,22 @@ def write_runner(tracking, repo, body):
                 or not _identity(run) or not _seconds(run["deadline"]) or run["deadline"] < run["started_at"]):
             raise APIError(400, "Expected a full-suite reservation")
         return {"pending": reserve_run(database, run)}
-    if body.keys() == {"id", "page", "data"}:
+    if body.keys() in ({"id", "page", "data"}, {"id", "page", "data", "confirmation"}):
         ident, page = body["id"], body["page"]
+        confirmation = body.get("confirmation", False)
         try:
-            if not _id(ident) or not _page(page):
+            if not _id(ident) or not _page(page) or type(confirmation) is not bool:
                 raise ValueError
             data = b64decode(body["data"], validate=True)
             if not data:
                 raise ValueError
         except (TypeError, ValueError):
             raise APIError(400, "Expected a full-suite red evidence page") from None
-        if not record_page(database, ident, page, data):
+        if not record_page(database, ident, page, data, confirmation=confirmation):
             raise APIError(409, "Full-suite run is no longer pending")
         return {"page": page}
+    if "report_pages" in body:
+        return _write_report(database, body)
     pages = None
     if "pages" in body and "red" not in body:
         pages = body.pop("pages")
@@ -44,9 +47,32 @@ def write_runner(tracking, repo, body):
         raise APIError(400, str(error)) from None
     if dropped is None:
         raise APIError(409, "Full-suite run is no longer pending")
+    _remove_logs(database, dropped)
+    return {"recorded": body["id"]}
+
+
+def _write_report(database, body):
+    pages = body.pop("report_pages")
+    deadline = body.pop("confirm_deadline", None)
+    confirmation = body.pop("confirmation", False)
+    if ("red" in body or not _page(pages) or type(confirmation) is not bool
+            or (deadline is not None if confirmation else not _seconds(deadline))
+            or not _valid(body | {"red": []}) or not confirmation and deadline < body["started_at"]):
+        raise APIError(400, "Expected a full-suite file report")
+    try:
+        state, dropped = record_report(database, body, pages=pages, confirm_deadline=deadline,
+                                       confirmation=confirmation)
+    except ValueError as error:
+        raise APIError(400, str(error)) from None
+    if state is None:
+        raise APIError(409, "Full-suite run is no longer pending")
+    _remove_logs(database, dropped)
+    return {state: body["id"]}
+
+
+def _remove_logs(database, dropped):
     for location in dropped:
         (database.parent / location).unlink(missing_ok=True)
-    return {"recorded": body["id"]}
 
 
 def read_runner(tracking, repo, params):

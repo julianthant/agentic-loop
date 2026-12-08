@@ -1,6 +1,8 @@
 import json
+from time import monotonic, sleep
 
-from tests.loop.run.test_full_suite import RunnerFixture
+from fleet.loop.run.full_suite import FullSuite
+from tests.loop.run.test_full_suite import REPO, RunnerFixture
 
 
 REPORT = """import json, os, sys
@@ -78,3 +80,25 @@ class FullSuiteComparisonTest(RunnerFixture):
              "last_green_sha": green, "merges": [sha], "rerun": {"status": "pass", "error": None}},
         ])
         self.assertEqual(self.confirmations.read_text().splitlines(), [green, sha])
+
+    def test_lost_confirmation_start_receipt_resumes_without_rerunning_again(self):
+        sha = self.report({"a": "failure"}, targets=["a"])
+        deadline = monotonic() + 20
+        while "confirmation" not in self.loop.tracking._send("GET", "runner", {"repo": REPO, "state": "1"}):
+            self.assertLess(monotonic(), deadline)
+            self.check()
+            sleep(0.05)
+        self.assertEqual(self.runs(), [])
+        self.host.lose_start = True
+        self.assertIn("start receipt lost", self.check()[0])
+        self.host.down = False
+        self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
+        entry, = self.run_until(1)["comparison"]["newly_red"]
+        self.assertEqual(entry["status"], "confirmed")
+        self.assertEqual(self.confirmations.read_text().splitlines(), [sha])
+
+    def test_missing_rerun_file_remains_unconfirmed(self):
+        self.report({"new": "initial"}, targets=["new"], retry={"unrelated": None})
+        entry, = self.run_until(1)["comparison"]["newly_red"]
+        self.assertEqual(entry["status"], "unconfirmed")
+        self.assertEqual(entry["rerun"], {"status": "not run", "error": "the rerun did not report this file"})

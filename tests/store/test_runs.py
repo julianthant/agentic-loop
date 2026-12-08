@@ -36,6 +36,8 @@ class RunsTest(TestCase):
         self.assertTrue(record_page(database, ident, 2, b' "error": "failure"}]'))
         self.assertEqual(record_run(database, record, pages=2, require_pending=True), [])
         self.assertEqual(record_run(database, record, pages=2, require_pending=True), [])
-        self.assertEqual(list_runs(database), [record | {"red": [{"path": "tests/a", "error": "failure"}]}])
+        self.assertEqual(list_runs(database), [
+            record | {"red": [{"path": "tests/a", "error": "failure"}], "comparison": None},
+        ])
         self.assertEqual(runner_state(database), {"pending": None, "last_sha": record["sha"]})
         self.assertFalse(record_page(database, ident, 1, first_half))

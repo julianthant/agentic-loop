@@ -98,8 +98,7 @@ PUBLISHING = ("ci_pending", *SETTLING)
 
 class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, ParkedCoders):
     def ticket_round(self, repo, issue):
-        row = self._connection.execute("SELECT * FROM tickets WHERE repository = ? AND issue = ?",
-                                       (repo, issue)).fetchone()
+        row = self._connection.execute("SELECT * FROM tickets WHERE repository = ? AND issue = ?", (repo, issue)).fetchone()
         return TicketRound(**known(TicketRound, row)) if row else None
 
     def ticket_rounds(self, repo):

@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from fleet.loop.mail import check_mail, sort_mail
 from fleet.loop.mail.registration import register
@@ -104,7 +105,7 @@ class MailTest(TestCase):
         self.assertEqual(len(self.store.list_decisions()), 1)
         self.assertEqual(len(self.calls("send_mail")), 1)
 
-    def test_a_forward_with_a_lost_record_replays_to_the_original_terminal(self):
+    def test_a_forward_with_a_lost_record_is_recovered_from_its_receipt(self):
         mark = self.store.mark_forwarded
 
         def fail(*_):
@@ -116,10 +117,32 @@ class MailTest(TestCase):
         register(AccountsStore(self.store.path), "term_successor")
         self.check()
 
-        first, retry = self.calls("send_mail")
-        self.assertEqual(first, retry)
+        [first] = self.calls("send_mail")
         [listed] = self.store.list_decisions()
         self.assertEqual(listed.forward_id, self.orca.sent[first["request"]])
+
+    def test_an_undelivered_forward_follows_the_successor_registration(self):
+        self.orca.fail_next("send_mail")
+        self.check(message("m1", "question"))
+        register(AccountsStore(self.store.path), "term_successor")
+        self.check()
+
+        first, retry = self.calls("send_mail")
+        self.assertNotEqual(first["to"], "term_successor")
+        self.assertEqual(retry["to"], "term_successor")
+        [listed] = self.store.list_decisions()
+        self.assertEqual(listed.forward_id, self.orca.sent[retry["request"]])
+
+    def test_an_unsettled_forward_waits_before_following_the_successor(self):
+        self.orca.fail_next("send_mail")
+        self.check(message("m1", "question"))
+        register(AccountsStore(self.store.path), "term_successor")
+        with patch.object(self.orca, "mail_receipt", return_value={"state": "pending"}):
+            self.check()
+
+        self.assertEqual(len(self.calls("send_mail")), 1)
+        [listed] = self.store.list_decisions()
+        self.assertIsNone(listed.forward_id)
 
     def test_answer_is_relayed_to_the_sender_once_and_the_item_leaves_the_list(self):
         self.check(message("m1", "question"))

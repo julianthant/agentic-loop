@@ -17,16 +17,10 @@ QUESTIONS_SCHEMA = (
         launch TEXT,
         asked_at REAL NOT NULL
     )""",
-    """CREATE TABLE IF NOT EXISTS question_launches (
-        launch TEXT PRIMARY KEY,
-        dispatch TEXT
-    )""",
+    """CREATE TABLE IF NOT EXISTS question_launches (launch TEXT PRIMARY KEY, dispatch TEXT)""",
     "DROP TABLE IF EXISTS question_wakes",
     """CREATE TABLE IF NOT EXISTS question_claims (
-        dispatch TEXT PRIMARY KEY,
-        terminal TEXT NOT NULL,
-        pid INTEGER NOT NULL,
-        token TEXT NOT NULL
+        dispatch TEXT PRIMARY KEY, terminal TEXT NOT NULL, pid INTEGER NOT NULL, token TEXT NOT NULL
     )""",
     "CREATE TABLE IF NOT EXISTS closed_questions (id TEXT PRIMARY KEY)",
     "CREATE TABLE IF NOT EXISTS retired_questions (id TEXT PRIMARY KEY)",
@@ -51,10 +45,7 @@ QUESTIONS_SCHEMA = (
         pid INTEGER NOT NULL,
         PRIMARY KEY (issue, role)
     )""",
-    """CREATE TABLE IF NOT EXISTS question_receipts (
-        id TEXT PRIMARY KEY,
-        terminal TEXT NOT NULL
-    )""",
+    """CREATE TABLE IF NOT EXISTS question_receipts (id TEXT PRIMARY KEY, terminal TEXT NOT NULL)""",
     """CREATE TRIGGER IF NOT EXISTS cancel_release_fences AFTER DELETE ON leases
     BEGIN
         DELETE FROM release_fences WHERE issue = OLD.issue AND role = OLD.role;
@@ -65,6 +56,12 @@ QUESTIONS_SCHEMA = (
         INSERT OR IGNORE INTO retired_questions SELECT id FROM questions
             WHERE issue = OLD.issue AND role = OLD.role AND answer IS NULL;
         DELETE FROM questions WHERE issue = OLD.issue AND role = OLD.role;
+        INSERT OR IGNORE INTO question_seats VALUES (OLD.issue, OLD.role, OLD.dispatch, OLD.terminal);
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS retire_replaced_questions AFTER UPDATE OF dispatch ON leases
+    WHEN OLD.dispatch != NEW.dispatch BEGIN
+        INSERT OR IGNORE INTO retired_questions SELECT id FROM questions
+            WHERE issue = OLD.issue AND role = OLD.role AND dispatch = OLD.dispatch AND answer IS NULL;
     END""",
     "DROP TRIGGER IF EXISTS take_launch_answers",
     """CREATE TRIGGER IF NOT EXISTS close_launch_answers AFTER UPDATE OF dispatch ON leases
@@ -254,10 +251,12 @@ class QuestionLeases(Releases):
         return aliases
 
     def retired_questions(self, candidates):
-        query = """SELECT 1 FROM retired_questions WHERE id = ? UNION ALL SELECT 1 FROM prior_lease_seats AS prior
-                   WHERE dispatch = ? AND NOT EXISTS (SELECT 1 FROM leases WHERE dispatch = prior.dispatch) LIMIT 1"""
-        return {question for question, sender in candidates.items()
-                if self._connection.execute(query, (question, sender.removeprefix("dispatch:"))).fetchone()}
+        query = """SELECT 1 FROM retired_questions WHERE id = :id UNION ALL SELECT 1 WHERE :asker IN
+                       (SELECT dispatch FROM prior_lease_seats UNION ALL SELECT terminal FROM question_seats
+                        UNION ALL SELECT terminal FROM displaced_seats)
+                   AND NOT EXISTS (SELECT 1 FROM leases WHERE :asker IN (dispatch, terminal)) LIMIT 1"""
+        return {question for question, sender in candidates.items() if self._connection.execute(
+            query, {"id": question, "asker": sender.removeprefix("dispatch:")}).fetchone()}
 
     def question_ids(self, lease):
         rows = self._connection.execute(

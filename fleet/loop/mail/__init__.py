@@ -72,7 +72,6 @@ def _read_batch(orca, request):
     except OrcaError as error:
         if error.code != "request_mismatch":
             raise
-        # A replacement coordinator may be unable to replay the completed read.
         status = orca.mail_receipt(request)
         if status.get("state") == "completed" and status.get("method") == "orchestration.check":
             batch = (status.get("receipt") or {}).get("messages")
@@ -225,16 +224,32 @@ def _deliver(context, mine):
     return clean
 
 
+def _forward_request(decision, terminal):
+    return f"fleet:mail:forward:{decision.message_id}:{terminal}"
+
+
 def _forward(orca, store, log, decision):
     accounts = AccountsStore(store.path)
     record = registration(accounts)
-    terminal = store.forward_target(decision.message_id, record.get("terminal"))
+    registered = record.get("terminal")
+    terminal = store.forward_target(decision.message_id, registered)
+    if registered and terminal and terminal != registered:
+        status = orca.mail_receipt(_forward_request(decision, terminal))
+        receipt = status.get("receipt") or {}
+        sent = (receipt.get("message") or {}).get("id") or receipt.get("messageId")
+        if status.get("state") == "completed" and sent:
+            store.mark_forwarded(decision.message_id, sent)
+            return
+        if status.get("state") != "absent":
+            raise OrcaError(f"waiting for the forward receipt from {terminal}")
+        store.release_forward(decision.message_id, terminal)
+        terminal = store.forward_target(decision.message_id, registered)
     if terminal:
         try:
             forward_id = orca.send_mail(
                 to=terminal, kind="question",
                 subject=f"{decision.kind.capitalize()} from {decision.sender}: {decision.subject}",
-                body=decision.body, request=f"fleet:mail:forward:{decision.message_id}:{terminal}")
+                body=decision.body, request=_forward_request(decision, terminal))
         except OrcaError as error:
             if error.code not in TERMINAL_GONE:
                 raise

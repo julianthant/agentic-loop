@@ -4,7 +4,7 @@ from pathlib import Path
 from fleet.finish import merged
 from fleet.github.landing import LandingGit, LandingPulls
 from fleet.loop.decide import held_or_nonwork
-from fleet.loop.escalation import RED, timestamp, trusted
+from fleet.loop.escalation import RED, trusted
 from fleet.loop.run import metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock

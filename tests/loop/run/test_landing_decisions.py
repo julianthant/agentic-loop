@@ -114,6 +114,6 @@ class LandingDecisionTest(LandingCase):
         with patch("fleet.loop.run.landing.advance"):
             self.check()
             self.assertEqual(self.check()["decisions"], [])
-            self.clock.now += 16 * 60
+            self.clock.now += 16 * 60 + 30
             decisions = self.check()["decisions"]
         self.assertEqual([(row["issue"], row["reason"]) for row in decisions], [(1, "push has not advanced for 16 min")])

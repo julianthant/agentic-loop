@@ -6,6 +6,7 @@ from fleet.loop.run.harness import interrupt, restart_unless_live
 from fleet.loop.run.inputs import unknown_tier
 from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import coders, dispatch_seat
+from fleet.loop.run.switch import switch_seats
 from fleet.store import Lease, LeaseSession, open_project
 
 
@@ -60,10 +61,11 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
     dead = lease if action.kind == "review" else None
     request = rounds.request_key(round_state, dead and dead.session.dispatch) if round_state else None
     saved = actions.saved_seat(loop.accounts, request) if round_state else None
+    occupied = switch_seats(loop, seats)
     if action.kind == "review":
-        seat = saved or reviews.pick(loop, info, round_state, seats, accounts, now)
+        seat = saved or reviews.pick(loop, info, round_state, occupied, accounts, now)
     else:
-        seat = saved or dispatch_seat(loop.accounts, loop.machine, project, action, info, claim, accounts, seats,
+        seat = saved or dispatch_seat(loop.accounts, loop.machine, project, action, info, claim, accounts, occupied,
                                       loop.orcas.keys() - down, host, now, lease)
     if isinstance(seat, str):
         if parked is not None and not parked.closed and round_state and action.role == "coder":

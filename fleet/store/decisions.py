@@ -138,10 +138,11 @@ class DecisionsStore:
                 rows = connection.execute(
                     "SELECT id FROM mail_journal WHERE json_extract(message, '$.thread_id') = ?", (forward_id,)
                 ).fetchall() if forward_id else []
-                for row in rows:
-                    connection.execute("INSERT OR IGNORE INTO superseded_questions VALUES (?)", (row["id"],))
-                    connection.execute("DELETE FROM mail_journal WHERE id = ?", (row["id"],))
-                outcomes[question] = ([row["id"] for row in rows], bool(held and held["stored"]), forward_id)
+                stored = bool(held and held["stored"])
+                for undeliverable in [row["id"] for row in rows] + ([forward_id] if stored else []):
+                    connection.execute("INSERT OR IGNORE INTO superseded_questions VALUES (?)", (undeliverable,))
+                    connection.execute("DELETE FROM mail_journal WHERE id = ?", (undeliverable,))
+                outcomes[question] = ([row["id"] for row in rows], stored, forward_id)
         return outcomes
 
     def list_decisions(self):

@@ -1,6 +1,6 @@
 from unittest.mock import patch
 
-from fleet.loop.run.questions import _restart_inbox
+from fleet.loop.mail import intake_mail
 from fleet.orca import OrcaError
 from fleet.store import DecisionsStore, events, open_project
 
@@ -114,7 +114,7 @@ class ExitedCoderRestartTest(LoopCase):
                                "deliveryAcknowledged": True}}
         with (patch.object(self.orca, "read_mail", side_effect=read),
               patch.object(self.orca, "mail_receipt", return_value=receipt)):
-            return _restart_inbox(self.orca, decisions, self.logs.append), decisions
+            return intake_mail(self.orca, decisions, self.logs.append, recovery=True), decisions
 
     def test_a_valid_stale_receipt_is_followed_by_a_fresh_read_in_the_same_restart_attempt(self):
         read, decisions = self._restart_inbox_after_stale_receipt(False)

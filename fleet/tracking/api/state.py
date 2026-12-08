@@ -125,7 +125,10 @@ class Tracking:
         refs = details.get("pull_requests", [])
         pull = next((ref for ref in refs if ref["state"] == "OPEN"), refs[0] if refs else None)
         if pull and pull["repository"]["nameWithOwner"].casefold() == repo.casefold():
-            pull = pulls.get(pull["number"], pull)
+            cached = pulls.get(pull["number"], pull)
+            if pull["state"] == "MERGED" and not cached.get("merged_at"):
+                cached = cached | {"state": "MERGED"}
+            pull = cached
         revision = details.get("card_revision", 0)
         card = self.cards.read(repo, number, cards[0] if cards else None, revision, tracked=tracked)
         public_details = {key: value for key, value in details.items() if key not in {"card_revision", "cards"}}

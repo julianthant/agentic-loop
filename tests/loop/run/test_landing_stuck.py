@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 from fleet.github.client import GitHubError
 from fleet.loop.run import parking, rounds
 from fleet.loop.run.conflicts import conflict_notes
+from fleet.loop.run.custody import saved_intent
 from fleet.loop.run.reviews import advance_unleased
 from fleet.orca import OrcaError
 from fleet.orca.failure import TERMINAL_GONE
@@ -245,6 +246,43 @@ class StuckRoundTest(LandingCase):
         self.pr = None
         self.check()
         self.assertNotEqual(self.ticket().state, "ci_pending")
+
+    def test_a_saved_reservation_and_a_failed_preparation_starts_no_conflict_round_when_the_pull_request_closes(self):
+        self.queue_conflict()
+        with patch("fleet.loop.run.actions.worktree_head", side_effect=RuntimeError("preparation failed")):
+            self.check()
+        request = rounds.request_key(self.ticket())
+        self.assertIs(saved_intent(self.accounts, request)["prepare_base"], True)
+        self.assertEqual(self.leases(), [])
+        started = len(self.starts())
+        self.pr = None
+        self.clock.now += 61
+        self.check()
+        self.assertEqual(len(self.starts()), started)
+        self.assertEqual(self.leases(), [])
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_pending", 2))
+        self.assertIsNone(saved_intent(self.accounts, rounds.request_key(self.ticket())))
+
+    def test_a_reservation_saved_before_acceptance_starts_no_conflict_round_when_the_pull_request_changes_base(self):
+        self.queue_conflict()
+
+        def stop_before_accept(*, before_start, **fields):
+            before_start()
+            raise RuntimeError("stopped before Orca accepted the launch")
+
+        with patch.object(self.orcas["mac"], "start_worker", stop_before_accept):
+            self.check()
+        intent = saved_intent(self.accounts, rounds.request_key(self.ticket()))
+        self.assertIs(intent["prepare_base"], False)
+        self.assertEqual(self.leases(), [])
+        started = len(self.starts())
+        self.pr["baseRefName"] = "wrong-base"
+        self.clock.now += 61
+        self.check()
+        self.assertEqual(len(self.starts()), started)
+        self.assertEqual(self.leases(), [])
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_pending", 2))
+        self.assertIsNone(saved_intent(self.accounts, rounds.request_key(self.ticket())))
 
     def test_a_base_that_moves_during_the_fetch_is_previewed_at_its_current_head(self):
         self.queue_conflict()

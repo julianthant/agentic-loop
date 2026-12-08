@@ -53,8 +53,7 @@ class MetadataRecheckTest(LandingCase):
         return SimpleNamespace(returncode=0, stdout=stdout, stderr=b"")
 
     def github_rest(self, method, path, fields):
-        pull = super().github_rest(method, path, fields)
-        return pull | {"updated_at": REWRITTEN_AT if method == "PATCH" else BEFORE_AT}
+        return super().github_rest(method, path, fields) | {"updated_at": REWRITTEN_AT if method == "PATCH" else BEFORE_AT}
 
     def jobs_read(self, jobs, attempt=1):
         self.poller.attempt_jobs = lambda repo, run_id, asked, deadline: {
@@ -258,7 +257,7 @@ class MetadataRecheckTest(LandingCase):
     def test_an_edit_run_that_finds_the_body_red_stays_in_landing(self):
         self.approve()
         head = self.remote_sha()
-        self.runs(landing(head, PASSED_AT, conclusion="failure"))
+        self.runs(landing(head, PASSED_AT, conclusion="failure", action="reopened"))
         self.tracking.jobs = lambda repo, run_id: [
             {"id": 8, "name": "PR metadata", "status": "completed", "conclusion": "failure"}]
         self.edit()

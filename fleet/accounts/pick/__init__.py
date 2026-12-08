@@ -3,7 +3,7 @@
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from time import time
 
 from fleet.config.machine import DEFAULT_SESSIONS, DEFAULT_SPLIT
@@ -14,7 +14,8 @@ LEASE_DEAD_AGE = 15 * 60
 READ_FAILING_AGE = 10 * 60
 WINDOW_NAMES = {"session": "5-hour", "weekly": "weekly"}
 LAST_CALL = {"session": 98, "weekly": 98}
-WEEK = 7 * 24 * 60 * 60
+DAY = 24 * 60 * 60
+WEEK = 7 * DAY
 _FAMILY_ALIASES = {
     "opus": "claude",
     "sonnet": "claude",
@@ -116,8 +117,8 @@ def coder_split(routes, leases, now, split=None):
 def fill_pace(account, rule, family, now):
     if "fill_weekly_by" not in rule or over_threshold(account, rule.get("one_session"), now, family):
         return None
-    day = date.fromisoformat(str(rule["fill_weekly_by"])) + timedelta(days=1)
-    end = datetime(day.year, day.month, day.day, tzinfo=UTC).timestamp()
+    day = date.fromisoformat(str(rule["fill_weekly_by"]))
+    end = datetime(day.year, day.month, day.day, tzinfo=UTC).timestamp() + DAY
     paces = []
     for window in _windows_for_family(account.windows, family)[0]:
         if window_kind(window.name) != "weekly" or window.resets_at is None or not now < min(end, window.resets_at):

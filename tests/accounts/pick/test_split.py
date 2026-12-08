@@ -89,6 +89,10 @@ class FillTargetTests(unittest.TestCase):
                 pick = self.pick(**options)
                 self.assertEqual((pick.route, pick.fill), (CODEX, None))
 
+    def test_the_latest_representable_date_is_a_usable_deadline(self):
+        pick = self.pick(rule={**FILL, "fill_weekly_by": "9999-12-31"})
+        self.assertEqual(pick.fill, "claude weekly 29% of 50% pace")
+
     def test_a_filling_account_wins_over_another_account_of_its_agent(self):
         accounts = [account("spare", "claude"), account("l", "claude", weekly=29)]
         pick = choose([live(1, "l", CLAUDE)], accounts=accounts, limits={"spare": {}, "l": FILL})

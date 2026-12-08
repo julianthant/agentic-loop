@@ -28,7 +28,7 @@ JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
 PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", "ci-errors", "artifact", *JOB_READS}
 QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha", "cursor"},
            "artifacts": {"repo", "number", "name"}, "events": {"repo", "since", "limit"},
-           "issues": {"repo", "number", "fresh"}, "runs": {"repo", "sha"}, "runner": {"repo", "sha", "log"}}
+           "issues": {"repo", "number", "fresh"}, "runs": {"repo", "sha"}, "runner": {"repo", "sha", "log", "state"}}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slots"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
 

@@ -1,6 +1,7 @@
 import re
+from base64 import b64decode
 
-from fleet.store.runs import FIELDS, list_runs, record_run
+from fleet.store.runs import FIELDS, list_runs, record_page, record_run, reserve_run, runner_state, valid_red
 
 from .state import APIError
 
@@ -10,15 +11,50 @@ OUTCOMES = ("pass", "fail", "not run")
 
 def write_runner(tracking, repo, body):
     database = tracking.project(repo).database
+    if body.keys() == {"reserve"}:
+        run = body["reserve"]
+        if (not isinstance(run, dict) or run.keys() != {"id", "sha", "started_at", "deadline"}
+                or not _identity(run) or not _seconds(run["deadline"]) or run["deadline"] < run["started_at"]):
+            raise APIError(400, "Expected a full-suite reservation")
+        return {"pending": reserve_run(database, run)}
+    if body.keys() == {"id", "page", "data"}:
+        ident, page = body["id"], body["page"]
+        try:
+            if not _id(ident) or not _page(page):
+                raise ValueError
+            data = b64decode(body["data"], validate=True)
+            if not data:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise APIError(400, "Expected a full-suite red evidence page") from None
+        if not record_page(database, ident, page, data):
+            raise APIError(409, "Full-suite run is no longer pending")
+        return {"page": page}
+    pages = None
+    if "pages" in body and "red" not in body:
+        pages = body.pop("pages")
+        if not _page(pages) or body.get("outcome") != "fail":
+            raise APIError(400, "Expected a full-suite red evidence page count")
+        body["red"] = []
     if not _valid(body):
         raise APIError(400, "Expected one full-suite run")
-    for location in record_run(database, body):
+    try:
+        dropped = record_run(database, body, pages=pages, require_pending=True)
+    except ValueError as error:
+        raise APIError(400, str(error)) from None
+    if dropped is None:
+        raise APIError(409, "Full-suite run is no longer pending")
+    for location in dropped:
         (database.parent / location).unlink(missing_ok=True)
     return {"recorded": body["id"]}
 
 
 def read_runner(tracking, repo, params):
     database = tracking.project(repo).database
+    if "state" in params:
+        if params != {"state": "1"}:
+            raise APIError(400, "Expected state=1")
+        return runner_state(database)
     sha, log = params.get("sha"), params.get("log")
     if sha is not None and not re.fullmatch(r"[0-9a-f]{7,40}", sha) or log not in (None, "1"):
         raise APIError(400, "Expected a commit SHA and log=1")
@@ -32,16 +68,26 @@ def read_runner(tracking, repo, params):
     return {"run": runs[0], "log": text}
 
 
+def _id(ident):
+    return isinstance(ident, str) and re.fullmatch(r"[0-9a-f]{32}", ident) is not None
+
+
+def _page(number):
+    return type(number) is int and 0 < number < 2**63
+
+
+def _seconds(seconds):
+    return type(seconds) in (int, float) and 0 <= seconds < 2**63
+
+
+def _identity(body):
+    return (_id(body["id"]) and isinstance(body["sha"], str) and re.fullmatch(r"[0-9a-f]{40}", body["sha"])
+            and _seconds(body["started_at"]))
+
+
 def _valid(body):
-    if body.keys() != set(FIELDS):
-        return False
-    ident, red = body["id"], body["red"]
-    return (isinstance(ident, str) and re.fullmatch(r"[0-9a-f]{32}", ident) is not None
-            and isinstance(body["sha"], str) and re.fullmatch(r"[0-9a-f]{40}", body["sha"]) is not None
-            and all(type(body[key]) in (int, float) and body[key] >= 0 for key in ("started_at", "duration"))
+    return (body.keys() == set(FIELDS) and _identity(body) and _seconds(body["duration"])
             and body["outcome"] in OUTCOMES
             and (body["reason"] is None or isinstance(body["reason"], str))
-            and body["log"] in (None, f"runner/{ident}.log")
-            and isinstance(red, list) and all(
-                isinstance(row, dict) and row.keys() == {"path", "error"}
-                and all(isinstance(value, str) for value in row.values()) for row in red))
+            and body["log"] in (None, f"runner/{body['id']}.log")
+            and valid_red(body["red"]))

@@ -33,6 +33,7 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/artifacts?repo=…&number=…&name=…` | Artifact sample for the run ID, optionally only that name: `artifacts`, each with ID, name, size and `expired`, read within 8 seconds |
 | `/api/artifact?repo=…&number=…` | The artifact's zip (`application/zip`, at most 512 MiB, read within 100 seconds) for the artifact ID; 404 for an unknown or expired one and 504 when the read runs out of time |
 | `/api/heads?repo=…` | Branch head sample keyed by branch name |
+| `/api/runner?repo=…&state=1` | Runner reservation and last recorded SHA |
 | `/api/runner?repo=…&sha=…&log=1` | `runs`, the recorded [full-suite runs](../../../docs/rounds.md#full-suite-runner), newest first, optionally only those of a SHA prefix. With `log=1`, the newest match as `run` and its `log` text or `null` |
 | `/api/leases?repo=…` | Lease rows with session (dispatch, terminal, host, account, route, tier), stage, age and restart count. Optionally filter by `number` |
 | `/api/status` | GitHub budgets, next poll time by project and source ages, staleness and errors |
@@ -71,7 +72,7 @@ or force-check conflicts return 409.
 | `/api/leases?repo=…&number=…` | A lease action, documented below. Returns the affected lease or `null` after deletion. |
 | `/api/loop/check` | `{}` requests a check. Returns 202 with a durable `request_id`, `pending` and latest `result`. A repeat while pending returns the same request. |
 | `/api/loop/result` | `checked_at`, `next_check_at`, `actions` (objects) and `hosts_down` (strings), plus `request_id` for a forced check. Returns the updated request and result. |
-| `/api/runner?repo=…` | One full-suite run (`id`, `sha`, `started_at`, `duration`, `outcome`, `reason`, `red`, `log`), at most 900,000 bytes. The loop sends it. Returns `recorded`; a repeated `id` changes nothing. |
+| `/api/runner?repo=…` | The loop sends a `reserve` object with `id`, `sha`, `started_at` and `deadline`. It uploads red evidence as base64 `data` with the run `id` and a one-based `page`, then records the run with `pages` (or inline `red`), its identity, `duration`, `outcome`, `reason` and `log`. Requests are at most 900,000 bytes. A repeated completion returns the same `recorded` ID. |
 
 The loop can consume pending requests from the read routes, the stream
 or the shared account store. A result acknowledges only the request it carries.

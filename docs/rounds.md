@@ -121,13 +121,14 @@ in the project database for a retry. `fleet cleanup` reads the same records.
 
 A project opts in with `[full_suite]` in `fleet.toml`: `command` (a list of
 arguments), `timeout_minutes` (default 60) and `[hosts.wsl]` `checkout`. The
-machine config names the host with `hosts.wsl.environment`. A project without the
-table gets no runs. The run is not a required check and blocks nothing.
+machine config names the paired remote host with `hosts.wsl.environment`. A project
+without the table gets no runs. The run is not a required check and blocks nothing.
 
 When the staging branch head differs from the last recorded run, the loop starts a
 run in the WSL checkout. The checkout is dedicated to the runner: Fleet fetches
-`origin`, detaches at the head and runs the command there, detached from the loop.
-Each project runs one at a time. Heads that arrive during a run are skipped and
+`origin`, detaches at the requested commit, checks for local changes, and runs the
+command there. A dirty checkout records `not run` and keeps the local changes.
+Each project runs one at a time, off the loop thread. Heads that arrive during a run are skipped and
 only the newest is run next. A paused loop starts and collects nothing.
 
 Command contract:
@@ -136,14 +137,17 @@ Command contract:
 - Exit 0 is green, 1 is red files and any other code is could-not-run.
 - The command writes one JSON object to `FLEET_RESULT_FILE`, listing each file:
   `{"files": [{"path": "...", "status": "pass" | "fail", "error": "first error or null"}]}`.
-  Other keys are ignored. An exit code that disagrees with the file is could-not-run.
+  Fleet validates every row, including passing files. Other keys are ignored.
+  Invalid results and exit codes that disagree with the file are could-not-run.
 
 Tracking keeps the last 50 runs of a project: SHA, start, duration, `pass`, `fail`
 or `not run`, the reason, each red file with its first error and the log, saved
 under `roadmap/runner/`. A run is `not run` when the host is unreachable, the
 checkout is missing or cannot move to the head, or the time limit passes. It is
-not retried until the head changes.
+not retried until the head changes. Tracking reserves the run ID before WSL can
+start the command. If an attempted run becomes unreachable, Fleet waits through its
+deadline and a receipt grace period. A late receipt cannot add a second outcome.
 
-`fleet runner log [--sha <sha>]` prints a run's log (the last 5 million
-characters). `fleet runner errors [--sha <sha>]` prints its red files with their
-first errors. Both default to the last recorded run and take `--repo`.
+`fleet runner log [--sha <sha>]` prints the full log. `fleet runner errors [--sha <sha>]`
+prints every red file with its full first error. Both default to the last recorded
+run and take `--repo`.

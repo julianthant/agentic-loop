@@ -1,7 +1,11 @@
+import base64
+import hashlib
 import io
 import json
 import os
 import sys
+import textwrap
+import zlib
 from contextlib import redirect_stderr, redirect_stdout
 from fcntl import LOCK_EX, flock
 from pathlib import Path
@@ -19,11 +23,12 @@ from fleet.loop.run.full_suite import FullSuite
 from fleet.loop.run.inputs import TrackingClient
 from fleet.loop.run.jobs import Jobs
 from fleet.orca import OrcaError
+from fleet.orca.adapter import _read_receipt
 from fleet.tracking.api import Project as TrackedProject, Tracking, make_server
 from tests.tracking.api.test_api import FakePoller
 
 REPO = "example-org/example-app"
-SUITE = """import json, os, sys, time
+SUITE = """import json, os, random, string, sys, time
 from pathlib import Path
 sha = sys.argv[sys.argv.index("--sha") + 1]
 mode = Path("mode").read_text()
@@ -37,14 +42,21 @@ if mode == "hang":
 red = mode == "red"
 files = [{"path": "tests/a", "status": "pass", "error": None},
          {"path": "tests/b", "status": "fail" if red else "pass", "error": "b is broken" if red else None}]
-Path(os.environ["FLEET_RESULT_FILE"]).write_text(json.dumps({"files": files}))
-sys.exit(1 if red else 0)
+if mode == "large":
+    rng = random.Random(7)
+    files = [{"path": f"tests/{i}", "status": "fail",
+              "error": "".join(rng.choices(string.ascii_letters, k=1000)) + f"雪{i}"} for i in range(1101)]
+    print("雪" * 1_700_000 + "x" * 3_400_000 + "END")
+Path(os.environ["FLEET_RESULT_FILE"]).write_text(json.dumps(
+    {"files": files} if not mode.startswith("{") else json.loads(mode)))
+sys.exit(1 if red or mode == "large" else 0)
 """
 
 
 class LocalHost:
     def __init__(self):
         self.down = False
+        self.lose_start = False
 
     def terminal_output(self, argv, timeout):
         if self.down:
@@ -52,7 +64,14 @@ class LocalHost:
         output = io.StringIO()
         with patch.object(sys, "argv", ["-c", *argv[3:]]), redirect_stdout(output):
             exec(argv[3], {"__name__": "host"})
-        return 0, output.getvalue()
+        if self.lose_start and argv[4] == "step":
+            self.lose_start = False
+            self.down = True
+            raise OrcaError("start receipt lost")
+        data = output.getvalue().encode()
+        chunks = textwrap.wrap(base64.b64encode(zlib.compress(data)).decode(), 48)
+        lines = [f"nonce {chunk}" for chunk in chunks] + [f"nonce END 0 {hashlib.sha256(data).hexdigest()}"]
+        return _read_receipt(lines[-5000:], "nonce")
 
 
 class FullSuiteTest(TestCase):
@@ -191,6 +210,65 @@ class FullSuiteTest(TestCase):
         self.check()
         self.assertEqual([(run["sha"], run["outcome"]) for run in self.runs()], [(sha, "not run")])
 
+    def test_an_expired_run_with_a_lost_start_receipt_cannot_record_twice_after_restart(self):
+        first, _ = self.commit("wait")
+        self.host.lose_start = True
+        self.check()
+        self.assertEqual(self.runs(), [])
+        self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
+        newest, _ = self.commit("green")
+        self.loop.clock = lambda: time() + 7200
+        self.check()
+        self.assertEqual([(run["sha"], run["outcome"]) for run in self.runs()], [(first, "not run")])
+        self.go.touch()
+        self.drain()
+        self.host.down = False
+        self.run_until(2)
+        self.check()
+        self.assertEqual([(run["sha"], run["outcome"]) for run in self.runs()],
+                         [(newest, "pass"), (first, "not run")])
+
+    def test_large_red_results_and_logs_survive_both_transports(self):
+        sha, _ = self.commit("large")
+        run = self.run_until(1)
+        self.assertEqual(run["outcome"], "fail")
+        self.assertEqual(len(run["red"]), 1101)
+        self.assertEqual(len(run["red"][0]["error"]), 1002)
+        self.assertEqual(run["red"][-1]["path"], "tests/1100")
+        self.assertTrue(run["red"][-1]["error"].endswith("雪1100"))
+        code, errors = self.cli("errors")
+        self.assertEqual(code, 0)
+        self.assertIn(run["red"][-1]["error"], errors)
+        code, log = self.cli("log")
+        self.assertEqual(code, 0)
+        self.assertTrue(log == f"running {sha}\n" + "雪" * 1_700_000 + "x" * 3_400_000 + "END\n")
+
+    def test_local_mapping_cannot_start_the_suite(self):
+        self.loop.machine["hosts"]["wsl"]["environment"] = "local"
+        self.suite = FullSuite(self.loop, connect=lambda environment: self.fail("must not connect locally"))
+        self.check()
+        self.assertEqual(self.runs()[0]["outcome"], "not run")
+        self.assertIn("paired", self.runs()[0]["reason"])
+
+    def test_a_dirty_tracked_file_prevents_the_command(self):
+        checkout = self.dir / "checkout"
+        (checkout / "suite.py").write_text("raise AssertionError('dirty suite executed')")
+        self.commit("red")
+        run = self.run_until(1)
+        self.assertEqual(run["outcome"], "not run")
+        self.assertIn("dirty", run["reason"])
+        _, log = self.cli("log")
+        self.assertNotIn("dirty suite executed", log)
+        self.assertEqual((checkout / "suite.py").read_text(), "raise AssertionError('dirty suite executed')")
+
+    def test_invalid_pass_rows_and_non_lists_are_not_run(self):
+        for files in ({}, "", [{"status": "pass"}], [{"path": "test", "status": "pass", "error": 5}]):
+            with self.subTest(files=files):
+                sha, _ = self.commit(json.dumps({"files": files}))
+                run = self.run_until(len(self.runs()) + 1)
+                self.assertEqual((run["sha"], run["outcome"]), (sha, "not run"))
+                self.assertIn("without a valid result file", run["reason"])
+
     def test_a_missing_checkout_is_not_run(self):
         self.write_config(self.dir / "absent")
         self.check()
@@ -199,7 +277,7 @@ class FullSuiteTest(TestCase):
     def test_a_run_past_its_time_limit_is_stopped(self):
         sha, _ = self.commit("hang")
         checkout = str(self.dir / "checkout")
-        request = {"sha": sha, "command": [sys.executable, "suite.py"], "limit": 2, "recorded": []}
+        request = {"id": "a" * 32, "sha": sha, "command": [sys.executable, "suite.py"], "limit": 2}
         deadline = monotonic() + 20
         while (reply := self.suite._call(self.host, "step", checkout, request))["state"] == "running":
             self.assertLess(monotonic(), deadline)

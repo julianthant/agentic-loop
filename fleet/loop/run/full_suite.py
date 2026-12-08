@@ -1,20 +1,24 @@
 import json
+from base64 import b64decode, b64encode
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
-from fleet.config.machine import WSL_HOST
+from fleet.config.machine import WSL_HOST, paired_wsl
 from fleet.config.project import ConfigError, load_project
 from fleet.loop.run.inputs import TrackingError
 from fleet.orca import Orca, OrcaError
 
 GRACE = 600
 CALL_TIMEOUT = 120
-FILE_LIMIT, ERROR_LIMIT = 1000, 400
+RED_PAGE = 384 * 1024
 
 HOST_SCRIPT = r"""
-import fcntl, json, os, signal, subprocess, sys, time, uuid
+import base64, fcntl, json, os, signal, subprocess, sys, time
 from pathlib import Path
 
-LOG_LIMIT, CHUNK = 5_000_000, 100_000
+# Even incompressible output fits the 5,000-line Orca receipt.
+PAGE_BYTES = 96 * 1024
 
 
 def read(path):
@@ -34,15 +38,21 @@ def supervise(checkout, home, command, sha, limit):
     start = time.monotonic()
     code, reason = None, None
     environment = os.environ | {"FLEET_RESULT_FILE": str(home / "result.json")}
+    status = ["git", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]
     steps = (["git", "fetch", "--quiet", "origin"], ["git", "checkout", "--quiet", "--detach", sha],
-             [*command, "--sha", sha])
+             status, [*command, "--sha", sha])
     with open(home / "log", "wb") as log:
         for number, argv in enumerate(steps):
             child = None
             try:
-                child = subprocess.Popen(argv, cwd=checkout, env=environment, stdin=subprocess.DEVNULL, stdout=log,
-                                         stderr=log, start_new_session=True)
-                code = child.wait(max(0, limit - (time.monotonic() - start)))
+                child = subprocess.Popen(argv, cwd=checkout, env=environment, stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.PIPE if argv is status else log, stderr=log,
+                                         start_new_session=True)
+                output, _ = child.communicate(timeout=max(0, limit - (time.monotonic() - start)))
+                code = child.returncode
+                if output and not code:
+                    log.write(output)
+                    reason = "the runner checkout is dirty"
             except subprocess.TimeoutExpired:
                 reason = f"exceeded the time limit of {limit // 60} minutes"
             except OSError as error:
@@ -50,8 +60,11 @@ def supervise(checkout, home, command, sha, limit):
             if child:
                 try:
                     os.killpg(child.pid, signal.SIGKILL)
-                except OSError:
+                except ProcessLookupError:
                     pass
+                child.wait()
+                if child.stdout is not None:
+                    child.stdout.close()
             if not reason and code and number < len(steps) - 1:
                 reason = f"git {argv[1]} failed in the runner checkout"
             if reason:
@@ -65,17 +78,32 @@ def step(checkout, home, request):
         try:
             fcntl.flock(alive, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return {"state": "running", "sha": job["sha"]}
-        if job and job["id"] not in request["recorded"]:
-            done = json.loads(read(home / "done.json") or "null")
-            return {"state": "done", **job, "done": done, "result": read(home / "result.json")}
+            return {"state": "running" if job["id"] == request["id"] else "busy", "sha": job["sha"]}
+        if job and job["id"] == request["id"]:
+            return {"state": "done", "done": json.loads(read(home / "done.json") or "null")}
         for name in ("done.json", "result.json", "log"):
             (home / name).unlink(missing_ok=True)
-        write(home / "job.json", {"id": uuid.uuid4().hex, "sha": request["sha"], "started_at": time.time()})
+        write(home / "job.json", {"id": request["id"], "sha": request["sha"]})
         subprocess.Popen([sys.executable, "-c", "import sys; exec(sys.argv[1])", sys.argv[1], "supervise", str(checkout),
                           json.dumps(request)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(alive.fileno(),))
         return {"state": "running", "sha": request["sha"]}
+
+
+def page(home, request):
+    job = json.loads(read(home / "job.json") or "null")
+    if not job or job["id"] != request["id"]:
+        return {"state": "changed"}
+    path = home / {"result": "result.json", "log": "log"}[request["kind"]]
+    if not path.is_file():
+        return {"data": "", "next": None}
+    with path.open("rb") as file:
+        offset = request["offset"]
+        file.seek(offset)
+        data = file.read(PAGE_BYTES)
+        end = offset + len(data)
+        more = bool(file.read(1))
+    return {"data": base64.b64encode(data).decode(), "next": end if more else None}
 
 
 def main():
@@ -91,16 +119,12 @@ def main():
     home.mkdir(exist_ok=True)
     if action == "supervise":
         supervise(checkout, home, request["command"], request["sha"], request["limit"])
-    elif action == "log":
-        text = read(home / "log") or ""
-        if len(text) > LOG_LIMIT:
-            text = f"[log cut to its last {LOG_LIMIT} characters; the host keeps all of it]\n" + text[-LOG_LIMIT:]
-        end = request["offset"] + CHUNK
-        print(json.dumps({"text": text[request["offset"]:end], "next": end if end < len(text) else None}))
+    elif action == "probe":
+        print(json.dumps({"state": "ready"}))
     else:
         with open(home / "gate", "a") as gate:
             fcntl.flock(gate, fcntl.LOCK_EX)
-            print(json.dumps(step(checkout, home, request)))
+            print(json.dumps(page(home, request) if action == "page" else step(checkout, home, request)))
 
 
 main()
@@ -117,21 +141,26 @@ def outcome_of(done, result):
         return "not run", f"the command could not run (exit {code})", []
     try:
         files = json.loads(result)["files"]
-        red = [{"path": str(row["path"]), "error": str(row["error"] or "")[:ERROR_LIMIT]}
-               for row in files if {"pass": False, "fail": True}[row["status"]]]
+        if not isinstance(files, list):
+            raise ValueError("files must be a list")
+        red = []
+        for row in files:
+            path, status, error = row["path"], row["status"], row["error"]
+            if (not isinstance(path, str) or not path.strip() or status not in ("pass", "fail")
+                    or error is not None and not isinstance(error, str)):
+                raise ValueError("invalid file row")
+            if status == "fail":
+                red.append({"path": path, "error": error or ""})
     except (KeyError, TypeError, ValueError):
         return "not run", f"the command exited {code} without a valid result file", []
     if bool(red) != bool(code):
         return "not run", f"the command exited {code} but its result lists {len(red)} red files", []
-    if len(red) > FILE_LIMIT:
-        return "fail", f"{len(red) - FILE_LIMIT} more red files are only in the log", red[:FILE_LIMIT]
     return ("fail" if red else "pass"), None, red
 
 
 class FullSuite:
     def __init__(self, loop, connect=lambda environment: Orca(environment=environment)):
         self.loop, self.connect = loop, connect
-        self._running = {}
 
     def check(self, project):
         if self.loop.paused or not (project.root / "fleet.toml").is_file():
@@ -149,57 +178,99 @@ class FullSuite:
     def _work(self, project, config):
         repo, suite = project.repository, config["full_suite"]
         head = self.loop.tracking.heads(repo).get(config["staging_branch"])
-        runs = self.loop.tracking._send("GET", "runner", {"repo": repo})["runs"]
-        running = self._running.get(repo)
-        if head is None or not running and runs and runs[0]["sha"] == head:
+        where = {"repo": repo}
+        send = self.loop.tracking._send
+        state = send("GET", "runner", where | {"state": "1"})
+        run = state["pending"]
+        if run is None and (head is None or state["last_sha"] == head):
             return None
         limit = suite.get("timeout_minutes", 60) * 60
+        fresh = run is None
+        if fresh:
+            now = self.loop.clock()
+            proposed = {"id": uuid4().hex, "sha": head, "started_at": now, "deadline": now + limit + GRACE}
+            run = send("POST", "runner", where, {"reserve": proposed})["pending"]
+            if run is None:
+                return None
+            fresh = run["id"] == proposed["id"]
         environment = self.loop.machine["hosts"].get(WSL_HOST, {}).get("environment")
-        if not environment:
-            return self._record(project, head, "the machine config has no hosts.wsl.environment")
+        if not paired_wsl(environment):
+            return self._record(project, run, "hosts.wsl.environment must name a paired Orca environment")
         checkout = config["hosts"][WSL_HOST]["checkout"]
+        started = not fresh
         try:
             orca = self.connect(environment)
-            reply = self._call(orca, "step", checkout, {"sha": head, "command": suite["command"], "limit": limit,
-                                                        "recorded": [run["id"] for run in runs]})
+            if fresh and self._call(orca, "probe", checkout, {})["state"] == "missing":
+                return self._record(project, run, "the runner checkout is missing")
+            started = True
+            reply = self._call(orca, "step", checkout, run | {"command": suite["command"], "limit": limit})
+            if reply["state"] == "busy":
+                return f"waiting: runner is still occupied by {reply['sha'][:7]}"
             if reply["state"] == "running":
-                if not running or running[0] != reply["sha"]:
-                    self._running[repo] = reply["sha"], self.loop.clock() + limit + GRACE
-                return f"running {reply['sha'][:7]}"
+                if self.loop.clock() >= run["deadline"]:
+                    return self._record(project, run, "the runner did not stop after its time limit")
+                return f"running {run['sha'][:7]}"
             if reply["state"] == "missing":
-                return self._record(project, head, "the runner checkout is missing")
-            log = self._log(orca, checkout)
+                return self._record(project, run, "the runner checkout is missing")
+            result = b"".join(self._pages(orca, checkout, run["id"], "result"))
+            log = self._save_log(project, orca, checkout, run["id"])
         except (OrcaError, OSError, ValueError) as error:
-            if running and self.loop.clock() < running[1]:
+            if started and self.loop.clock() < run["deadline"]:
                 return f"waiting: runner host unreachable: {error}"
-            return self._record(project, running[0] if running else head, f"the runner host is unreachable: {error}")
-        folder = project.database.parent / "runner"
-        folder.mkdir(exist_ok=True)
-        (folder / f"{reply['id']}.log").write_text(log, encoding="utf-8")
-        outcome, reason, red = outcome_of(reply["done"], reply["result"])
+            return self._record(project, run, f"the runner host is unreachable: {error}")
+        outcome, reason, red = outcome_of(reply["done"], result)
         done = reply["done"] or {}
-        return self._post(project, {"id": reply["id"], "sha": reply["sha"], "started_at": reply["started_at"],
-                                    "duration": done.get("duration", 0), "outcome": outcome, "reason": reason,
-                                    "red": red, "log": f"runner/{reply['id']}.log"})
+        return self._post(project, run, outcome, reason, red, done.get("duration", 0), log)
 
-    def _record(self, project, sha, reason):
-        return self._post(project, {"id": uuid4().hex, "sha": sha, "started_at": self.loop.clock(), "duration": 0,
-                                    "outcome": "not run", "reason": reason, "red": [], "log": None})
+    def _record(self, project, run, reason):
+        return self._post(project, run, "not run", reason, [], 0, None)
 
-    def _post(self, project, run):
-        reply = self.loop.tracking._send("POST", "runner", {"repo": project.repository}, run)
-        if reply.get("recorded") != run["id"]:
+    def _post(self, project, run, outcome, reason, red, duration, log):
+        ident = run["id"]
+        record = {key: run[key] for key in ("id", "sha", "started_at")}
+        record.update(duration=duration, outcome=outcome, reason=reason, log=log)
+        send = self.loop.tracking._send
+        where = {"repo": project.repository}
+        if red:
+            encoded = json.dumps(red).encode()
+            for number, offset in enumerate(range(0, len(encoded), RED_PAGE), 1):
+                data = b64encode(encoded[offset:offset + RED_PAGE]).decode()
+                send("POST", "runner", where, {"id": ident, "page": number, "data": data})
+            record["pages"] = number
+        else:
+            record["red"] = []
+        reply = send("POST", "runner", where, record)
+        if reply.get("recorded") != ident:
             raise TrackingError("tracking did not record the full-suite run")
-        self._running.pop(project.repository, None)
-        return f"{run['outcome']} {run['sha'][:7]}" + (f": {run['reason']}" if run["reason"] else "")
+        return f"{outcome} {run['sha'][:7]}" + (f": {reason}" if reason else "")
 
-    def _log(self, orca, checkout):
-        parts, offset = [], 0
+    def _save_log(self, project, orca, checkout, ident):
+        location = f"runner/{ident}.log"
+        final = project.database.parent / location
+        final.parent.mkdir(exist_ok=True)
+        with NamedTemporaryFile(dir=final.parent, delete=False) as draft:
+            temporary = Path(draft.name)
+            try:
+                for data in self._pages(orca, checkout, ident, "log"):
+                    draft.write(data)
+                draft.close()
+                temporary.replace(final)
+            finally:
+                temporary.unlink(missing_ok=True)
+        return location
+
+    def _pages(self, orca, checkout, ident, kind):
+        offset = 0
         while offset is not None:
-            reply = self._call(orca, "log", checkout, {"offset": offset})
-            parts.append(reply["text"])
-            offset = reply["next"]
-        return "".join(parts)
+            reply = self._call(orca, "page", checkout, {"id": ident, "kind": kind, "offset": offset})
+            if "data" not in reply:
+                raise OrcaError(f"the runner changed jobs while reading the {kind}")
+            data = b64decode(reply["data"], validate=True)
+            following = reply["next"]
+            if following is not None and (not data or following != offset + len(data)):
+                raise OrcaError(f"the runner returned an invalid {kind} page")
+            yield data
+            offset = following
 
     def _call(self, orca, action, checkout, request):
         code, output = orca.terminal_output(["python3", "-c", "import sys; exec(sys.argv[1])", HOST_SCRIPT, action,

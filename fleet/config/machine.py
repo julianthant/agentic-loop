@@ -37,6 +37,11 @@ DEFAULT_ROLES = {
 }
 
 
+def paired_wsl(environment):
+    return (isinstance(environment, str) and environment.isprintable()
+            and environment == environment.strip() and environment.casefold() != "local")
+
+
 def config_dir(environ=os.environ):
     return Path(environ.get(CONFIG_DIR_VARIABLE) or Path.home() / ".config" / "agentic-loop")
 
@@ -146,8 +151,7 @@ def load_machine(environ=os.environ):
             cap = target.get("test_slots", 0) if isinstance(target, dict) else None
             if type(cap) is not int or cap < 0:
                 raise ConfigError(f"{path}: '{key}.test_slots' must be a nonnegative integer")
-            environment = target.get("environment", "unset")
-            if not isinstance(environment, str) or not environment.strip() or not environment.isprintable():
+            if "environment" in target and not paired_wsl(target["environment"]):
                 raise ConfigError(f"{path}: '{key}.environment' must name a paired Orca environment")
             continue
         environment = target.get("environment") if isinstance(target, dict) else None

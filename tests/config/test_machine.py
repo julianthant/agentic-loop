@@ -148,7 +148,7 @@ seat = { sessions = { gemini = 2, claude = 1, gpt = 0 } }
 
     def test_wsl_environment_is_optional_but_must_name_something(self):
         self.assertEqual(self.load('[hosts.wsl]\nenvironment = "Runner"')["hosts"]["wsl"]["environment"], "Runner")
-        for invalid in ('""', "1"):
+        for invalid in ('""', "1", '"local"', '" LOCAL "'):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "hosts.wsl.environment"):
                 self.load(f"[hosts.wsl]\nenvironment = {invalid}")
 

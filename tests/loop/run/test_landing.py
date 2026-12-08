@@ -246,7 +246,15 @@ class LandingTest(LandingCase):
         self.assertTrue(self.pr["isDraft"])
 
     def test_clean_merge_carries_review_without_a_coder_and_opens_one_draft(self):
-        self.approve()
+        opened_on = []
+
+        def write(method, path, fields):
+            opened_on.append(self.remote_sha())
+            return self.github_rest(method, path, fields)
+
+        with patch("fleet.github.client.GitHub.rest", side_effect=write):
+            self.approve()
+        self.assertEqual(opened_on, [self.reviewed])
         merged_head = self.remote_sha()
         self.assertNotEqual(merged_head, self.reviewed)
         self.command("merge-base", "--is-ancestor", self.base, merged_head)

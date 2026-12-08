@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -16,7 +17,7 @@ PASSED_AT = "2026-01-01T00:03:00Z"
 
 
 def check(name="PR metadata", bucket="fail", at=FAILED_AT):
-    return {"name": name, "bucket": bucket, "completedAt": at, "link": "https://github.test/check"}
+    return {"name": name, "bucket": bucket, "completedAt": at, "link": "https://github.test/actions/runs/102/job/7"}
 
 
 def job(name="PR metadata", conclusion="failure", at=FAILED_AT):
@@ -30,6 +31,7 @@ class MetadataRecheckTest(LandingCase):
         self.gh = self.enterContext(patch("fleet.github.landing.gh", side_effect=self.run_gh))
         self.poller.commit_runs = lambda repo, sha, deadline: {"data": {}, "stale": False, "error": None}
         self.jobs_read([job()])
+        self.reruns = self.enterContext(patch("fleet.github.client.GitHub.rerun_job", create=True))
 
     def run_gh(self, args, payload):
         stdout = json.dumps(self.required).encode() if args[1] == "checks" else b""
@@ -124,6 +126,7 @@ class MetadataRecheckTest(LandingCase):
         self.polls(4)
         self.assertEqual((self.ticket().ci_rounds, self.coders(), self.merges()), (0, [], []))
         self.assertEqual(len(self.writes), 1)
+        self.reruns.assert_called_with(REPO, "7")
         self.required = [check(bucket="pass", at=PASSED_AT)]
         self.check()
         self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
@@ -135,6 +138,40 @@ class MetadataRecheckTest(LandingCase):
         self.required = [check(at=PASSED_AT)]
         self.polls(4)
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds, len(self.leases())), ("landing", 1, 0))
+
+    def test_stale_required_metadata_red_is_rechecked_on_the_same_head(self):
+        self.approve()
+        head = self.remote_sha()
+        self.runs(run(head, conclusion="success", number=102))
+        self.required = [check()]
+        self.edit()
+        self.reruns.side_effect = lambda repo, job_id: setattr(self, "required", [check(bucket="pending")])
+        self.polls(4)
+        self.reruns.assert_called_once_with(REPO, "7")
+        self.required = [check(bucket="pass", at=PASSED_AT)]
+        self.check()
+        self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
+        self.assertEqual((self.remote_sha(), self.ticket().ci_rounds, self.coders()), (head, 0, []))
+
+    def test_a_just_edited_pr_is_given_time_to_schedule_its_own_recheck(self):
+        self.approve()
+        self.runs(run(self.remote_sha(), conclusion="success", number=102))
+        self.required = [check()]
+        self.edit(at=datetime.now(timezone.utc).isoformat())
+        self.polls(4)
+        self.reruns.assert_not_called()
+
+    def test_stale_metadata_workflow_red_reruns_only_that_job(self):
+        self.approve()
+        head = self.remote_sha()
+        self.runs(run(head, number=102))
+        self.tracking.jobs = lambda repo, run_id: [
+            {"id": 8, "name": "PR metadata", "status": "completed", "conclusion": "failure", "completed_at": FAILED_AT}]
+        self.edit()
+        self.reruns.side_effect = lambda repo, job_id: self.runs(run(head, number=102, status="in_progress"))
+        self.polls(4)
+        self.reruns.assert_called_once_with(REPO, 8)
+        self.assertEqual((self.remote_sha(), self.ticket().state, self.coders()), (head, "landing", []))
 
     def test_metadata_only_workflow_failure_stays_in_landing(self):
         self.approve()

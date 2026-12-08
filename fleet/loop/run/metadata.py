@@ -28,10 +28,13 @@ def receipt(number, written_at, head, title, body):
                        "revision": revision(title, body)})
 
 
-def written_at(saved, pull):
+def recorded(saved, pull):
     saved = json.loads(saved) if saved else {}
-    if saved.get("number") != pull["number"]:
-        saved = {}
+    return saved if saved.get("number") == pull["number"] else {}
+
+
+def written_at(saved, pull):
+    saved = recorded(saved, pull)
     if saved.get("revision") == revision(pull["title"], pull["body"]):
         return saved["at"]
     edited = timestamp(pull.get("lastEditedAt"))
@@ -47,8 +50,7 @@ def edit_run(run, number, head, edited):
 def gate(loop, state, pull, runs, checks, name):
     edited = written_at(state.landing_write, pull)
     if not edited:
-        return ("the PR metadata changed after Fleet recorded it" if state.landing_write
-                else "GitHub did not supply a timestamp for the landing PR metadata")
+        return "the PR metadata changed after Fleet recorded it"
     rows = {run_id(row): row["bucket"] for row in checks if row["name"] == name}
     waiting = False
     for run in sorted(runs, key=lambda run: (timestamp(run.get("created_at")), run["id"]), reverse=True):

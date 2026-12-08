@@ -234,11 +234,12 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     state = update_gate(store, state, row, info.gate)
     title, body = landing_metadata(loop, project, state, pull, info.title)
     changed = pull and (pull["title"], pull["body"]) != (title, body)
-    if pull and (changed or state.blocked or observed != state.head_sha):
+    write = pull is None or changed or not metadata.recorded(state.landing_write, pull)
+    if pull and (write or state.blocked or observed != state.head_sha):
         pulls.draft(pull)
         pull = {**pull, "isDraft": True}
-    if changed or pull is None:
-        response = pulls.rewrite(pull["number"], title, body) if changed else pulls.create(title, body)
+    if write:
+        response = pulls.rewrite(pull["number"], title, body) if pull else pulls.create(title, body)
         number = response["number"]
         store.record_owned(issue, "pr", "", str(number))
         if not store.record_landing_write(state, metadata.receipt(number, response.get("updated_at"),
@@ -247,7 +248,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     if observed != state.head_sha:
         git.push(observed, state.head_sha)
         store.record_landing_push(state)
-    if pull is None or changed or observed != state.head_sha:
+    if write or observed != state.head_sha:
         return
     number = pull["number"]
     workflow = loop.tracking.task_workflow(repo)

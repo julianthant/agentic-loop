@@ -143,6 +143,9 @@ class LandingTest(LandingCase):
         self.conflict()
         self.draft("DIRTY")
         self.review_push()
+        previous_base = self.command("rev-parse", f"{self.base}^")
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.enter_landing(self.ticket(), "push", base=previous_base))
         local_file = self.worktree / ".DS_Store"
         local_file.write_bytes(b"local file")
         self.check()
@@ -150,7 +153,7 @@ class LandingTest(LandingCase):
         self.check()
         [coder] = self.coders()
         self.assertIn("shared.txt", coder["brief"])
-        self.assertIn("Merge base", coder["brief"])
+        self.assertIn(f"Merge base {self.base}", coder["brief"])
         self.assertEqual(self.remote_sha(), self.reviewed)
         self.assertEqual(local_file.read_bytes(), b"local file")
         self.assertTrue(self.pr["isDraft"])

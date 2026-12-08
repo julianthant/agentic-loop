@@ -184,7 +184,8 @@ Command contract:
 - Exit 0 is green, 1 is red files and any other code is could-not-run.
 - The command writes one JSON object to `FLEET_RESULT_FILE`, listing each file:
   `{"files": [{"path": "...", "status": "pass" | "fail", "error": "first error or null"}]}`.
-  Fleet validates every row, including passing files, and expects each path once. Other keys are ignored.
+  Fleet validates every row, including passing files. When a path appears more than once,
+  a failure takes precedence and Fleet keeps the first failing row's error. Other keys are ignored.
   Invalid results and exit codes that disagree with the file are could-not-run.
 
 Tracking keeps the last 50 runs of a project: SHA, start, duration, `pass`, `fail`
@@ -196,11 +197,12 @@ start the command. An expired reservation can collect a completed receipt but
 cannot start the command. If no receipt supplies a duration, an expired run records
 the elapsed time since reservation. A late receipt cannot add a second outcome.
 
-Tracking compares the initial file results with the latest completed suite run.
-A passing file that was red is newly green. A failure seen in both runs is still
-red. The other failures are newly red, including all failures on a project's
-first run. A missing file shows no recovery. A `not run` suite creates no groups
-and is skipped when finding a comparison base.
+Tracking compares the initial file results with the settled failures from the latest
+completed suite run. A passing file that was red is newly green. A failure that was
+already confirmed or still red is still red. The other failures are newly red,
+including all failures on a project's first run. Flaky or unconfirmed failures
+can be newly red again. A missing file shows no recovery. A `not run` suite creates
+no groups and leaves the comparison base intact, even after the base ages out of the run list.
 
 When files are newly red, Fleet runs the same command once at the same SHA
 before publishing the comparison. For that invocation only, `FLEET_RERUN_FILES`
@@ -218,6 +220,7 @@ contains the initial error and the rerun outcome. A second failure is
 and the first-parent merge commits after the green SHA through the red SHA.
 An unknown green SHA or unavailable merge history is recorded as null. Runs
 recorded before comparison support and `not run` suites have a null comparison.
+Add `log=confirmation` to the runner API request to read the rerun log when available.
 
 `fleet runner log [--sha <sha>]` prints the full log. `fleet runner errors [--sha <sha>]`
 prints every red file with its full first error. Both default to the last recorded

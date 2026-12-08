@@ -57,7 +57,8 @@ def _write_report(database, body):
     confirmation = body.pop("confirmation", False)
     if ("red" in body or not _page(pages) or type(confirmation) is not bool
             or (deadline is not None if confirmation else not _seconds(deadline))
-            or not _valid(body | {"red": []}) or not confirmation and deadline < body["started_at"]):
+            or not _valid(body | {"red": []}, confirmation=confirmation)
+            or not confirmation and deadline < body["started_at"]):
         raise APIError(400, "Expected a full-suite file report")
     try:
         state, dropped = record_report(database, body, pages=pages, confirm_deadline=deadline,
@@ -82,16 +83,18 @@ def read_runner(tracking, repo, params):
             raise APIError(400, "Expected state=1")
         return runner_state(database)
     sha, log = params.get("sha"), params.get("log")
-    if sha is not None and not re.fullmatch(r"[0-9a-f]{7,40}", sha) or log not in (None, "1"):
-        raise APIError(400, "Expected a commit SHA and log=1")
+    if sha is not None and not re.fullmatch(r"[0-9a-f]{7,40}", sha) or log not in (None, "1", "confirmation"):
+        raise APIError(400, "Expected a commit SHA and log=1 or log=confirmation")
     runs = [run for run in list_runs(database) if sha is None or run["sha"].startswith(sha)]
     if log is None:
         return {"runs": runs}
     if not runs:
         raise APIError(404, "No full-suite run is recorded for that commit")
-    path = runs[0]["log"] and database.parent / runs[0]["log"]
+    run = runs[0]
+    location = (run["comparison"] or {}).get("confirmation_log") if log == "confirmation" else run["log"]
+    path = database.parent / location if location else None
     text = path.read_text(encoding="utf-8", errors="replace") if path and path.is_file() else None
-    return {"run": runs[0], "log": text}
+    return {"run": run, "log": text}
 
 
 def _id(ident):
@@ -111,9 +114,9 @@ def _identity(body):
             and _seconds(body["started_at"]))
 
 
-def _valid(body):
+def _valid(body, *, confirmation=False):
     return (body.keys() == set(FIELDS) and _identity(body) and _seconds(body["duration"])
             and body["outcome"] in OUTCOMES
             and (body["reason"] is None or isinstance(body["reason"], str))
-            and body["log"] in (None, f"runner/{body['id']}.log")
+            and body["log"] in (None, f"runner/{body['id']}{'-confirm' if confirmation else ''}.log")
             and valid_red(body["red"]))

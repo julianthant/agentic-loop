@@ -183,22 +183,22 @@ def outcome_of(done, result):
         files = json.loads(result)["files"]
         if not isinstance(files, list):
             raise ValueError("files must be a list")
-        red, passed, seen = [], [], set()
+        red, passed = {}, set()
         for row in files:
             path, status, error = row["path"], row["status"], row["error"]
-            if (not isinstance(path, str) or not path.strip() or path in seen or status not in ("pass", "fail")
+            if (not isinstance(path, str) or not path.strip() or status not in ("pass", "fail")
                     or error is not None and not isinstance(error, str)):
                 raise ValueError("invalid file row")
-            seen.add(path)
             if status == "fail":
-                red.append({"path": path, "error": error or ""})
+                red.setdefault(path, {"path": path, "error": error or ""})
             else:
-                passed.append(path)
+                passed.add(path)
     except (KeyError, TypeError, ValueError):
         return "not run", f"the command exited {code} without a valid result file", empty
     if bool(red) != bool(code):
         return "not run", f"the command exited {code} but its result lists {len(red)} red files", empty
-    return ("fail" if red else "pass"), None, {"red": red, "passed": passed}
+    report = {"red": list(red.values()), "passed": sorted(passed - red.keys())}
+    return ("fail" if red else "pass"), None, report
 
 
 class FullSuite:
@@ -280,7 +280,7 @@ class FullSuite:
             if reply["state"] == "expired":
                 return failed("the reservation expired before the runner started")
             result = b"".join(self._pages(orca, checkout, ident, "result"))
-            log = None if confirmation else self._save_log(project, orca, checkout, ident)
+            log = self._save_log(project, orca, checkout, ident)
         except (OrcaError, OSError, ValueError) as error:
             if self.loop.clock() < deadline:
                 return f"waiting: runner host unreachable: {error}"

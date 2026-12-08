@@ -22,6 +22,8 @@ CONFIRMATION = """CREATE TABLE IF NOT EXISTS full_suite_confirmation (
 COMPARISONS = """CREATE TABLE IF NOT EXISTS full_suite_comparisons (
     id TEXT PRIMARY KEY, comparison TEXT NOT NULL)"""
 GREEN = """CREATE TABLE IF NOT EXISTS full_suite_green (path TEXT PRIMARY KEY, sha TEXT NOT NULL)"""
+BASE = """CREATE TABLE IF NOT EXISTS full_suite_base (
+    slot INTEGER PRIMARY KEY CHECK (slot = 1), sha TEXT NOT NULL, red_paths TEXT NOT NULL)"""
 
 
 def _pending(connection):
@@ -126,6 +128,7 @@ def record_report(path, run, *, pages, confirm_deadline, confirmation):
             initial = json.loads(staged["run"])
             comparison = json.loads(staged["comparison"])
             _settle(comparison, report, run)
+            comparison["confirmation_log"] = run["log"]
             _remember_green(connection, run["sha"], (entry["path"] for entry in comparison["newly_red"]
                                                       if entry["status"] == "flaky"))
             initial["duration"] += run["duration"]
@@ -148,10 +151,15 @@ def _remember_green(connection, sha, paths):
 
 
 def _compare(connection, run, passed):
-    base = connection.execute("SELECT sha, red FROM full_suite_runs WHERE outcome != 'not run' "
-                              "ORDER BY rowid DESC LIMIT 1").fetchone()
-    previous = {row["path"] for row in json.loads(base["red"])} if base else set()
-    diff = {"base_sha": base["sha"] if base else None, "newly_red": [], "still_red": [],
+    base = _last_completed(connection)
+    prior = connection.execute("SELECT sha, red_paths FROM full_suite_base").fetchone() if base is None else None
+    if base:
+        sha, previous = base["sha"], _settled_red(base)
+    elif prior:
+        sha, previous = prior["sha"], set(json.loads(prior["red_paths"]))
+    else:
+        sha, previous = None, set()
+    diff = {"base_sha": sha, "newly_red": [], "still_red": [],
             "newly_green": sorted(previous.intersection(passed))}
     for red in sorted(run["red"], key=lambda row: row["path"]):
         if red["path"] in previous:
@@ -160,6 +168,20 @@ def _compare(connection, run, passed):
             last = connection.execute("SELECT sha FROM full_suite_green WHERE path = ?", (red["path"],)).fetchone()
             diff["newly_red"].append(red | {"first_red_sha": run["sha"], "last_green_sha": last["sha"] if last else None})
     return diff
+
+
+def _last_completed(connection):
+    return connection.execute("SELECT r.id, r.sha, r.red, c.comparison FROM full_suite_runs r "
+                              "LEFT JOIN full_suite_comparisons c ON r.id = c.id WHERE r.outcome != 'not run' "
+                              "ORDER BY r.rowid DESC LIMIT 1").fetchone()
+
+
+def _settled_red(base):
+    if not base["comparison"]:
+        return {row["path"] for row in json.loads(base["red"])}
+    comparison = json.loads(base["comparison"])
+    return ({row["path"] for row in comparison["still_red"]}
+            | {row["path"] for row in comparison["newly_red"] if row["status"] == "confirmed"})
 
 
 def _settle(comparison, report, run):
@@ -187,11 +209,20 @@ def _save_run(connection, run, comparison=None):
     connection.execute("DELETE FROM full_suite_pages WHERE id IN (?, ?)", (ident, _page_id(ident, True)))
     connection.execute("DELETE FROM full_suite_confirmation WHERE id = ?", (ident,))
     connection.execute("DELETE FROM full_suite_pending WHERE id = ?", (ident,))
-    old = connection.execute("SELECT id, log FROM full_suite_runs ORDER BY rowid DESC LIMIT -1 OFFSET ?",
-                             (KEPT,)).fetchall()
-    connection.executemany("DELETE FROM full_suite_comparisons WHERE id = ?", [(row["id"],) for row in old])
-    connection.executemany("DELETE FROM full_suite_runs WHERE id = ?", [(row["id"],) for row in old])
-    return [row["log"] for row in old if row["log"]]
+    old = connection.execute("SELECT r.id, r.log, c.comparison FROM full_suite_runs r "
+                             "LEFT JOIN full_suite_comparisons c ON r.id = c.id ORDER BY r.rowid DESC "
+                             "LIMIT -1 OFFSET ?", (KEPT,)).fetchall()
+    expired = {row["id"] for row in old}
+    if old and run["outcome"] == "not run" and (base := _last_completed(connection)) and base["id"] in expired:
+        connection.execute("INSERT OR REPLACE INTO full_suite_base VALUES (1, ?, ?)",
+                           (base["sha"], json.dumps(sorted(_settled_red(base)))))
+    connection.executemany("DELETE FROM full_suite_comparisons WHERE id = ?", [(ident,) for ident in expired])
+    connection.executemany("DELETE FROM full_suite_runs WHERE id = ?", [(ident,) for ident in expired])
+    return [log for row in old for log in (row["log"], _confirmation_log(row["comparison"])) if log]
+
+
+def _confirmation_log(comparison):
+    return json.loads(comparison).get("confirmation_log") if comparison else None
 
 
 def list_runs(path):
@@ -242,7 +273,7 @@ class _database:
             self.connection = sqlite3.connect(self.path)
             self.connection.row_factory = sqlite3.Row
             with self.connection:
-                for schema in (SCHEMA, PENDING, PAGES, CONFIRMATION, COMPARISONS, GREEN):
+                for schema in (SCHEMA, PENDING, PAGES, CONFIRMATION, COMPARISONS, GREEN, BASE):
                     self.connection.execute(schema)
         except sqlite3.Error as error:
             raise StoreError(f"Project database error: {error}") from error

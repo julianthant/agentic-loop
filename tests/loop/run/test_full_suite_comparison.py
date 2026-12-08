@@ -107,12 +107,12 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.assertEqual(entry["rerun"], {"status": "not run", "error": "the rerun did not report this file"})
 
     def test_only_settled_failures_enter_the_next_comparison(self):
-        first = self.report({"flaky": "failure", "omitted": "failure", "fixed": "failure", "still": "failure"},
-                            targets=["fixed", "flaky", "omitted", "still"],
-                            retry={"flaky": None, "fixed": "failure", "still": "failure"})
+        first = self.report(dict.fromkeys(("flaky", "omitted", "fixed", "still", "recovered", "skipped"), "failure"),
+                            targets=["fixed", "flaky", "omitted", "recovered", "skipped", "still"],
+                            retry={"flaky": None, "fixed": "failure", "still": "failure", "recovered": None})
         self.run_until(1)
-        second = self.report({"flaky": "regression", "omitted": "regression", "fixed": None, "still": "failure"},
-                             targets=["flaky", "omitted"])
+        second = self.report({"flaky": "regression", "omitted": "regression", "fixed": None, "still": "failure",
+                              "recovered": None, "skipped": None}, targets=["flaky", "omitted"])
         diff = self.run_until(2)["comparison"]
         self.assertEqual(diff["base_sha"], first)
         self.assertEqual(diff["still_red"], [{"path": "still", "error": "failure"}])

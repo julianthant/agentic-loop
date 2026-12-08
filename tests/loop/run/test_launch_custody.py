@@ -125,7 +125,7 @@ class RecoveredLaunchTest(LandingCase):
         def plant(request, _operation):
             self.orcas["mac"].environment = "paired"
             self.store_worker_receipt(retry_id(request), "ctx_recovered", "term_recovered", host="paired")
-            self.orcas["mac"].workers.append({"dispatchId": "ctx_recovered", "terminal": "term_recovered", "state": "ready"})
+            self.remember_worker("ctx_recovered", "term_recovered")
 
         self.loop.local_host = "other"
         self.loop.machine = {**self.loop.machine, "accounts": {**self.loop.machine["accounts"], "local_host": "other"}}
@@ -201,6 +201,9 @@ class RecoveredLaunchTest(LandingCase):
         self.assertEqual((lease.session.account, lease.session.dispatch, lease.session.terminal),
                          (reserved, "ctx_receipt", "term_receipt"))
 
+    def remember_worker(self, dispatch, terminal):
+        self.orcas["mac"].workers.append({"dispatchId": dispatch, "terminal": terminal, "state": "ready"})
+
     def store_worker_receipt(self, request, dispatch, terminal, *, account="acct-mac", host=None, **outcome):
         self.orcas["mac"].request_receipts[(host, request)] = {
             "state": "completed", "method": "orchestration.workerStart",
@@ -217,7 +220,7 @@ class RecoveredLaunchTest(LandingCase):
             self.store_worker_receipt(original, "ctx_stopped", "term_stopped",
                                       state="outcome_unknown", turnStart="unobserved")
             self.store_worker_receipt(discovery_retry(original), "ctx_retry", "term_retry")
-            self.orcas["mac"].workers.append({"dispatchId": "ctx_retry", "terminal": "term_retry", "state": "ready"})
+            self.remember_worker("ctx_retry", "term_retry")
 
         seen = self.lose(plant)
         original = retry_id(seen["request"])

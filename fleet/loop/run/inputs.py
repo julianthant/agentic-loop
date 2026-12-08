@@ -103,10 +103,11 @@ class TicketInfo:
     branch: str
     status: str | None = None
     agent: str | None = None
+    gate: str | None = None
 
 
 def _line(body, name):
-    match = re.search(rf"^{name}:\s*(.+)$", body or "", re.MULTILINE | re.IGNORECASE)
+    match = re.search(rf"^{name}:[ \t]*(.+)$", body or "", re.MULTILINE | re.IGNORECASE)
     return match.group(1).strip().strip("`").strip() if match else None
 
 
@@ -152,8 +153,9 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
         agent_state=(card.get("stage") or {}).get("name"),
         type=(row.get("type") or {}).get("name"),
     )
+    gate = _line(row.get("body"), "Gate") or "none"
     info = TicketInfo(number, row.get("title") or "", kind, _branch(row.get("body")) or f"task/{number}",
-                      status, (card.get("agent") or {}).get("text"))
+                      status, (card.get("agent") or {}).get("text"), None if gate.casefold() == "none" else gate)
     return ticket, info
 
 

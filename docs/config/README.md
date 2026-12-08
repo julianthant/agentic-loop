@@ -57,14 +57,9 @@ and remove its checkout. The top tier is reserved for advice. Fable stays on Max
 
 ### Account usage
 
-WSL is a test host. Set `[hosts.wsl]` with `test_slots = 2` in the tracking machine's
-config to allow two concurrent coder reservations across the served projects. The cap
-defaults to zero. Restart tracking after changing it. Use `fleet test-slot take --host wsl`
-before running WSL checks and `fleet test-slot release` when they stop. When the slots are
-full, run the checks in CI.
-
-The [full-suite runner](../rounds.md#full-suite-runner) uses the same table: set
-`environment` to the paired Orca environment of the WSL host.
+Set `hosts.wsl.environment` to the paired Orca environment for the
+[full-suite runner](../rounds.md#full-suite-runner). Fleet logs a warning and ignores
+the retired `hosts.wsl.test_slots` setting when loading the config.
 
 Fleet reads `orca account list` on every configured host at each seat choice (`fleet start`,
 `restart`, `reroute`, `review`, `plan`, `handoff` and each loop check) and picks from that reading;

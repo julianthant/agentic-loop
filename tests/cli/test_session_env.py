@@ -39,6 +39,7 @@ class SessionEnvironmentTest(unittest.TestCase):
         self.bind("coder")
         brief = worker_brief(Project(REPO, ROOT, DB, "main", {}), info, restarted=False)
         self.assertIn("Run `fleet` commands directly", brief)
+        self.assertIn("Run task tests, typecheck and lint in GitHub task CI only.", brief)
         self.assertNotIn("<your Dispatch ID>", brief)
         lease = self.parsed("coder", ["lease", "update"], "lease", "update")
         self.assertEqual((lease.db, lease.issue, lease.role), (DB, 7, "coder"))

@@ -1,8 +1,5 @@
-"""Serialize WSL slot admission across the projects served by tracking."""
+"""Accept legacy test slot requests during the compatibility release."""
 
-from time import time
-
-from fleet.loop.decide import DEAD_AGE
 from fleet.store import LeaseNotFound, SessionMismatch, open_project
 
 from .leases import OWNER_FIELDS, require_text
@@ -16,15 +13,10 @@ def write_test_slot(tracking, repo, issue, body):
     owner = {key: body[key] for key in OWNER_FIELDS}
     for key, value in owner.items():
         require_text(value, key)
-    cutoff = time() - DEAD_AGE
-    with tracking.test_slot_lock:
-        holders = tracking.test_slots(expire_before=cutoff)["holders"] if action == "take" else []
-        capacity = len(holders) < tracking.test_slot_cap
-        try:
-            with open_project(tracking.project(repo).database) as store:
-                granted = store.change_test_slot(issue, action=action, owner=owner, capacity=capacity, cutoff=cutoff)
-        except LeaseNotFound as error:
-            raise APIError(404, "Unknown coder lease") from error
-        except SessionMismatch as error:
-            raise APIError(409, str(error)) from error
-    return {"granted": granted and (action == "release" or tracking.test_slot_cap > 0), "holders": holders}
+    try:
+        with open_project(tracking.project(repo).database) as store, store.owned_lease(issue, "coder", **owner):
+            return {"granted": action == "release", "holders": []}
+    except LeaseNotFound as error:
+        raise APIError(404, "Unknown coder lease") from error
+    except SessionMismatch as error:
+        raise APIError(409, str(error)) from error

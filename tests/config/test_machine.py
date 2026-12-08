@@ -166,9 +166,13 @@ seat = { sessions = { gemini = 2, claude = 1, gpt = 0 } }
 
     def test_legacy_wsl_test_slots_are_ignored_with_one_warning(self):
         for value in ("2", "-1", "true", '"2"'):
-            with self.subTest(value=value), self.assertLogs("fleet.config.machine", "WARNING") as log:
-                config = self.load(f'[hosts.wsl]\nenvironment = "Runner"\ntest_slots = {value}')
-                self.assertEqual(config["hosts"]["wsl"], {"environment": "Runner"})
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "config.toml"
+                path.write_text(f'[hosts.wsl]\nenvironment = "Runner"\ntest_slots = {value}')
+                with self.assertLogs("fleet.config.machine", "WARNING") as log:
+                    for _ in range(2):
+                        config = load_machine({"FLEET_CONFIG_DIR": folder})
+                        self.assertEqual(config["hosts"]["wsl"], {"environment": "Runner"})
                 self.assertEqual(len(log.output), 1)
                 self.assertIn("Ignoring hosts.wsl.test_slots", log.output[0])
 

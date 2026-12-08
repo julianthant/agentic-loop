@@ -57,9 +57,9 @@ class RoundPayloadTest(TestCase):
                              session=LeaseSession("next", "terminal-2", "local", "", "codex/model/high", "normal"))
             store.open_question("msg", "next")
             store.settle_hold(7, store.begin_link(7, "msg"), True)
-        asked = expected | {"asking": True, "hold": "question"}
+        asked = expected | {"blocked": None, "asking": True, "hold": "question"}
         self.assertEqual(rounds("team/project"), [asked, asked])
         with open_project(tracking.project("team/project").database) as store:
             store.question_delivered("msg", "next")
-        answered = expected | {"hold": "question"}
+        answered = asked | {"asking": False}
         self.assertEqual(rounds("team/project"), [answered, answered])

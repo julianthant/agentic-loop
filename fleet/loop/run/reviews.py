@@ -238,14 +238,14 @@ def settle_verdicts(loop, project, leases, states, pending, fresh_reviews, seats
 
 def advance_unleased(loop, project, state, watch_ci, dispatch, seats):
     outcome = rounds.reconcile_round(loop, project, state, watch_ci)
-    if dispatch is None or outcome != "none":
+    if dispatch is None or outcome not in ("none", "conflict"):
         return
     # Other tickets can finish reading while this check still assigns seats.
     with loop._seat_lock:
         if loop._seats is not seats:
             return
         with open_project(project.database) as store:
-            if not store.match_unleased_round(state):
+            if outcome == "none" and not store.match_unleased_round(state):
                 return
         return dispatch()
 

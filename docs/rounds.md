@@ -31,9 +31,7 @@ without dispatching a run. A failed run is named in the refusal, subject to the
 [PR metadata recheck](#same-head-pr-metadata-recheck). A FIX verdict still
 requires a new head.
 
-The loop reads task CI for that SHA and branch. A head with no task CI run that
-conflicts with the base branch returns to a coder with the base and conflicting
-paths. Red CI returns to a coder on the same tier
+The loop reads task CI for that SHA and branch. Red CI returns to a coder on the same tier
 in the same worktree and includes the progress note and failed job errors in
 the brief. Three red rounds on the tier put the ticket on the decision list.
 Other completed runs that cannot clear CI, such as a cancelled run, put the
@@ -148,8 +146,7 @@ decision, also while a reviewer lease exists, and keeps the reviewer's custody.
 ## Landing and cleanup
 
 After PUSH, the loop verifies the reviewed remote head and merges the current
-base in the ticket worktree. Untracked `.DS_Store` files are removed when they
-would block a landing step. A clean merge carries the verdict. A conflict starts
+base in the ticket worktree. A clean merge carries the verdict. A conflict starts
 one landing coder with the pinned base, conflicting paths and saved progress.
 The coder fixes and pushes the branch, then hands it back with `fleet done`.
 The loop compares the two ranges and the resulting tree outside the project's

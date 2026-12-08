@@ -22,6 +22,7 @@ FIX_LIMIT = 3
 IDLE_ROUND_SECONDS = 15 * 60
 METADATA_CHECK = "PR metadata"
 RESUME = "resume_blocked"
+BASE_CONFLICT = "base conflict: waiting for a coder"
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry", RESUME})
 
 
@@ -95,6 +96,10 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                 pending.append(state)
             if gate_hold:
                 condition = "landing-gate"
+        elif conflicted(state):
+            reason = None
+            if issue not in leased and not ticket.open_blockers:
+                planned.append(Action("ci_retry", issue, "coder", state.ci_rounds, state.tier))
         elif state.state in ("ci_failed", "landing_retry") and not reason:
             landing_retry = state.state == "landing_retry"
             if state.ci_rounds >= ROUND_LIMIT:
@@ -124,6 +129,10 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             flags.append({"repository": state.repository, "issue": issue, "tier": state.tier,
                           "condition": condition, "at": state.updated_at, "reason": reason})
     return pending, planned, flags
+
+
+def conflicted(state):
+    return state.state == "ci_failed" and state.blocked == BASE_CONFLICT
 
 
 def dead_reviewer(state, leases, now, answered=False):
@@ -249,11 +258,11 @@ def route_conflict(loop, project, state):
     base = landing.base_head(project)
     git.fetch_base(base)
     _, paths = git.merge_tree(state.head_sha, base)
-    if not paths:
+    if state.blocked or not paths:
         return state
     notes = "\n".join((f"Merge base {base} into the task branch and resolve:", *paths))
     with open_project(project.database) as store:
-        if store.settle_round_ci(state, "ci_failed", notes=notes):
+        if store.settle_round_ci(state, "ci_failed", notes=notes, blocked=BASE_CONFLICT):
             return store.ticket_round(*state.key)
 
 
@@ -266,7 +275,7 @@ def reconcile_round(loop, project, state, watch_ci):
                 except (GitHubError, OrcaError, StoreError, TrackingError) as error:
                     loop.log(f"fleet loop: #{state.issue} CI: {error}")
             if state is None or state.state not in PUBLISHING:
-                return
+                return "conflict" if state and conflicted(state) else None
             fresh = loop.tracking.fresh_issue(*state.key)
             ticket, _ = read_ticket(fresh, loop.machine["tiers"])
             if ticket.open and not held_or_nonwork(ticket):

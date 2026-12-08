@@ -182,23 +182,31 @@ def local_changes(git):
     return git.checked("status", "--porcelain", "--ignore-submodules=none")
 
 
+def ticket_checkout(git):
+    code, root = git.run("rev-parse", "--show-toplevel")
+    if code:
+        return False
+    root = root.strip()
+    same_root = Path(root).resolve() == Path(git.path).resolve() if git.local else root == git.path
+    code, ref = git.run("symbolic-ref", "HEAD")
+    return same_root and not code and ref.strip() == f"refs/heads/{git.branch}"
+
+
 def remove_finder_files(git):
-    git.checked("clean", "--force", "--quiet", "--", ":(top,glob)**/.DS_Store")
+    if ticket_checkout(git):
+        git.checked("clean", "--force", "--quiet", "--", ":(top,glob)**/.DS_Store")
 
 
 def prepare_push(git, reviewed, base):
     if not local_changes(git):
         return git.prepare(reviewed, base)
-    root = git.checked("rev-parse", "--show-toplevel")
-    same_root = Path(root).resolve() == Path(git.path).resolve() if git.local else root == git.path
-    if not same_root or git.checked("symbolic-ref", "HEAD") != f"refs/heads/{git.branch}":
+    if not ticket_checkout(git):
         raise LandingWait("landing worktree does not match the ticket branch")
-    if git.checked("rev-parse", "HEAD") != reviewed:
-        raise LandingWait("landing worktree moved before conflict routing")
-    git.fetch_base(base)
-    _, paths = git.merge_tree(reviewed, base)
-    if paths:
-        return None, paths
+    if git.checked("rev-parse", "HEAD") == reviewed:
+        git.fetch_base(base)
+        _, paths = git.merge_tree(reviewed, base)
+        if paths:
+            return None, paths
     remove_finder_files(git)
     if local_changes(git):
         raise LandingWait("landing worktree has local changes")

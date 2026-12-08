@@ -24,7 +24,7 @@ class Board(FakeGh):
         super().__init__()
         self.created, self.states, self.labels, self.repository_labels = [], {}, {}, set()
         self.drop_labels = self.lose_create = self.lose_comment = self.carded = False
-        self.older, self.foreign, self.close_after_read = {}, {}, set()
+        self.older, self.foreign, self.close_after_read, self.unlabelled = {}, {}, set(), {}
 
     def __call__(self, args, payload):
         if args[1] == "graphql":
@@ -34,6 +34,8 @@ class Board(FakeGh):
         if len(body.get("body") or "") > 65536:
             return self.reply(1, {"message": "body is too long"})
         if path.endswith("/comments"):
+            if "comment" in self.fail:
+                return self.reply(1, {"message": "comment refused"})
             reply = super().__call__(args, payload)
             lost, self.lose_comment = self.lose_comment, False
             return self.reply(1, {"message": "reply lost"}) if lost else reply
@@ -61,11 +63,17 @@ class Board(FakeGh):
         return self.reply(0, {"number": number, "node_id": f"I{number}", "html_url": f"https://example.test/{number}",
                               "labels": [{"name": name} for name in self.labels.get(number, ["auto-filed"])]})
 
+    def remove_label(self, number):
+        self.unlabelled[number], self.labels[number] = self.labels[number], []
+
     def graphql(self, name, variables):
-        if name == "OpenIssues":
+        if name == "FiledIssues":
             nodes = [{"number": row["number"], "body": row["body"], "viewerDidAuthor": True,
-                      "labels": {"nodes": [{"name": label} for label in self.labels[row["number"]]]}}
-                     for row in self.created if self.states.get(row["number"], "open") == "open"]
+                      "state": self.states.get(row["number"], "open").upper(),
+                      "labels": {"nodes": [{"name": label} for label in self.labels[row["number"]]]},
+                      "timelineItems": {"nodes": [{"label": {"name": label}}
+                                                  for label in self.unlabelled.get(row["number"], [])]}}
+                     for row in self.created]
             return {"repository": {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}}}
         if name == "Receipt":
             number = variables["number"]

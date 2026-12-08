@@ -28,11 +28,14 @@ query Cards($issue: ID!) {
   node(id: $issue) { ... on Issue { projectItems(first: 50) { nodes { id project { id } } } } }
 }
 """
-OPEN_ISSUES = """
-query OpenIssues($owner: String!, $name: String!, $after: String) {
+FILED_ISSUES = """
+query FiledIssues($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
-    issues(first: 100, after: $after, states: OPEN) {
-      nodes { number body viewerDidAuthor labels(first: 100) { nodes { name } } }
+    issues(first: 100, after: $after) {
+      nodes {
+        number state body viewerDidAuthor labels(first: 100) { nodes { name } }
+        timelineItems(last: 100, itemTypes: [UNLABELED_EVENT]) { nodes { ... on UnlabeledEvent { label { name } } } }
+      }
       pageInfo { hasNextPage endCursor }
     }
   }
@@ -181,12 +184,14 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
     return {"number": issue["number"], "url": issue["url"]}
 
 
-def open_issues(github, repo):
+def filed_issues(github, repo):
     owner, name = repo.split("/")
     rows, after = [], None
     while True:
-        page = github.graphql(OPEN_ISSUES, {"owner": owner, "name": name, "after": after})["repository"]["issues"]
-        rows += [node | {"labels": node["labels"]["nodes"]} for node in page["nodes"]]
+        page = github.graphql(FILED_ISSUES, {"owner": owner, "name": name, "after": after})["repository"]["issues"]
+        rows += [node | {"labels": node["labels"]["nodes"],
+                         "unlabelled": {event["label"]["name"] for event in node["timelineItems"]["nodes"]}}
+                 for node in page["nodes"]]
         if not page["pageInfo"]["hasNextPage"]:
             return rows
         after = page["pageInfo"]["endCursor"]

@@ -4,7 +4,7 @@ from uuid import uuid4
 from fleet.github.checkout import git
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.tickets import (
-    TicketFailed, TicketRefused, create_ticket, issue_receipt, open_issues, parse,
+    TicketFailed, TicketRefused, create_ticket, filed_issues, issue_receipt, parse,
 )
 from fleet.loop.run import filing_text as text
 from fleet.loop.run.inputs import TrackingError
@@ -160,16 +160,29 @@ class _Filing:
         intents = {key: known[key] for key in map(text.key, entries) if key in known and known[key]["issue"] is None}
         if not intents:
             return
-        for row in open_issues(self.github, self.repo):
+        for row in filed_issues(self.github, self.repo):
             body = row.get("body") or ""
             origin = ORIGIN.search(body)
             if not row["viewerDidAuthor"] or not origin:
                 continue
             mine = [(key, bug["path"]) for key, bug in intents.items()
                     if (bug["origin"], bug["identity"]) == origin.groups()]
-            if mine:
-                stage = "labelled" if _labelled(row) else "created"
-                save_bug(self.database, row["number"], mine, stage=stage, origin=origin[1], identity=origin[2])
+            if not mine:
+                continue
+            if row["state"] != "OPEN":
+                self._concede(row["number"], mine, origin[1])
+                continue
+            stage = "labelled" if _labelled(row) or LABEL in row["unlabelled"] else "created"
+            save_bug(self.database, row["number"], mine, stage=stage, origin=origin[1], identity=origin[2])
+
+    def _concede(self, issue, keys, origin):
+        if origin == self.run["id"]:
+            for key, _ in keys:
+                mark_filed(self.database, origin, f"closed:{key}")
+                self.done.add(f"closed:{key}")
+            self.loop.log(f"fleet loop: {self.repo}: #{issue} was closed before its create reply was read; "
+                          f"no second Bug is filed for run {origin}")
+        forget_intent(self.database, keys)
 
     def _owned(self, issue, origin, identity, stage):
         receipt = issue_receipt(self.github, self.repo, issue)
@@ -184,6 +197,7 @@ class _Filing:
         if not entries:
             return
         self._recover(entries)
+        entries = [entry for entry in entries if f"closed:{text.key(entry)}" not in self.done]
         known = self._known()
         for issue in {bug["issue"] for bug in map(known.get, map(text.key, entries)) if bug and bug["stage"] == "complete"}:
             self._confirm(issue)

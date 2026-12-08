@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { readRunner } from './health.ts'
 import { apply, emptyStore, type Store } from './model.ts'
 import type { ProjectInfo } from './panels.ts'
 
@@ -16,7 +17,6 @@ const get = async (path: string) => {
 }
 const sampleData = (body: unknown) => (body as { data?: unknown }).data
 
-// One read per source fills the page; the stream then changes it, so nothing needs a reload.
 export function useFeed(): Feed {
   const [feed, setFeed] = useState<Omit<Feed, 'check'>>({ projects: [], info: {}, store: emptyStore, live: false, error: null, errors: {} })
   useEffect(() => {
@@ -36,6 +36,14 @@ export function useFeed(): Feed {
         fail(key, e)
       }
     }
+    const runner = async (repo: string) => {
+      try {
+        const report = await readRunner(get, repo)
+        if (!closed) patch('runner', repo, report)
+      } catch (e) {
+        fail('runner', e)
+      }
+    }
     let repos: string[] = []
     const load = async () => {
       try {
@@ -48,6 +56,7 @@ export function useFeed(): Feed {
           const q = encodeURIComponent(repo)
           for (const name of ['issues', 'milestones', 'runs']) jobs.push(read(name, `${name}?repo=${q}`, name, repo, true))
           jobs.push(read('custody', `custody?repo=${q}`, 'custody', repo, false))
+          jobs.push(runner(repo))
           jobs.push(read('events', `events?repo=${q}&limit=100`, 'events', repo, false))
         }
         await Promise.all(jobs)
@@ -55,7 +64,10 @@ export function useFeed(): Feed {
         if (!closed) setFeed((last) => ({ ...last, error: message(e) }))
       }
     }
-    const poll = setInterval(() => repos.forEach((repo) => void read('custody', `custody?repo=${encodeURIComponent(repo)}`, 'custody', repo, false)), 30_000)
+    const poll = setInterval(() => repos.forEach((repo) => {
+      void read('custody', `custody?repo=${encodeURIComponent(repo)}`, 'custody', repo, false)
+      void runner(repo)
+    }), 30_000)
     const stream = new EventSource('/api/events')
     stream.onopen = () => setFeed((last) => ({ ...last, live: true }))
     stream.onerror = () => setFeed((last) => ({ ...last, live: false }))
@@ -72,7 +84,6 @@ export function useFeed(): Feed {
       stream.close()
     }
   }, [])
-  // The reply is the pending request; the stream then delivers the finished check.
   const check = useCallback(async (kind: 'loop') => {
     try {
       const reply = await fetch(`/api/${kind}/check`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })

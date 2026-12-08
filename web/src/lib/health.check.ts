@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict'
+import { healthOf, readRunner, type RunnerReport, type SuiteRun } from './health.ts'
+import { apply, emptyStore } from './model.ts'
+
+const sha = 'a'.repeat(40)
+const run = (o: Partial<SuiteRun> = {}): SuiteRun => ({ sha, started_at: 100, duration: 60, outcome: 'pass', reason: null, red: [], ...o })
+const report = (o: Partial<RunnerReport> = {}): RunnerReport => ({ pending: null, run: run(), tickets: [], breaker: null, ...o })
+const red = [{ path: 'a.test.ts', error: 'boom' }, { path: 'b.test.ts', error: 'bang' }]
+
+assert.equal(healthOf(undefined, 220), null)
+assert.equal(healthOf(report({ run: null }), 220), null)
+
+assert.deepEqual(healthOf(report(), 220), { state: 'pass', sha, when: 'finished 60s ago', reason: null, red: null, tickets: [], breaker: null })
+
+const failed = healthOf(report({ run: run({ outcome: 'fail', red }), tickets: [7, 9] }), 220)!
+assert.deepEqual([failed.state, failed.red, failed.tickets], ['fail', 2, [7, 9]])
+const unfiled = healthOf(report({ run: run({ outcome: 'fail', red }) }), 220)!
+assert.deepEqual([unfiled.red, unfiled.tickets], [2, []])
+
+const skipped = healthOf(report({ run: run({ outcome: 'not run', reason: 'the runner checkout is dirty' }), tickets: [7] }), 220)!
+assert.deepEqual([skipped.state, skipped.reason, skipped.red, skipped.tickets], ['not run', 'the runner checkout is dirty', null, []])
+
+const next = 'b'.repeat(40)
+const pending = { sha: next, started_at: 190 }
+const running = healthOf(report({ pending, run: run({ outcome: 'fail', red }) }), 220)!
+assert.deepEqual([running.state, running.sha, running.when, running.red], ['running', next, 'started 30s ago', null])
+assert.equal(healthOf(report({ pending, run: null }), 220)!.state, 'running')
+
+assert.equal(healthOf(report({ breaker: { reason: '12 files newly red' } }), 220)!.breaker, '12 files newly red')
+const tripped = healthOf(report({ run: null, breaker: { reason: 'host down' } }), 220)!
+assert.deepEqual([tripped.state, tripped.sha, tripped.breaker], [null, null, 'host down'])
+
+const asked: string[] = []
+const replies: Record<string, unknown> = {
+  'runner?repo=team%2Fproject&state=1': { pending: null, last_sha: sha },
+  [`runner?repo=team%2Fproject&sha=${sha}`]: { runs: [run(), run({ outcome: 'fail' })] },
+}
+const read = await readRunner(async (path) => (asked.push(path), replies[path]), 'team/project')
+assert.deepEqual(read, report())
+assert.equal(asked.length, 2)
+const none = await readRunner(async () => ({ pending: null, last_sha: null }), 'team/project')
+assert.equal(healthOf(none, 220), null)
+
+assert.deepEqual(apply(emptyStore, 'runner', 'team/project', read).runner['team/project'], read)

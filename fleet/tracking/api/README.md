@@ -34,7 +34,7 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/artifact?repo=…&number=…` | The artifact's zip (`application/zip`, at most 512 MiB, read within 100 seconds) for the artifact ID; 404 for an unknown or expired one and 504 when the read runs out of time |
 | `/api/heads?repo=…` | Branch head sample keyed by branch name |
 | `/api/leases?repo=…` | Lease rows with session (dispatch, terminal, host, account, route, tier), stage, age and restart count. Optionally filter by `number` |
-| `/api/status` | GitHub budgets, next poll time by project and source ages, staleness and errors, and `code` (`started`, `head`, `stale`) with `stale_code: true` when the checkout moved past the commit serve started from |
+| `/api/status` | GitHub budgets, next poll time by project and source ages, staleness and errors, and `code` (`started`, `head`, `stale`) with `stale_code: true` when the checkout moved past the commit serve started from. A managed restart includes a `restart` receipt with its target commit, outcome and any startup error |
 | `/api/loop` | Loop check request and latest result, plus `code` and `stale_code` for the commit the loop started from. A launchd-started serve that is stale and idle exits so launchd restarts it |
 | `/api/accounts` | The last usage reading a pick took: per-account windows, Orca `observed_at`, Fleet's verdict and `last_checked_at` |
 | `/api/events` | Server-sent change events |

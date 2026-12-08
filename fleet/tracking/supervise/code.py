@@ -7,10 +7,10 @@ from time import time
 
 from fleet.github.checkout import git
 from fleet.tracking.api import Tracking
+from fleet.tracking.api.http import APIError, parse_target
 
 CODE_ROOT = Path(__file__).resolve().parents[3]
 LOOP_CODE = "loop_code"
-STREAM_ROUTE = "/api/events"
 
 
 def checkout_head(root):
@@ -34,6 +34,16 @@ def record_loop_start(accounts, root, started):
     accounts.record_check(LOOP_CODE, {"checked_at": time(), "commit": started, "root": str(root)})
 
 
+def is_event_stream(method, target):
+    if method != "GET":
+        return False
+    try:
+        route, repo, params = parse_target(target)
+    except APIError:
+        return False
+    return route == "events" and repo is None and not params
+
+
 class InFlight:
     def __init__(self):
         self._cond = Condition()
@@ -46,10 +56,12 @@ class InFlight:
         with self._cond:
             return self._count == 0
 
-    def close_if_idle(self):
+    def close_if_idle(self, before_close):
         with self._cond:
             if self._count or self._closed:
-                return self._closed
+                return False
+            if not before_close():
+                return False
             self._closed = True
             return True
 
@@ -58,8 +70,8 @@ class InFlight:
             return self._cond.wait_for(lambda: self._count == 0 and self._refusing == 0, timeout)
 
     @contextmanager
-    def request(self, target):
-        counted = target != STREAM_ROUTE
+    def request(self, target, *, method="GET"):
+        counted = not is_event_stream(method, target)
         with self._cond:
             admitted = not self._closed
             if not admitted:
@@ -91,24 +103,25 @@ class InFlight:
 
         class Counted(base):
             def do_GET(self):
-                with flight.request(self.path) as admitted:
+                with flight.request(self.path, method=self.command) as admitted:
                     super().do_GET() if admitted else refuse(self)
 
             def do_POST(self):
-                with flight.request(self.path) as admitted:
+                with flight.request(self.path, method=self.command) as admitted:
                     super().do_POST() if admitted else refuse(self)
 
         server.RequestHandlerClass = Counted
 
 
 class CodeTracking(Tracking):
-    def __init__(self, *args, root, started, **kwargs):
+    def __init__(self, *args, root, started, restart=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.code_root, self.code_started = root, started
+        self.code_root, self.code_started, self.restart = root, started, restart
 
     def status(self, **kwargs):
         code = report(self.code_started, self.code_root)
-        return super().status(**kwargs) | {"code": code, "stale_code": code["stale"]}
+        status = super().status(**kwargs) if self.poller is not None else {"sources": {}}
+        return status | {"code": code, "stale_code": code["stale"], "restart": self.restart}
 
     def check_state(self, kind):
         state = super().check_state(kind)
@@ -126,9 +139,27 @@ def stale_loop_notice(root, started, log=print):
     return stale
 
 
-def exit_when_stale(root, started, flight, stop_server, *, launchd):
+def restart_record(accounts, target):
+    return accounts.check_state(f"serve_restart:{target}")["result"]
+
+
+def record_restart(accounts, target, outcome, *, error=None):
+    record = {"checked_at": time(), "target": target, "outcome": outcome, "error": error}
+    return accounts.record_check(f"serve_restart:{target}", record)["result"]
+
+
+def exit_when_stale(root, started, flight, stop_server, *, launchd, accounts):
+    def remember(target):
+        if restart_record(accounts, target) is not None:
+            return False
+        record_restart(accounts, target, "exiting")
+        return True
+
     def step():
-        if launchd and flight.idle and report(started, root)["stale"] and flight.close_if_idle():
+        if not launchd or not flight.idle:
+            return
+        code = report(started, root)
+        if code["stale"] and flight.close_if_idle(lambda: remember(code["head"])):
             print("fleet serve: code changed under this process and it is idle; exiting for launchd to restart it",
                   file=sys.stderr)
             stop_server()

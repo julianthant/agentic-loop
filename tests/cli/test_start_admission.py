@@ -7,7 +7,7 @@ from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 from fleet.tracking.api import Project, Tracking
 from tests.cli import test_controls as controls
-from tests.loop.run.test_actions import WITH_A_CODER, WITH_THE_LOOP, seed_round, start_events
+from tests.loop.run.test_actions import WITH_THE_LOOP, seed_round, start_events
 
 REPO, SOL = controls.REPO, controls.SOL
 

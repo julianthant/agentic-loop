@@ -6,6 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from fleet.github.client import GitHub, GitHubError
+from fleet.github.landing import LandingPulls
 from tests.github.fake import FakeGh
 
 
@@ -34,6 +35,21 @@ class GitHubClientTest(TestCase):
         with patch("fleet.github.client.subprocess.run", side_effect=OSError("no gh")):
             with self.assertRaisesRegex(GitHubError, "gh did not finish"):
                 GitHub().comment("team/project", 7, "Hello")
+
+    def test_landing_checks_branch_protection_and_rulesets(self):
+        pulls = LandingPulls("team/project", "task/change", "release/main")
+        classic = {"baseRef": {"branchProtectionRule": {
+            "requiresStatusChecks": True, "requiredStatusCheckContexts": ["PR metadata"]}}}
+        with patch("fleet.github.landing.gh", return_value=SimpleNamespace(returncode=0,
+                                                                          stdout=b"PR metadata\nchecks\n")) as cli:
+            self.assertTrue(pulls.requires_check("PR metadata", classic))
+            cli.assert_not_called()
+            self.assertTrue(pulls.requires_check("PR metadata", {}))
+            self.assertIn("repos/team/project/rules/branches/release%2Fmain", cli.call_args.args[0])
+            self.assertFalse(pulls.requires_check("other", {}))
+            cli.return_value.returncode = 1
+            with self.assertRaisesRegex(GitHubError, "base branch rules unavailable"):
+                pulls.requires_check("PR metadata", {})
 
 
 def project(root):

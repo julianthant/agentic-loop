@@ -246,6 +246,8 @@ class StuckRoundTest(LandingCase):
         self.pr = None
         self.check()
         self.assertNotEqual(self.ticket().state, "ci_pending")
+        self.assertEqual(self.leases(), [])
+        self.assertIsNone(saved_intent(self.accounts, rounds.request_key(self.ticket())))
 
     def test_a_saved_reservation_and_a_failed_preparation_starts_no_conflict_round_when_the_pull_request_closes(self):
         self.queue_conflict()
@@ -263,7 +265,7 @@ class StuckRoundTest(LandingCase):
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_pending", 2))
         self.assertIsNone(saved_intent(self.accounts, rounds.request_key(self.ticket())))
 
-    def test_a_reservation_saved_before_acceptance_starts_no_conflict_round_when_the_pull_request_changes_base(self):
+    def test_a_reservation_saved_before_acceptance_stays_in_custody_when_the_pull_request_changes_base(self):
         self.queue_conflict()
 
         def stop_before_accept(*, before_start, **fields):
@@ -281,8 +283,9 @@ class StuckRoundTest(LandingCase):
         self.check()
         self.assertEqual(len(self.starts()), started)
         self.assertEqual(self.leases(), [])
-        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_pending", 2))
-        self.assertIsNone(saved_intent(self.accounts, rounds.request_key(self.ticket())))
+        self.assertNotEqual(self.ticket().state, "ci_pending")
+        self.assertEqual(self.ticket().ci_rounds, 2)
+        self.assertIs(saved_intent(self.accounts, rounds.request_key(self.ticket()))["prepare_base"], False)
 
     def test_a_base_that_moves_during_the_fetch_is_previewed_at_its_current_head(self):
         self.queue_conflict()

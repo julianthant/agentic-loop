@@ -12,6 +12,7 @@ SAFE_STATES = frozenset({
     "skipped: mail state could not be confirmed",
     "skipped: operator mail is pending or could not be checked",
     "skipped: operator question is pending",
+    "skipped: predecessor exit could not be confirmed",
     "skipped: worker is live or its exit is unconfirmed",
     "waiting: host down",
     "waiting: mid-merge",

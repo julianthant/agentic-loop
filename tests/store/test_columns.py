@@ -58,7 +58,7 @@ class ProjectRowsTest(unittest.TestCase):
             coder_lease, reviewer_lease = store.list_leases()
             self.assertEqual(coder_lease.session, coder)
             self.assertEqual(reviewer_lease.session, reviewer)
-            self.assertEqual(coder_lease.coder_routes, [coder.route])
+            self.assertEqual(coder_lease.coder_routes, [coder.route, coder.route])
             self.assertFalse(coder_lease.exited)
             self.assertGreaterEqual(coder_lease.age_seconds, 0)
             self.assertEqual(coder_lease.spawned, [

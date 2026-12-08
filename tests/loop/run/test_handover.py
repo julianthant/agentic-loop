@@ -191,7 +191,7 @@ class HandoverTest(AskerCase):
         with patch.object(questions, "_claim", claim_then_journal):
             self.assertEqual(self.admit(self.first), (None, []))
 
-    def test_a_parked_project_does_not_hold_an_old_terminal_question_for_another_project(self):
+    def test_a_parked_project_does_not_hold_superseding_another_projects_old_terminal_question(self):
         other = self.other()
         with open_project(other.database) as store, store.question_admission():
             store._connection.execute("DELETE FROM question_seats")
@@ -201,10 +201,11 @@ class HandoverTest(AskerCase):
         with ThreadPoolExecutor(2) as executor:
             executor.submit(mail_job(self.orca, self.accounts.path, self.logs.append, projects))
             self.assertTrue(parked.wait(5))
-            self.assertTrue(until(lambda: self.other_questions(other) == {"msg_o": "ctx_other"}))
+            self.assertTrue(until(lambda: any(line.endswith("mail msg_o: superseded") for line in self.logs)))
             wake = executor.submit(admit, self.orca, self.accounts.path, self.logs.append, projects, other,
                                    self.other_lease(other), lambda current: "ran")
-            self.assertIsNone(wake.result(timeout=5))
+            self.assertEqual(wake.result(timeout=5), "ran")
+            self.assertEqual(self.other_questions(other), {})
             release.set()
 
     def test_a_parked_project_does_not_hold_another_projects_late_answer(self):

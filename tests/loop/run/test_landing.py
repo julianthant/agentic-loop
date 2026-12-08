@@ -110,6 +110,45 @@ class LandingCase(ReviewCase):
 
 
 class LandingTest(LandingCase):
+    def test_gate_holds_landing_until_a_trusted_ruling_clears_the_reviewed_head(self):
+        row = self.tracking.rows[0]
+        row["body"] += "\nGate: `copy proof`\n"
+        row["comments"] = [
+            {"author_association": "NONE", "body": f"Ruling: gate cleared for {self.reviewed}."},
+            {"author_association": "OWNER", "body": f"Ruling: copy proof gate **cleared** for {self.base}."},
+            {"author_association": "OWNER", "body": f"Ruling: gate cleared for {self.reviewed} is premature."},
+            {"author_association": "OWNER", "body": f"Ruling: gate not cleared for {self.reviewed}."},
+        ]
+        self.approve()
+        self.assertEqual(self.ticket().state, "push")
+        self.assertEqual(self.remote_sha(), self.reviewed)
+        self.assertIsNone(self.pr)
+        self.assertIn("gate pending: copy proof", [item["reason"] for item in self.check()["decisions"]])
+
+        row["comments"].append({"author_association": "OWNER",
+                                "body": f"Ruling: copy proof gate **cleared** for {self.reviewed}."})
+        for _ in range(3):
+            self.check()
+        head = self.remote_sha()
+        self.assertNotEqual(head, self.reviewed)
+        self.runs(run(head, conclusion="success", number=102))
+        result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
+        with patch("fleet.github.landing.gh", return_value=result) as gh:
+            self.check()
+            self.assertIn("gate pending: copy proof", [item["reason"] for item in self.check()["decisions"]])
+            gh.assert_not_called()
+
+            row["comments"].append({"author_association": "OWNER",
+                                    "body": f"Ruling: the cleared copy-proof gate carries to landing head {head[:10]}."})
+            self.check()
+            self.assertEqual([call.args[0][1] for call in gh.call_args_list], ["checks", "ready", "merge"])
+
+    def test_explicit_no_gate_allows_landing(self):
+        self.tracking.rows[0]["body"] += "\nGate: `NONE`\n"
+        self.approve()
+        self.assertEqual(self.ticket().state, "landing")
+        self.assertTrue(self.pr["isDraft"])
+
     def test_clean_merge_carries_review_without_a_coder_and_opens_one_draft(self):
         self.approve()
         merged_head = self.remote_sha()

@@ -150,7 +150,7 @@ def _supersede(store, log, journal, pending, retired):
     decisions = {row.message_id for row in pending}
     candidates.update((message["id"], sender_of(message)) for message in journal
                       if message.get("type") in QUESTION_TYPES and message["id"] not in decisions)
-    superseded = store.supersede(retired(candidates))
+    superseded = store.supersede(retired(candidates)) if candidates else set()
     for question in superseded:
         log(f"fleet loop: mail {question}: superseded")
     return superseded

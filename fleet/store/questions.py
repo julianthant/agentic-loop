@@ -263,7 +263,7 @@ class QuestionLeases(Releases):
         rows = self._connection.execute(
             """SELECT id, answer FROM questions WHERE issue = ? AND role = ?
                AND (answer IS NOT NULL OR dispatch = ? AND (id NOT LIKE ? OR asked_at > ?))""",
-            (lease.issue, lease.role, lease.session.dispatch, PROVISIONAL, self._clock() - PROVISIONAL_SECONDS))
+            (lease.issue, lease.role, lease.session.dispatch, PROVISIONAL, self._clock() - PROVISIONAL_SECONDS)).fetchall()
         return ({row["id"] for row in rows if row["answer"] is not None},
                 {row["id"] for row in rows if row["answer"] is None})
 

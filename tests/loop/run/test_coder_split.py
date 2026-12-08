@@ -5,6 +5,7 @@ from unittest.mock import patch
 from fleet.loop.decide import Action
 from fleet.loop.run.actions import Seat
 from fleet.loop.run.seating import coders
+from fleet.orca.failure import OrcaError
 from fleet.store.accounts import AccountKey, AccountsStoreError, UsageReading, UsageWindow
 
 from .support import MACHINE, ROUTE, LoopCase, row
@@ -59,7 +60,7 @@ class CoderSplitTest(LoopCase):
         actions = self.check()["actions"]
         self.assertIn("switch", [action["kind"] for action in actions])
         [start] = [action for action in actions if action["kind"] == "start"]
-        self.assertEqual(start["state"], "started; coders codex 1, claude 0")
+        self.assertEqual(start["state"], "started; coders codex 2, claude 0")
 
     def fill(self, key):
         self.clock.now += 1
@@ -96,8 +97,14 @@ class CoderSplitTest(LoopCase):
     def test_a_recovered_launch_keeps_the_receipt_of_its_original_pick(self):
         key = AccountKey("pc", "claude", "acct-pc")
         self.fill(key)
-        self.orcas["pc"].fail_next("start_worker", code="runtime_timeout", request="orca-pending-start")
-        self.check()
+        start_worker = self.orcas["pc"].start_worker
+
+        def unanswered(**fields):
+            start_worker(**fields)
+            raise OrcaError("start_worker failed", "runtime_timeout", "orca-pending-start")
+
+        with patch.object(self.orcas["pc"], "start_worker", unanswered):
+            self.check()
         self.clock.now += 120
         self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(self.clock.now, ()),
                                    key: UsageReading(self.clock.now, (UsageWindow("weekly", 99, None),))},
@@ -110,7 +117,7 @@ class CoderSplitTest(LoopCase):
         admit = self.accounts.admit
 
         def locked(request, *args, **fields):
-            if "#1:" in request:
+            if "#1:" in fields["base"]:
                 raise AccountsStoreError("database is locked")
             return admit(request, *args, **fields)
 

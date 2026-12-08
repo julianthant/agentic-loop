@@ -182,9 +182,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         prompt = goal_first_brief(brief) if goal_first else brief
     intent = {"run": run, "host": seat.host, "account": seat.account, "route": seat.route, "tier": seat.tier,
               "orca_account": account, **({"operation": operation, "brief": prompt} if goal_first else {}),
+              **({"same_model_fallback": True} if seat.same_model_fallback else {}),
               **({"receipt": seat.receipt} if seat.receipt else {})}
-    if seat.same_model_fallback:
-        intent["same_model_fallback"] = True
 
     reserved_here, fresh, base = False, False, None
 

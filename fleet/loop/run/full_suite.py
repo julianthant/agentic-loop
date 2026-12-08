@@ -10,6 +10,7 @@ from fleet.config.project import ConfigError, load_project
 from fleet.loop.run.filing import file_bugs
 from fleet.loop.run.inputs import TrackingError
 from fleet.orca import Orca, OrcaError
+from fleet.store.run_breaker import awaiting_admission
 from fleet.tracking.supervise import wake_runner_trips
 
 GRACE = 600
@@ -236,6 +237,8 @@ class FullSuite:
         run = state["pending"]
         if run is None and (head is None or state["last_sha"] == head):
             return None
+        if run is None and awaiting_admission(project.database):
+            return "waiting: the previous full-suite report is awaiting filing admission"
         limit = suite.get("timeout_minutes", 60) * 60
         environment = self.loop.machine["hosts"].get(WSL_HOST, {}).get("environment")
         checkout = config["hosts"][WSL_HOST]["checkout"]

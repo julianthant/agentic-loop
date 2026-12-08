@@ -280,17 +280,21 @@ Before filing, Fleet checks each completed run. It stops filing when the suite
 or confirmation could not run, the number of newly red files exceeds
 `[full_suite].newly_red_limit` (default 10), or results at the same SHA disagree
 outside the requested confirmation files. A failure that passes on its own
-confirmation rerun is still eligible for a flaky Bug.
+confirmation rerun is still eligible for a flaky Bug. Only admitted runs
+advance the comparison baseline and last-green SHAs. A suppressed failure can
+still qualify for filing in a later run.
 
 `[full_suite].daily_ticket_cap` defaults to 20 tickets per project per UTC day.
-Fleet skips the whole run if the cap is already reached or there is insufficient
-room for one new ticket per eligible cause. Counting each cause during admission
-leaves room for a new ticket if its previous Bug closes during filing. Create
-attempts with uncertain replies occupy one slot until the next UTC day so a
-lost reply cannot create extra capacity.
+Fleet skips the whole run if the cap is already reached or it cannot reserve one
+new ticket per eligible cause. Reservations cover a retry or a previous Bug
+closing during filing. They carry over at midnight until the cause is settled.
+Each issue POST charges the UTC day at the time of the write. A create with an
+uncertain reply keeps its charge for that day and is checked for an existing Bug
+before retrying.
 
-A tripped run writes no Bug or comment. Fleet wakes the orchestrator through the
-same terminal used for red staging CI and includes the reason, run ID and SHA.
+A run rejected at admission writes no Bug or comment. Fleet wakes the
+orchestrator through the same terminal lookup used for red staging CI and
+includes the reason, run ID and SHA. Wake retries replay the same Orca request.
 `/api/runner?repo=…&state=1` exposes the latest trip as `breaker: {reason}`. A
 healthy run clears the breaker. A daily-cap trip also clears at UTC midnight.
 

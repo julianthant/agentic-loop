@@ -174,6 +174,7 @@ class FilingFixture(TestCase):
 
     def green_then_red(self, red, **options):
         self.record(self.GREEN, [], passed=["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"])
+        self.file()
         self.record(self.RED, [{"path": path, "error": error} for path, error in red.items()], **options)
         self.file()
 

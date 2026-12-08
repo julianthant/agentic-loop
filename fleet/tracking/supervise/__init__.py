@@ -2,7 +2,8 @@ import sys
 from time import time
 
 from fleet.orca import OrcaError
-from fleet.store.run_breaker import mark_woken, pending_wakes
+from fleet.orca.adapter import retry_id
+from fleet.store.run_breaker import mark_woken, pending_wakes, reserve_wake_target
 
 INTERVAL = 10
 LOOP_DOWN_AFTER = 120
@@ -50,10 +51,17 @@ def orchestrator(orca):
 
 def wake_runner_trips(orca, repository, database):
     pending = pending_wakes(database)
-    terminal = orchestrator(orca) if pending else None
-    for row in pending if terminal else ():
-        orca.send_text(terminal, f"Full-suite circuit breaker in {repository}: {row['reason']}. "
-                                 f"Run {row['id']} at {row['sha']}.")
+    terminal = orchestrator(orca) if any(not row["terminal"] for row in pending) else None
+    for row in pending:
+        target = row["terminal"]
+        if target is None and terminal is not None:
+            target = reserve_wake_target(database, row["id"], terminal)
+        if target is None:
+            continue
+        message = (f"Full-suite circuit breaker in {repository}: {row['reason']}. "
+                   f"Run {row['id']} at {row['sha']}.")
+        request = retry_id(f"fleet-runner-wake:{repository}:{row['id']}")
+        orca.call("terminal", "send", "--terminal", target, "--text", message, "--enter", "--retry-request", request)
         mark_woken(database, row["id"])
 
 

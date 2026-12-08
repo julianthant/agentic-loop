@@ -1,4 +1,6 @@
 import re
+from copy import copy
+from functools import partial
 from uuid import uuid4
 
 from fleet.config.project import DAILY_TICKET_CAP, NEWLY_RED_LIMIT
@@ -9,13 +11,17 @@ from fleet.github.tickets import (
 )
 from fleet.loop.run import filing_text as text
 from fleet.loop.run.inputs import TrackingError
-from fleet.store.run_breaker import charge_create, charged_creates, release_create, settle_admission
+from fleet.store.run_breaker import cap_reason, charge_create, defer_filing, finish_create_step, settle_admission
 from fleet.store.runs import (
     bug_tickets, filed_steps, finish_filing, forget_bug, forget_intent, mark_filed, save_bug, unfiled_runs,
 )
 
 LABEL = "auto-filed"
 ORIGIN = re.compile(r"<!-- fleet-runner:([0-9a-f]{32}):create:([0-9a-f]{12}) -->")
+
+
+class CreateCapReached(Exception):
+    pass
 
 
 def file_bugs(loop, project, config):
@@ -25,7 +31,6 @@ def file_bugs(loop, project, config):
         return
     synced = False
     failures, waiting = [], set()
-    day = int(loop.clock() // 86400)
     suite = config["full_suite"]
     limit = suite.get("newly_red_limit", NEWLY_RED_LIMIT)
     cap = suite.get("daily_ticket_cap", DAILY_TICKET_CAP)
@@ -36,25 +41,23 @@ def file_bugs(loop, project, config):
         reason = run["problem"]
         if not admitted and not reason and len(comparison["newly_red"]) > limit:
             reason = f"{len(comparison['newly_red'])} newly red files exceed the limit of {limit}"
-        if reason:
-            settle_admission(database, run, reason, None)
+        filing = _Filing(loop, project, config, run, steps, cap)
+        if not admitted and not settle_admission(database, run, reason, filing.day(), cap=cap,
+                                                steps=filing.create_steps() if not reason else ()):
             continue
         paths = _paths(comparison)
         if paths & waiting:
             waiting |= paths
             continue
-        filing = _Filing(loop, project, config, run, day, steps)
-        if not admitted:
-            used = charged_creates(database, day)
-            if used >= cap or used + filing.possible_creates() > cap:
-                settle_admission(database, run, f"the daily auto-filed ticket cap of {cap} leaves no room for this run",
-                                 day)
-                continue
-            settle_admission(database, run, None, None)
         if not synced:
             _sync(loop, project)
             synced = True
-        filing.file()
+        try:
+            filing.file()
+        except CreateCapReached as error:
+            defer_filing(database, run, cap_reason(cap), error.args[0])
+            waiting |= paths
+            continue
         if filing.failures:
             failures += filing.failures
             waiting |= paths
@@ -93,13 +96,16 @@ def _labelled(row):
 
 
 class _Filing:
-    def __init__(self, loop, project, config, run, day, steps):
+    def __init__(self, loop, project, config, run, steps, cap):
         self.loop, self.project, self.config, self.run = loop, project, config, run
         self.repo, self.database = project.repository, project.database
-        self.day = day
+        self.cap = cap
         self.done = steps
         self.failures = []
         self.github = GitHub()
+
+    def day(self):
+        return int(self.loop.clock() // 86400)
 
     def _groups(self):
         groups, unsafe = {}, []
@@ -113,9 +119,9 @@ class _Filing:
                 unsafe.append(entry["path"])
         return groups, unsafe
 
-    def possible_creates(self):
+    def create_steps(self):
         groups, _ = self._groups()
-        return sum(self._group_step(cause) not in self.done for cause in groups)
+        return {self._group_step(cause) for cause in groups} - self.done
 
     @staticmethod
     def _group_step(cause):
@@ -127,7 +133,8 @@ class _Filing:
         for path in unsafe:
             self._step(f"path:{text.digest(path)}", text.refuse_path)
         for cause, entries in groups.items():
-            self._step(self._group_step(cause), lambda entries=entries: self._file_group(entries))
+            step = self._group_step(cause)
+            self._step(step, partial(self._file_group, entries, step), create=True)
         sha = self.run["sha"]
         still = {row["path"]: row["error"] for row in comparison["still_red"]}
         for issue, paths in self._open_tickets(still).items():
@@ -142,7 +149,7 @@ class _Filing:
             lines = [f"- `{path}`" for path in paths]
             self._comment(f"green:{issue}", issue, "\n".join((f"fixed at {sha}", "", *lines, "", self._log_link())))
 
-    def _step(self, name, work):
+    def _step(self, name, work, *, create=False):
         if name in self.done:
             return
         failed = len(self.failures)
@@ -154,7 +161,8 @@ class _Filing:
             self.failures.append(str(error))
             return
         if len(self.failures) == failed:
-            mark_filed(self.database, self.run["id"], name)
+            record = finish_create_step if create else mark_filed
+            record(self.database, self.run["id"], name)
 
     def _comment(self, step, issue, body):
         marker = f"<!-- fleet-runner:{self.run['id']}:{step} -->"
@@ -225,7 +233,7 @@ class _Filing:
                 and marked.groups() == (origin, identity)
                 and (stage == "created" or LABEL in receipt["labels"]))
 
-    def _file_group(self, entries):
+    def _file_group(self, entries, step):
         parse(self._render(entries, "0" * 12))
         entries = self._in_revision(entries)
         if not entries:
@@ -261,7 +269,7 @@ class _Filing:
             if not self._comment(f"again:{issue}:{text.key(rows[0])}", issue, body):
                 fresh += rows
         if fresh:
-            self._create(fresh, origin=self.run["id"], identity=self._intended(fresh), labels=[LABEL])
+            self._create(fresh, origin=self.run["id"], identity=self._intended(fresh), labels=[LABEL], step=step)
 
     def _intended(self, entries):
         known = self._known()
@@ -283,23 +291,19 @@ class _Filing:
                 self._step(f"path:{text.digest(entry['path'])}", text.refuse_path)
         return found
 
-    def _create(self, entries, *, origin, identity, labels, resume=None):
+    def _create(self, entries, *, origin, identity, labels, resume=None, step=None):
         keys = [(text.key(entry), entry["path"]) for entry in entries]
-        charged = False
+        github = self.github
         if resume is None:
             save_bug(self.database, None, keys, stage="intent", origin=origin, identity=identity)
-            cap = self.config["full_suite"].get("daily_ticket_cap", DAILY_TICKET_CAP)
-            charged = charge_create(self.database, self.day, identity, cap)
-            if charged is None:
-                raise GitHubError("the daily auto-filed ticket cap was reached before retrying this create")
+            github = copy(github)
+            github.rest = partial(self._create_rest, step, identity)
         try:
             issue = create_ticket(
-                self.github, self._render(entries, identity), self._board, self._milestones,
+                github, self._render(entries, identity), self._board, self._milestones,
                 resume=resume, issue_type="Bug", labels=labels, keep_status=True,
                 milestone_title=self.config["full_suite"].get("milestone"))
         except TicketRefused:
-            if charged:
-                release_create(self.database, self.day, identity)
             forget_intent(self.database, keys)
             raise
         except TicketFailed as failure:
@@ -308,6 +312,13 @@ class _Filing:
                 save_bug(self.database, failure.issue["number"], keys, stage=stage, origin=origin, identity=identity)
             raise
         save_bug(self.database, issue["number"], keys, stage="complete", origin=origin, identity=identity)
+
+    def _create_rest(self, step, identity, method, path, fields=None):
+        if method == "POST" and path == f"repos/{self.repo}/issues":
+            day = self.day()
+            if not charge_create(self.database, day, self.run["id"], step, identity, self.cap):
+                raise CreateCapReached(day)
+        return self.github.rest(method, path, fields)
 
     def _summary(self, error):
         return text.summary(self.project.root, self.run["sha"], error)

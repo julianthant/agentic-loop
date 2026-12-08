@@ -2,6 +2,7 @@ import json
 from time import monotonic, sleep
 
 from fleet.loop.run.full_suite import FullSuite
+from fleet.loop.run.jobs import Jobs
 from fleet.orca import OrcaError
 from tests.loop.run.test_full_suite import REPO, SUITE, RunnerFixture
 from tests.tracking.supervise.test_supervise import Orca as TerminalOrca
@@ -44,6 +45,7 @@ class LostWakeOrca(TerminalOrca):
     def call(self, *args, timeout=None):
         if args[:2] != ("terminal", "send"):
             return super().call(*args, timeout=timeout)
+        self.record("wake_request", args=args)
         terminal, text = args[3], args[5]
         request = args[args.index("--retry-request") + 1] if "--retry-request" in args else None
         if request in self.requests:
@@ -84,15 +86,18 @@ class FullSuiteComparisonTest(RunnerFixture):
         reason = "the full suite could not run because the runner host is unreachable"
         self.assertEqual(self.loop.tracking._send("GET", "runner", state)["breaker"], {"reason": reason})
         self.assertIn(("call", {"args": ("terminal", "list")}), terminal.calls)
-        self.assertFalse(any(method == "send_text" for method, _ in terminal.calls))
+        self.assertFalse(any(fields["args"][:2] == ("terminal", "send") for method, fields in terminal.calls
+                             if method == "call"))
 
         terminal.titles["coordinator"] = "orchestrator"
         self.check()
         self.check()
-        self.assertEqual([fields for method, fields in terminal.calls if method == "send_text"], [{
-            "terminal": "coordinator",
-            "text": f"Full-suite circuit breaker in {REPO}: {reason}. Run {run['id']} at {run['sha']}.",
-        }])
+        send, = [fields["args"] for method, fields in terminal.calls
+                 if method == "call" and fields["args"][:2] == ("terminal", "send")]
+        self.assertEqual(send[:7], ("terminal", "send", "--terminal", "coordinator", "--text",
+                                    f"Full-suite circuit breaker in {REPO}: {reason}. Run {run['id']} at {run['sha']}.",
+                                    "--enter"))
+        self.assertEqual(send[7], "--retry-request")
 
         self.host.down = False
         self.report({"tests/b": None})
@@ -102,18 +107,22 @@ class FullSuiteComparisonTest(RunnerFixture):
 
     def test_a_delivered_wake_with_a_lost_reply_is_replayed_without_another_delivery(self):
         terminal = LostWakeOrca()
-        terminal.titles["coordinator"] = "orchestrator"
         self.loop.orcas["local"] = terminal
         self.host.down = True
         run = self.run_until(1)
         self.check()
+        terminal.titles["coordinator"] = "orchestrator"
+        self.assertTrue(any("wake was delivered but its reply was lost" in state for state in self.check()))
         self.assertEqual(len(terminal.deliveries), 1)
 
         terminal.titles = {"replacement": "orchestrator"}
+        self.jobs = self.loop.jobs = Jobs()
         self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
-        self.check()
-        self.check()
+        self.assertEqual(self.check(), [])
+        self.assertEqual(self.check(), [])
         self.assertEqual(len(terminal.deliveries), 1)
+        first, retry = [fields["args"] for method, fields in terminal.calls if method == "wake_request"]
+        self.assertEqual(retry, first)
         self.assertIn(run["id"], terminal.deliveries[0][1])
 
     def test_first_run_confirms_new_failures_with_unknown_green_baseline(self):

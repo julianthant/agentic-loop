@@ -2,8 +2,9 @@ import time
 from json import dumps
 from unittest.mock import patch
 
+from fleet.loop.run import actions
 from fleet.orca.adapter import OrcaError
-from fleet.store import LeaseSession, open_project
+from fleet.store import DecisionsStore, LeaseSession, open_project
 from fleet.store.accounts import AccountKey, AccountsStoreError, UsageReading, UsageWindow
 
 from .support import MACHINE, REPO, ROUTE, LoopCase, row
@@ -14,7 +15,6 @@ FULL = (UsageWindow("session", 100, time.time() + 3600),)
 
 class SwitchTest(LoopCase):
     def usage(self, **windows):
-        """Seed what Orca shows now for the two codex accounts on the Mac."""
         self.accounts.record_pass({AccountKey("mac", "codex", name): UsageReading(time.time(), windows.get(name, ()))
                                    for name in ("acct-mac", "acct-mac-2")}, now=time.time())
 
@@ -163,15 +163,15 @@ class SwitchTest(LoopCase):
         self.open_lease(age=60)
         orca = self.orcas["mac"]
         orca.screens["term_old_1"] = ["API Error: Payment past due. Update your payment method."]
-        self.clock.now = time.time() + 1
+        when = self.clock.now = time.time() + 1
         [record] = self.check()["actions"]
         self.assertEqual(record["kind"], "switch")
-        self.assertIn("sign-in required", record["state"])
+        self.assertEqual(record["state"], "queued")
+        self.assertIn("sign-in required", self.switch_states()[0])
         self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
 
         key = AccountKey("mac", "codex", "acct-mac")
         alternate = AccountKey("mac", "codex", "acct-mac-2")
-        when = self.clock.now
         self.accounts.record_pass({key: None, alternate: UsageReading(when + 1, ())}, now=when + 1)
         self.assertEqual(self.accounts.list_accounts(now=when + 1)[0].reason, "sign-in required")
         self.accounts.record_pass({key: UsageReading(when, ()), alternate: UsageReading(when + 1, ())}, now=when + 1)
@@ -266,9 +266,104 @@ class SwitchTest(LoopCase):
         with patch("fleet.loop.run.actions.pr_mid_merge", return_value=True):
             with open_project(self.project.database) as store:
                 store.set_stage(1, "coder", "Merging", None)
-            [record] = self.check()["actions"]
+            self.check()
+            [record] = [record for record in self.check()["actions"] if record["state"] != "queued"]
         self.assertEqual(record["state"], "waiting: mid-merge")
         self.assertEqual(self.leases()[0].session.account, "acct-mac")
+
+    def limited_lease(self):
+        self.tracking.rows = [row(1, status="In Progress")]
+        self.usage(**{"acct-mac": FULL})
+        self.open_lease(age=60)
+        return self.orcas["mac"]
+
+    def switch_states(self):
+        self.clock.now += 61
+        return [record["state"] for record in self.check()["actions"]
+                if record["kind"] == "switch" and record["state"] != "queued"]
+
+    def test_a_failure_after_the_lease_moved_still_reports_started_and_names_the_failure_apart(self):
+        for target, recorded in (("fleet.loop.run.actions.record_switch", False),
+                                 ("fleet.loop.run.restart.record_session_base", True)):
+            with self.subTest(target=target):
+                self.setUp()
+                self.limited_lease()
+                with patch(target, side_effect=OSError("disk full")):
+                    self.check()
+                    records = {record["kind"]: record["state"] for record in self.loop.check()["actions"]}
+                self.assertTrue(records["switch"].startswith("started: "), records)
+                self.assertEqual(records["switch cleanup"], "failed: OSError: disk full")
+                self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
+                self.assertEqual(self.accounts.check_state(f"switch:{REPO}#1")["result"] is not None, recorded)
+
+    def test_an_answer_that_arrives_after_the_check_snapshot_still_holds_the_coder(self):
+        orca = self.limited_lease()
+        reason = actions.switch_reason
+
+        def answered(*args, **kwargs):
+            with open_project(self.project.database) as store:
+                store.hold_answer("msg_q", "ctx_old_1", "Yes, merge it.")
+            return reason(*args, **kwargs)
+
+        with patch("fleet.loop.run.actions.switch_reason", answered):
+            self.check()
+        [record] = [record for record in self.jobs.take_results() if record["kind"] == "switch"]
+        self.assertEqual(record["state"], "failed: operator question is pending")
+        self.assertEqual([name for name, _ in orca.calls if name == "start_worker"], [])
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+
+    def test_a_switch_that_cannot_confirm_mail_reports_failed_retries_and_escalates(self):
+        orca = self.limited_lease()
+        read_mail = orca.read_mail
+
+        def unreadable(**fields):
+            raise OrcaError("orchestration check failed (exit 1): request_mismatch", "request_mismatch")
+
+        orca.read_mail = unreadable
+        with patch.dict("fleet.loop.run.questions._SKIPS", clear=True):
+            self.switch_states()
+            states = [state for _ in range(3) for state in self.switch_states()]
+            self.assertFalse([state for state in states if state.startswith("started")], states)
+            self.assertEqual(states.count("failed: inbox read could not be confirmed"), 3, states)
+            self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+            [stuck] = [d for d in DecisionsStore(self.accounts.path).list_decisions() if d.kind == "stuck"]
+            self.assertIn("inbox read could not be confirmed", stuck.subject)
+
+            orca.read_mail = read_mail
+            self.switch_states()
+        self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
+
+    def test_a_launch_that_fails_mid_interval_is_retried_by_every_next_check_and_recorded_only_once_moved(self):
+        orca = self.limited_lease()
+        start = orca.start_worker
+        progress = self.dir / "roadmap" / "tickets" / "1" / "progress.md"
+        progress.parent.mkdir(parents=True)
+        progress.write_text("# progress\n", encoding="utf-8")
+        switch = f"switch:{REPO}#1"
+        launches = []
+
+        def refused(**fields):
+            launches.append(fields["account"])
+            self.clock.now += 20
+            error = OrcaError("worker-start returned no session")
+            error.refused = True
+            raise error
+
+        orca.start_worker = refused
+        self.assertEqual(self.switch_states(), [])
+        for attempts in (2, 3):
+            self.assertEqual(self.switch_states(), ["failed: OrcaError: worker-start returned no session"])
+            self.assertEqual(len(launches), attempts)
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+        self.assertEqual(progress.read_text(encoding="utf-8"), "# progress\n")
+        self.assertIsNone(self.accounts.check_state(switch)["result"])
+
+        orca.start_worker = start
+        self.assertEqual(self.switch_states(), ["failed: OrcaError: worker-start returned no session"])
+        self.assertEqual(len(launches), 3)
+        self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
+        self.assertEqual(progress.read_text(encoding="utf-8").count("Account switch: acct-mac -> acct-mac-2"), 1)
+        self.assertEqual(self.accounts.check_state(switch)["result"]["to"], "acct-mac-2")
 
 
 class JustInTimeTest(LoopCase):
@@ -278,14 +373,14 @@ class JustInTimeTest(LoopCase):
             self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(time.time(), FULL)},
                                       now=time.time())
 
-        self.loop.read_usage = orca_shows_it_full  # the store still holds an older reading showing it free
+        self.loop.read_usage = orca_shows_it_full
         [start] = self.check()["actions"]
         self.assertEqual(self.reads, 1)
         self.assertIn("quota exhausted", start["state"])
         self.assertEqual(self.leases(), [])
 
     def test_an_account_whose_reading_is_old_is_unavailable_and_names_its_age(self):
-        self.clock.now += 40 * 60  # no read has refreshed the seeded reading since
+        self.clock.now += 40 * 60
         [start] = self.check()["actions"]
         self.assertIn("usage read failing: 40m", start["state"])
         self.assertIn(ROUTE, start["state"])

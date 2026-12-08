@@ -48,8 +48,17 @@ assert.deepEqual(trackOf(at('reviewing', {}, { card: { stage: { name: 'Needs you
 const stale = { stage: { name: 'Coding' }, step: { text: 'Waiting on: operator' } }
 assert.deepEqual(statusOf(at('ci_pending', { ci_rounds: 1, fix_rounds: 2 }, { card: stale })),
   { label: 'Task CI running', step: null, counters: 'CI 1/3 · FIX 2/3', blocked: null })
-assert.deepEqual(statusOf(at('coding', {}, { card: stale })),
-  { label: 'Coding', step: 'Waiting on: operator', counters: 'CI 0/3 · FIX 0/3', blocked: null })
+const live = { stage: { name: 'Coding' }, step: { text: 'Writing tests' } }
+assert.equal(statusOf(at('coding', {}, { card: live })).step, 'Writing tests')
+const held = { stage: { name: 'Needs you' }, step: { text: 'Pick one' } }
+for (const [card, hold] of [[stale, null], [held, 'question']] as const) {
+  const before = at('coding', { asking: true, hold }, { card })
+  const after = at('coding', { asking: false, hold }, { card })
+  assert.deepEqual([kindOf(before), statusOf(before).label, statusOf(before).step], ['you', 'Needs you', card.step.text])
+  assert.deepEqual([kindOf(after), statusOf(after).label, statusOf(after).step], ['run', 'Coding', null])
+  assert.deepEqual(trackOf(after), ['active', 'pending', 'pending', 'pending'])
+}
+assert.equal(kindOf(at('reviewing', { hold: 'operator' }, { card: held })), 'you')
 assert.equal(statusOf(at('coding', {}, { card: stale, leases: [] })).step, null)
 assert.deepEqual(statusOf(at('coding', { blocked: 'no access' }, { card: stale, leases: [] })),
   { label: 'Blocked', step: null, counters: 'CI 0/3 · FIX 0/3', blocked: 'no access' })
@@ -57,6 +66,20 @@ assert.deepEqual(statusOf(at('reviewing', {}, { card: { stage: { name: 'Needs yo
   { label: 'Needs you', step: 'Pick one', counters: 'CI 0/3 · FIX 0/3', blocked: null })
 assert.deepEqual(statusOf(T(1, { card: stale })), { label: 'Coding', step: 'Waiting on: operator', counters: null, blocked: null })
 assert.deepEqual(statusOf(T(1)), { label: 'Available', step: null, counters: null, blocked: null })
+
+const merged = { number: 9, merged_at: 'x' }
+for (const row of [at('coding', { blocked: 'old', asking: true }, { card: stale, pull_request: merged }), T(1, { card: stale, pull_request: merged })]) {
+  assert.deepEqual(statusOf(row), { label: 'Merged', step: null, counters: null, blocked: null })
+  assert.deepEqual(trackOf(row), ['done', 'done', 'done', 'done'])
+}
+
+const only = build([
+  T(1, { round: round('ci_pending') }), T(2, { card: null, round: round('reviewing') }), T(3, { card: null, round: round('landing') }),
+  T(4, { round: round('coding', { blocked: 'no access' }) }), T(5),
+], [M(1, 'A')], REPO)
+assert.deepEqual(only.now.map((t) => t.number), [3, 2, 1, 4], 'a stored round is work in Now without a lease or a live card')
+assert.deepEqual(only.milestones[0].tickets.map((g) => [g.kind, g.rows.map((t) => t.number)]), [['run', [1, 2, 3]], ['blk', [4]], ['ready', [5]]])
+assert.deepEqual(statusOf(only.by.get(4)!), { label: 'Blocked', step: null, counters: 'CI 0/3 · FIX 0/3', blocked: 'no access' })
 
 const chain = [
   F(10, [11, 12, 13, 14]),

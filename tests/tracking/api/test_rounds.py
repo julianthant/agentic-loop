@@ -27,6 +27,17 @@ class RoundPayloadTest(TestCase):
                              session=LeaseSession("dispatch", "terminal", "local", "", "codex/model/high", "normal"))
             store.complete_round("team/project", 7, dispatch="dispatch", terminal="terminal",
                                  branch="task/x", worktree="worktree", blocked="No access")
-        expected = {"state": "coding", "ci_rounds": 0, "fix_rounds": 0, "blocked": "No access"}
+        expected = {"state": "coding", "ci_rounds": 0, "fix_rounds": 0, "blocked": "No access",
+                    "asking": False, "hold": None}
         self.assertEqual(rounds("team/project"), [expected, expected])
         self.assertEqual(rounds("team/other"), [None, None])
+
+        with open_project(tracking.project("team/project").database) as store:
+            store.open_question("msg", "dispatch")
+            store.settle_hold(7, store.begin_link(7, "msg"), True)
+        asked = expected | {"asking": True, "hold": "question"}
+        self.assertEqual(rounds("team/project"), [asked, asked])
+        with open_project(tracking.project("team/project").database) as store:
+            store.question_delivered("msg", "dispatch")
+        answered = expected | {"hold": "question"}
+        self.assertEqual(rounds("team/project"), [answered, answered])

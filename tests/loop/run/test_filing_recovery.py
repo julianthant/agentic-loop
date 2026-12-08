@@ -39,6 +39,7 @@ class LostReplyTest(FilingFixture):
         self.gh.states[41] = "closed"
         self.file()
         self.record(self.LATER, [])
+        self.file()
         self.record(self.RED, [{"path": "tests/test_a.py", "error": "boom"}])
         self.file()
         self.assertEqual(self.creates(), 2)

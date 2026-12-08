@@ -9,6 +9,7 @@ class FilingLimitTest(FilingFixture):
         sha = self.commit_files(paths)
         merges = [f"{number:040x}" for number in range(600)]
         self.record(self.GREEN, [], passed=paths)
+        self.file()
         self.record(sha, [{"path": path, "error": "boom"} for path in paths], merges=merges,
                     retry={path: "boom" if number else None for number, path in enumerate(paths)})
         self.file()
@@ -26,6 +27,7 @@ class FilingLimitTest(FilingFixture):
         sha = self.commit_files(paths)
         merges = [f"{number:040x}" for number in range(5000)]
         self.record(self.GREEN, [], passed=paths)
+        self.file()
         self.record(sha, [{"path": path, "error": "boom"} for path in paths], merges=merges)
         self.file()
         body = self.gh.created[0]["body"]

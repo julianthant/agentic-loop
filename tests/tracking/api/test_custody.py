@@ -60,6 +60,13 @@ class CustodyHTTPTest(TestCase):
         (listed,) = self.request()[1]["resources"]
         self.assertEqual((listed["holder"]["issue"], listed["queue"]), (8, []))
 
+    def test_release_during_a_requested_check_leaves_another_pending(self):
+        self.request(7)
+        in_flight = self.tracking.accounts.request_check("loop")["request_id"]
+        self.request(7, "release")
+        self.tracking.accounts.record_check("loop", {"checked_at": 1.0, "request_id": in_flight})
+        self.assertTrue(self.tracking.accounts.check_state("loop")["pending"])
+
     def test_unknown_resource_is_refused(self):
         status, body = self.request(7, resource="other")
         self.assertEqual(status, 404)

@@ -1,5 +1,3 @@
-"""First come, first served custody of a project's named resources, one row per resource and ticket."""
-
 NOW = "((julianday('now') - 2440587.5) * 86400.0)"
 PROMOTE = f"""UPDATE custody SET state = 'held', since = {NOW}, told = 0 WHERE seq = (
     SELECT MIN(seq) FROM custody WHERE resource = OLD.resource AND state = 'queued')"""
@@ -67,20 +65,31 @@ def listing(store, resource):
 
 def waiting(store):
     return [dict(row) for row in store._connection.execute(
-        "SELECT seq, resource, issue, dispatch, state FROM custody "
+        "SELECT seq, resource, issue, state FROM custody "
         "WHERE state = 'queued' OR state = 'held' AND told = 0 ORDER BY seq")]
 
 
-def told(store, seq, issue, dispatch):
+def queued(store, issue):
+    return store._connection.execute(
+        "SELECT 1 FROM custody WHERE issue = ? AND state = 'queued'", (issue,)).fetchone() is not None
+
+
+def grant_pending(store, seq, issue, session):
+    if not store._connection.execute(
+            "SELECT 1 FROM custody WHERE seq = ? AND state = 'held' AND told = 0", (seq,)).fetchone():
+        return False
+    return any(lease.issue == issue and lease.role == "coder" and not lease.exited
+               and lease.session.worker_identity == session.worker_identity for lease in store.list_leases())
+
+
+def told(store, seq, issue, session):
     with store._transaction(immediate=True):
-        marked = store._connection.execute(
-            """UPDATE custody SET told = 1 WHERE seq = ? AND state = 'held' AND EXISTS (
-               SELECT 1 FROM leases WHERE issue = ? AND role = 'coder' AND dispatch = ?)""",
-            (seq, issue, dispatch)).rowcount
-        if marked:
-            store._connection.execute(
-                "UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE issue = ? AND role = 'coder'",
-                (store._clock(), issue))
+        if not grant_pending(store, seq, issue, session):
+            return
+        store._connection.execute("UPDATE custody SET told = 1 WHERE seq = ?", (seq,))
+        store._connection.execute(
+            "UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE issue = ? AND role = 'coder'",
+            (store._clock(), issue))
 
 
 def _state(db, resource, issue):

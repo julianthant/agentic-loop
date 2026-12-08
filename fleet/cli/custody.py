@@ -1,5 +1,3 @@
-"""fleet custody: take and release a project's named resource for the current coder."""
-
 import os
 import sys
 

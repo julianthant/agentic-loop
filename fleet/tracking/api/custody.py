@@ -1,5 +1,3 @@
-"""Serve a project's custody resources, named in the fleet.toml above its roadmap database."""
-
 from fleet.config.project import ConfigError, load_project
 from fleet.store import LeaseNotFound, SessionMismatch, custody, open_project
 
@@ -43,5 +41,5 @@ def write_custody(tracking, repo, issue, body):
     except (SessionMismatch, custody.NotHolder) as error:
         raise APIError(409, str(error)) from error
     if tracking.accounts is not None:
-        tracking.accounts.request_check("loop")
+        tracking.accounts.request_check("loop", follow_up=True)
     return {"released": True}

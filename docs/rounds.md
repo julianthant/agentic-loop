@@ -46,8 +46,9 @@ host = "mac"
 
 A coder runs `fleet custody take <resource>`. A free resource is granted at once.
 Otherwise the coder joins the queue in arrival order, the command prints the holder
-and the position and exits 75, and the coder ends its turn. Liveness neither prompts
-nor restarts a queued session. `fleet custody release <resource>` passes the resource
+and the position and exits 75, and the coder ends its turn. The loop sends a queued
+ticket's coder no automated prompt and does not restart it, except to deliver an
+operator's answer. `fleet custody release <resource>` passes the resource
 to the next ticket in line, and the loop mails that session in the check the release
 requests. Repeating a take or release is safe. A release by any other coder is refused.
 

@@ -5,7 +5,7 @@ from uuid import uuid4
 from fleet.loop.mail import QUESTION_TYPES, SUPERSEDES, check_mail, intake_mail, sender_of
 from fleet.loop.run.relays import RELAY_WAIT, relay_each, start_relays
 from fleet.orca import OrcaError
-from fleet.store import DecisionsStore, StoreError, open_project
+from fleet.store import DecisionsStore, StoreError, custody, open_project
 from fleet.store.accounts import AccountsStoreError
 
 _ACTIVE = set()
@@ -127,6 +127,8 @@ def _claim(project, lease, accounts, recovery, token):
         answered, unresolved = store.question_ids(current)
         if unresolved or answered and not recovery:
             return "operator question is pending"
+        if current.role == "coder" and not answered and custody.queued(store, current.issue):
+            return "the ticket is queued for a resource"
         if store.wake_in_progress(current.session.dispatch, _ACTIVE - {token}):
             return "another wake is in progress"
         store.claim_wake(current, token)

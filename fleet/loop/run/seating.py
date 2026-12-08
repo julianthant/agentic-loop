@@ -1,4 +1,5 @@
 import secrets
+from dataclasses import replace
 from pathlib import Path
 
 from fleet.accounts.pick import coder_split, pick_seat
@@ -26,38 +27,42 @@ def dispatch_seat(store, machine, project, action, info, claim, accounts, seats,
     seat = claimed_seat(info.agent, accounts, action.tier, machine["limits"]) if claim else None
     if claim and seat is None:
         return "needs a decision: the claimed account is no longer configured or allows no sessions"
+    loads = coder_split(machine["tiers"].get(action.tier, ()), seats, now, machine.get("split"))
     if seat is not None:
-        if unreserved_off_host_claim(store, machine, project, action, seat):
+        if saved := saved_seat(store, request_key(project, action, claim=seat.claim)):
+            return replace(seat, receipt=saved.receipt or (loads, None))
+        if off_loop_host(seat.host, seat.route.split("/")[0], machine):
             return f"needs a decision: the claim is on {seat.host}, off the loop host, where a goal-first agent cannot start"
-        if reserved_claim(store, project, action, seat.claim):
-            return seat
         claimed = [account for account in accounts if (account.key.host, account.key.agent, account.key.account)
                    == (seat.host, seat.route.split("/")[0], seat.account)]
         pick = pick_seat(action.tier, info.kind, "coder", machine["tiers"], claimed, seats, now=now,
                          limits=machine["limits"], override=seat.route)
-        return seat if pick.route is not None else "waiting: the claimed seat: " + "; ".join(pick.wait_reasons)
+        if pick.route is None:
+            return "waiting: the claimed seat: " + "; ".join(pick.wait_reasons)
+        return replace(seat, receipt=(loads, pick.fill))
     override = None
     if action.kind == "restart" and lease is not None:
         if saved := saved_seat(store, restart_request_key(store, project, action, lease)):
-            return saved
+            return replace(saved, receipt=saved.receipt or (loads, None))
         with open_project(project.database) as project_store:
             override = project_store.reroute_route(lease.session.dispatch)
     free = [account for account in seatable(accounts, machine)
             if account.key.host in project.hosts and account.key.host in hosts]
     pick = pick_seat(action.tier, info.kind, "coder", machine["tiers"], free, seats, now=now,
-                     limits=machine["limits"], host=host, override=override)
+                     limits=machine["limits"], host=host, override=override, split=machine.get("split"))
     if pick.route is None:
         return "waiting: " + "; ".join(pick.wait_reasons)
     token = secrets.token_hex(6) if action.kind == "start" else ""
-    return Seat(pick.account.host, pick.account.account, pick.route, action.tier, token)
+    return Seat(pick.account.host, pick.account.account, pick.route, action.tier, token,
+                receipt=(loads, pick.fill))
 
 
-def coders(action, machine, leases, now, state):
-    routes = machine["tiers"].get(action.tier, ())
-    if action.kind not in {"start", "restart"} or state != "started" or len({r.split("/")[0] for r in routes}) < 2:
+def coders(action, state, seat):
+    if action.kind not in {"start", "restart"} or state != "started" or not getattr(seat, "receipt", ()):
         return ""
-    live = [lease for lease in leases if not lease.exited]
-    return "; coders " + ", ".join(f"{agent} {count}" for agent, count in coder_split(routes, live, now))
+    split, fill = seat.receipt
+    loads = ", ".join(f"{agent} {load}" for agent, load in split)
+    return f"; coders {loads}" + (f"; filling {fill}" if fill else "")
 
 
 def fleet_leases(accounts, database, replacing=None):

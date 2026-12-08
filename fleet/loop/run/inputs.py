@@ -59,6 +59,12 @@ class TrackingClient:
             query["cursor"] = cursor
         return self._send("GET", "ci-errors", query, timeout=45)
 
+    def jobs(self, repo, run_id):
+        sample = self._send("GET", "jobs", {"repo": repo, "number": run_id}, timeout=15)
+        if sample.get("error") or sample.get("stale") or not isinstance(sample.get("data"), list):
+            raise TrackingError(f"tracking has no fresh jobs for {repo} run {run_id}")
+        return sample["data"]
+
     def task_workflow(self, repo):
         projects = self._send("GET", "projects", {})
         return next((row["task_ci_workflow"] for row in projects if row["repository"] == repo), None)

@@ -36,6 +36,27 @@ class MachineConfigTest(unittest.TestCase):
         self.assertEqual(config["accounts"], {})
         self.assertEqual(config["limits"], {})
 
+    def test_split_weights_default_and_charge_unleased_sessions_to_their_agent(self):
+        weights = {"hard": 2, "top": 2, "normal": 1, "reviewer": 1, "advisor": 1, "orchestrator": 2, "planner": 2}
+        self.assertEqual(self.load()["split"], weights | {"base": {"claude": 2}})
+        configured = self.load('[split]\nhard = 3\nplanner = 1\nunleased = ["orchestrator", "planner"]\n')["split"]
+        self.assertEqual(configured, weights | {"hard": 3, "planner": 1, "base": {"claude": 3}})
+        self.assertEqual(self.load("[split]\nunleased = []\n")["split"]["base"], {})
+        for invalid in ("hard = -1", "normal = true", "claude = 2", 'unleased = ["reviewer"]'):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "split"):
+                self.load(f"[split]\n{invalid}\n")
+
+    def test_a_listed_orchestrator_or_planner_route_is_a_config_error(self):
+        for name, table in (("orchestrator", ""), ("planner", '[split]\nunleased = ["planner"]\n')):
+            with self.subTest(name=name), self.assertRaisesRegex(ConfigError, f"roles.{name}"):
+                self.load(f'[roles]\n{name} = ["claude/opus/medium"]\n{table}')
+
+    def test_a_fill_target_must_be_a_date(self):
+        for value in ('"2026-12-10"', "2026-12-10"):
+            self.assertIn("fill_weekly_by", self.load(f"[limits.a]\nfill_weekly_by = {value}\n")["limits"]["a"])
+        with self.assertRaisesRegex(ConfigError, "fill_weekly_by"):
+            self.load('[limits.a]\nfill_weekly_by = "soon"\n')
+
     def test_park_windows_default_and_can_be_overridden_per_agent(self):
         self.assertEqual(self.load()["park_minutes"], {"claude": 55, "codex": 1380})
         self.assertEqual(self.load("[loop.park_minutes]\nclaude = 0\n")["park_minutes"],

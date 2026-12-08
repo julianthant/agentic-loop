@@ -48,7 +48,7 @@ class SwitchJobsTest(LoopCase):
             try:
                 self.assertTrue(entered.wait(5))
                 records = {record["issue"]: record["state"] for record in check.result(timeout=5)["actions"]}
-                self.assertEqual(records, {1: "queued", 2: "started"})
+                self.assertEqual(records, {1: "queued", 2: "started; coders codex 2"})
                 self.assertTrue(dispatched.wait(5))
                 self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
                 self.assertIsNone(self.accounts.check_state(f"switch:{REPO}#1")["result"])

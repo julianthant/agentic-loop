@@ -89,12 +89,16 @@ class SwitchJobsTest(LoopCase):
         self.check()
 
         self.assertEqual(len(self.orca.workers), 1)
-        [record] = [record for record in self.loop.check()["actions"] if record["kind"] == "switch"]
-        self.assertTrue(record["state"].endswith(", to acct-mac-2"), record)
         self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
         switched = self.accounts.check_state(f"switch:{REPO}#1")["result"]
         self.assertEqual((switched["to"], switched["route"]), ("acct-mac-2", ROUTE))
         self.assertIn("Account switch: acct-mac -> acct-mac-2", progress.read_text(encoding="utf-8"))
+
+        # The now-limited successor can queue its own switch in this check.
+        [record] = [record for record in self.loop.check()["actions"]
+                    if record["kind"] == "switch" and record["attempt"] == 1]
+        self.assertTrue(record["state"].startswith("started: "), record)
+        self.assertTrue(record["state"].endswith(", to acct-mac-2"), record)
 
     def test_a_confirmed_refusal_releases_capacity_for_the_next_switch_in_the_check(self):
         self.tracking.rows.append(row(2, status="In Progress", body="Tier: normal\nKind: backend\nBranch: `task/b`"))

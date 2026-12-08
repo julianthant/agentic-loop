@@ -9,7 +9,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, log as decision_log, parking, reviews, rounds, tells
+from fleet.loop.run import actions, custody_wake, log as decision_log, parking, reviews, rounds, tells
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
@@ -100,8 +100,7 @@ class Loop:
         self._reviewer_answers = {}
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), mail_job(self.orcas[self.local_host], self.accounts.path, self.log, self.projects))
-        self.jobs.submit(("late answers",), partial(relay_late_answers, self.projects, self.orcas, self.log,
-                                                            self.accounts.path))
+        self.jobs.submit(("late answers",), partial(relay_late_answers, self.projects, self.orcas, self.log, self.accounts.path))
         records = self.jobs.take_results()
         project_leases, move_requests = {}, set()
         for project in self.projects:
@@ -153,6 +152,7 @@ class Loop:
                 prepared.append((project, self.tracking.issues(project.repository)))
             except TrackingError as error:
                 self.log(f"fleet loop: {error}")
+        self._waiting |= custody_wake.exemptions(self, prepared, now)
         switching, snapshots = {}, {(project.repository.casefold(), row["number"]): row.get("state")
                                     for project, rows in prepared for row in rows}
         for project, rows in prepared:
@@ -328,7 +328,7 @@ class Loop:
 
     def _admit(self, project, lease, work, *, recovery=False):
         return admit(self.orcas.get(self.local_host), self.accounts.path, self.log, self.projects, project, lease, work,
-                     accounts=self.machine["accounts"], recovery=recovery)
+                     accounts=self.machine["accounts"], recovery=recovery, clock=self.clock)
 
     def _project(self, lease):
         return next(project for project in self.projects if project.repository == lease.repository)

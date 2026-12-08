@@ -285,7 +285,32 @@ class PartialDetailsGitHub(FlakyGitHub):
         return Response(200, {}, {"data": {"rateLimit": {"cost": 1}, "nodes": [None]}})
 
 
+class HeldGitHub(FlakyGitHub):
+    up = True
+
+    def __init__(self):
+        self.release = Event()
+
+    def rest(self, path, etag, deadline=None):
+        if "sample/held" in path:
+            self.release.wait(30)
+        return super().rest(path, etag, deadline)
+
+
 class IsolatedReadFailureTest(RestartCase):
+    def test_a_second_project_held_open_does_not_keep_the_server_down(self):
+        github = HeldGitHub()
+        self.addCleanup(github.release.set)
+        projects = [{"repository": "sample/first", "board": 2}, {"repository": "sample/held", "board": 3}]
+        with (mock.patch("fleet.cli.serve.GitHubTransport", return_value=github),
+              mock.patch("fleet.cli.serve.Poller", Poller),
+              mock.patch("fleet.cli.serve.projects_at", return_value=({}, projects))):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                worker = executor.submit(self.serve, self.args)
+                self.servers.get(timeout=5).shutdown()
+                self.assertEqual(worker.result(timeout=10), 0)
+        self.assertEqual((self.record()["outcome"], self.record()["error"]), ("started", None))
+
     def test_one_issue_with_incomplete_details_does_not_keep_the_server_down(self):
         project = {"repository": "sample/first", "board": 2}
         with (mock.patch("fleet.cli.serve.GitHubTransport", return_value=PartialDetailsGitHub()),

@@ -2,8 +2,9 @@ import os
 import shlex
 import sys
 from pathlib import Path
+from queue import Empty, Queue
 from threading import Event, Thread
-from time import time
+from time import monotonic, time
 
 from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError, load_project
@@ -21,6 +22,7 @@ from fleet.tracking.supervise.code import (
 )
 
 DRAIN_SECONDS = 10
+FIRST_READ_SECONDS = 20
 PENDING = {"exiting", "retrying"}
 
 
@@ -152,15 +154,30 @@ def serve(args, *, clock=time):
 
 
 def first_read(poller, configs):
-    poller.poll()
+    repositories = [config["repository"] for config in configs]
+    finished = Queue()
+
+    def read(repository):
+        try:
+            poller.poll(repository)
+        finally:
+            finished.put(repository)
+
+    for repository in repositories:
+        Thread(target=read, args=(repository,), daemon=True).start()
+    deadline = monotonic() + FIRST_READ_SECONDS
     failures = []
-    for config in configs:
-        for source, sample in poller.snapshot(config["repository"]).items():
+    for _ in repositories:
+        try:
+            repository = finished.get(timeout=max(0, deadline - monotonic()))
+        except Empty:
+            raise RuntimeError(f"the first GitHub read did not finish in {FIRST_READ_SECONDS}s") from None
+        for source, sample in poller.snapshot(repository).items():
             if source == "issue_details":
                 continue
             if sample["last_good_at"] is not None:
                 return
-            failures.append(f"{config['repository']} {source}: {sample['error'] or 'no data'}")
+            failures.append(f"{repository} {source}: {sample['error'] or 'no data'}")
     if failures:
         raise RuntimeError(f"the first GitHub read failed everywhere: {failures[0]}")
 

@@ -11,15 +11,16 @@ from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
 
 
 def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now=time, tracking_url=None,
-            log="restarted"):
+            log="restarted", committed=lambda session: None):
     with replacement_lock(project.database, lease.issue, lease.role):
         if old_orca is not None:
             recover_replacement(old_orca, accounts, project.database, lease)
         return _restart(orca, old_orca, accounts, project, info, seat, action, lease, run=run, machine=machine,
-                        now=now, tracking_url=tracking_url, log=log)
+                        now=now, tracking_url=tracking_url, log=log, committed=committed)
 
 
-def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now, tracking_url, log):
+def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now, tracking_url, log,
+             committed):
     old = lease.session
     stopped = screen_stop(old_orca, lease, accounts, now) if old_orca is not None else None
     if stopped == SIGN_IN_REQUIRED:
@@ -61,6 +62,7 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
     if not transferred and not already_accepted:
         stop_reserved_worker(orca, accounts, request, session.dispatch, session.terminal)
         raise RuntimeError("the lease changed before the restart could finish")
+    committed(session)
     with open_project(project.database, accounts=machine["accounts"]) as store:
         record_session_base(store, lease.issue, session.dispatch, base)
     if old_orca is not None and old.dispatch != session.dispatch and not stopped_first:

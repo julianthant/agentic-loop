@@ -31,7 +31,7 @@ def switch_limited(loop, project, rows, leases, seats, accounts, now):
                                        or (life is None and now - lease.updated_at >= DEAD_AGE))
         if reason:
             accounts[:] = configured_usage(loop.accounts, loop.machine, now=now)
-            records.append(_switch(loop, project, lease, info, reason, seats, accounts, now))
+            records.extend(_switch(loop, project, lease, info, reason, seats, accounts, now))
     return records
 
 
@@ -42,38 +42,43 @@ def _switch(loop, project, lease, info, reason, seats, accounts, now):
     record = {"repository": project.repository, "issue": lease.issue, "role": "coder", "kind": "switch",
               "attempt": action.attempt, "tier": session.tier, "account": session.account}
     if (state := loop.jobs.state(key)) != "idle":
-        return {**record, "state": state}
+        return [{**record, "state": state}]
     if lease.stage == "Merging" and actions.pr_mid_merge(project.repository, info.branch):
-        return {**record, "state": "waiting: mid-merge"}
+        return [{**record, "state": "waiting: mid-merge"}]
     others = [seat for seat in seats if seat is not lease]
     free = [a for a in seatable(accounts, loop.machine) if a.key.host == session.host]
     pick = pick_seat(session.tier, info.kind, "coder", loop.machine["tiers"], free, others, now=now,
                      limits=loop.machine["limits"])
     if pick.route is None:
-        return {**record, "state": f"waiting: {reason}; " + "; ".join(pick.wait_reasons)}
+        return [{**record, "state": f"waiting: {reason}; " + "; ".join(pick.wait_reasons)}]
     seat = actions.Seat(session.host, pick.account.account, pick.route, session.tier)
     held = Lease(lease.issue, "coder", project.repository, "Coding", None,
                  LeaseSession("pending", "pending", seat.host, seat.account, seat.route, seat.tier),
                  0, now, now, None, 0)
     seats[:] = [*others, held]
-    loop._in_flight[key] = held
-    machine = loop.machine
-    target = f": {reason}, to {seat.account}"
+    landed, failures = [], []
 
     def move(current):
-        replacement = restart(loop.orcas[session.host], loop.orcas[session.host], loop.accounts, project, info, seat,
-                              action, lease, run=loop.run_id, machine=machine,
-                              log=("switched_account", f"from {session.account}: {reason}"),
-                              tracking_url=loop.tracking.url if session.host != loop.local_host else None)
+        return restart(loop.orcas[session.host], loop.orcas[session.host], loop.accounts, project, info, seat,
+                       action, lease, run=loop.run_id, machine=loop.machine,
+                       log=("switched_account", f"from {session.account}: {reason}"),
+                       tracking_url=loop.tracking.url if session.host != loop.local_host else None,
+                       committed=landed.append)
+
+    try:
+        outcome = loop._admit(project, lease, move, recovery=True, carry_answers=False)
+    except Exception as error:
+        failures.append(f"{type(error).__name__}: {error}")
+    else:
+        if not landed:
+            failures.append(outcome.removeprefix("skipped: "))
+    if not landed:
+        return [{**record, "state": f"failed: {failures[0]}"}]
+    try:
         actions.record_switch(loop.accounts, project, lease, reason, seat, now, local=session.host == loop.local_host)
-        return replacement
-
-    def run_switch():
-        outcome = loop._admit(project, lease, move, recovery=True)
-        if isinstance(outcome, LeaseSession):
-            return "started" + target
-        return "failed: " + outcome.removeprefix("skipped: ")
-
-    if loop.jobs.submit(key, run_switch, report=record):
-        return {**record, "state": "queued" + target}
-    return {**record, "state": loop.jobs.state(key)}
+    except Exception as error:
+        failures.append(f"{type(error).__name__}: {error}")
+    for failure in failures:
+        loop.log(f"fleet loop: {project.repository}#{lease.issue}: switched, then {failure}")
+    return [{**record, "state": f"started: {reason}, to {seat.account}"},
+            *({**record, "kind": "switch cleanup", "state": f"failed: {failure}"} for failure in failures)]

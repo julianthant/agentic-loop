@@ -270,9 +270,9 @@ class Loop:
                                        "kind": "release", "attempt": lease.restarts, "tier": lease.session.tier,
                                        "state": "released: held"})
 
-    def _admit(self, project, lease, work, *, recovery=False):
+    def _admit(self, project, lease, work, *, recovery=False, carry_answers=True):
         return admit(self.orcas.get(self.local_host), self.accounts.path, self.log, self.projects, project, lease, work,
-                     accounts=self.machine["accounts"], recovery=recovery, clock=self.clock)
+                     accounts=self.machine["accounts"], recovery=recovery, carry_answers=carry_answers, clock=self.clock)
 
     def _project(self, lease):
         return next(project for project in self.projects if project.repository == lease.repository)

@@ -21,7 +21,6 @@ from fleet.tracking.supervise.code import (
 )
 
 DRAIN_SECONDS = 10
-FIRST_READ_SECONDS = 20
 FIRST_READ_STEP = 0.05
 PENDING = {"exiting", "retrying", "starting"}
 
@@ -89,10 +88,6 @@ def serve(args, *, clock=time):
             cause = os.environ.get("FLEET_TOKEN_ERROR") or "GH_TOKEN and GITHUB_TOKEN are empty"
             raise ValueError(f"{error}: {cause}") from None
         projects, configs = projects_at(args.roots)
-        if restart and restart["outcome"] in PENDING:
-            answered = first_answer(transport)
-            if not configs:
-                answered.set()
         load_machine()
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         poller = Poller(configs, transport)
@@ -107,8 +102,15 @@ def serve(args, *, clock=time):
             flight.watch(server)
             tracking.register_projects()
             stop = Event()
-            lock = Lock()
             first_read = None
+            if restart and restart["outcome"] in PENDING:
+                first_read = FirstRead(poller, [config["repository"] for config in configs], receipt, tracking,
+                                       restart["retry_at"], stop=stop, clock=clock)
+                poller.on_accepted_page(first_read.accept)
+                poller.poll = first_read.poll
+                if not configs:
+                    first_read.accept()
+            lock = first_read.lock if first_read else Lock()
             worker = Thread(target=poller.run, args=(stop,), daemon=True)
             roots = [str(root.resolve()) for root in args.roots]
             address = "127.0.0.1" if args.bind == "0.0.0.0" else args.bind
@@ -134,11 +136,6 @@ def serve(args, *, clock=time):
             worker.start()
             try:
                 supervisor_worker.start()
-                if restart and restart["outcome"] in PENDING:
-                    repositories = [config["repository"] for config in configs]
-                    first_read = Thread(target=await_first_read, daemon=True,
-                                        args=(answered, poller, repositories, receipt, tracking, lock, stop, clock))
-                    first_read.start()
                 server.serve_forever()
             except KeyboardInterrupt:
                 pass
@@ -148,8 +145,6 @@ def serve(args, *, clock=time):
                 worker.join(timeout=10)
                 if supervisor_worker.ident is not None:
                     supervisor_worker.join()
-                if first_read is not None:
-                    first_read.join()
     except Exception as error:
         if restart and restart["outcome"] in PENDING:
             print(f"fleet serve: restart at {started} failed: {error}", file=sys.stderr)
@@ -163,35 +158,39 @@ def serve(args, *, clock=time):
     return 0
 
 
-def first_answer(transport):
-    answered, read = Event(), transport.rest
+class FirstRead:
+    def __init__(self, poller, repositories, receipt, tracking, due, *, stop, clock):
+        self.poller, self.repositories, self.receipt, self.tracking = poller, repositories, receipt, tracking
+        self.stop, self.clock, self.read = stop, clock, poller.poll
+        self.lock, self.accepted = Lock(), Event()
+        self.due, self.left = due or clock(), set(repositories)
+        tracking.restart = receipt.save(retry_at=self.due)
 
-    def rest(*args, **kwargs):
-        response = read(*args, **kwargs)
-        if response.status in (200, 304):
-            answered.set()
-        return response
+    def poll(self, repository):
+        while not self.accepted.is_set() and (repository not in self.left or self.clock() < self.due):
+            if self.stop.wait(FIRST_READ_STEP):
+                return
+        self.read(repository)
+        with self.lock:
+            if self.accepted.is_set():
+                return
+            self.left.discard(repository)
+            if not self.left:
+                self.fail()
 
-    transport.rest = rest
-    return answered
-
-
-def await_first_read(answered, poller, repositories, receipt, tracking, lock, stop, clock):
-    due = clock() + FIRST_READ_SECONDS
-    while not answered.wait(FIRST_READ_STEP):
-        if stop.is_set():
-            return
-        if clock() < due:
-            continue
-        errors = [f"{repository} {source}: {sample['error']}" for repository in repositories
-                  for source, sample in poller.snapshot(repository).items() if sample["error"]]
+    def fail(self):
+        errors = [f"{repository} {source}: {sample['error']}" for repository in self.repositories
+                  for source, sample in self.poller.snapshot(repository).items() if sample["error"]]
         cause = RuntimeError(f"the first GitHub read has not succeeded: {errors[0] if errors else 'no response'}")
-        with lock:
-            late = failed_start(receipt.record, cause, permanent=False, now=clock())
-            tracking.restart = receipt.save(**late | {"outcome": "starting"})
-        due = late["retry_at"]
-    with lock:
-        tracking.restart = receipt.save(outcome="started", error=None, retry_at=None)
+        late = failed_start(self.receipt.record, cause, permanent=False, now=self.clock())
+        self.tracking.restart = self.receipt.save(**late | {"outcome": "starting"})
+        self.due, self.left = late["retry_at"], set(self.repositories)
+
+    def accept(self):
+        with self.lock:
+            if not self.accepted.is_set():
+                self.accepted.set()
+                self.tracking.restart = self.receipt.save(outcome="started", error=None, retry_at=None)
 
 
 def serve_failed_restart(args, receipt):

@@ -109,6 +109,10 @@ class Poller:
             for project in projects
         }
 
+    def on_accepted_page(self, callback):
+        for project in self._projects.values():
+            project.reads.accepted = callback
+
     def snapshot(self, repository):
         return self._projects[repository].snapshot(self._clock())
 

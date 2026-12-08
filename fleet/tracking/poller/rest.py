@@ -21,6 +21,7 @@ class RepositoryReads:
         self._pages = {}
         self._demand_pages = OrderedDict()
         self._tickets = {}
+        self.accepted = lambda: None
         self._release_workflow = project.get("release_workflow")
         self._release_branches = tuple(dict.fromkeys(
             project[key] for key in ("staging_branch", "production_branch") if project.get(key)
@@ -53,6 +54,7 @@ class RepositoryReads:
             batch = data.get(key) if key is not None and isinstance(data, dict) else data
             if not isinstance(batch, list) or any(not isinstance(row, dict) for row in batch):
                 raise PollUnavailable(f"GitHub REST returned an invalid list for {endpoint}")
+            self.accepted()
             rows.extend(batch)
             if latest or len(batch) < per_page or page == max_pages:
                 return rows
@@ -186,8 +188,6 @@ class RepositoryReads:
         return rows
 
     def _ticket_counts(self, row):
-        # Task and Bug issues only, from search totals. shortcut: recounted when GitHub's own counters or
-        # the milestone change, so retyping an issue alone shows up at the next such change.
         key = tuple(row.get(name) for name in ("title", "open_issues", "closed_issues", "updated_at"))
         cached = self._tickets.get(row["number"])
         if cached and cached[0] == key:
@@ -202,6 +202,6 @@ class RepositoryReads:
                     return None
                 counts[state] = data["total_count"]
         except PollUnavailable:
-            return None  # the rest of the milestone still serves; the next read retries
+            return None
         self._tickets[row["number"]] = key, counts
         return counts

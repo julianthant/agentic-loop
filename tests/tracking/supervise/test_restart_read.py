@@ -18,8 +18,10 @@ class FlakyGitHub:
 
     def __init__(self):
         self.release = Event()
+        self.paths = []
 
     def rest(self, path, etag, deadline=None):
+        self.paths.append(path)
         if not self.up:
             raise OSError("offline")
         return Response(200, {}, {"workflow_runs": []} if "/actions/runs?" in path else [])
@@ -62,6 +64,24 @@ class HeldRepositoryGitHub(FlakyGitHub):
         if "sample/held" in path:
             self.release.wait(30)
         return super().rest(path, etag, deadline)
+
+
+class HeldOfflineGitHub(FlakyGitHub):
+    def rest(self, path, etag, deadline=None):
+        self.paths.append(path)
+        self.release.wait(30)
+        raise OSError("timed out")
+
+
+class RejectingGitHub(FlakyGitHub):
+    up = True
+    rejecting = True
+
+    def rest(self, path, etag, deadline=None):
+        if not self.rejecting:
+            return super().rest(path, etag, deadline)
+        self.paths.append(path)
+        return Response(304, {}, None) if "/pulls?" in path else Response(200, {}, {"message": "unexpected"})
 
 
 class FirstReadTest(RestartCase):
@@ -115,27 +135,60 @@ class FirstReadTest(RestartCase):
                 sleep(0.3)
                 self.assertEqual(poll.call_count, 1)
 
+    def assert_no_more_reads(self, github, count, attempts):
+        sleep(0.3)
+        self.assertEqual((len(github.paths), self.record()["attempts"]), (count, attempts))
+
     def test_the_listener_serves_while_failed_reads_back_off_and_then_recover(self):
         github = FlakyGitHub()
         with mock.patch("fleet.tracking.supervise.code.RETRY_FIRST", 30), self.serving(github) as server:
-            sleep(0.2)
-            self.assertEqual((self.record()["outcome"], self.record()["attempts"]), ("starting", 0))
-            for attempt, wait in ((1, serve_module.FIRST_READ_SECONDS), (2, 30), (3, 60), (4, 120)):
-                self.now += wait
+            for attempt in range(1, 5):
                 self.reaches(lambda record: record["attempts"] == attempt)
-                self.assertEqual(self.record()["outcome"], "starting")
-                self.assertEqual(self.record()["retry_at"], self.now + 30 * 2 ** (attempt - 1))
+                due = self.now + 30 * 2 ** (attempt - 1)
+                self.assertEqual((self.record()["outcome"], self.record()["retry_at"]), ("starting", due))
+                self.now = due - 1
+                self.assert_no_more_reads(github, 5 * attempt, attempt)
+                with urlopen(f"http://127.0.0.1:{server.server_port}/api/status", timeout=5) as response:
+                    self.assertEqual(json.load(response)["restart"]["attempts"], attempt)
+                if attempt < 4:
+                    self.now = due
             self.assertIn("first GitHub read", self.record()["error"])
             self.assertIn("OSError", self.record()["error"])
-            with urlopen(f"http://127.0.0.1:{server.server_port}/api/status", timeout=5) as response:
-                self.assertEqual(json.load(response)["restart"]["attempts"], 4)
             hook = serve_module.Supervisor.call_args.kwargs["on_stale"]
             hook()
             hook()
             self.orca.send_mail.assert_called_once()
             github.up = True
+            self.now = due
             self.reaches(lambda record: record["outcome"] == "started")
             self.assertIsNone(self.record()["error"])
+
+    def test_a_read_still_in_flight_is_not_counted_as_failed_attempts(self):
+        github = HeldOfflineGitHub()
+        with self.serving(github):
+            self.now += 3600
+            self.assert_no_more_reads(github, 1, 0)
+            self.assertEqual(self.record()["outcome"], "starting")
+
+    def test_rejected_responses_do_not_count_as_started(self):
+        github = RejectingGitHub()
+        with mock.patch("fleet.tracking.supervise.code.RETRY_FIRST", 30), self.serving(github):
+            self.reaches(lambda record: record["attempts"] == 1)
+            self.assertEqual(self.record()["outcome"], "starting")
+            github.rejecting = False
+            self.now += 30
+            self.reaches(lambda record: record["outcome"] == "started")
+
+    def test_a_replaced_process_keeps_the_pending_retry_deadline(self):
+        due = self.now + 60
+        record_restart(self.accounts, self.started, "starting", error="offline", attempts=2, retry_at=due)
+        github = FlakyGitHub()
+        with mock.patch("fleet.tracking.supervise.code.RETRY_FIRST", 30), self.serving(github):
+            self.assert_no_more_reads(github, 0, 2)
+            self.assertEqual(self.record()["retry_at"], due)
+            self.now = due
+            self.reaches(lambda record: record["attempts"] == 3)
+            self.assertEqual(len(github.paths), 5)
 
     def test_a_process_replaced_while_waiting_on_github_opens_the_listener_again(self):
         record_restart(self.accounts, self.started, "starting", error="offline", attempts=2,

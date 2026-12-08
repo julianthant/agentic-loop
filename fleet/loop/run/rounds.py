@@ -24,32 +24,38 @@ METADATA_CHECK = "PR metadata"
 RESUME = "resume_blocked"
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry", RESUME})
 DEPENDENCY_WAIT = re.compile(r"^Waiting on:\s*(?:issue|ticket):\s*", re.IGNORECASE)
-HASH_REF = r"(?:[\w.-]+/[\w.-]+)?#"
-ISSUE_NUMBER = r"[1-9]\d*\b"
-ISSUE_REF = rf"(?:{HASH_REF})?{ISSUE_NUMBER}"
-MORE_REFS = re.compile(rf"\b(?:issue|ticket):\s*`?({ISSUE_REF})|(?<![\w/#])({HASH_REF}{ISSUE_NUMBER})",
-                       re.IGNORECASE)
+REPO = r"[\w.-]+/[\w.-]+"
+ISSUE_REF = re.compile(rf"(?:https://github\.com/({REPO})/issues/|(?:({REPO})?#)?)"
+                       r"([1-9]\d*)\b", re.IGNORECASE)
+NEXT_REF = re.compile(r"(?:\s*[,/]\s*(?:and\s+)?|\s+and\s+|\s+)(?:(?:issue|ticket):\s*)?", re.IGNORECASE)
+UNREAD_REF = re.compile(r"[\d#]|://|\b(?:issue|ticket)\s*:|\b(?:operator|orchestrator)\b", re.IGNORECASE)
 
 
 def blockers(state):
     if state.state != "coding" or not (prefix := DEPENDENCY_WAIT.match(state.blocked or "")):
         return frozenset()
-    detail = (state.blocked or "")[prefix.end():].lstrip("`")
-    first = re.match(ISSUE_REF, detail)
-    if not first:
-        return frozenset()
-    refs = [first.group(), *(match[1] or match[2] for match in MORE_REFS.finditer(detail, first.end()))]
-    return frozenset(((repo or state.repository).casefold(), int(number))
-                     for ref in refs for repo, _, number in [ref.rpartition("#")])
+    detail = state.blocked[prefix.end():].replace("`", " ").lstrip()
+    refs = set()
+    while match := ISSUE_REF.match(detail):
+        refs.add(((match[1] or match[2] or state.repository).casefold(), int(match[3])))
+        tail = detail[match.end():]
+        separator = NEXT_REF.match(tail)
+        if separator and ISSUE_REF.match(tail, separator.end()):
+            detail = tail[separator.end():]
+            continue
+        return frozenset() if UNREAD_REF.search(tail) else frozenset(refs)
+    return frozenset()
 
 
 def blocker_states(loop, repository, states, snapshots):
     refs = set().union(*(blockers(state) for state in states.values()))
     evidence = {ref: snapshots[ref] for ref in refs & snapshots.keys()}
-    samples = loop._blocker_samples.pop(repository, {})
+    samples = loop._blocker_samples.get(repository, {})
     if missing := refs - evidence.keys():
         evidence.update({ref: samples[ref] for ref in missing & samples.keys()})
         loop.jobs.submit(("round blockers", repository), partial(sample_blockers, loop, repository, missing))
+    else:
+        loop._blocker_samples.pop(repository, None)
     return evidence
 
 
@@ -59,7 +65,7 @@ def sample_blockers(loop, repository, refs):
         try:
             samples[ref] = fresh_blocker_state(loop, ref)
         except TrackingError:
-            continue
+            samples[ref] = None
     loop._blocker_samples[repository] = samples
 
 
@@ -92,11 +98,15 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             continue
         reason, condition = state.blocked, "ci-round"
         if refs := blockers(state):
-            unresolved = [f"{repo}#{number}" for repo, number in sorted(refs)
-                          if evidence.get((repo, number)) not in ("open", "closed")]
+            unresolved = [f"{repo}#{number}" for repo, number in sorted(refs & evidence.keys())
+                          if evidence[repo, number] not in ("open", "closed")]
             if unresolved:
                 reason += " (unresolved: " + ", ".join(unresolved) + ")"
-            elif issue not in leased and not ticket.open_blockers and all(evidence[ref] == "closed" for ref in refs):
+            elif ticket.open_blockers or any(evidence.get(ref) != "closed" for ref in refs) or issue in leased:
+                continue
+            elif state.resume_rounds >= ROUND_LIMIT:
+                reason = f"stuck after {state.resume_rounds} dependency resumes: {reason}"
+            else:
                 planned.append(Action(RESUME, issue, "coder", 0, state.tier))
                 continue
         if state.state == "ci_pending" or state.state in landing.LANDING_STATES and not reason:
@@ -304,11 +314,15 @@ def start(loop, project, info, seat, action, state, parked=None):
     ticket, current_info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
     if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or current_info.branch != state.branch:
         return
-    if action.kind == RESUME and not all(fresh_blocker_state(loop, ref) == "closed" for ref in sorted(blockers(state))):
-        return
     with open_project(project.database) as store:
         if not store.match_unleased_round(state) or not current_head(store, state):
             return
+        if action.kind == RESUME:
+            refs = blockers(state)
+            if not refs or not all(fresh_blocker_state(loop, ref) == "closed" for ref in sorted(refs)):
+                return
+            if not stop_confirmed(loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal):
+                raise OrcaError("waiting for the coder that parked on a dependency to stop")
     request = request_key(state)
     if parked is not None:
         managed = parked.session.route.startswith(actions.MANAGED_LEASE_ROUTES)

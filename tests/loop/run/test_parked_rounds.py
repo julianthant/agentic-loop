@@ -146,6 +146,14 @@ class BlockedRoundsTest(RoundCase):
         self.assertEqual((len(self.starts()), self.leases()), (3, []))
         self.assertIn("3 dependency resumes", result["decisions"][0]["reason"])
 
+    def test_existing_parked_rounds_gain_a_resume_budget(self):
+        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
+        with open_project(self.project.database) as store:
+            store._connection.execute("ALTER TABLE tickets DROP COLUMN resume_rounds")
+        self.check()
+        self.assertEqual((len(self.starts()), self.ticket().resume_rounds), (1, 1))
+
     def test_a_reopened_blocker_in_fresh_tracking_prevents_a_stale_snapshot_start(self):
         reason = "Waiting on: issue:2"
         self.assertEqual(self.invoke("--blocked", reason)[0], 0)

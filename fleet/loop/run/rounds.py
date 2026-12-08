@@ -108,8 +108,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                 condition = "landing-round" if landing_retry else "ci-round"
                 pending.append(state)
             elif not ticket.open_blockers:
-                retry = "landing_retry" if landing_retry else "ci_retry"
-                planned.append(Action(retry, issue, "coder", state.ci_rounds, state.tier))
+                planned.append(Action(state.state if landing_retry else "ci_retry", issue, "coder", state.ci_rounds, state.tier))
         elif state.state == "ci_green" and not reason:
             if not state.coder_route:
                 reason, condition = f"no recorded coder route for {state.head_sha[:7]}: choose its reviewer", "review"
@@ -253,8 +252,8 @@ def check_ci(loop, project, state):
             return store.ticket_round(*state.key)
 
 
-def route_conflict(loop, project, state):
-    pulls = [] if state.blocked else LandingPulls(state.repository, state.branch, project.base_branch).listed()
+def conflict_notes(loop, project, state):
+    pulls = LandingPulls(state.repository, state.branch, project.base_branch).listed()
     if not (pull := next((row for row in pulls if row["baseRefName"] == project.base_branch), None)):
         return None
     if pull["headRefOid"] != state.head_sha:
@@ -263,9 +262,12 @@ def route_conflict(loop, project, state):
     base = landing.base_head(project)
     git.fetch_base(base)
     _, paths = git.merge_tree(state.head_sha, base)
-    if not paths:
+    return "\n".join((f"Merge base {base} into the task branch and resolve:", *paths)) if paths else None
+
+
+def route_conflict(loop, project, state):
+    if state.blocked or not (notes := conflict_notes(loop, project, state)):
         return None
-    notes = "\n".join((f"Merge base {base} into the task branch and resolve:", *paths))
     with open_project(project.database) as store:
         if store.settle_round_ci(state, "ci_failed", notes=notes, blocked=BASE_CONFLICT):
             return store.ticket_round(*state.key)
@@ -294,8 +296,7 @@ def reconcile_round(loop, project, state, watch_ci):
 
 def failed_jobs(tracking, repo, sha, run):
     lines = [run.get("html_url") or f"Actions run {run['id']}"]
-    seen = {None}
-    cursor = None
+    seen, cursor = {None}, None
     while True:
         report = tracking.ci_errors(repo, sha, cursor)
         for job in report["jobs"]:
@@ -339,6 +340,8 @@ def start(loop, project, info, seat, action, state, parked=None):
                 return
             if not stop_confirmed(loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal):
                 raise OrcaError("waiting for the coder that parked on a dependency to stop")
+    if conflicted(state) and not conflict_notes(loop, project, state):
+        return "waiting: no open pull request into the base still conflicts"
     request = request_key(state)
     if parked is not None:
         managed = parked.session.route.startswith(actions.MANAGED_LEASE_ROUTES)
@@ -347,10 +350,9 @@ def start(loop, project, info, seat, action, state, parked=None):
     if isinstance(seat, str):
         return seat
     orca = loop.orcas[seat.host]
-    remote = seat.host != loop.local_host
     session, base = actions.start_worker(orca, loop.accounts, project, info, seat, action, request, run=loop.run_id,
-                                         machine=loop.machine, tracking_url=loop.tracking.url if remote else None,
-                                         round_state=state)
+                                         machine=loop.machine, round_state=state,
+                                         tracking_url=None if seat.host == loop.local_host else loop.tracking.url)
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
             owned = current_head(store, state) and store.open_round_lease(

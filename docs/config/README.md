@@ -34,7 +34,11 @@ handoff commands.
 
 ## config.toml
 
-Every table is optional. Missing tiers and roles take these defaults.
+Every table is optional. Each configured tier or role replaces its default below.
+Write routes as `agent/model/effort`.
+
+The optional `goal_first` list defaults to `["grok"]`. Fleet uses `orca agent launch` for these
+agents so their first input is the brief's opening `/goal` line.
 
 | Tier | Routes, in order |
 | --- | --- |

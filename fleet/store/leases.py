@@ -325,7 +325,7 @@ class ProjectStore(QuestionLeases, TicketRounds):
             return bool(gone)
 
     def expire_test_slots(self, _cutoff):
-        """Accept the loop's legacy sweep call during the compatibility release."""
+        pass
 
     def list_leases(self):
         rows = self._connection.execute(

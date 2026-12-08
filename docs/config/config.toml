@@ -1,14 +1,6 @@
-# Example machine config. Keep it at .config/agentic-loop/config.toml in your home
-# directory, or in the folder that FLEET_CONFIG_DIR names. Never commit it.
-
-# Optional. Agents started with orca agent launch so their first input is the brief's /goal line (default ["grok"]).
-# goal_first = ["grok"]
-
-# Optional. Each tier you name replaces that tier's defaults; routes are agent/model/effort.
 [tiers]
 normal = ["codex/gpt-6.2-sol/medium", "claude/claude-sonnet-5-5/medium"]
 
-# Optional. Each role you name replaces that role's default.
 [roles]
 planner = "claude/claude-fable-5-2/medium"
 
@@ -26,11 +18,5 @@ hosts = ["laptop"]
 
 [limits]
 first-codex = { sessions = 4 }
-# Optional usage thresholds; see "Limits" in docs/config/README.md.
-# first-codex = { sessions = 4, one_session = { session = 85, weekly_above = 90 }, capacity = 4, weights = { "gpt-6.2-sol/high" = 2 } }
 second-claude = { sessions = 3 }
 third-antigravity = { sessions = { gemini = 2, claude = 1 } }
-
-# Optional paired Orca environment for the full-suite runner.
-# [hosts.wsl]
-# environment = "Paired WSL"

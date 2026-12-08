@@ -1,5 +1,3 @@
-"""Accept legacy test slot requests during the compatibility release."""
-
 from fleet.store import LeaseNotFound, SessionMismatch, open_project
 
 from .leases import OWNER_FIELDS, require_text

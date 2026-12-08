@@ -1,5 +1,3 @@
-"""Keep legacy WSL slot commands callable for one release."""
-
 import sys
 from argparse import SUPPRESS
 

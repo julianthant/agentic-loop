@@ -320,7 +320,6 @@ class WorktreeTest(unittest.TestCase):
     def test_a_missing_worktree_is_created_once_from_base(self):
         runner = Runner(fail("selector_not_found"), ok({}), ok({"worktree": {"path": "/wt/a"}}))
         self.assertEqual(self.ensure(runner), "/wt/a")
-        # Orca refuses a retry request it never issued, so a first create carries none.
         self.assertEqual(runner.calls[1], [*CREATE, "--json"])
 
     def test_a_create_with_an_unknown_outcome_is_joined_by_the_request_orca_named(self):

@@ -124,7 +124,7 @@ class HandoffTest(unittest.TestCase):
         def read_head(*_args):
             workers = self.live_workers()
             if not workers:
-                return "2" * 40  # The incumbent committed while stopping.
+                return "2" * 40
             return "1" * 40 if workers[0]["dispatchId"] == first.session.dispatch else "3" * 40
 
         def lose_first_reply(**fields):

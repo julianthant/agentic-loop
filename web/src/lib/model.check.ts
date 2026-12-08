@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { custodyLines, HOLD_LIMIT, eventLine, mergeEvents, loopMeta, loopNotes, ago, byAgent, decisions, thresholds, loopHealth, mailDecisions, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
 import { apply, emptyStore, remaining, stageOf, strays, ticketOf, type Row } from './model.ts'
 import './roadmap.check.ts'
+import './health.check.ts'
 
 const slots = { capacity: 2, holders: [{ repository: 'team/project', issue: 7, taken_at: 50 }] }
 const withSlots = apply(emptyStore, 'test-slots', null, slots)

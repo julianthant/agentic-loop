@@ -1,9 +1,11 @@
 import { TriangleAlert } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { CustodyPanel } from './components/custody.tsx'
+import { HealthPanel } from './components/health.tsx'
 import { Milestones, NowTable, RoadmapGrid } from './components/board.tsx'
 import { Heading, Mark, Panel, Tabs, cn } from './components/ui.tsx'
 import { remaining, strays, type Row } from './lib/model.ts'
+import { healthOf } from './lib/health.ts'
 import { build, type Model } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
 import { custodyLines, decisions, span } from './lib/panels.ts'
@@ -116,6 +118,7 @@ export default function App() {
       {repo && (
         <>
           <CiPanel runs={store.runs[repo]} info={info[repo]} error={errors.runs} />
+          <HealthPanel repo={repo} health={healthOf(store.runner[repo], now)} error={errors.runner} />
           <CustodyPanel repo={repo} lines={custodyLines(store.custody[repo], rows ?? [], now)} error={errors.custody} />
           {pending.length > 0 && (
             <Panel id="h-decisions" title="Needs a decision">

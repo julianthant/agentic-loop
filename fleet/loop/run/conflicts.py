@@ -29,4 +29,4 @@ def route_conflict(loop, project, state):
 
 
 def conflict_round(state):
-    return (state.notes or "").startswith(CONFLICT_NOTES)
+    return state.source == "ci" and (state.notes or "").startswith(CONFLICT_NOTES)

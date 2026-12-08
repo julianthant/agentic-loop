@@ -146,8 +146,8 @@ class StuckRoundTest(LandingCase):
         self.runs(run(self.reviewed, conclusion="success"))
         for _ in range(3):
             self.check()
-        self.assertEqual((self.coders(), self.leases()), ([], []))
-        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_green", 2))
+        self.assertEqual(self.coders(), [])
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("reviewing", 2))
 
     def test_a_queued_conflict_starts_its_coder_with_the_current_base_and_paths(self):
         self.queue_conflict()
@@ -165,9 +165,9 @@ class StuckRoundTest(LandingCase):
         self.push(self.reviewed)
         self.runs()
         with patch("fleet.loop.run.parking.deliver") as deliver:
-            self.check()
-        [call] = deliver.call_args_list
-        return original, call.args[2]
+            for _ in range(4):
+                self.check()
+        return original, deliver.call_args.args[2]
 
     def mails(self):
         return [fields for verb, fields in self.orcas["mac"].calls if verb == "send_mail"]

@@ -4,9 +4,10 @@ from unittest.mock import patch
 from fleet.loop.decide import DEAD_AGE
 from fleet.loop.run import custody_wake, questions
 from fleet.loop.run.backstop import PROGRESS_PROMPT
-from fleet.store import custody, open_project
 from fleet.loop.run.inputs import read_ticket
+from fleet.store import custody, open_project
 from tests.loop.run.support import LoopCase, row
+from tests.loop.run.test_harness import shown
 
 
 class CustodyWakeTest(LoopCase):
@@ -19,10 +20,10 @@ class CustodyWakeTest(LoopCase):
         for issue in (1, 2, 3):
             self.custody(custody.take, issue)
 
-    def custody(self, action, issue):
+    def custody(self, action, issue, resource="window"):
         session = self.sessions[issue]
         with open_project(self.project.database, clock=self.clock) as store:
-            action(store, "window", issue, dispatch=session.dispatch, terminal=session.terminal)
+            action(store, resource, issue, dispatch=session.dispatch, terminal=session.terminal)
 
     def mailed(self):
         return [fields["to"] for name, fields in self.orcas["mac"].calls if name == "send_mail"]
@@ -161,17 +162,26 @@ class CustodyWakeTest(LoopCase):
         self.check()
         self.assertEqual(self.mailed(), ["term_old_2"])
 
-    def test_observed_exit_of_the_promoted_coder_is_restarted_and_the_queue_moves_on(self):
+    def test_exited_promoted_coder_restarts_even_while_queued_for_another_resource(self):
+        self.custody(custody.take, 1, "copy")
+        self.custody(custody.take, 2, "copy")
+        old = self.sessions[2]
+        orca = self.orcas["mac"]
+        orca.harness[old.dispatch] = shown(self.clock, verdict="exited")
+        self.check()
+        self.assertEqual(orca.workers, [])
+
         self.custody(custody.release, 1)
-        lease = next(lease for lease in self.leases() if lease.issue == 2)
+        self.check()
+        (worker,) = orca.workers
+        replacement = next(lease for lease in self.leases() if lease.issue == 2)
+        self.assertEqual(replacement.session.dispatch, worker["dispatchId"])
+        self.assertNotEqual(replacement.session.dispatch, old.dispatch)
+        self.check()
+        self.assertEqual(self.mailed(), [replacement.session.terminal])
         with open_project(self.project.database) as store:
-            store.record_harness(lease, {"liveness": "exited", "observed_at": self.clock.now - 1})
-        lease = next(lease for lease in self.leases() if lease.issue == 2)
-        self.assertTrue(custody_wake.gone(lease, self.clock.now))
-        self.assertIn(2, self.acted_on())
-        self.assertNotIn("term_old_2", self.mailed())
-        with open_project(self.project.database) as store:
-            self.assertFalse(custody.parked(store, 2, exited=True))
+            self.assertEqual(custody.listing(store, "window")["holder"]["issue"], 2)
+            self.assertEqual([row["issue"] for row in custody.listing(store, "copy")["queue"]], [2])
 
     def test_promoted_ticket_on_hold_or_closed_is_not_woken(self):
         self.custody(custody.release, 1)

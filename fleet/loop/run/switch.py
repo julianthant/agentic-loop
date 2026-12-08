@@ -1,5 +1,3 @@
-from functools import partial
-
 from fleet.accounts.pick import pick_seat
 from fleet.accounts.usage import configured_usage
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork

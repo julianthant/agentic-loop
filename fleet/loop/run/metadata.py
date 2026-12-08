@@ -44,7 +44,7 @@ def written_at(saved, pull):
 def edit_run(run, number, head, edited):
     return (run.get("event") in EVENTS and run.get("head_sha") == head
             and any(item.get("number") == number for item in run.get("pull_requests") or [])
-            and timestamp(run.get("created_at")) > edited)
+            and timestamp(run.get("created_at")) >= edited)
 
 
 def gate(loop, state, pull, runs, checks, name):

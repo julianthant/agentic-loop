@@ -9,7 +9,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, custody_wake, full_suite, log as decision_log, parking, reviews, rounds, tells
+from fleet.loop.run import actions, custody_wake, full_suite, landing, log as decision_log, parking, reviews, rounds, tells
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
@@ -254,10 +254,10 @@ class Loop:
                   and (lease.issue not in states or states[lease.issue].state == "coding")]
         pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now, *self._reviewer_answers.get(
             project.repository, ((), ())), evidence=rounds.blocker_states(self, project.repository, states, snapshots))
+        round_flags += landing.flags(self, project, pending)
         try:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
-                                   self.orcas if not self.paused else {}, self.progress_window, self._admit)
-            flags += round_flags
+                                   self.orcas if not self.paused else {}, self.progress_window, self._admit) + round_flags
             publish_backstop(self.accounts, project.repository, flags)
         except (StoreError, AccountsStoreError) as error:
             self.log(f"fleet loop: {project.repository}: {error}")

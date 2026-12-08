@@ -1,6 +1,6 @@
 import io
 import os
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -8,20 +8,15 @@ from fleet.cli import main
 
 
 class TestSlotCommandTest(TestCase):
-    def test_full_host_reports_the_holder_and_returns_temporary_failure(self):
-        env = {
-            "FLEET_REPO": "team/project",
-            "FLEET_ISSUE": "7",
-            "FLEET_ROLE": "coder",
-            "FLEET_DISPATCH_ID": "current",
-            "ORCA_TERMINAL_HANDLE": "pane",
-        }
-        response = {"granted": False, "holders": [{"repository": "team/other", "issue": 8, "taken_at": 1}]}
-        error = io.StringIO()
-        with (patch.dict(os.environ, env, clear=True),
-              patch("fleet.cli.test_slot.api", return_value=response),
-              redirect_stdout(io.StringIO()), redirect_stderr(error)):
-            result = main(["test-slot", "take", "--host", "wsl"])
-        self.assertEqual(result, 75)
-        self.assertIn("waiting:", error.getvalue())
-        self.assertIn("team/other#8", error.getvalue())
+    def test_take_redirects_coders_to_ci_with_or_without_legacy_options(self):
+        for options in ([], ["--host", "wsl", "--repo", "team/project", "--issue", "7"]):
+            with self.subTest(options=options), patch.dict(os.environ, {}, clear=True):
+                with redirect_stderr(io.StringIO()) as error:
+                    result = main(["test-slot", "take", *options])
+                self.assertEqual(result, 75)
+                self.assertEqual(error.getvalue().strip(), "WSL runs only the full-suite runner; run checks in CI")
+
+    def test_release_is_a_noop_with_or_without_legacy_options(self):
+        for options in ([], ["--repo", "team/project", "--issue", "7"]):
+            with self.subTest(options=options), patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(main(["test-slot", "release", *options]), 0)

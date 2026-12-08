@@ -275,12 +275,8 @@ Codex starts are serialized per Orca host. Fleet holds the selected account thro
 startup and stops a Codex dispatch that is still waiting for readiness when its
 startup budget expires, before restoring the previous selection.
 
-CI is the default for coder checks. To use WSL, set `test_slots` under `[hosts.wsl]`
-in the tracking machine's config. The cap defaults to zero. Before starting WSL checks,
-run `fleet test-slot take --host wsl` from the coder session. If it prints `waiting:`
-and exits 75, run the checks in CI. Run `fleet test-slot release` after the checks stop.
-Fleet also clears a reservation when its coder lease expires, finishes, or transfers to
-another session. The roadmap lists each holder's issue and reservation age.
+Coders and reviewers run task tests, typecheck and lint in GitHub task CI only.
+WSL runs the dedicated [full-suite runner](docs/rounds.md#full-suite-runner).
 
 In machine config, map each remote project or account host key to its saved Orca environment
 name. For example, project `[hosts.build]` and account `hosts = ["build"]` use this machine entry:

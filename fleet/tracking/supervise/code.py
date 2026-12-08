@@ -2,7 +2,6 @@ import os
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from subprocess import TimeoutExpired
 from threading import Lock
 from time import time
 
@@ -17,7 +16,7 @@ STREAM_ROUTE = "/api/events"
 def checkout_head(root):
     try:
         code, head = git(root, "rev-parse", "--verify", "HEAD")
-    except (OSError, TimeoutExpired):
+    except Exception:
         return None
     return head if code == 0 else None
 

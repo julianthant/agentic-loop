@@ -1,7 +1,6 @@
 import tempfile
 import unittest
 from pathlib import Path
-from subprocess import TimeoutExpired
 from threading import Event, Thread
 from http.client import HTTPConnection
 from unittest import mock
@@ -48,8 +47,8 @@ class ReportTest(CodeCase):
     def test_unknown_start_is_never_stale(self):
         self.assertFalse(report(None, self.root)["stale"])
 
-    def test_git_timeout_leaves_head_unknown(self):
-        with mock.patch("fleet.tracking.supervise.code.git", side_effect=TimeoutExpired("git", 1)):
+    def test_git_adapter_failure_leaves_head_unknown(self):
+        with mock.patch("fleet.tracking.supervise.code.git", side_effect=RuntimeError("Git adapter failed")):
             self.assertEqual(report(self.started, self.root),
                              {"started": self.started, "head": None, "stale": False})
 

@@ -138,11 +138,14 @@ for (const reason of ['Waiting on: issue:2. Release approval for #3', 'Waiting o
   'Waiting on: issue:2. Release approval for o/other#2', 'Waiting on: issue:2. Release approval for 3',
   'Waiting on: issue:2. The copy proof waits for its turn and release approval for #3',
   'Waiting on: issue:2. The copy proof waits for its turn and release approval for 3',
-  'Waiting on: custody. Release approval for 3']) {
+  'Waiting on: custody. Release approval for 3', 'Waiting on: issue:2 and ticket:',
+  'Waiting on: custody. Release approval is required.']) {
   const mixed = T(6, { round: round('coding', { blocked: reason }) })
   assert.deepEqual(waitingItems([mixed, T(2)], [], REPO), [])
   assert.deepEqual(decisions([mixed, T(2)], [{ ...dependencyFlag, issue: 6, reason }], [], REPO).map((item) => item.row.number), [6])
 }
+const mixedCase = T(1, { round: round('coding', { blocked: 'Waiting on: ticket:Team/Other#2' }) })
+assert.deepEqual(waitingItems([mixedCase], [], REPO, { 'Team/Other': [T(2)] }).map((item) => item.row.number), [1])
 const crossProject = T(1, { round: round('coding', { blocked: 'Waiting on: ticket:o/other#2' }) })
 assert.deepEqual(waitingItems([crossProject], [], REPO, { 'o/other': [T(2)] }).map((item) => item.row.number), [1])
 

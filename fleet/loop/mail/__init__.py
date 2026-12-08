@@ -177,10 +177,11 @@ def _settle_stranded(store, log, journal, pending, canonical, retired):
     stranded = {question: stranded[question] for question in retired({q: row.sender for q, row in stranded.items()})
                 if question in stranded} if stranded else {}
     settled = store.settle_stranded({question: row.forward_id for question, row in stranded.items()})
-    for question, replies in settled.items():
+    for question, (replies, stored, forward_id) in settled.items():
         outcome = f"; undeliverable reply {', '.join(replies)} dropped" if replies else ""
+        outcome += f"; stored answer undeliverable (forward {forward_id})" if stored else ""
         log(f"fleet loop: mail {question}: its sender is gone; superseded{outcome}")
-    return set(settled), {reply for replies in settled.values() for reply in replies}
+    return set(settled), {reply for replies, _, _ in settled.values() for reply in replies}
 
 
 def check_mail(orca, store, log=print, *, now=time, answered=None, asked=None,

@@ -61,7 +61,7 @@ export function redRuns(runs: Run[], info: ProjectInfo | undefined) {
 
 const landingFlag = (row: Row, flag: Backstop) => flag.condition === 'landing-round' || !!row.round?.state.startsWith('landing')
 
-const humanWait = /\b(?:operator|orchestrator)\b/i
+const humanWait = /\b(?:operator|orchestrator|approval|approved?|approves|ruling|permission)\b/i
 const issueWait = /^Waiting on:\s*(?:issue|ticket):\s*/i
 const issueRef = /^(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|(?:([\w.-]+\/[\w.-]+)?#)?)([1-9]\d*)\b/i
 const nextRef = /^(?:\s*[,/]\s*(?:and\s+)?|\s+(?:and\s+)?)(?:(?:issue|ticket):\s*)?/i
@@ -78,16 +78,17 @@ function issueWaits(row: Row, rows: Row[], repo: string, otherProjects: Record<s
   while (match) {
     const project = (match[1] ?? match[2] ?? repo).toLowerCase()
     const number = Number(match[3])
-    const issue = (project === repo.toLowerCase() ? rows : otherProjects[project])?.find((r) => r.number === number)
+    const issue = (project === repo.toLowerCase() ? rows
+      : Object.entries(otherProjects).find(([key]) => key.toLowerCase() === project)?.[1])?.find((r) => r.number === number)
     const linked = row.blocked_by?.find((r) =>
       r.number === number && (r.repository?.nameWithOwner ?? repo).toLowerCase() === project)
     const state = issue?.state ?? linked?.state.toLowerCase()
     if (state !== 'open' && state !== 'closed') return null
     hasOpen ||= state === 'open'
     detail = detail.slice(match[0].length)
-    if (!nextRef.test(detail)) break
-    detail = detail.replace(nextRef, '')
-    match = issueRef.exec(detail)
+    const rest = detail.replace(nextRef, '')
+    match = nextRef.test(detail) ? issueRef.exec(rest) : null
+    if (match) detail = rest
   }
   if (unreadRef.test(detail)) return null
   return { open: hasOpen && /^\s*(?:$|\.(?:\s|$))/.test(detail) }

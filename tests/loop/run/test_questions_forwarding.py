@@ -81,6 +81,8 @@ class QuestionForwardingTest(LoopCase):
                 self.assertEqual(reply["id"] in tombstones, not recorded)
                 line = next(line for line in self.logs if f"mail {question}: its sender is gone" in line)
                 self.assertEqual(reply["id"] in line, not recorded)
+                self.assertEqual(f"stored answer undeliverable (forward {forwarded.forward_id})" in line, recorded)
+                self.assertNotIn("main", line)
 
     def test_a_replaced_workers_threaded_reply_in_the_inbox_is_relayed_once_even_when_the_inbox_read_failed_first(self):
         for unread in (False, True):

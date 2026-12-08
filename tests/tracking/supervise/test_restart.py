@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from functools import partial
 from queue import Queue
 from threading import Event
-from time import time
+from time import sleep, time
 from unittest import mock
 from urllib.request import urlopen
 
@@ -297,7 +297,34 @@ class HeldGitHub(FlakyGitHub):
         return super().rest(path, etag, deadline)
 
 
+class HeldDetailsGitHub(PartialDetailsGitHub):
+    def __init__(self):
+        self.release = Event()
+
+    def graphql(self, query, variables):
+        self.release.wait(30)
+        return super().graphql(query, variables)
+
+
 class IsolatedReadFailureTest(RestartCase):
+    def test_issue_details_held_open_do_not_keep_the_server_down(self):
+        github = HeldDetailsGitHub()
+        self.addCleanup(github.release.set)
+        project = {"repository": "sample/first", "board": 2}
+        with (mock.patch("fleet.cli.serve.GitHubTransport", return_value=github),
+              mock.patch("fleet.cli.serve.Poller", Poller),
+              mock.patch("fleet.cli.serve.projects_at", return_value=({}, [project]))):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                worker = executor.submit(self.serve, self.args)
+                server = self.servers.get(timeout=5)
+                limit = time() + 10
+                while self.record()["outcome"] != "started" and time() < limit:
+                    sleep(0.02)
+                self.assertEqual(self.record()["outcome"], "started")
+                self.assertFalse(github.release.is_set())
+                server.shutdown()
+                self.assertEqual(worker.result(timeout=10), 0)
+
     def test_a_second_project_held_open_does_not_keep_the_server_down(self):
         github = HeldGitHub()
         self.addCleanup(github.release.set)

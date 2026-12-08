@@ -255,9 +255,6 @@ On reload failure, the loop keeps the last good config and reports `result.confi
   message (choosing another account if the replacement seat was on it), start a fresh coder in the
   same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry
   the lease's start time and attempt. The replacement waits for a seat on the existing lease's host.
-- Switch: move a coder off a limited account to a free one on the same host. The check shows `queued`, and a
-  later check shows `started` once the lease has moved or `failed` with the reason. A failed switch is retried,
-  and three unconfirmed mail reads in a row raise a decision.
 - Prompt: send the session one line asking it to run `fleet lease update`. Interrupt: send Escape and a rerun prompt.
 - Release: close a held or non-work ticket's coder session and delete its lease. The next check reports
   `released: held`. A ticket closed without a merge also keeps its task worktree and branch.

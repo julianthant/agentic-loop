@@ -61,11 +61,12 @@ def _switch(loop, project, lease, info, reason, seats, accounts, now):
     target = f": {reason}, to {seat.account}"
 
     def move(current):
+        replacement = restart(loop.orcas[session.host], loop.orcas[session.host], loop.accounts, project, info, seat,
+                              action, lease, run=loop.run_id, machine=machine,
+                              log=("switched_account", f"from {session.account}: {reason}"),
+                              tracking_url=loop.tracking.url if session.host != loop.local_host else None)
         actions.record_switch(loop.accounts, project, lease, reason, seat, now, local=session.host == loop.local_host)
-        return restart(loop.orcas[session.host], loop.orcas[session.host], loop.accounts, project, info, seat,
-                       action, lease, run=loop.run_id, machine=machine,
-                       log=("switched_account", f"from {session.account}: {reason}"),
-                       tracking_url=loop.tracking.url if session.host != loop.local_host else None)
+        return replacement
 
     def run_switch():
         outcome = loop._admit(project, lease, move, recovery=True)
@@ -73,6 +74,6 @@ def _switch(loop, project, lease, info, reason, seats, accounts, now):
             return "started" + target
         return "failed: " + outcome.removeprefix("skipped: ")
 
-    if loop.jobs.submit(key, run_switch, report=record, retry=True):
+    if loop.jobs.submit(key, run_switch, report=record):
         return {**record, "state": "queued" + target}
     return {**record, "state": loop.jobs.state(key)}

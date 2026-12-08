@@ -123,7 +123,7 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.check()
         self.assertNotIn("breaker", self.loop.tracking._send("GET", "runner", state))
 
-    def test_a_delivered_wake_with_a_lost_reply_is_replayed_without_another_delivery(self):
+    def test_a_delivered_wake_with_a_lost_reply_is_not_delivered_to_the_replacement(self):
         terminal = LostWakeOrca()
         self.loop.orcas["local"] = terminal
         self.host.down = True
@@ -133,13 +133,12 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.assertTrue(any("wake was delivered but its reply was lost" in state for state in self.check()))
         self.assertEqual(len(terminal.deliveries), 1)
 
+        terminal.titles = {"replacement": "orchestrator"}
         self.jobs = self.loop.jobs = Jobs()
         self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
         self.assertEqual(self.check(), [])
         self.assertEqual(self.check(), [])
         self.assertEqual(len(terminal.deliveries), 1)
-        first, retry = [fields["args"] for method, fields in terminal.calls if method == "wake_request"]
-        self.assertEqual(retry, first)
         self.assertIn(run["id"], terminal.deliveries[0][1])
 
     def test_a_failed_wake_moves_to_the_replacement_tab_without_blocking_later_trips(self):

@@ -32,7 +32,7 @@ TICKETS_SCHEMA = """CREATE TABLE IF NOT EXISTS tickets (
     source TEXT,
     reviewed_sha TEXT,
     landing_base TEXT,
-    failure TEXT,
+    failure TEXT, landing_write TEXT,
     resume_rounds INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (repository, issue)
 )"""
@@ -49,10 +49,9 @@ def migrate_tickets(connection):
             "ORDER BY started_at DESC LIMIT 1) WHERE coder_route IS NULL")
     connection.execute(TICKETS_SCHEMA)
     columns = {row["name"] for row in connection.execute("PRAGMA table_info(tickets)")}
-    if "failure" not in columns:
-        connection.execute("ALTER TABLE tickets ADD COLUMN failure TEXT")
-    if "resume_rounds" not in columns:
-        connection.execute("ALTER TABLE tickets ADD COLUMN resume_rounds INTEGER NOT NULL DEFAULT 0")
+    for name, kind in (("failure", "TEXT"), ("landing_write", "TEXT"), ("resume_rounds", "INTEGER NOT NULL DEFAULT 0")):
+        if name not in columns:
+            connection.execute(f"ALTER TABLE tickets ADD COLUMN {name} {kind}")
     connection.execute(PARKED_SCHEMA)
     connection.execute(RESET_WAKING_STAGE)
     migrate_verdicts(connection)
@@ -82,6 +81,7 @@ class TicketRound:
     landing_base: str | None = None
     failure: str | None = None
     resume_rounds: int = 0
+    landing_write: str | None = None
 
     @property
     def key(self):
@@ -110,8 +110,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
         with self._transaction(immediate=True):
             previous = self.ticket_round(repo, issue)
             owner = self._connection.execute(
-                "SELECT * FROM leases WHERE repository = ? AND issue = ? AND role = 'coder'", (repo, issue)
-            ).fetchone()
+                "SELECT * FROM leases WHERE repository = ? AND issue = ? AND role = 'coder'", (repo, issue)).fetchone()
             if (owner is None and previous and (previous.dispatch, previous.terminal, previous.branch, previous.worktree,
                                                 previous.blocked) == (dispatch, terminal, branch, worktree, blocked)
                     and (blocked is not None or previous.head_sha == pushed)):
@@ -145,12 +144,13 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             self._connection.execute(
                 "INSERT OR REPLACE INTO tickets (repository, issue, state, head_sha, branch, worktree, ci_rounds, tier, "
                 "updated_at, host, dispatch, terminal, blocked, fix_rounds, coder_route, reviewed_sha, landing_base, "
-                "failure, resume_rounds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "failure, resume_rounds, landing_write) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (repo, issue, next_state, pushed, branch, worktree,
                  previous.ci_rounds if same_tier else 0, owner["tier"], self._clock(), owner["host"], dispatch,
                  terminal, blocked, previous.fix_rounds if same_tier else 0, previous.coder_route if reuse else owner["route"],
                  previous.reviewed_sha if landing else None, previous.landing_base if landing and not repeated else None,
-                 recheck if repeated else None, previous.resume_rounds if same_tier and blocked else 0),
+                 recheck if repeated else None, previous.resume_rounds if same_tier and blocked else 0,
+                 previous.landing_write if previous else None),
             )
             self.own_worktree(issue, owner["host"], worktree, branch)
             if pushed:

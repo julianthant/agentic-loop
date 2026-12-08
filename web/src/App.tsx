@@ -8,7 +8,7 @@ import { remaining, strays, type Row } from './lib/model.ts'
 import { healthOf } from './lib/health.ts'
 import { build, type Model } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
-import { custodyLines, decisions, span } from './lib/panels.ts'
+import { custodyLines, decisions, span, waitingItems } from './lib/panels.ts'
 import { CiPanel, LoopButton, LoopPanel, nextRead } from './panels.tsx'
 import { UsageButton } from './usage.tsx'
 
@@ -61,7 +61,10 @@ export default function App() {
   const milestones = (repo && store.milestones[repo]) || null
   const m = useMemo(() => (repo && rows ? build(rows, milestones ?? [], repo) : null), [repo, rows, milestones])
   const lost = rows ? strays(rows) : []
-  const pending = decisions(rows ?? [], store.loop?.result?.decisions?.filter((flag) => flag.repository === repo))
+  const resources = repo ? store.custody[repo] : undefined
+  const pending = decisions(rows ?? [], store.loop?.result?.decisions?.filter((flag) => flag.repository === repo),
+    resources, repo, store.issues)
+  const waiting = waitingItems(rows ?? [], resources, repo, store.issues)
 
   const nowPanel = m && <Panel id="h-now" title="Now" meta={`${m.now.length} in flight`}><NowTable m={m} /></Panel>
   const road = m && (
@@ -120,15 +123,16 @@ export default function App() {
           <CiPanel runs={store.runs[repo]} info={info[repo]} error={errors.runs} />
           <HealthPanel repo={repo} health={healthOf(store.runner[repo], now)} error={errors.runner} />
           <CustodyPanel repo={repo} lines={custodyLines(store.custody[repo], rows ?? [], now)} error={errors.custody} />
-          {pending.length > 0 && (
-            <Panel id="h-decisions" title="Needs a decision">
+          {([{ id: 'h-decisions', title: 'Needs a decision', items: pending }, { id: 'h-waiting', title: 'Waiting', items: waiting }])
+            .map(({ id, title, items }) => items.length > 0 && (
+            <Panel key={id} id={id} title={title}>
               <ul className="grid gap-1 text-sm">
-                {pending.map(({ row, step, key }) => (
-                  <li key={key} className="min-w-0 break-words">{link(row)} {row.title}<p className="line-clamp-2 text-you" title={step}>{step}</p></li>
+                {items.map(({ row, step, key }) => (
+                  <li key={key} className="min-w-0 break-words">{link(row)} {row.title}<p className={cn('line-clamp-2', id === 'h-decisions' ? 'text-you' : 'text-muted-foreground')} title={step}>{step}</p></li>
                 ))}
               </ul>
             </Panel>
-          )}
+          ))}
           {lost.length > 0 && (
             <section aria-labelledby="h-strays" className="rounded-xl border border-you/50 bg-you-bg/30 p-4">
               <h2 id="h-strays" className="mb-1.5 inline-flex items-center gap-2 text-sm font-semibold"><TriangleAlert aria-hidden className="size-4 text-you" />Strays · {lost.length} open issues the loop cannot see (no card or no milestone)</h2>

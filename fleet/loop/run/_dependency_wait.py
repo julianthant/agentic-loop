@@ -1,0 +1,39 @@
+import re
+
+REPO = r"[\w.-]+/[\w.-]+"
+LABEL = r"(?:issue|ticket)\s*:\s*"
+DEPENDENCY_WAIT = re.compile(rf"^Waiting on:\s*(?={LABEL}|{REPO}#)", re.IGNORECASE)
+ISSUE_REF = re.compile(rf"(?:{LABEL})?(?:https://github\.com/({REPO})/issues/|(?:({REPO})?#)?)"
+                       r"([1-9]\d*)\b", re.IGNORECASE)
+NEXT_REF = re.compile(r"\s*[,/]\s*(?:and\s+)?|\s+and\s+|\s+", re.IGNORECASE)
+UNREAD_REF = re.compile(r"[\d#]|://|\b(?:issue|ticket)\s*:", re.IGNORECASE)
+CLAUSE_END = re.compile(r"\.(?=\s|$)|\s+-\s+|\s*[;,](?!\s*(?:and\s+)?https?://)", re.IGNORECASE)
+ENTRY_END = re.compile(rf"{CLAUSE_END.pattern}|\s*$|(?:{NEXT_REF.pattern})(?={ISSUE_REF.pattern})", re.IGNORECASE)
+EXPLICIT_START = rf"{LABEL}|https://github\.com/{REPO}/issues/|(?:{REPO})?#(?=\d)"
+PROSE_REF = re.compile(rf"(?<![\w/.-])(?={EXPLICIT_START})(?:{ISSUE_REF.pattern}|{EXPLICIT_START})", re.IGNORECASE)
+BARE_CLAUSE = re.compile(rf"(?:{CLAUSE_END.pattern})\s*(?:(?:and|also|then|plus)\s+)*\d", re.IGNORECASE)
+PERSON_WAIT = re.compile(r"\b(?:operator|orchestrator)\b", re.IGNORECASE)
+
+
+def ref_key(match, repository):
+    return (match[1] or match[2] or repository).casefold(), int(match[3])
+
+
+def blockers(state):
+    reason = (state.blocked or "").replace("`", " ")
+    if state.state != "coding" or not (prefix := DEPENDENCY_WAIT.match(reason)):
+        return frozenset()
+    detail = reason[prefix.end():]
+    refs = set()
+    while match := ISSUE_REF.match(detail):
+        refs.add(ref_key(match, state.repository))
+        tail = detail[match.end():]
+        if (separator := NEXT_REF.match(tail)) and (next_ref := ISSUE_REF.match(tail, separator.end())):
+            if "," in separator[0] and next_ref[0].isdigit() and not ENTRY_END.match(tail, next_ref.end()):
+                return frozenset()
+            detail = tail[separator.end():]
+            continue
+        unread = PERSON_WAIT.search(tail) or UNREAD_REF.search(CLAUSE_END.split(tail, maxsplit=1)[0])
+        new_ref = any(not ref[3] or ref_key(ref, state.repository) not in refs for ref in PROSE_REF.finditer(tail))
+        return frozenset() if unread or new_ref or BARE_CLAUSE.search(tail) else frozenset(refs)
+    return frozenset()

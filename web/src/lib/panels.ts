@@ -61,14 +61,49 @@ export function redRuns(runs: Run[], info: ProjectInfo | undefined) {
 
 const landingFlag = (row: Row, flag: Backstop) => flag.condition === 'landing-round' || !!row.round?.state.startsWith('landing')
 
-export const decisions = (rows: Row[], flags: Backstop[] = []) =>
+function dependencyWait(row: Row, rows: Row[], repo: string, otherProjects: Record<string, Row[]>) {
+  if (row.round?.needs_person) return null
+  const states = (row.round?.waits_on ?? []).map(({ repository, number }) => {
+    const project = repository.toLowerCase()
+    const issue = (project === repo.toLowerCase() ? rows
+      : Object.entries(otherProjects).find(([key]) => key.toLowerCase() === project)?.[1])?.find((r) => r.number === number)
+    const linked = row.blocked_by?.find((r) =>
+      r.number === number && (r.repository?.nameWithOwner ?? repo).toLowerCase() === project)
+    return issue?.state ?? linked?.state.toLowerCase()
+  })
+  return states.includes('open') && states.every((state) => state === 'open' || state === 'closed')
+    ? row.round?.blocked?.trim() : null
+}
+
+const waitReason = (row: Row, rows: Row[], resources: CustodyResource[], repo: string, otherProjects: Record<string, Row[]>) => {
+  const dependency = dependencyWait(row, rows, repo, otherProjects)
+  if (dependency) return dependency
+  const resource = resources.find((r) => r.queue.some((entry) => entry.issue === row.number))
+  return resource ? `Waiting for ${resource.resource}` : null
+}
+
+export const waitingItems = (rows: Row[], resources: CustodyResource[] = [], repo = '', otherProjects: Record<string, Row[]> = {}) =>
+  rows.filter((row) => isOpen(row) && !isMerged(row)).flatMap((row) => {
+    const step = waitReason(row, rows, resources, repo, otherProjects)
+    return step ? [{ row, key: `${row.number}:wait`, step }] : []
+  })
+
+export const decisions = (rows: Row[], flags: Backstop[] = [], resources: CustodyResource[] = [], repo = '',
+  otherProjects: Record<string, Row[]> = {}) =>
   rows.filter(isOpen).flatMap((row) => {
     const item = (key: string, kind: string, text?: string | null) => ({ row, key: `${row.number}:${key}`, step: text?.trim() || kind })
     const operatorHold = !isMerged(row) && row.card?.stage?.name === 'Needs you' && !row.waiting?.question_hold
+    const blocked = row.round?.blocked?.trim()
+    const wait = isMerged(row) ? null : waitReason(row, rows, resources, repo, otherProjects)
+    const activeFlags = flags.filter((flag) => flag.issue === row.number && !(wait && flag.condition === 'ci-round' &&
+      flag.reason === wait))
+    const operatorWait = !isMerged(row) && !operatorHold && row.round?.needs_person && blocked &&
+      !activeFlags.some((flag) => flag.reason === blocked)
     return [
       ...(row.waiting?.questions ?? []).map((q) => item(q.id, 'Unanswered question', q.text)),
       ...(operatorHold ? [item('hold', 'Operator hold')] : []),
-      ...flags.filter((flag) => flag.issue === row.number).map((flag) =>
+      ...(operatorWait ? [item('operator', blocked)] : []),
+      ...activeFlags.map((flag) =>
         item(`${flag.tier}:${flag.condition}`, landingFlag(row, flag) ? 'Merge needs a person' : 'Loop flag', flag.reason)),
     ]
   })

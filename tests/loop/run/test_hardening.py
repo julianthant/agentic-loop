@@ -113,7 +113,7 @@ class RemoteTest(LoopCase):
     def test_a_remote_seat_starts_on_its_host_with_an_api_heartbeat(self):
         self.loop.machine = MACHINE | {"limits": {"acct-mac": {"sessions": 0}}}
         [start] = self.check()["actions"]
-        self.assertEqual(start["state"], "started")
+        self.assertEqual(start["state"], "started; coders codex 0")
         self.assertEqual(self.orcas["mac"].workers, [])
         [lease] = self.leases()
         self.assertEqual(lease.session.host, "pc")
@@ -170,7 +170,7 @@ class RemoteTest(LoopCase):
         self.open_lease(host="pc", age=16 * 60)
         self.check()
         [restart] = [action for action in self.check()["actions"] if action["kind"] == "restart"]
-        self.assertEqual(restart["state"], "started")
+        self.assertEqual(restart["state"], "started; coders codex 0")
         self.assertEqual(self.orcas["mac"].workers, [])
         [lease] = self.leases()
         self.assertEqual((lease.session.host, lease.restarts), ("pc", 1))

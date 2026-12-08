@@ -48,7 +48,7 @@ class StartTest(LoopCase):
     def test_start_claims_starts_one_titled_worker_and_opens_its_lease(self):
         result = self.check()
         orca = self.orcas["mac"]
-        self.assertEqual([action["state"] for action in result["actions"]], ["started"])
+        self.assertEqual([action["state"] for action in result["actions"]], ["started; coders codex 0"])
         self.assertEqual(len(orca.workers), 1)
         self.assertEqual(orca.workers[0]["worktree"], "/checkouts/mac-worktrees/task/a")
         self.assertEqual(orca.titles[orca.workers[0]["terminal"]], "#1 coder · gpt-sol")
@@ -171,7 +171,7 @@ class StartTest(LoopCase):
         self.loop.machine = MACHINE | {"limits": {"acct-mac": {"sessions": 1}}}
         self.tracking.rows = [row(1), row(2, body="Branch: task/b")]
         states = [action["state"] for action in self.check()["actions"]]
-        self.assertEqual(states[0], "started")
+        self.assertEqual(states[0], "started; coders codex 0")
         self.assertTrue(states[1].startswith("waiting: "))
 
 

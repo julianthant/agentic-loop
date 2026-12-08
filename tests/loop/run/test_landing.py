@@ -37,7 +37,10 @@ class LandingCase(ReviewCase):
         self.writes = []
         self.enterContext(patch("fleet.github.client.GitHub.graphql", side_effect=self.github_query))
         self.enterContext(patch("fleet.github.client.GitHub.rest", side_effect=self.github_rest))
+        self.metadata_required = self.enterContext(patch("fleet.github.landing.LandingPulls.requires_check",
+                                                         return_value=False))
         self.remote_head.side_effect = lambda repo, branch: self.remote_sha(branch)
+        self.tracking.jobs = lambda repo, run_id: [{"name": "checks", "status": "completed", "conclusion": "failure"}]
 
     def command(self, *args, path=None):
         code, output = git(path or self.worktree, *args)
@@ -53,32 +56,43 @@ class LandingCase(ReviewCase):
     def remote_sha(self, branch=BRANCH):
         return self.command("rev-parse", f"refs/heads/{branch}", path=self.remote)
 
-    def approve(self):
+    def review_push(self):
         self.push(self.reviewed)
         self.runs(run(self.reviewed, conclusion="success"))
         for _ in range(3):
             self.check()
         self.assertTrue(self.verdict("PUSH", self.reviewed)["accepted"])
-        for _ in range(4):
+        self.check()
+        self.assertEqual((self.ticket().state, self.leases()), ("push", []))
+
+    def approve(self):
+        self.review_push()
+        for _ in range(3):
             self.check()
+
+    def draft(self, merge_state):
+        self.pr = {"number": 16, "id": "PR_16", "isDraft": True, "title": "Existing title", "body": "Existing draft",
+                   "headRefName": BRANCH, "baseRefName": "main", "autoMergeRequest": None,
+                   "headRepository": {"nameWithOwner": REPO}, "mergeStateStatus": merge_state}
 
     def github_query(self, query, variables):
         if "convertPullRequestToDraft" in query:
             self.pr["isDraft"] = True
             return {"convertPullRequestToDraft": {"pullRequest": {"isDraft": True}}}
-        pull = self.pr and self.pr | {"headRefOid": self.remote_sha()}
+        pull = self.pr and {"headRefOid": self.remote_sha()} | self.pr
         return {"repository": {"pullRequests": {"nodes": [pull] if pull else []}}}
 
     def github_rest(self, method, path, fields):
         self.writes.append((method, path, fields))
         if method == "POST":
             self.created += 1
-            self.pr = {"number": 16, "id": "PR_16", "isDraft": fields["draft"], "body": fields["body"],
+            self.pr = {"number": 16, "id": "PR_16", "isDraft": fields["draft"],
+                       "title": fields["title"], "body": fields["body"],
                        "headRefName": BRANCH, "baseRefName": "main", "autoMergeRequest": None,
                        "headRepository": {"nameWithOwner": REPO}}
         else:
-            self.pr["body"] = fields["body"]
-        return self.pr
+            self.pr.update(fields)
+        return self.pr | {"updated_at": "2026-01-01T00:00:00Z"}
 
     def conflict(self):
         self.reviewed = self.commit_file("shared.txt", "task edits the same line\n")
@@ -110,6 +124,62 @@ class LandingCase(ReviewCase):
 
 
 class LandingTest(LandingCase):
+    def test_unleased_push_reuses_clean_draft_and_lands_on_green_merged_head(self):
+        self.draft("CLEAN")
+        self.review_push()
+        self.check()
+        self.assertEqual(self.ticket().state, "landing")
+        self.check()
+        merged_head = self.remote_sha()
+        self.command("merge-base", "--is-ancestor", self.base, merged_head)
+        self.assertNotEqual(merged_head, self.reviewed)
+        self.runs(run(merged_head, conclusion="success", number=102))
+        result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
+        with patch("fleet.github.landing.gh", return_value=result) as gh:
+            self.check()
+        self.assertEqual(self.pr["body"], "Closes #1\n\nReviewed task evidence.")
+        self.assertEqual([call.args[0][1] for call in gh.call_args_list], ["checks", "ready", "merge"])
+        self.assertIn("--auto", gh.call_args.args[0])
+        self.assertEqual(gh.call_args.args[0][-2:], ["--match-head-commit", merged_head])
+        self.assertEqual((self.created, self.leases(), self.coders()), (0, [], []))
+
+    def test_unleased_push_routes_dirty_draft_with_untracked_file_to_landing_coder(self):
+        self.conflict()
+        self.review_push()
+        self.draft("DIRTY")
+        previous_base = self.command("rev-parse", f"{self.base}^")
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.enter_landing(self.ticket(), "push", base=previous_base))
+        local_file = self.worktree / ".DS_Store"
+        local_file.write_bytes(b"local file")
+        self.check()
+        self.assertEqual(self.ticket().state, "landing_retry")
+        self.check()
+        [coder] = self.coders()
+        self.assertIn("shared.txt", coder["brief"])
+        self.assertIn(f"Merge base {self.base}", coder["brief"])
+        self.assertEqual(self.remote_sha(), self.reviewed)
+        self.assertEqual(local_file.read_bytes(), b"local file")
+        self.assertTrue(self.pr["isDraft"])
+
+    def test_unleased_push_surfaces_dirty_worktree_in_needs_a_decision(self):
+        self.draft("CLEAN")
+        self.review_push()
+        path = self.worktree / "task.txt"
+        path.write_text("uncommitted edit\n", encoding="utf-8")
+        self.check()
+        [decision] = self.check()["decisions"]
+        self.assertEqual(decision["issue"], 1)
+        self.assertIn("worktree has local changes", decision["reason"])
+        self.assertEqual(self.ticket().state, "push")
+        self.assertEqual(self.remote_sha(), self.reviewed)
+        self.assertEqual(path.read_text(encoding="utf-8"), "uncommitted edit\n")
+        path.write_text("reviewed task\n", encoding="utf-8")
+        self.clock.now += 61
+        self.check()
+        self.assertEqual(self.ticket().state, "landing")
+        self.assertEqual(self.check()["decisions"], [])
+
     def test_gate_holds_landing_until_a_trusted_ruling_clears_the_reviewed_head(self):
         row = self.tracking.rows[0]
         row["body"] += "\nGate: `copy proof`\n"
@@ -178,7 +248,15 @@ class LandingTest(LandingCase):
         self.assertTrue(self.pr["isDraft"])
 
     def test_clean_merge_carries_review_without_a_coder_and_opens_one_draft(self):
-        self.approve()
+        opened_on = []
+
+        def write(method, path, fields):
+            opened_on.append(self.remote_sha())
+            return self.github_rest(method, path, fields)
+
+        with patch("fleet.github.client.GitHub.rest", side_effect=write):
+            self.approve()
+        self.assertEqual(opened_on, [self.reviewed])
         merged_head = self.remote_sha()
         self.assertNotEqual(merged_head, self.reviewed)
         self.command("merge-base", "--is-ancestor", self.base, merged_head)
@@ -187,7 +265,7 @@ class LandingTest(LandingCase):
         self.assertEqual((self.ticket().state, self.leases(), self.coders()), ("landing", [], []))
         self.assertEqual(self.created, 1)
         self.assertTrue(self.pr["isDraft"])
-        self.assertNotIn("Closes", self.pr["body"])
+        self.assertEqual(self.pr["body"], "Closes #1\n\nReviewed task evidence.")
         self.runs(run(merged_head, conclusion="success", number=102))
         with patch("fleet.github.landing.gh", return_value=SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")) as gh:
             self.check()
@@ -250,7 +328,8 @@ class LandingTest(LandingCase):
     def test_required_check_failure_holds_ready_and_starts_a_coder_even_with_green_workflow(self):
         self.approve()
         self.runs(run(self.remote_sha(), conclusion="success"))
-        payload = b'[{"bucket":"fail","name":"required check","link":"https://github.test/check"}]'
+        payload = (b'[{"bucket":"fail","name":"required check","link":"https://github.test/check"},'
+                   b'{"bucket":"fail","name":"PR metadata","link":"https://github.test/metadata"}]')
         with patch("fleet.github.landing.gh", return_value=SimpleNamespace(returncode=0, stdout=payload, stderr=b"")) as gh:
             for _ in range(4):
                 self.check()

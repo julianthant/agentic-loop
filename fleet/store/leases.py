@@ -364,18 +364,18 @@ class ProjectStore(QuestionLeases, TicketRounds):
 
     def list_leases(self):
         rows = self._connection.execute(
-            """SELECT leases.*, CASE WHEN role = 'coder' THEN (
+            """SELECT issue, role, repository, stage, "commit", dispatch, terminal, host, account, route, tier,
+               restarts, started_at, updated_at, prompted_at, escalations, escalation_reason, escalated_at,
+               tier_started_at, harness, same_model_fallback, CASE WHEN role = 'coder' THEN (
                    SELECT json_group_array(route) FROM (
                        SELECT route, 0 AS confirmed FROM coder_routes WHERE issue = leases.issue
                        UNION ALL SELECT route, 1 FROM confirmed_coder_routes WHERE issue = leases.issue
                        ORDER BY confirmed, route
                    )) ELSE '[]' END AS coder_routes, CASE WHEN role = 'coder' THEN (SELECT exited_at FROM worker_exits
-               WHERE dispatch = leases.dispatch AND terminal = leases.terminal) END AS exited_at FROM leases ORDER BY issue, role"""
-        ).fetchall()
+               WHERE dispatch = leases.dispatch AND terminal = leases.terminal) END AS exited_at FROM leases ORDER BY issue, role""").fetchall()
         spawned = {}
-        for issue, dispatch, terminal, host, done in self._connection.execute(
-            "SELECT issue, dispatch, terminal, host, done FROM spawned ORDER BY rowid"
-        ):
+        sessions = self._connection.execute("SELECT issue, dispatch, terminal, host, done FROM spawned ORDER BY rowid")
+        for issue, dispatch, terminal, host, done in sessions:
             spawned.setdefault(issue, []).append({"dispatch": dispatch, "terminal": terminal, "host": host, "done": bool(done)})
         now = self._clock()
         return [self._lease(row, now, spawned.get(row["issue"], []) if row["role"] == "coder" else []) for row in rows]

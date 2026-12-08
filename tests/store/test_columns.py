@@ -49,12 +49,18 @@ class ProjectRowsTest(unittest.TestCase):
                 for table in ("tickets", "leases", "spawned", "owned", "review_attempts", "verdicts", "parked_coders"):
                     connection.execute(f"ALTER TABLE {table} ADD COLUMN added_by_newer_code TEXT DEFAULT 'new'")
 
+                for column in ("session", "age_seconds", "spawned", "coder_routes", "exited_at"):
+                    connection.execute(f"ALTER TABLE leases ADD COLUMN {column} TEXT DEFAULT 'collision'")
+
         with open_project(self.database) as store:
             self.assertEqual(store.ticket_round(REPO, 1).head_sha, SHA)
             self.assertEqual(list(store.ticket_rounds(REPO)), [1])
             coder_lease, reviewer_lease = store.list_leases()
             self.assertEqual(coder_lease.session, coder)
             self.assertEqual(reviewer_lease.session, reviewer)
+            self.assertEqual(coder_lease.coder_routes, [coder.route])
+            self.assertFalse(coder_lease.exited)
+            self.assertGreaterEqual(coder_lease.age_seconds, 0)
             self.assertEqual(coder_lease.spawned, [
                 {"dispatch": reviewer.dispatch, "terminal": reviewer.terminal, "host": reviewer.host, "done": False},
             ])

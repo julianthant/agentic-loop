@@ -50,9 +50,9 @@ def blockers(state):
     while match := ISSUE_REF.match(detail):
         refs.add(ref_key(match, state.repository))
         tail = detail[match.end():]
-        separator = NEXT_REF.match(tail)
-        if (separator and (next_ref := ISSUE_REF.match(tail, separator.end()))
-                and (not next_ref[0].isdigit() or ENTRY_END.match(tail, next_ref.end()))):
+        if (separator := NEXT_REF.match(tail)) and (next_ref := ISSUE_REF.match(tail, separator.end())):
+            if "," in separator[0] and next_ref[0].isdigit() and not ENTRY_END.match(tail, next_ref.end()):
+                return frozenset()
             detail = tail[separator.end():]
             continue
         unread = PERSON_WAIT.search(tail) or UNREAD_REF.search(CLAUSE_END.split(tail, maxsplit=1)[0])

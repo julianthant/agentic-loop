@@ -254,12 +254,13 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     runs = loop.tracking.commit_runs(repo, state.head_sha).values()
     sample = rounds.latest_run(runs, state, workflow)
     if not sample or sample.get("status") != "completed":
-        pulls.draft(pull)
-        metadata_pending(loop, state, store, pulls, pull, runs)
+        if not metadata_pending(loop, state, store, pulls, pull, runs):
+            pulls.draft(pull)
         return
     conclusion = sample.get("conclusion")
     if conclusion in RED or conclusion == "cancelled":
         pulls.draft(pull)
+        pull = {**pull, "isDraft": True}
         jobs = loop.tracking.jobs(repo, sample["id"])
         if any(job.get("status") != "completed" for job in jobs):
             return
@@ -299,13 +300,12 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
                     != (title, body, pull.get("lastEditedAt"))):
                 return
             red = [row for row in checks if row["bucket"] in ("fail", "cancel")]
-            if red:
+            if any(row["name"] != rounds.METADATA_CHECK for row in red):
                 pulls.draft(current)
-                if any(row["name"] != rounds.METADATA_CHECK for row in red):
-                    admitted = rounds.admitted_failure(state)
-                    retry_required_checks(store, state, project.base_branch, number,
-                                          [row for row in red if not rounds.stale_check(admitted, row)])
-                    return
+                admitted = rounds.admitted_failure(state)
+                retry_required_checks(store, state, project.base_branch, number,
+                                      [row for row in red if not rounds.stale_check(admitted, row)])
+                return
             if metadata_pending(loop, state, store, pulls, current, runs, checks) or pending or state.blocked:
                 return
             if sample != latest_landing_run(loop.tracking, state, workflow):
@@ -329,7 +329,8 @@ def metadata_pending(loop, state, store, pulls, pull, runs, checks=(), *, requir
     else:
         at = pull.get("updatedAt") or pull.get("lastEditedAt")
         if not at:
-            return any(row["bucket"] in ("fail", "cancel") for row in checks if row["name"] == name)
+            pulls.draft(pull)
+            raise LandingWait("GitHub did not supply a timestamp for the landing PR metadata")
         saved = metadata.receipt(pull["number"], at, pull["headRefOid"], pull["title"], pull["body"])
         if not store.record_landing_write(state, saved):
             return True

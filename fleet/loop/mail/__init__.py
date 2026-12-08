@@ -119,7 +119,7 @@ def _route(message, forwarded, awaiting):
     pile = sort_mail(message, forwarded)
     if pile == "answer":
         decision = forwarded[message["thread_id"]]
-        return pile, decision.sender if decision.kind in WORKER_MAIL_KINDS else None
+        return pile, decision.sender if _routed(decision.kind) else None
     if pile == "drop" and awaiting and message.get("thread_id") not in (None, message.get("id")):
         return "wait", None
     return pile, sender_of(message) if pile == "forward" else None
@@ -245,9 +245,9 @@ def _deliver(context, mine):
     clean = True
     for decision in filter(mine, current):
         try:
-            if decision.kind == "stop" and view is not None:
-                if (decision.forward_id is None and decision.answer is None
-                        and not deliver_stop(orca, store, log, decision, clock, view, asked)):
+            if (decision.kind == "stop" and view is not None and decision.forward_id is None
+                    and decision.answer is None):
+                if not deliver_stop(orca, store, log, decision, clock, view, asked):
                     clean = False
                 continue
             if (asked and decision.kind == "question" and decision.forward_id is None and decision.answer is None
@@ -265,7 +265,7 @@ def _deliver(context, mine):
                     reason = "has finished" if error.code == "dispatch_inactive" else "was fenced"
                     log(f"fleet loop: mail {decision.message_id}: its sender {reason}; answer not relayed")
                     undelivered = decision.answer
-                if (answered and decision.kind == "question"
+                if (answered and decision.kind in ("question", "stop")
                         and not answered(decision.message_id, decision.sender, undelivered)):
                     log(f"fleet loop: mail {decision.message_id}: no lease took the answer; it waits for the next check")
                     clean = False

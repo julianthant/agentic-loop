@@ -178,18 +178,18 @@ def unleased_pending(pending, canonical, accepts, view):
 
 
 def _reconcile(orca, store, clock, view, key):
-    if forwarded_at(store, key) is not None:
+    last = forwarded_at(store, key)
+    if last is not None and clock() - last < HOUR:
         return
     terminal = registration(AccountsStore(store.path)).get("terminal")
+    if not terminal:
+        return
     marker = _marker(key)
     for decision in store.list_decisions():
-        if decision.kind != "stop" or _rate_key(view, decision.sender) != key:
+        if decision.kind != "stop" or decision.forward_id is not None or _rate_key(view, decision.sender) != key:
             continue
-        sent = decision.forward_id
-        if sent is None and terminal:
-            status = orca.mail_receipt(_request(decision, terminal))
-            if status.get("state") == "completed":
-                sent = _sent(status)
+        status = orca.mail_receipt(_request(decision, terminal))
+        sent = _sent(status) if status.get("state") == "completed" else None
         if sent:
             store.commit_stop_send(decision.message_id, sent, marker, decision.sender, clock())
             return

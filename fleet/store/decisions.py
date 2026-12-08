@@ -93,11 +93,15 @@ class DecisionsStore:
 
     def commit_stop_send(self, message_id, forward_id, marker, sender, received_at):
         with self._connect() as connection:
-            connection.execute(
+            wrote = connection.execute(
                 "UPDATE decisions SET forward_id = ? WHERE message_id = ? AND forward_id IS NULL",
-                (forward_id, message_id))
+                (forward_id, message_id)).rowcount == 1
             connection.execute("DELETE FROM forward_targets WHERE id = ?", (message_id,))
+            if not wrote:
+                return
             if connection.execute("SELECT 1 FROM decisions WHERE message_id = ?", (marker,)).fetchone():
+                connection.execute(
+                    "UPDATE decisions SET received_at = ? WHERE message_id = ?", (received_at, marker))
                 return
             connection.execute(
                 "INSERT INTO decisions VALUES (?, 'stop rate', ?, '', '', ?, ?, 'held')",

@@ -87,6 +87,10 @@ class IdleStopTest(LoopCase):
               lambda current: "ran", tracking=self.tracking, clock=lambda: self.clock.now)
         drain_relays()
 
+    def admission(self, lease):
+        return admit(self.orca, self.accounts.path, self.logs.append, [self.project], self.project, lease,
+                     lambda current: "ran", tracking=self.tracking, clock=lambda: self.clock.now, recovery=True)
+
     def test_each_wait_on_the_round_or_the_card_is_recorded_and_not_forwarded(self):
         issue = 1
         for kind, text in WAITS.items():
@@ -138,6 +142,10 @@ class IdleStopTest(LoopCase):
         self.clock.now += 3600
         self.poll(notice("hour-c", sender="ctx_hour"))
         self.assertEqual(len(self.sends()), before + 2)
+        self.poll(notice("hour-d", sender="ctx_hour"))
+        self.assertEqual(len(self.sends()), before + 2)
+        self.assertEqual(self.decision("hour-d").answer, "held")
+        self.assertEqual(self.decision("stop-rate:ctx_hour").received_at, self.clock.now)
 
     def test_questions_other_escalations_failed_reports_and_answers_still_move(self):
         lease = self.live(7, step="Waiting on: review")
@@ -186,6 +194,7 @@ class IdleStopTest(LoopCase):
             "Worker stopped without reporting", "logs quote Worker stopped without reporting"])
         self.assertIsNone(self.decision("real-now").forward_id)
         self.assertIsNone(self.decision("real-later").forward_id)
+        self.assertNotIn("reply", [name for name, _fields in self.orca.calls])
 
     def test_admission_stores_a_card_only_wait_and_overlapping_polls_do_not_forward_it(self):
         lease = self.live(9, step="Waiting on: ci")
@@ -303,6 +312,11 @@ class IdleStopTest(LoopCase):
         held = [row for row in self.decisions.list_decisions() if row.kind == "idle stop"]
         self.assertEqual(len(forwarded), 1)
         self.assertEqual(len(held), 1)
+        self.orca.read_mail, self.orca.send_mail = original_read, original_send
+        self.poll(notice("rate-old", sender="ctx_rate"))
+        self.assertEqual(len(self.sends()), 2)
+        kept = self.decision("rate-old").forward_id
+        self.clock.now += 3600
         original = DecisionsStore.commit_stop_send
         calls = {"n": 0}
 
@@ -312,18 +326,19 @@ class IdleStopTest(LoopCase):
                 raise AccountsStoreError("Could not access the decision list")
             return original(store, *args, **kwargs)
 
-        self.orca.read_mail, self.orca.send_mail = original_read, original_send
         with patch.object(DecisionsStore, "commit_stop_send", flaky):
             self.poll(notice("rate-a", sender="ctx_rate"))
-        self.assertEqual(len(self.sends()), 2)
+        self.assertEqual(len(self.sends()), 3)
         self.assertIsNone(self.decision("rate-a").forward_id)
+        self.assertEqual(self.decision("rate-old").forward_id, kept)
         self.poll(notice("rate-b", sender="ctx_rate"))
-        self.assertEqual(len(self.sends()), 2)
+        self.assertEqual(len(self.sends()), 3)
         self.assertIsNotNone(self.decision("rate-a").forward_id)
         self.assertEqual(self.decision("rate-b").answer, "held")
+        self.assertEqual(self.decision("rate-old").forward_id, kept)
         marker = self.decision("stop-rate:ctx_rate")
         self.assertEqual(marker.answer, "held")
-        self.assertLess(self.clock.now - marker.received_at, 3600)
+        self.assertEqual(marker.received_at, self.clock.now)
 
     def test_a_failed_hold_keeps_the_notice_and_does_not_send(self):
         lease = self.live(12, blocked="Waiting on: custody")
@@ -338,3 +353,20 @@ class IdleStopTest(LoopCase):
         self.assertEqual(kept.kind, "stop")
         self.assertIsNone(kept.answer)
         self.assertIsNone(kept.forward_id)
+
+    def test_an_orchestrator_reply_closes_the_forwarded_stop(self):
+        lease = self.live(13, step="Editing the mail filter")
+        self.poll(notice("stop-reply", lease))
+        forwarded = self.decision("stop-reply")
+        self.assertEqual(len(self.sends()), 1)
+        self.assertEqual(forwarded.kind, "stop")
+        self.assertIsNotNone(forwarded.forward_id)
+        self.assertEqual(self.admission(lease), "skipped: operator question is pending")
+        self.poll({"id": "ans-stop", "type": "status", "thread_id": forwarded.forward_id, "body": "continue",
+                   "from_handle": "term_operator"})
+        reply = next(fields for name, fields in self.orca.calls if name == "reply")
+        self.assertEqual(reply["message_id"], "stop-reply")
+        self.assertTrue(reply["body"].endswith("\n\ncontinue"))
+        self.assertFalse(self.stored("stop-reply"))
+        current = next(row for row in self.leases() if row.issue == lease.issue)
+        self.assertEqual(self.admission(current), "ran")

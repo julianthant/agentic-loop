@@ -134,8 +134,8 @@ def issued_wake(orca, parked):
     return "delivered" if (receipt.get("message") or {}).get("id") or receipt.get("messageId") else "pending"
 
 
-def finish_issued_wake(loop, store, orca, parked):
-    if issued_wake(orca, parked) != "delivered":
+def finish_issued_wake(loop, store, parked, issued):
+    if issued != "delivered":
         raise OrcaError("waiting for the wake delivery receipt")
     store.finish_parked_wake(parked)
     return f"woke after {age(parked, loop.clock())} seconds parked"
@@ -155,11 +155,11 @@ def deliver(loop, project, parked):
             store.finish_parked_wake(parked, cancelled=True)
             return "wake cancelled: former lease no longer owns the round"
         if expired(loop.machine, parked, loop.clock()):
-            if issued_wake(orca, parked) == "absent":
+            if (issued := issued_wake(orca, parked)) == "absent":
                 orca.close_terminal(session.terminal)
                 store.finish_parked_wake(parked, cancelled=True)
                 return "wake cancelled: parking window elapsed"
-            return finish_issued_wake(loop, store, orca, parked)
+            return finish_issued_wake(loop, store, parked, issued)
         state = store.ticket_round(repo, issue)
         ticket, info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
         if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or state.branch != info.branch:
@@ -173,8 +173,8 @@ def deliver(loop, project, parked):
             store.finish_parked_wake(parked, cancelled=True)
             return "wake cancelled: task branch moved"
         if conflict_round(state):
-            if issued_wake(orca, parked) != "absent":
-                return finish_issued_wake(loop, store, orca, parked)
+            if (issued := issued_wake(orca, parked)) != "absent":
+                return finish_issued_wake(loop, store, parked, issued)
             notes = conflict_notes(loop, project, state)
             if notes is None or (state := store.refresh_round_notes(state, notes)) is None:
                 orca.close_terminal(session.terminal)

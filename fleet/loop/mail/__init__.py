@@ -173,7 +173,8 @@ def _deliver(context, mine):
                 except OrcaError as error:
                     if error.code not in {"dispatch_inactive", "consumer_fenced"}:
                         raise
-                    log(f"fleet loop: mail {decision.message_id}: answer held after {error.code}")
+                    reason = "has finished" if error.code == "dispatch_inactive" else "was fenced"
+                    log(f"fleet loop: mail {decision.message_id}: its sender {reason}; answer not relayed")
                     undelivered = decision.answer
                 if (answered and decision.kind == "question"
                         and not answered(decision.message_id, decision.sender, undelivered)):

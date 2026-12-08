@@ -61,14 +61,77 @@ export function redRuns(runs: Run[], info: ProjectInfo | undefined) {
 
 const landingFlag = (row: Row, flag: Backstop) => flag.condition === 'landing-round' || !!row.round?.state.startsWith('landing')
 
-export const decisions = (rows: Row[], flags: Backstop[] = []) =>
+const humanWait = /\b(?:operator|orchestrator|approval|approved?|approves|ruling|permission)\b/i
+const issueWait = /^Waiting on:\s*(?:issue|ticket):\s*/i
+const issueRef = /^(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|(?:([\w.-]+\/[\w.-]+)?#)?)([1-9]\d*)\b/i
+const nextRef = /^(?:\s*[,/]\s*(?:and\s+)?|\s+(?:and\s+)?)(?:(?:issue|ticket):\s*)?/i
+const custodyOnly = /^Waiting on:\s*(?:custody|(?:the )?(?:copy|timing) (?:turn|window))(?:\s+(?:for|on)\s+[^.!?;,]*)?\.?$/i
+const custodyTurn = /^\s*The (?:copy|timing|custody)[\w ]*? waits? for (?:its|their|the) (?:turn|window)\.?\s*$/i
+
+const unreadRef = /[\d#]|:\/\/|\b(?:issue|ticket)\s*:|\b(?:operator|orchestrator)\b/i
+
+function issueWaits(row: Row, rows: Row[], repo: string, otherProjects: Record<string, Row[]>) {
+  const reason = row.round?.blocked?.trim() ?? ''
+  if (row.round?.state !== 'coding' || !issueWait.test(reason)) return null
+  let detail = reason.replace(issueWait, '').replaceAll('`', '')
+  let hasOpen = false
+  let match = issueRef.exec(detail)
+  while (match) {
+    const project = (match[1] ?? match[2] ?? repo).toLowerCase()
+    const number = Number(match[3])
+    const issue = (project === repo.toLowerCase() ? rows
+      : Object.entries(otherProjects).find(([key]) => key.toLowerCase() === project)?.[1])?.find((r) => r.number === number)
+    const linked = row.blocked_by?.find((r) =>
+      r.number === number && (r.repository?.nameWithOwner ?? repo).toLowerCase() === project)
+    const state = issue?.state ?? linked?.state.toLowerCase()
+    if (state !== 'open' && state !== 'closed') return null
+    hasOpen ||= state === 'open'
+    detail = detail.slice(match[0].length)
+    const rest = detail.replace(nextRef, '')
+    match = nextRef.test(detail) ? issueRef.exec(rest) : null
+    if (match) detail = rest
+  }
+  if (unreadRef.test(detail) || humanWait.test(detail)) return null
+  return { open: hasOpen, tail: detail.replace(/^\s*\.\s*/, '') }
+}
+
+const textWait = (row: Row, rows: Row[], repo: string, otherProjects: Record<string, Row[]>) => {
+  const blocked = row.round?.blocked?.trim()
+  if (!blocked) return null
+  const dependency = issueWaits(row, rows, repo, otherProjects)
+  const custody = dependency ? custodyTurn.test(dependency.tail) : !humanWait.test(blocked) && custodyOnly.test(blocked)
+  return custody || dependency?.open ? blocked : null
+}
+
+const waitReason = (row: Row, rows: Row[], resources: CustodyResource[], repo: string, otherProjects: Record<string, Row[]>) => {
+  const text = textWait(row, rows, repo, otherProjects)
+  if (text) return text
+  const resource = resources.find((r) => r.queue.some((entry) => entry.issue === row.number))
+  return resource ? `Waiting for ${resource.resource}` : null
+}
+
+export const waitingItems = (rows: Row[], resources: CustodyResource[] = [], repo = '', otherProjects: Record<string, Row[]> = {}) =>
+  rows.filter((row) => isOpen(row) && !isMerged(row)).flatMap((row) => {
+    const step = waitReason(row, rows, resources, repo, otherProjects)
+    return step ? [{ row, key: `${row.number}:wait`, step }] : []
+  })
+
+export const decisions = (rows: Row[], flags: Backstop[] = [], resources: CustodyResource[] = [], repo = '',
+  otherProjects: Record<string, Row[]> = {}) =>
   rows.filter(isOpen).flatMap((row) => {
     const item = (key: string, kind: string, text?: string | null) => ({ row, key: `${row.number}:${key}`, step: text?.trim() || kind })
     const operatorHold = !isMerged(row) && row.card?.stage?.name === 'Needs you' && !row.waiting?.question_hold
+    const blocked = row.round?.blocked?.trim()
+    const wait = isMerged(row) ? null : waitReason(row, rows, resources, repo, otherProjects)
+    const activeFlags = flags.filter((flag) => flag.issue === row.number && !(wait && flag.condition === 'ci-round' &&
+      flag.reason === wait))
+    const operatorWait = !isMerged(row) && !operatorHold && !textWait(row, rows, repo, otherProjects) && blocked && humanWait.test(blocked) &&
+      /^Waiting on:/i.test(blocked) && !activeFlags.some((flag) => flag.reason === blocked)
     return [
       ...(row.waiting?.questions ?? []).map((q) => item(q.id, 'Unanswered question', q.text)),
       ...(operatorHold ? [item('hold', 'Operator hold')] : []),
-      ...flags.filter((flag) => flag.issue === row.number).map((flag) =>
+      ...(operatorWait ? [item('operator', blocked)] : []),
+      ...activeFlags.map((flag) =>
         item(`${flag.tier}:${flag.condition}`, landingFlag(row, flag) ? 'Merge needs a person' : 'Loop flag', flag.reason)),
     ]
   })

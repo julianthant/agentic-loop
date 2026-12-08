@@ -1,3 +1,4 @@
+import faulthandler
 import json
 import unittest
 from argparse import Namespace
@@ -24,6 +25,10 @@ from tests.tracking.supervise.test_code import CodeCase
 class RestartCase(CodeCase):
     def setUp(self):
         super().setUp()
+        faulthandler.dump_traceback_later(60, exit=True)
+        self.addCleanup(faulthandler.cancel_dump_traceback_later)
+        self.now = time()
+        self.serve = partial(serve, clock=lambda: self.now)
         record_restart(self.accounts, self.started, "exiting")
         self.args = Namespace(roots=[self.root], bind="127.0.0.1", port=0, host_name=[])
         self.sent = {}
@@ -62,6 +67,12 @@ class RestartCase(CodeCase):
         self.assertNotIn(request, self.sent)
         self.sent[request] = message
 
+    def wait_out(self, worker, deadline):
+        Event().wait(0.2)
+        self.assertFalse(worker.done())
+        self.now = deadline
+        self.assertEqual(worker.result(timeout=10), 0)
+
     @contextmanager
     def locked(self, mode):
         with self.accounts._check_state(write=True) as connection:
@@ -72,7 +83,7 @@ class RestartCase(CodeCase):
     def fail(self, error, *, reached=True):
         with (mock.patch("fleet.cli.serve.projects_at", side_effect=error) as setup,
               ThreadPoolExecutor(max_workers=1) as executor):
-            self.assertEqual(executor.submit(serve, self.args).result(timeout=10), 0)
+            self.assertEqual(executor.submit(self.serve, self.args).result(timeout=10), 0)
         self.assertEqual(setup.call_count, int(reached))
 
     def record(self):
@@ -94,7 +105,7 @@ class RestartCase(CodeCase):
         with (mock.patch("fleet.cli.serve.projects_at", side_effect=error),
               ThreadPoolExecutor(max_workers=1) as executor):
             with self.locked(mode):
-                worker = executor.submit(serve, self.args)
+                worker = executor.submit(self.serve, self.args)
                 self.servers.get(timeout=5)
                 Event().wait(0.2)
                 self.assertFalse(worker.done())
@@ -105,7 +116,7 @@ class RestartCase(CodeCase):
         with (mock.patch("fleet.cli.serve.projects_at", side_effect=AssertionError("startup is not reached"))
               as setup, ThreadPoolExecutor(max_workers=1) as executor):
             with self.locked(mode):
-                worker = executor.submit(serve, self.args)
+                worker = executor.submit(self.serve, self.args)
                 server = self.servers.get(timeout=5)
                 with urlopen(f"http://127.0.0.1:{server.server_port}/api/status", timeout=5) as response:
                     shown = json.load(response)["restart"]
@@ -119,7 +130,7 @@ class RestartCase(CodeCase):
         self.drain()
         with (mock.patch("fleet.cli.serve.projects_at", return_value=({}, [])) as setup,
               ThreadPoolExecutor(max_workers=1) as executor):
-            worker = executor.submit(serve, self.args)
+            worker = executor.submit(self.serve, self.args)
             server = self.servers.get(timeout=5)
             if during:
                 during()
@@ -156,10 +167,9 @@ class RetriedRestartTest(RestartCase):
         self.recover()
 
     def test_an_unreadable_retrying_receipt_keeps_its_deadline_count_and_error(self):
-        deadline = time() + 1
+        deadline = self.now + 60
         record_restart(self.accounts, self.started, "retrying", error="offline", attempts=2, retry_at=deadline)
-        self.hold_then_release("EXCLUSIVE", lambda worker, server: self.assertEqual(worker.result(timeout=10), 0))
-        self.assertGreaterEqual(time(), deadline)
+        self.hold_then_release("EXCLUSIVE", lambda worker, server: self.wait_out(worker, deadline))
         self.assertEqual((self.record()["attempts"], self.record()["error"], self.record()["retry_at"]),
                          (2, "offline", deadline))
         self.recover()
@@ -192,14 +202,14 @@ class RetriedRestartTest(RestartCase):
               mock.patch("fleet.cli.serve.Poller", Poller),
               mock.patch("fleet.cli.serve.projects_at", return_value=({}, [project]))):
             with ThreadPoolExecutor(max_workers=1) as executor:
-                self.assertEqual(executor.submit(serve, self.args).result(timeout=10), 0)
+                self.assertEqual(executor.submit(self.serve, self.args).result(timeout=10), 0)
             self.assertEqual((self.record()["outcome"], self.record()["attempts"]), ("retrying", 1))
             self.assertIn("first GitHub read", self.record()["error"])
             self.assertIn("OSError", self.record()["error"])
             github.up = True
             self.drain()
             with ThreadPoolExecutor(max_workers=1) as executor:
-                worker = executor.submit(serve, self.args)
+                worker = executor.submit(self.serve, self.args)
                 self.servers.get(timeout=5).shutdown()
                 self.assertEqual(worker.result(timeout=10), 0)
         self.assertEqual((self.record()["outcome"], self.record()["error"]), ("started", None))
@@ -209,7 +219,7 @@ class RetriedRestartTest(RestartCase):
               mock.patch("fleet.cli.serve.projects_at", side_effect=OSError("offline")),
               ThreadPoolExecutor(max_workers=1) as executor):
             with self.locked("IMMEDIATE"):
-                worker = executor.submit(serve, self.args)
+                worker = executor.submit(self.serve, self.args)
                 server = self.servers.get(timeout=5)
             try:
                 with urlopen(f"http://127.0.0.1:{server.server_port}/api/status", timeout=5) as response:
@@ -224,24 +234,26 @@ class RetriedRestartTest(RestartCase):
             self.assertEqual(worker.result(timeout=10), 0)
 
     def test_a_start_before_the_deadline_waits_and_one_after_it_recovers(self):
-        deadline = time() + 1
+        deadline = self.now + 60
         record_restart(self.accounts, self.started, "retrying", error="offline", attempts=2, retry_at=deadline)
-        self.fail(AssertionError("startup is not due"), reached=False)
-        self.assertGreaterEqual(time(), deadline)
+        with (mock.patch("fleet.cli.serve.projects_at", side_effect=AssertionError("startup is not due")) as setup,
+              ThreadPoolExecutor(max_workers=1) as executor):
+            self.wait_out(executor.submit(self.serve, self.args), deadline)
+        setup.assert_not_called()
         self.assertEqual((self.record()["attempts"], self.record()["error"]), (2, "offline"))
         self.recover()
 
     def test_a_start_that_died_midway_is_retried(self):
         record_restart(self.accounts, self.started, "starting")
         with ThreadPoolExecutor(max_workers=1) as executor:
-            self.assertEqual(executor.submit(serve, self.args).result(timeout=5), 0)
+            self.assertEqual(executor.submit(self.serve, self.args).result(timeout=5), 0)
         self.assertEqual(self.record()["outcome"], "retrying")
 
     def test_bind_failure_is_not_retried(self):
         with (mock.patch("fleet.cli.serve.projects_at", return_value=({}, [])),
               mock.patch("fleet.cli.serve.make_server", side_effect=OSError("address in use"))):
             with self.assertRaises(OSError):
-                serve(self.args)
+                self.serve(self.args)
         self.assertEqual(self.record()["outcome"], "failed")
 
     def test_delay_starts_at_thirty_seconds_doubles_and_stops_at_ten_minutes(self):
@@ -263,16 +275,18 @@ class FlakyGitHub:
 
 class MovedHeadTest(RestartCase):
     def test_a_due_retry_waits_for_the_replacement_sha_to_be_recorded(self):
-        record_restart(self.accounts, self.started, "retrying", error="offline", attempts=1, retry_at=time() + 0.5)
+        deadline = self.now + 60
+        record_restart(self.accounts, self.started, "retrying", error="offline", attempts=1, retry_at=deadline)
         self.drain()
         with (mock.patch("fleet.cli.serve.projects_at", side_effect=AssertionError("not due")),
               ThreadPoolExecutor(max_workers=1) as executor):
-            worker = executor.submit(serve, self.args)
+            worker = executor.submit(self.serve, self.args)
             self.servers.get(timeout=5)
             with self.locked("IMMEDIATE"):
                 self.advance()
                 replacement = checkout_head(self.root)
-                Event().wait(1)
+                self.now = deadline
+                Event().wait(0.2)
                 self.assertFalse(worker.done())
                 self.assertIsNone(restart_record(self.accounts, replacement))
             self.assertEqual(worker.result(timeout=10), 0)
@@ -350,6 +364,11 @@ class RestartWakeTest(RestartCase):
         self.assertTrue(self.record()["woken"])
         self.orca.send_mail.assert_called_once()
         self.assertIn("offline", self.orca.send_mail.call_args.kwargs["body"])
+
+    def test_a_wake_that_raises_does_not_stop_the_retry(self):
+        self.orca.mail_receipt.side_effect = AttributeError("no such method")
+        self.fail_times(5)
+        self.assertEqual((self.record()["outcome"], self.record()["attempts"]), ("retrying", 5))
 
     def test_nothing_is_sent_while_the_earlier_send_is_unsettled(self):
         self.orca.mail_receipt.side_effect = None

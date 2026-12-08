@@ -11,7 +11,7 @@ from fleet.orca import OrcaError
 from fleet.store.accounts import AccountsStoreError
 from fleet.tracking.api import Tracking
 from fleet.tracking.api.http import APIError, parse_target
-from fleet.tracking.supervise import Supervisor
+from fleet.tracking.supervise import orchestrator
 
 CODE_ROOT = Path(__file__).resolve().parents[3]
 LOOP_CODE = "loop_code"
@@ -159,8 +159,8 @@ def record_restart(accounts, target, outcome, *, error=None, attempts=0, woken=F
 
 
 class RestartReceipt:
-    def __init__(self, accounts, target):
-        self.accounts, self.target = accounts, target
+    def __init__(self, accounts, target, clock=time):
+        self.accounts, self.target, self.clock = accounts, target, clock
         self.record, self.synced, self.known = None, True, False
 
     def load(self):
@@ -179,12 +179,15 @@ class RestartReceipt:
         return stored
 
     @property
+    def waiting(self):
+        return self.record["outcome"] == "retrying" and self.clock() < self.record["retry_at"]
+
+    @property
     def ready(self):
         record = self.record
         if not (self.known and self.synced):
             return False
-        return record is None or record["outcome"] not in ("failed", "unknown") and not (
-            record["outcome"] == "retrying" and time() < record["retry_at"])
+        return record is None or record["outcome"] not in ("failed", "unknown") and not self.waiting
 
     def save(self, **changes):
         self.record = self.record | changes | {"checked_at": time()}
@@ -209,12 +212,12 @@ def retry_delay(attempts):
     return min(RETRY_FIRST * 2 ** (attempts - 1), RETRY_CAP)
 
 
-def failed_start(restart, error, *, permanent):
+def failed_start(restart, error, *, permanent, now):
     cause = f": {error.__cause__}" if getattr(error, "__cause__", None) else ""
     attempts = restart.get("attempts", 0) + 1
     return {"outcome": "failed" if permanent else "retrying",
             "error": f"Fleet tracking failed to start: {error}{cause}", "attempts": attempts,
-            "retry_at": None if permanent else time() + retry_delay(attempts)}
+            "retry_at": None if permanent else now + retry_delay(attempts)}
 
 
 def wake_after_retries(orca, receipt):
@@ -233,7 +236,7 @@ def wake_after_retries(orca, receipt):
             if status.get("state") == "completed" and zero_recipients(status.get("receipt")):
                 receipt.save(wake_round=round_ + 1)
                 return
-            terminal = Supervisor(None, None, [], orca, worktree=None, loop_command=None).orchestrator()
+            terminal = orchestrator(orca)
             if status.get("state") != "absent" or terminal is None:
                 return
             ended = "" if restart["outcome"] == "retrying" else " It has since started."

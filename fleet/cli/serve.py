@@ -58,7 +58,7 @@ def projects_at(roots):
     return projects, configs
 
 
-def serve(args):
+def serve(args, *, clock=time):
     launchd = started_by_launchd()
     started = checkout_head(CODE_ROOT)
     directory = config_dir()
@@ -67,15 +67,15 @@ def serve(args):
     binding = False
     try:
         if launchd and started:
-            receipt = RestartReceipt(accounts, started)
+            receipt = RestartReceipt(accounts, started, clock)
             restart = receipt.load()
         if restart and restart["outcome"] in ("failed", "unknown"):
             return serve_failed_restart(args, receipt)
         if restart and restart["outcome"] == "starting":
             died = RuntimeError("the previous start exited before it finished")
-            receipt.save(**failed_start(restart, died, permanent=False))
+            receipt.save(**failed_start(restart, died, permanent=False, now=clock()))
             return serve_failed_restart(args, receipt)
-        if restart and restart["outcome"] == "retrying" and time() < restart["retry_at"]:
+        if restart and receipt.waiting:
             restart = None
             return serve_failed_restart(args, receipt)
         if restart and restart["outcome"] in PENDING:
@@ -138,7 +138,7 @@ def serve(args):
         if restart and restart["outcome"] in PENDING:
             print(f"fleet serve: restart at {started} failed: {error}", file=sys.stderr)
             permanent = isinstance(error, (ImportError, SyntaxError)) or binding and isinstance(error, OSError)
-            receipt.save(**failed_start(restart, error, permanent=permanent))
+            receipt.save(**failed_start(restart, error, permanent=permanent, now=clock()))
             return serve_failed_restart(args, receipt)
         if not isinstance(error, (AccountsStoreError, ConfigError, OSError, StoreError, ValueError, OverflowError)):
             raise
@@ -176,15 +176,18 @@ def serve_failed_restart(args, receipt):
         step = exit_when_stale(CODE_ROOT, started, flight, server.shutdown, launchd=True, accounts=receipt.accounts)
         stop = Event()
 
+        def settle():
+            receipt.sync()
+            wake_after_retries(Orca(timeout=30), receipt)
+            tracking.restart = receipt.record
+
         def watch():
             while not stop.wait(INTERVAL):
-                receipt.sync()
-                wake_after_retries(Orca(timeout=30), receipt)
-                tracking.restart = receipt.record
-                try:
-                    step()
-                except AccountsStoreError as error:
-                    print(f"fleet serve: could not record the next restart: {error}", file=sys.stderr)
+                for part in (settle, step):
+                    try:
+                        part()
+                    except Exception as error:
+                        print(f"fleet serve: could not {part.__name__} the restart: {error}", file=sys.stderr)
                 if (receipt.ready and not report(started, CODE_ROOT)["stale"]
                         and flight.close_if_idle(lambda: True)):
                     server.shutdown()

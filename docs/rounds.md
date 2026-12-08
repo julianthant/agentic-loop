@@ -23,6 +23,14 @@ Set an agent's window to zero to disable reuse. Fleet's lifecycle hook reads
 context usage from the Claude or Codex provider transcript for the current lease.
 A missing session or token reading causes a cold start.
 
+A later coder can hand back the same branch head using its existing task CI.
+Fleet reads the latest run for the configured workflow, branch and SHA. A green
+run returns the round to `ci_green` and an active run returns it to
+`ci_pending`. Both preserve the round counts on the current tier and reuse CI
+without dispatching a run. A failed run is named in the refusal, subject to the
+[PR metadata recheck](#same-head-pr-metadata-recheck). A FIX verdict still
+requires a new head.
+
 The loop reads task CI for that SHA and branch. Red CI returns to a coder on the same tier
 in the same worktree and includes the progress note and failed job errors in
 the brief. Three red rounds on the tier put the ticket on the decision list.

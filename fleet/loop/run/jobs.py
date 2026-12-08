@@ -28,6 +28,10 @@ class Jobs:
         thread.start()
         return True
 
+    def publish(self, record):
+        with self._lock:
+            self._results.append(record)
+
     def take_results(self):
         with self._lock:
             results, self._results = self._results, []

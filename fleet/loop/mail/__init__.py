@@ -80,18 +80,6 @@ def completed_batch(orca, request):
     return batch
 
 
-def _read_batch(orca, request, recover=True):
-    try:
-        return orca.read_mail(request=request)
-    except OrcaError as error:
-        if error.code != "request_mismatch" or not recover:
-            raise
-        batch = completed_batch(orca, request)
-        if batch is None:
-            raise
-        return batch
-
-
 def keep_identified(log, batch):
     messages = []
     for message in batch:
@@ -102,16 +90,28 @@ def keep_identified(log, batch):
     return messages
 
 
-def intake_mail(orca, store, log, request=None, recover=True):
+def intake_mail(orca, store, log, request=None, *, recovery=False):
+    replayed = False
     try:
         if request is None:
             request = store.read_request(f"fleet:mail:read:{uuid4()}")
-        messages = keep_identified(log, _read_batch(orca, request, recover))
+        try:
+            batch = orca.read_mail(request=request)
+        except OrcaError as error:
+            if not recovery and error.code != "request_mismatch":
+                raise
+            batch, replayed = completed_batch(orca, request), True
+            if batch is None:
+                raise
+        messages = keep_identified(log, batch)
         store.journal(request, messages)
     except (OrcaError, AccountsStoreError) as error:
         log(f"fleet loop: mail read failed: {error}")
         return None
-    return len(messages)
+    if not replayed:
+        return len(messages)
+    fresh = intake_mail(orca, store, log)
+    return None if fresh is None else fresh + len(messages)
 
 
 def _route(message, forwarded, awaiting):

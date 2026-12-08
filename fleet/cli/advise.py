@@ -1,5 +1,3 @@
-"""Ask the next-tier advisor, which keeps its lease for follow-ups."""
-
 import os
 import sys
 from dataclasses import asdict

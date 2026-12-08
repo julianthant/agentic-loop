@@ -217,7 +217,6 @@ def _late_target(project, orcas, log, seat, question):
     dispatch, terminal, host, request, _, _ = taken
     if current and (dispatch, terminal, host) == (current.dispatch, current.terminal, current.host):
         return taken
-    # An earlier attempt may have sent the answer before losing its response.
     status = orcas[host].mail_receipt(request)
     receipt = status.get("receipt") or {}
     with open_project(project.database) as store:
@@ -231,13 +230,17 @@ def _late_target(project, orcas, log, seat, question):
     return taken if taken and taken[2] in orcas else None
 
 
+def _reject_late(project, question, dispatch):
+    with open_project(project.database) as store:
+        store.reject_late(question, dispatch)
+
+
 def _deliver_late(project, orcas, question, dispatch, terminal, host, request, subject, body):
     try:
         orcas[host].send_mail(to=terminal, kind="handoff", subject=subject, body=body, request=request)
     except OrcaError as error:
         if error.code in {"consumer_fenced", "dispatch_inactive", "terminal_not_found", "terminal_handle_stale"}:
-            with open_project(project.database) as store:
-                store.reject_late(question, dispatch)
+            _reject_late(project, question, dispatch)
         raise
     with open_project(project.database) as store:
         store.settle_late(question, dispatch)
@@ -247,7 +250,8 @@ def _send_late(project, orcas, log, seat, items):
     for question in items:
         try:
             send_leased_mail(partial(_late_target, project, orcas, log, seat, question),
-                             partial(_deliver_late, project, orcas, question))
+                             partial(_deliver_late, project, orcas, question),
+                             discard=partial(_reject_late, project, question))
         except (StoreError, OrcaError) as error:
             log(f"fleet loop: {project.repository}: late answer {question}: {error}")
             return False

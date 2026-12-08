@@ -17,8 +17,7 @@ SUPERSEDES = ("The orchestrator's answer to your question follows. It replaces a
 __all__ = ["ORCHESTRATOR_TAB", "QUESTION_TYPES", "check_mail", "sender_of", "sort_mail"]
 
 
-def send_leased_mail(resolve, deliver):
-    """Resolve (dispatch, terminal, ...) and retry one definite fence against a new destination."""
+def send_leased_mail(resolve, deliver, *, discard=None):
     target = resolve()
     if target is None:
         return None
@@ -29,9 +28,12 @@ def send_leased_mail(resolve, deliver):
             if error.code != "consumer_fenced":
                 raise
             replacement = None if attempt else resolve()
-            if replacement is None or replacement[:2] == target[:2]:
-                raise OrcaError(f"mail to dispatch {target[0]} was fenced: {error}", error.code) from error
-            target = replacement
+            if replacement is not None and replacement[:2] != target[:2]:
+                target = replacement
+                continue
+            if replacement is not None and discard is not None:
+                discard(replacement[0])
+            raise OrcaError(f"mail to dispatch {target[0]} was fenced: {error}", error.code) from error
 
 
 def _payload(message):

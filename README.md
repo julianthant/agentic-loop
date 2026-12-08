@@ -63,11 +63,10 @@ fails to hand off the prompt, Fleet requires proof the terminal stopped before t
 `fleet ask` mails the loop's Run, so goal-first seats are available only on the loop host.
 On finish, restart or handoff, Fleet closes the old session by its terminal handle.
 
-Set the top-level `goal_first` list in the machine config only to change the default `["grok"]`.
-Name only agents that a tier or role route uses. Write a Grok route as `grok/grok-4.7/xhigh`.
-Configure Grok's account on the loop host as `[accounts.grok-system]` with `agent = "grok"` and
-`orca_id = "system"`. Leave `sessions` unset in its limits, which gives it `seats.default_sessions`
-(default 4), and set `one_session = { weekly_above = 94 }`.
+Set the top-level `goal_first` list only to change the default `["grok"]`, naming only agents that a
+tier or role route uses. Write a Grok route as `grok/grok-4.7/xhigh`. On the loop host, set
+`[accounts.grok-system]` to `agent = "grok"`, `orca_id = "system"` and, in its limits,
+`one_session = { weekly_above = 94 }` with no `sessions` (so `seats.default_sessions`, default 4).
 
 - `fleet track --state <state> --step <text>` requires lease ownership and writes the lease stage, then
   the card's Agent state and Step through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`).

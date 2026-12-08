@@ -12,6 +12,7 @@ from fleet.loop.run.briefs import progress_path
 from fleet.loop.run.closed import finish_closed
 from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.inputs import TrackingError, read_ticket
+from fleet.loop.run.landing_heading import heading_body
 from fleet.loop.run.settlement import fresh_head
 from fleet.store import open_project
 from fleet.store.tickets import moved
@@ -252,7 +253,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         if pull["headRefOid"] != observed or pull["autoMergeRequest"]:
             return
     state = update_gate(store, state, row, info.gate)
-    title, body = landing_metadata(loop, project, state, pull, info.title)
+    title, body = landing_metadata(loop, project, state, pull)
     changed = pull and (pull["title"], pull["body"]) != (title, body)
     write = pull is None or changed or not metadata.recorded(state.landing_write, pull)
     if pull and (write or state.blocked or observed != state.head_sha):
@@ -368,17 +369,15 @@ def latest_landing_run(tracking, state, workflow):
     return rounds.latest_run(tracking.commit_runs(state.repository, state.head_sha).values(), state, workflow)
 
 
-def landing_metadata(loop, project, state, pull, _issue_title):
+def landing_metadata(loop, project, state, pull):
     if pull and rounds.admitted_failure(state):
         title, body = pull["title"], pull["body"].strip()
     else:
         path = progress_path(project.root, state.issue).with_name("pr-body.md")
-        lines = pull_body(loop, project, state, path).strip().splitlines()
-        pairs = ((index, re.sub(r"[ \t]+#+$", "", match[1]).strip()) for index, line in enumerate(lines) if (match := re.match(r"[ \t]{0,3}#{1,6}[ \t]+(.+)$", line)))
-        index, title = next(((index, text) for index, text in pairs if text), (None, None))
-        if title is None:
+        found = heading_body(pull_body(loop, project, state, path))
+        if found is None:
             raise LandingWait("the landing pr-body.md has no heading")
-        body = "\n".join(lines[:index] + lines[index + 1:]).strip()
+        title, body = found
     closing = f"Closes #{state.issue}"
     if not re.search(rf"(?m)^{closing}[ \t]*\r?$", body):
         body = f"{closing}\n\n{body}".rstrip()

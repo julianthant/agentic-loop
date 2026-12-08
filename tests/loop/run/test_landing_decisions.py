@@ -143,3 +143,74 @@ class LandingDecisionTest(LandingCase):
         self.assert_wait("the landing pr-body.md has no heading", "landing")
         self.assertFalse(any(fields.get("title") == name for _, _, fields in self.writes))
         self.assertIsNone(self.pr)
+
+    def assert_published_fence(self, marker):
+        self.body.write_text(
+            f"Intro.\n{marker}sh\n# run the check\n{marker}\n## Area: real title\nAfter.\n",
+            encoding="utf-8",
+        )
+        self.approve()
+        self.assertEqual(self.pr["title"], "Area: real title")
+        self.assertEqual(
+            self.pr["body"],
+            f"Closes #1\n\nIntro.\n{marker}sh\n# run the check\n{marker}\nAfter.",
+        )
+        self.assertNotIn("## Area: real title", self.pr["body"])
+
+    def test_a_backtick_fence_before_the_heading_keeps_the_fenced_line(self):
+        self.assert_published_fence("```")
+
+    def test_a_tilde_fence_before_the_heading_keeps_the_fenced_line(self):
+        self.assert_published_fence("~~~")
+
+    def assert_fenced_hash_waits(self, marker):
+        name = self.tracking.rows[0]["title"]
+        self.body.write_text(f"Intro.\n{marker}sh\n# run the check\n{marker}\n", encoding="utf-8")
+        self.review_push()
+        self.check()
+        self.writes.clear()
+        self.assert_wait("the landing pr-body.md has no heading", "landing")
+        self.assertFalse(any(fields.get("title") in {name, "run the check"} for _, _, fields in self.writes))
+        self.assertIsNone(self.pr)
+
+    def test_a_backtick_fence_without_a_heading_names_pr_body(self):
+        self.assert_fenced_hash_waits("```")
+
+    def test_a_tilde_fence_without_a_heading_names_pr_body(self):
+        self.assert_fenced_hash_waits("~~~")
+
+    def test_an_unclosed_fence_hides_a_later_heading_and_waits(self):
+        name = self.tracking.rows[0]["title"]
+        self.body.write_text("Intro.\n```sh\n# run the check\n## Area: real title\n", encoding="utf-8")
+        self.review_push()
+        self.check()
+        self.writes.clear()
+        self.assert_wait("the landing pr-body.md has no heading", "landing")
+        self.assertFalse(any(fields.get("title") in {name, "run the check", "Area: real title"}
+                             for _, _, fields in self.writes))
+        self.assertIsNone(self.pr)
+
+    def assert_setext_title(self, underline):
+        self.body.write_text(f"Before.\nArea: real title\n{underline}\nAfter.\n", encoding="utf-8")
+        self.approve()
+        self.assertEqual(self.pr["title"], "Area: real title")
+        self.assertEqual(self.pr["body"], "Closes #1\n\nBefore.\nAfter.")
+        self.assertNotIn(underline.strip(), self.pr["body"])
+        self.assertNotIn("Area: real title", self.pr["body"])
+
+    def test_a_setext_heading_over_equals_is_the_written_title(self):
+        self.assert_setext_title("  ===  ")
+
+    def test_a_setext_heading_over_dashes_is_the_written_title(self):
+        self.assert_setext_title("---")
+
+    def test_a_bare_dash_rule_is_not_the_written_title(self):
+        name = self.tracking.rows[0]["title"]
+        self.body.write_text("Before.\n\n---\nAfter.\n", encoding="utf-8")
+        self.review_push()
+        self.check()
+        self.writes.clear()
+        self.assert_wait("the landing pr-body.md has no heading", "landing")
+        self.assertFalse(any(fields.get("title") in {name, "---", "Before.", "After."}
+                             for _, _, fields in self.writes))
+        self.assertIsNone(self.pr)

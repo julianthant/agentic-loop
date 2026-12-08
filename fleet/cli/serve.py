@@ -156,7 +156,8 @@ def serve(args, *, clock=time):
                 supervisor_worker.start()
                 if restart and restart["outcome"] in PENDING:
                     tracking.restart = record_started(accounts, restart)
-                watch = run_watch(stop, deliver, stale)
+                if wake_pending(tracking.restart):
+                    watch = run_watch(stop, deliver, stale)
                 server.serve_forever()
             except KeyboardInterrupt:
                 pass

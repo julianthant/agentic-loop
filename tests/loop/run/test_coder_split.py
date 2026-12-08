@@ -66,6 +66,7 @@ class CoderSplitTest(LoopCase):
         self.assertEqual(start["state"], "started; coders codex 1, claude 0")
 
     def fill(self, key):
+        self.clock.now += 1
         now = self.clock.now
         readings = {AccountKey("mac", "codex", "acct-mac"): UsageReading(now, ()),
                     AccountKey("mac", "codex", "acct-mac-2"): UsageReading(now, ()),

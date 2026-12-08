@@ -120,13 +120,13 @@ class FakeOrca:
             self.reads[request], self.inbox = self.inbox, []
         return list(self.reads[request])
 
-    def send_mail(self, *, to, kind, subject, body, request):
+    def send_mail(self, *, to, kind, subject, body, request, service=False):
         self.record("send_mail", to=to, kind=kind, subject=subject, body=body, request=request)
         if kind == "handoff" and request not in self.sent:
             self.woken[request] = to
         return self.sent.setdefault(request, f"msg_sent_{len(self.sent) + 1}")
 
-    def mail_receipt(self, request):
+    def mail_receipt(self, request, *, service=False):
         self.record("mail_receipt", request=request)
         if request not in self.sent:
             return {"state": "absent"}

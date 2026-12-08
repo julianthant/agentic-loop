@@ -1,6 +1,9 @@
+from unittest.mock import patch
+
+from fleet.github.checkout import git
 from fleet.github.client import GitHubError
-from fleet.store.runs import runner_state
-from tests.loop.run.filing_support import CONFIG, FilingFixture
+from fleet.store.runs import list_runs, runner_state
+from tests.loop.run.filing_support import CONFIG, REPO, FilingFixture
 
 
 class BreakerTest(FilingFixture):
@@ -83,3 +86,99 @@ class BreakerTest(FilingFixture):
         self.file()
         self.assertIn("disagree", self.breaker()["reason"])
         self.assertEqual(self.gh.calls, [])
+
+    def test_the_same_regression_can_file_after_the_cap_resets(self):
+        config = self.config(daily_ticket_cap=1)
+        self.green_then_red({"tests/test_a.py": "old failure"})
+        red = [{"path": "tests/test_b.py", "error": "persisting failure"}]
+        self.record(self.LATER, red)
+        self.file(config)
+        self.assertIn("daily", self.breaker()["reason"])
+        self.now = 86400
+        self.record(self.MERGE, red)
+        self.file(config)
+        self.assertEqual(len(self.gh.created), 2)
+        self.assertIn("tests/test_b.py", self.gh.created[-1]["body"])
+
+    def test_a_regression_suppressed_by_the_file_limit_can_file_when_the_run_fits(self):
+        self.record(self.GREEN, [], passed=["tests/test_a.py", "tests/test_b.py"])
+        self.file()
+        red = [{"path": "tests/test_a.py", "error": "failure"}]
+        self.record(self.RED, red + [{"path": "tests/test_b.py", "error": "other failure"}])
+        self.file(self.config(newly_red_limit=1))
+        self.assertEqual(self.gh.created, [])
+        self.record(self.LATER, red, passed=["tests/test_b.py"])
+        self.file(self.config(newly_red_limit=1))
+        bug, = self.gh.created
+        self.assertIn("tests/test_a.py", bug["body"])
+
+    def test_rejected_evidence_does_not_replace_the_retained_baseline_or_last_green_sha(self):
+        self.record(self.GREEN, [], passed=["tests/test_a.py"])
+        self.file()
+        self.record(self.RED, [])
+        self.file()
+        self.record(self.GREEN, [{"path": "tests/test_b.py", "error": "disagrees"}])
+        self.file()
+        self.assertIn("disagree", self.breaker()["reason"])
+        for number in range(50):
+            self.record_unavailable({
+                "id": f"{1000 + number:032x}", "sha": f"{1000 + number:040x}",
+                "started_at": number, "duration": 1, "outcome": "not run", "reason": None, "log": None,
+            })
+            self.file()
+        self.record(self.LATER, [{"path": "tests/test_a.py", "error": "regression"},
+                                 {"path": "tests/test_b.py", "error": "disagrees"}])
+        diff = list_runs(self.database)[0]["comparison"]
+        self.assertEqual(diff["base_sha"], self.RED)
+        self.assertEqual([(row["path"], row["last_green_sha"]) for row in diff["newly_red"]],
+                         [("tests/test_a.py", self.GREEN), ("tests/test_b.py", None)])
+
+    def test_disagreement_does_not_record_a_green_result(self):
+        self.record(self.GREEN, [], passed=["tests/test_a.py"])
+        self.file()
+        self.record(self.RED, [])
+        self.file()
+        self.record(self.GREEN, [], passed=["tests/test_a.py", "tests/test_b.py"])
+        self.file()
+        self.assertIn("disagree", self.breaker()["reason"])
+        self.record(self.LATER, [{"path": "tests/test_b.py", "error": "failure"}])
+        entry, = list_runs(self.database)[0]["comparison"]["newly_red"]
+        self.assertIsNone(entry["last_green_sha"])
+
+    def test_a_create_after_midnight_uses_the_day_of_the_issue_post(self):
+        config = self.config(daily_ticket_cap=1)
+        self.now = 86399
+        self.record(self.GREEN, [{"path": "tests/test_a.py", "error": "first cause"}])
+        original = self.loop.tracking.milestones
+
+        def milestones(repo):
+            self.now = 86400
+            return original(repo)
+
+        self.loop.tracking.milestones = milestones
+        self.file(config)
+        self.record(self.RED, [{"path": "tests/test_b.py", "error": "second cause"}])
+        self.file(config)
+        self.assertIn("daily", self.breaker()["reason"])
+        self.assertEqual(self.gh.names().count(f"POST repos/{REPO}/issues"), 1)
+
+    def test_a_failed_admission_keeps_its_capacity_through_rollover(self):
+        config = self.config(daily_ticket_cap=1)
+        self.now = 86399
+        self.record(self.GREEN, [{"path": "tests/test_a.py", "error": "first cause"}])
+        def missing_revision(root, *args):
+            if args == ("cat-file", "-e", f"{self.GREEN}^{{commit}}"):
+                return 1, ""
+            return git(root, *args)
+
+        with patch("fleet.loop.run.filing.git", missing_revision):
+            with self.assertRaises(GitHubError):
+                self.file(config)
+            self.now = 86400
+            self.record(self.RED, [{"path": "tests/test_b.py", "error": "second cause"}])
+            with self.assertRaises(GitHubError):
+                self.file(config)
+        self.assertIn("daily", self.breaker()["reason"])
+        self.file(config)
+        bug, = self.gh.created
+        self.assertIn("tests/test_a.py", bug["body"])

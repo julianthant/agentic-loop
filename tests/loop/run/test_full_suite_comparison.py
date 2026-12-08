@@ -2,6 +2,7 @@ import json
 from time import monotonic, sleep
 
 from fleet.loop.run.full_suite import FullSuite
+from fleet.orca import OrcaError
 from tests.loop.run.test_full_suite import REPO, SUITE, RunnerFixture
 from tests.tracking.supervise.test_supervise import Orca as TerminalOrca
 
@@ -32,6 +33,32 @@ if not manifest:
 Path(os.environ["FLEET_RESULT_FILE"]).write_text(json.dumps({"files": files}))
 sys.exit(int(any(row["status"] == "fail" for row in files)))
 """
+
+
+class LostWakeOrca(TerminalOrca):
+    def __init__(self):
+        super().__init__()
+        self.deliveries = []
+        self.requests = {}
+
+    def call(self, *args, timeout=None):
+        if args[:2] != ("terminal", "send"):
+            return super().call(*args, timeout=timeout)
+        terminal, text = args[3], args[5]
+        request = args[args.index("--retry-request") + 1] if "--retry-request" in args else None
+        if request in self.requests:
+            if self.requests[request] != (terminal, text):
+                raise OrcaError("request payload changed")
+            return {}
+        if request:
+            self.requests[request] = terminal, text
+        return self.send_text(terminal, text)
+
+    def send_text(self, terminal, text):
+        self.deliveries.append((terminal, text))
+        if len(self.deliveries) == 1:
+            raise OrcaError("wake was delivered but its reply was lost")
+        return {}
 
 
 class FullSuiteComparisonTest(RunnerFixture):
@@ -72,6 +99,22 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.assertEqual(self.run_until(2)["outcome"], "pass")
         self.check()
         self.assertNotIn("breaker", self.loop.tracking._send("GET", "runner", state))
+
+    def test_a_delivered_wake_with_a_lost_reply_is_replayed_without_another_delivery(self):
+        terminal = LostWakeOrca()
+        terminal.titles["coordinator"] = "orchestrator"
+        self.loop.orcas["local"] = terminal
+        self.host.down = True
+        run = self.run_until(1)
+        self.check()
+        self.assertEqual(len(terminal.deliveries), 1)
+
+        terminal.titles = {"replacement": "orchestrator"}
+        self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
+        self.check()
+        self.check()
+        self.assertEqual(len(terminal.deliveries), 1)
+        self.assertIn(run["id"], terminal.deliveries[0][1])
 
     def test_first_run_confirms_new_failures_with_unknown_green_baseline(self):
         sha = self.report({"tests/b": "failure", "tests/a": None}, targets=["tests/b"])

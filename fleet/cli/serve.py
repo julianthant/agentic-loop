@@ -18,6 +18,8 @@ from fleet.tracking.supervise.code import (
     CODE_ROOT, CodeTracking, InFlight, checkout_head, exit_when_stale, started_by_launchd,
 )
 
+DRAIN_SECONDS = 10
+
 
 def add_parser(verbs):
     parser = verbs.add_parser("serve", help="serve GitHub and lease state for project roots")
@@ -90,6 +92,7 @@ def serve(args):
             except KeyboardInterrupt:
                 pass
             finally:
+                flight.drain(DRAIN_SECONDS)
                 stop.set()
                 worker.join(timeout=10)
                 if supervisor_worker.ident is not None:

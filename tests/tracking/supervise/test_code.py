@@ -146,3 +146,54 @@ class IdleExitTest(CodeCase):
                 break
             Event().wait(0.05)
         self.assertTrue(flight.idle)
+
+    def test_a_request_held_across_the_stale_decision_completes_and_later_ones_are_refused(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        entered, release = Event(), Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                entered.set()
+                release.wait(5)
+                body = b"complete"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        flight = InFlight()
+        flight.watch(server)
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        stopped, results = [], []
+
+        def held():
+            client = HTTPConnection("127.0.0.1", server.server_port)
+            client.request("GET", "/api/status")
+            response = client.getresponse()
+            results.append((response.status, response.read()))
+
+        thread = Thread(target=held, daemon=True)
+        thread.start()
+        self.assertTrue(entered.wait(5))
+        self.advance()
+        step = exit_when_stale(self.root, self.started, flight, lambda: stopped.append(1), launchd=True)
+        step()
+        self.assertEqual(stopped, [])
+        release.set()
+        thread.join(5)
+        self.assertEqual(results, [(200, b"complete")])
+        self.assertTrue(flight.drain(5))
+        step()
+        self.assertEqual(stopped, [1])
+        client = HTTPConnection("127.0.0.1", server.server_port)
+        client.request("GET", "/api/status")
+        refused = client.getresponse()
+        self.assertEqual(refused.status, 503)
+        self.assertEqual(refused.read(), b'{"error": "restarting"}')
+        self.assertTrue(flight.drain(5))

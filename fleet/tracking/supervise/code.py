@@ -2,7 +2,7 @@ import os
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from threading import Lock
+from threading import Condition
 from time import time
 
 from fleet.github.checkout import git
@@ -36,38 +36,67 @@ def record_loop_start(accounts, root, started):
 
 class InFlight:
     def __init__(self):
-        self._lock = Lock()
+        self._cond = Condition()
         self._count = 0
+        self._refusing = 0
+        self._closed = False
 
     @property
     def idle(self):
-        with self._lock:
+        with self._cond:
             return self._count == 0
+
+    def close_if_idle(self):
+        with self._cond:
+            if self._count or self._closed:
+                return self._closed
+            self._closed = True
+            return True
+
+    def drain(self, timeout):
+        with self._cond:
+            return self._cond.wait_for(lambda: self._count == 0 and self._refusing == 0, timeout)
 
     @contextmanager
     def request(self, target):
         counted = target != STREAM_ROUTE
-        if counted:
-            with self._lock:
+        with self._cond:
+            admitted = not self._closed
+            if not admitted:
+                self._refusing += 1
+            elif counted:
                 self._count += 1
         try:
-            yield
+            yield admitted
         finally:
-            if counted:
-                with self._lock:
+            with self._cond:
+                if not admitted:
+                    self._refusing -= 1
+                elif counted:
                     self._count -= 1
+                self._cond.notify_all()
 
     def watch(self, server):
         flight, base = self, server.RequestHandlerClass
 
+        def refuse(handler):
+            body = b'{"error": "restarting"}'
+            handler.send_response(503)
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", str(len(body)))
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+            handler.wfile.write(body)
+            handler.close_connection = True
+
         class Counted(base):
             def do_GET(self):
-                with flight.request(self.path):
-                    super().do_GET()
+                with flight.request(self.path) as admitted:
+                    super().do_GET() if admitted else refuse(self)
 
             def do_POST(self):
-                with flight.request(self.path):
-                    super().do_POST()
+                with flight.request(self.path) as admitted:
+                    super().do_POST() if admitted else refuse(self)
 
         server.RequestHandlerClass = Counted
 
@@ -99,7 +128,7 @@ def stale_loop_notice(root, started, log=print):
 
 def exit_when_stale(root, started, flight, stop_server, *, launchd):
     def step():
-        if launchd and flight.idle and report(started, root)["stale"]:
+        if launchd and flight.idle and report(started, root)["stale"] and flight.close_if_idle():
             print("fleet serve: code changed under this process and it is idle; exiting for launchd to restart it",
                   file=sys.stderr)
             stop_server()

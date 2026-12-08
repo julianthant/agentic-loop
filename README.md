@@ -169,10 +169,7 @@ environment, so set those in the shell profile.
   on the first free route of the ticket's tier or only on the named route, across the project's
   hosts or only on the named one. A remote seat starts through the same paired-host custody as
   the loop's. It needs the loop's bound Run and works while the loop is paused. It refuses a
-  ticket that has a coder, and an issue whose type is not Task or Bug. It also refuses, as the
-  loop's start does, a round in `ci_pending`, `ci_green`, `reviewing`, `push`, `landing` or
-  `landing_check`: wait for the loop, or pass `--force`, which the `started` event records.
-  A start on any other existing round tells the coder to continue from its handoff and progress.
+  ticket that has a coder, and an issue whose type is not Task or Bug. Like the loop's start, it refuses a round in `ci_pending`, `ci_green`, `reviewing`, `push`, `landing` or `landing_check`: wait for the loop, or pass `--force`, which the `started` event records. A start on any other round continues from its handoff and progress.
 - A `Tier:` line names a configured tier (`normal`, `hard`, `top` unless the machine configuration
   changes them). Lines written before those names read by their last part: `backend, hard` is
   `hard`; `backend, not multi-step`, `backend, easy`, `UI, simple`, `backend`, `UI` and `docs` are

@@ -1,6 +1,4 @@
-import sqlite3
 import unittest
-from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -23,14 +21,13 @@ def seed_round(database, repository, issue, state):
         store.open_lease(issue, "coder", repository=repository, stage="Coding", session=session)
         store.complete_round(repository, issue, dispatch="ctx_done", terminal="term_done", branch="task/a",
                              worktree="/worktrees/a", blocked="stopped")
-    with closing(sqlite3.connect(database)) as connection, connection:
-        connection.execute("UPDATE tickets SET state = ? WHERE issue = ?", (state, issue))
+        store._connection.execute("UPDATE tickets SET state = ? WHERE issue = ?", (state, issue))
 
 
 def start_events(database):
-    with closing(sqlite3.connect(database)) as connection:
-        return [text for text, in connection.execute(
-            "SELECT text FROM events WHERE kind = 'started' AND dispatch != 'ctx_done'")]
+    with open_project(database) as store:
+        return [row["text"] for row in store._connection.execute(
+            "SELECT text FROM events WHERE kind = 'started' AND dispatch != 'ctx_done' ORDER BY id")]
 
 
 class ActionContractTest(unittest.TestCase):

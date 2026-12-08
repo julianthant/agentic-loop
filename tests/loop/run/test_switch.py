@@ -309,21 +309,45 @@ class SwitchTest(LoopCase):
             self.switch_states()
         self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
 
-    def test_a_switch_whose_worker_start_fails_reports_the_reason_and_retries(self):
+    def test_a_launch_that_fails_mid_interval_is_retried_by_every_next_check_and_recorded_only_once_moved(self):
         orca = self.limited_lease()
         start = orca.start_worker
+        progress = self.dir / "roadmap" / "tickets" / "1" / "progress.md"
+        progress.parent.mkdir(parents=True)
+        progress.write_text("# progress\n", encoding="utf-8")
+        switch = f"switch:{REPO}#1"
+        launches = []
 
         def refused(**fields):
+            launches.append(fields["account"])
+            self.clock.now += 20
             error = OrcaError("worker-start returned no session")
             error.refused = True
             raise error
 
+        def next_check():
+            self.clock.now = began + 60
+            return [record["state"] for record in self.check()["actions"] if record["kind"] == "switch"]
+
         orca.start_worker = refused
-        self.switch_states()
+        began = self.clock.now
+        self.check()
+        for attempts in (2, 3):
+            checked = began + 60
+            failed, queued = next_check()
+            began = checked
+            self.assertEqual(failed, "failed: OrcaError: worker-start returned no session")
+            self.assertTrue(queued.startswith("queued: "), queued)
+            self.assertEqual(len(launches), attempts)
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+        self.assertEqual(progress.read_text(encoding="utf-8"), "# progress\n")
+        self.assertIsNone(self.accounts.check_state(switch))
+
         orca.start_worker = start
-        states = self.switch_states()
-        self.assertIn("failed: OrcaError: worker-start returned no session", states)
+        next_check()
         self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
+        self.assertEqual(progress.read_text(encoding="utf-8").count("Account switch: acct-mac -> acct-mac-2"), 1)
+        self.assertEqual(self.accounts.check_state(switch)["result"]["to"], "acct-mac-2")
 
 
 class JustInTimeTest(LoopCase):

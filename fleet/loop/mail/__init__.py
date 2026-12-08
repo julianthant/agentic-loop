@@ -197,7 +197,7 @@ def _settle_stranded(store, log, journal, pending, canonical, retired):
 
 def check_mail(orca, store, log=print, *, now=time, answered=None, asked=None,
                intake=True, canonical=_plain, accepts=lambda _: True, relay=_inline, retired=None, confirmed=True,
-               view=None):
+               view=None, closed=None):
     read_ok = not intake or intake_mail(orca, store, log) is not None
     try:
         journal, pending = store.journaled(), store.list_decisions()
@@ -226,7 +226,7 @@ def check_mail(orca, store, log=print, *, now=time, answered=None, asked=None,
     askers = set(inbox) | {owner(decision) for decision in pending if _relayable(decision)}
     if adopted and accepts(None):
         askers.add(None)
-    context = (orca, store, log, answered, asked, clock, view)
+    context = (orca, store, log, answered, asked, clock, view, closed)
     works = {asker: (lambda asker=asker: _receipts(store, log, clock, inbox.get(asker, ()))
                      and _deliver(context, lambda decision: _relayable(decision) and (
                          owner(decision) == asker or (asker is None and decision.message_id in adopted))))
@@ -236,7 +236,7 @@ def check_mail(orca, store, log=print, *, now=time, answered=None, asked=None,
 
 
 def _deliver(context, mine):
-    orca, store, log, answered, asked, clock, view = context
+    orca, store, log, answered, asked, clock, view, closed = context
     try:
         current = store.list_decisions()
     except AccountsStoreError as error:
@@ -247,7 +247,7 @@ def _deliver(context, mine):
         try:
             if (decision.kind == "stop" and view is not None and decision.forward_id is None
                     and decision.answer is None):
-                if not deliver_stop(orca, store, log, decision, clock, view, asked):
+                if not deliver_stop(orca, store, log, decision, clock, view, asked, closed):
                     clean = False
                 continue
             if (asked and decision.kind == "question" and decision.forward_id is None and decision.answer is None

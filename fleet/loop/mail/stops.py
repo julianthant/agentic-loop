@@ -232,7 +232,7 @@ def _send(orca, store, log, decision, clock, key):
     log_waiting(store, decision, log)
 
 
-def deliver_stop(orca, store, log, decision, clock, view, asked):
+def deliver_stop(orca, store, log, decision, clock, view, asked, closed=None):
     key = _rate_key(view, decision.sender)
     with _guard(store.path):
         _reconcile(orca, store, clock, view, key)
@@ -240,6 +240,8 @@ def deliver_stop(orca, store, log, decision, clock, view, asked):
         if current is None or current.kind != "stop" or current.forward_id is not None or current.answer is not None:
             return True
         if idle(view, current.sender) or _recent(store, key, clock()):
+            if closed is not None and not closed(current.message_id, current.sender):
+                return False
             store.hold_notice(current.message_id)
             return True
         if asked and not asked(current.message_id, current.sender):

@@ -27,7 +27,7 @@ def notice(message_id, lease=None, sender="ctx_none"):
             "payload": {"dispatchId": dispatch}}
 
 
-class IdleStopTest(LoopCase):
+class IdleStopCase(LoopCase):
     def setUp(self):
         super().setUp()
         self.orca = self.orcas["mac"]
@@ -91,6 +91,8 @@ class IdleStopTest(LoopCase):
         return admit(self.orca, self.accounts.path, self.logs.append, [self.project], self.project, lease,
                      lambda current: "ran", tracking=self.tracking, clock=lambda: self.clock.now, recovery=True)
 
+
+class IdleStopTest(IdleStopCase):
     def test_each_wait_on_the_round_or_the_card_is_recorded_and_not_forwarded(self):
         issue = 1
         for kind, text in WAITS.items():

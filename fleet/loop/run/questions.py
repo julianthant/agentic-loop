@@ -64,6 +64,20 @@ def answer_leases(projects, log, question, sender, answer):
     return any(taken)
 
 
+def close_stop_question(projects, log, question, sender):
+    plain = sender.removeprefix("dispatch:")
+
+    def work(store):
+        matches = [lease for lease in store.list_leases()
+                   if plain in (lease.session.dispatch, lease.session.terminal)]
+        if any(question in store.question_ids(lease)[1] for lease in matches):
+            store.question_delivered(question, sender)
+        return True
+
+    _results, failed = _each_project(projects, log, work)
+    return not failed
+
+
 def _project_mail(orca, store, log, project, only=None, confirmed=False, settle=False, view=None):
     names, failed = _each_project([project], log, lambda db: (db.release_wakes(_ACTIVE), db.seat_aliases())[1])
     if failed:
@@ -78,8 +92,9 @@ def _project_mail(orca, store, log, project, only=None, confirmed=False, settle=
                       accepts=lambda seat: seat is not None and only in (None, seat),
                       relay=(lambda works: set()) if settle else partial(relay_each, str(store.path)),
                       answered=partial(answer_leases, [project], log),
-                      asked=partial(register_question, [project], log), retired=retired, confirmed=confirmed,
-                      view=view)
+                      asked=partial(register_question, [project], log),
+                      closed=partial(close_stop_question, [project], log),
+                      retired=retired, confirmed=confirmed, view=view)
 
 
 def _general_mail(orca, store, log, view=None):

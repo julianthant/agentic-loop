@@ -8,7 +8,7 @@ from unittest.mock import patch
 from fleet.cli.track import TrackingError
 from fleet.github.client import GitHubError
 from fleet.loop.run.questions import relay_late_answers
-from fleet.orca import Orca
+from fleet.orca import Orca, OrcaError
 from fleet.orca.fake import FakeOrca as RecordingOrca
 from fleet.store import LeaseSession, open_project
 from tests.cli.test_review import CODER, REPO, SESSION, SHA, CommandCase, FakeOrca, comment, lease_row
@@ -70,7 +70,9 @@ class VerdictCommandTest(CommandCase):
     def deliver(self, kind="FIX", *, round_no=None, **session):
         session = {"dispatch": "ctx_reviewer", "terminal": "pane-reviewer"} | session
         options = ("--round", str(round_no)) if round_no is not None else ()
-        with patch("fleet.cli.verdict.GitHub", self.github):
+        machine = {"accounts": {"local_host": "mac"}, "hosts": {"build": {"environment": "Paired Build"}}}
+        with (patch("fleet.cli.verdict.GitHub", self.github), patch.dict(SESSION, {"FLEET_DB": str(self.database)}),
+              patch("fleet.cli.verdict.load_machine", create=True, return_value=machine)):
             return self.invoke("verdict", kind, "--body-file", self.findings, *options, **session)
 
     def test_legacy_verdict_posts_the_result_reports_once_and_deletes_the_row(self):
@@ -85,6 +87,40 @@ class VerdictCommandTest(CommandCase):
         self.assertIn("already delivered", output)
         self.assertEqual((len(self.github.posted), len(self.orca.sent)), (1, 1))
 
+    @property
+    def database(self):
+        return Path(self.config) / "project.sqlite3"
+
+    def bind_coder(self, dispatch="ctx_coder", terminal="pane-coder", host="mac"):
+        with open_project(self.database) as store:
+            store.open_lease(14, "coder", repository=REPO, stage="Coding",
+                             session=LeaseSession(**CODER | {"dispatch": dispatch, "terminal": terminal, "host": host}))
+
+    def release_coder(self):
+        with open_project(self.database) as store:
+            store.delete_lease(14, "coder")
+
+    def replace_coder(self):
+        with open_project(self.database) as store:
+            [coder] = store.list_leases()
+            store.restart_session(coder, replace(coder.session, dispatch="ctx_next", terminal="pane-next"))
+
+    def relay(self, orcas):
+        logs = []
+        relay_late_answers([SimpleNamespace(repository=REPO, database=self.database)], orcas, logs.append,
+                           Path(self.config) / "accounts.sqlite3")
+        drain_relays()
+        return logs
+
+    def diagnose(self, orca):
+        self.orca = lambda **_: orca
+        if self.tracking.lease("advisor") is None:
+            self.advisor()
+            self.ask("stuck")
+        code, output = self.deliver("DIAGNOSIS", round_no=1)
+        self.assertEqual(code, 0, output)
+        return output
+
     def advisor(self):
         self.tracking.leases.append(lease_row("advisor", REVIEWER | {"tier": "top"}, commit=SHA) | {"stage": "Advising"})
 
@@ -92,6 +128,7 @@ class VerdictCommandTest(CommandCase):
         self.tracking.comments += [comment(f"Escalation {i}: {reason}") for i, reason in enumerate(reasons, 1)]
 
     def test_a_diagnosis_answers_the_escalation_and_keeps_the_advisor_lease(self):
+        self.bind_coder()
         self.advisor()
         self.ask("stuck")
         self.assertEqual(self.deliver("DIAGNOSIS", round_no=1, role="advisor")[0], 0)
@@ -113,6 +150,7 @@ class VerdictCommandTest(CommandCase):
             return ok({"messageId": "msg_1"})
 
         self.orca = lambda **_: Orca(orca_runtime)
+        self.bind_coder()
         self.advisor()
         self.ask("stuck")
         code, output = self.deliver("DIAGNOSIS", round_no=1)
@@ -120,36 +158,105 @@ class VerdictCommandTest(CommandCase):
         [sent] = sends
         self.assertEqual((sent[sent.index("--to") + 1], sent[sent.index("--type") + 1]), ("pane-coder", "handoff"))
 
-    def test_an_unreached_coders_diagnosis_is_kept_and_sent_to_its_next_session(self):
-        database = Path(self.config) / "project.sqlite3"
-        with open_project(database) as store:
-            store.open_lease(14, "coder", repository=REPO, stage="Coding", session=LeaseSession(**CODER))
-        self.orca = FakeOrca(fail_send=True)
-        self.advisor()
-        self.ask("stuck")
-        with patch.dict(SESSION, {"FLEET_DB": str(database)}):
-            code, output = self.deliver("DIAGNOSIS", round_no=1)
-        self.assertEqual(code, 0, output)
-        self.assertIn("kept for its next session", output)
-        self.assertIn("terminal gone", output)
-        with open_project(database) as store:
-            [coder] = store.list_leases()
-            store.restart_session(coder, replace(coder.session, dispatch="ctx_next", terminal="pane-next"))
-        orca, logs = RecordingOrca(), []
-        relay_late_answers([SimpleNamespace(repository=REPO, database=database)], {"mac": orca}, logs.append,
-                           Path(self.config) / "accounts.sqlite3")
-        drain_relays()
+    def test_a_diagnosis_with_no_coder_reaches_the_next_one_once(self):
+        orca = RecordingOrca()
+        self.assertIn("kept", self.diagnose(orca))
+        self.relay({"mac": orca})
+        self.assertEqual(orca.woken, {})
+        self.bind_coder("ctx_fresh", "pane-fresh")
+        logs = self.relay({"mac": orca})
+        self.relay({"mac": orca})
+        self.assertEqual(list(orca.woken.values()), ["pane-fresh"], logs)
         [sent] = [fields for method, fields in orca.calls if method == "send_mail"]
-        self.assertEqual((sent["to"], sent["kind"]), ("pane-next", "handoff"), logs)
         self.assertIn("Diagnosis: round 1 for #14", sent["body"])
         self.assertIn("https://github.test/c/1", sent["body"])
 
+    def test_a_kept_diagnosis_survives_a_released_and_recreated_coder(self):
+        self.bind_coder()
+        orca = RecordingOrca()
+        orca.fail_next("send_mail")
+        self.diagnose(orca)
+        self.release_coder()
+        self.bind_coder("ctx_fresh", "pane-fresh")
+        logs = self.relay({"mac": orca})
+        self.assertEqual(list(orca.woken.values()), ["pane-fresh"], logs)
+
+    def test_a_coder_released_during_the_send_keeps_the_diagnosis(self):
+        self.bind_coder()
+        orca = RecordingOrca()
+
+        def released(**_):
+            self.release_coder()
+            raise OrcaError("terminal gone", "terminal_not_found")
+
+        with patch.object(orca, "send_mail", released):
+            self.assertIn("kept", self.diagnose(orca))
+        self.bind_coder("ctx_fresh", "pane-fresh")
+        logs = self.relay({"mac": orca})
+        self.assertEqual(list(orca.woken.values()), ["pane-fresh"], logs)
+
+    def test_a_coder_on_a_paired_host_is_woken_there(self):
+        self.bind_coder(host="build")
+        local, paired = RecordingOrca(), RecordingOrca()
+        self.orca = lambda **target: paired if target.get("environment") == "Paired Build" else local
+        self.advisor()
+        self.ask("stuck")
+        code, output = self.deliver("DIAGNOSIS", round_no=1)
+        self.assertEqual(code, 0, output)
+        self.assertEqual((local.woken, list(paired.woken.values())), ({}, ["pane-coder"]), output)
+
+    def test_a_temporary_send_failure_never_asks_for_a_restart(self):
+        self.bind_coder()
+        orca = RecordingOrca()
+        orca.fail_next("send_mail")
+        self.assertIn("send_mail failed", self.diagnose(orca))
+        with open_project(self.database) as store:
+            self.assertEqual(store.answered_leases(), frozenset())
+        logs = self.relay({"mac": orca})
+        self.assertEqual(list(orca.woken.values()), ["pane-coder"], logs)
+
+    def test_a_successful_retry_settles_the_kept_diagnosis(self):
+        self.bind_coder()
+        orca = RecordingOrca()
+        orca.fail_next("send_mail")
+        self.diagnose(orca)
+        self.diagnose(orca)
+        self.replace_coder()
+        self.relay({"mac": orca})
+        self.assertEqual(list(orca.woken.values()), ["pane-coder"])
+
+    def test_a_retry_after_successor_delivery_sends_nothing(self):
+        self.bind_coder()
+        orca = RecordingOrca()
+        orca.fail_next("send_mail")
+        self.diagnose(orca)
+        self.replace_coder()
+        self.relay({"mac": orca})
+        self.diagnose(orca)
+        self.assertEqual(list(orca.woken.values()), ["pane-next"])
+
+    def test_a_send_that_lost_its_reply_is_not_repeated_to_the_successor(self):
+        self.bind_coder()
+        orca = RecordingOrca()
+        deliver = orca.send_mail
+
+        def lost(**message):
+            deliver(**message)
+            raise OrcaError("reply lost")
+
+        with patch.object(orca, "send_mail", lost):
+            self.diagnose(orca)
+        self.replace_coder()
+        self.relay({"mac": orca})
+        self.assertEqual(list(orca.woken.values()), ["pane-coder"])
+
     def test_two_outstanding_requests_keep_their_rounds_even_if_the_older_answer_retries(self):
+        self.bind_coder()
         self.advisor()
         self.ask("first", "second")
         Path(self.findings).write_text("First cause.", encoding="utf-8")
         self.orca.fail_send = True
-        self.assertEqual(self.deliver("DIAGNOSIS", round_no=1)[0], 1)
+        self.assertEqual(self.deliver("DIAGNOSIS", round_no=1)[0], 0)
         self.orca.fail_send = False
         Path(self.findings).write_text("Second cause.", encoding="utf-8")
         self.assertEqual(self.deliver("DIAGNOSIS", round_no=2)[0], 0)

@@ -126,7 +126,8 @@ class LandingTest(LandingCase):
         self.assertIn("gate pending: copy proof", [item["reason"] for item in self.check()["decisions"]])
 
         row["comments"].append({"author_association": "OWNER",
-                                "body": f"Ruling: copy proof gate **cleared** for {self.reviewed}."})
+                                "body": f"Ruling: copy proof gate **cleared** for {self.reviewed} "
+                                        "(acceptance at comment 123):\n\n- Copy proof passed."})
         for _ in range(3):
             self.check()
         head = self.remote_sha()
@@ -144,6 +145,29 @@ class LandingTest(LandingCase):
                                     "body": f"Ruling: the cleared copy-proof gate carries to landing head {head[:10]}."})
             self.check()
             self.assertEqual([call.args[0][1] for call in gh.call_args_list], ["checks", "ready", "merge"])
+
+    def test_gate_carry_requires_a_prior_clearance(self):
+        row = self.tracking.rows[0]
+        row["body"] += "\nGate: copy proof\n"
+        row["comments"] = [{"author_association": "OWNER",
+                            "body": f"Ruling: the cleared copy-proof gate carries to head {self.reviewed}."}]
+        self.approve()
+        self.assertEqual(self.ticket().state, "push")
+        self.assertIsNone(self.pr)
+
+    def test_recorded_merge_on_wrong_head_replaces_a_gate_hold(self):
+        self.approve()
+        self.tracking.rows[0]["body"] += "\nGate: copy proof\n"
+        self.check()
+        self.assertEqual(self.ticket().blocked, "gate pending: copy proof")
+
+        self.tracking.pull_requests["16"] = {
+            "number": 16, "state": "MERGED", "base": {"ref": "main"},
+            "head": {"ref": BRANCH, "sha": self.reviewed, "repo": {"full_name": REPO}},
+        }
+        for _ in range(2):
+            self.check()
+        self.assertEqual(self.ticket().blocked, "A recorded PR merged on a different head or base. Inspect before cleaning up.")
 
     def test_explicit_no_gate_allows_landing(self):
         self.tracking.rows[0]["body"] += "\nGate: `NONE`\n"

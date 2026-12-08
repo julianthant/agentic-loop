@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from fleet.github.client import GitHubError
+from fleet.loop.run import parking
 from fleet.loop.run.reviews import advance_unleased
 from fleet.store import open_project
 
@@ -116,7 +117,13 @@ class StuckRoundTest(LandingCase):
         self.check()
         self.check()
         self.assertEqual((self.coders(), self.leases()), ([], []))
-        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_failed", 2))
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_pending", 2))
+
+    def advance_base(self, body):
+        self.command("switch", "main")
+        self.commit_file("shared.txt", body)
+        self.command("push", "origin", "main")
+        self.command("switch", BRANCH)
 
     def test_a_queued_conflict_whose_pull_request_closed_starts_no_coder(self):
         self.queue_conflict()
@@ -130,11 +137,63 @@ class StuckRoundTest(LandingCase):
 
     def test_a_queued_conflict_that_the_base_resolved_starts_no_coder(self):
         self.queue_conflict()
-        self.command("switch", "main")
-        self.commit_file("shared.txt", "task edits the same line\n")
-        self.command("push", "origin", "main")
-        self.command("switch", BRANCH)
+        self.advance_base("task edits the same line\n")
         self.assert_queued_conflict_starts_no_coder()
+
+    def test_a_queued_conflict_the_base_resolved_reaches_review_with_a_green_run(self):
+        self.queue_conflict()
+        self.advance_base("task edits the same line\n")
+        self.runs(run(self.reviewed, conclusion="success"))
+        for _ in range(3):
+            self.check()
+        self.assertEqual((self.coders(), self.leases()), ([], []))
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_green", 2))
+
+    def test_a_queued_conflict_starts_its_coder_with_the_current_base_and_paths(self):
+        self.queue_conflict()
+        self.advance_base("a newer base edit\n")
+        newer = self.command("rev-parse", "main")
+        self.check()
+        [coder] = self.coders()
+        self.assertIn(newer, coder["brief"])
+        self.assertNotIn(self.base, coder["brief"])
+
+    def wake_parked_conflict(self):
+        original = self.make_parkable()
+        self.conflict()
+        self.draft("DIRTY")
+        self.push(self.reviewed)
+        self.runs()
+        with patch("fleet.loop.run.parking.deliver") as deliver:
+            self.check()
+        [call] = deliver.call_args_list
+        return original, call.args[2]
+
+    def mails(self):
+        return [fields for verb, fields in self.orcas["mac"].calls if verb == "send_mail"]
+
+    def test_a_parked_conflict_wake_whose_conflict_was_resolved_is_cancelled_and_retired(self):
+        original, parked = self.wake_parked_conflict()
+        self.advance_base("task edits the same line\n")
+        self.assertIn("cancelled", parking.deliver(self.loop, self.project, parked))
+        self.assertEqual((self.mails(), self.leases()), ([], []))
+        self.assertIn(("close_terminal", {"terminal": original.terminal}), self.orcas["mac"].calls)
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_pending", 0))
+
+    def test_a_parked_conflict_wake_whose_pull_request_closed_is_cancelled(self):
+        _, parked = self.wake_parked_conflict()
+        self.pr = None
+        self.assertIn("cancelled", parking.deliver(self.loop, self.project, parked))
+        self.assertEqual((self.mails(), self.leases(), self.ticket().state), ([], [], "ci_pending"))
+
+    def test_a_parked_conflict_wake_carries_the_current_base_and_paths(self):
+        _, parked = self.wake_parked_conflict()
+        self.advance_base("a newer base edit\n")
+        newer = self.command("rev-parse", "main")
+        parking.deliver(self.loop, self.project, parked)
+        [mail] = self.mails()
+        self.assertIn(newer, mail["body"])
+        self.assertNotIn(self.base, mail["body"])
 
     def test_a_queued_conflict_starts_its_coder_when_a_seat_is_free(self):
         self.queue_conflict()

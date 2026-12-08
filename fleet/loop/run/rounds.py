@@ -3,12 +3,12 @@ from functools import partial
 from pathlib import Path
 
 from fleet.github.client import GitHubError
-from fleet.github.landing import LandingGit, LandingPulls
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.run import actions, landing, parking, settlement
 from fleet.loop.run._dependency_wait import blockers
 from fleet.loop.run.advisor import advisor_lock
+from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
 from fleet.loop.run.custody import replacement_lock, stop_confirmed, stop_reserved_worker
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.orca import OrcaError
@@ -22,7 +22,6 @@ FIX_LIMIT = 3
 IDLE_ROUND_SECONDS = 15 * 60
 METADATA_CHECK = "PR metadata"
 RESUME = "resume_blocked"
-BASE_CONFLICT = "base conflict: waiting for a coder"
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry", RESUME})
 
 
@@ -252,27 +251,6 @@ def check_ci(loop, project, state):
             return store.ticket_round(*state.key)
 
 
-def conflict_notes(loop, project, state):
-    pulls = LandingPulls(state.repository, state.branch, project.base_branch).listed()
-    if not (pull := next((row for row in pulls if row["baseRefName"] == project.base_branch), None)):
-        return None
-    if pull["headRefOid"] != state.head_sha:
-        raise GitHubError("the ticket pull request head does not match the round")
-    git = LandingGit(loop.orcas[state.host], state.worktree, state.branch, project.base_branch)
-    base = landing.base_head(project)
-    git.fetch_base(base)
-    _, paths = git.merge_tree(state.head_sha, base)
-    return "\n".join((f"Merge base {base} into the task branch and resolve:", *paths)) if paths else None
-
-
-def route_conflict(loop, project, state):
-    if state.blocked or not (notes := conflict_notes(loop, project, state)):
-        return None
-    with open_project(project.database) as store:
-        if store.settle_round_ci(state, "ci_failed", notes=notes, blocked=BASE_CONFLICT):
-            return store.ticket_round(*state.key)
-
-
 def reconcile_round(loop, project, state, watch_ci):
     try:
         with replacement_lock(project.database, state.issue, "reviewer", blocking=False):
@@ -340,8 +318,14 @@ def start(loop, project, info, seat, action, state, parked=None):
                 return
             if not stop_confirmed(loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal):
                 raise OrcaError("waiting for the coder that parked on a dependency to stop")
-    if conflicted(state) and not conflict_notes(loop, project, state):
-        return "waiting: no open pull request into the base still conflicts"
+    if conflicted(state):
+        notes = conflict_notes(loop, project, state)
+        with open_project(project.database) as store:
+            if notes is None:
+                store.retire_round_conflict(state)
+                return "waiting: no open pull request into the base still conflicts"
+            if (state := store.refresh_round_notes(state, notes)) is None:
+                return
     request = request_key(state)
     if parked is not None:
         managed = parked.session.route.startswith(actions.MANAGED_LEASE_ROUTES)

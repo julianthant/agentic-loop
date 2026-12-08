@@ -8,6 +8,7 @@ from fleet.config.machine import DEFAULT_PARK_MINUTES
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import round_brief
+from fleet.loop.run.conflicts import conflict_notes, conflict_round
 from fleet.loop.run.custody import GONE
 from fleet.loop.run.harness import account_key
 from fleet.loop.run.inputs import TrackingError, read_ticket
@@ -161,6 +162,13 @@ def deliver(loop, project, parked):
             orca.close_terminal(session.terminal)
             store.finish_parked_wake(parked, cancelled=True)
             return "wake cancelled: task branch moved"
+        if conflict_round(state):
+            notes = conflict_notes(loop, project, state)
+            if notes is None or (state := store.refresh_round_notes(state, notes)) is None:
+                orca.close_terminal(session.terminal)
+                store.finish_parked_wake(parked, cancelled=True)
+                store.retire_round_conflict(store.ticket_round(repo, issue))
+                return "wake cancelled: the conflict no longer needs a coder"
         brief = round_brief(orca, project, info, state, remote=session.host != loop.local_host, resumed=True)
         try:
             orca.send_mail(to=session.terminal, kind="handoff", subject=f"Resume #{issue}", body=brief,

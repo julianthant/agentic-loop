@@ -254,7 +254,8 @@ def check_ci(loop, project, state):
 
 
 def route_conflict(loop, project, state):
-    if state.blocked or not (pull := LandingPulls(state.repository, state.branch, project.base_branch).find()):
+    pulls = [] if state.blocked else LandingPulls(state.repository, state.branch, project.base_branch).listed()
+    if not (pull := next((row for row in pulls if row["baseRefName"] == project.base_branch), None)):
         return None
     if pull["headRefOid"] != state.head_sha:
         raise GitHubError("the ticket pull request head does not match the round")

@@ -83,6 +83,15 @@ class StuckRoundTest(LandingCase):
         self.check()
         self.assertEqual((self.ticket().state, self.coders()), ("ci_pending", []))
 
+    def test_a_conflict_with_a_pull_request_for_another_base_starts_no_coder(self):
+        self.conflict()
+        self.draft("DIRTY")
+        self.pr["baseRefName"] = "wrong-base"
+        self.push(self.reviewed)
+        self.runs()
+        self.check()
+        self.assertEqual((self.ticket().state, self.coders()), ("ci_pending", []))
+
     def test_a_conflict_with_a_stale_pull_request_head_starts_no_coder(self):
         self.conflict()
         self.draft("DIRTY")

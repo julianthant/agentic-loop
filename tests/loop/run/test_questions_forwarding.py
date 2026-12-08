@@ -43,6 +43,38 @@ class QuestionForwardingTest(LoopCase):
         self.assertEqual([mail["body"] for name, mail in orca.calls if name == "send_mail"], ["Which base?"])
         self.assertEqual([mail["message_id"] for name, mail in orca.calls if name == "reply"], ["msg_q"])
 
+    def test_a_deleted_lease_settles_its_forwarded_question_whether_or_not_the_reply_is_recorded(self):
+        for recorded in (False, True):
+            with self.subTest(recorded=recorded):
+                self.open_lease(age=60, issue=7 if recorded else 1)
+                [lease] = [lease for lease in self.leases() if lease.issue == (7 if recorded else 1)]
+                orca = self.orcas["mac"]
+                orca.titles["term_operator"] = "Current turn"
+                register(self.accounts, "term_operator")
+                decisions = DecisionsStore(self.accounts.path)
+                poll = mail_job(orca, self.accounts.path, self.logs.append, [self.project])
+                question = f"msg_q{lease.issue}"
+                with open_project(self.project.database) as store:
+                    store.open_question(question, lease.session.dispatch)
+                orca.inbox = [{"id": question, "type": "question", "body": "Which base?",
+                               "from_handle": f"dispatch:{lease.session.dispatch}"}]
+                poll()
+                drain_relays()
+                [forwarded] = decisions.list_decisions()
+                self.assertIsNotNone(forwarded.forward_id)
+                with open_project(self.project.database) as store:
+                    store.delete_lease(lease.issue, lease.role)
+                reply = {"id": f"msg_answer{lease.issue}", "type": "status", "thread_id": forwarded.forward_id, "body": "main"}
+                if recorded:
+                    with decisions._connect() as connection:
+                        connection.execute("UPDATE decisions SET answer = 'main' WHERE message_id = ?", (question,))
+                else:
+                    orca.inbox = [reply]
+                poll()
+                drain_relays()
+                self.assertEqual(decisions.list_decisions(), [])
+                self.assertEqual(decisions.journaled(), [])
+
     def test_ended_rounds_supersede_forwarded_questions_and_queued_mail(self):
         for issue in range(1, 7):
             self.open_lease(age=60, issue=issue)

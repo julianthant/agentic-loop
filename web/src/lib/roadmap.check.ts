@@ -128,6 +128,12 @@ assert.deepEqual(asks(T(1, { round: round('coding', { blocked: 'Waiting on: orch
   ['Waiting on: orchestrator to review the request'])
 const copy = T(1, { round: round('coding', { blocked: 'Waiting on: issue:2. The copy proof waits for its turn.' }) })
 assert.deepEqual(waitingItems([copy, T(2, { state: 'closed' })], [], REPO).map((item) => item.row.number), [1])
+const partial = 'Waiting on: issue:2; release approval for #3'
+const partialRound = T(6, { round: round('coding', { blocked: partial }) })
+assert.deepEqual(waitingItems([partialRound, T(2)], [], REPO), [])
+assert.deepEqual(decisions([partialRound, T(2)], [{ ...dependencyFlag, issue: 6, reason: partial }], [], REPO).map((item) => item.row.number), [6])
+const unresolved = { ...dependencyFlag, reason: `${dependency} (unresolved: no blocker evidence)` }
+assert.deepEqual(decisions(waitRows, [unresolved], [custody], REPO).map((item) => item.row.number), [1, 3])
 const crossProject = T(1, { round: round('coding', { blocked: 'Waiting on: ticket:o/other#2' }) })
 assert.deepEqual(waitingItems([crossProject], [], REPO, { 'o/other': [T(2)] }).map((item) => item.row.number), [1])
 

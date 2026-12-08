@@ -87,7 +87,7 @@ function waitsForIssue(row: Row, rows: Row[], repo: string, otherProjects: Recor
     detail = detail.replace(nextRef, '')
     match = issueRef.exec(detail)
   }
-  return hasOpen
+  return hasOpen && /^\s*(?:$|\.(?:\s|$))/.test(detail)
 }
 
 const waitReason = (row: Row, rows: Row[], resources: CustodyResource[], repo: string, otherProjects: Record<string, Row[]>) => {
@@ -111,7 +111,7 @@ export const decisions = (rows: Row[], flags: Backstop[] = [], resources: Custod
     const blocked = row.round?.blocked?.trim()
     const wait = isMerged(row) ? null : waitReason(row, rows, resources, repo, otherProjects)
     const activeFlags = flags.filter((flag) => flag.issue === row.number && !(wait && flag.condition === 'ci-round' &&
-      (flag.reason === wait || flag.reason.startsWith(`${wait} (unresolved: `))))
+      flag.reason === wait))
     const operatorWait = !isMerged(row) && !operatorHold && blocked && humanWait.test(blocked) &&
       /^Waiting on:/i.test(blocked) && !activeFlags.some((flag) => flag.reason === blocked)
     return [

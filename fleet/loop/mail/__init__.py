@@ -155,6 +155,21 @@ def _supersede(store, log, journal, pending, retired):
     return superseded
 
 
+def _settle_stranded(store, log, journal, pending, canonical, retired):
+    stranded = {row.message_id: row for row in pending if row.kind == "question"
+                and (row.answer is not None or row.forward_id is not None) and canonical(row.sender) is None}
+    stranded = {question: stranded[question] for question in retired({q: row.sender for q, row in stranded.items()})
+                if question in stranded} if stranded else {}
+    forwards = {row.forward_id: row.message_id for row in stranded.values() if row.forward_id}
+    replies = {message["id"] for message in journal if message.get("thread_id") in forwards}
+    for reply in replies:
+        store.receive(reply)
+    for question in stranded:
+        store.resolve(question)
+        log(f"fleet loop: mail {question}: its sender is gone; settled without delivery")
+    return set(stranded), replies
+
+
 def check_mail(orca, store, log=print, *, now=time, answered=None, asked=None,
                intake=True, canonical=_plain, accepts=lambda _: True, relay=_inline, retired=None):
     read_ok = not intake or intake_mail(orca, store, log) is not None
@@ -164,6 +179,9 @@ def check_mail(orca, store, log=print, *, now=time, answered=None, asked=None,
             superseded = _supersede(store, log, journal, pending, retired)
             journal = [message for message in journal if message["id"] not in superseded]
             pending = [decision for decision in pending if decision.message_id not in superseded]
+            settled, replies = _settle_stranded(store, log, journal, pending, canonical, retired)
+            journal = [message for message in journal if message["id"] not in replies]
+            pending = [decision for decision in pending if decision.message_id not in settled]
     except (AccountsStoreError, StoreError) as error:
         log(f"fleet loop: mail read failed: {error}")
         return None

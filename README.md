@@ -110,7 +110,7 @@ On finish, restart or handoff, Fleet closes the old session by its terminal hand
 - `fleet verdict PUSH|FIX --body-file <file>` records a loop-started review. The loop publishes the result, retires the reviewer and routes the next round
   ([coding rounds](docs/rounds.md)). A coder-started reviewer publishes its result, reports to its coder and releases its lease. `fleet verdict DIAGNOSIS --round <k> --body-file <file>`
   posts `Diagnosis: round <k>` with the cause, fix plan and tests that must fail first. The advisor uses
-  the round from its request. Fleet tells the coder once per round with a handoff message that wakes it, and keeps the advisor lease for follow-ups. If the coder cannot be reached, Fleet keeps the diagnosis, sends it to the coder's next session and the command exits 0.
+  the round from its request. Fleet tells the coder once per round with a handoff message that wakes it, and keeps the advisor lease for follow-ups. Fleet records one delivery per ticket and round and sends it on the coder lease's host. If no coder can be reached, the command exits 0 and the loop sends it to the ticket's current coder, including one bound later.
 - Legacy coders can use `fleet close-spawned <n> [--all]` to close the ticket's recorded, done terminals by handle, on
   each terminal's original host. Only the current coder can run it. `--all` also closes live
   spawned sessions. The ledger follows the coder lease across session replacements.

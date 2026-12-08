@@ -5,10 +5,12 @@ from uuid import uuid4
 
 from fleet.loop.mail import QUESTION_TYPES, SUPERSEDES, check_mail, intake_mail, send_leased_mail, sender_of
 from fleet.loop.run import custody_wake
+from fleet.loop.run.advisor import UNSENT, receipted, relay_diagnosis
 from fleet.loop.run.relays import RELAY_WAIT, relay_each, start_relays
 from fleet.orca import OrcaError
 from fleet.store import DecisionsStore, StoreError, custody, open_project
 from fleet.store.accounts import AccountsStoreError
+from fleet.store.diagnoses import pending_diagnoses
 
 _ACTIVE = set()
 
@@ -194,15 +196,26 @@ def _late(project, orcas, log, path):
     try:
         with open_project(project.database) as store:
             late = store.late_answers()
+            diagnoses = pending_diagnoses(store)
     except StoreError as error:
         log(f"fleet loop: {project.repository}: late answer: {error}")
         return False
     seats = {}
     for question, issue, role, _ in late:
         seats.setdefault((project.repository, issue, role), []).append(question)
-    failed = relay_each(str(path), {seat: partial(_send_late, project, orcas, log, seat[1:], items)
-                                    for seat, items in seats.items()})
-    return not failed
+    works = {seat: partial(_send_late, project, orcas, log, seat[1:], items) for seat, items in seats.items()}
+    works |= {(project.repository, issue, "diagnosis", round_no):
+              partial(_send_diagnosis, project, orcas, log, issue, round_no) for issue, round_no in diagnoses}
+    return not relay_each(str(path), works)
+
+
+def _send_diagnosis(project, orcas, log, issue, round_no):
+    try:
+        relay_diagnosis(project.database, project.repository, issue, round_no, orcas.get)
+    except (StoreError, OrcaError) as error:
+        log(f"fleet loop: {project.repository}#{issue}: diagnosis round {round_no}: {error}")
+        return False
+    return True
 
 
 def _late_target(project, orcas, log, seat, question):
@@ -222,9 +235,8 @@ def _late_target(project, orcas, log, seat, question):
     if current and (dispatch, terminal, host) == (current.dispatch, current.terminal, current.host):
         return taken
     status = orcas[host].mail_receipt(request)
-    receipt = status.get("receipt") or {}
     with open_project(project.database) as store:
-        if (receipt.get("message") or {}).get("id") or receipt.get("messageId"):
+        if receipted(status):
             store.settle_late(question, dispatch)
             return None
         if status.get("state") != "absent":
@@ -243,7 +255,7 @@ def _deliver_late(project, orcas, question, dispatch, terminal, host, request, s
     try:
         orcas[host].send_mail(to=terminal, kind="handoff", subject=subject, body=body, request=request)
     except OrcaError as error:
-        if error.code in {"consumer_fenced", "dispatch_inactive", "terminal_not_found", "terminal_handle_stale"}:
+        if error.code in UNSENT:
             _reject_late(project, question, dispatch)
         raise
     with open_project(project.database) as store:

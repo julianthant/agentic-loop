@@ -4,11 +4,14 @@ from pathlib import Path
 
 from fleet.cli.lease import _issue_number
 from fleet.cli.track import TrackingError, api, session_arguments
+from fleet.config.machine import load_machine, orca_target
+from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
 from fleet.loop.escalation import escalations, trusted
-from fleet.loop.run.advisor import advisor_lock, keep_diagnosis
+from fleet.loop.run.advisor import advisor_lock, relay_diagnosis
 from fleet.orca import Orca, OrcaError
-from fleet.store import StoreError
+from fleet.store import StoreError, open_project
+from fleet.store.diagnoses import record_diagnosis
 
 
 def add_parser(verbs):
@@ -58,29 +61,28 @@ def deliver(repo, number, verdict, findings, owner, *, round_no=None):
     request = escalations(comments).get(round_no)
     if not request or request["body"].splitlines()[-1] == "Transition: hard":
         return fail(f"#{number} has no Escalation {round_no} to answer")
+    if not (db := os.environ.get("FLEET_DB")):
+        return fail("FLEET_DB must name the project database")
     heading = f"Diagnosis: round {round_no}"
     found = next((c for c in comments if c["body"].split("\n", 1)[0].strip() == heading), None)
     url = found.get("html_url") if found else GitHub().comment(repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}")
-    if coder := leases.get("coder"):
-        send_diagnosis(repo, number, round_no, url, coder["session"])
-    else:
-        print(f"#{number} has no coder: the next one reads the diagnosis on the issue")
+    tell_coder(db, repo, number, round_no, f"Diagnosis: round {round_no} for #{number}: {url} "
+               f"Continue from your progress file. Follow up with fleet escalate {number} --reason.")
     print(url)
     return 0
 
 
-def send_diagnosis(repo, number, round_no, url, coder):
-    subject = f"Diagnosis: round {round_no} for #{number}"
-    body = f"{url} Continue from your progress file. Follow up with fleet escalate {number} --reason."
+def tell_coder(db, repo, number, round_no, body):
+    with open_project(db) as store:
+        record_diagnosis(store, number, round_no, body)
     try:
-        # Orca 1.4.293 keeps a worker's unthreaded status to its creator as a passive note (app.asar, orchestration.send).
-        Orca(timeout=10).send_mail(to=coder["terminal"], kind="handoff", subject=subject, body=body,
-                                   request=f"fleet:{repo}#{number}:diagnosis:{round_no}:{coder['dispatch']}:handoff")
-    except OrcaError as error:
-        question = f"diagnosis:{repo}#{number}:{round_no}"
-        if not keep_diagnosis(os.environ.get("FLEET_DB"), question, coder["dispatch"], f"{subject}: {body}"):
-            raise
-        print(f"The coder was not reached ({error}). The diagnosis is kept for its next session.")
+        delivered = relay_diagnosis(db, repo, number, round_no,
+                                    lambda host: Orca(timeout=10, **orca_target(load_machine(), host)))
+        reason = "no coder can take it now"
+    except (OrcaError, ConfigError) as error:
+        delivered, reason = False, error
+    if not delivered:
+        print(f"The coder was not reached ({reason}). The diagnosis is kept and the loop sends it to the ticket's coder.")
 
 
 def deliver_review(repo, number, verdict, findings, owner, leases, comments):

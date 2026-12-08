@@ -72,7 +72,7 @@ class VerdictCommandTest(CommandCase):
         options = ("--round", str(round_no)) if round_no is not None else ()
         machine = {"accounts": {"local_host": "mac"}, "hosts": {"build": {"environment": "Paired Build"}}}
         with (patch("fleet.cli.verdict.GitHub", self.github), patch.dict(SESSION, {"FLEET_DB": str(self.database)}),
-              patch("fleet.cli.verdict.load_machine", create=True, return_value=machine)):
+              patch("fleet.cli.verdict.load_machine", return_value=machine)):
             return self.invoke("verdict", kind, "--body-file", self.findings, *options, **session)
 
     def test_legacy_verdict_posts_the_result_reports_once_and_deletes_the_row(self):

@@ -1,21 +1,73 @@
 import json
 from pathlib import Path
 
+from fleet.loop.mail import send_leased_mail
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.advisor import remove_checkout, stop_advisor
 from fleet.orca.custody import host_lock
 from fleet.store import LeaseSession, open_project
+from fleet.store.diagnoses import read_diagnosis, release_diagnosis, reserve_diagnosis, settle_diagnosis
+
+UNSENT = {"consumer_fenced", "dispatch_inactive", "terminal_not_found", "terminal_handle_stale"}
 
 
 def advisor_lock(repo, number):
     return host_lock(f"advisor-{retry_id(f'{repo.casefold()}#{number}')}")
 
 
-def keep_diagnosis(db, question, dispatch, text):
-    if not db:
-        return False
+def receipted(status):
+    receipt = status.get("receipt") or {}
+    return bool((receipt.get("message") or {}).get("id") or receipt.get("messageId"))
+
+
+def relay_diagnosis(db, repo, issue, round_no, connect):
+    def request(dispatch):
+        return f"fleet:{repo}#{issue}:diagnosis:{round_no}:{dispatch}:handoff"
+
+    def write(change, *args):
+        with open_project(db) as store:
+            return change(store, issue, round_no, *args)
+
+    def reach(host):
+        if orca := connect(host):
+            return orca
+        raise OrcaError(f"host {host} is not configured")
+
+    def target():
+        with open_project(db) as store:
+            row = read_diagnosis(store, issue, round_no)
+            coder = next((lease.session for lease in store.list_leases()
+                          if (lease.issue, lease.role) == (issue, "coder")), None)
+        if row["delivered"]:
+            return None
+        if held := row["dispatch"]:
+            if coder and (held, row["terminal"], row["host"]) == (coder.dispatch, coder.terminal, coder.host):
+                return held, row["terminal"], row["host"]
+            status = reach(row["host"]).mail_receipt(request(held))
+            if receipted(status):
+                write(settle_diagnosis, held)
+                return None
+            if status.get("state") != "absent":
+                raise OrcaError(f"waiting for the diagnosis receipt for dispatch {held}")
+            write(release_diagnosis, held)
+        return write(reserve_diagnosis)
+
+    def send(dispatch, terminal, host):
+        with open_project(db) as store:
+            body = read_diagnosis(store, issue, round_no)["body"]
+        try:
+            # Orca 1.4.293 keeps a worker's unthreaded status to its creator as a passive note (app.asar, orchestration.send).
+            reach(host).send_mail(to=terminal, kind="handoff", subject=f"Diagnosis: round {round_no} for #{issue}",
+                                  body=body, request=request(dispatch))
+        except OrcaError as error:
+            if error.code in UNSENT:
+                write(release_diagnosis, dispatch)
+            raise
+        write(settle_diagnosis, dispatch)
+
+    send_leased_mail(target, send, discard=lambda dispatch: write(release_diagnosis, dispatch))
     with open_project(db) as store:
-        return store.hold_answer(question, dispatch, text)
+        return bool(read_diagnosis(store, issue, round_no)["delivered"])
 
 
 def advisor_paths(db, number):

@@ -63,7 +63,9 @@ class ProjectConfigTest(unittest.TestCase):
         self.assertEqual(self.load(EXAMPLE + wsl + table)["full_suite"], {"command": ["run"]})
         for bad, key in ((table.replace('["run"]', '"run"'), "full_suite.command"),
                          (table.replace('["run"]', "[]"), "full_suite.command"),
-                         (table + "timeout_minutes = 0\n", "full_suite.timeout_minutes")):
+                         (table + "timeout_minutes = 0\n", "full_suite.timeout_minutes"),
+                         (table + "milestone = 1\n", "full_suite.milestone"),
+                         (table + "parent = 9\n", "full_suite.parent")):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, key):
                 self.load(EXAMPLE + wsl + bad)
         with self.assertRaisesRegex(ConfigError, "hosts.wsl.checkout"):

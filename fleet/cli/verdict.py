@@ -1,15 +1,17 @@
-"""fleet verdict: submit a review verdict or an advisor diagnosis."""
-
 import os
 import sys
 from pathlib import Path
 
 from fleet.cli.lease import _issue_number
 from fleet.cli.track import TrackingError, api, session_arguments
+from fleet.config.machine import load_machine, orca_target
+from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
 from fleet.loop.escalation import escalations, trusted
-from fleet.loop.run.advisor import advisor_lock
+from fleet.loop.run.advisor import advisor_lock, relay_diagnosis
 from fleet.orca import Orca, OrcaError
+from fleet.store import StoreError, open_project
+from fleet.store.diagnoses import link_diagnosis, record_diagnosis
 
 
 def add_parser(verbs):
@@ -38,7 +40,7 @@ def run(args):
             with advisor_lock(args.repo, args.issue):
                 return deliver(args.repo, args.issue, args.verdict, findings, owner, round_no=args.round)
         return deliver(args.repo, args.issue, args.verdict, findings, owner)
-    except (TrackingError, GitHubError, OrcaError) as error:
+    except (TrackingError, GitHubError, OrcaError, StoreError) as error:
         return fail(str(error))
 
 
@@ -59,17 +61,32 @@ def deliver(repo, number, verdict, findings, owner, *, round_no=None):
     request = escalations(comments).get(round_no)
     if not request or request["body"].splitlines()[-1] == "Transition: hard":
         return fail(f"#{number} has no Escalation {round_no} to answer")
+    if not (db := os.environ.get("FLEET_DB")):
+        return fail("FLEET_DB must name the project database")
     heading = f"Diagnosis: round {round_no}"
     found = next((c for c in comments if c["body"].split("\n", 1)[0].strip() == heading), None)
+    prefix = f"{heading} for #{number}"
+    next_step = f"Continue from your progress file. Follow up with fleet escalate {number} --reason."
+    with open_project(db) as store:
+        record_diagnosis(store, number, round_no, f"{prefix}\n\n{findings}\n\n"
+                         f"https://github.com/{repo}/issues/{number}\n{next_step}")
     url = found.get("html_url") if found else GitHub().comment(repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}")
-    if coder := leases.get("coder"):
-        Orca(timeout=10).send_mail(
-            to=coder["session"]["terminal"], kind="status", subject=f"{heading} for #{number}",
-            body=f"{url} Continue from your progress file. Follow up with fleet escalate {number} --reason.",
-            request=f"fleet:{repo}#{number}:diagnosis:{round_no}:{coder['session']['dispatch']}",
-        )
+    with open_project(db) as store:
+        link_diagnosis(store, number, round_no, f"{prefix}: {url} {next_step}")
+    tell_coder(db, repo, number, round_no)
     print(url)
     return 0
+
+
+def tell_coder(db, repo, number, round_no):
+    try:
+        delivered = relay_diagnosis(db, repo, number, round_no,
+                                    lambda host: Orca(timeout=10, **orca_target(load_machine(), host)))
+        reason = "no coder can take it now"
+    except (OrcaError, ConfigError) as error:
+        delivered, reason = False, error
+    if not delivered:
+        print(f"The coder was not reached ({reason}). The diagnosis is kept and the loop sends it to the ticket's coder.")
 
 
 def deliver_review(repo, number, verdict, findings, owner, leases, comments):

@@ -40,7 +40,6 @@ PERSON_WAIT = re.compile(r"\b(?:operator|orchestrator)\b", re.IGNORECASE)
 def ref_key(match, repository):
     return (match[1] or match[2] or repository).casefold(), int(match[3])
 
-
 def blockers(state):
     reason = (state.blocked or "").replace("`", " ")
     if state.state != "coding" or not (prefix := DEPENDENCY_WAIT.match(reason)):
@@ -60,7 +59,6 @@ def blockers(state):
         return frozenset() if unread or new_ref or BARE_CLAUSE.search(tail) else frozenset(refs)
     return frozenset()
 
-
 def blocker_states(loop, repository, states, snapshots):
     refs = set().union(*(blockers(state) for state in states.values()))
     evidence = {ref: snapshots[ref] for ref in refs & snapshots.keys()}
@@ -71,7 +69,6 @@ def blocker_states(loop, repository, states, snapshots):
     else:
         loop._blocker_samples.pop(repository, None)
     return evidence
-
 
 def sample_blockers(loop, repository, refs):
     samples = {}
@@ -123,9 +120,12 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             else:
                 planned.append(Action(RESUME, issue, "coder", 0, state.tier))
                 continue
-        if state.state == "ci_pending" or state.state in landing.LANDING_STATES and not reason:
+        gate_hold = bool(reason and reason.startswith(landing.GATE_PENDING))
+        if state.state == "ci_pending" or state.state in landing.LANDING_STATES and (not reason or gate_hold):
             if state.state == "ci_pending" or not ticket.open_blockers:
                 pending.append(state)
+            if gate_hold:
+                condition = "landing-gate"
         elif state.state in ("ci_failed", "landing_retry") and not reason:
             landing_retry = state.state == "landing_retry"
             if state.ci_rounds >= ROUND_LIMIT:

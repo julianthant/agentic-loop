@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.cli import ask
-from fleet.loop.mail import ORCHESTRATOR_TAB
+from fleet.loop.mail.registration import register
 from fleet.loop.run.harness import restart_unless_live
 from fleet.loop.run.questions import admit, answer_leases, mail_job, relay_late_answers
 from fleet.orca import OrcaError
@@ -293,7 +293,8 @@ class QuestionTest(LoopCase):
         self.hold_failed_registration("escalation")
 
     def test_an_escalation_from_a_leased_coder_opens_its_wait_and_its_answer_settles_it(self):
-        self.orca.titles["term_orchestrator"] = ORCHESTRATOR_TAB
+        self.orca.titles["term_orchestrator"] = "Operator session"
+        register(self.accounts, "term_orchestrator")
         self.open_lease(age=60)
         [lease] = self.leases()
         self.orca.inbox = [{"id": "msg_e", "type": "escalation", "subject": "#1: Merge?", "body": "Merge?",
@@ -330,7 +331,8 @@ class QuestionTest(LoopCase):
             action = executor.submit(self.loop._admit, self.project, first, slow)
             try:
                 self.assertTrue(admitted.wait(5))
-                self.orca.titles["term_orchestrator"] = ORCHESTRATOR_TAB
+                self.orca.titles["term_orchestrator"] = "Operator session"
+                register(self.accounts, "term_orchestrator")
                 self.orca.inbox = [{"id": "msg_first", "type": "question", "subject": "#1: Merge?",
                                     "body": "Merge?", "from_handle": first.session.terminal}]
                 self.ask(sender=second.session.dispatch, answer="Continue.", question="msg_second")

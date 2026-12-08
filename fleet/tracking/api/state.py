@@ -5,6 +5,8 @@ from time import time
 
 from fleet.config.machine import WSL_HOST
 from fleet.github.cards import CARD_FIELDS, CardFieldError
+from fleet.loop.mail import overdue_question
+from fleet.loop.mail.registration import NO_ORCHESTRATOR, registration
 from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.events import PAGE_LIMIT, ProjectEvents
@@ -15,6 +17,14 @@ from .events import Events
 
 
 ROUND_FIELDS = ("state", "ci_rounds", "fix_rounds", "blocked")
+
+
+def question_text(decision, now):
+    if decision is None:
+        return None
+    if overdue := overdue_question(decision, now):
+        return f"{overdue}. {decision.body}"
+    return decision.body
 
 
 class APIError(Exception):
@@ -97,9 +107,9 @@ class Tracking:
             asked = {}
             for lease in store.list_leases():
                 asked.setdefault(lease.issue, set()).update(store.question_ids(lease)[1])
-        waiting = {}
+        waiting, now = {}, time()
         for number in held.keys() | asked.keys():
-            questions = [{"id": question, "text": mail[question].body if question in mail else None}
+            questions = [{"id": question, "text": question_text(mail.get(question), now)}
                          for question in sorted(asked.get(number, ()))
                          if question not in mail or mail[question].answer is None]
             if questions or number in held:
@@ -251,12 +261,17 @@ class Tracking:
         return {"capacity": self.test_slot_cap, "holders": holders}
 
     def check_state(self, kind):
-        if self.accounts is None:
-            return {"last_checked_at": None, "usage": []} if kind == "accounts" else {"request_id": 0, "pending": False, "result": None}
         if kind == "accounts":
+            if self.accounts is None:
+                return {"last_checked_at": None, "usage": []}
             return {"last_checked_at": self.accounts.last_checked_at(),
                     "usage": [asdict(row) for row in self.accounts.list_accounts() if row.key.host != WSL_HOST]}
-        return self.accounts.check_state(kind)
+        state = (self.accounts.check_state(kind) if self.accounts is not None
+                 else {"request_id": 0, "pending": False, "result": None})
+        if kind == "loop":
+            registered = self.accounts is not None and registration(self.accounts).get("terminal")
+            state["orchestrator_status"] = "registered" if registered else NO_ORCHESTRATOR
+        return state
 
     def publish_events(self, now=None):
         now = time() if now is None else now
@@ -287,7 +302,16 @@ class Tracking:
         return self.event_logs[repo].page(since, limit)
 
     def decision_list(self):
-        return [] if self.decisions is None else [asdict(row) for row in self.decisions.list_decisions()]
+        if self.decisions is None:
+            return []
+        now = time()
+        listed = []
+        for decision in self.decisions.list_decisions():
+            item = asdict(decision)
+            if overdue := overdue_question(decision, now):
+                item["subject"] = f"{overdue}. {decision.subject}"
+            listed.append(item)
+        return listed
 
     def write_check(self, kind, result=None):
         if self.accounts is None:

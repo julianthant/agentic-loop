@@ -2,6 +2,7 @@ import threading
 import time
 import unittest
 
+from fleet.loop.mail.registration import register
 from fleet.loop.decide import decide
 from fleet.loop.run import INTERVAL, Loop, Project
 from fleet.loop.run.inputs import read_ticket
@@ -94,7 +95,8 @@ class StartTest(LoopCase):
         self.open_lease(issue=3, age=16 * 60)
         self.tracking.rows = [row(1), row(2, status="In Progress"), row(3, status="In Progress")]
         orca = self.orcas["mac"]
-        orca.titles["operator-pane"] = "orchestrator"
+        orca.titles["operator-pane"] = "Operator session"
+        register(self.accounts, "operator-pane")
         orca.inbox = [
             {"id": "q", "type": "question", "subject": "Canary", "body": "Continue?"},
             {"id": "f", "type": "worker_done", "subject": "Canary", "body": "Stopped",

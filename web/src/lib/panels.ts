@@ -65,13 +65,14 @@ const humanWait = /\b(?:operator|orchestrator|approval|approved?|approves|ruling
 const issueWait = /^Waiting on:\s*(?:issue|ticket):\s*/i
 const issueRef = /^(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|(?:([\w.-]+\/[\w.-]+)?#)?)([1-9]\d*)\b/i
 const nextRef = /^(?:\s*[,/]\s*(?:and\s+)?|\s+(?:and\s+)?)(?:(?:issue|ticket):\s*)?/i
-const custodyWait = /^(?:Waiting on:\s*(?:custody\b|(?:the )?(?:copy|timing) (?:turn|window)\b))|\b(?:custody|copy|timing)\b[^.!?]*\bwait(?:s|ing)? (?:for|on)\b[^.!?]*\bturn\b/i
+const custodyOnly = /^Waiting on:\s*(?:custody|(?:the )?(?:copy|timing) (?:turn|window))(?:\s+(?:for|on)\s+[^.!?;,]*)?\.?$/i
+const custodyTurn = /^\s*The (?:copy|timing|custody)[\w ]*? waits? for (?:its|their|the) (?:turn|window)\.?\s*$/i
 
 const unreadRef = /[\d#]|:\/\/|\b(?:issue|ticket)\s*:|\b(?:operator|orchestrator)\b/i
 
 function issueWaits(row: Row, rows: Row[], repo: string, otherProjects: Record<string, Row[]>) {
   const reason = row.round?.blocked?.trim() ?? ''
-  if (row.round?.state !== 'coding' || !issueWait.test(reason) || humanWait.test(reason)) return null
+  if (row.round?.state !== 'coding' || !issueWait.test(reason)) return null
   let detail = reason.replace(issueWait, '').replaceAll('`', '')
   let hasOpen = false
   let match = issueRef.exec(detail)
@@ -90,15 +91,15 @@ function issueWaits(row: Row, rows: Row[], repo: string, otherProjects: Record<s
     match = nextRef.test(detail) ? issueRef.exec(rest) : null
     if (match) detail = rest
   }
-  if (unreadRef.test(detail)) return null
-  return { open: hasOpen && /^\s*(?:$|\.(?:\s|$))/.test(detail) }
+  if (unreadRef.test(detail) || humanWait.test(detail)) return null
+  return { open: hasOpen, tail: detail.replace(/^\s*\.\s*/, '') }
 }
 
 const waitReason = (row: Row, rows: Row[], resources: CustodyResource[], repo: string, otherProjects: Record<string, Row[]>) => {
   const blocked = row.round?.blocked?.trim()
-  if (blocked && !humanWait.test(blocked)) {
+  if (blocked) {
     const dependency = issueWaits(row, rows, repo, otherProjects)
-    const custody = custodyWait.test(blocked) && (issueWait.test(blocked) ? !!dependency : !unreadRef.test(blocked))
+    const custody = dependency ? custodyTurn.test(dependency.tail) : !humanWait.test(blocked) && custodyOnly.test(blocked)
     if (custody || dependency?.open) return blocked
   }
   const resource = resources.find((r) => r.queue.some((entry) => entry.issue === row.number))
@@ -120,7 +121,7 @@ export const decisions = (rows: Row[], flags: Backstop[] = [], resources: Custod
     const wait = isMerged(row) ? null : waitReason(row, rows, resources, repo, otherProjects)
     const activeFlags = flags.filter((flag) => flag.issue === row.number && !(wait && flag.condition === 'ci-round' &&
       flag.reason === wait))
-    const operatorWait = !isMerged(row) && !operatorHold && blocked && humanWait.test(blocked) &&
+    const operatorWait = !isMerged(row) && !operatorHold && !wait && blocked && humanWait.test(blocked) &&
       /^Waiting on:/i.test(blocked) && !activeFlags.some((flag) => flag.reason === blocked)
     return [
       ...(row.waiting?.questions ?? []).map((q) => item(q.id, 'Unanswered question', q.text)),

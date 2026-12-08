@@ -136,7 +136,9 @@ class LandingTest(LandingCase):
         with patch("fleet.github.landing.gh", return_value=result) as gh:
             self.check()
             self.assertIn("gate pending: copy proof", [item["reason"] for item in self.check()["decisions"]])
-            gh.assert_not_called()
+            self.assertTrue(all(call.args[0][1] == "checks" for call in gh.call_args_list))
+            self.assertTrue(self.pr["isDraft"])
+            gh.reset_mock()
 
             row["comments"].append({"author_association": "OWNER",
                                     "body": f"Ruling: the cleared copy-proof gate carries to landing head {head[:10]}."})

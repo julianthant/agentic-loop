@@ -180,7 +180,7 @@ class RoundPayloadTest(TestCase):
             store.complete_round("team/project", 7, dispatch="dispatch", terminal="terminal",
                                  branch="task/x", worktree="worktree", blocked="No access")
         expected = {"state": "coding", "ci_rounds": 0, "fix_rounds": 0, "blocked": "No access",
-                    "asking": False, "hold": None}
+                    "asking": False, "hold": None, "waits_on": [], "needs_person": False}
         self.assertEqual(rounds("team/project"), [expected, expected])
         self.assertEqual(rounds("team/other"), [None, None])
 

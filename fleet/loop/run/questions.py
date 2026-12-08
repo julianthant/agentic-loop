@@ -3,8 +3,8 @@ from pathlib import Path
 from time import time
 from uuid import uuid4
 
-from fleet.loop.mail import (QUESTION_TYPES, SUPERSEDES, check_mail, completed_batch, intake_mail, keep_identified,
-                            send_leased_mail, sender_of)
+from fleet.loop.mail import (QUESTION_TYPES, SUPERSEDES, check_mail, intake_mail, send_leased_mail,
+                            sender_of)
 from fleet.loop.mail.registration import forget, registration
 from fleet.loop.run import custody_wake
 from fleet.loop.run.advisor import UNSENT, advisor_lock, receipted, relay_diagnosis
@@ -126,31 +126,13 @@ def poll_mail(orca, path, log, projects, only=None, *, recovery=False):
             _project_mail(orca, store, log, project, confirmed=True, settle=True)
 
 
-def _restart_inbox(orca, store, log, request=None):
-    read = intake_mail(orca, store, log, request, recover=False)
-    if read is not None:
-        return read
-    try:
-        if request is None:
-            request, _, _ = store.custody()
-        batch = None if request is None else completed_batch(orca, request)
-        if batch is None:
-            return None
-        store.journal(request, keep_identified(log, batch))
-    except (OrcaError, AccountsStoreError) as error:
-        log(f"fleet loop: inbox receipt recovery failed: {error}")
-        return None
-    fresh = intake_mail(orca, store, log)
-    return None if fresh is None else fresh + len(batch)
-
-
 def _seat_mail(orca, store, log, project, seat, durable, recovery):
     key = (str(store.path), seat)
     pending = _SLOW_RELAYS.pop(key, None)
     if pending is None and durable:
         pending = start_relay((str(store.path), "targeted", uuid4(), seat),
                               lambda: _project_mail(orca, store, log, project, seat) == set())
-    read = (_restart_inbox if recovery else intake_mail)(orca, store, log)
+    read = intake_mail(orca, store, log, recovery=recovery)
     if read is None:
         return INBOX_UNKNOWN
     if read or pending is None:
@@ -255,8 +237,7 @@ def _asking(orca, path, log, aliases, carried, recovery):
             return "skipped: operator mail is pending or could not be checked"
         if request is None:
             return None
-        read = _restart_inbox if recovery else intake_mail
-        if orca is None or read(orca, store, log, request) is None:
+        if orca is None or intake_mail(orca, store, log, request, recovery=recovery) is None:
             return INBOX_UNKNOWN
 
 

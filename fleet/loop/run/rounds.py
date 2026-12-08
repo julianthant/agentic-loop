@@ -1,6 +1,7 @@
 """Follow exact-head CI and start the next coder round from the saved worktree."""
 
 import json
+import re
 from functools import partial
 from pathlib import Path
 
@@ -20,11 +21,64 @@ from fleet.store.verdicts import VERDICT_STAGE
 ROUND_LIMIT = 3
 FIX_LIMIT = 3
 METADATA_CHECK = "PR metadata"
-ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry"})
+RESUME = "resume_blocked"
+ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry", RESUME})
+DEPENDENCY_WAIT = re.compile(r"^Waiting on:\s*(?:issue|ticket):\s*", re.IGNORECASE)
+REPO = r"[\w.-]+/[\w.-]+"
+ISSUE_REF = re.compile(rf"(?:https://github\.com/({REPO})/issues/|(?:({REPO})?#)?)"
+                       r"([1-9]\d*)\b", re.IGNORECASE)
+NEXT_REF = re.compile(r"(?:\s*[,/]\s*(?:and\s+)?|\s+and\s+|\s+)(?:(?:issue|ticket):\s*)?", re.IGNORECASE)
+UNREAD_REF = re.compile(r"[\d#]|://|\b(?:issue|ticket)\s*:|\b(?:operator|orchestrator)\b", re.IGNORECASE)
 
 
-def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=frozenset()):
+def blockers(state):
+    if state.state != "coding" or not (prefix := DEPENDENCY_WAIT.match(state.blocked or "")):
+        return frozenset()
+    detail = state.blocked[prefix.end():].replace("`", " ").lstrip()
+    refs = set()
+    while match := ISSUE_REF.match(detail):
+        refs.add(((match[1] or match[2] or state.repository).casefold(), int(match[3])))
+        tail = detail[match.end():]
+        separator = NEXT_REF.match(tail)
+        if separator and ISSUE_REF.match(tail, separator.end()):
+            detail = tail[separator.end():]
+            continue
+        return frozenset() if UNREAD_REF.search(tail) else frozenset(refs)
+    return frozenset()
+
+
+def blocker_states(loop, repository, states, snapshots):
+    refs = set().union(*(blockers(state) for state in states.values()))
+    evidence = {ref: snapshots[ref] for ref in refs & snapshots.keys()}
+    samples = loop._blocker_samples.get(repository, {})
+    if missing := refs - evidence.keys():
+        evidence.update({ref: samples[ref] for ref in missing & samples.keys()})
+        loop.jobs.submit(("round blockers", repository), partial(sample_blockers, loop, repository, missing))
+    else:
+        loop._blocker_samples.pop(repository, None)
+    return evidence
+
+
+def sample_blockers(loop, repository, refs):
+    samples = {}
+    for ref in sorted(refs):
+        try:
+            samples[ref] = fresh_blocker_state(loop, ref)
+        except TrackingError:
+            samples[ref] = None
+    loop._blocker_samples[repository] = samples
+
+
+def fresh_blocker_state(loop, ref):
+    repo, number = ref
+    registered = next((project.repository for project in loop.projects if project.repository.casefold() == repo), repo)
+    return loop.tracking.fresh_issue(registered, number).get("state")
+
+
+def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=frozenset(), *, evidence=None):
     leased = {lease.issue for lease in leases}
+    coding = {lease.issue for lease in leases if lease.role == "coder" and not lease.exited}
+    evidence = evidence or {}
     pending, planned, flags = [], [], []
     for issue, state in sorted(states.items()):
         ticket = tickets.get(issue)
@@ -32,6 +86,8 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             continue
         held = held_or_nonwork(ticket)
         if held and not (issue in recoverable and not held_or_nonwork(ticket, frozenset({issue}))):
+            continue
+        if state.blocked and issue in coding:
             continue
         if issue in leased and not state.blocked:
             dead = dead_reviewer(state, [lease for lease in leases if lease.issue == issue], now, issue in answered)
@@ -41,6 +97,18 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
         if held:
             continue
         reason, condition = state.blocked, "ci-round"
+        if refs := blockers(state):
+            unresolved = [f"{repo}#{number}" for repo, number in sorted(refs & evidence.keys())
+                          if evidence[repo, number] not in ("open", "closed")]
+            if unresolved:
+                reason += " (unresolved: " + ", ".join(unresolved) + ")"
+            elif ticket.open_blockers or any(evidence.get(ref) != "closed" for ref in refs) or issue in leased:
+                continue
+            elif state.resume_rounds >= ROUND_LIMIT:
+                reason = f"stuck after {state.resume_rounds} dependency resumes: {reason}"
+            else:
+                planned.append(Action(RESUME, issue, "coder", 0, state.tier))
+                continue
         if state.state == "ci_pending" or state.state in landing.LANDING_STATES and not reason:
             if state.state == "ci_pending" or not ticket.open_blockers:
                 pending.append(state)
@@ -229,6 +297,8 @@ def failed_jobs(tracking, repo, sha, run):
 
 def request_key(state, replacing=None):
     target = f"fleet:{state.repository}#{state.issue}"
+    if state.state == "coding" and state.blocked:
+        return f"{target}:resume:{state.dispatch}:{state.updated_at}"
     if state.state in ("ci_green", "reviewing"):
         after = f":after:{replacing}" if replacing else ""
         return f"{target}:loop-review:{state.head_sha}:{state.fix_rounds}{after}"
@@ -247,6 +317,12 @@ def start(loop, project, info, seat, action, state, parked=None):
     with open_project(project.database) as store:
         if not store.match_unleased_round(state) or not current_head(store, state):
             return
+        if action.kind == RESUME:
+            refs = blockers(state)
+            if not refs or not all(fresh_blocker_state(loop, ref) == "closed" for ref in sorted(refs)):
+                return
+            if not stop_confirmed(loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal):
+                raise OrcaError("waiting for the coder that parked on a dependency to stop")
     request = request_key(state)
     if parked is not None:
         managed = parked.session.route.startswith(actions.MANAGED_LEASE_ROUTES)
@@ -273,6 +349,8 @@ def start(loop, project, info, seat, action, state, parked=None):
 
 
 def current_head(store, state):
+    if state.state == "coding" and state.blocked and state.head_sha is None:
+        return True
     head = settlement.fresh_head(state.repository, state.branch)
     if head is None:
         raise TrackingError(f"no fresh head for {state.branch}")

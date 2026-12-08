@@ -32,6 +32,7 @@ TICKETS_SCHEMA = """CREATE TABLE IF NOT EXISTS tickets (
     reviewed_sha TEXT,
     landing_base TEXT,
     failure TEXT,
+    resume_rounds INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (repository, issue)
 )"""
 def migrate_tickets(connection):
@@ -46,8 +47,11 @@ def migrate_tickets(connection):
             "UPDATE tickets SET coder_route = (SELECT route FROM coder_sessions WHERE coder_sessions.issue = tickets.issue "
             "ORDER BY started_at DESC LIMIT 1) WHERE coder_route IS NULL")
     connection.execute(TICKETS_SCHEMA)
-    if "failure" not in [row["name"] for row in connection.execute("PRAGMA table_info(tickets)")]:
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(tickets)")}
+    if "failure" not in columns:
         connection.execute("ALTER TABLE tickets ADD COLUMN failure TEXT")
+    if "resume_rounds" not in columns:
+        connection.execute("ALTER TABLE tickets ADD COLUMN resume_rounds INTEGER NOT NULL DEFAULT 0")
     connection.execute(PARKED_SCHEMA)
     connection.execute(RESET_WAKING_STAGE)
     migrate_verdicts(connection)
@@ -76,6 +80,7 @@ class TicketRound:
     reviewed_sha: str | None = None
     landing_base: str | None = None
     failure: str | None = None
+    resume_rounds: int = 0
 
     @property
     def key(self):
@@ -132,12 +137,14 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             if repeated and landing:
                 next_state = "push"
             self._connection.execute(
-                "INSERT OR REPLACE INTO tickets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?, ?)",
+                "INSERT OR REPLACE INTO tickets (repository, issue, state, head_sha, branch, worktree, ci_rounds, tier, "
+                "updated_at, host, dispatch, terminal, blocked, fix_rounds, coder_route, reviewed_sha, landing_base, "
+                "failure, resume_rounds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (repo, issue, next_state, pushed, branch, worktree,
                  previous.ci_rounds if same_tier else 0, owner["tier"], self._clock(), owner["host"], dispatch,
                  terminal, blocked, previous.fix_rounds if same_tier else 0, owner["route"],
                  previous.reviewed_sha if landing else None, previous.landing_base if landing and not repeated else None,
-                 recheck if repeated else None),
+                 recheck if repeated else None, previous.resume_rounds if same_tier and blocked else 0),
             )
             self.own_worktree(issue, owner["host"], worktree, branch)
             if pushed:
@@ -256,16 +263,22 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                 self._connection.execute("UPDATE tickets SET blocked = ?, updated_at = ? WHERE repository = ? "
                                          "AND issue = ?", (reason, self._clock(), *current.key))
 
+    def clear_blocked_handoff(self, repo, issue):
+        self._connection.execute("UPDATE tickets SET blocked = NULL, updated_at = ? WHERE repository = ? AND issue = ? "
+                                 "AND state = 'coding' AND blocked IS NOT NULL", (self._clock(), repo, issue))
+
     def open_round_lease(self, current, session, *, managed, base, stage="Coding"):
         with self._transaction(immediate=True):
-            if current.state not in ("ci_failed", "fix", "landing_retry") or not self.match_unleased_round(current):
+            sources = {"fix": "review", "landing_retry": "landing", "ci_failed": "ci"}
+            if (current.state not in sources and not (current.state == "coding" and current.blocked)
+                    or not self.match_unleased_round(current)):
                 return any(lease.issue == current.issue and lease.role == "coder" and lease.session == session
                            for lease in self.list_leases())
             self.open_lease(current.issue, "coder", repository=current.repository, stage=stage, session=session, managed=managed, log="started")
             record_session_base(self, current.issue, session.dispatch, base)
-            self._connection.execute("UPDATE tickets SET state = 'coding', source = ?, updated_at = ? "
-                                     "WHERE repository = ? AND issue = ?",
-                                     ({"fix": "review", "landing_retry": "landing"}.get(current.state, "ci"), self._clock(), *current.key))
+            self._connection.execute("UPDATE tickets SET state = 'coding', blocked = NULL, source = ?, updated_at = ?, "
+                                     "resume_rounds = resume_rounds + ? WHERE repository = ? AND issue = ?",
+                                     (sources.get(current.state), self._clock(), int(current.state == "coding"), *current.key))
             return True
 
     def claim_loop_review(self, current, request, dead=None):

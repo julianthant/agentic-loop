@@ -85,7 +85,7 @@ def round_brief(orca, project, info, state, *, remote, resumed=False):
     path = state.worktree
     source = "landing" if landing_round(state) else "review" if from_review(state) else "ci"
     brief = worker_brief(project, info, restarted=not resumed, remote_worktree=path if remote else None,
-                         round_head=(state.head_sha, source))
+                         round_head=(state.head_sha, source) if state.head_sha else None)
     if not state.notes:
         return brief
     progress = progress_path(path if remote else project.root, info.issue)

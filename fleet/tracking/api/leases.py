@@ -9,7 +9,7 @@ from fleet.github.landing import LandingPulls
 from fleet.github.tickets import task_branch_problem
 from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run.inputs import read_ticket
-from fleet.loop.run.rounds import METADATA_CHECK, metadata_failed_at
+from fleet.loop.run.rounds import METADATA_CHECK, latest_run, metadata_failed_at
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
                          valid_route, validate_lease_event, write_head_author)
 from fleet.store.authors import COMMIT
@@ -156,14 +156,14 @@ def write_lease(tracking, repo, number, body):
     action, role = lease_arguments(body)
     if action == "open":
         tracking.issue(repo, number, comments=False)
-    recheck = None
+    recheck = same_head = None
     if action == "done":
         validate_round_head(tracking, repo, number, body)
-        recheck = metadata_recheck(tracking, repo, number, body)
+        recheck, same_head = completion_evidence(tracking, repo, number, body)
     with tracking.lease_locks[repo]:
         with open_project(project.database) as store:
             try:
-                result = apply_lease(store, repo, number, role, action, body, recheck)
+                result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
             except LeaseNotFound as error:
                 if action != "delete":
                     raise APIError(404, "Unknown lease") from error
@@ -203,13 +203,45 @@ def validate_round_head(tracking, repo, number, body):
             raise APIError(409, "The pushed SHA is not the remote task branch head")
 
 
-def metadata_recheck(tracking, repo, number, body):
-    with open_project(tracking.project(repo).database) as store:
+def completion_evidence(tracking, repo, number, body):
+    project = tracking.project(repo)
+    sha = body.get("pushed")
+    if not sha:
+        return None, None
+    with open_project(project.database) as store:
         current = store.ticket_round(repo, number)
-    sha, branch = body.get("pushed"), body["branch"]
-    if not (current and current.failure and sha and (current.head_sha, current.branch) == (sha, branch)
-            and current.state == "coding" and current.source in ("ci", "landing")):
+        if not (current and current.state == "coding" and (current.head_sha, current.branch) == (sha, body["branch"])):
+            return None, None
+        verdict = store.canonical_verdict(repo, number, sha)
+        if current.source == "review" or (verdict and verdict.verdict == "FIX"):
+            return None, None
+    if current.source == "landing":
+        return metadata_recheck(tracking, current), None
+    run = None
+    if workflow := project.task_ci_workflow:
+        sample = tracking.poller.commit_runs(repo, sha, Deadline(RECHECK_SECONDS))
+        if sample.get("stale") or sample["error"] or sample["data"] is None:
+            raise APIError(503, "Task CI runs unavailable")
+        run = latest_run(sample["data"].values(), current, workflow)
+        if run and run.get("status") != "completed":
+            return None, (current, "ci_pending")
+        if run and run.get("conclusion") == "success":
+            return None, (current, "ci_green")
+    if not run or run.get("conclusion") in RED:
+        if recheck := metadata_recheck(tracking, current):
+            if not run or json.loads(recheck).get("run") == [run["id"], run.get("run_attempt")]:
+                return recheck, None
+    if run:
+        reference = run.get("html_url") or f"Actions run {run['id']}"
+        conclusion = run.get("conclusion") or "no conclusion"
+        raise APIError(409, f"Task CI ended with {conclusion} ({reference}). You must push a new head.")
+    return None, None
+
+
+def metadata_recheck(tracking, current):
+    if not current.failure or current.source not in ("ci", "landing"):
         return None
+    repo, sha, branch = current.repository, current.head_sha, current.branch
     failure = json.loads(current.failure)
     if failure["head"] != sha or not failure["pulls"]:
         return None
@@ -246,7 +278,7 @@ def readable(sample):
     return sample["data"]
 
 
-def apply_lease(store, repo, number, role, action, body, recheck=None):
+def apply_lease(store, repo, number, role, action, body, recheck=None, same_head=None):
     author = body.get("author_route", body.get("legacy_base"))
     fallback = body.get("same_model_fallback", False)
     if action == "open":
@@ -266,7 +298,8 @@ def apply_lease(store, repo, number, role, action, body, recheck=None):
     if action == "done":
         try:
             return store.complete_round(repo, number, branch=body["branch"], worktree=body["worktree"],
-                                        pushed=body.get("pushed"), blocked=body.get("blocked"), recheck=recheck,
+                                        pushed=body.get("pushed"), blocked=body.get("blocked"),
+                                        recheck=recheck, same_head=same_head,
                                         **owner)
         except RoundConflict as error:
             raise APIError(409, str(error)) from error

@@ -105,7 +105,8 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
         return {row["issue"]: TicketRound(**row) for row in self._connection.execute(
             "SELECT * FROM tickets WHERE repository = ?", (repo,))}
 
-    def complete_round(self, repo, issue, *, dispatch, terminal, branch, worktree, pushed=None, blocked=None, recheck=None):
+    def complete_round(self, repo, issue, *, dispatch, terminal, branch, worktree, pushed=None, blocked=None,
+                       recheck=None, same_head=None):
         with self._transaction(immediate=True):
             previous = self.ticket_round(repo, issue)
             owner = self._connection.execute(
@@ -119,22 +120,27 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                 raise LeaseNotFound(f"No coder lease for issue {issue}.")
             if (owner["dispatch"], owner["terminal"]) != (dispatch, terminal) or owner["stage"] == "Releasing":
                 raise SessionMismatch(f"This session cannot end the coder round for issue {issue}.")
-            release = self.release_operation(issue)
-            if release and any(
+            if (release := self.release_operation(issue)) and any(
                 target["role"] == "coder" and (target["session"]["dispatch"], target["session"]["terminal"])
                 == (dispatch, terminal) for target in release["targets"]
             ):
                 raise RoundConflict("This coder round is being released.")
             repeated = previous and pushed and previous.head_sha == pushed
-            if repeated and not (recheck and previous.source in ("ci", "landing")):
-                raise RoundConflict("A new coding round must push a new head before handing off CI.")
+            reuse = repeated and same_head and same_head[0] == previous and previous.source != "landing"
+            if repeated:
+                verdict = self.canonical_verdict(repo, issue, pushed)
+                if (previous.source == "review" or (verdict and verdict.verdict == "FIX")
+                        or not (reuse or (recheck and previous.source in ("ci", "landing")))):
+                    raise RoundConflict("A new coding round must push a new head before handing off CI.")
             if self._connection.execute("SELECT 1 FROM leases WHERE issue = ? AND role != 'coder' UNION ALL "
                                         "SELECT 1 FROM review_attempts WHERE issue = ?", (issue, issue)).fetchone():
                 raise RoundConflict("Finish any reviewer or advisor lease before ending the coder round.")
             same_tier = previous and previous.tier == owner["tier"]
             landing = previous and previous.source == "landing"
             next_state = ("landing_check" if landing else "ci_pending") if pushed else "coding"
-            if repeated and landing:
+            if reuse:
+                next_state = same_head[1]
+            elif repeated and landing:
                 next_state = "push"
             self._connection.execute(
                 "INSERT OR REPLACE INTO tickets (repository, issue, state, head_sha, branch, worktree, ci_rounds, tier, "
@@ -142,7 +148,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                 "failure, resume_rounds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (repo, issue, next_state, pushed, branch, worktree,
                  previous.ci_rounds if same_tier else 0, owner["tier"], self._clock(), owner["host"], dispatch,
-                 terminal, blocked, previous.fix_rounds if same_tier else 0, owner["route"],
+                 terminal, blocked, previous.fix_rounds if same_tier else 0, previous.coder_route if reuse else owner["route"],
                  previous.reviewed_sha if landing else None, previous.landing_base if landing and not repeated else None,
                  recheck if repeated else None, previous.resume_rounds if same_tier and blocked else 0),
             )

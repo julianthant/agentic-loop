@@ -27,16 +27,24 @@ class SameHeadHTTPTest(TestCase):
         self.poller.issue = lambda repo, number: (issue, snapshot["issue_details"]["data"][number])
         first = LeaseSession("first", "pane-first", "local", "", "codex/model/high", "normal")
         second = replace(first, dispatch="second", terminal="pane-second", route="claude/model/high")
+        first_head = self.sha if fix else "b" * 40
         with open_project(project.database) as store:
             store.open_lease(7, "coder", repository=self.repo, stage="Coding", session=first)
             store.complete_round(self.repo, 7, dispatch=first.dispatch, terminal=first.terminal,
-                                 branch=self.branch, worktree="/tree", pushed=self.sha)
+                                 branch=self.branch, worktree="/tree", pushed=first_head)
             pending = store.ticket_round(self.repo, 7)
-            store.settle_round_ci(pending, "ci_green" if fix else "ci_failed")
+            store.settle_round_ci(pending, "ci_green")
             current = store.ticket_round(self.repo, 7)
-            if fix:
-                legacy = [("FIX", "Add the missing regression.", "https://github.test/comment")]
-                self.assertEqual(store.reconcile_verdict(current, self.sha, legacy), "settled")
+            legacy = [("FIX", "Add the missing regression.", "https://github.test/comment")]
+            self.assertEqual(store.reconcile_verdict(current, first_head, legacy), "settled")
+            current = store.ticket_round(self.repo, 7)
+            if not fix:
+                retry = replace(first, dispatch="retry", terminal="pane-retry")
+                self.assertTrue(store.open_round_lease(current, retry, managed=False, base=first_head))
+                store.complete_round(self.repo, 7, dispatch=retry.dispatch, terminal=retry.terminal,
+                                     branch=self.branch, worktree="/tree", pushed=self.sha)
+                pending = store.ticket_round(self.repo, 7)
+                store.settle_round_ci(pending, "ci_failed")
                 current = store.ticket_round(self.repo, 7)
             self.assertTrue(store.open_round_lease(current, second, managed=False, base=self.sha))
             self.before = store.ticket_round(self.repo, 7)
@@ -55,7 +63,7 @@ class SameHeadHTTPTest(TestCase):
                 "action": "done", "role": "coder", "branch": self.branch, "worktree": "/tree",
                 "dispatch": second.dispatch, "terminal": second.terminal, "pushed": self.sha,
             })
-            self.assertEqual(github.return_value.method_calls[0].args, (self.repo, self.branch))
+            github.return_value.branch_head.assert_called_once_with(self.repo, self.branch)
             self.assertEqual(len(github.return_value.method_calls), 1)
         with open_project(project.database) as store:
             self.after = store.ticket_round(self.repo, 7)
@@ -64,8 +72,7 @@ class SameHeadHTTPTest(TestCase):
     def assert_accepted(self, state):
         self.assertEqual(self.result, (200, {"completed": True}))
         self.assertEqual(self.after.state, state)
-        self.assertEqual((self.after.ci_rounds, self.after.fix_rounds),
-                         (self.before.ci_rounds, self.before.fix_rounds))
+        self.assertEqual((self.after.ci_rounds, self.after.fix_rounds), (1, 1))
         self.assertEqual(self.after.coder_route, self.before.coder_route)
         self.assertFalse(self.leases)
         [read] = self.poller.commit_runs.call_args_list

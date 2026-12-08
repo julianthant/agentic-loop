@@ -10,6 +10,7 @@ from fleet.config.project import ConfigError, load_project
 from fleet.loop.run.filing import file_bugs
 from fleet.loop.run.inputs import TrackingError
 from fleet.orca import Orca, OrcaError
+from fleet.tracking.supervise import wake_runner_trips
 
 GRACE = 600
 CALL_TIMEOUT = 120
@@ -220,6 +221,10 @@ class FullSuite:
                                   report=report)
             self.loop.jobs.submit((project.repository, "file bugs"), partial(file_bugs, self.loop, project, config),
                                   report=report | {"kind": "bug filing"}, retry=True)
+            if orca := self.loop.orcas.get(self.loop.local_host):
+                self.loop.jobs.submit((project.repository, "runner wake"),
+                                      partial(wake_runner_trips, orca, project.repository, project.database),
+                                      report=report | {"kind": "runner wake"}, retry=True)
         return []
 
     def _work(self, project, config):

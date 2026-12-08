@@ -1,6 +1,9 @@
 import tomllib
 from pathlib import Path, PureWindowsPath
 
+NEWLY_RED_LIMIT = 10
+DAILY_TICKET_CAP = 20
+
 REQUIRED = {
     "repository": str,
     "board": int,
@@ -73,9 +76,11 @@ def _check_full_suite(path, config):
     command = suite.get("command") if isinstance(suite, dict) else None
     if not isinstance(command, list) or not command or not all(isinstance(part, str) and part for part in command):
         raise ConfigError(f"{path}: 'full_suite.command' must be a non-empty list of strings")
-    minutes = suite.get("timeout_minutes", 60)
-    if type(minutes) is not int or minutes < 1:
-        raise ConfigError(f"{path}: 'full_suite.timeout_minutes' must be a positive integer")
+    for key, default in (("timeout_minutes", 60), ("newly_red_limit", NEWLY_RED_LIMIT),
+                         ("daily_ticket_cap", DAILY_TICKET_CAP)):
+        value = suite.get(key, default)
+        if type(value) is not int or value < 1:
+            raise ConfigError(f"{path}: 'full_suite.{key}' must be a positive integer")
     for key in ("milestone", "parent"):
         if not isinstance(suite.get(key, ""), str):
             raise ConfigError(f"{path}: 'full_suite.{key}' must be a str")

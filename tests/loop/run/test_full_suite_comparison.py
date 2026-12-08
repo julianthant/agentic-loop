@@ -3,6 +3,7 @@ from time import monotonic, sleep
 
 from fleet.loop.run.full_suite import FullSuite
 from tests.loop.run.test_full_suite import REPO, SUITE, RunnerFixture
+from tests.tracking.supervise.test_supervise import Orca as TerminalOrca
 
 
 REPORT = """import json, os, sys
@@ -42,6 +43,30 @@ class FullSuiteComparisonTest(RunnerFixture):
     def report(self, initial, *, targets=None, **options):
         mode = {"initial": initial, "targets": targets} | options
         return self.commit(json.dumps(mode))[0]
+
+    def test_unreachable_host_wakes_the_orchestrator_once_and_then_clears(self):
+        terminal = TerminalOrca()
+        terminal.titles["coordinator"] = "orchestrator"
+        self.loop.orcas["local"] = terminal
+        self.host.down = True
+        run = self.run_until(1)
+        self.assertEqual(run["outcome"], "not run")
+        for _ in range(3):
+            self.check()
+        wakes = [fields for method, fields in terminal.calls if method == "send_text"]
+        wake, = wakes
+        self.assertEqual(wake["terminal"], "coordinator")
+        self.assertIn(run["id"], wake["text"])
+        self.assertIn("runner host is unreachable", wake["text"])
+        state = {"repo": REPO, "state": "1"}
+        self.assertIn("runner host is unreachable",
+                      self.loop.tracking._send("GET", "runner", state)["breaker"]["reason"])
+
+        self.host.down = False
+        self.report({"tests/b": None})
+        self.assertEqual(self.run_until(2)["outcome"], "pass")
+        self.check()
+        self.assertNotIn("breaker", self.loop.tracking._send("GET", "runner", state))
 
     def test_first_run_confirms_new_failures_with_unknown_green_baseline(self):
         sha = self.report({"tests/b": "failure", "tests/a": None}, targets=["tests/b"])

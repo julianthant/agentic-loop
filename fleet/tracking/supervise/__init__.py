@@ -2,6 +2,7 @@ import sys
 from time import time
 
 from fleet.orca import OrcaError
+from fleet.store.run_breaker import mark_woken, pending_wakes
 
 INTERVAL = 10
 LOOP_DOWN_AFTER = 120
@@ -32,6 +33,28 @@ def red_runs(runs, branches):
 def release_list(red, woken):
     return [{"repository": repo, "branch": branch, "run": run["id"], "conclusion": run.get("conclusion"),
              "url": run.get("html_url"), "woken": run["id"] in woken} for repo, branch, run in red]
+
+
+def tab(orca, title, skip=()):
+    terminals = orca.call("terminal", "list", timeout=10).get("terminals") or []
+    return next((row["handle"] for row in terminals
+                 if row.get("title") == title and row.get("handle") and row["handle"] not in skip), None)
+
+
+def orchestrator(orca):
+    try:
+        return tab(orca, ORCHESTRATOR_TITLE)
+    except OrcaError:
+        return None
+
+
+def wake_runner_trips(orca, repository, database):
+    pending = pending_wakes(database)
+    terminal = orchestrator(orca) if pending else None
+    for row in pending if terminal else ():
+        orca.send_text(terminal, f"Full-suite circuit breaker in {repository}: {row['reason']}. "
+                                 f"Run {row['id']} at {row['sha']}.")
+        mark_woken(database, row["id"])
 
 
 class Supervisor:
@@ -70,7 +93,7 @@ class Supervisor:
         if outage is None:
             return
         stale = [*record.get("stale", []), *([record["terminal"]] if record.get("terminal") else [])][-KEEP_STALE:]
-        terminal = self.tab(LOOP_TITLE, skip=stale) if record.get("outage") == outage else None
+        terminal = tab(self.orca, LOOP_TITLE, skip=stale) if record.get("outage") == outage else None
         if terminal is None:
             self.checks.record_check("loop_tab", {"checked_at": now, "outage": outage, "terminal": None,
                                                   "stale": stale})
@@ -92,7 +115,7 @@ class Supervisor:
         woken = set(record.get("woken", [])[-KEEP_WOKEN:])
         listed = release_list(red, woken)
         pending = [row for row in listed if not row["woken"]]
-        terminal = self.orchestrator() if pending else None
+        terminal = orchestrator(self.orca) if pending else None
         try:
             for row in pending if terminal else ():
                 self.orca.send_text(terminal, f"Red {row['branch']} CI in {row['repository']}: run {row['run']} "
@@ -103,14 +126,3 @@ class Supervisor:
             kept = sorted(woken)[-KEEP_WOKEN:]
             if listed != record.get("red") or kept != record.get("woken", []):
                 self.checks.record_check("release_ci", {"checked_at": now, "red": listed, "woken": kept})
-
-    def orchestrator(self):
-        try:
-            return self.tab(ORCHESTRATOR_TITLE)
-        except OrcaError:
-            return None
-
-    def tab(self, title, skip=()):
-        terminals = self.orca.call("terminal", "list", timeout=10).get("terminals") or []
-        return next((row["handle"] for row in terminals
-                     if row.get("title") == title and row.get("handle") and row["handle"] not in skip), None)

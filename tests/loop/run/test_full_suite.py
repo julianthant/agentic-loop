@@ -106,6 +106,7 @@ class RunnerFixture(TestCase):
         self.addCleanup(self.jobs.wait, 5)
         self.host = LocalHost()
         self.loop = SimpleNamespace(paused=False, jobs=self.jobs, tracking=client, clock=time, log=self.logs.append,
+                                    orcas={}, local_host="local",
                                     machine={"hosts": {"wsl": {"environment": "runner"}}})
         self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
         self.project = Project(REPO, self.dir, database, "main", {})

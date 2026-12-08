@@ -7,7 +7,7 @@ class BreakerTest(FilingFixture):
         return CONFIG | {"full_suite": CONFIG["full_suite"] | limits}
 
     def breaker(self):
-        return runner_state(self.database).get("breaker")
+        return runner_state(self.database, now=self.now).get("breaker")
 
     def test_could_not_run_trips_and_next_healthy_run_clears(self):
         run = {"id": "a" * 32, "sha": self.GREEN, "started_at": 0, "duration": 1,
@@ -43,6 +43,15 @@ class BreakerTest(FilingFixture):
         self.record(self.MERGE, [{"path": "tests/test_c.py", "error": "another failure"}])
         self.file(self.config(daily_ticket_cap=1))
         self.assertEqual(len(self.gh.created), 2)
+
+    def test_a_run_over_the_remaining_daily_capacity_writes_no_tickets_or_comments(self):
+        self.green_then_red({"tests/test_a.py": "old failure"})
+        self.record(self.LATER, [{"path": "tests/test_b.py", "error": "one"},
+                                 {"path": "tests/test_c.py", "error": "two"}],
+                    passed=["tests/test_a.py"])
+        self.file(self.config(daily_ticket_cap=2))
+        self.assertIn("daily", self.breaker()["reason"])
+        self.assertEqual((len(self.gh.created), self.gh.comments()), (1, []))
 
     def test_a_retry_of_one_file_does_not_hide_a_different_files_disagreement(self):
         self.record(self.GREEN, [{"path": "tests/test_a.py", "error": "failure"}],

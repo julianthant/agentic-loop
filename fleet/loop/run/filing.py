@@ -1,6 +1,7 @@
 import re
 from uuid import uuid4
 
+from fleet.config.project import DAILY_TICKET_CAP, NEWLY_RED_LIMIT
 from fleet.github.checkout import git
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.tickets import (
@@ -8,12 +9,12 @@ from fleet.github.tickets import (
 )
 from fleet.loop.run import filing_text as text
 from fleet.loop.run.inputs import TrackingError
+from fleet.store.run_breaker import charge_create, charged_creates, release_create, settle_admission
 from fleet.store.runs import (
     bug_tickets, filed_steps, finish_filing, forget_bug, forget_intent, mark_filed, save_bug, unfiled_runs,
 )
 
 LABEL = "auto-filed"
-GROUP_LIMIT = 10
 ORIGIN = re.compile(r"<!-- fleet-runner:([0-9a-f]{32}):create:([0-9a-f]{12}) -->")
 
 
@@ -24,12 +25,32 @@ def file_bugs(loop, project, config):
         return
     _sync(loop, project)
     failures, waiting = [], set()
+    day = int(loop.clock() // 86400)
+    suite = config["full_suite"]
+    limit = suite.get("newly_red_limit", NEWLY_RED_LIMIT)
+    cap = suite.get("daily_ticket_cap", DAILY_TICKET_CAP)
     for run in runs:
-        paths = _paths(run["comparison"])
+        comparison = run["comparison"]
+        steps = filed_steps(database, run["id"])
+        admitted = "admitted" in steps
+        reason = run["problem"]
+        if not admitted and not reason and len(comparison["newly_red"]) > limit:
+            reason = f"{len(comparison['newly_red'])} newly red files exceed the limit of {limit}"
+        if reason:
+            settle_admission(database, run, reason, None)
+            continue
+        paths = _paths(comparison)
         if paths & waiting:
             waiting |= paths
             continue
-        filing = _Filing(loop, project, config, run)
+        filing = _Filing(loop, project, config, run, day, steps)
+        if not admitted:
+            used = charged_creates(database, day)
+            if used >= cap or used + filing.possible_creates() > cap:
+                settle_admission(database, run, f"the daily auto-filed ticket cap of {cap} leaves no room for this run",
+                                 day)
+                continue
+            settle_admission(database, run, None, None)
         filing.file()
         if filing.failures:
             failures += filing.failures
@@ -67,17 +88,17 @@ def _labelled(row):
 
 
 class _Filing:
-    def __init__(self, loop, project, config, run):
+    def __init__(self, loop, project, config, run, day, steps):
         self.loop, self.project, self.config, self.run = loop, project, config, run
         self.repo, self.database = project.repository, project.database
-        self.done = filed_steps(self.database, run["id"])
+        self.day = day
+        self.done = steps
         self.failures = []
         self.github = GitHub()
 
-    def file(self):
-        comparison = self.run["comparison"]
+    def _groups(self):
         groups, unsafe = {}, []
-        for entry in comparison["newly_red"]:
+        for entry in self.run["comparison"]["newly_red"]:
             if entry["status"] not in ("confirmed", "flaky"):
                 continue
             if text.safe(entry["path"]):
@@ -85,15 +106,23 @@ class _Filing:
                 groups.setdefault(cause, []).append(entry)
             else:
                 unsafe.append(entry["path"])
-        largest = max(map(len, groups.values()), default=0)
-        if largest > GROUP_LIMIT:
-            self.loop.log(f"fleet loop: {self.repo}: full-suite filing stopped for run {self.run['id']}: "
-                          f"one cause has {largest} files, over the limit of {GROUP_LIMIT}")
-            return
+        return groups, unsafe
+
+    def possible_creates(self):
+        groups, _ = self._groups()
+        return sum(self._group_step(cause) not in self.done for cause in groups)
+
+    @staticmethod
+    def _group_step(cause):
+        return f"new:{text.digest(chr(0).join(cause))}"
+
+    def file(self):
+        comparison = self.run["comparison"]
+        groups, unsafe = self._groups()
         for path in unsafe:
             self._step(f"path:{text.digest(path)}", text.refuse_path)
         for cause, entries in groups.items():
-            self._step(f"new:{text.digest(chr(0).join(cause))}", lambda entries=entries: self._file_group(entries))
+            self._step(self._group_step(cause), lambda entries=entries: self._file_group(entries))
         sha = self.run["sha"]
         still = {row["path"]: row["error"] for row in comparison["still_red"]}
         for issue, paths in self._open_tickets(still).items():
@@ -237,14 +266,21 @@ class _Filing:
 
     def _create(self, entries, *, origin, identity, labels, resume=None):
         keys = [(text.key(entry), entry["path"]) for entry in entries]
+        charged = False
         if resume is None:
             save_bug(self.database, None, keys, stage="intent", origin=origin, identity=identity)
+            cap = self.config["full_suite"].get("daily_ticket_cap", DAILY_TICKET_CAP)
+            charged = charge_create(self.database, self.day, identity, cap)
+            if charged is None:
+                raise GitHubError("the daily auto-filed ticket cap was reached before retrying this create")
         try:
             issue = create_ticket(
                 self.github, self._render(entries, identity), self._board, self._milestones,
                 resume=resume, issue_type="Bug", labels=labels, keep_status=True,
                 milestone_title=self.config["full_suite"].get("milestone"))
         except TicketRefused:
+            if charged:
+                release_create(self.database, self.day, identity)
             forget_intent(self.database, keys)
             raise
         except TicketFailed as failure:

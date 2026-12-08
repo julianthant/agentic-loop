@@ -68,8 +68,7 @@ class ReportTest(CodeCase):
         self.assertFalse(stale_loop_notice(self.root, self.started, lines.append))
         self.advance()
         self.assertTrue(stale_loop_notice(self.root, self.started, lines.append))
-        self.assertEqual(len(lines), 1)
-        self.assertIn("restart", lines[0])
+        self.assertEqual(lines, ["fleet loop: the checkout moved past the commit this loop started from"])
 
 
 class StatusTest(CodeCase):

@@ -4,6 +4,7 @@ from unittest.mock import patch
 from fleet.accounts.pick import pick_seat
 from fleet.loop.decide import Action
 from fleet.loop.run.log import LoopLog
+from fleet.loop.run.actions import Seat
 from fleet.loop.run.seating import coders
 from fleet.store.accounts import AccountKey, AccountUsage, UsageReading, UsageWindow
 from tests.store.test_events import logged
@@ -39,6 +40,8 @@ class DecisionLogTest(LoopCase):
             ("waiting: codex/model/medium: private-account; tier has no Claude route",
              "waiting: tier has no Claude route"),
             ("queued: sign-in required, to private-account", "queued: sign-in required"),
+            ("failed: mail state could not be confirmed", "failed: mail state could not be confirmed"),
+            ("failed: RuntimeError: private-diagnostic", "failed"),
             ("started: private-window 100%, to private-account", "started: quota exhausted"),
             ("waiting: unreachable; codex/model/medium: no free sessions", "waiting: unreachable; no free sessions"),
             ("moving: usage-limit stop on the session", "moving: usage-limit stop on the session"),
@@ -90,7 +93,8 @@ class DecisionLogTest(LoopCase):
             ({"one_session": {"weekly": 95}}, "one session at a usage threshold"),
         ):
             cases += (("waiting: " + waiting(hot, limits={"private-account": rule}), f"waiting: {expected}"),)
-        split = coders(Action("start", 7, "coder", 0, "normal"), {"tiers": tiers}, self.leases(), now, "started")
+        split = coders(Action("start", 7, "coder", 0, "normal"), "started",
+                       Seat("mac", "private-account", ROUTE, "normal", receipt=((("codex", 1), ("claude", 0)), None)))
         cases += (("started" + split, "started; coders codex 1, claude 0"),)
 
         log = LoopLog(self.dir)
@@ -118,12 +122,13 @@ class DecisionLogTest(LoopCase):
         self.accounts.record_pass({replacement: UsageReading(self.clock.now, ())},
                                   now=self.clock.now, roster=(current, replacement))
         self.check()
+        self.check()
 
         [path] = (self.dir / "loop-logs").glob("*.log")
         prefix = f"{self.project.repository}#1 switch coder: "
         self.assertEqual(
             [line.split(prefix, 1)[1] for line in path.read_text().splitlines() if prefix in line],
-            ["waiting: quota hold; quota hold; quota exhausted", "started: quota hold"],
+            ["waiting: quota hold; quota hold; quota exhausted", "queued", "started: quota hold"],
         )
 
     def test_threshold_moves_and_last_calls_keep_reasons_in_the_log(self):

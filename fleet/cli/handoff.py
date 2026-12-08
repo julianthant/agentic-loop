@@ -137,7 +137,7 @@ def successor_seat(c, lease, kind, excluded_models, *, departing=True):
     free = [account for account in seatable(c.accounts.list_accounts(now=now), c.machine) if account.key.host == c.host]
     tier = lease.session.tier
     seat = pick_seat(tier, kind, lease.role, c.machine["tiers"], free, seats, now=now,
-                     limits=c.machine["limits"], author_models=excluded_models)
+                     limits=c.machine["limits"], author_models=excluded_models, split=c.machine.get("split"))
     if seat.route is None:
         reasons = "; ".join(seat.wait_reasons) or "no route"
         raise Waiting(f"no successor seat ({reasons}); this session keeps running, run fleet handoff again later")

@@ -250,7 +250,8 @@ def _release(project, lease, accounts, log, token):
         log(f"fleet loop: {project.repository}#{lease.issue}: {error}")
 
 
-def admit(orca, path, log, projects, project, lease, work, *, accounts=None, recovery=False, clock=time):
+def admit(orca, path, log, projects, project, lease, work, *, accounts=None, recovery=False, carry_answers=True,
+          clock=time):
     seat = (project.repository, lease.issue, lease.role)
     if orca is not None:
         affected = poll_mail(orca, path, log, [project], only=seat, recovery=recovery)
@@ -263,7 +264,7 @@ def admit(orca, path, log, projects, project, lease, work, *, accounts=None, rec
     _ACTIVE.add(token)
     confirmed = False
     try:
-        claim = _claim(project, lease, accounts, recovery, token, clock)
+        claim = _claim(project, lease, accounts, recovery and carry_answers, token, clock)
         if isinstance(claim, str):
             confirmed = True
             return f"skipped: {claim}" if recovery else None

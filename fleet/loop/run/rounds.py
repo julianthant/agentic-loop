@@ -8,7 +8,9 @@ from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.run import actions, landing, parking, settlement
 from fleet.loop.run._dependency_wait import blockers
 from fleet.loop.run.advisor import advisor_lock
-from fleet.loop.run.custody import replacement_lock, stop_confirmed, stop_reserved_worker
+from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
+from fleet.loop.run.custody import (replacement_lock, stop_confirmed, stop_reserved_worker, worker_request,
+                                    worker_start_key)
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.orca import OrcaError
 from fleet.store import lease_occupied, open_project
@@ -69,6 +71,9 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             dead = dead_reviewer(state, [lease for lease in leases if lease.issue == issue], now, issue in answered)
             if dead and not ticket.open_blockers:
                 planned.append(Action("review", issue, "reviewer", state.fix_rounds, state.tier))
+            elif state.state == "push" and now - state.updated_at > IDLE_ROUND_SECONDS:
+                flags.append({"repository": state.repository, "issue": issue, "tier": state.tier, "at": state.updated_at,
+                              "condition": "landing-round", "reason": "landing waits for the ticket's lease to end"})
             continue
         if held:
             continue
@@ -94,6 +99,10 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                 pending.append(state)
             if gate_hold:
                 condition = "landing-gate"
+        elif conflicted(state):
+            reason = None
+            if issue not in leased and not ticket.open_blockers:
+                planned.append(Action("ci_retry", issue, "coder", state.ci_rounds, state.tier))
         elif state.state in ("ci_failed", "landing_retry") and not reason:
             landing_retry = state.state == "landing_retry"
             if state.ci_rounds >= ROUND_LIMIT:
@@ -102,8 +111,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                 condition = "landing-round" if landing_retry else "ci-round"
                 pending.append(state)
             elif not ticket.open_blockers:
-                retry = "landing_retry" if landing_retry else "ci_retry"
-                planned.append(Action(retry, issue, "coder", state.ci_rounds, state.tier))
+                planned.append(Action(state.state if landing_retry else "ci_retry", issue, "coder", state.ci_rounds, state.tier))
         elif state.state == "ci_green" and not reason:
             if not state.coder_route:
                 reason, condition = f"no recorded coder route for {state.head_sha[:7]}: choose its reviewer", "review"
@@ -123,6 +131,10 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             flags.append({"repository": state.repository, "issue": issue, "tier": state.tier,
                           "condition": condition, "at": state.updated_at, "reason": reason})
     return pending, planned, flags
+
+
+def conflicted(state):
+    return state.state == "ci_failed" and state.blocked == BASE_CONFLICT
 
 
 def dead_reviewer(state, leases, now, answered=False):
@@ -219,6 +231,8 @@ def check_ci(loop, project, state):
     repo, sha = state.repository, state.head_sha
     workflow = loop.tracking.task_workflow(repo)
     run = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
+    if workflow and (routed := route_conflict(loop, project, state)):
+        return routed
     if not run or run.get("status") != "completed" or stale_run(state, run):
         return state
     conclusion = run.get("conclusion")
@@ -250,7 +264,7 @@ def reconcile_round(loop, project, state, watch_ci):
                 except (GitHubError, OrcaError, StoreError, TrackingError) as error:
                     loop.log(f"fleet loop: #{state.issue} CI: {error}")
             if state is None or state.state not in PUBLISHING:
-                return
+                return "conflict" if state and conflicted(state) else None
             fresh = loop.tracking.fresh_issue(*state.key)
             ticket, _ = read_ticket(fresh, loop.machine["tiers"])
             if ticket.open and not held_or_nonwork(ticket):
@@ -264,8 +278,7 @@ def reconcile_round(loop, project, state, watch_ci):
 
 def failed_jobs(tracking, repo, sha, run):
     lines = [run.get("html_url") or f"Actions run {run['id']}"]
-    seen = {None}
-    cursor = None
+    seen, cursor = {None}, None
     while True:
         report = tracking.ci_errors(repo, sha, cursor)
         for job in report["jobs"]:
@@ -310,6 +323,14 @@ def start(loop, project, info, seat, action, state, parked=None):
             if not stop_confirmed(loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal):
                 raise OrcaError("waiting for the coder that parked on a dependency to stop")
     request = request_key(state)
+    if conflicted(state) and not launch_issued(loop, state, request):
+        notes = conflict_notes(loop, project, state)
+        with open_project(project.database) as store:
+            if notes is None:
+                store.retire_round_conflict(state)
+                return "waiting: no open pull request into the base still conflicts"
+            if (state := store.refresh_round_notes(state, notes)) is None:
+                return
     if parked is not None:
         managed = parked.session.route.startswith(actions.MANAGED_LEASE_ROUTES)
         if outcome := parking.wake_or_close(loop, project, state, request, current_head, managed=managed):
@@ -317,10 +338,9 @@ def start(loop, project, info, seat, action, state, parked=None):
     if isinstance(seat, str):
         return seat
     orca = loop.orcas[seat.host]
-    remote = seat.host != loop.local_host
     session, base = actions.start_worker(orca, loop.accounts, project, info, seat, action, request, run=loop.run_id,
-                                         machine=loop.machine, tracking_url=loop.tracking.url if remote else None,
-                                         round_state=state)
+                                         machine=loop.machine, round_state=state,
+                                         tracking_url=None if seat.host == loop.local_host else loop.tracking.url)
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
             owned = current_head(store, state) and store.open_round_lease(
@@ -332,6 +352,12 @@ def start(loop, project, info, seat, action, state, parked=None):
         raise OrcaError("the ticket changed before the coder round could be leased")
     reconcile_card(loop.tracking, project, issue, session)
     return f"started cold after {parking.age(parked, loop.clock())} seconds parked" if parked else "started"
+
+
+def launch_issued(loop, state, request):
+    issued = worker_request(loop.accounts, request)
+    return (loop.accounts.check_state(worker_start_key(issued))["result"] is not None
+            or loop.orcas[state.host].mail_receipt(issued).get("state") != "absent")
 
 
 def current_head(store, state):

@@ -13,6 +13,7 @@ SAFE_STATES = frozenset({
     "skipped: mail state could not be confirmed",
     "skipped: operator mail is pending or could not be checked",
     "skipped: operator question is pending",
+    "skipped: predecessor exit could not be confirmed",
     "skipped: worker is live or its exit is unconfirmed",
     "waiting: host down",
     "waiting: mid-merge",
@@ -95,6 +96,8 @@ def action_state(state):
     ):
         return "needs a decision: the claim is off the loop host, where a goal-first agent cannot start"
     kind, _, details = state.partition(": ")
+    if kind == "failed" and f"skipped: {details}" in SAFE_STATES:
+        return state
     if kind in SWITCH_LABELS or kind in {"handoff due", "moving", "resting"}:
         claimed = "the claimed seat: " if details.startswith("the claimed seat: ") else ""
         reasons = [reason for segment in details.removeprefix(claimed).split("; ")

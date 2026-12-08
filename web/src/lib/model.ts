@@ -1,3 +1,4 @@
+import type { RunnerReport } from './health.ts'
 import { mergeEvents, type AccountsState, type CustodyResource, type LoopState, type Mail, type Run, type SessionEvent, type Status } from './panels.ts'
 export type Ref = { number: number; state: string; repository?: { nameWithOwner: string } }
 export type Session = { host?: string | null; route?: string | null; account?: string | null }
@@ -23,12 +24,12 @@ export type TestSlots = {
 }
 export type Store = {
   issues: Record<string, Row[]>; milestones: Record<string, Milestone[]>; runs: Record<string, Run[]>
-  events: Record<string, SessionEvent[]>; custody: Record<string, CustodyResource[]>
+  events: Record<string, SessionEvent[]>; custody: Record<string, CustodyResource[]>; runner: Record<string, RunnerReport>
   loop: LoopState | null; accounts: AccountsState | null; status: Status | null; decisions: Mail[] | null; testSlots: TestSlots | null
 }
 export type Ticket = { row: Row; stage: string; step: string | null; lease: { role: string; age: number; restarts: number } | null }
 
-export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, events: {}, custody: {}, loop: null, accounts: null, status: null, decisions: null, testSlots: null }
+export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, events: {}, custody: {}, runner: {}, loop: null, accounts: null, status: null, decisions: null, testSlots: null }
 const byNumber = (a: { number: number }, b: { number: number }) => a.number - b.number
 const toList = (data: unknown): Milestone[] => Object.values((data ?? {}) as Record<string, Milestone>).sort(byNumber)
 
@@ -46,6 +47,7 @@ export function apply(store: Store, name: string, repo: string | null, data: unk
     const resources = (data as { resources?: unknown }).resources
     if (Array.isArray(resources)) return { ...store, custody: { ...store.custody, [repo]: resources as CustodyResource[] } }
   }
+  if (name === 'runner' && repo && data) return { ...store, runner: { ...store.runner, [repo]: data as RunnerReport } }
   if (name === 'status' && data) return { ...store, status: data as Status }
   if (name === 'test-slots' && data) return { ...store, testSlots: data as TestSlots }
   if (name === 'decisions' && Array.isArray(data)) return { ...store, decisions: data as Mail[] }

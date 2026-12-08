@@ -154,6 +154,11 @@ const operatorRepo = T(7, { round: round('coding', { blocked: 'Waiting on: ticke
 const operatorFeed = { 'Team/Operator': [T(2)] }
 assert.deepEqual(waitingItems([operatorRepo], [], REPO, operatorFeed).map((item) => item.row.number), [7])
 assert.deepEqual(decisions([operatorRepo], [], [], REPO, operatorFeed), [])
+for (const who of ['operator', 'orchestrator']) {
+  const human = T(4, { round: round('coding', { blocked: `Waiting on: ${who}` }) })
+  assert.deepEqual(waitingItems([human], [custody], REPO).map((item) => item.row.number), [4])
+  assert.deepEqual(decisions([human], [], [custody], REPO).map((item) => item.step), [`Waiting on: ${who}`])
+}
 const crossProject = T(1, { round: round('coding', { blocked: 'Waiting on: ticket:o/other#2' }) })
 assert.deepEqual(waitingItems([crossProject], [], REPO, { 'o/other': [T(2)] }).map((item) => item.row.number), [1])
 

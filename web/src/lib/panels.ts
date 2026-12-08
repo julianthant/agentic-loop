@@ -95,13 +95,17 @@ function issueWaits(row: Row, rows: Row[], repo: string, otherProjects: Record<s
   return { open: hasOpen, tail: detail.replace(/^\s*\.\s*/, '') }
 }
 
-const waitReason = (row: Row, rows: Row[], resources: CustodyResource[], repo: string, otherProjects: Record<string, Row[]>) => {
+const textWait = (row: Row, rows: Row[], repo: string, otherProjects: Record<string, Row[]>) => {
   const blocked = row.round?.blocked?.trim()
-  if (blocked) {
-    const dependency = issueWaits(row, rows, repo, otherProjects)
-    const custody = dependency ? custodyTurn.test(dependency.tail) : !humanWait.test(blocked) && custodyOnly.test(blocked)
-    if (custody || dependency?.open) return blocked
-  }
+  if (!blocked) return null
+  const dependency = issueWaits(row, rows, repo, otherProjects)
+  const custody = dependency ? custodyTurn.test(dependency.tail) : !humanWait.test(blocked) && custodyOnly.test(blocked)
+  return custody || dependency?.open ? blocked : null
+}
+
+const waitReason = (row: Row, rows: Row[], resources: CustodyResource[], repo: string, otherProjects: Record<string, Row[]>) => {
+  const text = textWait(row, rows, repo, otherProjects)
+  if (text) return text
   const resource = resources.find((r) => r.queue.some((entry) => entry.issue === row.number))
   return resource ? `Waiting for ${resource.resource}` : null
 }
@@ -121,7 +125,7 @@ export const decisions = (rows: Row[], flags: Backstop[] = [], resources: Custod
     const wait = isMerged(row) ? null : waitReason(row, rows, resources, repo, otherProjects)
     const activeFlags = flags.filter((flag) => flag.issue === row.number && !(wait && flag.condition === 'ci-round' &&
       flag.reason === wait))
-    const operatorWait = !isMerged(row) && !operatorHold && !wait && blocked && humanWait.test(blocked) &&
+    const operatorWait = !isMerged(row) && !operatorHold && !textWait(row, rows, repo, otherProjects) && blocked && humanWait.test(blocked) &&
       /^Waiting on:/i.test(blocked) && !activeFlags.some((flag) => flag.reason === blocked)
     return [
       ...(row.waiting?.questions ?? []).map((q) => item(q.id, 'Unanswered question', q.text)),

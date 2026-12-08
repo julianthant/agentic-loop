@@ -1,4 +1,5 @@
 from unittest.mock import patch
+
 from fleet.loop.run.inputs import TrackingError
 
 from .support import row

@@ -22,12 +22,15 @@ IDLE_ROUND_SECONDS = 15 * 60
 METADATA_CHECK = "PR metadata"
 RESUME = "resume_blocked"
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry", RESUME})
-DEPENDENCY_WAIT = re.compile(r"^Waiting on:\s*(?:issue|ticket):\s*", re.IGNORECASE)
 REPO = r"[\w.-]+/[\w.-]+"
+DEPENDENCY_WAIT = re.compile(rf"^Waiting on:\s*(?:(?:issue|ticket):\s*|(?={REPO}#))", re.IGNORECASE)
 ISSUE_REF = re.compile(rf"(?:https://github\.com/({REPO})/issues/|(?:({REPO})?#)?)"
                        r"([1-9]\d*)\b", re.IGNORECASE)
 NEXT_REF = re.compile(r"(?:\s*[,/]\s*(?:and\s+)?|\s+and\s+|\s+)(?:(?:issue|ticket):\s*)?", re.IGNORECASE)
-UNREAD_REF = re.compile(r"[\d#]|://|\b(?:issue|ticket)\s*:|\b(?:operator|orchestrator)\b", re.IGNORECASE)
+UNREAD_REF = re.compile(r"[\d#]|://|\b(?:issue|ticket)\s*:", re.IGNORECASE)
+CLAUSE_END = re.compile(rf"\.(?=\s|$)| - |[;,](?!\s*(?:and\s+)?(?:(?:issue|ticket)\s*:|https?://|(?:{REPO})?#|\d))",
+                        re.IGNORECASE)
+PERSON_WAIT = re.compile(r"\b(?:operator|orchestrator)\b", re.IGNORECASE)
 
 
 def blockers(state):
@@ -42,7 +45,8 @@ def blockers(state):
         if separator and ISSUE_REF.match(tail, separator.end()):
             detail = tail[separator.end():]
             continue
-        return frozenset() if UNREAD_REF.search(tail) else frozenset(refs)
+        unread = PERSON_WAIT.search(tail) or UNREAD_REF.search(CLAUSE_END.split(tail, maxsplit=1)[0])
+        return frozenset() if unread else frozenset(refs)
     return frozenset()
 
 

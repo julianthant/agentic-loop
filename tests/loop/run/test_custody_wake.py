@@ -6,7 +6,7 @@ from fleet.loop.decide import DEAD_AGE
 from fleet.loop.run import custody_wake, questions
 from fleet.loop.run.backstop import PROGRESS_PROMPT
 from fleet.loop.run.inputs import read_ticket
-from fleet.store import DecisionsStore, custody, open_project
+from fleet.store import DecisionsStore, custody, events, open_project
 from tests.loop.run.support import LoopCase, row
 from tests.loop.run.test_harness import shown
 
@@ -112,6 +112,16 @@ class CustodyWakeTest(LoopCase):
         self.check()
         self.assertEqual(self.mailed(), ["term_new"])
 
+    def test_live_handoff_keeps_custody_after_the_old_dispatch_exits(self):
+        old = next(lease for lease in self.leases() if lease.issue == 1)
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.replace_session(1, "coder", replace(old.session, dispatch="ctx_new", terminal="term_new"),
+                                  previously=old.session)
+        events.confirm_exit(self.project.database, old.session.dispatch, self.clock.now)
+        self.check()
+        self.assertEqual(self.line(), (1, [2, 3]))
+        self.assertEqual(self.mailed(), ["term_new"])
+
     def test_same_dispatch_terminal_replacement_gets_its_own_mail(self):
         self.custody(custody.release, 1)
         (job,) = self.scheduled_mail()
@@ -177,6 +187,44 @@ class CustodyWakeTest(LoopCase):
         self.exit_coder(1)
         self.assertEqual(self.line(), (2, [3]))
         self.assertEqual(self.mailed(), ["term_old_2"])
+
+    def test_delayed_exit_receipt_drops_custody_after_restart(self):
+        self.custody(custody.take, 2, "copy")
+        self.custody(custody.take, 1, "copy")
+        old = next(lease for lease in self.leases() if lease.issue == 1)
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.record_harness(old, {"liveness": "exited", "observed_at": self.clock.now})
+        self.replace_session(1)
+        self.check()
+        self.assertEqual(self.line(), (1, [2, 3]))
+        self.assertEqual(self.mailed(), [])
+        events.confirm_exit(self.project.database, old.session.dispatch, self.clock.now)
+        self.check()
+        self.assertEqual(self.line(), (2, [3]))
+        self.assertEqual(self.line("copy"), (2, []))
+        self.assertEqual(self.mailed(), ["term_old_2"])
+
+    def check_after_settlement(self):
+        request = self.accounts.request_check("loop")["request_id"]
+        self.check(request)
+        self.assertEqual(self.line(), (2, [3]))
+        self.assertEqual(self.mailed(), [])
+        follow_up = self.accounts.check_state("loop")
+        self.assertTrue(follow_up["pending"])
+        self.assertGreater(follow_up["request_id"], request)
+        self.check(follow_up["request_id"])
+        self.assertEqual(self.mailed(), ["term_old_2"])
+
+    def test_automatic_release_requests_an_immediate_custody_wake(self):
+        self.tracking.rows[0]["labels"] = [{"name": "later"}]
+        self.check_after_settlement()
+
+    def test_closed_ticket_finish_requests_an_immediate_custody_wake(self):
+        ticket = self.tracking.rows[0]
+        ticket["state"] = "closed"
+        ticket["pull_request"] = {"number": 10, "state": "MERGED", "repository": {"nameWithOwner": "other/project"}}
+        self.check_after_settlement()
+        self.assertEqual(ticket["card"]["status"], {"name": "Done"})
 
     def test_exited_waiter_leaves_every_queue_and_is_restarted(self):
         self.custody(custody.take, 1, "copy")

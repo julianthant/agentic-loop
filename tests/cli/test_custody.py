@@ -61,6 +61,18 @@ class CustodyControlTest(ControlsCase):
         self.assertEqual(self.line(), (8, [9]))
         self.assertTrue(self.check_requested())
 
+    def test_orchestrator_refuses_to_release_a_holder_from_a_different_repo(self):
+        code, _, error = self.fleet("custody", "release", "window", "--issue", "7", "--repo", "other/project")
+        self.assertEqual(code, 1)
+        self.assertIn("does not match", error)
+        self.assertEqual(self.line(), (7, [8, 9]))
+        self.assertFalse(self.check_requested())
+
+    def test_orchestrator_accepts_an_explicit_repo_matching_the_selected_project(self):
+        code, _, error = self.fleet("custody", "release", "window", "--issue", "7", "--repo", REPO.upper())
+        self.assertEqual((code, error), (0, ""))
+        self.assertEqual(self.line(), (8, [9]))
+
     def test_workers_cannot_use_the_orchestrator_controls(self):
         for role, argv in (("coder", ("order", "window", "9")), ("reviewer", ("order", "window", "9")),
                            ("reviewer", ("release", "window", "--issue", "7"))):

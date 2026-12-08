@@ -71,6 +71,9 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             dead = dead_reviewer(state, [lease for lease in leases if lease.issue == issue], now, issue in answered)
             if dead and not ticket.open_blockers:
                 planned.append(Action("review", issue, "reviewer", state.fix_rounds, state.tier))
+            elif state.state == "push" and now - state.updated_at > IDLE_ROUND_SECONDS:
+                flags.append({"repository": state.repository, "issue": issue, "tier": state.tier, "at": state.updated_at,
+                              "condition": "landing-round", "reason": "landing waits for the ticket's lease to end"})
             continue
         if held:
             continue
@@ -94,8 +97,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
         if state.state == "ci_pending" or state.state in landing.LANDING_STATES and (not reason or gate_hold):
             if state.state == "ci_pending" or not ticket.open_blockers:
                 pending.append(state)
-            if gate_hold:
-                condition = "landing-gate"
+            condition = "landing-gate" if gate_hold else condition
         elif conflicted(state):
             reason = None
             if issue not in leased and not ticket.open_blockers:
@@ -260,7 +262,8 @@ def route_conflict(loop, project, state):
     if pull["headRefOid"] != state.head_sha:
         raise GitHubError("the ticket pull request head does not match the round")
     git = LandingGit(loop.orcas[state.host], state.worktree, state.branch, project.base_branch)
-    base = landing.base_head(project)
+    if not (base := settlement.fresh_head(project.repository, project.base_branch)):
+        raise TrackingError(f"no fresh head for {project.base_branch}")
     git.fetch_base(base)
     _, paths = git.merge_tree(state.head_sha, base)
     if not paths:
@@ -294,8 +297,7 @@ def reconcile_round(loop, project, state, watch_ci):
 
 def failed_jobs(tracking, repo, sha, run):
     lines = [run.get("html_url") or f"Actions run {run['id']}"]
-    seen = {None}
-    cursor = None
+    seen, cursor = {None}, None
     while True:
         report = tracking.ci_errors(repo, sha, cursor)
         for job in report["jobs"]:

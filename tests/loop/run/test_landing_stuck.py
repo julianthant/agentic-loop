@@ -76,6 +76,16 @@ class StuckRoundTest(LandingCase):
         [coder] = self.coders()
         self.assertIn(f"Merge base {self.base}", coder["brief"])
 
+    def test_a_conflict_check_without_a_base_head_keeps_waiting_and_logs_the_read(self):
+        self.conflict()
+        self.draft("DIRTY")
+        self.push(self.reviewed)
+        self.runs()
+        self.remote_head.side_effect = lambda repo, branch: None if branch == "main" else self.remote_sha(branch)
+        self.check()
+        self.assertEqual((self.ticket().state, self.coders()), ("ci_pending", []))
+        self.assertIn("fleet loop: #1 CI: no fresh head for main", self.logs)
+
     def test_a_conflict_without_a_pull_request_or_a_run_starts_no_coder(self):
         self.conflict()
         self.push(self.reviewed)

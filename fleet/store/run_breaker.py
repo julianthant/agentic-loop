@@ -64,6 +64,11 @@ def reserve_wake_target(path, ident, terminal):
         return row["terminal"] if row else None
 
 
+def release_wake_target(path, ident):
+    with _database(path) as connection:
+        connection.execute("DELETE FROM full_suite_wake_targets WHERE id = ?", (ident,))
+
+
 def mark_woken(path, ident):
     with _database(path) as connection:
         connection.execute("UPDATE full_suite_trips SET woken = 1 WHERE id = ?", (ident,))

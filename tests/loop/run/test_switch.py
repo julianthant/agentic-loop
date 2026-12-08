@@ -166,7 +166,8 @@ class SwitchTest(LoopCase):
         self.clock.now = time.time() + 1
         [record] = self.check()["actions"]
         self.assertEqual(record["kind"], "switch")
-        self.assertIn("sign-in required", record["state"])
+        self.assertEqual(record["state"], "queued")
+        self.assertIn("sign-in required", self.switch_states()[0])
         self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
 
         key = AccountKey("mac", "codex", "acct-mac")
@@ -266,7 +267,8 @@ class SwitchTest(LoopCase):
         with patch("fleet.loop.run.actions.pr_mid_merge", return_value=True):
             with open_project(self.project.database) as store:
                 store.set_stage(1, "coder", "Merging", None)
-            [record] = self.check()["actions"]
+            self.check()
+            [record] = [record for record in self.check()["actions"] if record["state"] != "queued"]
         self.assertEqual(record["state"], "waiting: mid-merge")
         self.assertEqual(self.leases()[0].session.account, "acct-mac")
 
@@ -278,22 +280,8 @@ class SwitchTest(LoopCase):
 
     def switch_states(self):
         self.clock.now += 61
-        return [record["state"] for record in self.check()["actions"] if record["kind"] == "switch"]
-
-    def test_a_switch_that_lands_has_moved_the_lease_and_reports_started_when_its_check_returns(self):
-        orca = self.limited_lease()
-        start = orca.start_worker
-
-        def slow(**fields):
-            time.sleep(0.2)
-            return start(**fields)
-
-        orca.start_worker = slow
-        [record] = [record for record in self.loop.check()["actions"] if record["kind"] == "switch"]
-        [lease] = self.leases()
-        self.assertTrue(record["state"].startswith("started: "), record["state"])
-        self.assertEqual((lease.session.account, lease.session.route), ("acct-mac-2", ROUTE))
-        self.assertNotEqual(lease.session.terminal, "term_old_1")
+        return [record["state"] for record in self.check()["actions"]
+                if record["kind"] == "switch" and record["state"] != "queued"]
 
     def test_a_failure_after_the_lease_moved_still_reports_started_and_names_the_failure_apart(self):
         for target, recorded in (("fleet.loop.run.actions.record_switch", False),
@@ -302,7 +290,8 @@ class SwitchTest(LoopCase):
                 self.setUp()
                 self.limited_lease()
                 with patch(target, side_effect=OSError("disk full")):
-                    records = {record["kind"]: record["state"] for record in self.check()["actions"]}
+                    self.check()
+                    records = {record["kind"]: record["state"] for record in self.loop.check()["actions"]}
                 self.assertTrue(records["switch"].startswith("started: "), records)
                 self.assertEqual(records["switch cleanup"], "failed: OSError: disk full")
                 self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
@@ -318,7 +307,9 @@ class SwitchTest(LoopCase):
             return reason(*args, **kwargs)
 
         with patch("fleet.loop.run.actions.switch_reason", answered):
-            [record] = self.check()["actions"]
+            self.check()
+            [record] = [record for record in self.check()["actions"]
+                        if record["kind"] == "switch" and record["state"] != "queued"]
         self.assertEqual(record["state"], "failed: operator question is pending")
         self.assertEqual([name for name, _ in orca.calls if name == "start_worker"], [])
         self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
@@ -332,6 +323,7 @@ class SwitchTest(LoopCase):
 
         orca.read_mail = unreadable
         with patch.dict("fleet.loop.run.questions._SKIPS", clear=True):
+            self.switch_states()
             states = [state for _ in range(3) for state in self.switch_states()]
             self.assertFalse([state for state in states if state.startswith("started")], states)
             self.assertEqual(states.count("failed: mail state could not be confirmed"), 3, states)
@@ -360,7 +352,8 @@ class SwitchTest(LoopCase):
             raise error
 
         orca.start_worker = refused
-        for attempts in (1, 2, 3):
+        self.assertEqual(self.switch_states(), [])
+        for attempts in (2, 3):
             self.assertEqual(self.switch_states(), ["failed: OrcaError: worker-start returned no session"])
             self.assertEqual(len(launches), attempts)
         self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
@@ -368,7 +361,8 @@ class SwitchTest(LoopCase):
         self.assertIsNone(self.accounts.check_state(switch)["result"])
 
         orca.start_worker = start
-        self.switch_states()
+        self.assertEqual(self.switch_states(), ["failed: OrcaError: worker-start returned no session"])
+        self.assertEqual(len(launches), 3)
         self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
         self.assertEqual(progress.read_text(encoding="utf-8").count("Account switch: acct-mac -> acct-mac-2"), 1)
         self.assertEqual(self.accounts.check_state(switch)["result"]["to"], "acct-mac-2")

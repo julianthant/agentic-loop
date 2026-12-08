@@ -120,12 +120,13 @@ class DecisionLogTest(LoopCase):
         self.accounts.record_pass({replacement: UsageReading(self.clock.now, ())},
                                   now=self.clock.now, roster=(current, replacement))
         self.check()
+        self.check()
 
         [path] = (self.dir / "loop-logs").glob("*.log")
         prefix = f"{self.project.repository}#1 switch coder: "
         self.assertEqual(
             [line.split(prefix, 1)[1] for line in path.read_text().splitlines() if prefix in line],
-            ["waiting: quota hold; quota hold; quota exhausted", "started: quota hold"],
+            ["waiting: quota hold; quota hold; quota exhausted", "queued", "started: quota hold"],
         )
 
     def test_threshold_moves_and_last_calls_keep_reasons_in_the_log(self):

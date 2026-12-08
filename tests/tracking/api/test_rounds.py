@@ -19,7 +19,7 @@ class SameHeadHTTPTest(TestCase):
     branch = "task/x"
     run_url = "https://github.test/actions/runs/12"
 
-    def handback(self, status="completed", conclusion="success", *, fix=False):
+    def handback(self, status="completed", conclusion="success", *, fix=False, previous_state="ci_failed"):
         project = replace(self.tracking.project(self.repo), task_ci_workflow="ci.yml")
         self.tracking.projects[self.repo] = project
         snapshot = self.poller.snapshot(self.repo)
@@ -44,9 +44,19 @@ class SameHeadHTTPTest(TestCase):
                 store.complete_round(self.repo, 7, dispatch=retry.dispatch, terminal=retry.terminal,
                                      branch=self.branch, worktree="/tree", pushed=self.sha)
                 pending = store.ticket_round(self.repo, 7)
-                store.settle_round_ci(pending, "ci_failed")
+                if previous_state != "ci_pending":
+                    ci_state = "ci_green" if previous_state == "push" else previous_state
+                    self.assertTrue(store.settle_round_ci(pending, ci_state))
                 current = store.ticket_round(self.repo, 7)
-            self.assertTrue(store.open_round_lease(current, second, managed=False, base=self.sha))
+                if previous_state == "push":
+                    legacy = [("PUSH", "Ready to land.", "https://github.test/comment")]
+                    self.assertEqual(store.reconcile_verdict(current, self.sha, legacy), "settled")
+                    current = store.ticket_round(self.repo, 7)
+            if fix or previous_state == "ci_failed":
+                self.assertTrue(store.open_round_lease(current, second, managed=False, base=self.sha))
+            else:
+                self.assertEqual(current.state, previous_state)
+                store.open_lease(7, "coder", repository=self.repo, stage="Coding", session=second)
             self.before = store.ticket_round(self.repo, 7)
         run = {"id": 12, "run_number": 12, "head_sha": self.sha, "head_branch": self.branch,
                "path": ".github/workflows/ci.yml", "status": status, "conclusion": conclusion,
@@ -72,7 +82,8 @@ class SameHeadHTTPTest(TestCase):
     def assert_accepted(self, state):
         self.assertEqual(self.result, (200, {"completed": True}))
         self.assertEqual(self.after.state, state)
-        self.assertEqual((self.after.ci_rounds, self.after.fix_rounds), (1, 1))
+        self.assertEqual((self.after.ci_rounds, self.after.fix_rounds),
+                         (self.before.ci_rounds, self.before.fix_rounds))
         self.assertEqual(self.after.coder_route, self.before.coder_route)
         self.assertFalse(self.leases)
         [read] = self.poller.commit_runs.call_args_list
@@ -85,6 +96,28 @@ class SameHeadHTTPTest(TestCase):
     def test_same_head_waits_for_running_ci(self):
         self.handback(status="in_progress", conclusion=None)
         self.assert_accepted("ci_pending")
+
+    def test_fresh_coder_reuses_green_ci_from_a_pending_round(self):
+        self.handback(previous_state="ci_pending")
+        self.assert_accepted("ci_green")
+
+    def test_fresh_coder_waits_for_active_ci_from_a_green_round(self):
+        self.handback(status="in_progress", conclusion=None, previous_state="ci_green")
+        self.assert_accepted("ci_pending")
+
+    def test_fresh_coder_is_refused_when_ci_turns_red(self):
+        self.handback(conclusion="failure", previous_state="ci_green")
+        self.assertEqual(self.result[0], 409)
+        self.assertIn(self.run_url, self.result[1]["error"])
+        self.assertEqual(self.after, self.before)
+        self.assertEqual(len(self.leases), 1)
+
+    def test_fresh_coder_cannot_reset_a_routed_push_verdict(self):
+        self.handback(previous_state="push")
+        self.assertEqual(self.result[0], 409)
+        self.assertEqual(self.after, self.before)
+        self.assertEqual(len(self.leases), 1)
+        self.poller.commit_runs.assert_not_called()
 
     def test_same_head_red_ci_refuses_and_names_the_run(self):
         self.handback(conclusion="failure")

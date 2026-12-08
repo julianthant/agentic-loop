@@ -7,7 +7,9 @@ from fleet.orca.custody import host_lock
 from fleet.orca.failure import discovery_retry, opened_terminals, settled_worker_start
 from fleet.orca.harness import read_harness
 from fleet.orca.launch import absent, launched, stopped
-from fleet.store import StoreError, displaced_workers, events, open_project, seats
+from fleet.orca.profile import claude_account
+from fleet.orca.worker_environment import lease_environment, publish_environment
+from fleet.store import LeaseSession, StoreError, displaced_workers, events, open_project, seats
 
 GONE = {"dispatch_not_found", "dispatch_inactive"}
 
@@ -67,6 +69,100 @@ def recover_start(orca, issued, saved, worktree, title):
     if not dispatch and (receipt.get("state") or receipt.get("status")) == "failed" and not opened_terminals(receipt):
         return {}
     return None
+
+
+def conflict_launch(loop, project, state, request):
+    issued = worker_request(loop.accounts, request)
+    saved = loop.accounts.check_state(worker_start_key(issued))["result"]
+    if saved and saved.get("prepare_base") is True:
+        return "unissued", None
+    host = saved["host"] if saved else state.host
+    orca = loop.orcas[host]
+    kind, found = read_record(orca, issued, saved)
+    if kind == "accepted" and saved:
+        return recovered_session(loop, project, state, orca, request, issued, saved, found)
+    if kind == "unissued" and saved:
+        return "unissued", None
+    if saved or kind == "unresolved":
+        return "unresolved", None
+    return "clear", None
+
+
+def read_record(orca, issued, saved):
+    if saved and saved.get("operation"):
+        return "unresolved", None
+    try:
+        request = retry_id(issued)
+        status = start_status(orca, request)
+        receipt = status.get("receipt") or {}
+        if (saved and saved["route"].startswith("codex/")
+                and (status.get("state"), status.get("method")) == ("completed", "orchestration.workerStart")
+                and (receipt.get("state"), receipt.get("turnStart")) == ("outcome_unknown", "unobserved")):
+            kind, found = worker_record(start_status(orca, discovery_retry(request)))
+            return (kind, found) if kind == "accepted" else ("unresolved", None)
+        return worker_record(status)
+    except (OrcaError, OSError):
+        return "unresolved", None
+
+
+def worker_record(status):
+    status = status or {}
+    receipt = status.get("receipt") or {}
+    if (status.get("state"), status.get("method")) == ("completed", "orchestration.workerStart"):
+        dispatch = receipt.get("dispatchId")
+        state = receipt.get("state") or receipt.get("status")
+        terminals = [effect["id"] for effect in receipt.get("effects") or []
+                     if effect.get("kind") == "terminal" and effect.get("role") == "agent" and effect.get("id")]
+        if (dispatch and len(terminals) == 1 and state not in {"starting", "outcome_unknown", "failed"}
+                and receipt.get("turnStart") != "unobserved"):
+            return "accepted", {"dispatch": dispatch, "terminal": terminals[0], "pane": receipt.get("paneKey"),
+                                "account": receipt.get("accountId"),
+                                "execution_host": receipt.get("executionHostId")}
+        if not dispatch and state == "failed" and not opened_terminals(receipt):
+            return "unissued", None
+        return "unresolved", None
+    if status.get("state") == "absent":
+        return "absent", None
+    return "unresolved", None
+
+
+def recovered_session(loop, project, state, orca, request, issued, saved, found):
+    from fleet.loop.run.actions import MANAGED_LEASE_ROUTES
+
+    session = LeaseSession(found["dispatch"], found["terminal"], saved["host"], saved["account"], saved["route"],
+                           saved["tier"])
+    worktree = state.worktree or saved.get("created_worktree")
+    loop.accounts.reservations(seats.note_dispatch, worker_start_key(issued), found["dispatch"],
+                               terminal=found["terminal"], host=saved["host"], worktree=worktree, pane=found.get("pane"),
+                               execution_host=found.get("execution_host") or saved.get("execution_host"))
+    ran_on = recovered_account(orca, session.route.split("/")[0], saved["orca_account"], found)
+    if ran_on != saved["orca_account"]:
+        reject_account(orca, loop.accounts, request, session.dispatch, session.terminal, saved, ran_on)
+        return "clear", None
+    remote = session.host != loop.local_host
+    if remote and not worktree:
+        return "unresolved", None
+    values = lease_environment(project.repository, state.issue, "coder", project.database,
+                               remote_worktree=worktree if remote else None,
+                               tracking_url=loop.tracking.url if remote else None)
+    publish_environment(orca, loop.accounts, session, values)
+    with open_project(project.database, accounts=loop.machine["accounts"]) as store:
+        owned = store.open_round_lease(state, session, base=saved.get("base"),
+                                        managed=session.route.startswith(MANAGED_LEASE_ROUTES))
+    if not owned:
+        stop_reserved_worker(orca, loop.accounts, request, session.dispatch, session.terminal)
+    return "accepted", session if owned else None
+
+
+def recovered_account(orca, agent, expected, found):
+    try:
+        if expected == "system" and not found["account"] and agent not in orca.call("account", "list"):
+            return "system"
+        if agent == "claude":
+            return claude_account(orca, found["terminal"])
+        return found["account"]
+    except (OrcaError, OSError):
+        return None
 
 
 def note_worker_refusal(accounts, request, issued, **proof):
@@ -152,6 +248,12 @@ def stop_reserved_worker(orca, accounts, request, dispatch, terminal):
         return False
     note_worker_refusal(accounts, request, worker_request(accounts, request), dispatch=dispatch)
     return True
+
+
+def reject_account(orca, accounts, request, dispatch, terminal, intent, ran_on):
+    if not stop_reserved_worker(orca, accounts, request, dispatch, terminal):
+        raise OrcaError(f"Orca has not confirmed the misrouted worker {dispatch} stopped; its seat stays held")
+    accounts.record_check(f"account_mismatch:{dispatch}", intent | {"ran_on": ran_on, "checked_at": time()})
 
 
 def fence(orca, accounts, session):

@@ -73,6 +73,8 @@ def make_server(address, tracking, *, token=None, host_names=()):
     observer = Observer(tracking)
 
     class Server(ThreadingHTTPServer):
+        daemon_threads = False
+
         def serve_forever(self, poll_interval=0.5):
             observer.thread.start()
             try:

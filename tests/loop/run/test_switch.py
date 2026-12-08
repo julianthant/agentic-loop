@@ -341,7 +341,7 @@ class SwitchTest(LoopCase):
             self.assertEqual(len(launches), attempts)
         self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
         self.assertEqual(progress.read_text(encoding="utf-8"), "# progress\n")
-        self.assertIsNone(self.accounts.check_state(switch))
+        self.assertIsNone(self.accounts.check_state(switch)["result"])
 
         orca.start_worker = start
         next_check()

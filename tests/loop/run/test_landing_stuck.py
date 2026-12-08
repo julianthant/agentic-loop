@@ -6,7 +6,7 @@ from fleet.loop.run.reviews import advance_unleased
 from fleet.store import open_project
 
 from .test_landing import LandingCase
-from .test_rounds import run
+from .test_rounds import BRANCH, run
 
 
 class StuckRoundTest(LandingCase):
@@ -100,6 +100,48 @@ class StuckRoundTest(LandingCase):
         self.runs(run(self.reviewed, conclusion="success"))
         self.check()
         self.assertEqual((self.ticket().state, self.coders()), ("ci_pending", []))
+
+    def queue_conflict(self):
+        self.conflict()
+        self.draft("DIRTY")
+        self.push(self.reviewed)
+        self.runs()
+        with open_project(self.project.database) as store, store._transaction(immediate=True):
+            store._connection.execute("UPDATE tickets SET ci_rounds = 2")
+        with patch("fleet.loop.run.dispatch.dispatch_seat", return_value="waiting: no seat"):
+            self.check()
+        self.assertEqual((self.ticket().state, self.coders()), ("ci_failed", []))
+
+    def assert_queued_conflict_starts_no_coder(self):
+        self.check()
+        self.check()
+        self.assertEqual((self.coders(), self.leases()), ([], []))
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_failed", 2))
+
+    def test_a_queued_conflict_whose_pull_request_closed_starts_no_coder(self):
+        self.queue_conflict()
+        self.pr = None
+        self.assert_queued_conflict_starts_no_coder()
+
+    def test_a_queued_conflict_whose_pull_request_changed_base_starts_no_coder(self):
+        self.queue_conflict()
+        self.pr["baseRefName"] = "wrong-base"
+        self.assert_queued_conflict_starts_no_coder()
+
+    def test_a_queued_conflict_that_the_base_resolved_starts_no_coder(self):
+        self.queue_conflict()
+        self.command("switch", "main")
+        self.commit_file("shared.txt", "task edits the same line\n")
+        self.command("push", "origin", "main")
+        self.command("switch", BRANCH)
+        self.assert_queued_conflict_starts_no_coder()
+
+    def test_a_queued_conflict_starts_its_coder_when_a_seat_is_free(self):
+        self.queue_conflict()
+        self.check()
+        [coder] = self.coders()
+        self.assertIn("shared.txt", coder["brief"])
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("coding", 2))
 
     def test_a_read_that_outlives_its_check_assigns_no_seat(self):
         dispatch = Mock()

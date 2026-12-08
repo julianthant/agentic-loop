@@ -33,10 +33,20 @@ LEASE_SCHEMA = (
     f"""CREATE TRIGGER IF NOT EXISTS watch_new_worker AFTER UPDATE OF dispatch ON leases
     WHEN OLD.dispatch != NEW.dispatch
     BEGIN {WATCH}; DELETE FROM event_intents WHERE dispatch = OLD.dispatch; END""",
+    """CREATE TRIGGER IF NOT EXISTS watch_replaced_worker AFTER UPDATE OF terminal, host ON leases
+    WHEN OLD.dispatch = NEW.dispatch AND (OLD.terminal != NEW.terminal OR OLD.host != NEW.host)
+    BEGIN
+        UPDATE worker_exits SET terminal = NEW.terminal, host = NEW.host, account = NEW.account,
+            route = NEW.route, exited_at = NULL WHERE dispatch = NEW.dispatch;
+    END""",
     """CREATE TRIGGER IF NOT EXISTS forget_closed_worker_intents AFTER DELETE ON leases
     BEGIN DELETE FROM event_intents WHERE dispatch = OLD.dispatch; END""",
     """INSERT OR IGNORE INTO worker_exits (dispatch, issue, role, terminal, host, account, route)
     SELECT dispatch, issue, role, terminal, host, account, route FROM leases""",
+    """UPDATE worker_exits AS watched SET terminal = lease.terminal, host = lease.host,
+        account = lease.account, route = lease.route, exited_at = NULL
+    FROM leases AS lease WHERE watched.dispatch = lease.dispatch
+        AND (watched.terminal != lease.terminal OR watched.host != lease.host)""",
 )
 COLUMNS = "(at, issue, role, kind, route, account, dispatch, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
 INSERT = f"INSERT INTO events {COLUMNS}"
@@ -99,14 +109,16 @@ def watched(database):
             ) ORDER BY rowid""")]
 
 
-def confirm_exit(database, dispatch, at):
+def confirm_exit(database, dispatch, at, *, terminal=None, host=None):
     with _project(database) as connection:
         row = connection.execute(
             "UPDATE worker_exits SET exited_at = ? WHERE dispatch = ? AND exited_at IS NULL "
-            "RETURNING issue, role, route, account", (at, dispatch)).fetchone()
+            "AND terminal = coalesce(?, terminal) AND host = coalesce(?, host) "
+            "RETURNING issue, role, route, account", (at, dispatch, terminal, host)).fetchone()
         if row is not None:
             issue, role, route, account = row
             connection.execute(INSERT, (at, issue, role, "worker_exited", route, account, dispatch, ""))
+    return row is not None
 
 
 def forget_confirmed_exits(database):

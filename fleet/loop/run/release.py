@@ -3,7 +3,7 @@ from fleet.orca.advisor import stop_advisor
 from fleet.store import open_project
 
 
-def release(orca, project, lease, *, accounts=None, log="released"):
+def release(orca, project, lease, *, accounts=None, check_store=None, log="released"):
     if lease.role == "reviewer":
         return stop_lease(orca, project.database, lease, log=log)
     number = lease.issue
@@ -18,7 +18,10 @@ def release(orca, project, lease, *, accounts=None, log="released"):
     if "advisor" in current:
         return False
     release_advisor(orca, project.database, number, None, mark=None, delete=None)
-    return stop_lease(orca, project.database, lease, log=log)
+    released = stop_lease(orca, project.database, lease, log=log)
+    if released and check_store is not None:
+        check_store.request_check("loop", follow_up=True)
+    return released
 
 
 def mark_releasing(db, lease):

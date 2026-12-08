@@ -28,7 +28,7 @@ OUTBOX = """CREATE TABLE IF NOT EXISTS full_suite_outbox (
     position INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, sha TEXT NOT NULL, comparison TEXT NOT NULL)"""
 FILED = """CREATE TABLE IF NOT EXISTS full_suite_filed (id TEXT NOT NULL, step TEXT NOT NULL, PRIMARY KEY (id, step))"""
 BUGS = """CREATE TABLE IF NOT EXISTS full_suite_bugs (
-    key TEXT PRIMARY KEY, path TEXT NOT NULL, issue INTEGER NOT NULL, complete INTEGER NOT NULL, origin TEXT NOT NULL)"""
+    key TEXT PRIMARY KEY, path TEXT NOT NULL, issue INTEGER, stage TEXT NOT NULL, origin TEXT NOT NULL)"""
 
 
 def _pending(connection):
@@ -51,7 +51,7 @@ def runner_state(path):
                 "deadline": row["deadline"], "paths": [entry["path"] for entry in entries],
                 "green_shas": sorted({entry["last_green_sha"] for entry in entries if entry["last_green_sha"]}),
             }
-        rows = connection.execute("SELECT DISTINCT issue FROM full_suite_bugs ORDER BY issue").fetchall()
+        rows = connection.execute("SELECT DISTINCT issue FROM full_suite_bugs WHERE issue IS NOT NULL ORDER BY issue").fetchall()
         if rows:
             state["tickets"] = [row["issue"] for row in rows]
         return state
@@ -274,20 +274,21 @@ def bug_tickets(path):
         return [dict(row) for row in connection.execute("SELECT * FROM full_suite_bugs ORDER BY issue, path")]
 
 
-def save_bug(path, issue, keys, *, complete, origin):
+def save_bug(path, issue, keys, *, stage, origin):
     with _database(path) as connection:
         connection.executemany("INSERT OR REPLACE INTO full_suite_bugs VALUES (?, ?, ?, ?, ?)",
-                               [(key, name, issue, complete, origin) for key, name in keys])
-
-
-def adopt_bug(path, key, name, issue, origin):
-    with _database(path) as connection:
-        connection.execute("INSERT OR IGNORE INTO full_suite_bugs VALUES (?, ?, ?, 0, ?)", (key, name, issue, origin))
+                               [(key, name, issue, stage, origin) for key, name in keys])
 
 
 def forget_bug(path, issue):
     with _database(path) as connection:
         connection.execute("DELETE FROM full_suite_bugs WHERE issue = ?", (issue,))
+
+
+def forget_intent(path, keys):
+    with _database(path) as connection:
+        connection.executemany("DELETE FROM full_suite_bugs WHERE key = ? AND issue IS NULL",
+                               [(key,) for key, _ in keys])
 
 
 def valid_red(red):

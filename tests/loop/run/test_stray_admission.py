@@ -2,6 +2,7 @@ from unittest.mock import patch
 
 from fleet.github.client import GitHub
 from fleet.loop.decide import HOLD_LABEL
+from fleet.store.runs import save_bug
 from tests.github.fake import FakeGh
 from tests.loop.run.support import LoopCase, row
 
@@ -19,6 +20,25 @@ Blocked by: #3
 
 
 class StrayAdmissionTest(LoopCase):
+    def test_an_auto_filed_issue_stays_with_filing_until_its_record_is_complete(self):
+        origin = "a" * 32
+        filed = row(body=f"{BODY}<!-- fleet-runner:{origin}:create -->\n")
+        filed.update(card=None, milestone=None, labels=[{"name": HOLD_LABEL}])
+        self.tracking.rows = [filed]
+        self.tracking.milestones = lambda repo: {"1": {"number": 1, "title": "M1", "state": "open"}}
+        self.tracking.project_board = lambda repo: 5
+        gh = FakeGh(resumed={"id": "I1", "number": 1, "url": "https://example.test/1", "state": "OPEN",
+                             "milestone": None, "parent": None, "projectItems": {"nodes": []},
+                             "blockedBy": {"nodes": []}})
+        with patch.object(GitHub, "__init__", lambda client: setattr(client, "_run", gh)):
+            self.check()
+            save_bug(self.project.database, 1, [("key", "tests/a")], stage="labelled", origin=origin)
+            self.check()
+            self.assertEqual(gh.calls, [])
+            save_bug(self.project.database, 1, [("key", "tests/a")], stage="complete", origin=origin)
+            self.check()
+        self.assertEqual(1, gh.names().count("AddCard"))
+
     def test_lost_add_card_receipt_sets_todo_on_retry(self):
         self.check_admission_retry("AddCard")
 

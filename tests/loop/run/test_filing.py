@@ -1,86 +1,10 @@
-import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from types import SimpleNamespace
-from unittest import TestCase
-from unittest.mock import patch
-
-from fleet.github.checkout import git
-from fleet.github.client import GitHub, GitHubError
+from fleet.github.client import GitHubError
 from fleet.github.tickets import ticket_lines
-from fleet.loop.run import Project
-from fleet.loop.run.filing import file_bugs
-from fleet.loop.run.inputs import TrackingError
-from fleet.store.runs import (
-    list_runs, record_page, record_report, reserve_run, runner_state, unfiled_runs,
-)
-from tests.loop.run.filing_support import Board
-
-REPO = "example-org/example-app"
-CONFIG = {"full_suite": {"command": ["run"], "milestone": "First cut", "parent": "#9"},
-          "hosts": {"wsl": {"checkout": "app"}}}
+from fleet.store.runs import bug_tickets, list_runs, runner_state, save_bug, unfiled_runs
+from tests.loop.run.filing_support import CONFIG, REPO, FilingFixture
 
 
-class FilingTest(TestCase):
-    def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
-        for name in ("tests/test_a.py", "tests/test_b.py", "tests/test_c.py", "app/core.py"):
-            (self.root / name).parent.mkdir(exist_ok=True)
-            (self.root / name).write_text("")
-        (self.root / "tests" / "test a b.py").write_text("")
-        (self.root / "app" / "my core.py").write_text("")
-        self.long = "/".join(("tests", "d" * 100, "e" * 100, "test_long.py"))
-        (self.root / self.long).parent.mkdir(parents=True)
-        (self.root / self.long).write_text("")
-        for command in (("init", "-q"), ("add", "tests", "app")):
-            self.assertEqual(git(self.root, *command)[0], 0)
-        identity = ("-c", "user.name=test", "-c", "user.email=test", "-c", "commit.gpgsign=false")
-        for name in ("GREEN", "RED", "LATER", "MERGE"):
-            self.assertEqual(git(self.root, *identity, "commit", "-q", "--allow-empty", "-m", name)[0], 0)
-            setattr(self, name, git(self.root, "rev-parse", "HEAD")[1])
-        self.database = self.root / "project.sqlite3"
-        self.project = Project(REPO, self.root, self.database, "main", {})
-        self.rows, self.logs, self.count, self.reads_fail = [], [], 0, False
-        self.gh = Board()
-        tracking = SimpleNamespace(
-            issues=lambda repo: self.rows, project_board=lambda repo: 5, fresh_issue=self.fresh_issue,
-            milestones=lambda repo: {"2": {"number": 2, "title": "First cut", "state": "open"}})
-        self.loop = SimpleNamespace(tracking=tracking, log=self.logs.append)
-        self.enterContext(patch("fleet.loop.run.filing.GitHub", lambda: GitHub(self.gh)))
-
-    def fresh_issue(self, repo, number):
-        if self.reads_fail:
-            raise TrackingError("tracking is down")
-        return {"number": number, "state": self.gh.states.get(number, "open"),
-                "labels": [{"name": name} for name in self.gh.labels.get(number, ["auto-filed"])]}
-
-    def record(self, sha, red, passed=(), retry=None, merges=None):
-        self.count += 1
-        run = {"id": f"{self.count:032x}", "sha": sha, "started_at": self.count, "duration": 1,
-               "outcome": "fail" if red else "pass", "reason": None, "log": None}
-        pending = {key: run[key] for key in ("id", "sha", "started_at")} | {"deadline": 100}
-        self.assertEqual(reserve_run(self.database, pending), pending)
-        state = self.send(run, {"red": red, "passed": list(passed)}, False)
-        if state == "confirming":
-            retry = {row["path"]: row["error"] for row in red} if retry is None else retry
-            failed = [{"path": path, "error": error} for path, error in retry.items() if error]
-            report = {"red": failed, "passed": [path for path, error in retry.items() if not error],
-                      "merges": {self.GREEN: [self.MERGE] if merges is None else list(merges)}}
-            self.send(run | {"outcome": "fail" if failed else "pass"}, report, True)
-
-    def send(self, run, report, confirmation):
-        record_page(self.database, run["id"], 1, json.dumps(report).encode(), confirmation=confirmation)
-        return record_report(self.database, run, pages=1, confirm_deadline=None if confirmation else 100,
-                             confirmation=confirmation)[0]
-
-    def file(self, config=CONFIG):
-        file_bugs(self.loop, self.project, config)
-
-    def green_then_red(self, red, **options):
-        self.record(self.GREEN, [], passed=["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"])
-        self.record(self.RED, [{"path": path, "error": error} for path, error in red.items()], **options)
-        self.file()
-
+class FilingTest(FilingFixture):
     def test_a_confirmed_red_file_becomes_a_complete_bug(self):
         self.green_then_red({"tests/test_a.py": 'File "app/core.py", line 3: boom'})
         bug, = self.gh.created
@@ -136,15 +60,14 @@ class FilingTest(TestCase):
         self.file()
         self.assertEqual(len(self.gh.created), 2)
 
-    def test_an_open_labelled_issue_is_found_by_its_key(self):
+    def test_a_labelled_issue_the_store_never_filed_is_ignored(self):
         self.green_then_red({"tests/test_a.py": "sometimes"}, retry={"tests/test_a.py": None})
         body = self.gh.created[0]["body"]
         self.database.unlink()
-        self.gh.calls.clear()
+        self.gh.states[41] = "closed"
         self.rows = [{"number": 77, "state": "open", "labels": [{"name": "auto-filed"}], "body": body}]
         self.green_then_red({"tests/test_a.py": "sometimes"})
-        self.assertEqual(len(self.gh.created), 1)
-        self.assertEqual([number for number, _ in self.gh.comments()], [77])
+        self.assertEqual((len(self.gh.created), self.gh.comments()), (2, []))
 
     def test_a_still_red_file_gets_one_comment_per_run_and_a_green_one_is_marked_fixed(self):
         self.green_then_red({"tests/test_a.py": "boom"})
@@ -370,3 +293,48 @@ class FilingTest(TestCase):
     def test_a_long_tracked_path_is_filed(self):
         self.green_then_red({self.long: "boom"})
         self.assertEqual(ticket_lines(self.gh.created[0]["body"])["Owned paths"], self.long)
+
+    def label_writes(self):
+        return [name for name, _ in self.gh.calls if name.startswith("PATCH")]
+
+    def test_a_stale_labelled_sample_never_readopts_an_unlabelled_bug(self):
+        self.green_then_red({"tests/test_a.py": "boom"})
+        self.rows = [{"number": 41, "state": "open", "labels": [{"name": "auto-filed"}],
+                      "body": self.gh.created[0]["body"]}]
+        self.gh.labels[41] = []
+        for sha in (self.LATER, self.MERGE):
+            self.record(sha, [{"path": "tests/test_a.py", "error": "boom"}])
+            self.file()
+        self.assertEqual((self.gh.comments(), self.label_writes(), bug_tickets(self.database)), ([], [], []))
+
+    def test_a_label_removed_from_an_unfinished_bug_is_not_restored(self):
+        self.fail_then_retry("AddSubIssue")
+        self.gh.labels[41] = []
+        self.file()
+        self.assertEqual((len(self.gh.created), self.gh.labels[41], self.label_writes()), (2, [], []))
+
+    def test_a_recurrence_rejected_just_before_posting_files_a_new_bug(self):
+        self.green_then_red({"tests/test_a.py": "sometimes"}, retry={"tests/test_a.py": None})
+        self.gh.close_after_read = {41}
+        self.record(self.LATER, [{"path": "tests/test_a.py", "error": "sometimes"}], retry={"tests/test_a.py": None})
+        self.file()
+        self.assertEqual((len(self.gh.created), self.gh.comments(), unfiled_runs(self.database)), (2, [], []))
+
+    def test_a_lost_create_is_recovered_only_through_its_own_record(self):
+        self.gh.lose_create = True
+        self.fail_then_retry()
+        other = self.gh.created[0]["body"].replace(f"fleet-runner:{2:032x}", f"fleet-runner:{9:032x}")
+        self.gh.created.insert(0, {"number": 99, "body": other})
+        self.gh.labels[99] = ["auto-filed"]
+        self.file()
+        self.assertEqual({bug["issue"] for bug in bug_tickets(self.database)}, {41})
+        self.assertEqual((self.gh.names().count(f"POST repos/{REPO}/issues"), self.gh.comments()), (1, []))
+
+    def test_an_update_waits_for_an_unfinished_create(self):
+        self.green_then_red({"tests/test_a.py": "boom"})
+        bug, = bug_tickets(self.database)
+        save_bug(self.database, 41, [(bug["key"], bug["path"])], stage="created", origin=bug["origin"])
+        self.record(self.LATER, [{"path": "tests/test_a.py", "error": "boom"}])
+        with self.assertRaisesRegex(GitHubError, "still being filed"):
+            self.file()
+        self.assertEqual(self.gh.comments(), [])

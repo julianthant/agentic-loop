@@ -10,7 +10,7 @@ from fleet.github.tickets import (
 )
 from fleet.loop.run.inputs import TrackingError
 from fleet.store.runs import (
-    adopt_bug, bug_tickets, filed_steps, finish_filing, forget_bug, mark_filed, save_bug, unfiled_runs,
+    bug_tickets, filed_steps, finish_filing, forget_bug, forget_intent, mark_filed, save_bug, unfiled_runs,
 )
 
 LABEL = "auto-filed"
@@ -56,30 +56,23 @@ def _paths(comparison):
 def _sync(loop, project):
     repo, database = project.repository, project.database
     rows = {row["number"]: row for row in loop.tracking.issues(repo)}
-    for issue, complete in {(bug["issue"], bug["complete"]) for bug in bug_tickets(database)}:
+    for issue, stage in {(bug["issue"], bug["stage"]) for bug in bug_tickets(database) if bug["issue"]}:
         row = rows.get(issue)
-        if row is None:
+        if row is None or _gone(row, stage):
             try:
                 row = loop.tracking.fresh_issue(repo, issue)
             except TrackingError:
                 continue
-        if row.get("state") != "open" or complete and not _labelled(row):
+        if _gone(row, stage):
             forget_bug(database, issue)
-    for row in rows.values():
-        if row.get("state") == "open" and _labelled(row):
-            _adopt(database, row)
+
+
+def _gone(row, stage):
+    return row.get("state") != "open" or stage != "created" and not _labelled(row)
 
 
 def _labelled(row):
     return LABEL in {label["name"] for label in row.get("labels") or []}
-
-
-def _adopt(database, row):
-    body = row.get("body") or ""
-    origin = ORIGIN.search(body)
-    for key, path in KEY.findall(body):
-        if _safe(path):
-            adopt_bug(database, key, path, row["number"], origin[1] if origin else "")
 
 
 class _Filing:
@@ -127,18 +120,24 @@ class _Filing:
 
     def _comment(self, step, issue, body):
         marker = f"<!-- fleet-runner:{self.run['id']}:{step} -->"
+        rejected = []
 
         def post():
-            complete = any(bug["complete"] for bug in bug_tickets(self.database) if bug["issue"] == issue)
-            receipt = self._confirm(issue, complete, marker)
-            if receipt and not receipt["posted"]:
+            stages = {bug["stage"] for bug in bug_tickets(self.database) if bug["issue"] == issue}
+            if stages - {"complete"}:
+                raise GitHubError(f"the Bug {issue or 'for this file'} is still being filed")
+            receipt = self._confirm(issue, marker) if stages else None
+            if receipt is None:
+                rejected.append(issue)
+            elif not receipt["posted"]:
                 self.github.comment(self.repo, issue, f"{body}\n\n{marker}")
 
         self._step(step, post)
+        return not rejected
 
-    def _confirm(self, issue, complete, marker=None):
+    def _confirm(self, issue, marker=None):
         receipt = issue_receipt(self.github, self.repo, issue, marker)
-        if receipt["open"] and (not complete or LABEL in receipt["labels"]):
+        if receipt["open"] and LABEL in receipt["labels"]:
             return receipt
         forget_bug(self.database, issue)
 
@@ -150,42 +149,64 @@ class _Filing:
         for bug in bug_tickets(self.database):
             if bug["path"] in paths:
                 found.setdefault(bug["issue"], set()).add(bug["path"])
-        return {issue: sorted(names) for issue, names in sorted(found.items())}
+        return {issue: sorted(names) for issue, names in found.items()}
+
+    def _recover(self, entries):
+        known = self._known()
+        intents = {key: known[key] for key in map(_key, entries) if key in known and known[key]["issue"] is None}
+        if not intents:
+            return
+        for row in open_issues(self.github, self.repo):
+            body = row.get("body") or ""
+            origin = ORIGIN.search(body)
+            if not row["viewerDidAuthor"] or not origin:
+                continue
+            listed = {key for key, _ in KEY.findall(body)}
+            mine = [(key, bug["path"]) for key, bug in intents.items() if bug["origin"] == origin[1] and key in listed]
+            if mine:
+                stage = "labelled" if _labelled(row) else "created"
+                save_bug(self.database, row["number"], mine, stage=stage, origin=origin[1])
+
+    def _owned(self, issue, origin, stage):
+        receipt = issue_receipt(self.github, self.repo, issue)
+        marked = ORIGIN.search(receipt["body"])
+        return (receipt["open"] and receipt["authored"] and marked is not None and marked[1] == origin
+                and (stage == "created" or LABEL in receipt["labels"]))
 
     def _file_group(self, entries):
         parse(self._text(entries))
         entries = self._in_revision(entries)
         if not entries:
             return
+        self._recover(entries)
         known = self._known()
-        targets = {(bug["issue"], bug["complete"]) for bug in map(known.get, map(_key, entries)) if bug}
-        for issue, complete in targets:
-            self._confirm(issue, complete)
+        for issue in {bug["issue"] for bug in map(known.get, map(_key, entries)) if bug and bug["stage"] == "complete"}:
+            self._confirm(issue)
         known = self._known()
-        if any(_key(entry) not in known for entry in entries):
-            for row in open_issues(self.github, self.repo):
-                origin = ORIGIN.search(row.get("body") or "")
-                if _labelled(row) or row["viewerDidAuthor"] and origin and origin[1] == self.run["id"]:
-                    _adopt(self.database, row)
-            known = self._known()
         fresh, existing, unfinished = [], {}, {}
         for entry in entries:
             bug = known.get(_key(entry))
-            if bug is None:
+            if bug is None or bug["issue"] is None:
                 fresh.append(entry)
-                continue
-            if not bug["complete"]:
-                unfinished.setdefault((bug["issue"], bug["origin"]), []).append(entry)
-            if bug["origin"] != self.run["id"]:
+            elif bug["stage"] != "complete":
+                unfinished.setdefault((bug["issue"], bug["origin"], bug["stage"]), []).append(entry)
+            elif bug["origin"] != self.run["id"]:
                 existing.setdefault(bug["issue"], []).append(entry)
-        for (issue, origin), rows in unfinished.items():
-            self._create(rows, resume=issue, origin=origin)
+        for (issue, origin, stage), rows in unfinished.items():
+            if not self._owned(issue, origin, stage):
+                forget_bug(self.database, issue)
+                fresh += rows
+                continue
+            self._create(rows, resume=issue, origin=origin, labels=[LABEL] if stage == "created" else [])
+            if origin != self.run["id"]:
+                existing.setdefault(issue, []).extend(rows)
         for issue, rows in existing.items():
             body = (f"Newly red again at {self.run['sha']}.\n\n{_outcomes(rows)}\n\n"
                     f"{self._summary(rows[0]['error'])}\n\n{self._log_link()}")
-            self._comment(f"again:{issue}:{_key(rows[0])}", issue, body)
+            if not self._comment(f"again:{issue}:{_key(rows[0])}", issue, body):
+                fresh += rows
         if fresh:
-            self._create(fresh, origin=self.run["id"])
+            self._create(fresh, origin=self.run["id"], labels=[LABEL])
 
     def _in_revision(self, entries):
         root, sha = self.project.root, self.run["sha"]
@@ -202,17 +223,23 @@ class _Filing:
                 self._step(f"path:{_digest(entry['path'])}", _refuse_path)
         return found
 
-    def _create(self, entries, *, origin, resume=None):
+    def _create(self, entries, *, origin, labels, resume=None):
         keys = [(_key(entry), entry["path"]) for entry in entries]
+        if resume is None:
+            save_bug(self.database, None, keys, stage="intent", origin=origin)
         try:
             issue = create_ticket(
                 self.github, self._text(entries), self._board, self._milestones,
-                resume=resume, issue_type="Bug", labels=[LABEL], keep_status=True)
+                resume=resume, issue_type="Bug", labels=labels, keep_status=True)
+        except TicketRefused:
+            forget_intent(self.database, keys)
+            raise
         except TicketFailed as failure:
             if failure.issue:
-                save_bug(self.database, failure.issue["number"], keys, complete=False, origin=origin)
+                stage = "labelled" if "label" in failure.done or not labels else "created"
+                save_bug(self.database, failure.issue["number"], keys, stage=stage, origin=origin)
             raise
-        save_bug(self.database, issue["number"], keys, complete=True, origin=origin)
+        save_bug(self.database, issue["number"], keys, stage="complete", origin=origin)
 
     def _board(self):
         board = self.loop.tracking.project_board(self.repo)

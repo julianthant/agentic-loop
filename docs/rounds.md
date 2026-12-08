@@ -243,8 +243,14 @@ comments carry the recognized error types, the tracked module the error points a
 and a fingerprint, and the `fleet runner log --run <id>` command that reads the
 run log through `FLEET_API_URL` and `FLEET_API_TOKEN`. The Bug names the suspect merges, runs on the `normal` tier and stops
 when the file is green on a later run. A flaky Bug records both outcomes. Each
-file has a `Runner key:` line made from its path and original error. An open Bug
-with the same key gets a comment instead of a second ticket.
+file has a `Runner key:` line made from its path and original error.
+
+The project database records each Bug before it is created, and that record is
+the only proof that Fleet owns an issue. A labelled issue found on GitHub is
+never adopted. An open Bug in the record with the same key gets a comment instead
+of a second ticket. A create with a lost reply is recovered through its own
+record's marker. A label removed from a Bug is not restored, and stray admission
+leaves an auto-filed issue alone until its record is complete.
 
 Each later run adds one comment to the open Bug of a still red file, and
 `fixed at <sha>` to the open Bug of a newly green file. The loop never closes a

@@ -42,7 +42,7 @@ RECEIPT = """
 query Receipt($owner: String!, $name: String!, $number: Int!, $before: String) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
-      state labels(first: 100) { nodes { name } }
+      state body viewerDidAuthor labels(first: 100) { nodes { name } }
       comments(last: 100, before: $before) { nodes { body viewerDidAuthor } pageInfo { hasPreviousPage startCursor } }
     }
   }
@@ -160,15 +160,15 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
             landed = created.get("labels") or []
         if labels:
             _land_labels(github, repo, issue["number"], landed, labels)
+            done.append("label")
         if parent and (issue["parent"] or {}).get("id") != ids[parent]:
             github.graphql(ADD_SUB_ISSUE, {"parent": ids[parent], "child": issue["id"]})
             done.append("parent")
         item = _card(issue["projectItems"], project)
-        added = False
         if item is None:
-            item, added = _add_card(github, project, issue["id"])
+            item = _add_card(github, project, issue["id"])
             done.append("card")
-        if keep_status and not added:
+        if keep_status:
             _set_missing_status(github, project, item)
         else:
             github.set_card_field(item, "status", "Todo")
@@ -203,6 +203,7 @@ def issue_receipt(github, repo, number, marker=None):
             node["viewerDidAuthor"] and (node["body"] or "").rstrip().endswith(marker) for node in comments["nodes"])
         if marker is None or posted or not comments["pageInfo"]["hasPreviousPage"]:
             return {"open": issue["state"] == "OPEN", "posted": posted,
+                    "body": issue["body"] or "", "authored": issue["viewerDidAuthor"],
                     "labels": {label["name"] for label in issue["labels"]["nodes"]}}
         before = comments["pageInfo"]["startCursor"]
 
@@ -316,9 +317,9 @@ def _create_card(github, project, issue):
 
 def _add_card(github, project, issue):
     try:
-        return _create_card(github, project, issue), True
+        return _create_card(github, project, issue)
     except GitHubError:
         item = _card(github.graphql(READ_CARDS, {"issue": issue})["node"]["projectItems"], project)
         if item is None:
             raise
-        return item, False
+        return item

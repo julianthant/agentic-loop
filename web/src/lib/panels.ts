@@ -62,6 +62,7 @@ export function redRuns(runs: Run[], info: ProjectInfo | undefined) {
 const landingFlag = (row: Row, flag: Backstop) => flag.condition === 'landing-round' || !!row.round?.state.startsWith('landing')
 
 function dependencyWait(row: Row, rows: Row[], repo: string, otherProjects: Record<string, Row[]>) {
+  if (row.round?.needs_person) return null
   const states = (row.round?.waits_on ?? []).map(({ repository, number }) => {
     const project = repository.toLowerCase()
     const issue = (project === repo.toLowerCase() ? rows

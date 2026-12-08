@@ -8,7 +8,7 @@ from fleet.config.machine import WSL_HOST
 from fleet.github.cards import CARD_FIELDS, CardFieldError
 from fleet.loop.mail import overdue_question
 from fleet.loop.mail.registration import NO_ORCHESTRATOR, registration
-from fleet.loop.run._dependency_wait import blockers
+from fleet.loop.run._dependency_wait import PROSE_REF, blockers
 from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.events import PAGE_LIMIT, ProjectEvents
@@ -19,14 +19,18 @@ from .events import Events
 
 
 ROUND_FIELDS = ("state", "ci_rounds", "fix_rounds", "blocked")
-PERSON_WAIT = re.compile(r"\s*Waiting on:.*\b(?:operator|orchestrator|approval|approved?|approves|ruling|permission)\b",
-                         re.IGNORECASE | re.DOTALL)
+PERSON_WAIT = re.compile(
+    r"\s*Waiting on:.*\b(?:operator|orchestrator|approval|approved?|approves|ruling|permission|"
+    r"please\s+decide|decide\s+(?:whether|if|which|how|what|when|who|where|between|on))\b",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def wait_fields(row):
     refs = blockers(row)
+    reason = PROSE_REF.sub(" ", (row.blocked or "").replace("`", " "))
     return {"waits_on": [{"repository": repository, "number": number} for repository, number in sorted(refs)],
-            "needs_person": not refs and bool(PERSON_WAIT.match(row.blocked or ""))}
+            "needs_person": bool(PERSON_WAIT.match(reason))}
 
 
 def question_text(decision, now):

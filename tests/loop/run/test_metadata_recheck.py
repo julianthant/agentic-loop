@@ -60,12 +60,11 @@ class MetadataRecheckTest(LandingCase):
     def edit(self, body="Corrected on GitHub only.", at=EDITED_AT):
         self.pr.update(body=body, lastEditedAt=at)
 
-    def landing_failure(self, *required, conclusion="success"):
+    def old_loop_landing_failure(self, *required, conclusion="success"):
         self.approve()
         head = self.remote_sha()
         self.runs(run(head, conclusion=conclusion, number=102))
         self.required = list(required)
-        # Reconstruct a round opened by the old loop for same-head handback coverage.
         state = self.ticket()
         evidence = {"run": [102, 1]} if conclusion == "failure" else {
             "checks": [[row["name"], row["bucket"] == "fail", row["completedAt"]] for row in required]}
@@ -88,7 +87,7 @@ class MetadataRecheckTest(LandingCase):
         self.assertEqual(self.merges(), [])
 
     def test_required_check_recheck_waits_for_fresh_results_and_keeps_the_github_body(self):
-        head, owner = self.landing_failure(check())
+        head, owner = self.old_loop_landing_failure(check())
         self.edit()
         self.push(head, owner=owner)
         self.assert_waiting("landing")
@@ -130,7 +129,7 @@ class MetadataRecheckTest(LandingCase):
         self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
 
     def test_a_new_metadata_failure_after_the_recheck_waits_without_spending_a_retry(self):
-        head, owner = self.landing_failure(check())
+        head, owner = self.old_loop_landing_failure(check())
         self.edit()
         self.push(head, owner=owner)
         self.required = [check(at=PASSED_AT)]
@@ -147,7 +146,7 @@ class MetadataRecheckTest(LandingCase):
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds, self.coders()), ("landing", 0, []))
 
     def test_red_landing_run_is_ignored_until_a_fresh_run_appears(self):
-        head, owner = self.landing_failure(conclusion="failure")
+        head, owner = self.old_loop_landing_failure(conclusion="failure")
         self.edit("Closes #1\n\nFixed.")
         self.push(head, owner=owner)
         self.required = [check()]
@@ -159,7 +158,7 @@ class MetadataRecheckTest(LandingCase):
         self.assertEqual(len(self.merges()), 1)
 
     def test_handback_is_refused_unless_the_opening_failure_is_metadata_with_a_later_edit(self):
-        head, owner = self.landing_failure(check())
+        head, owner = self.old_loop_landing_failure(check())
         self.refused(head, owner)
         self.edit(at="2025-12-31T23:59:00Z")
         self.refused(head, owner)
@@ -175,19 +174,19 @@ class MetadataRecheckTest(LandingCase):
                 self.refused(head, owner)
 
     def test_mixed_opening_checks_are_refused(self):
-        head, owner = self.landing_failure(check(), check("checks"))
+        head, owner = self.old_loop_landing_failure(check(), check("checks"))
         self.required = [check()]
         self.edit()
         self.refused(head, owner)
 
     def test_cancelled_opening_check_is_refused(self):
-        head, owner = self.landing_failure(check(bucket="cancel"))
+        head, owner = self.old_loop_landing_failure(check(bucket="cancel"))
         self.required = [check()]
         self.edit()
         self.refused(head, owner)
 
     def test_opening_check_without_a_completion_time_is_refused(self):
-        head, owner = self.landing_failure(check(at="0001-01-01T00:00:00Z"))
+        head, owner = self.old_loop_landing_failure(check(at="0001-01-01T00:00:00Z"))
         self.edit()
         self.refused(head, owner)
 

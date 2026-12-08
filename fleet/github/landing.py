@@ -1,5 +1,3 @@
-"""Git and GitHub operations for an unleased landing round."""
-
 import json
 import re
 from pathlib import Path

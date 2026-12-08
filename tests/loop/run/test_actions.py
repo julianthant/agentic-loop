@@ -21,7 +21,8 @@ def seed_round(database, repository, issue, state):
         store.open_lease(issue, "coder", repository=repository, stage="Coding", session=session)
         store.complete_round(repository, issue, dispatch="ctx_done", terminal="term_done", branch="task/a",
                              worktree="/worktrees/a", blocked="stopped")
-        store._connection.execute("UPDATE tickets SET state = ? WHERE issue = ?", (state, issue))
+        with store._transaction():
+            store._connection.execute("UPDATE tickets SET state = ? WHERE issue = ?", (state, issue))
 
 
 def start_events(database):

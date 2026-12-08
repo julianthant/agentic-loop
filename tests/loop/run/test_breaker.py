@@ -91,26 +91,43 @@ class BreakerTest(FilingFixture):
         config = self.config(daily_ticket_cap=1)
         self.green_then_red({"tests/test_a.py": "old failure"})
         red = [{"path": "tests/test_b.py", "error": "persisting failure"}]
-        self.record(self.LATER, red)
+        self.record(self.LATER, red, passed=["tests/test_a.py"])
         self.file(config)
         self.assertIn("daily", self.breaker()["reason"])
+        self.assertEqual((len(self.gh.created), self.gh.comments()), (1, []))
         self.now = 86400
-        self.record(self.MERGE, red)
+        old_red = {"path": "tests/test_a.py", "error": "old failure"}
+        self.record(self.MERGE, [old_red, *red])
+        comparison = list_runs(self.database)[0]["comparison"]
+        self.assertEqual(comparison["base_sha"], self.RED)
+        self.assertEqual(comparison["still_red"], [old_red])
+        entry, = comparison["newly_red"]
+        self.assertEqual((entry["path"], entry["last_green_sha"], entry["status"]),
+                         ("tests/test_b.py", self.GREEN, "confirmed"))
         self.file(config)
         self.assertEqual(len(self.gh.created), 2)
         self.assertIn("tests/test_b.py", self.gh.created[-1]["body"])
 
     def test_a_regression_suppressed_by_the_file_limit_can_file_when_the_run_fits(self):
-        self.record(self.GREEN, [], passed=["tests/test_a.py", "tests/test_b.py"])
+        config = self.config(newly_red_limit=1)
+        self.record(self.GREEN, [], passed=["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"])
         self.file()
         red = [{"path": "tests/test_a.py", "error": "failure"}]
-        self.record(self.RED, red + [{"path": "tests/test_b.py", "error": "other failure"}])
-        self.file(self.config(newly_red_limit=1))
+        self.record(self.RED, red + [{"path": "tests/test_b.py", "error": "other failure"}],
+                    passed=["tests/test_c.py"])
+        self.file(config)
+        self.assertIn("2 newly red", self.breaker()["reason"])
         self.assertEqual(self.gh.created, [])
         self.record(self.LATER, red, passed=["tests/test_b.py"])
-        self.file(self.config(newly_red_limit=1))
+        comparison = list_runs(self.database)[0]["comparison"]
+        self.assertEqual(comparison["base_sha"], self.GREEN)
+        self.assertEqual(comparison["newly_green"], [])
+        self.file(config)
         bug, = self.gh.created
         self.assertIn("tests/test_a.py", bug["body"])
+        self.record(self.MERGE, [{"path": "tests/test_c.py", "error": "another failure"}])
+        entry, = list_runs(self.database)[0]["comparison"]["newly_red"]
+        self.assertEqual((entry["path"], entry["last_green_sha"]), ("tests/test_c.py", self.GREEN))
 
     def test_rejected_evidence_does_not_replace_the_retained_baseline_or_last_green_sha(self):
         self.record(self.GREEN, [], passed=["tests/test_a.py"])
@@ -136,14 +153,17 @@ class BreakerTest(FilingFixture):
     def test_disagreement_does_not_record_a_green_result(self):
         self.record(self.GREEN, [], passed=["tests/test_a.py"])
         self.file()
-        self.record(self.RED, [])
+        self.record(self.RED, [], passed=["tests/test_c.py"])
         self.file()
-        self.record(self.GREEN, [], passed=["tests/test_a.py", "tests/test_b.py"])
+        self.record(self.GREEN, [], passed=["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"])
         self.file()
         self.assertIn("disagree", self.breaker()["reason"])
-        self.record(self.LATER, [{"path": "tests/test_b.py", "error": "failure"}])
-        entry, = list_runs(self.database)[0]["comparison"]["newly_red"]
-        self.assertIsNone(entry["last_green_sha"])
+        self.record(self.LATER, [{"path": "tests/test_b.py", "error": "failure"},
+                                 {"path": "tests/test_c.py", "error": "failure"}])
+        comparison = list_runs(self.database)[0]["comparison"]
+        self.assertEqual(comparison["base_sha"], self.RED)
+        self.assertEqual([(row["path"], row["last_green_sha"]) for row in comparison["newly_red"]],
+                         [("tests/test_b.py", None), ("tests/test_c.py", self.RED)])
 
     def test_a_create_after_midnight_uses_the_day_of_the_issue_post(self):
         config = self.config(daily_ticket_cap=1)

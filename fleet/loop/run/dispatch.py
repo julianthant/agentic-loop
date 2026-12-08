@@ -1,12 +1,34 @@
 from functools import partial
 
+from fleet.loop.decide import Action
 from fleet.loop.run import actions, reviews, rounds, tells
 from fleet.loop.run.harness import interrupt, restart_unless_live
 from fleet.loop.run.inputs import unknown_tier
 from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import coders, dispatch_seat
 from fleet.loop.run.switch import switch_seats
-from fleet.store import Lease, LeaseSession
+from fleet.store import Lease, LeaseSession, open_project
+
+
+def conflict_dispatches(loop, project, pending, infos, seats, accounts, now, parked):
+    found = {}
+    for state in pending:
+        if state.state != "ci_pending":
+            continue
+        record = {"repository": project.repository, "issue": state.issue, "role": "coder", "kind": "ci_retry",
+                  "attempt": state.ci_rounds, "tier": state.tier}
+        action = Action("ci_retry", state.issue, "coder", state.ci_rounds, state.tier)
+        found[state.issue] = record, partial(start_conflict, loop, project, action, infos[state.issue], seats, accounts,
+                                             now, record, parked.get(state.issue))
+    return found
+
+
+def start_conflict(loop, project, action, info, seats, accounts, now, record, parked):
+    with open_project(project.database) as store:
+        state = store.ticket_round(project.repository, action.issue)
+    if state is None or not rounds.conflicted(state):
+        return
+    return dispatch_action(loop, project, action, info, None, seats, accounts, now, record, state, parked)
 
 
 def dispatch_action(loop, project, action, info, lease, seats, accounts, now, record, round_state=None, parked=None):

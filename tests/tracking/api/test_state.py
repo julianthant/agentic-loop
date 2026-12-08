@@ -1,0 +1,59 @@
+from unittest import TestCase
+from unittest.mock import patch
+
+from fleet.loop.mail.registration import register
+from fleet.loop.run.questions import mail_job
+from fleet.orca.fake import FakeOrca
+from fleet.store import Decision, LeaseSession, open_project
+
+from . import test_api
+
+
+class OrchestratorStatusTest(TestCase):
+    setUp = test_api.TrackingHTTPTest.setUp
+    request = test_api.TrackingHTTPTest.request
+
+    def test_loop_reports_missing_and_stale_registration(self):
+        accounts = self.tracking.accounts
+        orca = FakeOrca()
+        poll = mail_job(orca, accounts.path, lambda _: None, [])
+
+        def status():
+            code, state = self.request("/api/loop")
+            self.assertEqual(code, 200)
+            return state["orchestrator_status"]
+
+        self.assertEqual(status(), "no orchestrator registered")
+        orca.titles["term_operator"] = "Current turn"
+        register(accounts, "term_operator")
+        poll()
+        self.assertEqual(status(), "registered")
+        del orca.titles["term_operator"]
+        poll()
+        self.assertEqual(status(), "no orchestrator registered")
+
+    def test_one_waiting_question_names_the_asker_only_after_ten_minutes_without_a_forward(self):
+        repo = "team/project"
+        with open_project(self.tracking.project(repo).database) as store:
+            store.open_lease(7, "coder", repository=repo, stage="Coding",
+                             session=LeaseSession("ctx_asker", "term_asker", "local", "", "codex/model/high", "normal"))
+            store.open_question("q", "ctx_asker")
+        self.tracking.decisions.add(Decision("q", "question", "ctx_asker", "Which base?", "Which base?", 100))
+
+        def entries(now):
+            with patch("fleet.tracking.api.state.time", return_value=now):
+                code, issues = self.request("/api/issues?repo=team%2Fproject")
+                self.assertEqual(code, 200)
+                [issue] = issues["data"]
+                code, decisions = self.request("/api/decisions")
+                self.assertEqual(code, 200)
+                [decision] = decisions
+                return issue["waiting"]["questions"], decision["subject"]
+
+        plain = ([{"id": "q", "text": "Which base?"}], "Which base?")
+        self.assertEqual(entries(700), plain)
+        overdue = "Question from ctx_asker is still waiting to be forwarded. Which base?"
+        self.assertEqual(entries(701), ([{"id": "q", "text": overdue}], overdue))
+        self.assertEqual(entries(900), ([{"id": "q", "text": overdue}], overdue))
+        self.tracking.decisions.mark_forwarded("q", "fwd")
+        self.assertEqual(entries(901), plain)

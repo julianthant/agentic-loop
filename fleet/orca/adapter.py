@@ -10,9 +10,8 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fleet.orca.advisor import mail_message, service_environment
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
-from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_start_receipt
+from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_settled, worker_start_receipt
 from fleet.orca.launch import launch_agent, launched
-from fleet.orca.layout import tab_terminal
 from fleet.orca.profile import claude_account
 
 PAGE_LIMIT = 100
@@ -335,11 +334,8 @@ class Orca:
         return self.call("orchestration", "reply", "--id", message_id, "--body", body,
                          "--retry-request", retry_id(request))
 
-    def find_tab(self, title):
-        listing = self.call("terminal", "list", "--limit", "1000", "--include-visual-layouts")
-        if listing.get("truncated"):
-            raise OrcaError("terminal list is truncated")
-        return tab_terminal(listing.get("visualLayouts") or [], title)
+    def terminal_alive(self, terminal):
+        return not worker_settled(self, None, terminal=terminal)
 
     def ping(self, timeout=None):
         remote = self.environment not in (None, "local")

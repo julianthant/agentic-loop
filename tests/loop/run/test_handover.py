@@ -3,6 +3,7 @@ from dataclasses import replace
 from threading import Event, Timer
 from unittest.mock import patch
 
+from fleet.loop.mail.registration import register
 from fleet.loop.run import Project, questions
 from fleet.loop.run.actions import Seat, launch_worker
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers
@@ -18,7 +19,8 @@ OTHER = "example-org/other-app"
 class HandoverTest(AskerCase):
     def setUp(self):
         super().setUp()
-        self.orca.titles["term_orchestrator"] = "orchestrator"
+        self.orca.titles["term_orchestrator"] = "Operator session"
+        register(self.accounts, "term_orchestrator")
         self.poll = mail_job(self.orca, self.accounts.path, self.logs.append, [self.project])
 
     def replied(self):

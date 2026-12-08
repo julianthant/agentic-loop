@@ -4,7 +4,10 @@ from fleet.orca import OrcaError
 
 
 def session_lines():
-    return ["Run `fleet` commands directly. Fleet supplies the lease environment for this terminal."]
+    return [
+        "Run `fleet` commands directly. Fleet supplies the lease environment for this terminal.",
+        "Run task tests, typecheck and lint in GitHub task CI only.",
+    ]
 
 
 def handoff_path(root, issue, role):

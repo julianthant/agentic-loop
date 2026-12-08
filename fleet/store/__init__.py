@@ -67,23 +67,6 @@ SPAWNED_SCHEMA = (
 )
 
 
-TEST_SLOTS_SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS test_slots (
-        issue INTEGER PRIMARY KEY,
-        taken_at REAL NOT NULL
-    )""",
-    """CREATE TRIGGER IF NOT EXISTS delete_coder_test_slot AFTER DELETE ON leases
-    WHEN OLD.role = 'coder'
-    BEGIN
-        DELETE FROM test_slots WHERE issue = OLD.issue;
-    END""",
-    """CREATE TRIGGER IF NOT EXISTS replace_coder_test_slot AFTER UPDATE OF dispatch, terminal ON leases
-    WHEN OLD.role = 'coder' AND (OLD.dispatch != NEW.dispatch OR OLD.terminal != NEW.terminal)
-    BEGIN
-        DELETE FROM test_slots WHERE issue = OLD.issue;
-    END""",
-)
-
 BACKSTOP_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS backstop (
         issue INTEGER NOT NULL,
@@ -213,7 +196,7 @@ def open_project(path, *, clock=time, accounts=None):
                                    "escalated_at REAL", "tier_started_at REAL"):
                         connection.execute(f"ALTER TABLE leases ADD COLUMN {column}")
                 have_owned = connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'owned'").fetchone()
-                for statement in (*SPAWNED_SCHEMA, *TEST_SLOTS_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA,
+                for statement in (*SPAWNED_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA,
                                   *QUESTIONS_SCHEMA, *LEASE_SEAT_SCHEMA, *EVENTS_SCHEMA, *EVENT_LEASE_SCHEMA,
                                   *RELEASES_SCHEMA, *OWNED_SCHEMA, *CUSTODY_SCHEMA,
                                   *DIAGNOSES_SCHEMA):

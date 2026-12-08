@@ -4,12 +4,13 @@ from time import time
 from uuid import uuid4
 
 from fleet.loop.mail import QUESTION_TYPES, SUPERSEDES, check_mail, intake_mail, send_leased_mail, sender_of
+from fleet.loop.mail.registration import forget, registration
 from fleet.loop.run import custody_wake
 from fleet.loop.run.advisor import UNSENT, advisor_lock, receipted, relay_diagnosis
 from fleet.loop.run.relays import RELAY_WAIT, relay_each, start_relay, start_relays
 from fleet.orca import OrcaError
 from fleet.store import Decision, DecisionsStore, StoreError, custody, open_project
-from fleet.store.accounts import AccountsStoreError
+from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.diagnoses import pending_diagnoses
 
 RECOVERY_WAIT = 30.0
@@ -163,7 +164,17 @@ def _skip_flag(seat):
 
 
 def mail_job(orca, path, log, projects):
-    return partial(poll_mail, orca, path, log, projects)
+    def check():
+        accounts = AccountsStore(path)
+        try:
+            record = registration(accounts)
+            if (terminal := record.get("terminal")) and not orca.terminal_alive(terminal):
+                forget(accounts, record)
+        except (OrcaError, AccountsStoreError) as error:
+            log(f"fleet loop: orchestrator check failed: {error}")
+        return poll_mail(orca, path, log, projects)
+
+    return check
 
 
 def _claim(project, lease, accounts, recovery, token, clock=time):

@@ -249,7 +249,11 @@ The project database records each Bug before it is created, and that record is
 the only proof that Fleet owns an issue. A labelled issue found on GitHub is
 never adopted. An open Bug in the record with the same key gets a comment instead
 of a second ticket. A create with a lost reply is recovered through its own
-record's marker. Each create has its own
+record's marker, whether
+the issue is open or closed. If it was closed before that read, the loop logs the
+decision and files no second Bug for that run; a later newly red run files as for
+any closed Bug. If the label was removed before that read, it stays removed and
+the Bug is replaced like any unlabelled Bug. Each create has its own
 identity in that marker and in its branch name. An issue whose label is not yet
 confirmed is left out of `tickets`. A label removed from a Bug is not restored, and stray admission
 leaves an auto-filed issue alone until its record is complete.

@@ -74,6 +74,20 @@ class TrackingHTTPTest(TestCase):
         with response:
             return response.status, json.load(response)
 
+    def test_issues_carry_the_stored_round(self):
+        for path in ("/api/issues?repo=team/project", "/api/issues?repo=team/project&number=7"):
+            data = self.request(path)[1]["data"]
+            self.assertIsNone((data[0] if isinstance(data, list) else data)["round"])
+        with open_project(self.tracking.project("team/project").database) as store:
+            store.open_lease(7, "coder", repository="team/project", stage="Coding",
+                             session=LeaseSession("dispatch", "terminal", "local", "", "codex/model/high", "normal"))
+            store.complete_round("team/project", 7, dispatch="dispatch", terminal="terminal",
+                                 branch="task/x", worktree="worktree", blocked="No access")
+        expected = {"state": "coding", "ci_rounds": 0, "fix_rounds": 0, "blocked": "No access"}
+        self.assertEqual(self.request("/api/issues?repo=team/project")[1]["data"][0]["round"], expected)
+        self.assertEqual(self.request("/api/issues?repo=team/project&number=7")[1]["data"]["round"], expected)
+        self.assertIsNone(self.request("/api/issues?repo=team/other")[1]["data"][0]["round"])
+
     def test_reads_same_issue_number_in_two_projects_with_comments(self):
         for project in ("project", "other"):
             with self.subTest(project=project):

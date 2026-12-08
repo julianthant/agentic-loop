@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import type { Milestone, Ref, Row } from './model.ts'
-import { build, harnessText, projectTotals, kindOf, tally, trackOf, whoParts } from './roadmap.ts'
+import type { Milestone, Ref, Round, Row } from './model.ts'
+import { build, harnessText, projectTotals, kindOf, statusOf, tally, trackOf, whoParts } from './roadmap.ts'
 
 const REPO = 'o/p'
 const ref = (number: number, state = 'OPEN', repo = REPO): Ref => ({ number, state, repository: { nameWithOwner: repo } })
@@ -28,6 +28,35 @@ assert.deepEqual(trackOf(T(1, { card: { stage: { name: 'Merging' } } })), ['done
 assert.deepEqual(trackOf(T(1, { card: null, pull_request: { number: 9 } })), ['done', 'active', 'pending', 'pending'])
 assert.deepEqual(trackOf(T(1, { card: null, pull_request: { number: 9, merged_at: 'x' } })), ['done', 'done', 'done', 'done'])
 assert.equal(trackOf(T(1, { state: 'closed', card: { stage: { name: 'Coding' } } })), null)
+
+const round = (state: string, o: Partial<Round> = {}): Round => ({ state, ci_rounds: 0, fix_rounds: 0, blocked: null, ...o })
+const at = (state: string, o: Partial<Round> = {}, row: Partial<Row> = {}) => T(1, { leases: [lease('Coding')], round: round(state, o), ...row })
+for (const [states, track] of [
+  [['coding', 'fix'], ['active', 'pending', 'pending', 'pending']],
+  [['ci_pending', 'ci_retry'], ['done', 'active', 'pending', 'pending']],
+  [['ci_failed'], ['done', 'failed', 'pending', 'pending']],
+  [['ci_green', 'reviewing'], ['done', 'done', 'active', 'pending']],
+  [['push', 'landing', 'landing_check', 'landing_retry'], ['done', 'done', 'done', 'active']],
+] as const) {
+  for (const state of states) assert.deepEqual(trackOf(at(state)), track, state)
+}
+assert.deepEqual(trackOf(at('reviewing', {}, { pull_request: { number: 9, merged_at: 'x' } })), ['done', 'done', 'done', 'done'])
+assert.deepEqual(trackOf(at('ci_green', {}, { card: null, leases: [] })), ['done', 'done', 'active', 'pending'])
+assert.deepEqual(trackOf(at('landing', { blocked: 'moved' })), ['done', 'done', 'done', 'failed'])
+assert.deepEqual(trackOf(at('reviewing', {}, { card: { stage: { name: 'Needs you' } } })), ['done', 'done', 'failed', 'pending'])
+
+const stale = { stage: { name: 'Coding' }, step: { text: 'Waiting on: operator' } }
+assert.deepEqual(statusOf(at('ci_pending', { ci_rounds: 1, fix_rounds: 2 }, { card: stale })),
+  { label: 'Task CI running', step: null, counters: 'CI 1/3 · FIX 2/3', blocked: null })
+assert.deepEqual(statusOf(at('coding', {}, { card: stale })),
+  { label: 'Coding', step: 'Waiting on: operator', counters: 'CI 0/3 · FIX 0/3', blocked: null })
+assert.equal(statusOf(at('coding', {}, { card: stale, leases: [] })).step, null)
+assert.deepEqual(statusOf(at('coding', { blocked: 'no access' }, { card: stale, leases: [] })),
+  { label: 'Blocked', step: null, counters: 'CI 0/3 · FIX 0/3', blocked: 'no access' })
+assert.deepEqual(statusOf(at('reviewing', {}, { card: { stage: { name: 'Needs you' }, step: { text: 'Pick one' } } })),
+  { label: 'Needs you', step: 'Pick one', counters: 'CI 0/3 · FIX 0/3', blocked: null })
+assert.deepEqual(statusOf(T(1, { card: stale })), { label: 'Coding', step: 'Waiting on: operator', counters: null, blocked: null })
+assert.deepEqual(statusOf(T(1)), { label: 'Available', step: null, counters: null, blocked: null })
 
 const chain = [
   F(10, [11, 12, 13, 14]),

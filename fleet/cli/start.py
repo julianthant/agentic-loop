@@ -137,7 +137,7 @@ def pick(c, tier, kind, *, override=None, replacing=None, hosts=None):
     free = [account for account in seatable(configured_usage(c.accounts, c.machine, now=now), c.machine)
             if account.key.host in (hosts or (c.host,))]
     seat = pick_seat(tier, kind, "coder", c.machine["tiers"], free, seats, now=now, limits=c.machine["limits"],
-                     override=override)
+                     override=override, split=c.machine.get("split"))
     if seat.route is None:
         raise Waiting("; ".join(seat.wait_reasons))
     return Seat(seat.account.host, seat.account.account, seat.route, tier)

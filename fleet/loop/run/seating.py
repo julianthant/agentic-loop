@@ -1,7 +1,7 @@
 import secrets
 from pathlib import Path
 
-from fleet.accounts.pick import coder_split, pick_seat
+from fleet.accounts.pick import coder_split, fill_notes, pick_seat
 from fleet.loop.run.actions import (Seat, claimed_seat, off_loop_host, request_key, saved_seat, worker_request,
                                     worker_start_key)
 from fleet.loop.run.custody import restart_request_key
@@ -45,19 +45,22 @@ def dispatch_seat(store, machine, project, action, info, claim, accounts, seats,
     free = [account for account in seatable(accounts, machine)
             if account.key.host in project.hosts and account.key.host in hosts]
     pick = pick_seat(action.tier, info.kind, "coder", machine["tiers"], free, seats, now=now,
-                     limits=machine["limits"], host=host, override=override)
+                     limits=machine["limits"], host=host, override=override, split=machine.get("split"))
     if pick.route is None:
         return "waiting: " + "; ".join(pick.wait_reasons)
     token = secrets.token_hex(6) if action.kind == "start" else ""
     return Seat(pick.account.host, pick.account.account, pick.route, action.tier, token)
 
 
-def coders(action, machine, leases, now, state):
+def coders(action, machine, leases, now, state, accounts=()):
     routes = machine["tiers"].get(action.tier, ())
     if action.kind not in {"start", "restart"} or state != "started" or len({r.split("/")[0] for r in routes}) < 2:
         return ""
     live = [lease for lease in leases if not lease.exited]
-    return "; coders " + ", ".join(f"{agent} {count}" for agent, count in coder_split(routes, live, now))
+    loads = coder_split(routes, live, now, machine.get("split"))
+    filling = fill_notes(routes, accounts, machine.get("limits", {}), now)
+    return "; coders " + ", ".join(f"{agent} {load}" for agent, load in loads) + "".join(
+        f"; filling {note}" for note in filling)
 
 
 def fleet_leases(accounts, database, replacing=None):

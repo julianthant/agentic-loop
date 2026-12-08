@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+from datetime import date
 from functools import cache
 from pathlib import Path
 
@@ -10,6 +11,8 @@ WSL_HOST = "wsl"
 CONFIG_DIR_VARIABLE = "FLEET_CONFIG_DIR"
 DEFAULT_SESSIONS = 4
 DEFAULT_PARK_MINUTES = {"claude": 55, "codex": 23 * 60}
+DEFAULT_SPLIT = {"hard": 2, "top": 2, "normal": 1, "reviewer": 1, "advisor": 1, "orchestrator": 2, "planner": 2}
+UNLEASED_ROLES = ("orchestrator", "planner")
 
 DEFAULT_TIERS = {
     "normal": [
@@ -79,6 +82,21 @@ def _check_sessions(path, key, value):
     )
 
 
+def _read_split(path, table, roles):
+    unleased = table.get("unleased", ["orchestrator"])
+    if not isinstance(unleased, list) or not all(name in UNLEASED_ROLES for name in unleased):
+        raise ConfigError(f"{path}: 'split.unleased' must list orchestrator or planner sessions")
+    weights = {name: value for name, value in table.items() if name != "unleased"}
+    if not all(name in DEFAULT_SPLIT and type(value) is int and value >= 0 for name, value in weights.items()):
+        raise ConfigError(f"{path}: 'split' maps {', '.join(DEFAULT_SPLIT)} to nonnegative integers")
+    weights = DEFAULT_SPLIT | weights
+    base = {}
+    for name in unleased:
+        agent = roles[name].split("/")[0]
+        base[agent] = base.get(agent, 0) + weights[name]
+    return weights | {"base": base}
+
+
 @cache
 def _warn_retired_test_slots(path):
     logging.getLogger(__name__).warning("Ignoring hosts.wsl.test_slots in %s. WSL runs only the full-suite runner.", path)
@@ -90,7 +108,7 @@ def load_machine(environ=os.environ):
         config = read_toml(path)
     except FileNotFoundError:
         config = {}
-    for key in ("tiers", "roles", "accounts", "limits", "loop", "hosts", "seats"):
+    for key in ("tiers", "roles", "accounts", "limits", "loop", "hosts", "seats", "split"):
         if not isinstance(config.get(key, {}), dict):
             raise ConfigError(f"{path}: '{key}' must be a table")
     tiers = {**DEFAULT_TIERS, **config.get("tiers", {})}
@@ -115,6 +133,11 @@ def load_machine(environ=os.environ):
             if not isinstance(override, str):
                 raise ConfigError(f"{path}: '{key}.opus_as' must be a model/effort string")
             check_route(path, f"{key}.opus_as", f"claude/{override}")
+        if "fill_weekly_by" in rule:
+            try:
+                date.fromisoformat(str(rule["fill_weekly_by"]))
+            except ValueError:
+                raise ConfigError(f"{path}: '{key}.fill_weekly_by' must be a YYYY-MM-DD date") from None
         for name in ("stop", "one_session"):
             if name in rule:
                 _check_thresholds(path, f"{key}.{name}", rule[name])
@@ -194,6 +217,7 @@ def load_machine(environ=os.environ):
         "park_minutes": DEFAULT_PARK_MINUTES | parking,
         "hosts": hosts,
         "goal_first": goal_first,
+        "split": _read_split(path, config.get("split", {}), roles),
     }
 
 

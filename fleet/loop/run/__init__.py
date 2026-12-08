@@ -220,7 +220,7 @@ class Loop:
         others = [seat for seat in seats if seat is not lease]
         free = [a for a in seatable(accounts, self.machine) if a.key.host == session.host]
         pick = pick_seat(session.tier, info.kind, "coder", self.machine["tiers"], free, others, now=now,
-                         limits=self.machine["limits"])
+                         limits=self.machine["limits"], split=self.machine.get("split"))
         if pick.route is None:
             return {**record, "state": f"waiting: {reason}; " + "; ".join(pick.wait_reasons)}
         seat = Seat(session.host, pick.account.account, pick.route, session.tier)
@@ -311,7 +311,7 @@ class Loop:
                 fresh_reviews[action.issue] = record, dispatch
                 continue
             state = dispatch()
-            records.append({**record, "state": state + coders(action, self.machine, self._live, now, state)})
+            records.append({**record, "state": state + coders(action, self.machine, self._live, now, state, accounts)})
         reviews.settle_verdicts(self, project, leases, states.values(), pending, fresh_reviews, seats)
         if project.work_dir:
             records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))
@@ -360,7 +360,7 @@ class Loop:
             free_accounts = [account for account in seatable(accounts, self.machine) if account.key.host == host]
             pick = pick_seat(lease.session.tier, info.kind, lease.role, self.machine["tiers"], free_accounts, others,
                              now=now, limits=self.machine["limits"], author_models=excluded or () if lease.role == "reviewer" else (),
-                             excluded_models=excluded or () if lease.role != "reviewer" else ())
+                             excluded_models=excluded or () if lease.role != "reviewer" else (), split=self.machine.get("split"))
         free = pick.route is not None
         state = f"moving: {reason}" if free else f"resting: {reason}; " + "; ".join(pick.wait_reasons)
         if dispatch in self._moves and not free:

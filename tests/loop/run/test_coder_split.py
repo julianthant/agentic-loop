@@ -3,7 +3,7 @@ import unittest
 from fleet.loop.decide import Action
 from fleet.loop.run.seating import coders
 from fleet.store import Lease, LeaseSession
-from fleet.store.accounts import AccountKey, UsageReading
+from fleet.store.accounts import AccountKey, AccountUsage, UsageReading, UsageWindow
 
 from .support import MACHINE, ROUTE, LoopCase, row
 from .test_run import HangingOrca
@@ -70,5 +70,12 @@ class CoderSplitStateTest(unittest.TestCase):
         start = Action("start", 1, "coder", 0, "normal")
         seats = [held(2, ROUTE), held(3, CLAUDE, dispatch="pending", started_at=50)]
         self.assertEqual(coders(start, BALANCED, seats, 50, "started"), "; coders codex 1, claude 1")
+        weighted = BALANCED | {"split": {"normal": 3, "base": {"claude": 2}}}
+        self.assertEqual(coders(start, weighted, seats, 50, "started"), "; coders codex 3, claude 5")
+        behind = AccountUsage(AccountKey("mac", "claude", "private"), True, None,
+                              (UsageWindow("weekly", 10, 4 * 86400),), 50, 50, False, None)
+        filling = BALANCED | {"limits": {"private": {"fill_weekly_by": "1970-01-04"}}}
+        self.assertEqual(coders(start, filling, seats, 50, "started", [behind]),
+                         "; coders codex 1, claude 1; filling claude weekly 10% of 43% pace")
         self.assertEqual(coders(start, MACHINE, seats, 50, "started"), "")
         self.assertEqual(coders(start, BALANCED, seats, 50, "waiting: host down"), "")

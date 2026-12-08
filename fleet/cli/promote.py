@@ -73,7 +73,7 @@ def handoff(args, owner, issue, coder, *, locked=False):
                     if not (p["repository"] == repo and row["issue"] == number and row["role"] == "advisor")]
         pick = pick_seat("hard", ticket_kind(issue.get("body")), "coder", machine["tiers"],
                          seatable(accounts.list_accounts(now=now), machine), occupied, now=now, limits=machine["limits"],
-                         host=coder["session"]["host"])
+                         host=coder["session"]["host"], split=machine.get("split"))
         if pick.route is None:
             print("waiting: no free hard-tier coder seat; " + "; ".join(pick.wait_reasons))
             return 75

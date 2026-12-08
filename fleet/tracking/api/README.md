@@ -33,8 +33,8 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/artifacts?repo=…&number=…&name=…` | Artifact sample for the run ID, optionally only that name: `artifacts`, each with ID, name, size and `expired`, read within 8 seconds |
 | `/api/artifact?repo=…&number=…` | The artifact's zip (`application/zip`, at most 512 MiB, read within 100 seconds) for the artifact ID; 404 for an unknown or expired one and 504 when the read runs out of time |
 | `/api/heads?repo=…` | Branch head sample keyed by branch name |
-| `/api/runner?repo=…&state=1` | Runner reservation and last recorded SHA |
-| `/api/runner?repo=…&sha=…&log=1` | `runs`, the recorded [full-suite runs](../../../docs/rounds.md#full-suite-runner), newest first, optionally only those of a SHA prefix. With `log=1`, the newest match as `run` and its `log` text or `null` |
+| `/api/runner?repo=…&state=1` | Runner reservation, last recorded SHA and, when any exist, open auto-filed issue numbers in `tickets` |
+| `/api/runner?repo=…&sha=…&run=…&log=1` | `runs`, the recorded [full-suite runs](../../../docs/rounds.md#full-suite-runner), newest first, optionally only those of a SHA prefix, or the one named by `run=<run id>`. With `log=1`, the newest match as `run` and its `log` text or `null` |
 | `/api/leases?repo=…` | Lease rows with session (dispatch, terminal, host, account, route, tier), stage, age and restart count. Optionally filter by `number` |
 | `/api/status` | GitHub budgets, next poll time by project and source ages, staleness and errors, and `code` (`started`, `head`, `stale`) with `stale_code: true` when the checkout moved past the commit serve started from. A managed restart includes a `restart` receipt with its target commit, outcome and any startup error |
 | `/api/loop` | Loop check request and latest result, plus `code` and `stale_code` for the commit the loop started from. A launchd-started serve that is stale and idle exits so launchd restarts it |

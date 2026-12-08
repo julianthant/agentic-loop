@@ -1,5 +1,7 @@
+import logging
 import os
 import re
+from functools import cache
 from pathlib import Path
 
 from fleet.config.project import ConfigError, read_toml
@@ -77,6 +79,11 @@ def _check_sessions(path, key, value):
     )
 
 
+@cache
+def _warn_retired_test_slots(path):
+    logging.getLogger(__name__).warning("Ignoring hosts.wsl.test_slots in %s. WSL runs only the full-suite runner.", path)
+
+
 def load_machine(environ=os.environ):
     path = config_dir(environ) / "config.toml"
     try:
@@ -148,9 +155,11 @@ def load_machine(environ=os.environ):
         if name == local_host:
             raise ConfigError(f"{path}: '{key}' is the local host and cannot have a remote mapping")
         if name == WSL_HOST:
-            cap = target.get("test_slots", 0) if isinstance(target, dict) else None
-            if type(cap) is not int or cap < 0:
-                raise ConfigError(f"{path}: '{key}.test_slots' must be a nonnegative integer")
+            if not isinstance(target, dict):
+                raise ConfigError(f"{path}: '{key}' must be a table")
+            if "test_slots" in target:
+                _warn_retired_test_slots(path)
+                del target["test_slots"]
             if "environment" in target and not paired_wsl(target["environment"]):
                 raise ConfigError(f"{path}: '{key}.environment' must name a paired Orca environment")
             continue

@@ -76,5 +76,8 @@ def _check_full_suite(path, config):
     minutes = suite.get("timeout_minutes", 60)
     if type(minutes) is not int or minutes < 1:
         raise ConfigError(f"{path}: 'full_suite.timeout_minutes' must be a positive integer")
+    for key in ("milestone", "parent"):
+        if not isinstance(suite.get(key, ""), str):
+            raise ConfigError(f"{path}: 'full_suite.{key}' must be a str")
     if "wsl" not in config["hosts"]:
         raise ConfigError(f"{path}: 'full_suite' needs 'hosts.wsl.checkout'")

@@ -74,7 +74,7 @@ class LocalHost:
         return _read_receipt(lines[-5000:], "nonce")
 
 
-class FullSuiteTest(TestCase):
+class RunnerFixture(TestCase):
     def setUp(self):
         self.dir = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.go = self.dir / "go"
@@ -100,10 +100,12 @@ class FullSuiteTest(TestCase):
         os.environ["FLEET_API_URL"] = self.url
         client = TrackingClient(self.url)
         client.heads = lambda repo: self.heads
+        client.issues = lambda repo: []
+        self.logs = []
         self.jobs = Jobs()
         self.addCleanup(self.jobs.wait, 5)
         self.host = LocalHost()
-        self.loop = SimpleNamespace(paused=False, jobs=self.jobs, tracking=client, clock=time,
+        self.loop = SimpleNamespace(paused=False, jobs=self.jobs, tracking=client, clock=time, log=self.logs.append,
                                     machine={"hosts": {"wsl": {"environment": "runner"}}})
         self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
         self.project = Project(REPO, self.dir, database, "main", {})
@@ -159,6 +161,7 @@ class FullSuiteTest(TestCase):
             code = main(["runner", *args, "--repo", REPO])
         return code, out.getvalue() + err.getvalue()
 
+class FullSuiteTest(RunnerFixture):
     def test_a_green_head_is_recorded_once_with_its_log(self):
         sha = self.heads["main"]
         run = self.run_until(1)
@@ -174,6 +177,13 @@ class FullSuiteTest(TestCase):
         code, text = self.cli("errors")
         self.assertEqual(code, 0)
         self.assertEqual(text, f"full suite {sha[:7]}: fail, 1 red\n\ntests/b\n  b is broken\n")
+
+    def test_a_confirmed_red_run_reaches_bug_filing(self):
+        self.commit("red")
+        self.run_until(1)
+        self.check()
+        self.assertEqual(len(self.logs), 1)
+        self.assertIn("'Milestone:' is empty", self.logs[0])
 
     def test_another_exit_code_is_not_run(self):
         self.commit("boom")

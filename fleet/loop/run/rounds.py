@@ -108,9 +108,12 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             else:
                 planned.append(Action(RESUME, issue, "coder", 0, state.tier))
                 continue
-        if state.state == "ci_pending" or state.state in landing.LANDING_STATES and not reason:
+        gate_hold = bool(reason and reason.startswith(landing.GATE_PENDING))
+        if state.state == "ci_pending" or state.state in landing.LANDING_STATES and (not reason or gate_hold):
             if state.state == "ci_pending" or not ticket.open_blockers:
                 pending.append(state)
+            if gate_hold:
+                condition = "landing-gate"
         elif state.state in ("ci_failed", "landing_retry") and not reason:
             landing_retry = state.state == "landing_retry"
             if state.ci_rounds >= ROUND_LIMIT:

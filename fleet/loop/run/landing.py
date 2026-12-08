@@ -1,5 +1,3 @@
-"""Land a reviewed head after its worker hands custody to the loop."""
-
 import re
 from pathlib import Path
 
@@ -7,7 +5,7 @@ from fleet.config.project import load_project
 from fleet.finish import merged
 from fleet.github.landing import LandingGit, LandingPulls
 from fleet.loop.decide import held_or_nonwork
-from fleet.loop.escalation import RED, timestamp
+from fleet.loop.escalation import RED, timestamp, trusted
 from fleet.loop.run import parking, rounds
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
@@ -19,6 +17,45 @@ from fleet.store import open_project
 from fleet.store.tickets import moved
 
 LANDING_STATES = frozenset({"push", "landing", "landing_check"})
+GATE_PENDING = "gate pending: "
+
+
+def gate_pending(gate, comments, head):
+    if not gate:
+        return None
+    name = re.escape(gate).replace(r"\ ", "[ -]")
+    gate_label = rf"(?:{name} )?gate"
+    target = r"(?:[\w-]+ head |head |commit )?([0-9a-f]{7,40})"
+    ending = r"(?: \([^()]*\))?(?:\.|:?$)"
+    clear = re.compile(
+        rf"(?:the )?{gate_label} cleared(?: (?:for|at|on)|:)? {target}"
+        rf"(?:(?: and|[.;,]) carries to {target})?{ending}",
+        re.IGNORECASE,
+    )
+    carry = re.compile(rf"(?:the )?cleared {gate_label} carries to {target}{ending}", re.IGNORECASE)
+    saw_clearance = False
+    for comment in trusted(comments):
+        if not comment["body"].startswith("Ruling:"):
+            continue
+        lines = comment["body"].removeprefix("Ruling:").replace("**", "").replace("`", "").splitlines()
+        for line in lines:
+            line = line.strip()
+            match = clear.match(line)
+            if match:
+                saw_clearance = True
+            elif saw_clearance:
+                match = carry.match(line)
+            if match and any(sha and head.startswith(sha.lower()) for sha in match.groups()):
+                return None
+    return f"{GATE_PENDING}{gate} (head {head[:10]})"
+
+
+def update_gate(store, state, row, gate):
+    reason = gate_pending(gate, row.get("comments") or [], state.head_sha)
+    if reason == state.blocked:
+        return state
+    store.hold_round(state, reason, replace=state.blocked)
+    return store.ticket_round(*state.key)
 
 
 def advance(loop, project, state):
@@ -40,11 +77,14 @@ def advance(loop, project, state):
         if observed is None:
             raise TrackingError(f"no fresh head for {state.branch}")
         if observed != state.head_sha and not (state.state == "landing" and observed == state.reviewed_sha):
-            store.hold_round(state, moved(state, observed))
+            store.hold_round(state, moved(state, observed), replace=state.blocked)
             return
         git = LandingGit(orca, state.worktree, state.branch, project.base_branch)
         pulls = LandingPulls(repo, state.branch, project.base_branch)
         if state.state == "push":
+            state = update_gate(store, state, row, info.gate)
+            if state.blocked:
+                return
             base = state.landing_base if state.reviewed_sha == state.head_sha else None
             if base is None:
                 base = base_head(project)
@@ -62,7 +102,7 @@ def advance(loop, project, state):
             carried = git.equivalent(state.reviewed_sha, state.landing_base, state.head_sha, allowed)
             store.settle_landing(state, "landing" if carried else "ci_pending")
         else:
-            check_landing(loop, project, state, store, git, pulls, observed, info.title)
+            check_landing(loop, project, state, store, git, pulls, observed, row, info)
 
 
 def finish_merged(loop, project, state, store, row):
@@ -76,7 +116,8 @@ def finish_merged(loop, project, state, store, row):
         head, base = pull.get("head") or {}, pull.get("base") or {}
         if ((head.get("ref"), head.get("sha"), base.get("ref")) != (state.branch, state.head_sha, project.base_branch)
                 or ((head.get("repo") or {}).get("full_name") or "").casefold() != repo.casefold()):
-            store.hold_round(state, "A recorded PR merged on a different head or base. Inspect before cleaning up.")
+            store.hold_round(state, "A recorded PR merged on a different head or base. Inspect before cleaning up.",
+                             replace=state.blocked)
         else:
             finish_closed(project, row, pull, loop.tracking, loop.orcas, loop._down(), set(project.hosts), loop.log,
                           owned=True, owned_worktrees=True)
@@ -100,7 +141,7 @@ def base_head(project):
     return head
 
 
-def check_landing(loop, project, state, store, git, pulls, observed, title):
+def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     repo, issue = state.key
     pull = pulls.find()
     if observed != state.head_sha:
@@ -108,7 +149,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, title):
             pulls.draft(pull)
         git.push(observed, state.head_sha)
     if pull is None:
-        number = pulls.create(title, issue)
+        number = pulls.create(info.title, issue)
         store.record_owned(issue, "pr", "", str(number))
         return
     number = pull["number"]
@@ -117,6 +158,10 @@ def check_landing(loop, project, state, store, git, pulls, observed, title):
         return
     if pull["autoMergeRequest"]:
         return
+    state = update_gate(store, state, row, info.gate)
+    if state.blocked:
+        pulls.draft(pull)
+        pull = {**pull, "isDraft": True}
     workflow = loop.tracking.task_workflow(repo)
     sample = latest_landing_run(loop.tracking, state, workflow)
     if not sample or sample.get("status") != "completed":
@@ -155,6 +200,8 @@ def check_landing(loop, project, state, store, git, pulls, observed, title):
                 return
             if pending:
                 return
+            if state.blocked:
+                return
             if admitted:
                 body = current["body"]
                 if not re.search(rf"(?mi)^closes #{issue}\b", body):
@@ -167,7 +214,11 @@ def check_landing(loop, project, state, store, git, pulls, observed, title):
                 body = f"Closes #{issue}\n\n{pull_body(loop, project, state, body_path).strip()}"
             if sample != latest_landing_run(loop.tracking, state, workflow):
                 return
-            pulls.enable(current, state.head_sha, body)
+            fresh = loop.tracking.fresh_issue(repo, issue)
+            ticket, info = read_ticket(fresh, loop.machine["tiers"])
+            if (ticket.open and not held_or_nonwork(ticket) and not ticket.open_blockers and info.branch == state.branch
+                    and not update_gate(store, state, fresh, info.gate).blocked):
+                pulls.enable(current, state.head_sha, body)
     else:
         pulls.draft(pull)
         store.settle_landing(state, "landing", blocked=f"Landing CI ended with {conclusion or 'no conclusion'}.")

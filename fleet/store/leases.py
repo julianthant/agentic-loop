@@ -6,7 +6,6 @@ from functools import cached_property
 from fleet.config.machine import load_machine
 
 from . import events
-from .activity import lease_occupied
 from .columns import known
 from .lease_rows import AccountAgentMismatch, Lease, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch
 from .questions import QuestionLeases
@@ -325,40 +324,8 @@ class ProjectStore(QuestionLeases, TicketRounds):
                 self._write_event(issue, role, LeaseSession(**known(LeaseSession, gone[0])), log)
             return bool(gone)
 
-    def expire_test_slots(self, cutoff):
-        now = self._clock()
-        with self._transaction():
-            self._connection.execute("BEGIN IMMEDIATE")
-            rows = self._connection.execute("""SELECT leases.issue, updated_at, harness FROM leases
-                JOIN test_slots USING (issue) WHERE role = 'coder'""").fetchall()
-            expired = [(row["issue"],) for row in rows if not lease_occupied(
-                json.loads(row["harness"] or "null"), row["updated_at"], now, now - cutoff)]
-            self._connection.executemany("DELETE FROM test_slots WHERE issue = ?", expired)
-
-    def list_test_slots(self):
-        return [dict(row) for row in self._connection.execute(
-            """SELECT repository, leases.issue, taken_at FROM test_slots
-            JOIN leases ON leases.issue = test_slots.issue AND role = 'coder'
-            ORDER BY taken_at, leases.issue"""
-        )]
-
-    def change_test_slot(self, issue, *, action, owner, capacity, cutoff):
-        with self.owned_lease(issue, "coder", **owner):
-            if action == "release":
-                self._connection.execute("DELETE FROM test_slots WHERE issue = ?", (issue,))
-                return True
-            lease = self._connection.execute(
-                "SELECT updated_at, harness FROM leases WHERE issue = ? AND role = 'coder'", (issue,)
-            ).fetchone()
-            now = self._clock()
-            if not lease_occupied(json.loads(lease["harness"] or "null"), lease["updated_at"], now, now - cutoff):
-                raise SessionMismatch("The coder lease has expired.")
-            existing = self._connection.execute("SELECT 1 FROM test_slots WHERE issue = ?", (issue,)).fetchone()
-            if capacity:
-                self._connection.execute(
-                    "INSERT OR IGNORE INTO test_slots (issue, taken_at) VALUES (?, ?)", (issue, self._clock())
-                )
-            return capacity or existing is not None
+    def expire_test_slots(self, _cutoff):
+        pass
 
     def list_leases(self):
         rows = self._connection.execute(

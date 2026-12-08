@@ -1,14 +1,16 @@
-"""Create and remove the detached checkout used by an advisor."""
-
+import json
+from os import environ
 from pathlib import Path
 
-from fleet.orca.adapter import TERMINAL_GONE, OrcaError, run_command
+from fleet.orca.failure import TERMINAL_GONE, OrcaError
 from fleet.store import open_project
 
 ADVISOR_MARKER = ".fleet-advisor"
 
 
 def git(path, *args):
+    from fleet.orca.adapter import run_command
+
     code, output = run_command(["git", "-C", str(path), *args], 60)
     if code:
         raise OrcaError(f"git {args[0]} failed for the advisor checkout (exit {code})")
@@ -46,3 +48,16 @@ def remove_checkout(path):
     if not (path / ADVISOR_MARKER).is_file() or not (path / ".git").is_file():
         raise OrcaError("refusing to remove a checkout that is not marked for this advisor")
     git(path, "worktree", "remove", "--force", str(path))
+
+
+def service_environment():
+    routing = {"ORCA_CLI_COMMAND", "ORCA_USER_DATA_PATH"}
+    return {key: value for key, value in environ.items() if not key.startswith("ORCA_") or key in routing}
+
+
+def mail_message(receipt, to):
+    if message := receipt.get("messageId"):
+        return message
+    error = OrcaError(f"send to {to} left no message: {receipt.get('next') or json.dumps(receipt)}")
+    error.receipt = receipt
+    raise error

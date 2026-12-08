@@ -1,4 +1,5 @@
 import re
+from urllib.parse import quote
 
 from fleet.github.client import CARD_FIELD, GitHubError
 
@@ -25,6 +26,44 @@ mutation AddCard($project: ID!, $issue: ID!) {
 READ_CARDS = """
 query Cards($issue: ID!) {
   node(id: $issue) { ... on Issue { projectItems(first: 50) { nodes { id project { id } } } } }
+}
+"""
+FILED_ISSUES = """
+query FiledIssues($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issues(first: 100, after: $after) {
+      nodes {
+        number state body viewerDidAuthor labels(first: 100) { nodes { name } }
+        timelineItems(last: 100, itemTypes: [UNLABELED_EVENT]) {
+          nodes { ... on UnlabeledEvent { label { name } } }
+          pageInfo { hasPreviousPage startCursor }
+        }
+      }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}
+"""
+UNLABELLED = """
+query Unlabelled($owner: String!, $name: String!, $number: Int!, $before: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      timelineItems(last: 100, before: $before, itemTypes: [UNLABELED_EVENT]) {
+        nodes { ... on UnlabeledEvent { label { name } } }
+        pageInfo { hasPreviousPage startCursor }
+      }
+    }
+  }
+}
+"""
+RECEIPT = """
+query Receipt($owner: String!, $name: String!, $number: Int!, $before: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      state body viewerDidAuthor labels(first: 100) { nodes { name } }
+      comments(last: 100, before: $before) { nodes { body viewerDidAuthor } pageInfo { hasPreviousPage startCursor } }
+    }
+  }
 }
 """
 ADD_BLOCKED_BY = """
@@ -103,16 +142,43 @@ def milestone_number(rows, title):
     return numbers[0]
 
 
-def publish(github, repo, board, *, title, body, milestone, parent=None, blockers=(), resume=None):
+def parse(text):
+    head, _, body = text.lstrip().partition("\n")
+    if not head.startswith("# ") or not head[2:].strip():
+        raise TicketRefused("the body file must start with a '# <title>' line")
+    return head[2:].strip(), body.strip() + "\n", ticket_lines(body)
+
+
+def create_ticket(github, text, project, milestones, *, resume=None, issue_type="Task", labels=(),
+                  keep_status=False, milestone_title=None):
+    title, body, lines = parse(text)
+    check_branch(lines["Branch"])
+    repo, board = project()
+    refs = ticket_refs(lines, repo)
+    return publish(github, repo, board, title=title, body=body,
+                   milestone=milestone_number(milestones(repo), milestone_title or lines["Milestone"]),
+                   parent=refs.get("Parent", [None])[0], blockers=refs.get("Blocked by", ()),
+                   resume=resume, issue_type=issue_type, labels=labels, keep_status=keep_status)
+
+
+def publish(github, repo, board, *, title, body, milestone, parent=None, blockers=(), resume=None,
+            issue_type="Task", labels=(), keep_status=False):
     project, ids, issue = _resolve(github, repo, board, [parent, *blockers] if parent else list(blockers), resume)
     done = []
     try:
+        landed = None
         if issue is None:
-            created = github.rest("POST", f"repos/{repo}/issues",
-                                  {"title": title, "body": body, "milestone": milestone, "type": "Task"})
+            for name in labels:
+                _ensure_label(github, repo, name)
+            fields = {"title": title, "body": body, "milestone": milestone, "type": issue_type}
+            created = github.rest("POST", f"repos/{repo}/issues", fields | ({"labels": list(labels)} if labels else {}))
             issue = {"id": created["node_id"], "number": created["number"], "url": created["html_url"],
                      "parent": None, "projectItems": {"nodes": []}, "blockedBy": {"nodes": []}}
             done.append("issue")
+            landed = created.get("labels") or []
+        if labels:
+            _land_labels(github, repo, issue["number"], landed, labels)
+            done.append("label")
         if parent and (issue["parent"] or {}).get("id") != ids[parent]:
             github.graphql(ADD_SUB_ISSUE, {"parent": ids[parent], "child": issue["id"]})
             done.append("parent")
@@ -120,7 +186,10 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
         if item is None:
             item = _add_card(github, project, issue["id"])
             done.append("card")
-        github.set_card_field(item, "status", "Todo")
+        if keep_status:
+            _set_missing_status(github, project, item)
+        else:
+            github.set_card_field(item, "status", "Todo")
         done.append("status")
         for ref in _missing_blockers(issue, blockers, ids):
             github.graphql(ADD_BLOCKED_BY, {"issue": issue["id"], "blocker": ids[ref]})
@@ -128,6 +197,74 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
     except (RuntimeError, KeyError, TypeError, ValueError) as error:
         raise TicketFailed(str(error) or type(error).__name__, issue, done) from error
     return {"number": issue["number"], "url": issue["url"]}
+
+
+def _earlier(timeline):
+    info = timeline["pageInfo"]
+    return info["startCursor"] if info["hasPreviousPage"] else None
+
+
+def was_unlabelled(github, repo, row, label):
+    if label in row["unlabelled"]:
+        return True
+    owner, name = repo.split("/")
+    before = row["unlabelled_before"]
+    while before is not None:
+        timeline = github.graphql(UNLABELLED, {"owner": owner, "name": name, "number": row["number"],
+                                               "before": before})["repository"]["issue"]["timelineItems"]
+        if any(event["label"]["name"] == label for event in timeline["nodes"]):
+            return True
+        before = _earlier(timeline)
+    return False
+
+
+def filed_issues(github, repo):
+    owner, name = repo.split("/")
+    rows, after = [], None
+    while True:
+        page = github.graphql(FILED_ISSUES, {"owner": owner, "name": name, "after": after})["repository"]["issues"]
+        rows += [node | {"labels": node["labels"]["nodes"],
+                         "unlabelled": {event["label"]["name"] for event in node["timelineItems"]["nodes"]},
+                         "unlabelled_before": _earlier(node["timelineItems"])}
+                 for node in page["nodes"]]
+        if not page["pageInfo"]["hasNextPage"]:
+            return rows
+        after = page["pageInfo"]["endCursor"]
+
+
+def issue_receipt(github, repo, number, marker=None):
+    owner, name = repo.split("/")
+    before = None
+    while True:
+        variables = {"owner": owner, "name": name, "number": number, "before": before}
+        issue = github.graphql(RECEIPT, variables)["repository"]["issue"]
+        comments = issue["comments"]
+        posted = marker is not None and any(
+            node["viewerDidAuthor"] and (node["body"] or "").rstrip().endswith(marker) for node in comments["nodes"])
+        if marker is None or posted or not comments["pageInfo"]["hasPreviousPage"]:
+            return {"open": issue["state"] == "OPEN", "posted": posted,
+                    "body": issue["body"] or "", "authored": issue["viewerDidAuthor"],
+                    "labels": {label["name"] for label in issue["labels"]["nodes"]}}
+        before = comments["pageInfo"]["startCursor"]
+
+
+def _ensure_label(github, repo, name):
+    try:
+        github.rest("GET", f"repos/{repo}/labels/{quote(name)}")
+    except GitHubError:
+        github.rest("POST", f"repos/{repo}/labels", {"name": name, "color": "d73a4a"})
+
+
+def _land_labels(github, repo, number, landed, labels):
+    path = f"repos/{repo}/issues/{number}"
+    if landed is None:
+        landed = github.rest("GET", path).get("labels") or []
+    names = {label["name"] for label in landed}
+    if names >= set(labels):
+        return
+    reply = github.rest("PATCH", path, {"labels": sorted(names | set(labels))})
+    if not {label["name"] for label in reply.get("labels") or []} >= set(labels):
+        raise GitHubError(f"GitHub did not keep the label on #{number}")
 
 
 def add_existing_ticket(github, repo, board, number, milestone, refs, save_attempt):
@@ -164,10 +301,14 @@ def resume_existing_ticket(github, repo, board, number, attempt, save_attempt):
 def _finish_admission(github, attempt, item, save_attempt):
     if "item" not in attempt:
         save_attempt(attempt | {"item": item})
+    _set_missing_status(github, attempt["project"], item)
+
+
+def _set_missing_status(github, project, item):
     card = github.graphql(CARD_FIELD, {"item": item, "field": "Status"})["node"]
     if card is None:
         raise GitHubError("GitHub did not return the admission card")
-    if (card["id"] == item and card["project"]["id"] == attempt["project"]
+    if (card["id"] == item and card["project"]["id"] == project
             and not card["isArchived"] and card["current"] is None):
         github.set_card_field(item, "status", "Todo")
 

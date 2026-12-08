@@ -14,6 +14,8 @@ def add_parser(verbs):
         command = commands.add_parser(name, help=text)
         command.add_argument("--sha", help="commit tested (default: the last recorded run)")
         command.add_argument("--repo", default=os.environ.get("FLEET_REPO"), help="owner/name (default: FLEET_REPO)")
+        if name == "log":
+            command.add_argument("--run", help="run ID, for one run of a commit tested more than once")
         command.set_defaults(run_runner=lambda args, action=action: run(args, action))
 
 
@@ -21,7 +23,8 @@ def run(args, action):
     if not args.repo:
         return fail("needs --repo or FLEET_REPO")
     try:
-        return action(args, {"repo": args.repo} | ({"sha": args.sha} if args.sha else {}))
+        chosen = {key: value for key in ("sha", "run") if (value := getattr(args, key, None))}
+        return action(args, {"repo": args.repo} | chosen)
     except TrackingError as error:
         return fail(str(error))
 

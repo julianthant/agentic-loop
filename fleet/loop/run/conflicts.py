@@ -36,3 +36,21 @@ def route_conflict(loop, project, state):
 
 def conflict_round(state):
     return state.source == "ci" and (state.notes or "").startswith(CONFLICT_NOTES)
+
+
+def receipt_account(allowed, observed):
+    if not observed or observed != allowed:
+        return None
+    return observed
+
+
+def goal_coder(receipt):
+    if not isinstance(receipt, dict) or receipt.get("state") == "absent":
+        return None
+    outcome = receipt.get("outcome") if isinstance(receipt.get("outcome"), dict) else {}
+    handle = outcome.get("handle") if outcome.get("kind") == "terminal" else None
+    prompt = receipt.get("prompt") if isinstance(receipt.get("prompt"), dict) else {}
+    if not handle or prompt.get("outcome") != "handed-to-terminal":
+        return None
+    return {"terminal": handle, "pane": outcome.get("paneKey"), "account": receipt.get("accountId"),
+            "execution_host": outcome.get("executionHostId")}

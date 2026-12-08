@@ -1,16 +1,19 @@
-"""Names for sessions started with agent launch, which Orca runs outside any Run and gives no Dispatch."""
-
+import json
+import re
+import subprocess
+from os import environ
+from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
 from fleet.orca.failure import TERMINAL_GONE, OrcaError
 
+_OPERATION = re.compile(r"^\d{13}-[0-9a-f]{32}$")
+
 LAUNCH_PREFIX = "launch-"
-# Outcomes after which a launch may have started an agent: a retry must replay its operation id, never take a new one.
 UNKNOWN_LAUNCH = {None, "agent_session_operation_unknown", "agent_session_operation_conflict", "runtime_timeout"}
 
 
 def launch_dispatch(request):
-    """The lease identity of a launched session, made from its start's request key."""
     return LAUNCH_PREFIX + str(uuid5(NAMESPACE_URL, request))
 
 
@@ -19,15 +22,10 @@ def launched(dispatch):
 
 
 def launch_operation(request, now_ms):
-    """Orca's agent launch operation id: the first attempt's epoch milliseconds, then 32 hex digits from the key."""
     return f"{now_ms:013d}-{uuid5(NAMESPACE_URL, request).hex}"
 
 
 def launch_agent(orca, worktree, agent, model, effort, brief, request, operation, host=None, note_host=None):
-    """Start agent with agent launch and shape the receipt like worker-start's; operation replays a launch made.
-
-    host is the launch's execution host saved by an earlier attempt; note_host saves one found before a close.
-    """
     try:
         result = orca.call("agent", "launch", "--agent", agent, "--worktree", f"path:{worktree}",
                            "--model", model, *(("--effort", effort) if effort else ()), "--surface", "terminal",
@@ -39,10 +37,7 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
     handle = outcome.get("handle") if outcome.get("kind") == "terminal" else None
     delivered = (result.get("prompt") or {}).get("outcome")
     if handle and delivered != "handed-to-terminal":
-        # Orca replays a stored prompt outcome without sending it again, so only a stopped terminal frees a new launch.
         problem = f"agent launch opened {handle} but its /goal prompt was {delivered or 'not reported'}"
-        # Absence proves a stop only on the launch's own execution host. Orca's receipt may not name it, so it is
-        # read from the live terminal and saved before the close, for a replay that finds the terminal gone.
         host = outcome.get("executionHostId") or host or listed_host(orca, worktree, handle)
         if host and note_host is not None:
             note_host(host)
@@ -57,7 +52,6 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
 
 
 def listed_host(orca, worktree, handle):
-    """The execution host Orca's terminal list gives for handle, or None when it cannot say."""
     try:
         listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
     except OrcaError:
@@ -67,18 +61,12 @@ def listed_host(orca, worktree, handle):
 
 
 def stopped(orca, worktree, handle, pane, host):
-    """Close the terminal; it is stopped once a close confirms its process, or Orca's list proves it gone.
-
-    A close can report a process it could not confirm stopped, and a handle can go stale while its pane lives on
-    under another, so a gone handle alone proves nothing. Absence counts only for a known pane on a host the list
-    covers; a pane listed under a new handle must be closed through that one.
-    """
     try:
         orca.call("terminal", "close", "--terminal", handle)
         return True
     except OrcaError as error:
         if error.code not in TERMINAL_GONE:
-            return False  # live, unverifiable, or no answer
+            return False
     if not pane:
         return False
     listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
@@ -99,3 +87,46 @@ def absent(orca, worktree, handle, pane, host):
 
 def covered(listing, host):
     return bool(host) and not listing.get("truncated") and host in ((listing.get("hostScope") or {}).get("hostIds") or ())
+
+
+def receipt_from_operation(row):
+    outcome = row.get("outcome") if isinstance(row, dict) else None
+    launch = outcome.get("launch") if isinstance(outcome, dict) else None
+    if not isinstance(launch, dict) or outcome.get("status") != "succeeded":
+        return {"state": "absent"}
+    terminal = launch.get("outcome") if isinstance(launch.get("outcome"), dict) else {}
+    return {"accountId": launch.get("accountId"), "outcome": terminal,
+            "prompt": launch.get("prompt") if isinstance(launch.get("prompt"), dict) else {}}
+
+
+def operation_database():
+    root = environ.get("ORCA_USER_DATA_PATH")
+    if not root:
+        home = Path.home()
+        for candidate in (home / "Library" / "Application Support" / "orca", home / ".local" / "share" / "orca"):
+            if candidate.is_dir():
+                root = str(candidate)
+                break
+    if not root:
+        return None
+    return Path(root) / "agent-session-domain.db"
+
+
+def read_stored_launch(operation):
+    if not _OPERATION.fullmatch(operation or ""):
+        return {"state": "absent"}
+    path = operation_database()
+    if path is None or not path.is_file():
+        return {"state": "absent"}
+    script = ("PRAGMA query_only=ON; SELECT row_json FROM agent_session_operations "
+              f"WHERE operation_id = '{operation}';")
+    try:
+        result = subprocess.run(["sqlite3", str(path), script], capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"state": "absent"}
+    if result.returncode != 0 or not result.stdout.strip():
+        return {"state": "absent"}
+    try:
+        return receipt_from_operation(json.loads(result.stdout))
+    except ValueError:
+        return {"state": "absent"}

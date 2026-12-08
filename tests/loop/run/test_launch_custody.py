@@ -1,9 +1,13 @@
+import unittest
 from unittest.mock import patch
+
+from pathlib import Path
 
 from fleet.loop.run import rounds
 from fleet.loop.run.custody import saved_intent
 from fleet.orca.adapter import retry_id
 from fleet.orca.failure import discovery_retry
+from fleet.orca.launch import launch_dispatch, receipt_from_operation
 from fleet.store import open_project
 
 from .test_landing import LandingCase
@@ -61,15 +65,50 @@ class RecoveredLaunchTest(LandingCase):
     def test_a_goal_first_stop_before_submission_launches_nothing_when_the_pull_request_closes(self):
         self.assert_goal_first_stays_reserved(lambda _request, _operation: None)
 
-    def test_a_lost_goal_first_acceptance_stays_reserved_when_the_pull_request_closes(self):
+    def test_a_lost_goal_first_acceptance_binds_the_run_before_the_brief(self):
         def plant(_request, operation):
             self.orcas["mac"].launch_receipts[operation] = {
                 "accountId": "acct-mac",
-                "outcome": {"kind": "terminal", "handle": "term_accepted", "paneKey": "pane_accepted"},
+                "outcome": {"kind": "terminal", "handle": "term_goal", "paneKey": "pane_goal"},
                 "prompt": {"outcome": "handed-to-terminal"},
             }
 
-        self.assert_goal_first_stays_reserved(plant)
+        self.queue_conflict()
+        self.loop.machine = {**self.loop.machine, "goal_first": ["codex"]}
+        started = len(self.starts())
+        bound = self.brief_after_binding()
+        seen = self.lose(plant)
+        brief = saved_intent(self.accounts, seen["request"])["brief"]
+        dispatch = launch_dispatch(seen["request"])
+        self.pr = None
+        self.check()
+        self.check()
+        self.assertEqual(self.calls("agent", "launch"), [])
+        self.assertEqual(len(self.starts()), started)
+        [lease] = self.leases()
+        self.assertEqual((lease.session.dispatch, lease.session.terminal, lease.session.account),
+                         (dispatch, "term_goal", "acct-mac"))
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("coding", 2))
+        [(environment, text)] = bound
+        self.assertEqual(environment["values"], {
+            "FLEET_REPO": self.project.repository, "FLEET_ISSUE": "1", "FLEET_ROLE": "coder",
+            "FLEET_PROJECT": str(self.project.database.parent.parent),
+            "FLEET_DB": str(self.project.database),
+            "FLEET_DISPATCH_ID": dispatch, "FLEET_RUN": "run_fleet",
+        })
+        self.assertEqual(text, brief)
+
+    def brief_after_binding(self):
+        seen = []
+        orca = self.orcas["mac"]
+        send = orca.send_text
+
+        def wrapped(terminal, text):
+            seen.append((self.accounts.read_worker_environment(terminal), text))
+            return send(terminal, text)
+
+        orca.send_text = wrapped
+        return seen
 
     def change_the_ticket_during_recovery(self, *, stop_fails):
         self.queue_conflict()
@@ -116,6 +155,7 @@ class RecoveredLaunchTest(LandingCase):
         self.orcas["mac"].terminal_replies.append((0, self.progress.read_text(encoding="utf-8")))
         seen = self.lose(plant)
         self.assertFalse(any(name == "bind_worker_environment" for name, _ in self.orcas["mac"].calls))
+        self.orcas["mac"].terminal_replies.append((0, self.progress.read_text(encoding="utf-8")))
         self.pr["baseRefName"] = "wrong-base"
         self.check()
         self.check()
@@ -129,10 +169,56 @@ class RecoveredLaunchTest(LandingCase):
         self.assertEqual([fields for name, fields in self.orcas["mac"].calls if name == "bind_worker_environment"], [{
             "terminal": "term_recovered", "values": {
                 "FLEET_REPO": self.project.repository, "FLEET_ISSUE": "1", "FLEET_ROLE": "coder",
-                "FLEET_PROJECT": str(self.worktree), "FLEET_DB": "", "FLEET_API_URL": self.tracking.url,
+                "FLEET_PROJECT": str(Path(self.worktree).resolve()), "FLEET_DB": "", "FLEET_API_URL": self.tracking.url,
                 "FLEET_DISPATCH_ID": "ctx_recovered",
             },
         }])
+        names = [name for name, _ in self.orcas["mac"].calls]
+        self.assertLess(names.index("bind_worker_environment"), names.index("send_text"))
+
+    def test_a_lost_local_acceptance_stores_the_binding_before_the_brief(self):
+        self.queue_conflict()
+        started = len(self.starts())
+
+        def plant(request, _operation):
+            self.store_worker_receipt(retry_id(request), "ctx_local", "term_local")
+
+        bound = self.brief_after_binding()
+        self.lose(plant)
+        self.pr = None
+        self.check()
+        self.assertEqual(len(self.starts()), started)
+        [lease] = self.leases()
+        self.assertEqual((lease.session.dispatch, lease.session.terminal), ("ctx_local", "term_local"))
+        [(environment, text)] = bound
+        self.assertEqual(environment["values"], {
+            "FLEET_REPO": self.project.repository, "FLEET_ISSUE": "1", "FLEET_ROLE": "coder",
+            "FLEET_PROJECT": str(self.project.database.parent.parent),
+            "FLEET_DB": str(self.project.database), "FLEET_DISPATCH_ID": "ctx_local",
+        })
+        self.assertIn("Merge base ", text)
+        self.assertNotIn("FLEET_RUN", environment["values"])
+
+    def test_a_recovered_lease_stores_the_receipt_account_when_it_is_the_allowed_orca_account(self):
+        accounts = self.loop.machine["accounts"]
+        self.loop.machine = {**self.loop.machine, "accounts": {
+            **accounts, **{name: {**row, "orca_id": "orca-used"}
+                           for name, row in accounts.items()
+                           if isinstance(row, dict) and row.get("agent") == "codex" and "mac" in row.get("hosts", ())},
+        }}
+        self.queue_conflict()
+
+        def plant(request, _operation):
+            self.store_worker_receipt(retry_id(request), "ctx_receipt", "term_receipt", account="orca-used")
+
+        seen = self.lose(plant)
+        reserved = saved_intent(self.accounts, seen["request"])["account"]
+        self.pr = None
+        self.check()
+        [lease] = self.leases()
+        self.assertNotEqual(reserved, "orca-used")
+        self.assertEqual((lease.session.account, lease.session.dispatch, lease.session.terminal),
+                         ("orca-used", "ctx_receipt", "term_receipt"))
 
     def store_worker_receipt(self, request, dispatch, terminal, *, account="acct-mac", host=None, **outcome):
         self.orcas["mac"].request_receipts[(host, request)] = {
@@ -171,6 +257,22 @@ class RecoveredLaunchTest(LandingCase):
         def plant(request, _operation):
             self.store_worker_receipt(retry_id(request), "ctx_unobserved", "term_unobserved",
                                       state="outcome_unknown", turnStart="unobserved")
+
+        self.lose(plant)
+        self.pr = None
+        self.check()
+        self.assertEqual((len(self.starts()), self.leases(), self.ticket().state), (started, [], "ci_failed"))
+        self.assertIsNotNone(saved_intent(self.accounts, rounds.request_key(self.ticket())))
+
+    def test_a_stopped_original_stays_unleased_when_the_discovery_retry_is_not_accepted(self):
+        self.queue_conflict()
+        started = len(self.starts())
+
+        def plant(request, _operation):
+            original = retry_id(request)
+            self.store_worker_receipt(original, "ctx_stopped", "term_stopped",
+                                      state="outcome_unknown", turnStart="unobserved")
+            self.store_worker_receipt(discovery_retry(original), "ctx_retry", "term_retry", state="starting")
 
         self.lose(plant)
         self.pr = None
@@ -240,3 +342,21 @@ class RecoveredLaunchTest(LandingCase):
         self.assertEqual(self.leases(), [])
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_pending", 2))
         self.assertIsNone(saved_intent(self.accounts, rounds.request_key(self.ticket())))
+
+
+class StoredLaunchReceiptTest(unittest.TestCase):
+    def test_a_succeeded_operation_row_is_the_launch_receipt(self):
+        self.assertEqual(receipt_from_operation({
+            "outcome": {"status": "succeeded", "launch": {
+                "accountId": "orca-used",
+                "outcome": {"kind": "terminal", "handle": "term_goal", "paneKey": "pane_goal"},
+                "prompt": {"outcome": "handed-to-terminal"},
+            }},
+        }), {
+            "accountId": "orca-used",
+            "outcome": {"kind": "terminal", "handle": "term_goal", "paneKey": "pane_goal"},
+            "prompt": {"outcome": "handed-to-terminal"},
+        })
+
+    def test_an_unsucceeded_operation_row_is_absent(self):
+        self.assertEqual(receipt_from_operation({"outcome": {"status": "failed"}}), {"state": "absent"})

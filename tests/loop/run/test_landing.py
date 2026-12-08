@@ -53,14 +53,24 @@ class LandingCase(ReviewCase):
     def remote_sha(self, branch=BRANCH):
         return self.command("rev-parse", f"refs/heads/{branch}", path=self.remote)
 
-    def approve(self):
+    def review_push(self):
         self.push(self.reviewed)
         self.runs(run(self.reviewed, conclusion="success"))
         for _ in range(3):
             self.check()
         self.assertTrue(self.verdict("PUSH", self.reviewed)["accepted"])
-        for _ in range(4):
+        self.check()
+        self.assertEqual((self.ticket().state, self.leases()), ("push", []))
+
+    def approve(self):
+        self.review_push()
+        for _ in range(3):
             self.check()
+
+    def draft(self, merge_state):
+        self.pr = {"number": 16, "id": "PR_16", "isDraft": True, "body": "Existing draft",
+                   "headRefName": BRANCH, "baseRefName": "main", "autoMergeRequest": None,
+                   "headRepository": {"nameWithOwner": REPO}, "mergeStateStatus": merge_state}
 
     def github_query(self, query, variables):
         if "convertPullRequestToDraft" in query:
@@ -110,6 +120,59 @@ class LandingCase(ReviewCase):
 
 
 class LandingTest(LandingCase):
+    def test_unleased_push_reuses_clean_draft_and_lands_on_green_merged_head(self):
+        self.draft("CLEAN")
+        self.review_push()
+        self.check()
+        self.assertEqual(self.ticket().state, "landing")
+        self.check()
+        merged_head = self.remote_sha()
+        self.command("merge-base", "--is-ancestor", self.base, merged_head)
+        self.assertNotEqual(merged_head, self.reviewed)
+        self.runs(run(merged_head, conclusion="success", number=102))
+        result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
+        with patch("fleet.github.landing.gh", return_value=result) as gh:
+            self.check()
+        self.assertEqual(self.pr["body"], "Closes #1\n\nReviewed task evidence.")
+        self.assertEqual([call.args[0][1] for call in gh.call_args_list], ["checks", "ready", "merge"])
+        self.assertIn("--auto", gh.call_args.args[0])
+        self.assertEqual(gh.call_args.args[0][-2:], ["--match-head-commit", merged_head])
+        self.assertEqual((self.created, self.leases(), self.coders()), (0, [], []))
+
+    def test_unleased_push_routes_dirty_draft_with_untracked_file_to_landing_coder(self):
+        self.conflict()
+        self.draft("DIRTY")
+        self.review_push()
+        local_file = self.worktree / ".DS_Store"
+        local_file.write_bytes(b"local file")
+        self.check()
+        self.assertEqual(self.ticket().state, "landing_retry")
+        self.check()
+        [coder] = self.coders()
+        self.assertIn("shared.txt", coder["brief"])
+        self.assertIn("Merge base", coder["brief"])
+        self.assertEqual(self.remote_sha(), self.reviewed)
+        self.assertEqual(local_file.read_bytes(), b"local file")
+        self.assertTrue(self.pr["isDraft"])
+
+    def test_unleased_push_surfaces_dirty_worktree_in_needs_a_decision(self):
+        self.draft("CLEAN")
+        self.review_push()
+        path = self.worktree / "task.txt"
+        path.write_text("uncommitted edit\n", encoding="utf-8")
+        self.check()
+        [decision] = self.check()["decisions"]
+        self.assertEqual(decision["issue"], 1)
+        self.assertIn("worktree has local changes", decision["reason"])
+        self.assertEqual(self.ticket().state, "push")
+        self.assertEqual(self.remote_sha(), self.reviewed)
+        self.assertEqual(path.read_text(encoding="utf-8"), "uncommitted edit\n")
+        path.write_text("reviewed task\n", encoding="utf-8")
+        self.clock.now += 61
+        self.check()
+        self.assertEqual(self.ticket().state, "landing")
+        self.assertEqual(self.check()["decisions"], [])
+
     def test_gate_holds_landing_until_a_trusted_ruling_clears_the_reviewed_head(self):
         row = self.tracking.rows[0]
         row["body"] += "\nGate: `copy proof`\n"

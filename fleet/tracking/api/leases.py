@@ -1,5 +1,3 @@
-"""Validate and apply lease operations from a session."""
-
 import json
 from dataclasses import asdict, fields
 from pathlib import PurePosixPath
@@ -181,7 +179,7 @@ def write_lease(tracking, repo, number, body):
         return result
     if action == "done":
         if tracking.accounts is not None:
-            tracking.accounts.request_check("loop")
+            tracking.accounts.request_check("loop", follow_up=True)
         return {"completed": True}
     return next((row for row in rows if row["issue"] == number and row["role"] == role), None)
 

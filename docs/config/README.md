@@ -28,6 +28,7 @@ handoff commands.
 | `staging_branch` | yes | staging branch |
 | `production_branch` | yes | production branch |
 | `hosts.<name>.checkout` | yes, one host at least | checkout path on that host; relative paths start at the host's home |
+| `custody.<name>.host` | no | a resource one coder holds at a time ([custody](../rounds.md#resource-custody)); the host must be listed in `hosts` |
 | `size_ceilings` | no | project file that lists file size ceilings |
 | `work_dir` | no | task-material folder inside the project, such as `.work`; unset turns off finish cleanup and the loop sweep |
 

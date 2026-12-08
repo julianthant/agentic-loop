@@ -48,6 +48,37 @@ without progress if it has no lease, flag, open blocker, pending CI or landing
 wait, or planned action. The idle flag clears when the round moves or gets a
 lease. A round parked for an operator decision keeps its existing reason.
 
+## Resource custody
+
+A project names each resource that one coder may use at a time in `fleet.toml`:
+
+```toml
+[custody.timing-window]
+host = "mac"
+```
+
+A coder runs `fleet custody take <resource>`. A free resource is granted at once.
+Otherwise the coder joins the queue in arrival order, the command prints the holder
+and the position and exits 75, and the coder ends its turn. The loop sends a queued
+ticket's coder no automated prompt and does not restart it, except to deliver an
+operator's answer. `fleet custody release <resource>` passes the resource
+to the next ticket in line, and the loop mails that session in the check the release
+requests. The mail asks the coder to run `take` again and use the resource only once
+that reports it granted. `take` refuses while the loop is paused or the ticket is
+closed or on hold, leaving a pending grant intact. The loop restarts a dead coder
+with a pending grant even if its ticket is queued for another resource, and the
+grant follows the replacement. Repeating a take or release is safe. A release by
+any other coder is refused.
+
+Custody belongs to the ticket. A replacement coder inherits what its ticket holds and
+is told by mail, and keeps its place in the queue by running `take` again. Ending the
+coder lease, including `fleet done`, frees what the ticket holds and leaves its queues.
+
+`GET /api/custody?repo=<owner/name>` lists each resource with its host, holder, the
+time it was taken and the queue in order. A resource removed from `fleet.toml` while
+held or queued stays listed as `retired`: its holder can confirm and release it, its
+queue drains, and no new take is accepted.
+
 ## Loop-routed review
 
 Green task CI on the handed-off head starts one reviewer in the saved

@@ -53,14 +53,22 @@ def wake_runner_trips(orca, repository, database):
     pending = pending_wakes(database)
     terminal = orchestrator(orca) if pending else None
     failure = None
-    for row in pending if terminal else ():
-        message = (f"Full-suite circuit breaker in {repository}: {row['reason']}. "
-                   f"Run {row['id']} at {row['sha']}.")
-        request = retry_id(f"fleet-runner-wake:{repository}:{row['id']}:{terminal}")
+    for row in pending:
+        request = retry_id(f"fleet-runner-wake:{repository}:{row['id']}")
         try:
-            orca.call("terminal", "send", "--terminal", terminal, "--text", message, "--enter",
-                      "--retry-request", request)
-        except OrcaError as error:
+            status = orca.call("orchestration", "request-show", "--request", request, "--full")
+            receipt = (status.get("receipt") or {}) if (
+                status.get("state") == "completed" and status.get("method") == "terminal.send") else {}
+            if (receipt.get("send") or {}).get("accepted") is not True:
+                if not terminal:
+                    continue
+                message = (f"Full-suite circuit breaker in {repository}: {row['reason']}. "
+                           f"Run {row['id']} at {row['sha']}.")
+                receipt = orca.call("terminal", "send", "--terminal", terminal, "--text", message, "--enter",
+                                    "--retry-request", request)
+                if (receipt.get("send") or {}).get("accepted") is not True:
+                    raise OrcaError("Orca did not accept the runner wake")
+        except (OrcaError, TimeoutError) as error:
             failure = failure or error
         else:
             mark_woken(database, row["id"])

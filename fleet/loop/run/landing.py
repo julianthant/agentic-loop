@@ -18,6 +18,7 @@ from fleet.store.tickets import moved
 
 LANDING_STATES = frozenset({"push", "landing", "landing_check"})
 GATE_PENDING = "gate pending: "
+NO_BASE = "no fresh base branch head for landing"
 SAFE_GITHUB_REASONS = frozenset({
     "landing requires the ticket's configured task branch",
     "landing worktree does not match the ticket branch",
@@ -53,7 +54,7 @@ def host_unavailable(loop, project, state, down):
 
 def decision_reason(error, state):
     kind, _, detail = error.partition(": ")
-    if kind == "LandingWait":
+    if kind == "LandingWait" or detail == NO_BASE:
         return detail
     if kind == "GitHubError":
         if detail in SAFE_GITHUB_REASONS:
@@ -72,7 +73,7 @@ def decision_reason(error, state):
 
 
 def flags(loop, project, pending):
-    down = loop._down()
+    down, now = loop._down(), loop.clock()
     found = []
     for state in pending:
         if state.state not in LANDING_STATES or state.blocked:
@@ -81,6 +82,8 @@ def flags(loop, project, pending):
             reason = "the landing worktree host is unavailable"
         elif error := loop.jobs.error(job_key(state)):
             reason = decision_reason(error, state.state)
+        elif state.state == "push" and now - state.updated_at > rounds.IDLE_ROUND_SECONDS:
+            reason = f"push has not advanced for {int((now - state.updated_at) // 60)} min"
         else:
             continue
         found.append({"repository": state.repository, "issue": state.issue, "tier": state.tier,
@@ -178,10 +181,6 @@ def advance(loop, project, state):
             check_landing(loop, project, state, store, git, pulls, observed, row, info)
 
 
-def local_changes(git):
-    return git.checked("status", "--porcelain", "--ignore-submodules=none")
-
-
 def ticket_checkout(git):
     code, root = git.run("rev-parse", "--show-toplevel")
     if code:
@@ -198,7 +197,7 @@ def remove_finder_files(git):
 
 
 def prepare_push(git, reviewed, base):
-    if not local_changes(git):
+    if not git.checked("status", "--porcelain", "--ignore-submodules=none"):
         return git.prepare(reviewed, base)
     if not ticket_checkout(git):
         raise LandingWait("landing worktree does not match the ticket branch")
@@ -208,7 +207,7 @@ def prepare_push(git, reviewed, base):
         if paths:
             return None, paths
     remove_finder_files(git)
-    if local_changes(git):
+    if git.checked("status", "--porcelain", "--ignore-submodules=none"):
         raise LandingWait("landing worktree has local changes")
     return git.prepare(reviewed, base)
 
@@ -241,7 +240,7 @@ def finish_merged(loop, project, state, store, row):
 def base_head(project):
     head = fresh_head(project.repository, project.base_branch)
     if not head:
-        raise LandingWait("no fresh base branch head for landing")
+        raise TrackingError(NO_BASE)
     return head
 
 

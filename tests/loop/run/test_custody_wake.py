@@ -189,11 +189,24 @@ class CustodyWakeTest(LoopCase):
         self.assertEqual(self.mailed(), ["term_old_2"])
 
     def test_delayed_exit_receipt_drops_custody_after_restart(self):
+        self.check_delayed_exit_after_restart({"liveness": "exited"})
+
+    def test_restart_without_an_observation_drops_custody_on_exit(self):
+        self.check_delayed_exit_after_restart(None)
+
+    def test_restart_after_a_live_observation_drops_custody_on_exit(self):
+        self.check_delayed_exit_after_restart({"liveness": "live", "connected": True})
+
+    def test_restart_after_a_disconnected_observation_drops_custody_on_exit(self):
+        self.check_delayed_exit_after_restart({"connected": False})
+
+    def check_delayed_exit_after_restart(self, observation):
         self.custody(custody.take, 2, "copy")
         self.custody(custody.take, 1, "copy")
         old = next(lease for lease in self.leases() if lease.issue == 1)
-        with open_project(self.project.database, clock=self.clock) as store:
-            store.record_harness(old, {"liveness": "exited", "observed_at": self.clock.now})
+        if observation is not None:
+            with open_project(self.project.database, clock=self.clock) as store:
+                store.record_harness(old, {**observation, "observed_at": self.clock.now})
         self.replace_session(1)
         self.check()
         self.assertEqual(self.line(), (1, [2, 3]))

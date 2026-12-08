@@ -1,12 +1,12 @@
 import re
 from pathlib import Path
 
-from fleet.config.project import load_project
 from fleet.finish import merged
 from fleet.github.landing import LandingGit, LandingPulls
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import RED, timestamp, trusted
-from fleet.loop.run import parking, rounds
+from fleet.loop.run import metadata, parking, rounds
+from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
 from fleet.loop.run.closed import finish_closed
@@ -18,7 +18,6 @@ from fleet.store.tickets import moved
 
 LANDING_STATES = frozenset({"push", "landing", "landing_check"})
 GATE_PENDING = "gate pending: "
-EDIT_RECHECK_SECONDS = 120
 SAFE_GITHUB_REASONS = frozenset({
     "landing requires the ticket's configured task branch",
     "landing worktree does not match the ticket branch",
@@ -218,10 +217,6 @@ def finish_merged(loop, project, state, store, row):
     return False
 
 
-def configuration(project):
-    return load_project(project.root) if (project.root / "fleet.toml").is_file() else {}
-
-
 def base_head(project):
     head = fresh_head(project.repository, project.base_branch)
     if not head:
@@ -267,7 +262,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
             _, checks = pulls.required_checks(pull)
             if sample != latest_landing_run(loop.tracking, state, workflow):
                 return
-            stale = [metadata_stale(project, pull, sample, job.get("started_at")) for job in failed]
+            stale = [metadata.stale(project, pull, sample, job.get("started_at")) for job in failed]
             other = [row for row in checks if row["bucket"] in ("fail", "cancel")
                      and (row["name"], row["bucket"]) != (rounds.METADATA_CHECK, "fail")]
             if not other:
@@ -300,8 +295,8 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
             if red:
                 pulls.draft(current)
                 if all(row["name"] == rounds.METADATA_CHECK and row["bucket"] == "fail" for row in red):
-                    if all(row_stale(project, current, runs, row) for row in red):
-                        recheck_metadata(loop, project, state, pulls, current, runs, [check_job(row) for row in red])
+                    if all(metadata.row_stale(project, current, runs, row) for row in red):
+                        recheck_metadata(loop, project, state, pulls, current, runs, [metadata.check_job(row) for row in red])
                     return
                 admitted = rounds.admitted_failure(state)
                 retry_required_checks(store, state, project.base_branch, number,
@@ -309,9 +304,9 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
                 return
             if pending or state.blocked:
                 return
-            if any(row_stale(project, current, runs, row) for row in checks if row["name"] == rounds.METADATA_CHECK):
+            if any(metadata.row_stale(project, current, runs, row) for row in checks if row["name"] == rounds.METADATA_CHECK):
                 recheck_metadata(loop, project, state, pulls, current, runs,
-                                 [check_job(row) for row in checks if row["name"] == rounds.METADATA_CHECK])
+                                 [metadata.check_job(row) for row in checks if row["name"] == rounds.METADATA_CHECK])
                 return
             if sample != latest_landing_run(loop.tracking, state, workflow):
                 return
@@ -325,50 +320,10 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         store.settle_landing(state, "landing", blocked=f"Landing CI ended with {conclusion or 'no conclusion'}.")
 
 
-def check_ids(row):
-    found = re.search(r"/actions/runs/([0-9]+)/job/([0-9]+)", row.get("link") or "")
-    return (int(found[1]), found[2]) if found else (None, None)
-
-
-def check_job(row):
-    return check_ids(row)[1]
-
-
-def metadata_source(project):
-    return configuration(project).get("metadata_source", "event")
-
-
-def metadata_stale(project, pull, run, started):
-    created = timestamp(run.get("created_at")) if metadata_source(project) == "event" else timestamp(started)
-    edited = timestamp(pull.get("lastEditedAt"))
-    return bool(edited) and created <= edited
-
-
-def row_stale(project, pull, runs, row):
-    return metadata_stale(project, pull, runs.get(check_ids(row)[0]) or {}, row.get("startedAt"))
-
-
 def recheck_metadata(loop, project, state, pulls, pull, runs, jobs):
-    runs = runs.values() if isinstance(runs, dict) else [runs]
-    edited = timestamp(pull.get("lastEditedAt"))
-    if loop.clock() - edited < EDIT_RECHECK_SECONDS:
-        return
-    if any(run.get("status") != "completed" and timestamp(run.get("created_at")) > edited for run in runs):
-        return
-    key = (pulls.repo, pull["number"], state.head_sha)
-    asked = loop._metadata_requests.get(key)
-    if metadata_source(project) == "event":
-        if asked is None:
-            loop._metadata_requests[key] = loop.clock()
-            pulls.touch(pull["number"], pull["title"], pull["body"])
-        return
-    if asked is not None and loop.clock() - asked < EDIT_RECHECK_SECONDS:
-        return
-    if not configuration(project).get("allow_ci_rerun", True) or not all(jobs):
-        raise LandingWait("PR metadata is stale and Fleet cannot rerun it for this project")
-    loop._metadata_requests[key] = loop.clock()
-    for job in jobs:
-        pulls.github.rerun_job(pulls.repo, job)
+    refusal = metadata.recheck(loop, project, state, pulls, pull, runs, jobs)
+    if refusal:
+        raise LandingWait(refusal)
 
 
 def retry_required_checks(store, state, base, number, failed):

@@ -19,6 +19,7 @@ class StartAdmissionTest(unittest.TestCase):
     fleet = controls.ControlsTest.fleet
     leases = controls.ControlsTest.leases
     live_workers = controls.ControlsTest.live_workers
+    starts = controls.ControlsTest.starts
 
     def claim(self, issue, account="acct-codex", route=SOL):
         card = next(row for row in self.tracking.rows if row["number"] == issue)["card"]

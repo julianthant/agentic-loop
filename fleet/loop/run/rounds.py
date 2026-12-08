@@ -20,6 +20,7 @@ from fleet.store.verdicts import VERDICT_STAGE
 
 ROUND_LIMIT = 3
 FIX_LIMIT = 3
+IDLE_ROUND_SECONDS = 15 * 60
 METADATA_CHECK = "PR metadata"
 RESUME = "resume_blocked"
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry", RESUME})
@@ -133,6 +134,10 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                 pending.append(state)
             elif not ticket.open_blockers:
                 planned.append(Action("fix_round", issue, "coder", state.fix_rounds, state.tier))
+        elif not reason and issue not in leased and not ticket.open_blockers:
+            age = now - state.updated_at
+            if age > IDLE_ROUND_SECONDS:
+                reason, condition = f"idle round: {state.state} for {int(age // 60)} min", "idle-round"
         if reason:
             flags.append({"repository": state.repository, "issue": issue, "tier": state.tier,
                           "condition": condition, "at": state.updated_at, "reason": reason})

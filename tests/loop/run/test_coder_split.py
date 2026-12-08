@@ -3,12 +3,13 @@ from datetime import UTC, datetime
 from unittest.mock import patch
 
 from fleet.loop.decide import Action
-from fleet.loop.run.actions import Seat
+from fleet.loop.run.actions import Seat, claim_text
 from fleet.loop.run.seating import coders
 from fleet.orca.failure import OrcaError
+from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey, AccountsStoreError, UsageReading, UsageWindow
 
-from .support import MACHINE, ROUTE, LoopCase, row
+from .support import MACHINE, REPO, ROUTE, LoopCase, row
 from .test_run import HangingOrca
 
 CLAUDE = "claude/opus/medium"
@@ -61,6 +62,45 @@ class CoderSplitTest(LoopCase):
         self.assertIn("switch", [action["kind"] for action in actions])
         [start] = [action for action in actions if action["kind"] == "start"]
         self.assertEqual(start["state"], "started; coders codex 2, claude 0")
+
+    def occupy(self, issue, host, account, route):
+        session = LeaseSession(f"ctx_old_{issue}", f"term_old_{issue}", host, account, route, "normal")
+        with open_project(self.project.database, clock=lambda: self.clock.now) as store:
+            store.open_lease(issue, "coder", repository=REPO, stage="Coding", session=session)
+        self.tracking.rows.append(row(issue, status="In Progress"))
+
+    def claim_first_ticket(self):
+        claimed = Seat("mac", "acct-mac", ROUTE, "normal", "0123456789ab")
+        self.tracking.rows[0]["card"]["agent"] = {"text": claim_text(claimed)}
+
+    def test_a_claim_retired_during_selection_leaves_other_tickets_starting(self):
+        self.claim_first_ticket()
+        self.tracking.rows.append(row(3, body="Tier: normal\nKind: backend\nBranch: `task/c`"))
+        with patch("fleet.loop.run.seating.reserved_claim", return_value=True):
+            self.check()
+        self.assertEqual(sorted(lease.issue for lease in self.leases()), [1, 2, 3])
+
+    def test_a_claimed_start_reports_the_tier_loads_with_configured_weights(self):
+        self.loop.machine = BALANCED | {"split": {"normal": 3}}
+        self.claim_first_ticket()
+        self.occupy(4, "pc", "acct-pc", CLAUDE)
+        [start] = [action for action in self.check()["actions"] if action["kind"] == "start"]
+        self.assertEqual(start["state"], "started; coders codex 3, claude 3")
+
+    def test_a_pinned_restart_reports_the_tier_loads_with_configured_weights(self):
+        self.loop.machine = BALANCED | {"split": {"normal": 3}}
+        self.clock.now += 16 * 60
+        self.tracking.rows = [row(2, status="In Progress")]
+        self.occupy(4, "pc", "acct-pc", CLAUDE)
+        self.occupy(5, "mac", "acct-mac", ROUTE)
+        now = self.clock.now
+        self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(now, ()),
+                                   AccountKey("pc", "claude", "acct-pc"): UsageReading(now, ())}, now=now)
+        with patch("fleet.store.leases.ProjectStore.reroute_route", return_value=ROUTE):
+            self.check()
+            [state] = [action["state"] for action in self.check()["actions"]
+                       if action["kind"] == "restart" and action["state"].startswith("started")]
+        self.assertEqual(state, "started; coders codex 3, claude 3")
 
     def fill(self, key):
         self.clock.now += 1

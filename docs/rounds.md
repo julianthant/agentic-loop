@@ -17,6 +17,12 @@ Otherwise the loop closes the terminal before starting a fresh coder. The loop
 records how long the coder was parked at wake or cold start, and closes parked
 terminals when their window expires or their ticket closes or lands.
 
+Set a window in minutes with `[loop.park_minutes]` in the machine config.
+Claude defaults to 55 minutes, Codex to 1,380 minutes, and other agents to zero.
+Set an agent's window to zero to disable reuse. Fleet's lifecycle hook reads
+context usage from the Claude or Codex provider transcript for the current lease.
+A missing session or token reading causes a cold start.
+
 A later coder can hand back the same branch head using its existing task CI.
 Fleet reads the latest run for the configured workflow, branch and SHA. A green
 run returns the round to `ci_green` and an active run returns it to
@@ -24,12 +30,6 @@ run returns the round to `ci_green` and an active run returns it to
 without dispatching a run. A failed run is named in the refusal, subject to the
 [PR metadata recheck](#same-head-pr-metadata-recheck). A FIX verdict still
 requires a new head.
-
-Set a window in minutes with `[loop.park_minutes]` in the machine config.
-Claude defaults to 55 minutes, Codex to 1,380 minutes, and other agents to zero.
-Set an agent's window to zero to disable reuse. Fleet's lifecycle hook reads
-context usage from the Claude or Codex provider transcript for the current lease.
-A missing session or token reading causes a cold start.
 
 The loop reads task CI for that SHA and branch. Red CI returns to a coder on the same tier
 in the same worktree and includes the progress note and failed job errors in

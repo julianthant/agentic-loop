@@ -28,6 +28,10 @@ class FilingTest(TestCase):
             (self.root / name).parent.mkdir(exist_ok=True)
             (self.root / name).write_text("")
         (self.root / "tests" / "test a b.py").write_text("")
+        (self.root / "app" / "my core.py").write_text("")
+        self.long = "/".join(("tests", "d" * 100, "e" * 100, "test_long.py"))
+        (self.root / self.long).parent.mkdir(parents=True)
+        (self.root / self.long).write_text("")
         for command in (("init", "-q"), ("add", "tests", "app")):
             self.assertEqual(git(self.root, *command)[0], 0)
         identity = ("-c", "user.name=test", "-c", "user.email=test", "-c", "commit.gpgsign=false")
@@ -341,3 +345,28 @@ class FilingTest(TestCase):
     def test_an_absent_error_never_groups_with_error_text(self):
         self.green_then_red({"tests/test_a.py": "", "tests/test_b.py": "tests/test_a.py"})
         self.assertEqual(len(self.gh.created), 2)
+
+    def test_a_card_found_right_after_a_lost_add_keeps_its_status(self):
+        self.gh.status, self.gh.fail = "In Progress", {"AddCard"}
+        self.green_then_red({"tests/test_a.py": "boom"})
+        self.assertEqual((self.gh.status, self.gh.names().count("SetCardField")), ("In Progress", 0))
+        self.assertEqual(unfiled_runs(self.database), [])
+
+    def test_only_its_own_trailing_marker_counts_as_a_posted_comment(self):
+        self.green_then_red({"tests/test_a.py": "boom"})
+        marker = f"<!-- fleet-runner:{3:032x}:red:41 -->"
+        self.gh.foreign[41] = [f"copied\n\n{marker}"]
+        self.gh.older[41] = [f"quoting {marker} in prose"]
+        self.record(self.LATER, [{"path": "tests/test_a.py", "error": "boom"}])
+        self.file()
+        (_, body), = self.gh.comments()
+        self.assertTrue(body.endswith(marker))
+
+    def test_a_traceback_module_with_a_space_is_owned(self):
+        self.green_then_red({"tests/test_a.py": 'File "app/my core.py", line 3, in run'})
+        self.assertEqual(ticket_lines(self.gh.created[0]["body"])["Owned paths"],
+                         "tests/test_a.py, `app/my core.py`")
+
+    def test_a_long_tracked_path_is_filed(self):
+        self.green_then_red({self.long: "boom"})
+        self.assertEqual(ticket_lines(self.gh.created[0]["body"])["Owned paths"], self.long)

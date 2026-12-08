@@ -19,6 +19,9 @@ ORIGIN = re.compile(r"<!-- fleet-runner:([0-9a-f]{32}):create -->")
 PLAIN_PATH = re.compile(r"[\w+./-]+")
 UNSAFE = frozenset("`,<>\\")
 TOKEN = re.compile(r"\w[\w./\\-]*")
+FRAME = re.compile(r'File "([^"\r\n]+)"')
+PATH_LIMIT = 4096
+TITLE_NAME = 200
 ERROR_TYPES = frozenset(name for name, value in vars(builtins).items()
                         if isinstance(value, type) and issubclass(value, BaseException))
 
@@ -234,7 +237,10 @@ class _Filing:
 
     def _pointed_module(self, error, red=()):
         found = None
-        for token in TOKEN.findall(error):
+        frames = {match.span(1): match[1] for match in FRAME.finditer(error)}
+        bare = {match.span(): match[0] for match in TOKEN.finditer(error)
+                if not any(start <= match.start() < end for start, end in frames)}
+        for _, token in sorted((frames | bare).items()):
             if "/" not in token and "." not in token:
                 continue
             parts = token.replace("\\", "/").rstrip("./").split("/")
@@ -249,7 +255,7 @@ class _Filing:
         return found
 
     def _tracked(self, name):
-        return (len(name) < 200 and _safe(name)
+        return (len(name) < PATH_LIMIT and _safe(name)
                 and git(self.project.root, "cat-file", "-t", f"{self.run['sha']}:{name}") == (0, "blob"))
 
     def _text(self, entries):
@@ -263,7 +269,7 @@ class _Filing:
         spans = dict.fromkeys((entry["last_green_sha"] or "unknown", entry["first_red_sha"]) for entry in entries)
         keys = "\n".join(f"Runner key: {_key(entry)} `{entry['path']}`" for entry in entries)
         return "\n".join((
-            f"# runner-red / {PurePosixPath(paths[0]).name}{flaky}",
+            f"# runner-red / {PurePosixPath(paths[0]).name[:TITLE_NAME]}{flaky}",
             "",
             f"Outcome: {names} {verb} no longer red in the full suite.",
             f"Stop when: {names} {verb} green on a later full-suite run.",

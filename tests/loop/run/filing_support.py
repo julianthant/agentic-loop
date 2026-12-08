@@ -9,7 +9,7 @@ class Board(FakeGh):
         super().__init__()
         self.created, self.states, self.labels, self.repository_labels = [], {}, {}, set()
         self.drop_labels = self.lose_create = self.lose_comment = self.carded = False
-        self.older = {}
+        self.older, self.foreign = {}, {}
 
     def __call__(self, args, payload):
         if args[1] == "graphql":
@@ -56,7 +56,8 @@ class Board(FakeGh):
             return {"repository": {"issue": {
                 "state": self.states.get(number, "open").upper(),
                 "labels": {"nodes": [{"name": label} for label in self.labels.get(number, ["auto-filed"])]},
-                "comments": {"nodes": [{"body": body} for body in bodies[start:end]],
+                "comments": {"nodes": [{"body": body, "viewerDidAuthor": True} for body in bodies[start:end]]
+                             + [{"body": body, "viewerDidAuthor": False} for body in self.foreign.get(number, [])],
                              "pageInfo": {"hasPreviousPage": start > 0, "startCursor": str(start)}}}}}
         if name == "Resolve" and "targeti" in variables:
             number = variables["targeti"]

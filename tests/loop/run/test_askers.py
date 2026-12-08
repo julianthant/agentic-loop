@@ -188,3 +188,22 @@ class RestartMailTest(AskerCase):
                 self.assertEqual(self.recover(), (questions.UNKNOWN, []))
         [flag] = self.flags()
         self.assertIn("mail state could not be confirmed", flag.subject)
+
+    def test_alternating_mail_failures_keep_one_restart_flag_with_the_latest_reason(self):
+        inbox_error = OrcaError("inbox unavailable")
+        with (patch.object(self.orca, "read_mail", side_effect=[inbox_error, [], inbox_error]),
+              patch.object(self.orca, "reply", side_effect=OrcaError("reply failed"))):
+            for count, reason in enumerate((questions.INBOX_UNKNOWN, questions.UNKNOWN, questions.INBOX_UNKNOWN), 1):
+                self.assertEqual(self.recover(), (reason, []))
+                drain_relays()
+                leases = self.leases()
+                self.assertEqual(leases[0].session, self.first.session)
+                self.assertEqual(leases[0].updated_at, self.first.updated_at)
+                roadmap = list(questions.restart_mail_flags(self.accounts.path, leases))
+                if count == 1:
+                    self.assertEqual((self.flags(), roadmap), ([], []))
+                else:
+                    [notice], [flag] = self.flags(), roadmap
+                    cause = reason.removeprefix("skipped: ")
+                    self.assertIn(cause, notice.subject)
+                    self.assertEqual(flag["reason"], f"Restart blocked: {cause}")

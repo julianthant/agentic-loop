@@ -79,6 +79,7 @@ class QuestionForwardingTest(LoopCase):
                     tombstones = {row[0] for row in connection.execute("SELECT id FROM superseded_questions")}
                 self.assertIn(question, tombstones)
                 self.assertEqual(reply["id"] in tombstones, not recorded)
+                self.assertEqual(forwarded.forward_id in tombstones, recorded)
                 line = next(line for line in self.logs if f"mail {question}: its sender is gone" in line)
                 self.assertEqual(reply["id"] in line, not recorded)
                 self.assertEqual(f"stored answer undeliverable (forward {forwarded.forward_id})" in line, recorded)

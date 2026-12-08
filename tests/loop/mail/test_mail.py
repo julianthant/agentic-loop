@@ -262,7 +262,6 @@ class MailTest(TestCase):
         self.orca.fail_next("read_mail", code="request_mismatch")
 
         self.check(message("m2", "question"))
-        self.check(*self.orca.inbox)
 
         self.assertEqual([row.message_id for row in self.store.list_decisions()], ["m1", "m2"])
         self.assertEqual([call["request"] for call in self.calls("mail_receipt")], [request])
@@ -274,6 +273,16 @@ class MailTest(TestCase):
 
         self.assertIsNone(self.check())
         self.assertEqual(self.store.read_request("another-request"), request)
+
+    def test_a_replayed_receipt_fails_closed_when_the_current_inbox_cannot_be_read(self):
+        stale = self.store.read_request("previous-coordinator")
+        self.orca.reads[stale] = []
+
+        def read(*, request):
+            raise OrcaError("down", code="request_mismatch" if request == stale else "timeout")
+
+        with patch.object(self.orca, "read_mail", side_effect=read):
+            self.assertIsNone(self.check())
 
     def test_a_failed_store_write_skips_the_relay_pass(self):
         self.check(message("m1", "question"))

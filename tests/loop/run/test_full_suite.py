@@ -74,7 +74,7 @@ class LocalHost:
         return _read_receipt(lines[-5000:], "nonce")
 
 
-class FullSuiteTest(TestCase):
+class RunnerFixture(TestCase):
     def setUp(self):
         self.dir = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.go = self.dir / "go"
@@ -159,6 +159,7 @@ class FullSuiteTest(TestCase):
             code = main(["runner", *args, "--repo", REPO])
         return code, out.getvalue() + err.getvalue()
 
+class FullSuiteTest(RunnerFixture):
     def test_a_green_head_is_recorded_once_with_its_log(self):
         sha = self.heads["main"]
         run = self.run_until(1)

@@ -69,8 +69,10 @@ closed or on hold, leaving a pending grant intact. The loop restarts a dead code
 with a pending grant even if its ticket is queued for another resource. Repeating
 a take or release is safe. A release by any other coder is refused.
 
-A live handoff or promotion carries the ticket's holdings and queue positions to the
-successor. A restart leaves them with the old session until its exit is confirmed,
+A handoff reserves the ticket's holdings and queue positions before fencing the old
+session. A successful handoff or promotion carries them to the successor. If a handoff
+is abandoned, a confirmed exit clears the old dispatch's entries.
+A restart leaves them with the old session until its exit is confirmed,
 which clears them and lets the loop mail the next holder. A successor that runs
 `take` before that confirmation keeps them. Ending the coder lease, including
 `fleet done`, frees what the ticket holds and removes its queue entries.

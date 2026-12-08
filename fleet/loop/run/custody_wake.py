@@ -2,6 +2,7 @@ from functools import partial
 
 from fleet.config.project import ConfigError, load_project
 from fleet.loop.decide import held_or_nonwork
+from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.inputs import read_ticket
 from fleet.store import StoreError, custody, lease_activity, open_project
 
@@ -30,7 +31,11 @@ def wake(loop, project, store, tickets, now):
     leases = {lease.issue: lease for lease in store.list_leases() if lease.role == "coder"}
     for lease in leases.values():
         if lease.exited:
-            custody.drop_exited(store, lease.issue, lease.session)
+            try:
+                with replacement_lock(project.database, lease.issue, lease.role, blocking=False):
+                    custody.drop_exited(store, lease.issue, lease.session)
+            except BlockingIOError:
+                continue
     waiting = custody.waiting(store)
     recovering = {row["issue"] for row in waiting if row["state"] == "held"
                   and (lease := leases.get(row["issue"])) is not None and gone(lease, now)}

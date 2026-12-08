@@ -1,5 +1,6 @@
 import os
 import shlex
+from contextlib import nullcontext
 from pathlib import Path
 from time import time
 
@@ -11,10 +12,10 @@ from fleet.cli.start import Refused, Waiting, add_common, find_ticket
 from fleet.loop.run.actions import AccountHeld, Seat, launch_with_base, saved_seat, seat_full, worktree_head
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
-from fleet.loop.run.custody import fence, stop_confirmed
+from fleet.loop.run.custody import fence, replacement_lock, stop_confirmed
 from fleet.loop.run.seating import seatable
 from fleet.orca.worker_environment import lease_environment
-from fleet.store import open_project, record_session_base
+from fleet.store import custody, open_project, record_session_base
 from fleet.store.authors import reviewer_exclusions
 from fleet.store.events import by_hand
 
@@ -46,6 +47,12 @@ def run(args, c):
 
 def ticket(c, number, role, dispatch, handoff):
     _, info = find_ticket(c, number)
+    lock = replacement_lock(c.project.database, number, role) if role == "coder" else nullcontext()
+    with lock:
+        return transfer(c, info, number, role, dispatch, handoff)
+
+
+def transfer(c, info, number, role, dispatch, handoff):
     with open_project(c.project.database) as store:
         leases = {lease.role: lease for lease in store.list_leases() if lease.issue == number}
     lease = leases.get(role)
@@ -84,23 +91,25 @@ def ticket(c, number, role, dispatch, handoff):
         if role != "coder":
             return review.start_reviewer(orca, c.accounts, c.machine, seat, **launch), None
         return launch_with_base(orca, c.accounts, c.machine, seat, **launch,
+                                replacement_locked=True,
                                 prepare=lambda: worktree_head(orca, worktree) if fenced() else None)
 
     same_host = fenceable and seat.host == old.host
-    try:
-        session, base = successor(lambda: same_host and fence(orca, c.accounts, old))
-        stopped_first = False
-    except AccountHeld as error:
-        stopped_first = same_host and seat.account == old.account and seat_full(error) and fence(orca, c.accounts, old)
-        if not stopped_first:
-            raise
-        session, base = successor(lambda: True)
     with open_project(c.project.database) as store:
-        store.replace_session(number, role, session, previously=old, spawned_by=spawned_by,
-                              same_model_fallback=role == "reviewer" and session.route.split("/")[1] in excluded_models,
-                              log=by_hand("handed_off", f"from {old.route} on {old.account}"))
-        store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)
-        record_session_base(store, number, session.dispatch, base)
+        with custody.preserve_handoff(store, number, old) if role == "coder" else nullcontext():
+            try:
+                session, base = successor(lambda: same_host and fence(orca, c.accounts, old))
+                stopped_first = False
+            except AccountHeld as error:
+                stopped_first = same_host and seat.account == old.account and seat_full(error) and fence(orca, c.accounts, old)
+                if not stopped_first:
+                    raise
+                session, base = successor(lambda: True)
+            store.replace_session(number, role, session, previously=old, spawned_by=spawned_by,
+                                  same_model_fallback=role == "reviewer" and session.route.split("/")[1] in excluded_models,
+                                  log=by_hand("handed_off", f"from {old.route} on {old.account}"))
+            store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)
+            record_session_base(store, number, session.dispatch, base)
     if role == "coder":
         c.tracking.write_card(c.project.repository, number, "agent", session.route)
     if old.dispatch != session.dispatch and not stopped_first:

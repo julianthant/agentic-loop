@@ -1,3 +1,6 @@
+from contextlib import contextmanager
+
+
 NOW = "((julianday('now') - 2440587.5) * 86400.0)"
 PROMOTE = f"""UPDATE custody SET state = 'held', since = {NOW}, told = 0 WHERE seq = (
     SELECT MIN(seq) FROM custody WHERE resource = OLD.resource AND state = 'queued')"""
@@ -14,6 +17,9 @@ CUSTODY_SCHEMA = (
         UNIQUE (resource, issue)
     )""",
     "CREATE UNIQUE INDEX IF NOT EXISTS one_custody_holder ON custody (resource) WHERE state = 'held'",
+    """CREATE TABLE IF NOT EXISTS custody_handoffs (
+        dispatch TEXT PRIMARY KEY, terminal TEXT NOT NULL, host TEXT NOT NULL
+    )""",
     f"""CREATE TRIGGER IF NOT EXISTS pass_released_custody AFTER UPDATE OF state ON custody
     WHEN OLD.state = 'held' AND NEW.state = 'released' BEGIN {PROMOTE}; END""",
     f"""CREATE TRIGGER IF NOT EXISTS pass_dropped_custody AFTER DELETE ON custody
@@ -31,11 +37,24 @@ CUSTODY_SCHEMA = (
     WHEN OLD.role = 'coder' AND OLD.dispatch != NEW.dispatch AND NEW.restarts = OLD.restarts
     BEGIN UPDATE custody SET dispatch = NEW.dispatch WHERE issue = OLD.issue AND dispatch = OLD.dispatch; END""",
     "DROP TRIGGER IF EXISTS inherit_live_custody",
-    """CREATE TRIGGER IF NOT EXISTS drop_confirmed_exit_custody AFTER UPDATE OF exited_at ON worker_exits
-    WHEN NEW.role = 'coder' AND NEW.exited_at IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM leases WHERE issue = NEW.issue AND role = 'coder'
-          AND dispatch = NEW.dispatch AND terminal != NEW.terminal)
+    "DROP TRIGGER IF EXISTS drop_confirmed_exit_custody",
+    """CREATE TRIGGER IF NOT EXISTS drop_unreserved_exit_custody AFTER UPDATE OF exited_at ON worker_exits
+    WHEN NEW.role = 'coder' AND NEW.exited_at IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM custody_handoffs WHERE dispatch = NEW.dispatch
+                      AND terminal = NEW.terminal AND host = NEW.host)
     BEGIN DELETE FROM custody WHERE issue = NEW.issue AND dispatch = NEW.dispatch; END""",
+    """CREATE TRIGGER IF NOT EXISTS settle_replaced_custody_handoff AFTER UPDATE OF dispatch ON leases
+    WHEN OLD.role = 'coder' AND OLD.dispatch != NEW.dispatch
+    BEGIN
+        DELETE FROM custody WHERE issue = OLD.issue AND dispatch = OLD.dispatch
+            AND NEW.restarts != OLD.restarts AND EXISTS (
+                SELECT 1 FROM worker_exits WHERE dispatch = OLD.dispatch AND terminal = OLD.terminal
+                    AND host = OLD.host AND exited_at IS NOT NULL);
+        DELETE FROM custody_handoffs WHERE dispatch = OLD.dispatch;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS forget_closed_custody_handoff AFTER DELETE ON leases
+    WHEN OLD.role = 'coder'
+    BEGIN DELETE FROM custody_handoffs WHERE dispatch = OLD.dispatch; END""",
 )
 
 
@@ -96,11 +115,26 @@ def reorder(store, resource, issues):
         return listing(store, resource)
 
 
+@contextmanager
+def preserve_handoff(store, issue, session):
+    with store.owned_lease(issue, "coder", dispatch=session.dispatch, terminal=session.terminal):
+        store._connection.execute("INSERT OR REPLACE INTO custody_handoffs VALUES (?, ?, ?)",
+                                  (session.dispatch, session.terminal, session.host))
+    try:
+        yield
+    finally:
+        drop_exited(store, issue, session)
+
+
 def drop_exited(store, issue, session):
+    identity = session.dispatch, session.terminal, session.host
     with store._transaction(immediate=True):
-        if any(lease.issue == issue and lease.role == "coder" and lease.exited
-               and lease.session.worker_identity == session.worker_identity for lease in store.list_leases()):
-            store._connection.execute("DELETE FROM custody WHERE issue = ?", (issue,))
+        db = store._connection
+        db.execute("DELETE FROM custody_handoffs WHERE dispatch = ? AND terminal = ? AND host = ?", identity)
+        db.execute(
+            "DELETE FROM custody WHERE issue = ? AND dispatch = ? AND EXISTS ("
+            "SELECT 1 FROM worker_exits WHERE dispatch = custody.dispatch AND terminal = ? AND host = ? "
+            "AND exited_at IS NOT NULL)", (issue, *identity))
 
 
 def holds(store):

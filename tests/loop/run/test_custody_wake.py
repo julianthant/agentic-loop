@@ -5,6 +5,7 @@ from unittest.mock import patch
 from fleet.loop.decide import DEAD_AGE
 from fleet.loop.run import custody_wake, questions
 from fleet.loop.run.backstop import PROGRESS_PROMPT
+from fleet.loop.run.custody import watch_exits
 from fleet.loop.run.inputs import read_ticket
 from fleet.store import DecisionsStore, custody, events, open_project
 from tests.loop.run.support import LoopCase, row
@@ -246,13 +247,30 @@ class CustodyWakeTest(LoopCase):
     def test_exit_watch_follows_a_terminal_replacement_before_a_new_dispatch_restarts(self):
         old = next(lease for lease in self.leases() if lease.issue == 1)
         replacement = replace(old.session, terminal="term_same")
+
+        def exited_during_replacement(_orca, dispatch, known):
+            if dispatch != replacement.dispatch:
+                return False
+            self.assertEqual(known["terminal"], old.session.terminal)
+            with open_project(self.project.database, clock=self.clock) as store:
+                self.assertTrue(store.restart_session(old, replacement))
+            return True
+
+        with patch("fleet.loop.run.custody.gone", side_effect=exited_during_replacement):
+            watch_exits(self.orcas, self.accounts, self.project.database, set(), ())
+        self.assertEqual(self.line(), (1, [2, 3]))
         with open_project(self.project.database, clock=self.clock) as store:
-            self.assertTrue(store.restart_session(old, replacement))
             current = next(lease for lease in store.list_leases() if lease.issue == 1)
             self.assertTrue(store.restart_session(current, replace(replacement, dispatch="ctx_new", terminal="term_new")))
-        watched = {worker["dispatch"]: worker["terminal"] for worker in events.watched(self.project.database)}
-        self.assertEqual(watched[replacement.dispatch], replacement.terminal)
-        events.confirm_exit(self.project.database, replacement.dispatch, self.clock.now)
+
+        def replacement_exited(_orca, dispatch, known):
+            if dispatch != replacement.dispatch:
+                return False
+            self.assertEqual(known["terminal"], replacement.terminal)
+            return True
+
+        with patch("fleet.loop.run.custody.gone", side_effect=replacement_exited):
+            watch_exits(self.orcas, self.accounts, self.project.database, set(), ())
         self.assertEqual(self.line(), (2, [3]))
 
     def test_restart_without_an_observation_drops_custody_on_exit(self):

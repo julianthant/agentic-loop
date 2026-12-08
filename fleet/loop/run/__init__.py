@@ -20,7 +20,7 @@ from fleet.loop.run.harness import observations, ping_host
 from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.pulls import MainPulls
-from fleet.loop.run.questions import admit, mail_job, relay_late_answers, waiting_sessions
+from fleet.loop.run.questions import admit, mail_job, relay_late_answers, restart_mail_flags, waiting_sessions
 from fleet.loop.run.release import release
 from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import coders, seatable
@@ -160,7 +160,8 @@ class Loop:
             switching[project.repository] = {record["issue"] for record in switches}
             records += switches
         accounts = configured_usage(self.accounts, self.machine, now=now)
-        decisions = list(model_drift((lease for leases in project_leases.values() for lease in leases), now))
+        decisions = list(model_drift(self._live, now))
+        decisions.extend(restart_mail_flags(self.accounts.path, self._live))
         for project, rows in prepared:
             work, flags = self._check_project(project, rows, project_leases[project.repository], seats, accounts,
                                                  switching[project.repository], moves, last_calls, now, snapshots)

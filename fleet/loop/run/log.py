@@ -7,6 +7,7 @@ from threading import Lock
 SAFE_STATES = frozenset({
     "skipped: another wake is in progress",
     "skipped: host down",
+    "skipped: inbox read could not be confirmed",
     "skipped: lease changed before admission",
     "skipped: local changes",
     "skipped: mail state could not be confirmed",

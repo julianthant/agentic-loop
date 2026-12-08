@@ -125,6 +125,7 @@ class RecoveredLaunchTest(LandingCase):
         def plant(request, _operation):
             self.orcas["mac"].environment = "paired"
             self.store_worker_receipt(retry_id(request), "ctx_recovered", "term_recovered", host="paired")
+            self.orcas["mac"].workers.append({"dispatchId": "ctx_recovered", "terminal": "term_recovered", "state": "ready"})
 
         self.loop.local_host = "other"
         self.loop.machine = {**self.loop.machine, "accounts": {**self.loop.machine["accounts"], "local_host": "other"}}
@@ -216,6 +217,7 @@ class RecoveredLaunchTest(LandingCase):
             self.store_worker_receipt(original, "ctx_stopped", "term_stopped",
                                       state="outcome_unknown", turnStart="unobserved")
             self.store_worker_receipt(discovery_retry(original), "ctx_retry", "term_retry")
+            self.orcas["mac"].workers.append({"dispatchId": "ctx_retry", "terminal": "term_retry", "state": "ready"})
 
         seen = self.lose(plant)
         original = retry_id(seen["request"])

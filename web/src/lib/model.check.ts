@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { eventLine, mergeEvents, loopMeta, loopNotes, ago, byAgent, decisions, thresholds, loopHealth, mailDecisions, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
+import { custodyLines, HOLD_LIMIT, eventLine, mergeEvents, loopMeta, loopNotes, ago, byAgent, decisions, thresholds, loopHealth, mailDecisions, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
 import { apply, emptyStore, remaining, stageOf, strays, ticketOf, type Row } from './model.ts'
 import './roadmap.check.ts'
 
@@ -100,3 +100,18 @@ assert.equal(eventLine(ev(7, 'started', 'other/repo'), 'team/project').label, 'o
 assert.equal(loopMeta({ request_id: 1, pending: false, result: loopRes }, 160), 'Running · checked 60s ago')
 assert.equal(loopMeta({ request_id: 1, pending: false, result: { ...loopRes, paused: true } }, 130), 'Paused · checked 30s ago')
 assert.equal(loopMeta(null, 1), undefined)
+
+const custody = { resources: [
+  { resource: 'window', host: 'mac', retired: false, holder: { issue: 1, since: 100 }, queue: [{ issue: 2, since: 150 }, { issue: 9, since: 160 }] },
+  { resource: 'copy', host: 'mac', retired: false, holder: null, queue: [] },
+] }
+const held = apply(emptyStore, 'custody', 'o/p', custody)
+assert.deepEqual(held.custody['o/p'], custody.resources)
+assert.equal(apply(held, 'custody', 'o/p', { error: 'x' }), held)
+const lines = custodyLines(held.custody['o/p'], [R(1), R(2)], 160)
+assert.deepEqual(lines[0].holder, { issue: 1, title: 't1', held: '60s', over: false })
+assert.deepEqual(lines[0].queue, [{ issue: 2, title: 't2' }, { issue: 9, title: null }])
+assert.equal(lines[1].holder, null)
+assert.equal(custodyLines(held.custody['o/p'], [], 100 + HOLD_LIMIT)[0].holder?.over, false)
+assert.equal(custodyLines(held.custody['o/p'], [], 101 + HOLD_LIMIT)[0].holder?.over, true)
+assert.deepEqual(custodyLines(undefined, [], 0), [])

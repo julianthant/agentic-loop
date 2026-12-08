@@ -10,12 +10,12 @@ class BreakerTest(FilingFixture):
     def breaker(self):
         return runner_state(self.database, now=self.now).get("breaker")
 
-    def test_could_not_run_trips_and_next_healthy_run_clears(self):
+    def test_command_that_could_not_start_trips_and_next_healthy_run_clears(self):
         run = {"id": "a" * 32, "sha": self.GREEN, "started_at": 0, "duration": 1,
-               "outcome": "not run", "reason": "runner host is unreachable", "log": None}
+               "outcome": "not run", "reason": "could not start run: No such file or directory", "log": None}
         self.record_unavailable(run)
         self.file()
-        self.assertIn("could not run", self.breaker()["reason"])
+        self.assertEqual(self.breaker(), {"reason": "the full suite could not run; see the run results"})
         self.assertEqual(self.gh.calls, [])
         self.record(self.RED, [])
         self.file()

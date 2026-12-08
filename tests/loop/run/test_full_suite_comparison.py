@@ -46,21 +46,26 @@ class FullSuiteComparisonTest(RunnerFixture):
 
     def test_unreachable_host_wakes_the_orchestrator_once_and_then_clears(self):
         terminal = TerminalOrca()
-        terminal.titles["coordinator"] = "orchestrator"
+        terminal.titles["other-tab"] = "fleet loop"
         self.loop.orcas["local"] = terminal
         self.host.down = True
         run = self.run_until(1)
         self.assertEqual(run["outcome"], "not run")
-        for _ in range(3):
-            self.check()
-        wakes = [fields for method, fields in terminal.calls if method == "send_text"]
-        wake, = wakes
-        self.assertEqual(wake["terminal"], "coordinator")
-        self.assertIn(run["id"], wake["text"])
-        self.assertIn("runner host is unreachable", wake["text"])
+        self.check()
+        self.check()
         state = {"repo": REPO, "state": "1"}
-        self.assertIn("runner host is unreachable",
-                      self.loop.tracking._send("GET", "runner", state)["breaker"]["reason"])
+        reason = "the full suite could not run because the runner host is unreachable"
+        self.assertEqual(self.loop.tracking._send("GET", "runner", state)["breaker"], {"reason": reason})
+        self.assertIn(("call", {"args": ("terminal", "list")}), terminal.calls)
+        self.assertFalse(any(method == "send_text" for method, _ in terminal.calls))
+
+        terminal.titles["coordinator"] = "orchestrator"
+        self.check()
+        self.check()
+        self.assertEqual([fields for method, fields in terminal.calls if method == "send_text"], [{
+            "terminal": "coordinator",
+            "text": f"Full-suite circuit breaker in {REPO}: {reason}. Run {run['id']} at {run['sha']}.",
+        }])
 
         self.host.down = False
         self.report({"tests/b": None})

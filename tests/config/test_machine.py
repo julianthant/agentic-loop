@@ -155,18 +155,22 @@ seat = { sessions = { gemini = 2, claude = 1, gpt = 0 } }
     def test_wsl_config_without_orca_environment_and_without_coding_accounts(self):
         config = self.load("""
             [hosts.wsl]
-            test_slots = 2
             [accounts.wsl-only]
             hosts = ["wsl"]
             [accounts.shared]
             hosts = ["local", "wsl"]
         """)
-        self.assertEqual(config["hosts"]["wsl"]["test_slots"], 2)
+        self.assertEqual(config["hosts"]["wsl"], {})
         self.assertNotIn("wsl-only", config["accounts"])
         self.assertEqual(config["accounts"]["shared"]["hosts"], ["local"])
-        for invalid in ("-1", "true", '"2"'):
-            with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "hosts.wsl.test_slots"):
-                self.load(f"[hosts.wsl]\ntest_slots = {invalid}")
+
+    def test_legacy_wsl_test_slots_are_ignored_with_one_warning(self):
+        for value in ("2", "-1", "true", '"2"'):
+            with self.subTest(value=value), self.assertLogs("fleet.config.machine", "WARNING") as log:
+                config = self.load(f'[hosts.wsl]\nenvironment = "Runner"\ntest_slots = {value}')
+                self.assertEqual(config["hosts"]["wsl"], {"environment": "Runner"})
+                self.assertEqual(len(log.output), 1)
+                self.assertIn("Ignoring hosts.wsl.test_slots", log.output[0])
 
     def test_folder_defaults_to_home_config(self):
         from fleet.config.machine import config_dir

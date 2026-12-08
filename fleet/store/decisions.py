@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 
 from . import seats
 from .accounts import AccountsStoreError
+from .columns import known
 
 
 @dataclass(frozen=True)
@@ -94,7 +95,7 @@ class DecisionsStore:
     def list_decisions(self):
         with self._connect(write=False) as connection:
             rows = connection.execute("SELECT * FROM decisions ORDER BY received_at, message_id").fetchall()
-        return [Decision(**row) for row in rows]
+        return [Decision(**known(Decision, row)) for row in rows]
 
     def read_request(self, new):
         with self._connect() as connection:

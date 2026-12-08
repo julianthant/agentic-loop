@@ -1,6 +1,7 @@
 import re
 from dataclasses import dataclass
 
+from .columns import known
 from .lease_rows import LeaseNotFound, SessionMismatch
 
 VERDICTS_SCHEMA = (
@@ -103,13 +104,13 @@ class Verdicts:
     def canonical_verdict(self, repo, issue, sha):
         row = self._connection.execute("SELECT * FROM verdicts WHERE repository = ? AND issue = ? AND sha = ?",
                                        (repo, issue, sha)).fetchone()
-        return Verdict(**row) if row else None
+        return Verdict(**known(Verdict, row)) if row else None
 
     def reviewed_verdict(self, repo, issue, dispatch, terminal):
         row = self._connection.execute(
             "SELECT * FROM verdicts WHERE repository = ? AND issue = ? AND reviewer = ? AND terminal = ? "
             "ORDER BY recorded_at DESC LIMIT 1", (repo, issue, dispatch, terminal)).fetchone()
-        return Verdict(**row) if row else None
+        return Verdict(**known(Verdict, row)) if row else None
 
     def replay_verdict(self, repo, issue, commit, *, dispatch, terminal):
         stored = (self.canonical_verdict(repo, issue, commit) if commit

@@ -40,7 +40,6 @@ class MailTest(TestCase):
         return [fields for name, fields in self.orca.calls if name == method]
 
     def test_mail_follows_the_registered_terminal_after_its_tab_is_renamed(self):
-        AccountsStore(self.store.path).record_check("orchestrator", {"terminal": "term_orchestrator"})
         self.orca.titles["term_orchestrator"] = "Coding the latest turn"
         self.orca.titles["term_other"] = "orchestrator"
 

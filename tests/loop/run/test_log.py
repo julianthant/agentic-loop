@@ -72,7 +72,7 @@ class DecisionLogTest(LoopCase):
             ("waiting: " + waiting(seat, role="advisor", coder_route=ROUTE), "waiting: same model as the coder"),
             ("waiting: " + waiting(), "waiting: no configured account"),
             ("waiting: " + waiting(replace(seat, available=False)), "waiting: account unavailable"),
-            ("waiting: " + waiting(replace(seat, windows=(UsageWindow("Other Models · Weekly", 20, None),))),
+            ("waiting: " + waiting(replace(seat, windows=(UsageWindow("Opus · Weekly", 20, None),))),
              "waiting: usage source unavailable"),
             ("waiting: " + waiting(replace(seat, stale=True)), "waiting: usage stale"),
             ("waiting: " + waiting(replace(seat, observed_at=now - 2400)), "waiting: usage read failing"),
@@ -111,10 +111,12 @@ class DecisionLogTest(LoopCase):
         current = AccountKey("mac", "codex", "acct-mac")
         replacement = AccountKey("mac", "codex", "acct-mac-2")
         self.accounts.record_quota_hold(current, resets_at=now + 600, now=now)
-        self.accounts.record_pass({replacement: UsageReading(now, (UsageWindow("session", 100, None),))}, now=now)
+        self.accounts.record_pass({replacement: UsageReading(now, (UsageWindow("session", 100, None),))},
+                                  now=now, roster=(current, replacement))
         self.check()
         self.clock.now += 61
-        self.accounts.record_pass({replacement: UsageReading(self.clock.now, ())}, now=self.clock.now)
+        self.accounts.record_pass({replacement: UsageReading(self.clock.now, ())},
+                                  now=self.clock.now, roster=(current, replacement))
         self.check()
 
         [path] = (self.dir / "loop-logs").glob("*.log")
@@ -136,7 +138,8 @@ class DecisionLogTest(LoopCase):
         self.check()
         self.clock.now += 61
         replacement = AccountKey("mac", "codex", "acct-mac-2")
-        self.accounts.record_pass({replacement: UsageReading(self.clock.now, ())}, now=self.clock.now)
+        self.accounts.record_pass({replacement: UsageReading(self.clock.now, ())},
+                                  now=self.clock.now, roster=(current, replacement))
         self.check()
 
         [path] = (self.dir / "loop-logs").glob("*.log")

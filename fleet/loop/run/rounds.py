@@ -121,6 +121,9 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                 planned.append(Action(RESUME, issue, "coder", 0, state.tier))
                 continue
         gate_hold = bool(reason and reason.startswith(landing.GATE_PENDING))
+        if state.state == "push" and not reason and ticket.open_blockers:
+            reason = "landing waits for " + ", ".join(f"#{number}" for number in ticket.open_blockers)
+            condition = "landing-round"
         if state.state == "ci_pending" or state.state in landing.LANDING_STATES and (not reason or gate_hold):
             if state.state == "ci_pending" or not ticket.open_blockers:
                 pending.append(state)
@@ -169,16 +172,16 @@ def dead_reviewer(state, leases, now, answered=False):
 def watch_pending(loop, project, pending):
     down = loop._down()
     for state in pending:
+        key = (state.repository, "round " + state.state, state.issue)
         if state.state in ("ci_failed", "landing_retry"):
             work = reset_ci_rounds
         elif state.state == "fix":
             work = reset_fix_rounds
-        elif state.state in landing.LANDING_STATES and state.host in loop.orcas and state.host not in down:
-            work = landing.advance
+        elif state.state in landing.LANDING_STATES and not landing.host_unavailable(loop, project, state, down):
+            key, work = landing.job_key(state), landing.advance
         else:
             continue
-        loop.jobs.submit((state.repository, "round " + state.state, state.issue),
-                         partial(work, loop, project, state))
+        loop.jobs.submit(key, partial(work, loop, project, state))
 
 
 def reset_ci_rounds(loop, project, state):

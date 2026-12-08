@@ -71,6 +71,9 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             dead = dead_reviewer(state, [lease for lease in leases if lease.issue == issue], now, issue in answered)
             if dead and not ticket.open_blockers:
                 planned.append(Action("review", issue, "reviewer", state.fix_rounds, state.tier))
+            elif state.state == "push" and now - state.updated_at > IDLE_ROUND_SECONDS:
+                flags.append({"repository": state.repository, "issue": issue, "tier": state.tier, "at": state.updated_at,
+                              "condition": "landing-round", "reason": "landing waits for the ticket's lease to end"})
             continue
         if held:
             continue

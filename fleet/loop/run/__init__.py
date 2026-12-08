@@ -9,7 +9,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, parking, reviews, rounds, tells
+from fleet.loop.run import actions, custody_wake, parking, reviews, rounds, tells
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
@@ -115,7 +115,7 @@ class Loop:
                     self._reviewer_answers[project.repository] = (
                         reviewers, {issue for issue in reviewers if store.recoverable_hold(issue)})
                     self._linked[project.repository] = frozenset(store.question_holds())
-                    self._waiting |= store.waiting_dispatches()
+                    self._waiting |= store.waiting_dispatches() | custody_wake.wake(self, project, store)
             except StoreError as error:
                 self.log(f"fleet loop: {project.repository}: {error}")
             for key, work in observations(project, (row for row in project_leases.get(project.repository, ())

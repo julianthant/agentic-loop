@@ -57,6 +57,13 @@ class ProjectConfigTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "landing_allow_paths"):
                 self.load(f"landing_allow_paths = {bad}\n" + EXAMPLE)
 
+    def test_custody_resource_needs_a_project_host(self):
+        valid = self.load(EXAMPLE + '\n[custody.window]\nhost = "laptop"\n')
+        self.assertEqual(valid["custody"]["window"]["host"], "laptop")
+        for bad in ("", 'host = "elsewhere"', "host = 1"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "custody.window.host"):
+                self.load(EXAMPLE + f"\n[custody.window]\n{bad}\n")
+
     def test_missing_file_is_refused(self):
         with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(ConfigError, "missing"):
             load_project(Path(folder))

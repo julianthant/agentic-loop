@@ -35,6 +35,29 @@ the decision list. A coder whose session disappears before `fleet done` can
 be restarted in the same round. Tickets using the existing workflow keep
 their coder lease until the coder explicitly hands off the round.
 
+## Resource custody
+
+A project names each resource that one coder may use at a time in `fleet.toml`:
+
+```toml
+[custody.timing-window]
+host = "mac"
+```
+
+A coder runs `fleet custody take <resource>`. A free resource is granted at once.
+Otherwise the coder joins the queue in arrival order, the command prints the holder
+and the position and exits 75, and the coder ends its turn. Liveness neither prompts
+nor restarts a queued session. `fleet custody release <resource>` passes the resource
+to the next ticket in line, and the loop mails that session in the check the release
+requests. Repeating a take or release is safe. A release by any other coder is refused.
+
+Custody belongs to the ticket. A replacement coder inherits what its ticket holds and
+is told by mail, and keeps its place in the queue by running `take` again. Ending the
+coder lease, including `fleet done`, frees what the ticket holds and leaves its queues.
+
+`GET /api/custody?repo=<owner/name>` lists each resource with its host, holder, the
+time it was taken and the queue in order.
+
 ## Loop-routed review
 
 Green task CI on the handed-off head starts one reviewer in the saved

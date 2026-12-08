@@ -1,5 +1,6 @@
 import json
 from time import monotonic, sleep
+from unittest.mock import patch
 
 from fleet.loop.run.full_suite import FullSuite
 from fleet.loop.run.jobs import Jobs
@@ -124,6 +125,20 @@ class FullSuiteComparisonTest(RunnerFixture):
         first, retry = [fields["args"] for method, fields in terminal.calls if method == "wake_request"]
         self.assertEqual(retry, first)
         self.assertIn(run["id"], terminal.deliveries[0][1])
+
+    def test_a_completed_report_waits_for_the_previous_reports_admission(self):
+        with patch("fleet.loop.run.full_suite.file_bugs"):
+            green = self.report({"a": None})
+            self.run_until(1)
+            red = self.report({"a": "regression"}, targets=["a"])
+            deadline = monotonic() + 20
+            while "waiting: the previous full-suite report is awaiting filing admission" not in self.check():
+                self.assertLess(monotonic(), deadline)
+                sleep(0.05)
+            self.assertEqual([row["sha"] for row in self.runs()], [green])
+        diff = self.run_until(2)["comparison"]
+        self.assertEqual((diff["base_sha"], diff["newly_red"][0]["first_red_sha"]), (green, red))
+        self.assertEqual(diff["newly_red"][0]["last_green_sha"], green)
 
     def test_first_run_confirms_new_failures_with_unknown_green_baseline(self):
         sha = self.report({"tests/b": "failure", "tests/a": None}, targets=["tests/b"])

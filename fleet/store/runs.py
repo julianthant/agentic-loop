@@ -305,6 +305,7 @@ def filed_steps(path, ident):
 def mark_filed(path, ident, step):
     with _database(path) as connection:
         connection.execute("INSERT OR IGNORE INTO full_suite_filed VALUES (?, ?)", (ident, step))
+        connection.execute("DELETE FROM full_suite_create_slots WHERE id = ? AND step = ?", (ident, step))
 
 
 def finish_filing(path, ident):

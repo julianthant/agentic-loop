@@ -237,8 +237,6 @@ class FullSuite:
         run = state["pending"]
         if run is None and (head is None or state["last_sha"] == head):
             return None
-        if run is None and awaiting_admission(project.database):
-            return "waiting: the previous full-suite report is awaiting filing admission"
         limit = suite.get("timeout_minutes", 60) * 60
         environment = self.loop.machine["hosts"].get(WSL_HOST, {}).get("environment")
         checkout = config["hosts"][WSL_HOST]["checkout"]
@@ -338,6 +336,8 @@ class FullSuite:
         return self._post(project, run, "not run", reason, report, None, None, confirmation, limit)
 
     def _post(self, project, run, outcome, reason, report, duration, log, confirmation, limit):
+        if not confirmation and outcome != "not run" and awaiting_admission(project.database):
+            return "waiting: the previous full-suite report is awaiting filing admission"
         ident = run["id"]
         if duration is None:
             now = self.loop.clock()

@@ -11,7 +11,7 @@ from fleet.github.tickets import (
 )
 from fleet.loop.run import filing_text as text
 from fleet.loop.run.inputs import TrackingError
-from fleet.store.run_breaker import cap_reason, charge_create, defer_filing, finish_create_step, settle_admission
+from fleet.store.run_breaker import cap_reason, charge_create, defer_filing, settle_admission
 from fleet.store.runs import (
     bug_tickets, filed_steps, finish_filing, forget_bug, forget_intent, mark_filed, save_bug, unfiled_runs,
 )
@@ -134,7 +134,7 @@ class _Filing:
             self._step(f"path:{text.digest(path)}", text.refuse_path)
         for cause, entries in groups.items():
             step = self._group_step(cause)
-            self._step(step, partial(self._file_group, entries, step), create=True)
+            self._step(step, partial(self._file_group, entries, step))
         sha = self.run["sha"]
         still = {row["path"]: row["error"] for row in comparison["still_red"]}
         for issue, paths in self._open_tickets(still).items():
@@ -149,7 +149,7 @@ class _Filing:
             lines = [f"- `{path}`" for path in paths]
             self._comment(f"green:{issue}", issue, "\n".join((f"fixed at {sha}", "", *lines, "", self._log_link())))
 
-    def _step(self, name, work, *, create=False):
+    def _step(self, name, work):
         if name in self.done:
             return
         failed = len(self.failures)
@@ -161,8 +161,7 @@ class _Filing:
             self.failures.append(str(error))
             return
         if len(self.failures) == failed:
-            record = finish_create_step if create else mark_filed
-            record(self.database, self.run["id"], name)
+            mark_filed(self.database, self.run["id"], name)
 
     def _comment(self, step, issue, body):
         marker = f"<!-- fleet-runner:{self.run['id']}:{step} -->"
@@ -315,8 +314,8 @@ class _Filing:
 
     def _create_rest(self, step, identity, method, path, fields=None):
         if method == "POST" and path == f"repos/{self.repo}/issues":
-            day = self.day()
-            if not charge_create(self.database, day, self.run["id"], step, identity, self.cap):
+            charged, day = charge_create(self.database, self.loop.clock, self.run["id"], step, identity, self.cap)
+            if not charged:
                 raise CreateCapReached(day)
         return self.github.rest(method, path, fields)
 

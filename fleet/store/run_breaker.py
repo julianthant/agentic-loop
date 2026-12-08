@@ -14,12 +14,16 @@ def settle_admission(path, run, reason, day, *, cap, steps):
     with _database(path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         ident = run["id"]
-        if not connection.execute("SELECT 1 FROM full_suite_outbox WHERE id = ?", (ident,)).fetchone():
-            return False
+        row = connection.execute(
+            "SELECT EXISTS (SELECT 1 FROM full_suite_filed WHERE id = o.id AND step = 'admitted') AS admitted "
+            "FROM full_suite_outbox o WHERE o.id = ?", (ident,)).fetchone()
+        if row is None or row["admitted"]:
+            return row is not None
+        cap_day = None
         if not reason:
             used = _used_capacity(connection, day)
             if _create_count(connection, day) >= cap or used + len(steps) > cap:
-                reason = cap_reason(cap)
+                reason, cap_day = cap_reason(cap), day
         connection.execute("DELETE FROM full_suite_trips WHERE active = 0 AND woken = 1 "
                            "AND id NOT IN (SELECT id FROM full_suite_outbox)")
         latest = connection.execute("SELECT position FROM full_suite_admission").fetchone()
@@ -30,7 +34,7 @@ def settle_admission(path, run, reason, day, *, cap, steps):
             connection.execute("UPDATE full_suite_trips SET active = 0 WHERE active = 1")
         if reason:
             connection.execute("INSERT INTO full_suite_trips (id, sha, reason, day, active) VALUES (?, ?, ?, ?, ?)",
-                               (ident, run["sha"], reason, day if reason == cap_reason(cap) else None, active))
+                               (ident, run["sha"], reason, cap_day, active))
             connection.execute("DELETE FROM full_suite_outbox WHERE id = ?", (ident,))
         else:
             connection.execute("INSERT OR IGNORE INTO full_suite_filed VALUES (?, 'admitted')", (ident,))
@@ -81,29 +85,24 @@ def _used_capacity(connection, day):
         "(SELECT 1 FROM full_suite_creates c WHERE c.day = ? AND c.identity = s.identity))", (day, day)).fetchone()[0]
 
 
-def charge_create(path, day, ident, step, identity, cap):
+def charge_create(path, clock, ident, step, identity, cap):
     with _database(path) as connection:
         connection.execute("BEGIN IMMEDIATE")
+        day = int(clock() // 86400)
         if connection.execute("SELECT 1 FROM full_suite_creates WHERE day = ? AND identity = ?",
                               (day, identity)).fetchone():
-            return True
+            return True, day
         slot = connection.execute(
             "SELECT 1 FROM full_suite_create_slots s WHERE id = ? AND step = ? AND NOT EXISTS "
             "(SELECT 1 FROM full_suite_creates c WHERE c.day = ? AND c.identity = s.identity)",
             (ident, step, day)).fetchone()
         if _used_capacity(connection, day) + (not slot) > cap:
-            return False
+            return False, day
         connection.execute("DELETE FROM full_suite_creates WHERE day < ?", (day,))
         connection.execute("INSERT INTO full_suite_creates VALUES (?, ?)", (day, identity))
         connection.execute("UPDATE full_suite_create_slots SET identity = ? WHERE id = ? AND step = ?",
                            (identity, ident, step))
-        return True
-
-
-def finish_create_step(path, ident, step):
-    with _database(path) as connection:
-        connection.execute("INSERT OR IGNORE INTO full_suite_filed VALUES (?, ?)", (ident, step))
-        connection.execute("DELETE FROM full_suite_create_slots WHERE id = ? AND step = ?", (ident, step))
+        return True, day
 
 
 def defer_filing(path, run, reason, day):

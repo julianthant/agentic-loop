@@ -256,16 +256,22 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                 self._connection.execute("UPDATE tickets SET blocked = ?, updated_at = ? WHERE repository = ? "
                                          "AND issue = ?", (reason, self._clock(), *current.key))
 
+    def clear_blocked_handoff(self, repo, issue):
+        self._connection.execute("UPDATE tickets SET blocked = NULL, updated_at = ? WHERE repository = ? AND issue = ? "
+                                 "AND state = 'coding' AND blocked IS NOT NULL", (self._clock(), repo, issue))
+
     def open_round_lease(self, current, session, *, managed, base, stage="Coding"):
         with self._transaction(immediate=True):
-            if current.state not in ("ci_failed", "fix", "landing_retry") or not self.match_unleased_round(current):
+            sources = {"fix": "review", "landing_retry": "landing", "ci_failed": "ci"}
+            if (current.state not in sources and not (current.state == "coding" and current.blocked)
+                    or not self.match_unleased_round(current)):
                 return any(lease.issue == current.issue and lease.role == "coder" and lease.session == session
                            for lease in self.list_leases())
             self.open_lease(current.issue, "coder", repository=current.repository, stage=stage, session=session, managed=managed, log="started")
             record_session_base(self, current.issue, session.dispatch, base)
-            self._connection.execute("UPDATE tickets SET state = 'coding', source = ?, updated_at = ? "
+            self._connection.execute("UPDATE tickets SET state = 'coding', blocked = NULL, source = ?, updated_at = ? "
                                      "WHERE repository = ? AND issue = ?",
-                                     ({"fix": "review", "landing_retry": "landing"}.get(current.state, "ci"), self._clock(), *current.key))
+                                     (sources.get(current.state), self._clock(), *current.key))
             return True
 
     def claim_loop_review(self, current, request, dead=None):

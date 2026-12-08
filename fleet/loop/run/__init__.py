@@ -35,7 +35,6 @@ INTERVAL = 60
 POLL = 1
 __all__ = ["INTERVAL", "Loop", "Project"]
 
-
 class Loop:
     def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print,
                  read_usage=None, pull=fast_forward, read_machine=None):
@@ -63,7 +62,7 @@ class Loop:
         self._released, self._closed_pending = [], {}
         self._results_lock, self._seat_lock = Lock(), Lock()
         self._in_flight, self._live, self._seats = {}, (), None
-        self._moves, self._last_calls = {}, set()
+        self._moves, self._last_calls, self._blocker_samples = {}, set(), {}
 
     def run(self, stop, poll=POLL):
         while not stop.is_set():
@@ -154,7 +153,8 @@ class Loop:
                 prepared.append((project, self.tracking.issues(project.repository)))
             except TrackingError as error:
                 self.log(f"fleet loop: {error}")
-        switching = {}
+        switching, snapshots = {}, {(project.repository.casefold(), row["number"]): row.get("state")
+                                    for project, rows in prepared for row in rows}
         for project, rows in prepared:
             switches = self._switch_limited(project, rows, project_leases[project.repository], seats, accounts, now)
             switching[project.repository] = {record["issue"] for record in switches}
@@ -163,7 +163,7 @@ class Loop:
         decisions = list(model_drift((lease for leases in project_leases.values() for lease in leases), now))
         for project, rows in prepared:
             work, flags = self._check_project(project, rows, project_leases[project.repository], seats, accounts,
-                                                 switching[project.repository], moves, last_calls, now)
+                                                 switching[project.repository], moves, last_calls, now, snapshots)
             records += work
             decisions += flags
         with self._hosts_lock:
@@ -237,7 +237,7 @@ class Loop:
         return {**record, "state": self._submit(key, partial(self._admit, project, lease, switch))
                 + f": {reason}, to {seat.account}"}
 
-    def _check_project(self, project, rows, leases, seats, accounts, switching, moves, last_calls, now):
+    def _check_project(self, project, rows, leases, seats, accounts, switching, moves, last_calls, now, snapshots):
         tickets, infos = {}, {}
         for row in rows:
             ticket, info = read_ticket(row, self.machine["tiers"])
@@ -251,8 +251,8 @@ class Loop:
             return [], []
         active = [lease for lease in leases if lease.stage != WAKING_STAGE
                   and (lease.issue not in states or states[lease.issue].state == "coding")]
-        pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now,
-                                                           *self._reviewer_answers.get(project.repository, ((), ())))
+        pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now, *self._reviewer_answers.get(
+            project.repository, ((), ())), evidence=rounds.blocker_states(self, project.repository, states, snapshots))
         try:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
                                    self.orcas if not self.paused else {}, self.progress_window, self._admit)

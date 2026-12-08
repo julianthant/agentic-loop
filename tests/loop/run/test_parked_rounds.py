@@ -7,6 +7,7 @@ from fleet.loop.run.inputs import TrackingError
 from fleet.orca import OrcaError
 from fleet.store import open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
+from fleet.store.tickets import TicketRounds
 
 from .support import REPO, row
 from .test_rounds import FAILURE, SHA, RoundCase, run
@@ -17,7 +18,7 @@ class BlockedRoundsTest(RoundCase):
         reason = "Waiting on: issue:2, ticket:other/project#3"
         self.progress.write_text("Continue the unfinished change.\n", encoding="utf-8")
         self.assertEqual(self.invoke("--blocked", reason)[0], 0)
-        local = row(2, status="In Progress") | {"state": "closed"}
+        local = row(2, status="In Progress")
         self.tracking.rows.append(local)
         other = row(3, status="In Progress")
         fresh_issue = self.tracking.fresh_issue
@@ -33,12 +34,18 @@ class BlockedRoundsTest(RoundCase):
             self.assertEqual([flag["reason"] for flag in result["decisions"]], [reason])
             self.assertEqual(self.starts(), [])
             other["state"] = "closed"
+            for _ in range(3):
+                result = self.check()
+            self.assertEqual([flag["reason"] for flag in result["decisions"]], [reason])
+            self.assertEqual(self.starts(), [])
+            local["state"] = "closed"
             for _ in range(4):
                 result = self.check()
         [started] = self.starts()
         self.assertEqual(started["worktree"], str(self.worktree))
         self.assertIn(str(self.progress), started["brief"])
-        self.assertIn("read", started["brief"])
+        self.assertIn(f"/goal Implement {REPO}#1 and merge it with green CI.", started["brief"])
+        self.assertIn("handoff-coder.md", started["brief"])
         self.assertEqual(len(self.leases()), 1)
         self.assertIsNone(self.ticket().blocked)
         self.assertEqual(result["decisions"], [])
@@ -56,10 +63,45 @@ class BlockedRoundsTest(RoundCase):
 
     def test_live_coder_owns_the_round_even_with_a_stale_blocked_reason(self):
         self.assertEqual(self.invoke("--blocked", "Waiting on: ticket:2")[0], 0)
+        stale = self.ticket()
         self.open_lease(age=0)
-        result = self.check()
+        self.assertIsNone(self.ticket().blocked)
+        with patch.object(TicketRounds, "ticket_rounds", return_value={1: stale}):
+            result = self.check()
         self.assertEqual(result["decisions"], [])
         self.assertEqual(self.starts(), [])
+
+    def test_an_unavailable_reference_is_named_in_the_decision(self):
+        reason = "Waiting on: issue:2 and ticket:unknown/project#3"
+        self.assertEqual(self.invoke("--blocked", reason)[0], 0)
+        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        fresh_issue = self.tracking.fresh_issue
+
+        def lookup(repo, number):
+            if repo == "unknown/project":
+                raise TrackingError("no fresh issues for unknown/project")
+            return fresh_issue(repo, number)
+
+        with patch.object(self.tracking, "fresh_issue", side_effect=lookup):
+            for _ in range(3):
+                result = self.check()
+        self.assertEqual([flag["reason"] for flag in result["decisions"]],
+                         [f"{reason} (unresolved: unknown/project#3)"])
+        self.assertEqual((self.starts(), self.leases(), self.ticket().blocked), ([], [], reason))
+
+    def test_a_reopened_blocker_in_fresh_tracking_prevents_a_stale_snapshot_start(self):
+        reason = "Waiting on: issue:2"
+        self.assertEqual(self.invoke("--blocked", reason)[0], 0)
+        blocker = row(2, status="In Progress")
+        self.tracking.rows.append(blocker | {"state": "closed"})
+        fresh_issue = self.tracking.fresh_issue
+
+        def lookup(repo, number):
+            return blocker if (repo, number) == (REPO, 2) else fresh_issue(repo, number)
+
+        with patch.object(self.tracking, "fresh_issue", side_effect=lookup):
+            self.check()
+        self.assertEqual((self.starts(), self.leases(), self.ticket().blocked), ([], [], reason))
 
 
 class ParkedRoundsTest(RoundCase):

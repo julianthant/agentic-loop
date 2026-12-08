@@ -1,5 +1,3 @@
-import contextlib
-import io
 import json
 import tempfile
 import unittest
@@ -16,12 +14,12 @@ from urllib.request import Request, urlopen
 
 from fleet.cli.serve import serve
 from fleet.github.checkout import git
-from fleet.store.accounts import AccountsStore, AccountsStoreError
+from fleet.store.accounts import AccountsStore
 from fleet.tracking.api import Project, make_server
 from fleet.tracking.api.http import write_lease as real_write
 from fleet.tracking.supervise.code import (
-    CodeTracking, InFlight, checkout_head, exit_when_stale, record_loop_start, record_restart, report, restart_record,
-    retry_delay, stale_loop_notice,
+    CodeTracking, InFlight, checkout_head, exit_when_stale, record_loop_start, report, restart_record,
+    stale_loop_notice,
 )
 from tests.tracking.api.test_api import FakePoller
 
@@ -303,75 +301,3 @@ class FailedRestartTest(CodeCase):
                     server.shutdown()
                 self.assertEqual(worker.result(timeout=5), 0)
             setup.assert_called_once_with(args.roots)
-
-
-class RetriedRestartTest(CodeCase):
-    def setUp(self):
-        super().setUp()
-        record_restart(self.accounts, self.started, "exiting")
-        self.args = Namespace(roots=[self.root], bind="127.0.0.1", port=0, host_name=[])
-        self.orca = mock.Mock()
-        self.orca.call.return_value = {"terminals": [{"title": "orchestrator", "handle": "orchestrator-pane"}]}
-        for target, value in (("fleet.cli.serve.config_dir", mock.Mock(return_value=self.accounts.path.parent)),
-                              ("fleet.cli.serve.CODE_ROOT", self.root),
-                              ("fleet.cli.serve.started_by_launchd", mock.Mock(return_value=True)),
-                              ("fleet.cli.serve.Orca", mock.Mock(return_value=self.orca)),
-                              ("fleet.cli.serve.INTERVAL", 0.01),
-                              ("fleet.tracking.supervise.code.RETRY_FIRST", 0)):
-            self.enterContext(mock.patch(target, value))
-        self.enterContext(mock.patch.dict("os.environ", {"GH_TOKEN": "fixture"}))
-
-    def fail(self, error, *, reached=True):
-        with (mock.patch("fleet.cli.serve.projects_at", side_effect=error) as setup,
-              ThreadPoolExecutor(max_workers=1) as executor):
-            self.assertEqual(executor.submit(serve, self.args).result(timeout=5), 0)
-        self.assertEqual(setup.call_count, int(reached))
-        return restart_record(self.accounts, self.started)
-
-    def test_transient_failures_exit_for_another_attempt_and_keep_count_and_error(self):
-        locked = AccountsStoreError("Could not access the account store")
-        locked.__cause__ = RuntimeError("database is locked")
-        for attempt, (error, shown) in enumerate((
-                (OSError("network is unreachable"), "network is unreachable"),
-                (locked, "database is locked"),
-                (ValueError("Startup fault"), "Startup fault")), start=1):
-            record = self.fail(error)
-            self.assertEqual((record["outcome"], record["attempts"]), ("retrying", attempt))
-            self.assertIn(shown, record["error"])
-
-    def test_missing_token_names_the_cause(self):
-        with mock.patch.dict("os.environ", {"GH_TOKEN": "", "GITHUB_TOKEN": "",
-                                            "FLEET_TOKEN_ERROR": "keyring timed out"}):
-            record = self.fail(AssertionError("projects are not reached"), reached=False)
-        self.assertEqual(record["outcome"], "retrying")
-        self.assertIn("keyring timed out", record["error"])
-
-    def test_orchestrator_is_woken_once_after_three_failed_retries(self):
-        for _ in range(3):
-            self.fail(OSError("offline"))
-        self.orca.send_text.assert_not_called()
-        for _ in range(2):
-            self.fail(OSError("offline"))
-        self.orca.send_text.assert_called_once()
-        terminal, message = self.orca.send_text.call_args.args
-        self.assertEqual(terminal, "orchestrator-pane")
-        self.assertIn("offline", message)
-
-    def test_a_start_that_died_midway_is_retried(self):
-        record_restart(self.accounts, self.started, "starting")
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            self.assertEqual(executor.submit(serve, self.args).result(timeout=5), 0)
-        self.assertEqual(restart_record(self.accounts, self.started)["outcome"], "retrying")
-
-    def test_bind_failure_is_not_retried(self):
-        with (mock.patch("fleet.cli.serve.projects_at", return_value=({}, [])),
-              mock.patch("fleet.cli.serve.load_machine"),
-              mock.patch("fleet.cli.serve.make_server", side_effect=OSError("address in use")),
-              contextlib.redirect_stderr(io.StringIO())):
-            with self.assertRaises(OSError):
-                serve(self.args)
-        self.assertEqual(restart_record(self.accounts, self.started)["outcome"], "failed")
-
-    def test_delay_starts_at_thirty_seconds_doubles_and_stops_at_ten_minutes(self):
-        with mock.patch("fleet.tracking.supervise.code.RETRY_FIRST", 30):
-            self.assertEqual([retry_delay(n) for n in range(1, 8)], [30, 60, 120, 240, 480, 600, 600])

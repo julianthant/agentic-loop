@@ -16,7 +16,7 @@ from fleet.tracking.api import Project, make_server
 from fleet.tracking.poller import GitHubTransport, Poller
 from fleet.tracking.supervise import INTERVAL, Supervisor
 from fleet.tracking.supervise.code import (
-    CODE_ROOT, CodeTracking, InFlight, checkout_head, exit_when_stale, failed_start, record_restart, restart_record,
+    CODE_ROOT, CodeTracking, InFlight, RestartReceipt, checkout_head, exit_when_stale, failed_start,
     started_by_launchd, wake_after_retries,
 )
 
@@ -63,19 +63,23 @@ def serve(args):
     started = checkout_head(CODE_ROOT)
     directory = config_dir()
     accounts = AccountsStore(directory / "accounts.sqlite3")
-    restart = None
+    receipt = restart = None
     binding = False
     try:
-        if launchd and started and accounts.path.is_file():
-            restart = restart_record(accounts, started)
+        if launchd and started:
+            receipt = RestartReceipt(accounts, started)
+            restart = receipt.load()
         if restart and restart["outcome"] == "failed":
-            return serve_failed_restart(args, accounts, started, restart)
+            return serve_failed_restart(args, receipt)
         if restart and restart["outcome"] == "starting":
             died = RuntimeError("the previous start exited before it finished")
-            return serve_failed_restart(args, accounts, started, restart, failed_start(restart, died, permanent=False))
+            receipt.save(**failed_start(restart, died, permanent=False))
+            return serve_failed_restart(args, receipt)
+        if restart and restart["outcome"] == "retrying" and time() < restart["retry_at"]:
+            restart = None
+            return serve_failed_restart(args, receipt)
         if restart and restart["outcome"] in PENDING:
-            record_restart(accounts, started, "starting", error=restart["error"],
-                           attempts=restart.get("attempts", 0), woken=restart.get("woken", False))
+            receipt.save(outcome="starting", retry_at=None)
         token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
         try:
             transport = GitHubTransport(token)
@@ -101,17 +105,23 @@ def serve(args):
             roots = [str(root.resolve()) for root in args.roots]
             address = "127.0.0.1" if args.bind == "0.0.0.0" else args.bind
             command = shlex.join(["fleet", "loop", *roots, "--tracking", f"http://{address}:{args.port}"])
+            exit_stale = exit_when_stale(CODE_ROOT, started, flight, lambda: Thread(target=server.shutdown).start(),
+                                         launchd=launchd, accounts=accounts)
+
+            def on_stale():
+                if receipt and receipt.record:
+                    receipt.sync()
+                exit_stale()
+
             supervisor = Supervisor(tracking.accounts, poller, configs, Orca(timeout=30),
                                     worktree=roots[0], loop_command=command,
-                                    on_stale=exit_when_stale(CODE_ROOT, started, flight,
-                                                             lambda: Thread(target=server.shutdown).start(),
-                                                             launchd=launchd, accounts=accounts))
+                                    on_stale=on_stale)
             supervisor_worker = Thread(target=supervisor.run, args=(stop,), daemon=True)
             worker.start()
             try:
                 supervisor_worker.start()
                 if restart and restart["outcome"] in PENDING:
-                    tracking.restart = record_restart(accounts, started, "started", attempts=restart.get("attempts", 0))
+                    tracking.restart = receipt.save(outcome="started", error=None, retry_at=None)
                 server.serve_forever()
             except KeyboardInterrupt:
                 pass
@@ -125,8 +135,8 @@ def serve(args):
         if restart and restart["outcome"] in PENDING:
             print(f"fleet serve: restart at {started} failed: {error}", file=sys.stderr)
             permanent = isinstance(error, (ImportError, SyntaxError)) or binding and isinstance(error, OSError)
-            return serve_failed_restart(args, accounts, started, restart,
-                                        failed_start(restart, error, permanent=permanent))
+            receipt.save(**failed_start(restart, error, permanent=permanent))
+            return serve_failed_restart(args, receipt)
         if not isinstance(error, (AccountsStoreError, ConfigError, OSError, StoreError, ValueError, OverflowError)):
             raise
         print(f"fleet serve: {error}", file=sys.stderr)
@@ -134,19 +144,9 @@ def serve(args):
     return 0
 
 
-def serve_failed_restart(args, accounts, started, restart, failure=None):
-    def remember():
-        try:
-            record_restart(accounts, started, restart["outcome"], error=restart["error"], attempts=restart["attempts"],
-                           woken=restart["woken"], retry_at=restart["retry_at"])
-        except AccountsStoreError as error:
-            print(f"fleet serve: could not record the failed restart: {error}", file=sys.stderr)
-
-    if failure:
-        restart = restart | failure
-        remember()
-
-    tracking = CodeTracking({}, None, root=CODE_ROOT, started=started, restart=restart)
+def serve_failed_restart(args, receipt):
+    started = receipt.target
+    tracking = CodeTracking({}, None, root=CODE_ROOT, started=started, restart=receipt.record)
     with make_server((args.bind, args.port), tracking, token=os.environ.get("FLEET_API_TOKEN"),
                      host_names=args.host_name) as server:
         class StatusOnly(server.RequestHandlerClass):
@@ -156,26 +156,26 @@ def serve_failed_restart(args, accounts, started, restart, failure=None):
                 self.write(route, repo, params)
 
             def write(self, route, repo, params):
-                self.send_json({"error": restart["error"]}, 503)
+                self.send_json({"error": receipt.record["error"]}, 503)
 
         server.RequestHandlerClass = StatusOnly
         flight = InFlight()
         flight.watch(server)
-        step = exit_when_stale(CODE_ROOT, started, flight, server.shutdown, launchd=True, accounts=accounts)
+        step = exit_when_stale(CODE_ROOT, started, flight, server.shutdown, launchd=True, accounts=receipt.accounts)
         stop = Event()
 
         def watch():
             while not stop.wait(INTERVAL):
+                receipt.sync()
+                wake_after_retries(Orca(timeout=30), receipt)
+                tracking.restart = restart = receipt.record
                 try:
                     step()
-                    if wake_after_retries(Orca(timeout=30), restart):
-                        restart["woken"] = True
-                        remember()
-                    due = restart["outcome"] == "retrying" and time() >= restart["retry_at"]
-                    if due and flight.close_if_idle(lambda: True):
-                        server.shutdown()
                 except AccountsStoreError as error:
                     print(f"fleet serve: could not record the next restart: {error}", file=sys.stderr)
+                due = restart["outcome"] == "retrying" and time() >= restart["retry_at"]
+                if due and flight.close_if_idle(lambda: True):
+                    server.shutdown()
 
         worker = Thread(target=watch, daemon=True)
         worker.start()

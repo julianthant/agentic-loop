@@ -67,30 +67,33 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("up to date", out)
 
-    def test_token_read_is_retried_until_it_answers_and_a_failure_keeps_its_cause(self):
+    def launch(self, gh, **env):
         script = plistlib.loads(install.TEMPLATE.read_bytes())["ProgramArguments"][2]
-        tools = self.dir / "tools"
-        tools.mkdir()
-        fakes = {"sleep": "exit 0",
-                 "gh": 'echo x >> "$CALLS"; [ $(wc -l < "$CALLS") -gt "$FAILURES" ] && echo fixture && exit 0; '
-                       'echo "keyring timed out" >&2; exit 1',
-                 "fleet": 'echo "${GH_TOKEN-unset}|${FLEET_TOKEN_ERROR-}"'}
+        tools = Path(tempfile.mkdtemp(dir=self.dir))
+        fakes = {"sleep": "exit 0", "gh": 'echo x >> "$CALLS"; calls=$(($(wc -l < "$CALLS"))); ' + gh,
+                 "fleet": 'echo "${GH_TOKEN-unset}|${FLEET_TOKEN_ERROR-}|$(($(wc -l < "$CALLS")))"'}
         for name, body in fakes.items():
             (tools / name).write_text(f"#!/bin/sh\n{body}\n")
             (tools / name).chmod(0o755)
-        for failures, expected in ((4, "fixture|"), (1000, "unset|keyring timed out")):
-            calls = self.dir / f"calls-{failures}"
-            command = shlex.join(["/bin/sh", "-c", script, str(tools / "fleet")])
-            env = {"PATH": f"{tools}:{os.environ['PATH']}", "CALLS": str(calls), "FAILURES": str(failures),
-                   "GH_TOKEN": "", "GITHUB_TOKEN": ""}
-            with mock.patch.dict("os.environ", env):
-                os.environ.pop("GH_TOKEN")
-                code, output = git(self.dir, "-c", "alias.launch=!" + command, "launch")
-            self.assertEqual(code, 0, output)
-            token, cause = output.strip().splitlines()[-1].split("|")
-            self.assertEqual(token, expected.split("|")[0])
-            if token == "unset":
-                self.assertEqual(cause, "keyring timed out")
+        command = shlex.join(["/bin/sh", "-c", script, str(tools / "fleet")])
+        env |= {"PATH": f"{tools}:{os.environ['PATH']}", "CALLS": str(tools / "calls")}
+        with mock.patch.dict("os.environ", env | {"GITHUB_TOKEN": ""}):
+            os.environ.pop("GH_TOKEN", None)
+            code, output = git(self.dir, "-c", "alias.launch=!" + command, "launch")
+        self.assertEqual(code, 0, output)
+        return output.strip().splitlines()[-1].split("|")
+
+    def test_token_read_succeeds_on_the_final_attempt_with_one_call_each(self):
+        gh = '[ $calls -eq 5 ] && echo fixture && exit 0; echo "keyring timed out" >&2; exit 1'
+        self.assertEqual(self.launch(gh), ["fixture", "", "5"])
+
+    def test_failed_token_reads_keep_their_cause(self):
+        self.assertEqual(self.launch('echo "keyring timed out" >&2; exit 1'), ["unset", "keyring timed out", "5"])
+
+    def test_a_hung_token_read_is_killed_and_named(self):
+        token, cause, calls = self.launch("/bin/sleep 60", FLEET_TOKEN_TIMEOUT="1")
+        self.assertEqual((token, calls), ("unset", "5"))
+        self.assertIn("timed out after 1 s", cause)
 
     def test_refuses_a_root_without_fleet_toml(self):
         (self.root / "fleet.toml").unlink()

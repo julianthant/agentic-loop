@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from contextlib import contextmanager
@@ -6,7 +7,9 @@ from threading import Condition
 from time import time
 
 from fleet.github.checkout import git
+from fleet.loop.run.advisor import receipted
 from fleet.orca import OrcaError
+from fleet.store.accounts import AccountsStoreError
 from fleet.tracking.api import Tracking
 from fleet.tracking.api.http import APIError, parse_target
 from fleet.tracking.supervise import Supervisor
@@ -154,6 +157,55 @@ def record_restart(accounts, target, outcome, *, error=None, attempts=0, woken=F
     return accounts.record_check(f"serve_restart:{target}", record)["result"]
 
 
+class RestartReceipt:
+    def __init__(self, accounts, target):
+        self.accounts, self.target = accounts, target
+        self.journal = accounts.path.with_name("serve-restart.json")
+        self.record, self.synced = None, True
+
+    def load(self):
+        try:
+            local = json.loads(self.journal.read_text())
+            local = local if local["target"] == self.target else None
+        except (OSError, ValueError, KeyError, TypeError):
+            local = None
+        try:
+            stored = restart_record(self.accounts, self.target) if self.accounts.path.is_file() else None
+        except AccountsStoreError as error:
+            print(f"fleet serve: could not read the restart receipt: {error}", file=sys.stderr)
+            self.record = local or {"checked_at": 0, "target": self.target, "outcome": "exiting", "error": None,
+                                    "attempts": 0, "woken": False, "retry_at": None}
+            self.synced = local is None
+            return self.record
+        if local and (stored is None or local["checked_at"] > stored["checked_at"]):
+            self.record, self.synced = local, False
+            self.sync()
+        else:
+            self.record = stored
+        return self.record
+
+    def save(self, **changes):
+        self.record = self.record | changes | {"checked_at": time()}
+        self.synced = False
+        try:
+            draft = self.journal.with_suffix(".tmp")
+            draft.write_text(json.dumps(self.record))
+            draft.replace(self.journal)
+        except OSError as error:
+            print(f"fleet serve: could not journal the restart receipt: {error}", file=sys.stderr)
+        self.sync()
+        return self.record
+
+    def sync(self):
+        if self.synced:
+            return
+        try:
+            self.accounts.record_check(f"serve_restart:{self.target}", self.record)
+            self.synced = True
+        except AccountsStoreError as error:
+            print(f"fleet serve: could not record the restart: {error}", file=sys.stderr)
+
+
 def retry_delay(attempts):
     return min(RETRY_FIRST * 2 ** (attempts - 1), RETRY_CAP)
 
@@ -166,18 +218,24 @@ def failed_start(restart, error, *, permanent):
             "woken": restart.get("woken", False), "retry_at": None if permanent else time() + retry_delay(attempts)}
 
 
-def wake_after_retries(orca, restart):
+def wake_after_retries(orca, receipt):
+    restart = receipt.record
     if restart["outcome"] != "retrying" or restart["woken"] or restart["attempts"] < WAKE_AFTER_ATTEMPTS:
-        return False
-    terminal = Supervisor(None, None, [], orca, worktree=None, loop_command=None).orchestrator()
-    if terminal is None:
-        return False
+        return
+    request = f"fleet:serve:restart-wake:{receipt.target}"
     try:
-        orca.send_text(terminal, f"fleet serve has failed {restart['attempts']} starts at {restart['target']} and keeps "
-                                 f"retrying; tracking and the loop are down. {' '.join(restart['error'].split())}")
-    except OrcaError:
-        return False
-    return True
+        status = orca.mail_receipt(request, service=True)
+        if not receipted(status):
+            terminal = Supervisor(None, None, [], orca, worktree=None, loop_command=None).orchestrator()
+            if status.get("state") != "absent" or terminal is None:
+                return
+            orca.send_mail(to=terminal, kind="handoff", subject="fleet serve cannot start", request=request,
+                           service=True, body=f"fleet serve has failed {restart['attempts']} starts at "
+                           f"{receipt.target} and keeps retrying; tracking and the loop are down. {restart['error']}")
+    except OrcaError as error:
+        print(f"fleet serve: the orchestrator wake is unconfirmed: {error}", file=sys.stderr)
+        return
+    receipt.save(woken=True)
 
 
 def exit_when_stale(root, started, flight, stop_server, *, launchd, accounts):

@@ -2,7 +2,7 @@ import json
 from time import monotonic, sleep
 
 from fleet.loop.run.full_suite import FullSuite
-from tests.loop.run.test_full_suite import REPO, RunnerFixture
+from tests.loop.run.test_full_suite import REPO, SUITE, RunnerFixture
 
 
 REPORT = """import json, os, sys
@@ -147,3 +147,18 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.assertEqual([(entry["path"], entry["status"]) for entry in run["comparison"]["newly_red"]],
                          [("a", "confirmed"), ("b", "confirmed")])
         self.assertEqual(self.confirmations.read_text().splitlines(), [sha])
+
+    def test_a_log_is_read_by_its_run_when_the_commit_was_tested_again(self):
+        (self.origin / "suite.py").write_text(SUITE)
+        first, _ = self.commit("green")
+        older = self.run_until(1)["id"]
+        second, _ = self.commit("green")
+        middle = self.run_until(2)["id"]
+        self.heads["main"] = first
+        newest = self.run_until(3)["id"]
+        for query, run in (({"sha": first}, newest), ({"run": older}, older)):
+            reply = self.loop.tracking._send("GET", "runner", {"repo": REPO, "log": "1"} | query)
+            self.assertEqual(reply["run"]["id"], run)
+        self.assertEqual(self.cli("log", "--run", middle), (0, f"running {second}\n"))
+        self.assertEqual(self.cli("log", "--run", "f" * 32)[0], 1)
+        self.assertEqual(self.cli("log", "--run", older, "--sha", first)[0], 1)

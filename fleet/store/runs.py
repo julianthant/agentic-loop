@@ -24,6 +24,12 @@ COMPARISONS = """CREATE TABLE IF NOT EXISTS full_suite_comparisons (
 GREEN = """CREATE TABLE IF NOT EXISTS full_suite_green (path TEXT PRIMARY KEY, sha TEXT NOT NULL)"""
 BASE = """CREATE TABLE IF NOT EXISTS full_suite_base (
     slot INTEGER PRIMARY KEY CHECK (slot = 1), sha TEXT NOT NULL, red_paths TEXT NOT NULL)"""
+OUTBOX = """CREATE TABLE IF NOT EXISTS full_suite_outbox (
+    position INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, sha TEXT NOT NULL, comparison TEXT NOT NULL)"""
+FILED = """CREATE TABLE IF NOT EXISTS full_suite_filed (id TEXT NOT NULL, step TEXT NOT NULL, PRIMARY KEY (id, step))"""
+BUGS = """CREATE TABLE IF NOT EXISTS full_suite_bugs (
+    key TEXT PRIMARY KEY, path TEXT NOT NULL, issue INTEGER, stage TEXT NOT NULL, origin TEXT NOT NULL,
+    identity TEXT NOT NULL)"""
 
 
 def _pending(connection):
@@ -46,6 +52,10 @@ def runner_state(path):
                 "deadline": row["deadline"], "paths": [entry["path"] for entry in entries],
                 "green_shas": sorted({entry["last_green_sha"] for entry in entries if entry["last_green_sha"]}),
             }
+        rows = connection.execute("SELECT DISTINCT issue FROM full_suite_bugs "
+                                  "WHERE issue IS NOT NULL AND stage != 'created' ORDER BY issue").fetchall()
+        if rows:
+            state["tickets"] = [row["issue"] for row in rows]
         return state
 
 
@@ -151,7 +161,7 @@ def _remember_green(connection, sha, paths):
 
 
 def _compare(connection, run, passed):
-    base = _last_completed(connection)
+    base = _last_completed(connection, KEPT)
     prior = connection.execute("SELECT sha, red_paths FROM full_suite_base").fetchone() if base is None else None
     if base:
         sha, previous = base["sha"], _settled_red(base)
@@ -170,10 +180,11 @@ def _compare(connection, run, passed):
     return diff
 
 
-def _last_completed(connection):
-    return connection.execute("SELECT r.id, r.sha, r.red, c.comparison FROM full_suite_runs r "
+def _last_completed(connection, window):
+    return connection.execute("SELECT r.id, r.sha, r.red, c.comparison FROM "
+                              "(SELECT rowid AS position, * FROM full_suite_runs ORDER BY rowid DESC LIMIT ?) r "
                               "LEFT JOIN full_suite_comparisons c ON r.id = c.id WHERE r.outcome != 'not run' "
-                              "ORDER BY r.rowid DESC LIMIT 1").fetchone()
+                              "ORDER BY r.position DESC LIMIT 1", (window,)).fetchone()
 
 
 def _settled_red(base):
@@ -206,16 +217,21 @@ def _save_run(connection, run, comparison=None):
                        f"({', '.join('?' * len(FIELDS))})", [row[field] for field in FIELDS])
     if comparison is not None:
         connection.execute("INSERT INTO full_suite_comparisons VALUES (?, ?)", (ident, json.dumps(comparison)))
+        connection.execute("INSERT OR IGNORE INTO full_suite_outbox (id, sha, comparison) VALUES (?, ?, ?)",
+                           (ident, run["sha"], json.dumps(comparison)))
     connection.execute("DELETE FROM full_suite_pages WHERE id IN (?, ?)", (ident, _page_id(ident, True)))
     connection.execute("DELETE FROM full_suite_confirmation WHERE id = ?", (ident,))
     connection.execute("DELETE FROM full_suite_pending WHERE id = ?", (ident,))
+    if base := _last_completed(connection, KEPT + 1):
+        connection.execute("INSERT OR REPLACE INTO full_suite_base VALUES (1, ?, ?)",
+                           (base["sha"], json.dumps(sorted(_settled_red(base)))))
     old = connection.execute("SELECT r.id, r.log, c.comparison FROM full_suite_runs r "
                              "LEFT JOIN full_suite_comparisons c ON r.id = c.id ORDER BY r.rowid DESC "
                              "LIMIT -1 OFFSET ?", (KEPT,)).fetchall()
+    held = {row[0] for row in connection.execute("SELECT id FROM full_suite_outbox "
+                                                 "UNION SELECT origin FROM full_suite_bugs")}
+    old = [row for row in old if row["id"] not in held]
     expired = {row["id"] for row in old}
-    if old and run["outcome"] == "not run" and (base := _last_completed(connection)) and base["id"] in expired:
-        connection.execute("INSERT OR REPLACE INTO full_suite_base VALUES (1, ?, ?)",
-                           (base["sha"], json.dumps(sorted(_settled_red(base)))))
     connection.executemany("DELETE FROM full_suite_comparisons WHERE id = ?", [(ident,) for ident in expired])
     connection.executemany("DELETE FROM full_suite_runs WHERE id = ?", [(ident,) for ident in expired])
     return [log for row in old for log in (row["log"], _confirmation_log(row["comparison"])) if log]
@@ -231,6 +247,51 @@ def list_runs(path):
                                   "ON r.id = c.id ORDER BY r.rowid DESC").fetchall()
     return [dict(row) | {"red": json.loads(row["red"]), "comparison": json.loads(row["comparison"] or "null")}
             for row in rows]
+
+
+def unfiled_runs(path):
+    with _database(path) as connection:
+        rows = connection.execute("SELECT id, sha, comparison FROM full_suite_outbox ORDER BY position").fetchall()
+    return [dict(row) | {"comparison": json.loads(row["comparison"])} for row in rows]
+
+
+def filed_steps(path, ident):
+    with _database(path) as connection:
+        rows = connection.execute("SELECT step FROM full_suite_filed WHERE id = ?", (ident,)).fetchall()
+    return {row["step"] for row in rows}
+
+
+def mark_filed(path, ident, step):
+    with _database(path) as connection:
+        connection.execute("INSERT OR IGNORE INTO full_suite_filed VALUES (?, ?)", (ident, step))
+
+
+def finish_filing(path, ident):
+    with _database(path) as connection:
+        for table in ("full_suite_outbox", "full_suite_filed"):
+            connection.execute(f"DELETE FROM {table} WHERE id = ?", (ident,))
+
+
+def bug_tickets(path):
+    with _database(path) as connection:
+        return [dict(row) for row in connection.execute("SELECT * FROM full_suite_bugs ORDER BY issue, path")]
+
+
+def save_bug(path, issue, keys, *, stage, origin, identity):
+    with _database(path) as connection:
+        connection.executemany("INSERT OR REPLACE INTO full_suite_bugs VALUES (?, ?, ?, ?, ?, ?)",
+                               [(key, name, issue, stage, origin, identity) for key, name in keys])
+
+
+def forget_bug(path, issue):
+    with _database(path) as connection:
+        connection.execute("DELETE FROM full_suite_bugs WHERE issue = ?", (issue,))
+
+
+def forget_intent(path, keys):
+    with _database(path) as connection:
+        connection.executemany("DELETE FROM full_suite_bugs WHERE key = ? AND issue IS NULL",
+                               [(key,) for key, _ in keys])
 
 
 def valid_red(red):
@@ -273,7 +334,7 @@ class _database:
             self.connection = sqlite3.connect(self.path)
             self.connection.row_factory = sqlite3.Row
             with self.connection:
-                for schema in (SCHEMA, PENDING, PAGES, CONFIRMATION, COMPARISONS, GREEN, BASE):
+                for schema in (SCHEMA, PENDING, PAGES, CONFIRMATION, COMPARISONS, GREEN, BASE, OUTBOX, FILED, BUGS):
                     self.connection.execute(schema)
         except sqlite3.Error as error:
             raise StoreError(f"Project database error: {error}") from error

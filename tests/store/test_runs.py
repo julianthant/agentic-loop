@@ -2,7 +2,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from fleet.store.runs import list_runs, record_page, record_report, record_run, reserve_run, runner_state
+from fleet.store.runs import (
+    list_runs, record_page, record_report, record_run, reserve_run, runner_state, save_bug,
+)
 
 
 def run(number):
@@ -64,3 +66,23 @@ class RunsTest(TestCase):
         self.assertEqual(diff["base_sha"], base["sha"])
         self.assertEqual(diff["still_red"], red)
         self.assertEqual(diff["newly_red"], [])
+
+    def test_a_run_kept_for_its_bug_never_becomes_the_comparison_base(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "project.sqlite3"
+        red = [{"path": "file", "error": "failure"}]
+        kept = run(0) | {"outcome": "fail", "red": red}
+        record_run(database, kept)
+        save_bug(database, 41, [("key", "file")], stage="complete", origin=kept["id"], identity="b" * 12)
+        green = run(1) | {"sha": "c" * 40}
+        record_run(database, green)
+        for number in range(2, 52):
+            record_run(database, run(number) | {"outcome": "not run"})
+        self.assertIn(kept["id"], [row["id"] for row in list_runs(database)])
+
+        current = run(52) | {"sha": "b" * 40, "outcome": "fail"}
+        pending = {key: current[key] for key in ("id", "sha", "started_at")} | {"deadline": 100}
+        self.assertEqual(reserve_run(database, pending), pending)
+        self.assertTrue(record_page(database, current["id"], 1,
+                                    b'{"red":[{"path":"file","error":"failure"}],"passed":[]}'))
+        state, _ = record_report(database, current, pages=1, confirm_deadline=100, confirmation=False)
+        self.assertEqual(state, "confirming")

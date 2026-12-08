@@ -1,11 +1,13 @@
 import json
 from base64 import b64decode, b64encode
+from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 from fleet.config.machine import WSL_HOST, paired_wsl
 from fleet.config.project import ConfigError, load_project
+from fleet.loop.run.filing import file_bugs
 from fleet.loop.run.inputs import TrackingError
 from fleet.orca import Orca, OrcaError
 
@@ -216,6 +218,8 @@ class FullSuite:
         if "full_suite" in config:
             self.loop.jobs.submit((project.repository, "full suite"), lambda: self._work(project, config),
                                   report=report)
+            self.loop.jobs.submit((project.repository, "file bugs"), partial(file_bugs, self.loop, project, config),
+                                  report=report | {"kind": "bug filing"}, retry=True)
         return []
 
     def _work(self, project, config):

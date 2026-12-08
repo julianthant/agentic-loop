@@ -222,9 +222,55 @@ An unknown green SHA or unavailable merge history is recorded as null. Runs
 recorded before comparison support and `not run` suites have a null comparison.
 Add `log=confirmation` to the runner API request to read the rerun log when available.
 
-`fleet runner log [--sha <sha>]` prints the full log. `fleet runner errors [--sha <sha>]`
+`fleet runner log [--sha <sha> | --run <id>]` prints the full log. `fleet runner errors [--sha <sha>]`
 prints every red file with its full first error. Both default to the last recorded
 run and take `--repo`.
+
+### Automatic Bugs
+
+After each completed run, the loop files every confirmed or flaky newly red file
+as a Bug labelled `auto-filed`, through the same validation and creation path as
+`fleet ticket`. Fleet creates the label and checks that the issue carries it.
+Files share one Bug only when their first error is identical.
+`[full_suite]` `milestone` names the open milestone for these tickets and the
+optional `parent` names their parent issue, such as `"#12"`. A body that fails
+validation, including one with no milestone, files nothing and is logged.
+
+Only a normalized path of a file at the tested commit is filed. Paths with
+control characters, backticks, commas, angle brackets or backslashes are logged
+and skipped. Error text is never published. The Bug and its
+comments carry the recognized error types, the tracked module the error points at
+and a fingerprint, and the `fleet runner log --run <id>` command that reads the
+run log through `FLEET_API_URL` and `FLEET_API_TOKEN`. The Bug names the suspect merges, runs on the `normal` tier and stops
+when the file is green on a later run. A flaky Bug records both outcomes. Each
+file has a `Runner key:` line made from its path and original error.
+
+The project database records each Bug before it is created, and that record is
+the only proof that Fleet owns an issue. A labelled issue found on GitHub is
+never adopted. An open Bug in the record with the same key gets a comment instead
+of a second ticket. A create with a lost reply is recovered through its own
+record's marker. Each create has its own
+identity in that marker and in its branch name. An issue whose label is not yet
+confirmed is left out of `tickets`. A label removed from a Bug is not restored, and stray admission
+leaves an auto-filed issue alone until its record is complete.
+
+A filed Bug lists every file with its rerun outcome and suspect merges in full.
+When the merge list does not fit GitHub's size limit, the body names the last
+green SHA, the first red SHA, the merge count and the `git log` command that
+lists them all.
+A run in which one cause has more than 10 newly red files writes no ticket or
+comment and is logged; the circuit breaker's configured limit and its wake of the
+orchestrator are separate work. A body over GitHub's size limit is refused and
+logged. The milestone title is used exactly as configured.
+
+Each later run adds one comment to the open Bug of a still red file, and
+`fixed at <sha>` to the open Bug of a newly green file. The loop never closes a
+Bug. Pending filing work is kept when old runs are trimmed. Failed GitHub writes
+are retried, and later runs of the same files wait for them. A retry finds an
+issue or comment whose reply was lost, and confirms that a Bug is still open and
+labelled before using it. A run with pending work or an open Bug filed from it
+keeps its record and log. `/api/runner?repo=…&state=1` lists the
+open auto-filed issue numbers in `tickets`.
 
 ## Issues filed outside Fleet
 

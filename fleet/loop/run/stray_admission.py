@@ -5,16 +5,24 @@ from fleet.github.client import GitHub
 from fleet.github.tickets import (
     TicketRefused, add_existing_ticket, check_branch, milestone_number, resume_existing_ticket, ticket_lines, ticket_refs,
 )
+from fleet.loop.run.filing import ORIGIN
 from fleet.loop.run.inputs import TrackingError
+from fleet.store.runs import bug_tickets
 
 
 def check_admission(loop, project, rows, now):
     if not loop.paused:
         loop.jobs.submit((project.repository, "admit strays"),
-                         partial(_admit, loop, project.repository, rows, int(now // 86400)))
+                         partial(_admit, loop, project, rows, int(now // 86400)))
 
 
-def _admit(loop, repo, rows, day):
+def _filing_holds(row, database):
+    return bool(ORIGIN.search(row.get("body") or "")) and not any(
+        bug["issue"] == row["number"] and bug["stage"] == "complete" for bug in bug_tickets(database))
+
+
+def _admit(loop, project, rows, day):
+    repo = project.repository
     key = f"stray_admission:{repo}"
     state = loop.accounts.check_state(key)["result"] or {"pending": {}, "logged": []}
     if state.get("day") != day:
@@ -38,6 +46,8 @@ def _admit(loop, repo, rows, day):
     for row in rows:
         number = row["number"]
         pending_key = str(number)
+        if row.get("state") == "open" and not row.get("card") and _filing_holds(row, project.database):
+            continue
         if pending_key not in pending and (row.get("state") != "open" or row.get("card")):
             continue
 

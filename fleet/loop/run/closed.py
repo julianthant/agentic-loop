@@ -4,7 +4,7 @@ from fleet.finish import finish_card, finish_card_changes, merged
 from fleet.finish.cleanup import clean_worktrees, worktree_leftovers
 from fleet.finish.owned import clean_owned
 from fleet.loop.decide import decide, release_reason
-from fleet.loop.run import parking
+from fleet.loop.run import parking, rounds as coding_rounds
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.release import release
@@ -72,6 +72,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
             (repo, "ci_retry", number, "coder", round_state.ci_rounds),
             (repo, "landing_retry", number, "coder", round_state.ci_rounds),
             (repo, "fix_round", number, "coder", round_state.fix_rounds),
+            (repo, coding_rounds.RESUME, number, "coder", 0),
             (repo, "review", number, "reviewer", round_state.fix_rounds)))
         if retrying or jobs.state((repo, "start", number, "coder", 0)) == "running" or any(
             jobs.state((repo, "restart", number, lease.role, lease.restarts + 1)) == "running"

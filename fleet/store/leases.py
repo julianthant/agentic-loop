@@ -100,6 +100,8 @@ class ProjectStore(QuestionLeases, TicketRounds):
             )
             if not result.rowcount:
                 raise LeaseExists(f"Lease already exists for issue {issue} ({role}).")
+            if role == "coder":
+                self.clear_blocked_handoff(repository, issue)
             if spawned_by is not None:
                 self._record_spawned(issue, session, spawned_by)
             self._write_event(issue, role, session, log)

@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from fleet.github.client import GitHubError
 from fleet.loop.run.reviews import advance_unleased
 from fleet.store import open_project
 
@@ -62,6 +63,34 @@ class StuckRoundTest(LandingCase):
 
     def test_ci_pending_conflict_with_a_green_run_starts_a_conflict_coder(self):
         self.assert_dirty_draft_with_a_run_starts_a_conflict_coder(conclusion="success")
+
+    def test_a_failed_conflict_preview_holds_a_green_run_until_a_retry(self):
+        self.conflict()
+        self.draft("DIRTY")
+        self.push(self.reviewed)
+        self.runs(run(self.reviewed, conclusion="success"))
+        with patch("fleet.github.landing.LandingGit.fetch_base", side_effect=GitHubError("fetch failed")):
+            self.check()
+        self.assertEqual((self.ticket().state, self.coders()), ("ci_pending", []))
+        self.check()
+        [coder] = self.coders()
+        self.assertIn(f"Merge base {self.base}", coder["brief"])
+
+    def test_a_conflict_without_a_pull_request_or_a_run_starts_no_coder(self):
+        self.conflict()
+        self.push(self.reviewed)
+        self.runs()
+        self.check()
+        self.assertEqual((self.ticket().state, self.coders()), ("ci_pending", []))
+
+    def test_a_conflict_with_a_stale_pull_request_head_starts_no_coder(self):
+        self.conflict()
+        self.draft("DIRTY")
+        self.pr["headRefOid"] = "2" * 40
+        self.push(self.reviewed)
+        self.runs(run(self.reviewed, conclusion="success"))
+        self.check()
+        self.assertEqual((self.ticket().state, self.coders()), ("ci_pending", []))
 
     def test_a_read_that_outlives_its_check_assigns_no_seat(self):
         dispatch = Mock()

@@ -87,6 +87,8 @@ class RoundCase(LoopCase):
         self.tracking.ci_errors = self.ci_errors
         self.reports = []
         self.remote_head = self.enterContext(patch("fleet.github.client.GitHub.branch_head", return_value=SHA))
+        no_pulls = {"repository": {"pullRequests": {"nodes": []}}}
+        self.enterContext(patch("fleet.github.client.GitHub.graphql", return_value=no_pulls))
         self.poller = RoundPoller()
         server = make_server(("127.0.0.1", 0), Tracking({REPO: TrackedProject(self.project.database)}, self.poller))
         self.addCleanup(server.server_close)

@@ -76,7 +76,7 @@ class LandingCase(ReviewCase):
         if "convertPullRequestToDraft" in query:
             self.pr["isDraft"] = True
             return {"convertPullRequestToDraft": {"pullRequest": {"isDraft": True}}}
-        pull = self.pr and self.pr | {"headRefOid": self.remote_sha()}
+        pull = self.pr and {"headRefOid": self.remote_sha()} | self.pr
         return {"repository": {"pullRequests": {"nodes": [pull] if pull else []}}}
 
     def github_rest(self, method, path, fields):

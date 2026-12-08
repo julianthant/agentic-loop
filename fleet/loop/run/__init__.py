@@ -9,7 +9,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, Action, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, custody_wake, log as decision_log, parking, reviews, rounds, tells
+from fleet.loop.run import actions, custody_wake, full_suite, log as decision_log, parking, reviews, rounds, tells
 from fleet.loop.run.actions import Project, Seat
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
@@ -58,8 +58,8 @@ class Loop:
         self.hosts_down = set()
         self._hosts_lock = Lock()
         self.next_check_at, self._tried_request = 0, 0
-        self._sweeps = {}
-        self._released, self._closed_pending = [], {}
+        self._released, self._closed_pending, self._sweeps = [], {}, {}
+        self.full_suite = full_suite.FullSuite(self)
         self._results_lock, self._seat_lock = Lock(), Lock()
         self._in_flight, self._live, self._seats = {}, (), None
         self._moves, self._last_calls, self._blocker_samples = {}, set(), {}
@@ -143,7 +143,7 @@ class Loop:
             records.extend(self._released)
             self._released = []
         for project in self.projects:
-            records.extend(self.pulls.check(project))
+            records += self.pulls.check(project) + self.full_suite.check(project)
         prepared = []
         for project in self.projects:
             if project.repository not in project_leases:

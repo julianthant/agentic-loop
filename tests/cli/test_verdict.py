@@ -1,11 +1,19 @@
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.cli.track import TrackingError
 from fleet.github.client import GitHubError
-from tests.cli.test_review import SHA, CommandCase, FakeOrca, comment, lease_row
+from fleet.loop.run.questions import relay_late_answers
+from fleet.orca import Orca
+from fleet.orca.fake import FakeOrca as RecordingOrca
+from fleet.store import LeaseSession, open_project
+from tests.cli.test_review import CODER, REPO, SESSION, SHA, CommandCase, FakeOrca, comment, lease_row
+from tests.loop.run.support import drain_relays
+from tests.orca.support import ok
 
 REVIEWER = {"dispatch": "ctx_reviewer", "terminal": "pane-reviewer", "host": "mac", "account": "cl1",
             "route": "claude/claude-sonnet-5-5/medium", "tier": "normal"}
@@ -94,6 +102,47 @@ class VerdictCommandTest(CommandCase):
         self.assertIsNotNone(self.tracking.lease("advisor"))
         self.assertIsNotNone(self.tracking.lease("reviewer"))
         self.assertIsNotNone(self.tracking.lease("coder"))
+
+    def test_a_diagnosis_wakes_the_coder_instead_of_becoming_a_passive_note(self):
+        sends = []
+
+        def orca_runtime(argv, timeout):
+            sends.append(argv)
+            if argv[argv.index("--type") + 1] == "status":
+                return ok({"recordedOnTask": "task_1", "next": "NOT delivered as mail"})
+            return ok({"messageId": "msg_1"})
+
+        self.orca = lambda **_: Orca(orca_runtime)
+        self.advisor()
+        self.ask("stuck")
+        code, output = self.deliver("DIAGNOSIS", round_no=1)
+        self.assertEqual(code, 0, output)
+        [sent] = sends
+        self.assertEqual((sent[sent.index("--to") + 1], sent[sent.index("--type") + 1]), ("pane-coder", "handoff"))
+
+    def test_an_unreached_coders_diagnosis_is_kept_and_sent_to_its_next_session(self):
+        database = Path(self.config) / "project.sqlite3"
+        with open_project(database) as store:
+            store.open_lease(14, "coder", repository=REPO, stage="Coding", session=LeaseSession(**CODER))
+        self.orca = FakeOrca(fail_send=True)
+        self.advisor()
+        self.ask("stuck")
+        with patch.dict(SESSION, {"FLEET_DB": str(database)}):
+            code, output = self.deliver("DIAGNOSIS", round_no=1)
+        self.assertEqual(code, 0, output)
+        self.assertIn("kept for its next session", output)
+        self.assertIn("terminal gone", output)
+        with open_project(database) as store:
+            [coder] = store.list_leases()
+            store.restart_session(coder, replace(coder.session, dispatch="ctx_next", terminal="pane-next"))
+        orca, logs = RecordingOrca(), []
+        relay_late_answers([SimpleNamespace(repository=REPO, database=database)], {"mac": orca}, logs.append,
+                           Path(self.config) / "accounts.sqlite3")
+        drain_relays()
+        [sent] = [fields for method, fields in orca.calls if method == "send_mail"]
+        self.assertEqual((sent["to"], sent["kind"]), ("pane-next", "handoff"), logs)
+        self.assertIn("Diagnosis: round 1 for #14", sent["body"])
+        self.assertIn("https://github.test/c/1", sent["body"])
 
     def test_two_outstanding_requests_keep_their_rounds_even_if_the_older_answer_retries(self):
         self.advisor()

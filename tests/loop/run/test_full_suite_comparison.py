@@ -75,8 +75,6 @@ class ReplacedTabOrca(TerminalOrca):
             return super().call(*args, timeout=timeout)
         terminal, text = args[3], args[5]
         self.sends.append((terminal, text, args[args.index("--retry-request") + 1]))
-        if terminal not in self.titles:
-            raise OrcaError("the tab is gone", code="terminal_handle_stale")
         if len(self.sends) == 1:
             raise OrcaError("wake send failed")
         self.delivered.append((terminal, text))
@@ -135,7 +133,6 @@ class FullSuiteComparisonTest(RunnerFixture):
         self.assertTrue(any("wake was delivered but its reply was lost" in state for state in self.check()))
         self.assertEqual(len(terminal.deliveries), 1)
 
-        terminal.titles = {"replacement": "orchestrator"}
         self.jobs = self.loop.jobs = Jobs()
         self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
         self.assertEqual(self.check(), [])
@@ -166,8 +163,7 @@ class FullSuiteComparisonTest(RunnerFixture):
         target, text = terminal.delivered[-1]
         self.assertEqual((target, len(terminal.delivered)), ("replacement", 2))
         self.assertIn(first["id"], text)
-        original, retry, moved = [send for send in terminal.sends if first["id"] in send[1]]
-        self.assertEqual(retry, original)
+        original, moved = [send for send in terminal.sends if first["id"] in send[1]]
         self.assertNotEqual(moved[2], original[2])
 
     def test_a_completed_report_waits_for_the_previous_reports_admission(self):

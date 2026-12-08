@@ -52,27 +52,12 @@ def settle_admission(path, run, reason, day, *, cap, steps):
 def pending_wakes(path):
     with _database(path) as connection:
         return [dict(row) for row in connection.execute(
-            "SELECT t.id, t.sha, t.reason, w.terminal FROM full_suite_trips t "
-            "LEFT JOIN full_suite_wake_targets w ON t.id = w.id WHERE t.woken = 0 ORDER BY t.rowid")]
-
-
-def reserve_wake_target(path, ident, terminal):
-    with _database(path) as connection:
-        connection.execute("INSERT OR IGNORE INTO full_suite_wake_targets SELECT id, ? FROM full_suite_trips "
-                           "WHERE id = ? AND woken = 0", (terminal, ident))
-        row = connection.execute("SELECT terminal FROM full_suite_wake_targets WHERE id = ?", (ident,)).fetchone()
-        return row["terminal"] if row else None
-
-
-def release_wake_target(path, ident):
-    with _database(path) as connection:
-        connection.execute("DELETE FROM full_suite_wake_targets WHERE id = ?", (ident,))
+            "SELECT id, sha, reason FROM full_suite_trips WHERE woken = 0 ORDER BY rowid")]
 
 
 def mark_woken(path, ident):
     with _database(path) as connection:
         connection.execute("UPDATE full_suite_trips SET woken = 1 WHERE id = ?", (ident,))
-        connection.execute("DELETE FROM full_suite_wake_targets WHERE id = ?", (ident,))
 
 
 def cap_reason(cap):

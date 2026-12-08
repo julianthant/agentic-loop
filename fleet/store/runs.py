@@ -40,8 +40,6 @@ TRIPS = """CREATE TABLE IF NOT EXISTS full_suite_trips (
 ADMISSION = """CREATE TABLE IF NOT EXISTS full_suite_admission (position INTEGER PRIMARY KEY)"""
 ADMISSION_GREEN = """CREATE TABLE IF NOT EXISTS full_suite_admission_green (
     id TEXT PRIMARY KEY, paths TEXT NOT NULL)"""
-WAKE_TARGETS = """CREATE TABLE IF NOT EXISTS full_suite_wake_targets (
-    id TEXT PRIMARY KEY, terminal TEXT NOT NULL)"""
 CREATE_SLOTS = """CREATE TABLE IF NOT EXISTS full_suite_create_slots (
     id TEXT NOT NULL, step TEXT NOT NULL, identity TEXT, PRIMARY KEY (id, step))"""
 CREATES = """CREATE TABLE IF NOT EXISTS full_suite_creates (
@@ -378,7 +376,7 @@ class _database:
             self.connection.row_factory = sqlite3.Row
             with self.connection:
                 for schema in (SCHEMA, PENDING, PAGES, CONFIRMATION, COMPARISONS, GREEN, BASE,
-                               OUTBOX, FILED, BUGS, EVIDENCE, TRIPS, ADMISSION, CREATES, ADMISSION_GREEN, WAKE_TARGETS,
+                               OUTBOX, FILED, BUGS, EVIDENCE, TRIPS, ADMISSION, CREATES, ADMISSION_GREEN,
                                CREATE_SLOTS):
                     self.connection.execute(schema)
         except sqlite3.Error as error:

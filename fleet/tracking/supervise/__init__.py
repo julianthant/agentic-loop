@@ -3,8 +3,7 @@ from time import time
 
 from fleet.orca import OrcaError
 from fleet.orca.adapter import retry_id
-from fleet.orca.failure import TERMINAL_GONE
-from fleet.store.run_breaker import mark_woken, pending_wakes, release_wake_target, reserve_wake_target
+from fleet.store.run_breaker import mark_woken, pending_wakes
 
 INTERVAL = 10
 LOOP_DOWN_AFTER = 120
@@ -52,40 +51,21 @@ def orchestrator(orca):
 
 def wake_runner_trips(orca, repository, database):
     pending = pending_wakes(database)
-    terminal = orchestrator(orca) if any(not row["terminal"] for row in pending) else None
+    terminal = orchestrator(orca) if pending else None
     failure = None
-    for row in pending:
+    for row in pending if terminal else ():
+        message = (f"Full-suite circuit breaker in {repository}: {row['reason']}. "
+                   f"Run {row['id']} at {row['sha']}.")
+        request = retry_id(f"fleet-runner-wake:{repository}:{row['id']}:{terminal}")
         try:
-            wake_runner_trip(orca, repository, database, row, terminal)
+            orca.call("terminal", "send", "--terminal", terminal, "--text", message, "--enter",
+                      "--retry-request", request)
         except OrcaError as error:
             failure = failure or error
+        else:
+            mark_woken(database, row["id"])
     if failure:
         raise failure
-
-
-def wake_runner_trip(orca, repository, database, row, terminal):
-    target = row["terminal"]
-    if target is None and terminal is not None:
-        target = reserve_wake_target(database, row["id"], terminal)
-    if target is None:
-        return
-    try:
-        send_runner_wake(orca, repository, row, target)
-    except OrcaError as error:
-        if error.code not in TERMINAL_GONE:
-            raise
-        release_wake_target(database, row["id"])
-        current = orchestrator(orca)
-        if current in (None, target):
-            return
-        send_runner_wake(orca, repository, row, reserve_wake_target(database, row["id"], current))
-    mark_woken(database, row["id"])
-
-
-def send_runner_wake(orca, repository, row, target):
-    message = f"Full-suite circuit breaker in {repository}: {row['reason']}. Run {row['id']} at {row['sha']}."
-    request = retry_id(f"fleet-runner-wake:{repository}:{row['id']}:{target}")
-    orca.call("terminal", "send", "--terminal", target, "--text", message, "--enter", "--retry-request", request)
 
 
 class Supervisor:

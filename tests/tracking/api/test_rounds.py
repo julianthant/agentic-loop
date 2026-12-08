@@ -55,9 +55,11 @@ class SameHeadHTTPTest(TestCase):
             if fix or previous_state == "ci_failed":
                 self.assertTrue(store.open_round_lease(current, second, managed=False, base=self.sha))
             else:
-                self.assertEqual(current.state, previous_state)
                 store.open_lease(7, "coder", repository=self.repo, stage="Coding", session=second)
             self.before = store.ticket_round(self.repo, 7)
+            self.assertEqual(self.before.state, "coding" if fix or previous_state == "ci_failed" else previous_state)
+            self.assertEqual((self.before.ci_rounds, self.before.fix_rounds),
+                             (int(not fix and previous_state == "ci_failed"), 1))
         run = {"id": 12, "run_number": 12, "head_sha": self.sha, "head_branch": self.branch,
                "path": ".github/workflows/ci.yml", "status": status, "conclusion": conclusion,
                "html_url": self.run_url}
@@ -69,12 +71,16 @@ class SameHeadHTTPTest(TestCase):
         }, "error": None, "stale": False})
         with patch("fleet.tracking.api.leases.GitHub", autospec=True) as github:
             github.return_value.branch_head.return_value = self.sha
-            self.result = self.request(self.url_path, {
+            request = {
                 "action": "done", "role": "coder", "branch": self.branch, "worktree": "/tree",
                 "dispatch": second.dispatch, "terminal": second.terminal, "pushed": self.sha,
-            })
+            }
+            self.result = self.request(self.url_path, request)
             github.return_value.branch_head.assert_called_once_with(self.repo, self.branch)
             self.assertEqual(len(github.return_value.method_calls), 1)
+            if self.result[0] == 200:
+                self.poller.commit_runs.side_effect = AssertionError("A parked coder's retry must reuse the receipt")
+                self.assertEqual(self.request(self.url_path, request), self.result)
         with open_project(project.database) as store:
             self.after = store.ticket_round(self.repo, 7)
             self.leases = store.list_leases()

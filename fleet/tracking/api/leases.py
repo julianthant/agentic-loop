@@ -210,13 +210,20 @@ def completion_evidence(tracking, repo, number, body):
         return None, None
     with open_project(project.database) as store:
         current = store.ticket_round(repo, number)
-        if not (current and current.state == "coding" and (current.head_sha, current.branch) == (sha, body["branch"])):
+        if not (current and current.state in ("coding", "ci_pending", "ci_green")
+                and (current.head_sha, current.branch) == (sha, body["branch"])):
+            return None, None
+        if not any(lease.issue == number and lease.repository == repo and lease.role == "coder"
+                   and (lease.session.dispatch, lease.session.terminal) == (body["dispatch"], body["terminal"])
+                   for lease in store.list_leases()):
             return None, None
         verdict = store.canonical_verdict(repo, number, sha)
         if current.source == "review" or (verdict and verdict.verdict == "FIX"):
             return None, None
     if current.source == "landing":
         return metadata_recheck(tracking, current), None
+    if verdict:
+        return None, None
     run = None
     if workflow := project.task_ci_workflow:
         sample = tracking.poller.commit_runs(repo, sha, Deadline(RECHECK_SECONDS))

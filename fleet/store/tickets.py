@@ -129,7 +129,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             reuse = repeated and same_head and same_head[0] == previous and previous.source != "landing"
             if repeated:
                 verdict = self.canonical_verdict(repo, issue, pushed)
-                if (previous.source == "review" or (verdict and verdict.verdict == "FIX")
+                if (previous.source == "review" or (verdict and (verdict.verdict == "FIX" or reuse))
                         or not (reuse or (recheck and previous.source in ("ci", "landing")))):
                     raise RoundConflict("A new coding round must push a new head before handing off CI.")
             if self._connection.execute("SELECT 1 FROM leases WHERE issue = ? AND role != 'coder' UNION ALL "

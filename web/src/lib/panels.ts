@@ -22,6 +22,8 @@ export type Mail = {
   message_id: string; kind: string; sender: string; subject: string; body: string
   received_at: number; forward_id: string | null; answer: string | null
 }
+export type CustodyEntry = { issue: number; since: number }
+export type CustodyResource = { resource: string; host: string | null; retired: boolean; holder: CustodyEntry | null; queue: CustodyEntry[] }
 export type Status = { next_poll_at?: Record<string, number | null> }
 
 export const LOOP_DOWN_AFTER = 120
@@ -118,3 +120,15 @@ export function byAgent(usage: Usage[], now: number) {
     return { agent, accounts: sorted, used: usedOf(best), reset: resets.length ? Math.min(...resets) : null }
   }).sort((a, b) => b.used - a.used)
 }
+
+export const HOLD_LIMIT = 2 * 3600
+
+export const custodyLines = (resources: CustodyResource[] | undefined, rows: Row[], now: number) =>
+  (resources ?? []).map((r) => {
+    const named = (entry: CustodyEntry) => ({ issue: entry.issue, title: rows.find((row) => row.number === entry.issue)?.title ?? null })
+    return {
+      resource: r.resource, host: r.host, retired: r.retired,
+      holder: r.holder && { ...named(r.holder), held: span(now - r.holder.since), over: now - r.holder.since > HOLD_LIMIT },
+      queue: r.queue.map(named),
+    }
+  })

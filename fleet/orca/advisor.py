@@ -1,5 +1,3 @@
-"""Create and remove the detached checkout used by an advisor."""
-
 import json
 from os import environ
 from pathlib import Path
@@ -53,7 +51,6 @@ def remove_checkout(path):
 
 
 def service_environment():
-    # The installation owns these receipts even when an advisor or a different loop terminal invokes Fleet.
     routing = {"ORCA_CLI_COMMAND", "ORCA_USER_DATA_PATH"}
     return {key: value for key, value in environ.items() if not key.startswith("ORCA_") or key in routing}
 

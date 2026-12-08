@@ -51,6 +51,8 @@ class Board(FakeGh):
                 self.lose_create = False
                 return self.reply(1, {"message": "reply lost"})
         else:
+            if method in self.fail:
+                return self.reply(1, {"message": f"{method} refused"})
             number = int(path.rsplit("/", 1)[1])
             if method == "PATCH":
                 self.labels[number] = body["labels"]

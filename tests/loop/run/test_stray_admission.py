@@ -22,7 +22,7 @@ Blocked by: #3
 class StrayAdmissionTest(LoopCase):
     def test_an_auto_filed_issue_stays_with_filing_until_its_record_is_complete(self):
         origin = "a" * 32
-        filed = row(body=f"{BODY}<!-- fleet-runner:{origin}:create -->\n")
+        filed = row(body=f"{BODY}<!-- fleet-runner:{origin}:create:{"b" * 12} -->\n")
         filed.update(card=None, milestone=None, labels=[{"name": HOLD_LABEL}])
         self.tracking.rows = [filed]
         self.tracking.milestones = lambda repo: {"1": {"number": 1, "title": "M1", "state": "open"}}
@@ -32,10 +32,10 @@ class StrayAdmissionTest(LoopCase):
                              "blockedBy": {"nodes": []}})
         with patch.object(GitHub, "__init__", lambda client: setattr(client, "_run", gh)):
             self.check()
-            save_bug(self.project.database, 1, [("key", "tests/a")], stage="labelled", origin=origin)
+            save_bug(self.project.database, 1, [("key", "tests/a")], stage="labelled", origin=origin, identity="b" * 12)
             self.check()
             self.assertEqual(gh.calls, [])
-            save_bug(self.project.database, 1, [("key", "tests/a")], stage="complete", origin=origin)
+            save_bug(self.project.database, 1, [("key", "tests/a")], stage="complete", origin=origin, identity="b" * 12)
             self.check()
         self.assertEqual(1, gh.names().count("AddCard"))
 

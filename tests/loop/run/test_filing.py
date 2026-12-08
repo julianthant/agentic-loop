@@ -333,8 +333,35 @@ class FilingTest(FilingFixture):
     def test_an_update_waits_for_an_unfinished_create(self):
         self.green_then_red({"tests/test_a.py": "boom"})
         bug, = bug_tickets(self.database)
-        save_bug(self.database, 41, [(bug["key"], bug["path"])], stage="created", origin=bug["origin"])
+        save_bug(self.database, 41, [(bug["key"], bug["path"])], stage="created", origin=bug["origin"],
+                 identity=bug["identity"])
         self.record(self.LATER, [{"path": "tests/test_a.py", "error": "boom"}])
         with self.assertRaisesRegex(GitHubError, "still being filed"):
             self.file()
         self.assertEqual(self.gh.comments(), [])
+
+    def test_a_failed_replacement_never_returns_to_the_unlabelled_bug(self):
+        self.fail_then_retry("AddSubIssue")
+        self.gh.labels[41], self.gh.fail = [], {"issue"}
+        with self.assertRaises(GitHubError):
+            self.file()
+        self.gh.fail = set()
+        self.file()
+        self.assertEqual((len(self.gh.created), self.gh.labels[41], self.label_writes()), (2, [], []))
+
+    def test_an_unlabelled_unfinished_issue_is_not_listed_as_a_ticket(self):
+        self.gh.drop_labels = True
+        self.fail_then_retry("PATCH")
+        self.assertEqual([bug["stage"] for bug in bug_tickets(self.database)], ["created"])
+        self.assertNotIn("tickets", runner_state(self.database))
+        self.file()
+        self.assertEqual(runner_state(self.database)["tickets"], [41])
+
+    def test_a_replacement_bug_for_the_same_commit_gets_its_own_branch(self):
+        self.green_then_red({"tests/test_a.py": "sometimes"}, retry={"tests/test_a.py": None})
+        self.gh.labels[41] = []
+        self.record(self.LATER, [])
+        self.record(self.RED, [{"path": "tests/test_a.py", "error": "sometimes"}], retry={"tests/test_a.py": None})
+        self.file()
+        first, second = (ticket_lines(bug["body"])["Branch"] for bug in self.gh.created)
+        self.assertNotEqual(first, second)

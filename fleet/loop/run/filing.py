@@ -2,6 +2,7 @@ import builtins
 import re
 from hashlib import sha256
 from pathlib import PurePosixPath
+from uuid import uuid4
 
 from fleet.github.checkout import git
 from fleet.github.client import GitHub, GitHubError
@@ -15,7 +16,7 @@ from fleet.store.runs import (
 
 LABEL = "auto-filed"
 KEY = re.compile(r"^Runner key: ([0-9a-f]{16}) `([^`]+)`\s*$", re.MULTILINE)
-ORIGIN = re.compile(r"<!-- fleet-runner:([0-9a-f]{32}):create -->")
+ORIGIN = re.compile(r"<!-- fleet-runner:([0-9a-f]{32}):create:([0-9a-f]{12}) -->")
 PLAIN_PATH = re.compile(r"[\w+./-]+")
 UNSAFE = frozenset("`,<>\\")
 TOKEN = re.compile(r"\w[\w./\\-]*")
@@ -162,19 +163,21 @@ class _Filing:
             if not row["viewerDidAuthor"] or not origin:
                 continue
             listed = {key for key, _ in KEY.findall(body)}
-            mine = [(key, bug["path"]) for key, bug in intents.items() if bug["origin"] == origin[1] and key in listed]
+            mine = [(key, bug["path"]) for key, bug in intents.items()
+                    if (bug["origin"], bug["identity"]) == origin.groups() and key in listed]
             if mine:
                 stage = "labelled" if _labelled(row) else "created"
-                save_bug(self.database, row["number"], mine, stage=stage, origin=origin[1])
+                save_bug(self.database, row["number"], mine, stage=stage, origin=origin[1], identity=origin[2])
 
-    def _owned(self, issue, origin, stage):
+    def _owned(self, issue, origin, identity, stage):
         receipt = issue_receipt(self.github, self.repo, issue)
         marked = ORIGIN.search(receipt["body"])
-        return (receipt["open"] and receipt["authored"] and marked is not None and marked[1] == origin
+        return (receipt["open"] and receipt["authored"] and marked is not None
+                and marked.groups() == (origin, identity)
                 and (stage == "created" or LABEL in receipt["labels"]))
 
     def _file_group(self, entries):
-        parse(self._text(entries))
+        parse(self._text(entries, "0" * 12))
         entries = self._in_revision(entries)
         if not entries:
             return
@@ -189,15 +192,17 @@ class _Filing:
             if bug is None or bug["issue"] is None:
                 fresh.append(entry)
             elif bug["stage"] != "complete":
-                unfinished.setdefault((bug["issue"], bug["origin"], bug["stage"]), []).append(entry)
+                operation = (bug["issue"], bug["origin"], bug["identity"], bug["stage"])
+                unfinished.setdefault(operation, []).append(entry)
             elif bug["origin"] != self.run["id"]:
                 existing.setdefault(bug["issue"], []).append(entry)
-        for (issue, origin, stage), rows in unfinished.items():
-            if not self._owned(issue, origin, stage):
+        for (issue, origin, identity, stage), rows in unfinished.items():
+            if not self._owned(issue, origin, identity, stage):
                 forget_bug(self.database, issue)
                 fresh += rows
                 continue
-            self._create(rows, resume=issue, origin=origin, labels=[LABEL] if stage == "created" else [])
+            labels = [LABEL] if stage == "created" else []
+            self._create(rows, resume=issue, origin=origin, identity=identity, labels=labels)
             if origin != self.run["id"]:
                 existing.setdefault(issue, []).extend(rows)
         for issue, rows in existing.items():
@@ -206,7 +211,12 @@ class _Filing:
             if not self._comment(f"again:{issue}:{_key(rows[0])}", issue, body):
                 fresh += rows
         if fresh:
-            self._create(fresh, origin=self.run["id"], labels=[LABEL])
+            self._create(fresh, origin=self.run["id"], identity=self._intended(fresh), labels=[LABEL])
+
+    def _intended(self, entries):
+        known = self._known()
+        return next((bug["identity"] for bug in map(known.get, map(_key, entries))
+                     if bug and bug["issue"] is None and bug["origin"] == self.run["id"]), uuid4().hex[:12])
 
     def _in_revision(self, entries):
         root, sha = self.project.root, self.run["sha"]
@@ -223,13 +233,13 @@ class _Filing:
                 self._step(f"path:{_digest(entry['path'])}", _refuse_path)
         return found
 
-    def _create(self, entries, *, origin, labels, resume=None):
+    def _create(self, entries, *, origin, identity, labels, resume=None):
         keys = [(_key(entry), entry["path"]) for entry in entries]
         if resume is None:
-            save_bug(self.database, None, keys, stage="intent", origin=origin)
+            save_bug(self.database, None, keys, stage="intent", origin=origin, identity=identity)
         try:
             issue = create_ticket(
-                self.github, self._text(entries), self._board, self._milestones,
+                self.github, self._text(entries, identity), self._board, self._milestones,
                 resume=resume, issue_type="Bug", labels=labels, keep_status=True)
         except TicketRefused:
             forget_intent(self.database, keys)
@@ -237,9 +247,9 @@ class _Filing:
         except TicketFailed as failure:
             if failure.issue:
                 stage = "labelled" if "label" in failure.done or not labels else "created"
-                save_bug(self.database, failure.issue["number"], keys, stage=stage, origin=origin)
+                save_bug(self.database, failure.issue["number"], keys, stage=stage, origin=origin, identity=identity)
             raise
-        save_bug(self.database, issue["number"], keys, stage="complete", origin=origin)
+        save_bug(self.database, issue["number"], keys, stage="complete", origin=origin, identity=identity)
 
     def _board(self):
         board = self.loop.tracking.project_board(self.repo)
@@ -285,7 +295,7 @@ class _Filing:
         return (len(name) < PATH_LIMIT and _safe(name)
                 and git(self.project.root, "cat-file", "-t", f"{self.run['sha']}:{name}") == (0, "blob"))
 
-    def _text(self, entries):
+    def _text(self, entries, identity):
         suite = self.config["full_suite"]
         paths = [entry["path"] for entry in entries]
         names = ", ".join(f"`{path}`" for path in paths)
@@ -301,7 +311,7 @@ class _Filing:
             f"Outcome: {names} {verb} no longer red in the full suite.",
             f"Stop when: {names} {verb} green on a later full-suite run.",
             f"Owned paths: {', '.join(map(_shown, paths + ([module] if module else [])))}",
-            f"Branch: `task/runner-red/{_key(entries[0])}-{self.run['sha'][:7]}`",
+            f"Branch: `task/runner-red/{_key(entries[0])}-{identity}`",
             "Checks: the project's task CI on the pushed SHA.",
             f"Milestone: {_line(suite.get('milestone', ''))}",
             f"Parent: {_line(suite.get('parent', 'none'))}",
@@ -322,7 +332,7 @@ class _Filing:
             self._log_link(),
             "",
             keys,
-            f"<!-- fleet-runner:{self.run['id']}:create -->",
+            f"<!-- fleet-runner:{self.run['id']}:create:{identity} -->",
         ))
 
 

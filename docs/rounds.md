@@ -124,10 +124,11 @@ arguments), `timeout_minutes` (default 60) and `[hosts.wsl]` `checkout`. The
 machine config names the paired remote host with `hosts.wsl.environment`. A project
 without the table gets no runs. The run is not a required check and blocks nothing.
 
-When the staging branch head differs from the last recorded run, the loop starts a
+When the `base_branch` head differs from the last recorded run, the loop starts a
 run in the WSL checkout. The checkout is dedicated to the runner: Fleet fetches
 `origin`, detaches at the requested commit, checks for local changes, and runs the
-command there. A dirty checkout records `not run` and keeps the local changes.
+command there. A dirty checkout records `not run` and keeps the local changes,
+including ignored files that would be overwritten by checkout.
 Each project runs one at a time, off the loop thread. Heads that arrive during a run are skipped and
 only the newest is run next. A paused loop starts and collects nothing.
 
@@ -145,8 +146,9 @@ or `not run`, the reason, each red file with its first error and the log, saved
 under `roadmap/runner/`. A run is `not run` when the host is unreachable, the
 checkout is missing or cannot move to the head, or the time limit passes. It is
 not retried until the head changes. Tracking reserves the run ID before WSL can
-start the command. If an attempted run becomes unreachable, Fleet waits through its
-deadline and a receipt grace period. A late receipt cannot add a second outcome.
+start the command. An expired reservation can collect a completed receipt but
+cannot start the command. If no receipt supplies a duration, an expired run records
+the elapsed time since reservation. A late receipt cannot add a second outcome.
 
 `fleet runner log [--sha <sha>]` prints the full log. `fleet runner errors [--sha <sha>]`
 prints every red file with its full first error. Both default to the last recorded

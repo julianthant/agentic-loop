@@ -125,14 +125,15 @@ class FullSuiteTest(TestCase):
         self.git(self.origin, "add", "-A")
         self.git(self.origin, "-c", "user.name=test", "-c", "user.email=test", "-c", "commit.gpgsign=false",
                  "commit", "-q", "--allow-empty", "-m", mode)
-        self.heads["main"] = self.git(self.origin, "rev-parse", "HEAD")
-        return self.heads["main"], self.origin
+        sha = self.git(self.origin, "rev-parse", "HEAD")
+        self.heads.update(main=sha, staging=sha)
+        return sha, self.origin
 
     def write_config(self, checkout, suite=True):
         command = json.dumps([sys.executable, "suite.py"])
         (self.dir / "fleet.toml").write_text(
             f'repository = "{REPO}"\nboard = 1\nbase_branch = "main"\ntask_ci_workflow = "ci.yml"\n'
-            'release_workflow = "ci.yml"\nstaging_branch = "main"\nproduction_branch = "main"\n'
+            'release_workflow = "ci.yml"\nstaging_branch = "staging"\nproduction_branch = "main"\n'
             + (f"[full_suite]\ncommand = {command}\n" if suite else "")
             + f"[hosts.wsl]\ncheckout = {json.dumps(str(checkout))}\n")
 
@@ -189,6 +190,17 @@ class FullSuiteTest(TestCase):
         self.run_until(2)
         self.assertEqual([run["sha"] for run in self.runs()], [newest, first])
 
+    def test_a_staging_only_change_does_not_start_a_run(self):
+        integration = self.heads["main"]
+        self.run_until(1)
+        staging, _ = self.commit("red")
+        self.heads.update(main=integration, staging=staging)
+        self.assertEqual(self.check(), [])
+        self.assertEqual([run["sha"] for run in self.runs()], [integration])
+        next_integration, _ = self.commit("green")
+        self.heads["staging"] = staging
+        self.assertEqual(self.run_until(2)["sha"], next_integration)
+
     def test_a_down_host_is_recorded_and_not_retried_for_the_same_head(self):
         self.host.down = True
         self.check()
@@ -202,24 +214,30 @@ class FullSuiteTest(TestCase):
 
     def test_a_host_lost_during_a_run_keeps_the_run_until_its_deadline(self):
         sha, _ = self.commit("wait")
+        started = time()
+        self.loop.clock = lambda: started
         self.check()
         self.host.down = True
         self.assertIn("waiting", self.check()[0])
         self.assertEqual(self.runs(), [])
-        self.loop.clock = lambda: time() + 7200
+        self.loop.clock = lambda: started + 7200
         self.check()
         self.assertEqual([(run["sha"], run["outcome"]) for run in self.runs()], [(sha, "not run")])
+        self.assertEqual(self.runs()[0]["duration"], 7200)
 
     def test_an_expired_run_with_a_lost_start_receipt_cannot_record_twice_after_restart(self):
         first, _ = self.commit("wait")
         self.host.lose_start = True
+        started = time()
+        self.loop.clock = lambda: started
         self.check()
         self.assertEqual(self.runs(), [])
         self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
         skipped, _ = self.commit("red")
-        self.loop.clock = lambda: time() + 7200
+        self.loop.clock = lambda: started + 7200
         self.check()
         self.assertEqual([(run["sha"], run["outcome"]) for run in self.runs()], [(first, "not run")])
+        self.assertEqual(self.runs()[0]["duration"], 7200)
         self.host.down = False
         self.assertIn("still occupied", self.check()[0])
         newest, _ = self.commit("green")
@@ -230,6 +248,70 @@ class FullSuiteTest(TestCase):
         self.check()
         self.assertEqual([(run["sha"], run["outcome"]) for run in self.runs()],
                          [(newest, "pass"), (first, "not run")])
+
+    def reserve(self, sha):
+        started = time()
+        run = {"id": "a" * 32, "sha": sha, "started_at": started, "deadline": started + 4200}
+        self.loop.tracking._send("POST", "runner", {"repo": REPO}, {"reserve": run})
+        return run
+
+    def host_step(self, run):
+        request = run | {"command": [sys.executable, "suite.py"], "limit": 60}
+        return self.suite._call(self.host, "step", str(self.dir / "checkout"), request)
+
+    def test_restart_after_reserving_but_before_dispatch_skips_the_expired_head(self):
+        first, _ = self.commit("wait")
+        run = self.reserve(first)
+        latest, _ = self.commit("red")
+        self.suite = FullSuite(self.loop, connect=lambda environment: self.host)
+        self.loop.clock = lambda: run["deadline"]
+        self.check()
+        [expired] = self.runs()
+        self.assertEqual((expired["sha"], expired["outcome"], expired["duration"]), (first, "not run", 4200))
+        self.assertFalse((self.dir / "checkout" / ".git" / "fleet-runner" / "job.json").exists())
+        self.assertEqual(self.run_until(2)["sha"], latest)
+
+    def test_an_occupied_checkout_does_not_keep_an_expired_reservation_pending(self):
+        occupied, _ = self.commit("wait")
+        self.assertEqual(self.host_step({"id": "b" * 32, "sha": occupied, "deadline": time() + 60})["state"],
+                         "running")
+        pending, _ = self.commit("green")
+        run = self.reserve(pending)
+        self.assertIn("still occupied", self.check()[0])
+        latest, _ = self.commit("red")
+        self.loop.clock = lambda: run["deadline"]
+        self.check()
+        [expired] = self.runs()
+        self.assertEqual((expired["sha"], expired["outcome"], expired["duration"]), (pending, "not run", 4200))
+        self.assertIn("still occupied", self.check()[0])
+        self.drain()
+        self.assertEqual(self.run_until(2)["sha"], latest)
+
+    def test_an_expired_reservation_can_collect_a_completed_receipt(self):
+        run = self.reserve(self.heads["main"])
+        self.assertEqual(self.host_step(run)["state"], "running")
+        self.drain()
+        self.loop.clock = lambda: run["deadline"]
+        self.check()
+        [result] = self.runs()
+        self.assertEqual((result["sha"], result["outcome"]), (run["sha"], "pass"))
+        self.assertLess(result["duration"], 4200)
+
+    def test_an_expired_reservation_records_elapsed_time_if_its_job_is_still_running(self):
+        sha, _ = self.commit("wait")
+        run = self.reserve(sha)
+        self.assertEqual(self.host_step(run)["state"], "running")
+        self.loop.clock = lambda: run["deadline"]
+        self.check()
+        [expired] = self.runs()
+        self.assertEqual((expired["outcome"], expired["duration"]), ("not run", 4200))
+        self.assertIn("did not stop", expired["reason"])
+
+    def test_the_host_refuses_a_launch_delivered_after_its_deadline(self):
+        sha, _ = self.commit("wait")
+        run = {"id": "a" * 32, "sha": sha, "deadline": time() - 1}
+        self.assertEqual(self.host_step(run), {"state": "expired"})
+        self.assertFalse((self.dir / "checkout" / ".git" / "fleet-runner" / "job.json").exists())
 
     def test_large_red_results_and_logs_survive_both_transports(self):
         sha, _ = self.commit("large")
@@ -264,6 +346,19 @@ class FullSuiteTest(TestCase):
         self.assertNotIn("dirty suite executed", log)
         self.assertEqual((checkout / "suite.py").read_text(), "raise AssertionError('dirty suite executed')")
 
+    def test_checkout_preserves_an_ignored_file_that_becomes_tracked(self):
+        checkout = self.dir / "checkout"
+        (checkout / ".git" / "info" / "exclude").write_text("local.txt\n")
+        local = checkout / "local.txt"
+        local.write_text("keep this local content\n")
+        self.assertEqual(self.git(checkout, "status", "--porcelain"), "")
+        (self.origin / "local.txt").write_text("versioned content\n")
+        self.commit("green")
+        run = self.run_until(1)
+        self.assertEqual(run["outcome"], "not run")
+        self.assertEqual(local.read_text(), "keep this local content\n")
+        self.assertNotIn("running", self.cli("log")[1])
+
     def test_invalid_pass_rows_and_non_lists_are_not_run(self):
         for files in ({}, "", [{"status": "pass"}], [{"path": "test", "status": "pass", "error": 5}]):
             with self.subTest(files=files):
@@ -280,7 +375,8 @@ class FullSuiteTest(TestCase):
     def test_a_run_past_its_time_limit_is_stopped(self):
         sha, _ = self.commit("hang")
         checkout = str(self.dir / "checkout")
-        request = {"id": "a" * 32, "sha": sha, "command": [sys.executable, "suite.py"], "limit": 2}
+        request = {"id": "a" * 32, "sha": sha, "command": [sys.executable, "suite.py"], "limit": 2,
+                   "deadline": time() + 30}
         deadline = monotonic() + 20
         while (reply := self.suite._call(self.host, "step", checkout, request))["state"] == "running":
             self.assertLess(monotonic(), deadline)

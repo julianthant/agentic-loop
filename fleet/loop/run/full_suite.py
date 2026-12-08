@@ -38,7 +38,8 @@ def supervise(checkout, home, command, sha, limit):
     code, reason = None, None
     environment = os.environ | {"FLEET_RESULT_FILE": str(home / "result.json")}
     status = ["git", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]
-    steps = (["git", "fetch", "--quiet", "origin"], ["git", "checkout", "--quiet", "--detach", sha],
+    steps = (["git", "fetch", "--quiet", "origin"],
+             ["git", "checkout", "--quiet", "--detach", "--no-overwrite-ignore", sha],
              status, [*command, "--sha", sha])
     with open(home / "log", "wb") as log:
         for number, argv in enumerate(steps):
@@ -71,7 +72,7 @@ def supervise(checkout, home, command, sha, limit):
     write(home / "done.json", {"code": code, "reason": reason, "duration": time.monotonic() - start})
 
 
-def step(checkout, home, request):
+def step(checkout, home, request, launch):
     with open(home / "alive", "a") as alive:
         job = json.loads(read(home / "job.json") or "null")
         try:
@@ -82,6 +83,8 @@ def step(checkout, home, request):
             return {"state": "ready"}
         if job and job["id"] == request["id"]:
             return {"state": "done", "done": json.loads(read(home / "done.json") or "null")}
+        if not launch or time.time() >= request["deadline"]:
+            return {"state": "expired"}
         for name in ("done.json", "result.json", "log"):
             (home / name).unlink(missing_ok=True)
         write(home / "job.json", {"id": request["id"], "sha": request["sha"]})
@@ -126,7 +129,7 @@ def main():
             if action == "page":
                 reply = page(home, request)
             else:
-                reply = step(checkout, home, request)
+                reply = step(checkout, home, request, launch=action == "step")
             print(json.dumps(reply))
 
 
@@ -180,7 +183,7 @@ class FullSuite:
 
     def _work(self, project, config):
         repo, suite = project.repository, config["full_suite"]
-        head = self.loop.tracking.heads(repo).get(config["staging_branch"])
+        head = self.loop.tracking.heads(repo).get(config["base_branch"])
         where = {"repo": repo}
         send = self.loop.tracking._send
         state = send("GET", "runner", where | {"state": "1"})
@@ -216,8 +219,13 @@ class FullSuite:
         try:
             if orca is None:
                 orca = self.connect(environment)
-            reply = self._call(orca, "step", checkout, run | {"command": suite["command"], "limit": limit})
+            if self.loop.clock() >= run["deadline"]:
+                reply = self._call(orca, "lookup", checkout, {"id": run["id"]})
+            else:
+                reply = self._call(orca, "step", checkout, run | {"command": suite["command"], "limit": limit})
             if reply["state"] == "busy":
+                if self.loop.clock() >= run["deadline"]:
+                    return self._record(project, run, "the runner checkout was still occupied at the deadline")
                 return f"waiting: runner is still occupied by {reply['sha'][:7]}"
             if reply["state"] == "running":
                 if self.loop.clock() >= run["deadline"]:
@@ -225,6 +233,8 @@ class FullSuite:
                 return f"running {run['sha'][:7]}"
             if reply["state"] == "missing":
                 return self._record(project, run, "the runner checkout is missing")
+            if reply["state"] == "expired":
+                return self._record(project, run, "the reservation expired before the runner started")
             result = b"".join(self._pages(orca, checkout, run["id"], "result"))
             log = self._save_log(project, orca, checkout, run["id"])
         except (OrcaError, OSError, ValueError) as error:
@@ -233,13 +243,16 @@ class FullSuite:
             return self._record(project, run, f"the runner host is unreachable: {error}")
         outcome, reason, red = outcome_of(reply["done"], result)
         done = reply["done"] or {}
-        return self._post(project, run, outcome, reason, red, done.get("duration", 0), log)
+        return self._post(project, run, outcome, reason, red, done.get("duration"), log)
 
     def _record(self, project, run, reason):
-        return self._post(project, run, "not run", reason, [], 0, None)
+        return self._post(project, run, "not run", reason, [], None, None)
 
     def _post(self, project, run, outcome, reason, red, duration, log):
         ident = run["id"]
+        if duration is None:
+            now = self.loop.clock()
+            duration = now - run["started_at"] if now >= run["deadline"] else 0
         record = {key: run[key] for key in ("id", "sha", "started_at")}
         record.update(duration=duration, outcome=outcome, reason=reason, log=log)
         send = self.loop.tracking._send

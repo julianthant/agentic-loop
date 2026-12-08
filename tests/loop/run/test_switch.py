@@ -2,6 +2,7 @@ import time
 from json import dumps
 from unittest.mock import patch
 
+from fleet.loop.run import actions
 from fleet.orca.adapter import OrcaError
 from fleet.store import DecisionsStore, LeaseSession, open_project
 from fleet.store.accounts import AccountKey, AccountsStoreError, UsageReading, UsageWindow
@@ -279,15 +280,48 @@ class SwitchTest(LoopCase):
         self.clock.now += 61
         return [record["state"] for record in self.check()["actions"] if record["kind"] == "switch"]
 
-    def test_a_switch_that_lands_moves_the_lease_in_its_check_and_then_reports_started(self):
-        self.limited_lease()
-        [queued] = self.switch_states()
-        self.assertTrue(queued.startswith("queued: "), queued)
+    def test_a_switch_that_lands_has_moved_the_lease_and_reports_started_when_its_check_returns(self):
+        orca = self.limited_lease()
+        start = orca.start_worker
+
+        def slow(**fields):
+            time.sleep(0.2)
+            return start(**fields)
+
+        orca.start_worker = slow
+        [record] = [record for record in self.loop.check()["actions"] if record["kind"] == "switch"]
         [lease] = self.leases()
+        self.assertTrue(record["state"].startswith("started: "), record["state"])
         self.assertEqual((lease.session.account, lease.session.route), ("acct-mac-2", ROUTE))
         self.assertNotEqual(lease.session.terminal, "term_old_1")
-        [started] = self.switch_states()
-        self.assertTrue(started.startswith("started: "), started)
+
+    def test_a_failure_after_the_lease_moved_still_reports_started_and_names_the_failure_apart(self):
+        for target, recorded in (("fleet.loop.run.actions.record_switch", False),
+                                 ("fleet.loop.run.restart.record_session_base", True)):
+            with self.subTest(target=target):
+                self.setUp()
+                self.limited_lease()
+                with patch(target, side_effect=OSError("disk full")):
+                    records = {record["kind"]: record["state"] for record in self.check()["actions"]}
+                self.assertTrue(records["switch"].startswith("started: "), records)
+                self.assertEqual(records["switch cleanup"], "failed: OSError: disk full")
+                self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
+                self.assertEqual(self.accounts.check_state(f"switch:{REPO}#1")["result"] is not None, recorded)
+
+    def test_an_answer_that_arrives_after_the_check_snapshot_still_holds_the_coder(self):
+        orca = self.limited_lease()
+        reason = actions.switch_reason
+
+        def answered(*args, **kwargs):
+            with open_project(self.project.database) as store:
+                store.hold_answer("msg_q", "ctx_old_1", "Yes, merge it.")
+            return reason(*args, **kwargs)
+
+        with patch("fleet.loop.run.actions.switch_reason", answered):
+            [record] = self.check()["actions"]
+        self.assertEqual(record["state"], "failed: operator question is pending")
+        self.assertEqual([name for name, _ in orca.calls if name == "start_worker"], [])
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
 
     def test_a_switch_that_cannot_confirm_mail_reports_failed_retries_and_escalates(self):
         orca = self.limited_lease()
@@ -298,7 +332,7 @@ class SwitchTest(LoopCase):
 
         orca.read_mail = unreadable
         with patch.dict("fleet.loop.run.questions._SKIPS", clear=True):
-            states = [state for _ in range(4) for state in self.switch_states()]
+            states = [state for _ in range(3) for state in self.switch_states()]
             self.assertFalse([state for state in states if state.startswith("started")], states)
             self.assertEqual(states.count("failed: mail state could not be confirmed"), 3, states)
             self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
@@ -325,26 +359,16 @@ class SwitchTest(LoopCase):
             error.refused = True
             raise error
 
-        def next_check():
-            self.clock.now = began + 60
-            return [record["state"] for record in self.check()["actions"] if record["kind"] == "switch"]
-
         orca.start_worker = refused
-        began = self.clock.now
-        self.check()
-        for attempts in (2, 3):
-            checked = began + 60
-            failed, queued = next_check()
-            began = checked
-            self.assertEqual(failed, "failed: OrcaError: worker-start returned no session")
-            self.assertTrue(queued.startswith("queued: "), queued)
+        for attempts in (1, 2, 3):
+            self.assertEqual(self.switch_states(), ["failed: OrcaError: worker-start returned no session"])
             self.assertEqual(len(launches), attempts)
         self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
         self.assertEqual(progress.read_text(encoding="utf-8"), "# progress\n")
         self.assertIsNone(self.accounts.check_state(switch)["result"])
 
         orca.start_worker = start
-        next_check()
+        self.switch_states()
         self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
         self.assertEqual(progress.read_text(encoding="utf-8").count("Account switch: acct-mac -> acct-mac-2"), 1)
         self.assertEqual(self.accounts.check_state(switch)["result"]["to"], "acct-mac-2")

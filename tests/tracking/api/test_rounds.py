@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from fleet.store import LeaseSession, open_project
 from fleet.tracking.api import Project, Tracking
@@ -9,6 +10,25 @@ from .test_api import FakePoller
 
 
 class RoundPayloadTest(TestCase):
+    def test_issues_keep_linked_merge_evidence_with_stale_cached_pull(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        repo = "team/project"
+        poller = FakePoller()
+        snapshot = poller.snapshot(repo)
+        snapshot["issue_details"]["data"][7]["pull_requests"] = [
+            {"number": 19, "state": "MERGED", "repository": {"nameWithOwner": repo}}
+        ]
+        tracking = Tracking({repo: Project(Path(directory.name) / "project.sqlite3")}, poller)
+
+        with patch.object(poller, "snapshot", return_value=snapshot):
+            for state in ("open", "closed"):
+                with self.subTest(state=state):
+                    cached = {"number": 19, "state": state, "merged_at": None, "title": "Task pull"}
+                    snapshot["pulls"]["data"] = {19: cached}
+                    [row] = tracking.read("issues", repo, None)["data"]
+                    self.assertEqual(row["pull_request"], cached | {"state": "MERGED"})
+
     def test_issues_carry_the_stored_round(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)

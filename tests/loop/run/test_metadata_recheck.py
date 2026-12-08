@@ -216,7 +216,7 @@ class MetadataRecheckTest(LandingCase):
 
     def assert_decision_after_ten_minutes(self):
         self.assertEqual(self.reasons(), [])
-        self.clock.now += 500
+        self.clock.now += 700
         self.assertEqual(self.reasons(), [
             "no PR metadata run for the edited title and body appeared on the landing head within 10 minutes"])
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds, self.coders(), self.merges()),
@@ -249,7 +249,7 @@ class MetadataRecheckTest(LandingCase):
         self.polls(3)
         self.assertEqual((self.reasons(), self.ticket().state, self.coders(), self.reruns.call_count),
                          ([], "landing", [], 0))
-        self.clock.now += 500
+        self.clock.now += 700
         [reason] = self.reasons()
         self.assertIn("within 10 minutes", reason)
         self.assertEqual((self.ticket().ci_rounds, self.coders()), (0, []))
@@ -270,6 +270,47 @@ class MetadataRecheckTest(LandingCase):
         self.required = [check(bucket="pass")]
         self.check()
         self.assertTrue(self.merges())
+
+    def second_landing_head(self):
+        self.allow_resolution()
+        self.approve()
+        self.runs(run(self.remote_sha()))
+        self.polls(4)
+        [coder] = self.leases()
+        head = self.commit_file("shared.txt", "permitted CI fix\n")
+        self.command("push", "origin", BRANCH)
+        self.push(head, owner=(coder.session.dispatch, coder.session.terminal))
+        self.runs()
+        self.check()
+        self.assertEqual((self.ticket().state, self.patches()), ("landing", []))
+        return head
+
+    def test_a_second_landing_keeps_the_fleet_write_despite_later_pr_activity(self):
+        head = self.second_landing_head()
+        self.pr["updatedAt"] = stamp(240)
+        self.required = [check(bucket="pass", at=PASSED_AT)]
+        self.runs(landing(head))
+        self.check()
+        self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
+
+    def test_a_new_head_under_an_old_write_gets_its_own_deadline(self):
+        head = self.second_landing_head()
+        self.runs(run(head, status="in_progress", conclusion=None))
+        self.clock.now += 300
+        self.assertEqual(self.reasons(), [])
+        self.clock.now += 400
+        self.assertIn("no PR metadata run for the edited title and body appeared on the landing head within 10 minutes",
+                      self.reasons())
+
+    def test_the_deadline_starts_when_fleet_pushes_the_landing_head(self):
+        self.review_push()
+        self.check()
+        with open_project(self.project.database) as store, store._connection:
+            store._connection.execute("UPDATE tickets SET updated_at = updated_at - 900")
+        self.check()
+        self.assertNotEqual(self.remote_sha(), self.reviewed)
+        self.clock.now += 300
+        self.assertEqual(self.reasons(), [])
 
     def test_empty_required_checks_still_wait_for_the_edit_run(self):
         self.stale_gate()
@@ -296,7 +337,7 @@ class MetadataRecheckTest(LandingCase):
         self.edit()
         self.assert_waiting("landing", rounds=0)
         self.runs(old, landing(head, number=103, path=".github/workflows/pr.yml", status="queued"))
-        self.clock.now += 500
+        self.clock.now += 700
         self.assertEqual(self.reasons(), [])
         self.assert_waiting("landing", rounds=0)
 

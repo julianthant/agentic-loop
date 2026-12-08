@@ -319,7 +319,7 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
         replacement_locked=replacement_locked)
 
 
-def start(tracking, orca, accounts, project, info, seat, action, *, run, machine):
+def start(tracking, orca, accounts, project, info, seat, action, *, run, machine, log="started"):
     tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
     tracking.write_card(project.repository, action.issue, "stage", "Coding")
     remote = seat.host != machine["accounts"].get("local_host", "local")
@@ -334,7 +334,7 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     with open_project(project.database, accounts=machine["accounts"]) as store:
         try:
             store.open_lease(action.issue, "coder", repository=project.repository, stage="Coding",
-                             session=session, managed=session.route.startswith(MANAGED_LEASE_ROUTES), log="started")
+                             session=session, managed=session.route.startswith(MANAGED_LEASE_ROUTES), log=log)
         except LeaseExists:
             lost = not any((row.issue, row.role, row.session.dispatch) == (action.issue, "coder", session.dispatch)
                            for row in store.list_leases())

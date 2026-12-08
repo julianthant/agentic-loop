@@ -6,7 +6,7 @@ from pathlib import Path
 from threading import Barrier
 
 from fleet.store import LeaseExists, LeaseSession, SessionMismatch, open_project
-from fleet.store.events import RETENTION, ProjectEvents, confirm_exit
+from fleet.store.events import RETENTION, ProjectEvents, by_hand, confirm_exit
 
 FIELDS = ("issue", "role", "kind", "route", "account", "dispatch", "text")
 
@@ -103,6 +103,17 @@ class EventLogTest(unittest.TestCase):
         self.assertTrue(self.store.restart_session(lease, successor, log="restarted"))
         self.assertEqual([(row[2], row[5]) for row in logged(self.database)], [
             ("started", "one"), ("rerouted", "successor")])
+
+    def test_manual_restart_consumes_an_older_reroute_intent_without_changing_existing_event_text(self):
+        self.open()
+        target = replace(self.session, tier="hard")
+        self.store.replace_session(7, "coder", target, previously=self.session, log=("rerouted", "to hard"))
+        [lease] = self.store.list_leases()
+        successor = replace(target, dispatch="successor", terminal="successor-pane")
+        self.assertTrue(self.store.restart_session(lease, successor, log=by_hand("restarted")))
+        self.assertEqual([(row[2], row[6]) for row in logged(self.database)], [
+            ("started", ""), ("rerouted", "by hand: to hard"),
+        ])
 
     def test_a_requested_move_logs_moved_once_when_the_handoff_is_accepted(self):
         self.open()

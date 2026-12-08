@@ -14,6 +14,7 @@ from fleet.github.client import GitHub
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.release import release
 from fleet.store import LeaseSession, open_project
+from fleet.store.events import by_hand
 
 QUEUED_STATE = "Queued"
 ROLE_ORDER = ("advisor", "reviewer", "coder")
@@ -104,7 +105,7 @@ class Release:
 
     def _close(self, target):
         lease = self._current(target)
-        if lease is not None and not release(self.c.orca(lease.session.host), self.c.project, lease) \
+        if lease is not None and not release(self.c.orca(lease.session.host), self.c.project, lease, log=by_hand("released")) \
                 and self._current(target) is not None:
             raise Refused(f"#{self.number}: the {target['role']} session is still open; run fleet release again")
         self._done(target["role"])

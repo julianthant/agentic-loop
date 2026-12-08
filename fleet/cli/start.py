@@ -21,6 +21,7 @@ from fleet.loop.run.seating import fleet_leases, reserved_claim, seatable, unres
 from fleet.orca import Orca
 from fleet.store import open_project
 from fleet.store.accounts import AccountsStore
+from fleet.store.events import by_hand
 
 WAITING = 75
 RELAY_TIMEOUT = 600
@@ -174,7 +175,7 @@ def start(c, number, route=None, host=None):
         seat = replace(pick(c, ticket.tier, info.kind, override=route, hosts=(host,) if host else tuple(c.project.hosts)),
                        claim=secrets.token_hex(6))
     actions.start(c.tracking, c.orca(seat.host), c.accounts, c.project, info, seat, action,
-                  run=require_run(c.accounts), machine=c.machine)
+                  run=require_run(c.accounts), machine=c.machine, log=by_hand("started"))
     lease = coder_lease(c, number)
     return {"issue": number, "route": lease.session.route, "account": lease.session.account, "dispatch": lease.session.dispatch,
             "terminal": lease.session.terminal}

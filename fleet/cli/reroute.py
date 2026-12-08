@@ -6,6 +6,7 @@ from fleet.cli.restart import restart
 from fleet.cli.start import Refused, add_common, coder_lease, route_arg
 from fleet.loop.run.binding import require_run
 from fleet.store import open_project
+from fleet.store.events import by_hand
 
 
 def add_parser(verbs):
@@ -33,7 +34,7 @@ def reroute(c, number, *, tier=None, route=None):
     account = old.account if new_route.partition("/")[0] == old.route.partition("/")[0] else ""
     session = replace(old, tier=tier or old.tier, route=new_route, account=account)
     with open_project(c.project.database) as store:
-        store.replace_session(number, "coder", session, previously=old, log=("rerouted", f"to {route or session.tier}"))
+        store.replace_session(number, "coder", session, previously=old, log=by_hand("rerouted", f"to {route or session.tier}"))
     if route is not None:
         c.tracking.write_card(c.project.repository, number, "agent", route)
     return restart(c, number, override=route)

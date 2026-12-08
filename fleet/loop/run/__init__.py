@@ -100,8 +100,7 @@ class Loop:
         self._reviewer_answers = {}
         if self.local_host in self.orcas:
             self.jobs.submit(("mail",), mail_job(self.orcas[self.local_host], self.accounts.path, self.log, self.projects))
-        self.jobs.submit(("late answers",), partial(relay_late_answers, self.projects, self.orcas, self.log,
-                                                            self.accounts.path))
+        self.jobs.submit(("late answers",), partial(relay_late_answers, self.projects, self.orcas, self.log, self.accounts.path))
         records = self.jobs.take_results()
         project_leases, move_requests = {}, set()
         for project in self.projects:
@@ -115,7 +114,7 @@ class Loop:
                     self._reviewer_answers[project.repository] = (
                         reviewers, {issue for issue in reviewers if store.recoverable_hold(issue)})
                     self._linked[project.repository] = frozenset(store.question_holds())
-                    self._waiting |= store.waiting_dispatches() | custody_wake.wake(self, project, store)
+                    self._waiting |= store.waiting_dispatches()
             except StoreError as error:
                 self.log(f"fleet loop: {project.repository}: {error}")
             for key, work in observations(project, (row for row in project_leases.get(project.repository, ())
@@ -153,6 +152,7 @@ class Loop:
                 prepared.append((project, self.tracking.issues(project.repository)))
             except TrackingError as error:
                 self.log(f"fleet loop: {error}")
+        self._waiting |= custody_wake.exemptions(self, prepared, now)
         switching, snapshots = {}, {(project.repository.casefold(), row["number"]): row.get("state")
                                     for project, rows in prepared for row in rows}
         for project, rows in prepared:
@@ -328,7 +328,7 @@ class Loop:
 
     def _admit(self, project, lease, work, *, recovery=False):
         return admit(self.orcas.get(self.local_host), self.accounts.path, self.log, self.projects, project, lease, work,
-                     accounts=self.machine["accounts"], recovery=recovery)
+                     accounts=self.machine["accounts"], recovery=recovery, clock=self.clock)
 
     def _project(self, lease):
         return next(project for project in self.projects if project.repository == lease.repository)

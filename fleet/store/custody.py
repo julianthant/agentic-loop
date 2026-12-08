@@ -31,10 +31,12 @@ class NotHolder(Exception):
     pass
 
 
-def take(store, resource, issue, *, dispatch, terminal):
+def take(store, resource, issue, *, dispatch, terminal, acquire=True):
     with store.owned_lease(issue, "coder", dispatch=dispatch, terminal=terminal):
         db = store._connection
         state = _state(db, resource, issue)
+        if not acquire and state != "held":
+            raise NotHolder(f"{resource} is no longer configured; issue {issue} cannot acquire it.")
         if state in (None, "released"):
             busy = db.execute("SELECT 1 FROM custody WHERE resource = ? AND state = 'held'", (resource,)).fetchone()
             db.execute("DELETE FROM custody WHERE resource = ? AND issue = ?", (resource, issue))
@@ -73,6 +75,10 @@ def parked(store, issue, *, exited):
     pending = "" if exited else " OR state = 'held' AND told = 0"
     return store._connection.execute(
         f"SELECT 1 FROM custody WHERE issue = ? AND (state = 'queued'{pending})", (issue,)).fetchone() is not None
+
+
+def involved(store, resource, issue):
+    return _state(store._connection, resource, issue) is not None
 
 
 def named(store):

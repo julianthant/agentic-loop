@@ -1,28 +1,49 @@
 from functools import partial
 
-from fleet.store import custody, open_project
+from fleet.loop.decide import held_or_nonwork
+from fleet.loop.run.inputs import read_ticket
+from fleet.store import StoreError, custody, lease_activity, open_project
 
 
-def wake(loop, project, store):
+def gone(lease, now):
+    return lease.exited or lease_activity(lease.harness, now) == "dead"
+
+
+def exemptions(loop, prepared, now):
+    exempt = set()
+    for project, rows in prepared:
+        tickets = {ticket.issue: ticket for ticket, _ in (read_ticket(row, loop.machine["tiers"]) for row in rows)}
+        try:
+            with open_project(project.database, accounts=loop.machine["accounts"]) as store:
+                exempt |= wake(loop, project, store, tickets, now)
+        except StoreError as error:
+            loop.log(f"fleet loop: {project.repository}: {error}")
+    return exempt
+
+
+def wake(loop, project, store, tickets, now):
     leases = {lease.issue: lease for lease in store.list_leases() if lease.role == "coder"}
     exempt = set()
     for row in custody.waiting(store):
-        lease = leases.get(row["issue"])
-        if lease is None:
+        lease, ticket = leases.get(row["issue"]), tickets.get(row["issue"])
+        if lease is None or ticket is None or not ticket.open or held_or_nonwork(ticket):
             continue
         if row["state"] == "queued":
             exempt.add(lease.session.dispatch)
             continue
-        if not lease.exited:
-            exempt.add(lease.session.dispatch)
-            if not loop.paused and lease.session.host in loop.orcas and lease.session.host not in loop._down():
-                loop.jobs.submit((project.repository, "custody", row["seq"], *lease.session.worker_identity),
-                                 partial(_mail, loop, project, row, lease.session))
+        if gone(lease, now):
+            continue
+        exempt.add(lease.session.dispatch)
+        if not loop.paused and lease.session.host in loop.orcas and lease.session.host not in loop._down():
+            loop.jobs.submit((project.repository, "custody", row["seq"], *lease.session.worker_identity),
+                             partial(_mail, loop, project, row, lease.session))
     return exempt
 
 
 def _mail(loop, project, row, session):
     resource, issue = row["resource"], row["issue"]
+    if loop.paused:
+        return
     with open_project(project.database) as store:
         if not custody.grant_pending(store, row["seq"], issue, session):
             return

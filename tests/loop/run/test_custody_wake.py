@@ -5,6 +5,7 @@ from fleet.loop.decide import DEAD_AGE
 from fleet.loop.run import custody_wake, questions
 from fleet.loop.run.backstop import PROGRESS_PROMPT
 from fleet.store import custody, open_project
+from fleet.loop.run.inputs import read_ticket
 from tests.loop.run.support import LoopCase, row
 
 
@@ -38,7 +39,9 @@ class CustodyWakeTest(LoopCase):
         jobs = []
         with patch.object(self.loop.jobs, "submit", lambda key, work: jobs.append(work)), \
                 open_project(self.project.database, clock=self.clock) as store:
-            custody_wake.wake(self.loop, self.project, store)
+            tickets = {ticket.issue: ticket for ticket, _ in
+                       (read_ticket(row, self.loop.machine["tiers"]) for row in self.tracking.rows)}
+            custody_wake.wake(self.loop, self.project, store, tickets, self.clock.now)
         return jobs
 
     def test_delayed_mail_is_dropped_after_the_holder_released(self):
@@ -147,3 +150,35 @@ class CustodyWakeTest(LoopCase):
         self.loop.paused = False
         self.check()
         self.assertEqual(self.mailed(), ["term_old_2"])
+
+    def test_pause_after_scheduling_keeps_the_grant_pending(self):
+        self.custody(custody.release, 1)
+        (job,) = self.scheduled_mail()
+        self.loop.paused = True
+        job()
+        self.assertEqual(self.mailed(), [])
+        self.loop.paused = False
+        self.check()
+        self.assertEqual(self.mailed(), ["term_old_2"])
+
+    def test_observed_exit_of_the_promoted_coder_is_restarted_and_the_queue_moves_on(self):
+        self.custody(custody.release, 1)
+        lease = next(lease for lease in self.leases() if lease.issue == 2)
+        with open_project(self.project.database) as store:
+            store.record_harness(lease, {"liveness": "exited", "observed_at": self.clock.now - 1})
+        lease = next(lease for lease in self.leases() if lease.issue == 2)
+        self.assertTrue(custody_wake.gone(lease, self.clock.now))
+        self.assertIn(2, self.acted_on())
+        self.assertNotIn("term_old_2", self.mailed())
+        with open_project(self.project.database) as store:
+            self.assertFalse(custody.parked(store, 2, exited=True))
+
+    def test_promoted_ticket_on_hold_or_closed_is_not_woken(self):
+        self.custody(custody.release, 1)
+        self.tracking.rows[1]["labels"] = [{"name": "later"}]
+        self.check()
+        self.assertNotIn("term_old_2", self.mailed())
+        self.tracking.rows[1]["labels"] = []
+        self.tracking.rows[1]["state"] = "closed"
+        self.check()
+        self.assertNotIn("term_old_2", self.mailed())

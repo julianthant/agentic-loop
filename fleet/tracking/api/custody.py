@@ -31,13 +31,13 @@ def write_custody(tracking, repo, issue, body):
         require_text(body[key], key)
     project, resource = tracking.project(repo), body["resource"]
     named = resources(project)
-    if resource not in named and not (action == "release" and _active(project, resource)):
+    if resource not in named and not _involved(project, resource, issue):
         raise APIError(404, f"Unknown custody resource {resource!r}; fleet.toml names: {', '.join(named) or 'none'}")
     owner = {key: body[key] for key in OWNER_FIELDS}
     try:
         with open_project(project.database) as store:
             if action == "take":
-                return custody.take(store, resource, issue, **owner)
+                return custody.take(store, resource, issue, acquire=resource in named, **owner)
             custody.release(store, resource, issue, **owner)
     except LeaseNotFound as error:
         raise APIError(404, "Unknown coder lease") from error
@@ -48,6 +48,6 @@ def write_custody(tracking, repo, issue, body):
     return {"released": True}
 
 
-def _active(project, resource):
+def _involved(project, resource, issue):
     with open_project(project.database) as store:
-        return resource in custody.named(store)
+        return custody.involved(store, resource, issue)

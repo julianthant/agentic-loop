@@ -1,8 +1,10 @@
 from functools import partial
 from pathlib import Path
+from time import time
 from uuid import uuid4
 
 from fleet.loop.mail import QUESTION_TYPES, SUPERSEDES, check_mail, intake_mail, sender_of
+from fleet.loop.run import custody_wake
 from fleet.loop.run.relays import RELAY_WAIT, relay_each, start_relays
 from fleet.orca import OrcaError
 from fleet.store import DecisionsStore, StoreError, custody, open_project
@@ -118,7 +120,7 @@ def mail_job(orca, path, log, projects):
     return partial(poll_mail, orca, path, log, projects)
 
 
-def _claim(project, lease, accounts, recovery, token):
+def _claim(project, lease, accounts, recovery, token, clock=time):
     seat = (lease.issue, lease.role)
     with open_project(project.database, accounts=accounts) as store, store.question_admission():
         current = next((row for row in store.list_leases() if (row.issue, row.role) == seat), None)
@@ -127,7 +129,7 @@ def _claim(project, lease, accounts, recovery, token):
         answered, unresolved = store.question_ids(current)
         if unresolved or answered and not recovery:
             return "operator question is pending"
-        if current.role == "coder" and not answered and custody.parked(store, current.issue, exited=current.exited):
+        if current.role == "coder" and not answered and custody.parked(store, current.issue, exited=custody_wake.gone(current, clock())):
             return "the ticket is queued for a resource"
         if store.wake_in_progress(current.session.dispatch, _ACTIVE - {token}):
             return "another wake is in progress"
@@ -159,7 +161,7 @@ def _release(project, lease, accounts, log, token):
         log(f"fleet loop: {project.repository}#{lease.issue}: {error}")
 
 
-def admit(orca, path, log, projects, project, lease, work, *, accounts=None, recovery=False):
+def admit(orca, path, log, projects, project, lease, work, *, accounts=None, recovery=False, clock=time):
     seat = (project.repository, lease.issue, lease.role)
     if orca is not None:
         affected = poll_mail(orca, path, log, [project], only=seat)
@@ -169,7 +171,7 @@ def admit(orca, path, log, projects, project, lease, work, *, accounts=None, rec
     token = uuid4().hex
     _ACTIVE.add(token)
     try:
-        claim = _claim(project, lease, accounts, recovery, token)
+        claim = _claim(project, lease, accounts, recovery, token, clock)
         if isinstance(claim, str):
             return f"skipped: {claim}" if recovery else None
         current, carried, aliases = claim

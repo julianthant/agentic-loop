@@ -78,9 +78,12 @@ class CustodyHTTPTest(TestCase):
         (self.database.parent.parent / "fleet.toml").write_text(EXAMPLE)
         (listed,) = self.request()[1]["resources"]
         self.assertEqual((listed["resource"], listed["retired"], listed["holder"]["issue"]), ("window", True, 7))
-        self.assertEqual(self.request(8, "take")[0], 404)
+        self.assertEqual(self.request(8, "take")[0], 409)
         self.assertEqual(self.request(7, "release")[0], 200)
-        (listed,) = self.request()[1]["resources"]
-        self.assertEqual(listed["holder"]["issue"], 8)
+        self.assertEqual(self.request(8, "take"), (200, {"granted": True, "holder": 8, "position": 0}))
+        self.assertEqual(self.request(7, "release")[0], 200)
+        self.assertEqual(self.request(7, "take")[0], 409)
         self.assertEqual(self.request(8, "release")[0], 200)
+        self.assertEqual(self.request(8, "release")[0], 200)
+        self.assertEqual(self.request(8, "take")[0], 409)
         self.assertEqual(self.request()[1]["resources"], [])

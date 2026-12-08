@@ -24,11 +24,14 @@ class StrayAdmissionTest(LoopCase):
         held.update(card=None, milestone=None, labels=[{"name": HOLD_LABEL}])
         incomplete = row(number=2, body=BODY.replace("Checks: Task CI\n", ""))
         incomplete["card"] = None
-        self.tracking.rows = [held, incomplete, row(number=3, status="Backlog")]
-        self.tracking.milestones = lambda repo: {"1": {"number": 1, "title": "M1", "state": "open"}}
+        closed_milestone = row(number=4, body=BODY.replace("Milestone: M1", "Milestone: M2"))
+        closed_milestone["card"] = None
+        self.tracking.rows = [held, incomplete, row(number=3, status="Backlog"), closed_milestone]
+        self.tracking.milestones = lambda repo: {"1": {"number": 1, "title": "M1", "state": "open"},
+                                                 "2": {"number": 2, "title": "M2", "state": "closed"}}
         self.tracking.project_board = lambda repo: 5
         target = {"id": "I1", "number": 1, "url": "https://example.test/1", "state": "OPEN",
-                  "parent": None, "projectItems": {"nodes": []}, "blockedBy": {"nodes": []}}
+                  "milestone": None, "parent": None, "projectItems": {"nodes": []}, "blockedBy": {"nodes": []}}
         gh = FakeGh(resumed=target)
 
         def call(args, payload):
@@ -46,6 +49,8 @@ class StrayAdmissionTest(LoopCase):
             self.assertIn(("AddBlockedBy", {"issue": "I1", "blocker": "I3"}), gh.calls)
             self.assertIn(("PATCH repos/example-org/example-app/issues/1", {"milestone": 1}), gh.calls)
             self.assertEqual("Todo", gh.status)
+            self.assertEqual({1}, {fields["targeti"] for name, fields in gh.calls if name == "Resolve"})
+            self.assertTrue(any("#4" in line and "no open milestone" in line for line in self.logs))
             self.assertEqual(1, sum("#2" in line and "missing 'Checks:'" in line for line in self.logs))
 
             held["card"] = {"status": {"name": "Todo"}}

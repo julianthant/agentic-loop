@@ -1,10 +1,12 @@
 import unittest
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.loop.decide import Action
-from fleet.loop.run.actions import Seat, claim_text
-from fleet.loop.run.seating import coders
+from fleet.loop.run.actions import Seat, claim_text, request_key, worker_start_key
+from fleet.loop.run.custody import restart_request_key
+from fleet.loop.run.seating import coders, dispatch_seat
 from fleet.orca.failure import OrcaError
 from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey, AccountsStoreError, UsageReading, UsageWindow
@@ -101,6 +103,31 @@ class CoderSplitTest(LoopCase):
             [state] = [action["state"] for action in self.check()["actions"]
                        if action["kind"] == "restart" and action["state"].startswith("started")]
         self.assertEqual(state, "started; coders codex 3, claude 3")
+
+    def replayed_receipt(self, action, request, claim=None, lease=None):
+        now = self.clock.now
+        self.accounts.record_check(worker_start_key(request), {
+            "run": "run_fleet", "host": "mac", "account": "acct-mac", "route": ROUTE, "tier": "normal",
+            "orca_account": "acct-mac", "checked_at": now})
+        info = SimpleNamespace(agent=claim, kind="backend")
+        seat = dispatch_seat(self.accounts, BALANCED | {"split": {"normal": 3}}, self.project, action, info, claim,
+                             self.accounts.list_accounts(now=now), self.leases(), ["mac"], "mac", now, lease)
+        return coders(action, "started", seat)
+
+    def test_a_replayed_claim_without_a_receipt_reports_the_tier_loads(self):
+        self.occupy(4, "pc", "acct-pc", CLAUDE)
+        self.claim_first_ticket()
+        action = Action("start", 1, "coder", 0, "normal")
+        receipt = self.replayed_receipt(action, request_key(self.project, action, claim="0123456789ab"),
+                                        claim=self.tracking.rows[0]["card"]["agent"]["text"])
+        self.assertEqual(receipt, "; coders codex 3, claude 3")
+
+    def test_a_replayed_restart_without_a_receipt_reports_the_tier_loads(self):
+        [lease] = self.leases()
+        self.occupy(4, "pc", "acct-pc", CLAUDE)
+        action = Action("restart", 2, "coder", 1, "normal")
+        request = restart_request_key(self.accounts, self.project, action, lease)
+        self.assertEqual(self.replayed_receipt(action, request, lease=lease), "; coders codex 3, claude 3")
 
     def fill(self, key):
         self.clock.now += 1

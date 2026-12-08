@@ -30,7 +30,7 @@ def dispatch_seat(store, machine, project, action, info, claim, accounts, seats,
     loads = coder_split(machine["tiers"].get(action.tier, ()), seats, now, machine.get("split"))
     if seat is not None:
         if saved := saved_seat(store, request_key(project, action, claim=seat.claim)):
-            return replace(seat, receipt=saved.receipt)
+            return replace(seat, receipt=saved.receipt or (loads, None))
         if off_loop_host(seat.host, seat.route.split("/")[0], machine):
             return f"needs a decision: the claim is on {seat.host}, off the loop host, where a goal-first agent cannot start"
         claimed = [account for account in accounts if (account.key.host, account.key.agent, account.key.account)
@@ -43,7 +43,7 @@ def dispatch_seat(store, machine, project, action, info, claim, accounts, seats,
     override = None
     if action.kind == "restart" and lease is not None:
         if saved := saved_seat(store, restart_request_key(store, project, action, lease)):
-            return saved
+            return replace(saved, receipt=saved.receipt or (loads, None))
         with open_project(project.database) as project_store:
             override = project_store.reroute_route(lease.session.dispatch)
     free = [account for account in seatable(accounts, machine)

@@ -230,21 +230,26 @@ run and take `--repo`.
 
 After each completed run, the loop files every confirmed or flaky newly red file
 as a Bug labelled `auto-filed`, through the same validation and creation path as
-`fleet ticket`. Files share one Bug only when their first error is identical.
+`fleet ticket`. Fleet creates the label and checks that the issue carries it.
+Files share one Bug only when their first error is identical.
 `[full_suite]` `milestone` names the open milestone for these tickets and the
 optional `parent` names their parent issue, such as `"#12"`. A body that fails
 validation, including one with no milestone, files nothing and is logged.
 
-The Bug names the suspect merges, owns the red file and the repository module its
-first error points at, runs on the `normal` tier and stops when the file is green
-on a later run. A flaky Bug records both outcomes. Home directories and email
-addresses are removed from error text. Each file has a `Runner key:` line made
-from its path and error. An open Bug with the same key gets a comment instead of
-a second ticket.
+Only normalized repository-relative result paths of letters, digits, `_`, `+`,
+`.`, `-` and `/` are filed. Error text is never published. The Bug and its
+comments carry the recognized error types, the tracked module the error points at
+and a fingerprint, and link the run log on the Fleet machine's default tracking
+address. The Bug names the suspect merges, runs on the `normal` tier and stops
+when the file is green on a later run. A flaky Bug records both outcomes. Each
+file has a `Runner key:` line made from its path and original error. An open Bug
+with the same key gets a comment instead of a second ticket.
 
 Each later run adds one comment to the open Bug of a still red file, and
 `fixed at <sha>` to the open Bug of a newly green file. The loop never closes a
-Bug. Failed GitHub writes are retried. `/api/runner?repo=…&state=1` lists the
+Bug. Pending filing work is kept when old runs are trimmed. Failed GitHub writes
+are retried, and later runs of the same files wait for them. A retry finds an
+issue or comment whose reply was lost. `/api/runner?repo=…&state=1` lists the
 open auto-filed issue numbers in `tickets`.
 
 ## Issues filed outside Fleet

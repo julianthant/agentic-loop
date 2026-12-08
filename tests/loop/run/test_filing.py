@@ -173,6 +173,7 @@ class FilingTest(TestCase):
         self.green_then_red({"tests/test_a.py": "sometimes"}, retry={"tests/test_a.py": None})
         self.rows = [{"number": 41, "state": "closed", "labels": [{"name": "auto-filed"}],
                       "body": self.gh.created[0]["body"]}]
+        self.gh.states[41] = "closed"
         self.file()
         self.assertNotIn("tickets", runner_state(self.database))
         self.record(LATER, [{"path": "tests/test_a.py", "error": "sometimes"}], retry={"tests/test_a.py": None})

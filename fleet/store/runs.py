@@ -24,10 +24,11 @@ COMPARISONS = """CREATE TABLE IF NOT EXISTS full_suite_comparisons (
 GREEN = """CREATE TABLE IF NOT EXISTS full_suite_green (path TEXT PRIMARY KEY, sha TEXT NOT NULL)"""
 BASE = """CREATE TABLE IF NOT EXISTS full_suite_base (
     slot INTEGER PRIMARY KEY CHECK (slot = 1), sha TEXT NOT NULL, red_paths TEXT NOT NULL)"""
-UNFILED = """CREATE TABLE IF NOT EXISTS full_suite_unfiled (id TEXT PRIMARY KEY)"""
+OUTBOX = """CREATE TABLE IF NOT EXISTS full_suite_outbox (
+    position INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, sha TEXT NOT NULL, comparison TEXT NOT NULL)"""
 FILED = """CREATE TABLE IF NOT EXISTS full_suite_filed (id TEXT NOT NULL, step TEXT NOT NULL, PRIMARY KEY (id, step))"""
 BUGS = """CREATE TABLE IF NOT EXISTS full_suite_bugs (
-    key TEXT PRIMARY KEY, path TEXT NOT NULL, issue INTEGER NOT NULL, open INTEGER NOT NULL, complete INTEGER NOT NULL)"""
+    key TEXT PRIMARY KEY, path TEXT NOT NULL, issue INTEGER NOT NULL, complete INTEGER NOT NULL, origin TEXT NOT NULL)"""
 
 
 def _pending(connection):
@@ -50,7 +51,7 @@ def runner_state(path):
                 "deadline": row["deadline"], "paths": [entry["path"] for entry in entries],
                 "green_shas": sorted({entry["last_green_sha"] for entry in entries if entry["last_green_sha"]}),
             }
-        rows = connection.execute("SELECT DISTINCT issue FROM full_suite_bugs WHERE open ORDER BY issue").fetchall()
+        rows = connection.execute("SELECT DISTINCT issue FROM full_suite_bugs ORDER BY issue").fetchall()
         if rows:
             state["tickets"] = [row["issue"] for row in rows]
         return state
@@ -213,7 +214,8 @@ def _save_run(connection, run, comparison=None):
                        f"({', '.join('?' * len(FIELDS))})", [row[field] for field in FIELDS])
     if comparison is not None:
         connection.execute("INSERT INTO full_suite_comparisons VALUES (?, ?)", (ident, json.dumps(comparison)))
-        connection.execute("INSERT OR IGNORE INTO full_suite_unfiled VALUES (?)", (ident,))
+        connection.execute("INSERT OR IGNORE INTO full_suite_outbox (id, sha, comparison) VALUES (?, ?, ?)",
+                           (ident, run["sha"], json.dumps(comparison)))
     connection.execute("DELETE FROM full_suite_pages WHERE id IN (?, ?)", (ident, _page_id(ident, True)))
     connection.execute("DELETE FROM full_suite_confirmation WHERE id = ?", (ident,))
     connection.execute("DELETE FROM full_suite_pending WHERE id = ?", (ident,))
@@ -224,8 +226,7 @@ def _save_run(connection, run, comparison=None):
     if old and run["outcome"] == "not run" and (base := _last_completed(connection)) and base["id"] in expired:
         connection.execute("INSERT OR REPLACE INTO full_suite_base VALUES (1, ?, ?)",
                            (base["sha"], json.dumps(sorted(_settled_red(base)))))
-    for table in ("full_suite_comparisons", "full_suite_unfiled", "full_suite_filed"):
-        connection.executemany(f"DELETE FROM {table} WHERE id = ?", [(ident,) for ident in expired])
+    connection.executemany("DELETE FROM full_suite_comparisons WHERE id = ?", [(ident,) for ident in expired])
     connection.executemany("DELETE FROM full_suite_runs WHERE id = ?", [(ident,) for ident in expired])
     return [log for row in old for log in (row["log"], _confirmation_log(row["comparison"])) if log]
 
@@ -244,9 +245,7 @@ def list_runs(path):
 
 def unfiled_runs(path):
     with _database(path) as connection:
-        rows = connection.execute("SELECT r.id, r.sha, c.comparison FROM full_suite_unfiled u "
-                                  "JOIN full_suite_runs r ON r.id = u.id "
-                                  "JOIN full_suite_comparisons c ON c.id = u.id ORDER BY r.rowid").fetchall()
+        rows = connection.execute("SELECT id, sha, comparison FROM full_suite_outbox ORDER BY position").fetchall()
     return [dict(row) | {"comparison": json.loads(row["comparison"])} for row in rows]
 
 
@@ -263,7 +262,7 @@ def mark_filed(path, ident, step):
 
 def finish_filing(path, ident):
     with _database(path) as connection:
-        for table in ("full_suite_unfiled", "full_suite_filed"):
+        for table in ("full_suite_outbox", "full_suite_filed"):
             connection.execute(f"DELETE FROM {table} WHERE id = ?", (ident,))
 
 
@@ -272,21 +271,20 @@ def bug_tickets(path):
         return [dict(row) for row in connection.execute("SELECT * FROM full_suite_bugs ORDER BY issue, path")]
 
 
-def save_bug(path, issue, keys, *, complete):
+def save_bug(path, issue, keys, *, complete, origin):
     with _database(path) as connection:
-        connection.executemany("INSERT OR REPLACE INTO full_suite_bugs VALUES (?, ?, ?, 1, ?)",
-                               [(key, name, issue, complete) for key, name in keys])
+        connection.executemany("INSERT OR REPLACE INTO full_suite_bugs VALUES (?, ?, ?, ?, ?)",
+                               [(key, name, issue, complete, origin) for key, name in keys])
 
 
-def adopt_bug(path, key, name, issue):
+def adopt_bug(path, key, name, issue, origin):
     with _database(path) as connection:
-        connection.execute("INSERT INTO full_suite_bugs VALUES (?, ?, ?, 1, 1) ON CONFLICT (key) DO UPDATE SET "
-                           "issue = excluded.issue, open = 1, complete = 1 WHERE NOT open", (key, name, issue))
+        connection.execute("INSERT OR IGNORE INTO full_suite_bugs VALUES (?, ?, ?, 0, ?)", (key, name, issue, origin))
 
 
-def set_bug_open(path, issue, is_open):
+def forget_bug(path, issue):
     with _database(path) as connection:
-        connection.execute("UPDATE full_suite_bugs SET open = ? WHERE issue = ?", (is_open, issue))
+        connection.execute("DELETE FROM full_suite_bugs WHERE issue = ?", (issue,))
 
 
 def valid_red(red):
@@ -329,7 +327,7 @@ class _database:
             self.connection = sqlite3.connect(self.path)
             self.connection.row_factory = sqlite3.Row
             with self.connection:
-                for schema in (SCHEMA, PENDING, PAGES, CONFIRMATION, COMPARISONS, GREEN, BASE, UNFILED, FILED, BUGS):
+                for schema in (SCHEMA, PENDING, PAGES, CONFIRMATION, COMPARISONS, GREEN, BASE, OUTBOX, FILED, BUGS):
                     self.connection.execute(schema)
         except sqlite3.Error as error:
             raise StoreError(f"Project database error: {error}") from error

@@ -19,6 +19,7 @@ from fleet.tracking.poller.quota import PollUnavailable
 from .checks import check_result
 from .ci_errors import (ARTIFACT_BUDGET_SECONDS, ARTIFACTS_BUDGET_SECONDS, artifact_name, ci_errors, commit_sha,
                         cursor)
+from .custody import read_custody, write_custody
 from .events import Observer
 from .holds import card_arguments, write_field
 from .leases import write_lease
@@ -26,7 +27,7 @@ from .state import APIError
 from .test_slots import write_test_slot
 
 JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
-PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", "ci-errors", "artifact", *JOB_READS}
+PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", "ci-errors", "artifact", "custody", *JOB_READS}
 QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha", "cursor"},
            "artifacts": {"repo", "number", "name"}, "events": {"repo", "since", "limit"},
            "issues": {"repo", "number", "fresh"}, "runs": {"repo", "sha"}}
@@ -167,7 +168,7 @@ def make_server(address, tracking, *, token=None, host_names=()):
                         raise APIError(400, "Expected an empty force-check body")
                     return self.send_json(tracking.write_check(kind), 202)
                 return self.send_json(tracking.write_check(kind, check_result(kind, body)))
-            if route not in {"cards", "leases", "test-slots"}:
+            if route not in {"cards", "leases", "test-slots", "custody"}:
                 raise APIError(404, "Unknown route")
             if not repo:
                 raise APIError(400, "Expected repo")
@@ -178,6 +179,8 @@ def make_server(address, tracking, *, token=None, host_names=()):
                 return self.send_json(write_lease(tracking, repo, number, body))
             if route == "test-slots":
                 return self.send_json(write_test_slot(tracking, repo, number, body))
+            if route == "custody":
+                return self.send_json(write_custody(tracking, repo, number, body))
             field, value = body.get("field"), body.get("value")
             if (not {"field", "value"} <= body.keys() or not isinstance(field, str) or field not in CARD_FIELDS
                     or value is not None and (not isinstance(value, str) or not 0 < len(value) <= 1024)):
@@ -267,6 +270,8 @@ def make_server(address, tracking, *, token=None, host_names=()):
                 if route != "issues" or params["fresh"] != "1" or raw_number is None:
                     raise APIError(400, "Expected fresh=1 with an issue number")
                 return self.send_json(tracking.issue(repo, issue_number(raw_number), fresh=True))
+            if route == "custody":
+                return self.send_json(read_custody(tracking, repo))
             label = JOB_READS.get(route)
             number = issue_number(raw_number, label or "Issue number") if raw_number is not None or label else None
             self.send_json(tracking.read(route, repo, number))

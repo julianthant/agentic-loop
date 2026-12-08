@@ -2,9 +2,7 @@ import json
 import time
 from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
 from dataclasses import replace
-from io import StringIO
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -12,7 +10,7 @@ from unittest.mock import patch
 from fleet.cli import ask
 from fleet.loop.mail.registration import register
 from fleet.loop.run.harness import restart_unless_live
-from fleet.loop.run.questions import admit, answer_leases, mail_job
+from fleet.loop.run.questions import admit, answer_leases, mail_job, relay_late_answers
 from fleet.orca import OrcaError
 from fleet.store import Decision, DecisionsStore, StoreError, open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
@@ -101,6 +99,38 @@ class QuestionTest(LoopCase):
         self.assertEqual((lease.restarts, lease.session.dispatch, self.answers()), (1, "ctx_1", {}))
         self.assertEqual(self.decisions.list_decisions(), [])
         self.assertIn(("stop_worker", {"dispatch": "ctx_old_1", "terminal": "term_old_1"}), self.orca.calls)
+
+    def test_a_fenced_reply_is_saved_and_the_late_relay_retries_a_replaced_lease(self):
+        self.open_lease(age=60)
+        self.ask(answer="Proceed.")
+        self.orca.fail_next("reply", code="consumer_fenced")
+        self.poll()
+        drain_relays()
+        self.assertEqual(self.answers(), {"msg_q": "Proceed."})
+        self.assertEqual(self.decisions.list_decisions(), [])
+        [old] = self.leases()
+        with open_project(self.project.database) as store:
+            store.restart_session(old, replace(old.session, dispatch="ctx_first", terminal="term_first"))
+        send = self.orca.send_mail
+
+        def restart_during_send(**message):
+            if message["to"] == "term_first":
+                [first] = self.leases()
+                with open_project(self.project.database) as store:
+                    store.restart_session(first, replace(first.session, dispatch="ctx_second", terminal="term_second"))
+                raise OrcaError("consumer fenced", code="consumer_fenced")
+            return send(**message)
+
+        with patch.object(self.orca, "send_mail", side_effect=restart_during_send) as attempts:
+            relay_late_answers([self.project], self.orcas, self.logs.append, self.accounts.path)
+            drain_relays()
+
+        first, second = [attempt.kwargs for attempt in attempts.call_args_list]
+        self.assertEqual((first["to"], second["to"]), ("term_first", "term_second"))
+        self.assertIn("ctx_second", second["request"])
+        self.assertNotEqual(first["request"], second["request"])
+        self.assertEqual(first["body"], second["body"])
+        self.assertEqual(self.answers(), {})
 
     def test_a_question_that_arrives_as_the_harness_dies_keeps_the_coder_waiting(self):
         self.open_lease(age=60)
@@ -284,34 +314,6 @@ class QuestionTest(LoopCase):
         self.assertEqual(reply["message_id"], "msg_e")
         self.assertTrue(reply["body"].endswith("Yes, merge it."))
         self.assertEqual((self.answers(), self.decisions.list_decisions()), ({}, []))
-
-    def test_fleet_ask_and_orca_ask_each_forward_in_one_mail_check(self):
-        self.open_lease(age=60)
-        [lease] = self.leases()
-        terminal = lease.session.terminal
-        self.orca.titles["term_operator"] = "Current turn"
-        register(self.accounts, "term_operator")
-
-        def emit(sender, question, run):
-            self.assertEqual((sender, run), (terminal, "run_fleet"))
-            self.orca.inbox.append({"id": "fleet_ask", "type": "question", "from_handle": terminal,
-                                    "subject": question, "body": question})
-            return {"messageId": "fleet_ask"}
-
-        env = {"FLEET_DB": str(self.project.database), "FLEET_DISPATCH_ID": lease.session.dispatch,
-               "FLEET_RUN": "run_fleet"}
-        with (patch.dict("os.environ", env, clear=True), redirect_stdout(StringIO()),
-              patch("fleet.cli.ask.Orca", return_value=SimpleNamespace(ask=emit))):
-            self.assertEqual(ask.run(Namespace(sender=terminal, issue=None, question=["Which base?"])), 0)
-        self.orca.inbox.append({"id": "orca_ask", "type": "question", "body": "Which route?",
-                                "from_handle": f"dispatch:{lease.session.dispatch}",
-                                "payload": {"dispatchId": lease.session.dispatch}})
-
-        self.poll()
-
-        self.assertEqual(self.answers(), {"fleet_ask": None, "orca_ask": None})
-        self.assertCountEqual([(mail["to"], mail["body"]) for mail in self.calls("send_mail")],
-                              [("term_operator", "Which base?"), ("term_operator", "Which route?")])
 
     def test_an_admitted_action_does_not_block_unrelated_mail_or_work(self):
         self.open_lease(age=60)

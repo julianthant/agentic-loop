@@ -17,6 +17,7 @@ from fleet.loop.run.seating import seatable
 from fleet.orca.worker_environment import lease_environment
 from fleet.store import open_project, record_session_base
 from fleet.store.authors import reviewer_exclusions
+from fleet.store.events import by_hand
 
 
 def add_parser(verbs):
@@ -107,7 +108,7 @@ def ticket(c, number, role, dispatch, handoff):
     with open_project(c.project.database) as store:
         store.replace_session(number, role, session, previously=old, spawned_by=spawned_by,
                               same_model_fallback=role == "reviewer" and session.route.split("/")[1] in excluded_models,
-                              log=("handed_off", f"from {old.route} on {old.account}"))
+                              log=by_hand("handed_off", f"from {old.route} on {old.account}"))
         store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)
         record_session_base(store, number, session.dispatch, base)
     if role == "coder":

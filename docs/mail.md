@@ -80,8 +80,12 @@ relayed, the worker received the answer, and the list was empty again.
 - Orca auto-answers a worker's question with "Your coordinator stopped without answering your
   question … If an answer comes later, it still reaches you" when the coordinator's tab runs no
   agent, as the loop's tab does. A worker that keeps waiting gets the relayed answer later; a
-  worker that acts on the auto-answer may finish first. Then the relay fails with
-  `dispatch_inactive`, and the loop logs it and removes the item.
+  worker that acts on the auto-answer may finish first. If the threaded reply fails with
+  `dispatch_inactive` or `consumer_fenced`, the loop logs it and saves the answer for the
+  replacement session.
+- When a leased send returns `consumer_fenced`, Fleet reads the lease again and retries once
+  if the dispatch or terminal changed. If the late answer still cannot be sent, it stays saved
+  for the replacement.
 - `--retry-request` takes only a UUID. A UUID chosen by the client is accepted on first use and
   replays the first request on repeats, so the loop derives one from a stable key
   (`uuid5` of `fleet:mail:forward:<message id>:<orchestrator terminal>` or

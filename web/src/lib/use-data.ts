@@ -36,15 +36,18 @@ export function useFeed(): Feed {
         fail(key, e)
       }
     }
+    let repos: string[] = []
     const load = async () => {
       try {
         const list = (await get('projects')) as ProjectInfo[]
         if (closed) return
+        repos = list.map((p) => p.repository)
         setFeed((last) => ({ ...last, projects: list.map((p) => p.repository), info: Object.fromEntries(list.map((p) => [p.repository, p])), error: null }))
         const jobs = [read('loop', 'loop', 'loop', null, false), read('accounts', 'accounts', 'accounts', null, false), read('status', 'status', 'status', null, false), read('decisions', 'decisions', 'decisions', null, false), read('test-slots', 'test-slots', 'test-slots', null, false)]
         for (const { repository: repo } of list) {
           const q = encodeURIComponent(repo)
           for (const name of ['issues', 'milestones', 'runs']) jobs.push(read(name, `${name}?repo=${q}`, name, repo, true))
+          jobs.push(read('custody', `custody?repo=${q}`, 'custody', repo, false))
           jobs.push(read('events', `events?repo=${q}&limit=100`, 'events', repo, false))
         }
         await Promise.all(jobs)
@@ -52,6 +55,7 @@ export function useFeed(): Feed {
         if (!closed) setFeed((last) => ({ ...last, error: message(e) }))
       }
     }
+    const poll = setInterval(() => repos.forEach((repo) => void read('custody', `custody?repo=${encodeURIComponent(repo)}`, 'custody', repo, false)), 30_000)
     const stream = new EventSource('/api/events')
     stream.onopen = () => setFeed((last) => ({ ...last, live: true }))
     stream.onerror = () => setFeed((last) => ({ ...last, live: false }))
@@ -64,6 +68,7 @@ export function useFeed(): Feed {
     }
     return () => {
       closed = true
+      clearInterval(poll)
       stream.close()
     }
   }, [])

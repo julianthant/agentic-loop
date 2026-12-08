@@ -24,6 +24,7 @@ from fleet.orca.launch import launch_operation, launched
 from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED
+from fleet.store.events import by_hand
 from fleet.store.tickets import PUBLISHING
 
 SIGN_IN_COOLDOWN = 30 * 60
@@ -329,7 +330,7 @@ def admit_start(project, issue, force=False):
     return state
 
 
-def start(tracking, orca, accounts, project, info, seat, action, *, run, machine, force=False):
+def start(tracking, orca, accounts, project, info, seat, action, *, run, machine, force=False, log="started"):
     previous = admit_start(project, action.issue, force)
     forced = previous and previous.state in WITH_THE_LOOP
     tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
@@ -348,7 +349,7 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
         try:
             store.open_lease(action.issue, "coder", repository=project.repository, stage="Coding",
                              session=session, managed=session.route.startswith(MANAGED_LEASE_ROUTES),
-                             log=("started", f"forced over a {previous.state} round") if forced else "started")
+                             log=by_hand("started", f"forced over a {previous.state} round") if forced else log)
         except LeaseExists:
             lost = not any((row.issue, row.role, row.session.dispatch) == (action.issue, "coder", session.dispatch)
                            for row in store.list_leases())

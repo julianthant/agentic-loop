@@ -7,6 +7,7 @@ from fleet.config.machine import load_machine
 
 from . import events
 from .activity import lease_occupied
+from .columns import known
 from .lease_rows import AccountAgentMismatch, Lease, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch
 from .questions import QuestionLeases
 from .tickets import TicketRounds
@@ -287,9 +288,7 @@ class ProjectStore(QuestionLeases, TicketRounds):
                  lease.session.terminal, lease.restarts),
             )
             if result.rowcount == 1:
-                if log == "restarted" and reroute and session.tier == lease.session.tier and reroute["route"] in (None, session.route):
-                    log = ("rerouted", reroute["text"])
-                self._write_event(lease.issue, lease.role, session, log)
+                self._write_event(lease.issue, lease.role, session, events.restart_log(log, reroute, lease.session, session))
             return result.rowcount == 1
 
     def _record_spawned(self, issue, session, owner):
@@ -323,8 +322,7 @@ class ProjectStore(QuestionLeases, TicketRounds):
         with self._transaction():
             gone = self._connection.execute(f"DELETE FROM leases WHERE {match} RETURNING *", values).fetchall()
             if gone:
-                fields = ("dispatch", "terminal", "host", "account", "route", "tier")
-                self._write_event(issue, role, LeaseSession(*(gone[0][name] for name in fields)), log)
+                self._write_event(issue, role, LeaseSession(**known(LeaseSession, gone[0])), log)
             return bool(gone)
 
     def expire_test_slots(self, cutoff):
@@ -364,19 +362,19 @@ class ProjectStore(QuestionLeases, TicketRounds):
 
     def list_leases(self):
         rows = self._connection.execute(
-            """SELECT leases.*, CASE WHEN role = 'coder' THEN (
+            """SELECT issue, role, repository, stage, "commit", dispatch, terminal, host, account, route, tier,
+               restarts, started_at, updated_at, prompted_at, escalations, escalation_reason, escalated_at,
+               tier_started_at, harness, same_model_fallback, CASE WHEN role = 'coder' THEN (
                    SELECT json_group_array(route) FROM (
                        SELECT route, 0 AS confirmed FROM coder_routes WHERE issue = leases.issue
                        UNION ALL SELECT route, 1 FROM confirmed_coder_routes WHERE issue = leases.issue
                        ORDER BY confirmed, route
                    )) ELSE '[]' END AS coder_routes, CASE WHEN role = 'coder' THEN (SELECT exited_at FROM worker_exits
-               WHERE dispatch = leases.dispatch AND terminal = leases.terminal) END AS exited_at FROM leases ORDER BY issue, role"""
-        ).fetchall()
+               WHERE dispatch = leases.dispatch AND terminal = leases.terminal) END AS exited_at FROM leases ORDER BY issue, role""").fetchall()
         spawned = {}
-        for issue, dispatch, terminal, host, done in self._connection.execute("SELECT * FROM spawned ORDER BY rowid"):
-            spawned.setdefault(issue, []).append(
-                {"dispatch": dispatch, "terminal": terminal, "host": host, "done": bool(done)}
-            )
+        sessions = self._connection.execute("SELECT issue, dispatch, terminal, host, done FROM spawned ORDER BY rowid")
+        for issue, dispatch, terminal, host, done in sessions:
+            spawned.setdefault(issue, []).append({"dispatch": dispatch, "terminal": terminal, "host": host, "done": bool(done)})
         now = self._clock()
         return [self._lease(row, now, spawned.get(row["issue"], []) if row["role"] == "coder" else []) for row in rows]
 
@@ -389,12 +387,12 @@ class ProjectStore(QuestionLeases, TicketRounds):
                 raise LeaseNotFound(f"No lease for issue {issue} ({role}).")
 
     def _lease(self, row, now, spawned):
-        fields = dict(row)
+        fields = known(Lease, row)
+        session = known(LeaseSession, row)
         fields["coder_routes"] = json.loads(fields["coder_routes"])
         harness = json.loads(fields["harness"] or "null")
-        fields["harness"] = (harness or {}) | {"confirmed_exit": True} if fields.pop("exited_at") is not None else harness
+        fields["harness"] = (harness or {}) | {"confirmed_exit": True} if row["exited_at"] is not None else harness
         fields["same_model_fallback"] = bool(fields["same_model_fallback"])
-        if self._account_mismatch(fields["account"], fields["route"]):
-            fields["account"] = ""
-        session = LeaseSession(**{name: fields.pop(name) for name in ("dispatch", "terminal", "host", "account", "route", "tier")})
-        return Lease(**fields, session=session, age_seconds=max(0, now - fields["updated_at"]), spawned=spawned)
+        if self._account_mismatch(session["account"], session["route"]):
+            session["account"] = ""
+        return Lease(**fields, session=LeaseSession(**session), age_seconds=max(0, now - fields["updated_at"]), spawned=spawned)

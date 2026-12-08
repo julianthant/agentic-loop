@@ -1,14 +1,15 @@
-"""Publish one ticket: the issue, its parent, its board card in Todo and its blockers.
+import re
 
-Every step after the issue is skipped when GitHub already shows it, so a run that
-failed partway resumes from the created issue number.
-"""
-
-from fleet.github.client import GitHubError
+from fleet.github.client import CARD_FIELD, GitHubError
 
 TASK_BRANCHES = ("task/", "feasibility/")
+REQUIRED = ("Outcome", "Stop when", "Owned paths", "Branch", "Checks", "Skills", "Kind", "Tier", "Milestone")
+OPTIONAL = ("Parent", "Blocked by")
+LABEL = re.compile(rf"^({'|'.join(REQUIRED + OPTIONAL)}):(.*)$")
+REF = re.compile(r"(?:([\w.-]+/[\w.-]+))?#(\d+)")
 
-ISSUE_STATE = """id number url parent { id }
+
+ISSUE_STATE = """id number url state milestone { number } parent { id }
 projectItems(first: 50) { nodes { id project { id } } }
 blockedBy(first: 100) { nodes { id } }"""
 ADD_SUB_ISSUE = """
@@ -51,8 +52,58 @@ def task_branch_problem(branch):
         return f"branch prefix {prefix + slash!r} is outside task CI coverage ({covered})"
 
 
+def ticket_lines(body):
+    found = {}
+    for line in body.splitlines():
+        if match := LABEL.match(line.strip()):
+            found.setdefault(match[1], []).append(match[2].strip())
+    for label in REQUIRED:
+        if label not in found:
+            raise TicketRefused(f"missing '{label}:' line")
+    for label, values in found.items():
+        if len(values) > 1:
+            raise TicketRefused(f"'{label}:' occurs {len(values)} times")
+        if not values[0]:
+            raise TicketRefused(f"'{label}:' is empty")
+    return {label: values[0] for label, values in found.items()}
+
+
+def ref(text, repo):
+    match = REF.fullmatch(text.strip())
+    if not match:
+        raise TicketRefused(f"not an issue reference: {text.strip()!r}")
+    return match[1] or repo, int(match[2])
+
+
+def branch_name(value):
+    match = re.match(r"`([^`]+)`|[^\s`]+", value or "")
+    return (match.group(1) or match.group().rstrip(".,;:")).strip() if match else None
+
+
+def check_branch(value):
+    branch = branch_name(value.strip().strip("`").strip())
+    if not branch:
+        raise TicketRefused("'Branch:' must name a branch")
+    if problem := task_branch_problem(branch):
+        raise TicketRefused(problem)
+
+
+def ticket_refs(lines, repo):
+    refs = {label: [ref(text, repo) for text in lines[label].split(",")]
+            for label in OPTIONAL if lines.get(label, "none").casefold() != "none"}
+    if len(refs.get("Parent", ())) > 1:
+        raise TicketRefused("'Parent:' names more than one issue")
+    return refs
+
+
+def milestone_number(rows, title):
+    numbers = [row["number"] for row in rows if row.get("title") == title and row.get("state") == "open"]
+    if len(numbers) != 1:
+        raise TicketRefused(f"no open milestone titled {title!r}")
+    return numbers[0]
+
+
 def publish(github, repo, board, *, title, body, milestone, parent=None, blockers=(), resume=None):
-    """Return {"number", "url"}; refs are (owner/name, number) pairs, milestone a number."""
     project, ids, issue = _resolve(github, repo, board, [parent, *blockers] if parent else list(blockers), resume)
     done = []
     try:
@@ -71,18 +122,62 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
             done.append("card")
         github.set_card_field(item, "status", "Todo")
         done.append("status")
-        present = {node["id"] for node in issue["blockedBy"]["nodes"]}
-        for ref in dict.fromkeys(blockers):
-            if ids[ref] not in present:
-                github.graphql(ADD_BLOCKED_BY, {"issue": issue["id"], "blocker": ids[ref]})
-                done.append(f"blocked by {ref[0]}#{ref[1]}")
+        for ref in _missing_blockers(issue, blockers, ids):
+            github.graphql(ADD_BLOCKED_BY, {"issue": issue["id"], "blocker": ids[ref]})
+            done.append(f"blocked by {ref[0]}#{ref[1]}")
     except (RuntimeError, KeyError, TypeError, ValueError) as error:
         raise TicketFailed(str(error) or type(error).__name__, issue, done) from error
     return {"number": issue["number"], "url": issue["url"]}
 
 
+def add_existing_ticket(github, repo, board, number, milestone, refs, save_attempt):
+    blockers = refs.get("Blocked by", ())
+    project, ids, issue = _resolve(github, repo, board, [*refs.get("Parent", ()), *blockers], number)
+    if issue["state"] != "OPEN" or _card(issue["projectItems"], project):
+        return
+    if (issue["milestone"] or {}).get("number") != milestone:
+        github.rest("PATCH", f"repos/{repo}/issues/{number}", {"milestone": milestone})
+    for ref in _missing_blockers(issue, blockers, ids):
+        github.graphql(ADD_BLOCKED_BY, {"issue": issue["id"], "blocker": ids[ref]})
+    attempt = {"project": project, "issue": issue["id"]}
+    save_attempt(attempt)
+    item = _create_card(github, project, issue["id"])
+    if not item:
+        raise GitHubError("GitHub did not return the new card ID")
+    _finish_admission(github, attempt, item, save_attempt)
+    save_attempt(None)
+
+
+def resume_existing_ticket(github, repo, board, number, attempt, save_attempt):
+    project, _, issue = _resolve(github, repo, board, (), number)
+    if issue["state"] != "OPEN" or project != attempt["project"] or issue["id"] != attempt["issue"]:
+        return True
+    item = _card(issue["projectItems"], project)
+    known_item = attempt.get("item")
+    if not item and known_item:
+        raise GitHubError("GitHub did not list the admission card")
+    if item and (known_item is None or item == known_item):
+        _finish_admission(github, attempt, item, save_attempt)
+    return bool(item)
+
+
+def _finish_admission(github, attempt, item, save_attempt):
+    if "item" not in attempt:
+        save_attempt(attempt | {"item": item})
+    card = github.graphql(CARD_FIELD, {"item": item, "field": "Status"})["node"]
+    if card is None:
+        raise GitHubError("GitHub did not return the admission card")
+    if (card["id"] == item and card["project"]["id"] == attempt["project"]
+            and not card["isArchived"] and card["current"] is None):
+        github.set_card_field(item, "status", "Todo")
+
+
+def _missing_blockers(issue, blockers, ids):
+    present = {node["id"] for node in issue["blockedBy"]["nodes"]}
+    return (ref for ref in dict.fromkeys(blockers) if ids[ref] not in present)
+
+
 def _resolve(github, repo, board, refs, resume):
-    """Look up the node ids the writes need; refuse before any write when one is missing."""
     params, fields = ["$owner: String!", "$board: Int!"], [
         "owner: repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $board) { id } } }"]
     variables = {"owner": repo.split("/")[0], "board": board}
@@ -115,11 +210,14 @@ def _card(items, project):
     return next((node["id"] for node in items["nodes"] if node["project"]["id"] == project), None)
 
 
+def _create_card(github, project, issue):
+    return github.graphql(ADD_CARD, {"project": project, "issue": issue})["addProjectV2ItemById"]["item"]["id"]
+
+
 def _add_card(github, project, issue):
     try:
-        return github.graphql(ADD_CARD, {"project": project, "issue": issue})["addProjectV2ItemById"]["item"]["id"]
+        return _create_card(github, project, issue)
     except GitHubError:
-        # The board may add a new issue by itself between the read and this write.
         item = _card(github.graphql(READ_CARDS, {"issue": issue})["node"]["projectItems"], project)
         if item is None:
             raise

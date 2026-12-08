@@ -3,12 +3,63 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from fleet.cli.track import api
+from fleet.loop.run.inputs import TrackingError
 from fleet.orca import OrcaError
 from fleet.store import open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
 from .support import REPO, row
 from .test_rounds import FAILURE, SHA, RoundCase, run
+
+
+class BlockedRoundsTest(RoundCase):
+    def test_resumes_from_handoff_once_every_named_blocker_is_closed(self):
+        reason = "Waiting on: issue:2, ticket:other/project#3"
+        self.progress.write_text("Continue the unfinished change.\n", encoding="utf-8")
+        self.assertEqual(self.invoke("--blocked", reason)[0], 0)
+        local = row(2, status="In Progress") | {"state": "closed"}
+        self.tracking.rows.append(local)
+        other = row(3, status="In Progress")
+        fresh_issue = self.tracking.fresh_issue
+
+        def lookup(repo, number):
+            if (repo, number) == ("other/project", 3):
+                return other
+            return fresh_issue(repo, number)
+
+        with patch.object(self.tracking, "fresh_issue", side_effect=lookup):
+            for _ in range(3):
+                result = self.check()
+            self.assertEqual([flag["reason"] for flag in result["decisions"]], [reason])
+            self.assertEqual(self.starts(), [])
+            other["state"] = "closed"
+            for _ in range(4):
+                result = self.check()
+        [started] = self.starts()
+        self.assertEqual(started["worktree"], str(self.worktree))
+        self.assertIn(str(self.progress), started["brief"])
+        self.assertIn("read", started["brief"])
+        self.assertEqual(len(self.leases()), 1)
+        self.assertIsNone(self.ticket().blocked)
+        self.assertEqual(result["decisions"], [])
+
+    def test_operator_and_orchestrator_reasons_remain_flagged(self):
+        for reason in ("Waiting on: operator to rule on issue:2",
+                       "Waiting on: orchestrator to rule on ticket:2"):
+            with self.subTest(reason=reason):
+                self.assertEqual(self.invoke("--blocked", reason)[0], 0)
+                with patch.object(self.tracking, "fresh_issue", side_effect=TrackingError("unexpected lookup")):
+                    result = self.check()
+                self.assertEqual([flag["reason"] for flag in result["decisions"]], [reason])
+                self.assertEqual(self.starts(), [])
+                self.open_lease(age=0)
+
+    def test_live_coder_owns_the_round_even_with_a_stale_blocked_reason(self):
+        self.assertEqual(self.invoke("--blocked", "Waiting on: ticket:2")[0], 0)
+        self.open_lease(age=0)
+        result = self.check()
+        self.assertEqual(result["decisions"], [])
+        self.assertEqual(self.starts(), [])
 
 
 class ParkedRoundsTest(RoundCase):

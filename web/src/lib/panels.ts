@@ -1,4 +1,4 @@
-import type { Row } from './model.ts'
+import { awaitsOperator, type Row } from './model.ts'
 
 export type LoopAction = { repository: string; issue: number; role: string; kind: string; state: string; tier?: string; account?: string }
 export type OverThreshold = { agent: string; account: string; reason: string }
@@ -59,7 +59,7 @@ export function redRuns(runs: Run[], info: ProjectInfo | undefined) {
 
 export const decisions = (rows: Row[], flags: Backstop[] = []) =>
   rows.filter((row) => row.state === 'open').flatMap((row) => [
-    ...(row.card?.stage?.name === 'Needs you' ? [{ row, step: row.card?.step?.text ?? null, key: `${row.number}:card` }] : []),
+    ...(awaitsOperator(row) ? [{ row, step: row.card?.step?.text ?? null, key: `${row.number}:card` }] : []),
     ...flags.filter((flag) => flag.issue === row.number).map((flag) => ({
       row, step: flag.reason, key: `${row.number}:${flag.tier}:${flag.condition}`,
     })),

@@ -1,18 +1,17 @@
-// The roadmap's big pieces: the Now table, the Feature × wave graph and the milestone cards.
 import { isOpen, type Row } from '../lib/model.ts'
 import { useState } from 'react'
-import { KIND_LABEL, kindOf, shortTitle, type FeatureState, type Model } from '../lib/roadmap.ts'
-import { Details, IssueLink, Square, StageTrack, TicketButton, Who } from './details.tsx'
+import { KIND_LABEL, kindOf, shortTitle, statusOf, type FeatureState, type Model } from '../lib/roadmap.ts'
+import { Details, IssueLink, RoundNotes, Square, StageTrack, TicketButton, Who } from './details.tsx'
 import { Check, ChevronDown } from 'lucide-react'
 import { DropdownMenu as M } from 'radix-ui'
 import { Closed, Empty, Legend, Mark, Pop, StatusBar, Views, cn, rowButton } from './ui.tsx'
 
 function Status({ row }: { row: Row }) {
-  const kind = kindOf(row)
+  const s = statusOf(row)
   return (
     <div className="grid gap-0.5">
-      <span className="inline-flex items-center gap-1.5 text-[13px]"><Mark kind={kind} className="size-3.5" />{row.card?.stage?.name ?? KIND_LABEL[kind]}</span>
-      {row.card?.step?.text && <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{row.card.step.text}</p>}
+      <span className="inline-flex items-center gap-1.5 text-[13px]"><Mark kind={kindOf(row)} className="size-3.5" />{s.label}</span>
+      <RoundNotes status={s} />
     </div>
   )
 }
@@ -27,7 +26,6 @@ const Title = ({ m, row }: { m: Model; row: Row }) => {
   )
 }
 
-// Tickets with work on them, by milestone: a card list when narrow, a table when wide.
 export function NowTable({ m }: { m: Model }) {
   if (!m.sections.length) return <Empty>No ticket has work on it right now.</Empty>
   const head = (s: Model['sections'][number]) => <><span className="font-semibold">{s.name}</span> <span className="text-xs font-normal text-muted-foreground">· {s.rows.length}</span></>
@@ -68,8 +66,6 @@ export function NowTable({ m }: { m: Model }) {
   )
 }
 
-// Features × waves: one square per open ticket, a count of closed ones per wave, the legend right above.
-// Waves share the width equally and alternate a faint band so a column reads top to bottom.
 export function RoadmapGrid({ m }: { m: Model }) {
   const [showHeld, setShowHeld] = useState(false)
   const [picked, setPicked] = useState<number[]>([])
@@ -83,7 +79,6 @@ export function RoadmapGrid({ m }: { m: Model }) {
   const toggle = (n: number) => setPicked(known.includes(n) ? known.filter((x) => x !== n) : [...known, n])
   const item = 'flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] outline-none data-[highlighted]:bg-accent'
   const box = (on: boolean) => <span aria-hidden className={cn('grid size-4 place-items-center rounded-[4px] border-[1.5px]', on ? 'border-foreground bg-foreground text-background' : 'border-faint')}>{on && <Check className="size-3" strokeWidth={3} />}</span>
-  // Several milestones can be picked; none picked shows them all. The menu stays open while picking.
   const filter = (
     <M.Root>
       <M.Trigger aria-label="Milestones" className="inline-flex min-w-52 items-center justify-between gap-2 rounded-lg border bg-card px-3 py-1.5 text-[13px] font-medium hover:bg-accent">
@@ -162,19 +157,18 @@ const waitNote = (m: Model, row: Row) => {
   return known.length ? `waits on ${known.join(', ')}` : 'waits on another repository'
 }
 
-// The right-hand note of a ticket row says what the ticket's state hinges on.
 function note(m: Model, row: Row) {
   const kind = kindOf(row)
+  if (row.round) return statusOf(row).label
   if (kind === 'ready') return m.holds(row.number) ? `unblocks ${m.holds(row.number)}` : 'unblocks none'
   if (kind === 'blk') return waitNote(m, row)
   if (kind === 'held') return 'labelled later'
-  return row.card?.stage?.name ?? KIND_LABEL[kind]
+  return statusOf(row).label
 }
 
 type View = Model['milestones'][number]
 const scroll = 'max-h-80 overflow-y-auto pr-1'
 
-// Open tickets by state: what is available to start, what is blocked and on what, then the rest.
 function TicketsView({ m, v }: { m: Model; v: View }) {
   if (!v.tickets.length) return <Empty>No open tickets.</Empty>
   return (
@@ -208,7 +202,6 @@ function FeatureRow({ m, f, s }: { m: Model; f: Row; s: FeatureState }) {
   )
 }
 
-// Each Feature with its open tickets in this milestone beneath it; tickets with no Feature come last.
 function FeaturesView({ m, v }: { m: Model; v: View }) {
   if (!v.features.length && !v.loose.length) return <Empty>No open Features.</Empty>
   const kids = (rows: Row[]) => (

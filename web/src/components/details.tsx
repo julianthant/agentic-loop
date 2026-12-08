@@ -1,8 +1,7 @@
-// Issue links, the stage track, who is working, and the details popover every square and row opens.
 import { ArrowUpRight, Check, X } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { isOpen, type Row } from '../lib/model.ts'
-import { KIND_LABEL, STAGES, isFeature, kindOf, newestLease, trackOf, whoParts, type FeatureState, type Model } from '../lib/roadmap.ts'
+import { isMerged, isOpen, type Row } from '../lib/model.ts'
+import { KIND_LABEL, STAGES, isFeature, kindOf, newestLease, statusOf, trackOf, whoParts, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Mark, Pop, Section, StatusBadge, cn, rowButton } from './ui.tsx'
 
 const ext = { target: '_blank', rel: 'noopener noreferrer' }
@@ -23,7 +22,7 @@ export function StageTrack({ row, compact }: { row: Row; compact?: boolean }) {
     <ol className="inline-flex items-start" aria-label="Stage">
       {STAGES.map((label, i) => {
         const state = track[i]
-        const name = `${label}: ${state === 'active' ? 'in progress' : state === 'failed' ? 'stopped, needs you' : state}`
+        const name = `${label}: ${state === 'active' ? 'in progress' : state === 'failed' ? 'stopped' : state}`
         return (
           <li key={label} className="flex items-start">
             {i > 0 && <span aria-hidden className={cn('mt-[7px] h-px', compact ? 'w-2' : 'w-3', track[i - 1] === 'done' ? 'bg-done/60' : 'bg-border')} />}
@@ -45,7 +44,17 @@ export function StageTrack({ row, compact }: { row: Row; compact?: boolean }) {
   )
 }
 
-// The newest lease on two lines: role and model, then account, host, age and restarts (stale age in amber).
+export function RoundNotes({ status }: { status: ReturnType<typeof statusOf> }) {
+  const { counters, blocked, step } = status
+  return (
+    <>
+      {counters && <p className="text-xs whitespace-nowrap text-muted-foreground">{counters}</p>}
+      {blocked && <p className="text-xs text-blk [overflow-wrap:anywhere]">{blocked}</p>}
+      {step && <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{step}</p>}
+    </>
+  )
+}
+
 export function Who({ row }: { row: Row }) {
   const lease = newestLease(row)
   if (!lease) return <span className="text-xs text-muted-foreground">No lease</span>
@@ -76,14 +85,13 @@ function List({ rows, max = 6 }: { rows: Row[]; max?: number }) {
   return <ul>{rows.slice(0, max).map((r) => <MiniRow key={r.number} row={r} />)}{rows.length > max && <li className="text-xs text-muted-foreground">and {rows.length - max} more</li>}</ul>
 }
 
-// Popover body for a ticket or a Feature: state, stage and who, waits on, unblocks, tickets, links.
 export function Details({ m, row, slice }: { m: Model; row: Row; slice?: FeatureState }) {
   const fs = isFeature(row) ? slice ?? m.featureState(row) : null
   const kind = fs ? fs.kind : isOpen(row) ? kindOf(row) : 'done'
   const parent = m.find(row.parent)
   const waits = fs ? fs.waits : m.blockers(row)
   const frees = fs ? fs.frees : m.unblocks.get(row.number) ?? []
-  const step = row.card?.step?.text
+  const status = statusOf(row)
   const tickets = fs ? [...fs.tickets].sort((a, b) => +isOpen(b) - +isOpen(a) || a.number - b.number) : []
   return (
     <>
@@ -94,9 +102,9 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
       <div className="flex flex-wrap items-center gap-2">
         <StatusBadge kind={kind} />
         {fs && <span className="text-xs text-muted-foreground">{row.sub_issues.length ? `${fs.done}/${fs.tickets.length} tickets closed${fs.running ? ` · ${fs.running} in progress` : ''}` : 'Not split into tickets yet'}</span>}
-        {!fs && row.card?.stage?.name && <span className="text-xs text-muted-foreground">{row.card.stage.name}</span>}
+        {!fs && (row.round || row.card?.stage?.name || isMerged(row)) && <span className="text-xs text-muted-foreground">{status.label}</span>}
       </div>
-      {!fs && step && <p className="text-[13px] [overflow-wrap:anywhere]">{step}</p>}
+      {!fs && <RoundNotes status={status} />}
       {!fs && trackOf(row) && <StageTrack row={row} />}
       {!fs && row.leases.length > 0 && <Who row={row} />}
       <Section title={waits.length ? `Waits on ${waits.length}` : 'Waits on nothing'}><List rows={waits} /></Section>
@@ -110,7 +118,6 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
   )
 }
 
-// A graph square: a button named for its ticket, state and wave that opens the ticket's details.
 export function Square({ m, row, wave }: { m: Model; row: Row; wave: number }) {
   const kind = kindOf(row)
   return (
@@ -123,16 +130,18 @@ export function Square({ m, row, wave }: { m: Model; row: Row; wave: number }) {
   )
 }
 
-// A list row for one ticket: mark, title, a note on the right; opens the ticket's details.
 export function TicketButton({ m, row, note, label }: { m: Model; row: Row; note: string; label?: string }) {
   const kind = kindOf(row)
+  const status = row.round && isOpen(row) ? statusOf(row) : null
+  const round = [status?.counters, status?.blocked].filter(Boolean).join(', ')
   return (
     <li>
       <Pop side="left" trigger={
-        <button type="button" aria-label={`#${row.number} ${row.title}, ${KIND_LABEL[kind]}, ${note}`} className={rowButton}>
+        <button type="button" aria-label={[`#${row.number} ${row.title}`, KIND_LABEL[kind], note, round].filter(Boolean).join(', ')} className={rowButton}>
           <Mark kind={kind} />
           <span className="truncate text-[13px] font-medium">{label ?? row.title}</span>
           <span className="max-w-[min(40vw,11rem)] truncate text-xs text-muted-foreground">{note}</span>
+          {status && <span className="col-start-2 col-end-[-1] grid text-left"><RoundNotes status={{ ...status, step: null }} /></span>}
         </button>
       }><Details m={m} row={row} /></Pop>
     </li>

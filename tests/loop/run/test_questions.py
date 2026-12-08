@@ -10,7 +10,7 @@ from unittest.mock import patch
 from fleet.cli import ask
 from fleet.loop.mail import ORCHESTRATOR_TAB
 from fleet.loop.run.harness import restart_unless_live
-from fleet.loop.run.questions import admit, answer_leases, mail_job
+from fleet.loop.run.questions import admit, answer_leases, mail_job, relay_late_answers
 from fleet.orca import OrcaError
 from fleet.store import Decision, DecisionsStore, StoreError, open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
@@ -99,6 +99,38 @@ class QuestionTest(LoopCase):
         self.assertEqual((lease.restarts, lease.session.dispatch, self.answers()), (1, "ctx_1", {}))
         self.assertEqual(self.decisions.list_decisions(), [])
         self.assertIn(("stop_worker", {"dispatch": "ctx_old_1", "terminal": "term_old_1"}), self.orca.calls)
+
+    def test_a_fenced_reply_is_saved_and_the_late_relay_retries_a_replaced_lease(self):
+        self.open_lease(age=60)
+        self.ask(answer="Proceed.")
+        self.orca.fail_next("reply", code="consumer_fenced")
+        self.poll()
+        drain_relays()
+        self.assertEqual(self.answers(), {"msg_q": "Proceed."})
+        self.assertEqual(self.decisions.list_decisions(), [])
+        [old] = self.leases()
+        with open_project(self.project.database) as store:
+            store.restart_session(old, replace(old.session, dispatch="ctx_first", terminal="term_first"))
+        send = self.orca.send_mail
+
+        def restart_during_send(**message):
+            if message["to"] == "term_first":
+                [first] = self.leases()
+                with open_project(self.project.database) as store:
+                    store.restart_session(first, replace(first.session, dispatch="ctx_second", terminal="term_second"))
+                raise OrcaError("consumer fenced", code="consumer_fenced")
+            return send(**message)
+
+        with patch.object(self.orca, "send_mail", side_effect=restart_during_send) as attempts:
+            relay_late_answers([self.project], self.orcas, self.logs.append, self.accounts.path)
+            drain_relays()
+
+        first, second = [attempt.kwargs for attempt in attempts.call_args_list]
+        self.assertEqual((first["to"], second["to"]), ("term_first", "term_second"))
+        self.assertIn("ctx_second", second["request"])
+        self.assertNotEqual(first["request"], second["request"])
+        self.assertEqual(first["body"], second["body"])
+        self.assertEqual(self.answers(), {})
 
     def test_a_question_that_arrives_as_the_harness_dies_keeps_the_coder_waiting(self):
         self.open_lease(age=60)

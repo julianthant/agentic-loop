@@ -51,8 +51,6 @@ class StrayAdmissionTest(LoopCase):
             self.assertIsNone(gh.status)
             held["card"] = {"id": "CARD", "status": None}
             gh.status = existing_status
-            if existing_status:
-                held["card"]["status"] = {"name": existing_status}
             gh.fail.clear()
             self.check()
             self.check()

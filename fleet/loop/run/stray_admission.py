@@ -3,7 +3,7 @@ from time import time
 
 from fleet.github.client import GitHub
 from fleet.github.tickets import (
-    TicketRefused, add_existing_ticket, check_branch, milestone_number, ticket_lines, ticket_refs,
+    TicketRefused, add_existing_ticket, check_branch, milestone_number, resume_existing_ticket, ticket_lines, ticket_refs,
 )
 from fleet.loop.run.inputs import TrackingError
 
@@ -26,29 +26,33 @@ def _admit(loop, repo, rows, day):
 
     github = GitHub()
     board, milestones = None, None
+
+    def get_board():
+        nonlocal board
+        if board is None:
+            board = loop.tracking.project_board(repo)
+            if board is None:
+                raise TrackingError(f"tracking has no project board for {repo}")
+        return board
+
     for row in rows:
         number = row["number"]
         pending_key = str(number)
         if pending_key not in pending and (row.get("state") != "open" or row.get("card")):
             continue
 
-        def save_card(item):
-            if item is None:
+        def save_attempt(attempt):
+            if attempt is None:
                 pending.pop(pending_key, None)
             else:
-                pending[pending_key] = item
+                pending[pending_key] = attempt
             save()
 
         try:
             if pending_key in pending:
-                fresh = loop.tracking.fresh_issue(repo, number)
-                card = fresh.get("card") or {}
-                if fresh.get("state") == "open" and card.get("id") == pending[pending_key] and not card.get("status"):
-                    github.set_card_field(card["id"], "status", "Todo")
-                elif fresh.get("state") == "open" and not card:
+                if resume_existing_ticket(github, repo, get_board(), number, pending[pending_key], save_attempt):
+                    save_attempt(None)
                     continue
-                save_card(None)
-                continue
             _check_body(row, repo)
             fresh = loop.tracking.fresh_issue(repo, number)
             if fresh.get("state") != "open" or fresh.get("card"):
@@ -57,11 +61,7 @@ def _admit(loop, repo, rows, day):
             if milestones is None:
                 milestones = loop.tracking.milestones(repo)
             milestone = milestone_number(milestones.values(), title)
-            if board is None:
-                board = loop.tracking.project_board(repo)
-                if board is None:
-                    raise TrackingError(f"tracking has no project board for {repo}")
-            add_existing_ticket(github, repo, board, number, milestone, refs, save_card)
+            add_existing_ticket(github, repo, get_board(), number, milestone, refs, save_attempt)
         except TicketRefused as error:
             if number not in state["logged"]:
                 state["logged"].append(number)

@@ -1,6 +1,6 @@
 import re
 
-from fleet.github.client import GitHubError
+from fleet.github.client import CARD_FIELD, GitHubError
 
 TASK_BRANCHES = ("task/", "feasibility/")
 REQUIRED = ("Outcome", "Stop when", "Owned paths", "Branch", "Checks", "Skills", "Kind", "Tier", "Milestone")
@@ -130,7 +130,7 @@ def publish(github, repo, board, *, title, body, milestone, parent=None, blocker
     return {"number": issue["number"], "url": issue["url"]}
 
 
-def add_existing_ticket(github, repo, board, number, milestone, refs, save_card):
+def add_existing_ticket(github, repo, board, number, milestone, refs, save_attempt):
     blockers = refs.get("Blocked by", ())
     project, ids, issue = _resolve(github, repo, board, [*refs.get("Parent", ()), *blockers], number)
     if issue["state"] != "OPEN" or _card(issue["projectItems"], project):
@@ -139,10 +139,37 @@ def add_existing_ticket(github, repo, board, number, milestone, refs, save_card)
         github.rest("PATCH", f"repos/{repo}/issues/{number}", {"milestone": milestone})
     for ref in _missing_blockers(issue, blockers, ids):
         github.graphql(ADD_BLOCKED_BY, {"issue": issue["id"], "blocker": ids[ref]})
+    attempt = {"project": project, "issue": issue["id"]}
+    save_attempt(attempt)
     item = _create_card(github, project, issue["id"])
-    save_card(item)
-    github.set_card_field(item, "status", "Todo")
-    save_card(None)
+    if not item:
+        raise GitHubError("GitHub did not return the new card ID")
+    _finish_admission(github, attempt, item, save_attempt)
+    save_attempt(None)
+
+
+def resume_existing_ticket(github, repo, board, number, attempt, save_attempt):
+    project, _, issue = _resolve(github, repo, board, (), number)
+    if issue["state"] != "OPEN" or project != attempt["project"] or issue["id"] != attempt["issue"]:
+        return True
+    item = _card(issue["projectItems"], project)
+    known_item = attempt.get("item")
+    if not item and known_item:
+        raise GitHubError("GitHub did not list the admission card")
+    if item and (known_item is None or item == known_item):
+        _finish_admission(github, attempt, item, save_attempt)
+    return bool(item)
+
+
+def _finish_admission(github, attempt, item, save_attempt):
+    if "item" not in attempt:
+        save_attempt(attempt | {"item": item})
+    card = github.graphql(CARD_FIELD, {"item": item, "field": "Status"})["node"]
+    if card is None:
+        raise GitHubError("GitHub did not return the admission card")
+    if (card["id"] == item and card["project"]["id"] == attempt["project"]
+            and not card["isArchived"] and card["current"] is None):
+        github.set_card_field(item, "status", "Todo")
 
 
 def _missing_blockers(issue, blockers, ids):

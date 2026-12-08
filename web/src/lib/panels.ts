@@ -67,13 +67,12 @@ const issueRef = /^(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|(?:([\
 const nextRef = /^(?:\s*[,/]\s*(?:and\s+)?|\s+(?:and\s+)?)(?:(?:issue|ticket):\s*)?/i
 const custodyWait = /^(?:Waiting on:\s*(?:custody\b|(?:the )?(?:copy|timing) (?:turn|window)\b))|\b(?:custody|copy|timing)\b[^.!?]*\bwait(?:s|ing)? (?:for|on)\b[^.!?]*\bturn\b/i
 
-const mentioned = (text: string) => [...text.matchAll(/(?:issues\/|#|\b(?:issue|ticket):\s*)([1-9]\d*)/gi)].map((m) => Number(m[1]))
+const unreadRef = /[\d#]|:\/\/|\b(?:issue|ticket)\s*:|\b(?:operator|orchestrator)\b/i
 
 function issueWaits(row: Row, rows: Row[], repo: string, otherProjects: Record<string, Row[]>) {
   const reason = row.round?.blocked?.trim() ?? ''
   if (row.round?.state !== 'coding' || !issueWait.test(reason) || humanWait.test(reason)) return null
   let detail = reason.replace(issueWait, '').replaceAll('`', '')
-  const parsed = new Set<number>()
   let hasOpen = false
   let match = issueRef.exec(detail)
   while (match) {
@@ -85,13 +84,12 @@ function issueWaits(row: Row, rows: Row[], repo: string, otherProjects: Record<s
     const state = issue?.state ?? linked?.state.toLowerCase()
     if (state !== 'open' && state !== 'closed') return null
     hasOpen ||= state === 'open'
-    parsed.add(number)
     detail = detail.slice(match[0].length)
     if (!nextRef.test(detail)) break
     detail = detail.replace(nextRef, '')
     match = issueRef.exec(detail)
   }
-  if (!mentioned(reason).every((number) => parsed.has(number))) return null
+  if (unreadRef.test(detail)) return null
   return { open: hasOpen && /^\s*(?:$|\.(?:\s|$))/.test(detail) }
 }
 
@@ -99,7 +97,7 @@ const waitReason = (row: Row, rows: Row[], resources: CustodyResource[], repo: s
   const blocked = row.round?.blocked?.trim()
   if (blocked && !humanWait.test(blocked)) {
     const dependency = issueWaits(row, rows, repo, otherProjects)
-    const custody = custodyWait.test(blocked) && (issueWait.test(blocked) ? !!dependency : !mentioned(blocked).length)
+    const custody = custodyWait.test(blocked) && (issueWait.test(blocked) ? !!dependency : !unreadRef.test(blocked))
     if (custody || dependency?.open) return blocked
   }
   const resource = resources.find((r) => r.queue.some((entry) => entry.issue === row.number))

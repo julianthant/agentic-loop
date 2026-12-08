@@ -126,6 +126,22 @@ class DecisionsStore:
                 settled.add(question)
         return settled
 
+    def settle_stranded(self, forwards):
+        replies = {}
+        with self._connect() as connection:
+            for question, forward_id in forwards.items():
+                connection.execute("INSERT OR IGNORE INTO superseded_questions VALUES (?)", (question,))
+                connection.execute("DELETE FROM decisions WHERE message_id = ?", (question,))
+                connection.execute("DELETE FROM forward_targets WHERE id = ?", (question,))
+                rows = connection.execute(
+                    "SELECT id FROM mail_journal WHERE json_extract(message, '$.thread_id') = ?", (forward_id,)
+                ).fetchall() if forward_id else []
+                replies[question] = [row["id"] for row in rows]
+                for row in rows:
+                    connection.execute("INSERT OR IGNORE INTO superseded_questions VALUES (?)", (row["id"],))
+                    connection.execute("DELETE FROM mail_journal WHERE id = ?", (row["id"],))
+        return replies
+
     def list_decisions(self):
         with self._connect(write=False) as connection:
             rows = connection.execute("SELECT * FROM decisions ORDER BY received_at, message_id").fetchall()

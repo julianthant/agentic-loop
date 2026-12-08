@@ -75,6 +75,12 @@ class QuestionForwardingTest(LoopCase):
                 drain_relays()
                 self.assertEqual(decisions.list_decisions(), [])
                 self.assertEqual(decisions.journaled(), [])
+                with decisions._connect(write=False) as connection:
+                    tombstones = {row[0] for row in connection.execute("SELECT id FROM superseded_questions")}
+                self.assertIn(question, tombstones)
+                self.assertEqual(reply["id"] in tombstones, not recorded)
+                line = next(line for line in self.logs if f"mail {question}: its sender is gone" in line)
+                self.assertEqual(reply["id"] in line, not recorded)
 
     def test_a_replaced_workers_threaded_reply_in_the_inbox_is_relayed_once_even_when_the_inbox_read_failed_first(self):
         for unread in (False, True):

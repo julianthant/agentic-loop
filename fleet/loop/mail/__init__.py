@@ -80,11 +80,11 @@ def completed_batch(orca, request):
     return batch
 
 
-def _read_batch(orca, request):
+def _read_batch(orca, request, recover=True):
     try:
         return orca.read_mail(request=request)
     except OrcaError as error:
-        if error.code != "request_mismatch":
+        if error.code != "request_mismatch" or not recover:
             raise
         batch = completed_batch(orca, request)
         if batch is None:
@@ -102,11 +102,11 @@ def keep_identified(log, batch):
     return messages
 
 
-def intake_mail(orca, store, log, request=None):
+def intake_mail(orca, store, log, request=None, recover=True):
     try:
         if request is None:
             request = store.read_request(f"fleet:mail:read:{uuid4()}")
-        messages = keep_identified(log, _read_batch(orca, request))
+        messages = keep_identified(log, _read_batch(orca, request, recover))
         store.journal(request, messages)
     except (OrcaError, AccountsStoreError) as error:
         log(f"fleet loop: mail read failed: {error}")
@@ -176,14 +176,11 @@ def _settle_stranded(store, log, journal, pending, canonical, retired):
                 and (row.answer is not None or row.forward_id is not None) and canonical(row.sender) is None}
     stranded = {question: stranded[question] for question in retired({q: row.sender for q, row in stranded.items()})
                 if question in stranded} if stranded else {}
-    forwards = {row.forward_id: row.message_id for row in stranded.values() if row.forward_id}
-    replies = {message["id"] for message in journal if message.get("thread_id") in forwards}
-    for reply in replies:
-        store.receive(reply)
-    for question in stranded:
-        store.resolve(question)
-        log(f"fleet loop: mail {question}: its sender is gone; settled without delivery")
-    return set(stranded), replies
+    settled = store.settle_stranded({question: row.forward_id for question, row in stranded.items()})
+    for question, replies in settled.items():
+        outcome = f"; undeliverable reply {', '.join(replies)} dropped" if replies else ""
+        log(f"fleet loop: mail {question}: its sender is gone; superseded{outcome}")
+    return set(settled), {reply for replies in settled.values() for reply in replies}
 
 
 def check_mail(orca, store, log=print, *, now=time, answered=None, asked=None,

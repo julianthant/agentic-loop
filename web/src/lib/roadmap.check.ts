@@ -113,7 +113,7 @@ assert.deepEqual(asks(at('landing', {}), [{ ...landing, reason: '' }]), ['Merge 
 assert.deepEqual(asks(at('coding', {}), [{ ...flag, condition: 'landing-round', reason: '' }]), ['Merge needs a person'])
 assert.deepEqual(asks(at('landing', {})), [])
 
-const dependency = 'Waiting on: issue:2. Rerun proof after #2 merges.'
+const dependency = 'Waiting on: issue:2. Rerun proof after it merges.'
 const dependencyFlag = { ...flag, condition: 'ci-round', reason: dependency }
 const parked = T(1, { round: round('coding', { blocked: dependency }) })
 const needingRuling = T(3, { round: round('coding', { blocked: 'Waiting on: ticket:2 then orchestrator approval' }) })
@@ -134,8 +134,11 @@ assert.deepEqual(waitingItems([partialRound, T(2)], [], REPO), [])
 assert.deepEqual(decisions([partialRound, T(2)], [{ ...dependencyFlag, issue: 6, reason: partial }], [], REPO).map((item) => item.row.number), [6])
 const unresolved = { ...dependencyFlag, reason: `${dependency} (unresolved: no blocker evidence)` }
 assert.deepEqual(decisions(waitRows, [unresolved], [custody], REPO).map((item) => item.row.number), [1, 3])
-for (const reason of ['Waiting on: issue:2. Release approval for #3',
-  'Waiting on: issue:2. The copy proof waits for its turn and release approval for #3']) {
+for (const reason of ['Waiting on: issue:2. Release approval for #3', 'Waiting on: issue:2. Release approval for #2',
+  'Waiting on: issue:2. Release approval for o/other#2', 'Waiting on: issue:2. Release approval for 3',
+  'Waiting on: issue:2. The copy proof waits for its turn and release approval for #3',
+  'Waiting on: issue:2. The copy proof waits for its turn and release approval for 3',
+  'Waiting on: custody. Release approval for 3']) {
   const mixed = T(6, { round: round('coding', { blocked: reason }) })
   assert.deepEqual(waitingItems([mixed, T(2)], [], REPO), [])
   assert.deepEqual(decisions([mixed, T(2)], [{ ...dependencyFlag, issue: 6, reason }], [], REPO).map((item) => item.row.number), [6])

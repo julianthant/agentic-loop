@@ -127,7 +127,7 @@ def poll_mail(orca, path, log, projects, only=None, *, recovery=False):
 
 
 def _restart_inbox(orca, store, log, request=None):
-    read = intake_mail(orca, store, log, request)
+    read = intake_mail(orca, store, log, request, recover=False)
     if read is not None:
         return read
     try:

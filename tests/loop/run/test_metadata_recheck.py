@@ -272,19 +272,20 @@ class MetadataRecheckTest(LandingCase):
         self.check()
         self.assertTrue(self.merges())
 
-    def test_absent_metadata_row_waits_briefly_after_an_edit_then_proceeds(self):
-        self.approve()
-        head = self.remote_sha()
-        self.runs(landing(head, FAILED_AT))
-        self.required = []
-        self.edit()
-        self.check()
-        self.pr["lastEditedAt"] = stamp(self.clock.now - BASE - 10)
-        self.polls(3)
-        self.assertEqual(self.merges(), [])
-        self.clock.now += 130
-        self.check()
-        self.assertEqual(len(self.merges()), 1)
+    def test_empty_required_checks_still_wait_for_the_edit_run(self):
+        self.stale_gate()
+        self.assert_decision_after_ten_minutes()
+
+    def test_metadata_deadline_is_independent_of_absent_or_pending_task_ci(self):
+        head = self.stale_gate()
+        self.runs()
+        self.assert_decision_after_ten_minutes()
+        self.runs(run(head, status="in_progress", conclusion=None))
+        self.assertIn("within 10 minutes", self.reasons()[0])
+
+    def test_stale_required_metadata_cancellation_stays_in_landing(self):
+        self.stale_gate(check(bucket="cancel"))
+        self.assert_decision_after_ten_minutes()
 
     def test_metadata_only_workflow_failure_stays_in_landing(self):
         self.approve()

@@ -240,7 +240,6 @@ def advance_unleased(loop, project, state, watch_ci, dispatch, seats):
     outcome = rounds.reconcile_round(loop, project, state, watch_ci)
     if dispatch is None or outcome not in ("none", "conflict"):
         return
-    # Other tickets can finish reading while this check still assigns seats.
     with loop._seat_lock:
         if loop._seats is not seats:
             return

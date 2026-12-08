@@ -55,6 +55,12 @@ const held = (row: Row) =>
   row.card?.status?.name === 'Todo' && (row.card.stage?.name === 'Needs you' || !!row.labels?.some((label) => label.name === 'later'))
 export const stageOf = (row: Row) => (held(row) ? 'Held' : row.card ? row.card.stage?.name ?? row.card.status?.name ?? 'No status' : 'No card')
 export const isOpen = (row: Row) => row.state === 'open'
+export const isMerged = (row: Row) => !!row.pull_request?.merged_at || row.pull_request?.state === 'MERGED'
+export const awaitsOperator = (row: Row) => {
+  if (isMerged(row)) return false
+  const card = row.card?.stage?.name === 'Needs you'
+  return row.round ? !!row.round.asking || (card && row.round.hold !== 'question') : card
+}
 export const remaining = (rows: Row[]) => rows.filter(isOpen).length
 export const strays = (rows: Row[]) => rows.filter((row) => isOpen(row) && (!row.card || !row.milestone))
 

@@ -1,6 +1,6 @@
 import { ArrowUpRight, Check, X } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { isOpen, type Row } from '../lib/model.ts'
+import { isMerged, isOpen, type Row } from '../lib/model.ts'
 import { KIND_LABEL, STAGES, isFeature, kindOf, newestLease, statusOf, trackOf, whoParts, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Mark, Pop, Section, StatusBadge, cn, rowButton } from './ui.tsx'
 
@@ -102,7 +102,7 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
       <div className="flex flex-wrap items-center gap-2">
         <StatusBadge kind={kind} />
         {fs && <span className="text-xs text-muted-foreground">{row.sub_issues.length ? `${fs.done}/${fs.tickets.length} tickets closed${fs.running ? ` · ${fs.running} in progress` : ''}` : 'Not split into tickets yet'}</span>}
-        {!fs && (row.round || row.card?.stage?.name || row.pull_request?.merged_at) && <span className="text-xs text-muted-foreground">{status.label}</span>}
+        {!fs && (row.round || row.card?.stage?.name || isMerged(row)) && <span className="text-xs text-muted-foreground">{status.label}</span>}
       </div>
       {!fs && <RoundNotes status={status} />}
       {!fs && trackOf(row) && <StageTrack row={row} />}

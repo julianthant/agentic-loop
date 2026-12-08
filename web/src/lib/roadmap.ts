@@ -1,5 +1,5 @@
 import { ago } from './panels.ts'
-import { isOpen, stageOf, type Harness, type Lease, type Milestone, type Ref, type Row } from './model.ts'
+import { awaitsOperator, isMerged, isOpen, stageOf, type Harness, type Lease, type Milestone, type Ref, type Row } from './model.ts'
 
 export type Kind = 'you' | 'run' | 'blk' | 'held' | 'ready'
 export const KINDS: Kind[] = ['you', 'run', 'blk', 'held', 'ready']
@@ -51,15 +51,10 @@ export function whoParts(l: Lease, now: number, coder = l) {
   return { top, items, ageIndex: items.indexOf(age), stale: now - l.updated_at > STALE_LEASE, route: l.session?.route ?? undefined }
 }
 
-const isMerged = (row: Row) => !!row.pull_request?.merged_at
 const hasWork = (row: Row) => row.leases.length > 0 || row.card?.status?.name === 'In Progress'
-const awaitsOperator = (row: Row) => {
-  const card = row.card?.stage?.name === 'Needs you'
-  return row.round ? !!row.round.asking || (card && row.round.hold !== 'question') : card
-}
 
 export function kindOf(row: Row): Kind {
-  if (isMerged(row) && (row.round || hasWork(row) || awaitsOperator(row))) return 'run'
+  if (isMerged(row) && (row.round || hasWork(row) || row.card?.stage?.name === 'Needs you')) return 'run'
   if (awaitsOperator(row)) return 'you'
   if (row.round) return row.round.blocked ? 'blk' : 'run'
   if (hasWork(row)) return 'run'
@@ -81,7 +76,8 @@ export function statusOf(row: Row) {
   const round = row.round
   const card = row.card?.stage?.name
   const step = row.card?.step?.text ?? null
-  if (isMerged(row)) return { label: 'Merged', step: null, counters: null, blocked: null }
+  const counters = round ? `CI ${round.ci_rounds}/${ROUND_LIMIT} · FIX ${round.fix_rounds}/${ROUND_LIMIT}` : null
+  if (isMerged(row)) return { label: 'Merged', step: null, counters, blocked: null }
   if (!round) return { label: card ?? KIND_LABEL[kindOf(row)], step, counters: null, blocked: null }
   const you = awaitsOperator(row)
   const coding = round.state === 'coding' && row.leases.some((l) => l.role === 'coder')
@@ -89,7 +85,7 @@ export function statusOf(row: Row) {
   return {
     label: you ? KIND_LABEL.you : round.blocked ? 'Blocked' : ROUND_STAGES[round.state]?.[1] ?? round.state,
     step: you || (coding && !round.blocked && !answered) ? step : null,
-    counters: `CI ${round.ci_rounds}/${ROUND_LIMIT} · FIX ${round.fix_rounds}/${ROUND_LIMIT}`,
+    counters,
     blocked: round.blocked,
   }
 }

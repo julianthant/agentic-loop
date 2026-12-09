@@ -8,8 +8,9 @@ from fleet.orca.failure import discovery_retry, opened_terminals, settled_worker
 from fleet.orca.harness import read_harness
 from fleet.orca.launch import absent, launched, stopped
 from fleet.orca.profile import claude_account
-from fleet.orca.worker_environment import lease_environment, publish_environment
+from fleet.orca.worker_environment import lease_environment, publish_environment, read_published
 from fleet.store import LeaseSession, StoreError, displaced_workers, events, open_project, seats
+from fleet.store.accounts import AccountsStoreError
 
 GONE = {"dispatch_not_found", "dispatch_inactive"}
 
@@ -126,32 +127,62 @@ def worker_record(status):
     return "unresolved", None
 
 
+def note_brief(accounts, terminal, dispatch, *, sent):
+    kind = f"worker_brief:{terminal}"
+    prior = accounts.check_state(kind)["result"] or {}
+    checked_at = max(time(), float(prior.get("checked_at") or 0) + 0.001)
+    accounts.record_check(kind, {"checked_at": checked_at, "dispatch": dispatch, "sent": sent})
+
+
 def recovered_session(loop, project, state, orca, request, issued, saved, found):
     from fleet.loop.run.actions import MANAGED_LEASE_ROUTES
+    from fleet.loop.run.briefs import round_brief
+    from fleet.loop.run.conflicts import brief_outstanding, holds_dispatch, receipt_account
+    from fleet.loop.run.inputs import TrackingError, read_ticket
 
-    session = LeaseSession(found["dispatch"], found["terminal"], saved["host"], saved["account"], saved["route"],
-                           saved["tier"])
     worktree = state.worktree or saved.get("created_worktree")
     loop.accounts.reservations(seats.note_dispatch, worker_start_key(issued), found["dispatch"],
                                terminal=found["terminal"], host=saved["host"], worktree=worktree, pane=found.get("pane"),
                                execution_host=found.get("execution_host") or saved.get("execution_host"))
-    ran_on = recovered_account(orca, session.route.split("/")[0], saved["orca_account"], found)
-    if ran_on != saved["orca_account"]:
-        reject_account(orca, loop.accounts, request, session.dispatch, session.terminal, saved, ran_on)
+    ran_on = recovered_account(orca, saved["route"].split("/")[0], saved["orca_account"], found)
+    account = receipt_account(saved["orca_account"], ran_on, saved["account"])
+    if account is None:
+        if not ran_on:
+            return "unresolved", None
+        reject_account(orca, loop.accounts, request, found["dispatch"], found["terminal"], saved, ran_on)
         return "clear", None
+    session = LeaseSession(found["dispatch"], found["terminal"], saved["host"], account, saved["route"], saved["tier"])
     remote = session.host != loop.local_host
     if remote and not worktree:
         return "unresolved", None
-    values = lease_environment(project.repository, state.issue, "coder", project.database,
-                               remote_worktree=worktree if remote else None,
-                               tracking_url=loop.tracking.url if remote else None)
-    publish_environment(orca, loop.accounts, session, values)
+    try:
+        held = holds_dispatch(read_published(orca, loop.accounts, session.terminal, remote=remote), session.dispatch)
+    except (OrcaError, OSError, ValueError, AccountsStoreError):
+        return "unresolved", None
+    outstanding = brief_outstanding(loop.accounts.check_state(f"worker_brief:{session.terminal}")["result"],
+                                    session.dispatch)
+    if not held or outstanding:
+        try:
+            _, info = read_ticket(loop.tracking.fresh_issue(project.repository, state.issue), loop.machine["tiers"])
+            brief = saved.get("brief") or round_brief(orca, project, info, state, remote=remote)
+            note_brief(loop.accounts, session.terminal, session.dispatch, sent=False)
+            if not held:
+                values = lease_environment(project.repository, state.issue, "coder", project.database,
+                                           remote_worktree=worktree if remote else None,
+                                           tracking_url=loop.tracking.url if remote else None)
+                run = saved.get("run") if launched(session.dispatch) else None
+                publish_environment(orca, loop.accounts, session, values, run=run)
+            orca.send_text(session.terminal, brief)
+            note_brief(loop.accounts, session.terminal, session.dispatch, sent=True)
+        except (OrcaError, OSError, ValueError, StoreError, AccountsStoreError, TrackingError):
+            return "unresolved", None
     with open_project(project.database, accounts=loop.machine["accounts"]) as store:
         owned = store.open_round_lease(state, session, base=saved.get("base"),
                                         managed=session.route.startswith(MANAGED_LEASE_ROUTES))
     if not owned:
         stop_reserved_worker(orca, loop.accounts, request, session.dispatch, session.terminal)
-    return "accepted", session if owned else None
+        return "accepted", None
+    return "accepted", session
 
 
 def recovered_account(orca, agent, expected, found):

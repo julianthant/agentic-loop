@@ -1,9 +1,11 @@
+import json
 from os import environ
 from pathlib import Path
 from time import time
 from urllib.parse import urlsplit
 
 from fleet.config.machine import config_dir
+from fleet.orca.failure import OrcaError
 from fleet.store.accounts import AccountsStore
 
 REQUIRED = {"FLEET_REPO", "FLEET_ISSUE", "FLEET_ROLE", "FLEET_PROJECT", "FLEET_DISPATCH_ID", "FLEET_DB"}
@@ -29,6 +31,21 @@ def publish_environment(orca, accounts, session, values, *, run=None):
         write_environment(accounts, session.terminal, values)
         return
     orca.bind_worker_environment(session.terminal, values)
+
+
+def read_published(orca, accounts, terminal, *, remote):
+    if not remote:
+        return accounts.read_worker_environment(terminal)
+    code, output = orca.terminal_output(["fleet", "lease", "show", terminal], timeout=15)
+    if code:
+        raise OrcaError("the worker host did not show the Fleet lease environment")
+    text = output.strip()
+    if not text:
+        return None
+    record = json.loads(text)
+    if not isinstance(record, dict):
+        raise OrcaError("the worker host returned an unusable Fleet lease environment")
+    return record
 
 
 def write_environment(accounts, terminal, values):

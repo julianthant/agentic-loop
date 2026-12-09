@@ -27,6 +27,9 @@ def add_parser(verbs):
     bind.add_argument("terminal")
     bind.add_argument("values")
     bind.set_defaults(run_lease=bind_environment, role=role)
+    show = actions.add_parser("show", help="print a supervised worker's lease environment on this host")
+    show.add_argument("terminal")
+    show.set_defaults(run_lease=show_environment, role=role)
     bounded = verbs.add_parser("bounded", help="run a command with an explicit worker deadline")
     bounded.add_argument("seconds", type=bounded_duration)
     bounded.add_argument("command", nargs=REMAINDER)
@@ -73,6 +76,18 @@ def bind_environment(args):
     except (AccountsStoreError, OSError, ValueError) as error:
         print(f"fleet lease bind: {error}", file=sys.stderr)
         return 1
+    return 0
+
+
+def show_environment(args):
+    try:
+        store = local_store()
+        record = store.read_worker_environment(args.terminal) if store.path.is_file() else None
+    except (AccountsStoreError, OSError) as error:
+        print(f"fleet lease show: {error}", file=sys.stderr)
+        return 1
+    if record is not None:
+        print(json.dumps(record))
     return 0
 
 

@@ -20,9 +20,9 @@ from .events import Events
 
 ROUND_FIELDS = ("state", "ci_rounds", "fix_rounds", "blocked")
 PERSON_WAIT = re.compile(
-    r"\s*Waiting on:.*\b(?:operator|orchestrator|approval|approved?|approves|ruling|permission|"
+    r"\s*Waiting on:\s*(?:operator|orchestrator|approval|approved?|approves|ruling|permission|"
     r"please\s+decide|decide\s+(?:whether|if|which|how|what|when|who|where|between|on))\b",
-    re.IGNORECASE | re.DOTALL,
+    re.IGNORECASE,
 )
 
 

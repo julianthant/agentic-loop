@@ -6,6 +6,7 @@ from functools import cached_property
 from fleet.config.machine import load_machine
 
 from . import events
+from .askers import asker_seat
 from .columns import known
 from .conflicts import ConflictRounds
 from .lease_rows import AccountAgentMismatch, Lease, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch
@@ -38,6 +39,9 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds):
         self._clock = clock
         self._configured_accounts = accounts
         self._open = False
+
+    def asker_seat(self, asker):
+        return asker_seat(self._connection, asker)
 
     @contextmanager
     def _transaction(self, *, immediate=False):

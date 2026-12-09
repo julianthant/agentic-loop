@@ -6,6 +6,7 @@ from uuid import uuid4
 from fleet.loop.mail import (QUESTION_TYPES, SUPERSEDES, check_mail, intake_mail, send_leased_mail,
                             sender_of)
 from fleet.loop.mail.registration import forget, registration
+from fleet.loop.mail.settle import auto_settle
 from fleet.loop.mail.stops import StopView
 from fleet.loop.run import custody_wake
 from fleet.loop.run.advisor import UNSENT, advisor_lock, receipted, relay_diagnosis
@@ -220,6 +221,7 @@ def mail_job(orca, path, log, projects, tracking=None, now=time):
                 forget(accounts, record)
         except (OrcaError, AccountsStoreError) as error:
             log(f"fleet loop: orchestrator check failed: {error}")
+        auto_settle(DecisionsStore(path), log, projects, tracking)
         return poll_mail(orca, path, log, projects, tracking=tracking, now=now)
 
     return check

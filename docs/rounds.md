@@ -209,6 +209,12 @@ start the command. An expired reservation can collect a completed receipt but
 cannot start the command. If no receipt supplies a duration, an expired run records
 the elapsed time since reservation. A late receipt cannot add a second outcome.
 
+Each call to the WSL host returns a framed receipt through a paired Orca terminal.
+Without a cursor, `orca terminal read` returns only the newest 32 KB or so and reports
+`limited`, so Fleet reads the receipt from cursor 0 in pages. Orca retains 2000 lines of
+a terminal, so the host serves the result and log in 48 KB pages, which fit in one
+receipt even when the content does not compress.
+
 Tracking compares the initial file results with the settled failures from the latest
 completed suite run. A passing file that was red is newly green. A failure that was
 already confirmed or still red is still red. The other failures are newly red,

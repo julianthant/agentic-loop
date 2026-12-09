@@ -149,8 +149,12 @@ class Orca:
             raise OrcaError("paired Orca terminal create receipt lacks a handle")
         try:
             while True:
-                result = self.call("terminal", "read", "--terminal", handle, "--limit", "5000", timeout=remaining())
-                if (receipt := _read_receipt((result.get("terminal") or {}).get("tail") or [], nonce)) is not None:
+                lines, page = [], {"limited": True, "nextCursor": "0"}
+                while page.get("limited") and page.get("nextCursor") not in (None, page.get("latestCursor")):
+                    page = self.call("terminal", "read", "--terminal", handle, "--cursor", page["nextCursor"],
+                                     "--limit", "5000", timeout=remaining()).get("terminal") or {}
+                    lines += page.get("tail") or []
+                if (receipt := _read_receipt(lines, nonce)) is not None:
                     return receipt
                 sleep(min(0.2, remaining()))
         finally:

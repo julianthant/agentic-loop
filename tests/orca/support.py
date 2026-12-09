@@ -3,6 +3,7 @@ import hashlib
 import json
 import zlib
 from shlex import split
+from textwrap import wrap
 
 
 class Runner:
@@ -25,11 +26,14 @@ def ok(result):
 
 
 class PairedRunner:
-    def __init__(self, *replies, corrupt=False):
+    def __init__(self, *replies, corrupt=False, preview=None, retained=2000):
         self.runner = Runner(*replies)
         self.calls = []
         self.commands = []
         self.corrupt = corrupt
+        self.preview = preview
+        self.retained = retained
+        self.output = None
 
     def __call__(self, argv, timeout):
         self.calls.append(argv)
@@ -42,10 +46,17 @@ class PairedRunner:
             self.commands.append(self.request)
             return ok({"terminal": {"handle": "scratch"}})
         if argv[1:3] == ["terminal", "read"]:
-            code, stdout = self.runner(self.request, timeout)
+            if not self.preview or self.output is None:
+                self.output = self.runner(self.request, timeout)
+            code, stdout = self.output
             raw = stdout.encode()
             digest = hashlib.sha256(raw if not self.corrupt else b"torn").hexdigest()
             encoded = base64.b64encode(zlib.compress(raw)).decode()
+            if self.preview:
+                return ok({"terminal": self.bounded(argv, [
+                    "$ python3", *(f"{self.nonce} {chunk}" for chunk in wrap(encoded, 48)),
+                    f"{self.nonce} END {code} {digest}",
+                ])})
             return ok({"terminal": {"tail": [
                 f"echo {self.nonce} END 0 {digest}", f"{self.nonce} {encoded}",
                 f"{self.nonce} END {code} {digest}",
@@ -53,3 +64,14 @@ class PairedRunner:
         if argv[1:3] == ["terminal", "close"]:
             return ok({})
         return self.runner(argv, timeout)
+
+    def bounded(self, argv, lines):
+        oldest, latest = max(0, len(lines) - self.retained), len(lines) - 1
+        if "--cursor" not in argv:
+            start = max(oldest, len(lines) - self.preview)
+            return {"tail": lines[start:], "limited": start > oldest, "truncated": False,
+                    "oldestCursor": str(oldest), "nextCursor": str(latest), "latestCursor": str(latest)}
+        start = max(oldest, int(argv[argv.index("--cursor") + 1]))
+        end = min(len(lines), start + self.preview)
+        return {"tail": lines[start:end], "limited": end < len(lines), "truncated": start > 0,
+                "oldestCursor": str(oldest), "nextCursor": str(min(end, latest)), "latestCursor": str(latest)}

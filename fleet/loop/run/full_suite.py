@@ -23,7 +23,7 @@ HOST_SCRIPT = r"""
 import base64, fcntl, json, os, signal, subprocess, sys, time
 from pathlib import Path
 
-PAGE_BYTES = 96 * 1024
+PAGE_BYTES = 48 * 1024
 
 
 def read(path):

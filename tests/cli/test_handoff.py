@@ -161,7 +161,8 @@ class HandoffTest(unittest.TestCase):
 
     def test_a_goal_first_coder_hands_off_from_its_agent_terminal_with_the_documented_command(self):
         config = self.config / "config.toml"
-        config.write_text('goal_first = ["codex"]\n' + config.read_text(encoding="utf-8"), encoding="utf-8")
+        config.write_text(config.read_text(encoding="utf-8").replace(
+            'orca_route = ["codex", "claude"]', 'orca_route = ["claude"]'), encoding="utf-8")
         with patch("fleet.loop.run.actions.git", return_value=(0, "1" * 40)):
             before = self.coder()
         self.assertTrue(before.session.dispatch.startswith("launch-"))

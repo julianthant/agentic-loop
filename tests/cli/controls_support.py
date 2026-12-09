@@ -22,6 +22,7 @@ agent = "codex"
 hosts = ["mac"]
 """
 MACHINE = f"""
+orca_route = ["codex", "claude"]
 [tiers]
 normal = ["{SOL}", "{OPUS}"]
 hard = ["{OPUS}"]

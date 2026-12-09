@@ -20,7 +20,8 @@ class StartClaimTest(unittest.TestCase):
     def test_a_claim_off_the_loop_host_is_refused_until_reserved_and_then_only_replayed(self):
         self.add_remote_host()
         config = self.config / "config.toml"
-        config.write_text('goal_first = ["codex"]\n' + config.read_text(encoding="utf-8"), encoding="utf-8")
+        config.write_text(config.read_text(encoding="utf-8").replace(
+            'orca_route = ["codex", "claude"]', 'orca_route = ["claude"]'), encoding="utf-8")
         self.tracking.rows[0]["card"]["agent"] = {"text": claim_text(Seat("pc", "acct-pc", SOL, "normal", "0123456789ab"))}
         reserved = {"run": "run_fleet", "host": "pc", "account": "acct-pc", "route": SOL, "tier": "normal",
                     "orca_account": "acct-pc", "checked_at": time()}

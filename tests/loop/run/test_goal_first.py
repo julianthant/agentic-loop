@@ -1,15 +1,22 @@
-from types import SimpleNamespace
-
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import time
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from fleet.config.machine import load_machine
 from fleet.loop.decide import Action
 from fleet.loop.run.actions import Seat, claim_text, launch_worker, request_key
 from fleet.loop.run.seating import seatable
+from fleet.orca import Orca
 from fleet.orca.adapter import OrcaError, retry_id
-from fleet.orca.launch import launch_operation
 from fleet.orca.fake import FakeOrca
+from fleet.orca.launch import launch_operation
 from fleet.store import LeaseSession, open_project
-from fleet.store.accounts import AccountKey
+from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
+from fleet.tracking.api import Project as TrackedProject, Tracking
 
 from .support import MACHINE, REPO, ROUTE, LoopCase
 
@@ -177,7 +184,6 @@ class PairedClaimTest(LoopCase):
         self.loop.machine = {**MACHINE, "goal_first": ["codex"]}
 
     def test_a_claim_on_a_paired_host_with_no_reserved_start_needs_a_decision(self):
-        # Claimed while goal_first was off; the start stopped before it reserved an Orca request.
         claim = claim_text(Seat("pc", "acct-pc", ROUTE, "normal", "0123456789ab"))
         self.tracking.rows[0]["card"]["agent"] = {"text": claim}
         [record] = self.check()["actions"]
@@ -195,3 +201,75 @@ class PairedClaimTest(LoopCase):
         self.check()
         [start] = [fields for name, fields in self.orcas["pc"].calls if name == "start_worker"]
         self.assertEqual((start["request"], start["goal_first"]), (request, False))
+
+
+def _ok(result):
+    return 0, json.dumps({"ok": True, "result": result})
+
+
+class CommandRunner:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, argv, timeout, **_options):
+        self.calls.append(argv)
+        command = tuple(argv[1:3])
+        if command == ("account", "list"):
+            return _ok({"codex": {"activeAccountId": "acct"}})
+        if command == ("agent", "launch"):
+            return _ok({"outcome": {"kind": "terminal", "handle": "t1", "paneKey": "p1"},
+                        "prompt": {"outcome": "handed-to-terminal"}})
+        if command == ("orchestration", "worker-start"):
+            return _ok({"dispatchId": "ctx_1", "effects": [{"kind": "terminal", "role": "agent", "id": "t1"}]})
+        if command == ("terminal", "rename"):
+            return _ok({})
+        raise AssertionError(argv)
+
+
+class LoadedRouteLaunchTest(unittest.TestCase):
+    brief = "/goal Ship the change."
+
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.accounts = AccountsStore(self.root / "accounts.sqlite3")
+        Tracking({REPO: TrackedProject(self.root / "project.sqlite3")}, None,
+                 accounts_database=self.accounts.path).register_projects()
+        self.accounts.record_pass({AccountKey(host, "codex", "acct"): UsageReading(time(), ())
+                                   for host in ("mac", "pc")}, now=time())
+        self.enterContext(patch.object(Path, "home", return_value=self.root / "home"))
+
+    def machine(self, extra=""):
+        folder = self.root / "config"
+        folder.mkdir(exist_ok=True)
+        (folder / "config.toml").write_text(
+            extra + '[accounts]\nlocal_host = "mac"\n[tiers]\nnormal = ["codex/gpt-sol/medium"]\n',
+            encoding="utf-8")
+        return load_machine({"FLEET_CONFIG_DIR": str(folder)})
+
+    def launch(self, machine, host):
+        runner = CommandRunner()
+        session = launch_worker(
+            Orca(runner), self.accounts, machine, Seat(host, "acct", "codex/gpt-sol/medium", "normal"),
+            run="run_fleet", worktree="/w", brief=self.brief, title="coder", request=f"fleet:{host}")
+        return runner, session
+
+    def test_a_loaded_config_with_no_orca_route_launches_through_agent_launch(self):
+        runner, session = self.launch(self.machine(), "mac")
+        launch = next(argv for argv in runner.calls if tuple(argv[1:3]) == ("agent", "launch"))
+        self.assertTrue(launch[launch.index("--prompt") + 1].startswith("/goal "))
+        self.assertNotIn(("orchestration", "worker-start"), [tuple(argv[1:3]) for argv in runner.calls])
+        self.assertTrue(session["dispatch"].startswith("launch-"))
+
+    def test_a_loaded_goal_first_agent_is_not_seated_off_the_loop_host(self):
+        runner = CommandRunner()
+        with self.assertRaisesRegex(OrcaError, "only on the loop host"):
+            launch_worker(
+                Orca(runner), self.accounts, self.machine(), Seat("pc", "acct", "codex/gpt-sol/medium", "normal"),
+                run="run_fleet", worktree="/w", brief=self.brief, title="coder", request="fleet:pc-refused")
+        self.assertEqual(runner.calls, [])
+
+    def test_an_orca_route_agent_uses_worker_start_off_the_loop_host(self):
+        runner, session = self.launch(self.machine('orca_route = ["codex"]\n'), "pc")
+        self.assertIn(("orchestration", "worker-start"), [tuple(argv[1:3]) for argv in runner.calls])
+        self.assertNotIn(("agent", "launch"), [tuple(argv[1:3]) for argv in runner.calls])
+        self.assertEqual(session["dispatch"], "ctx_1")

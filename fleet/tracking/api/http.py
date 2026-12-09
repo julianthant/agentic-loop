@@ -21,6 +21,7 @@ from .custody import read_custody, write_custody
 from .events import Observer
 from .holds import card_arguments, write_field
 from .leases import write_lease
+from .page import serve_static
 from .runner import BODY_LIMIT, read_runner, write_runner
 from .state import APIError
 from .test_slots import write_test_slot
@@ -61,7 +62,7 @@ def issue_number(raw, label="Issue number"):
     return int(raw)
 
 
-def make_server(address, tracking, *, token=None, host_names=()):
+def make_server(address, tracking, *, token=None, host_names=(), page=None):
     host, _ = address
     ip = ip_address(host)
     if ip.version != 4:
@@ -133,6 +134,8 @@ def make_server(address, tracking, *, token=None, host_names=()):
                     pass
 
         def do_GET(self):
+            if serve_static(self, page, token):
+                return
             self.dispatch(self.read)
 
         def do_POST(self):

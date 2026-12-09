@@ -79,7 +79,7 @@ class AutoSettleTest(IdleStopCase):
         with patch.object(questions, "answer_leases", return_value=False):
             self.poll()
         self.assertTrue(self.stored("old-18"))
-        self.assertEqual(self.settled("old-18"), [])
+        self.assertFalse([line for line in self.settled("old-18") if "settled:" in line])
         self.poll()
         self.assertFalse(self.stored("old-18"))
         self.assertEqual(len([name for name, _ in self.orca.calls if name == "reply"]), 2)

@@ -16,7 +16,7 @@ def settle_reason(decision, issue, live, closed, waiting, late=False):
         return f"ticket #{issue} is closed"
     if not live and surfaced:
         return UNDELIVERABLE if decision.answer not in (None, HELD) else GONE
-    if decision.kind == "idle stop" and waiting:
+    if live and decision.kind == "idle stop" and waiting:
         return f"the worker waits on purpose ({waiting})"
     return None
 

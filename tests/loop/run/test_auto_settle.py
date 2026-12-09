@@ -67,6 +67,18 @@ class AutoSettleTest(IdleStopCase):
         self.poll()
         self.assertFalse(self.stored("gone-q"))
 
+    def test_a_held_stop_for_a_worker_waiting_on_purpose_is_settled_but_a_busy_one_is_not(self):
+        waiting = self.live(2, blocked="Waiting on: issue:4")
+        busy = self.live(4, blocked="Editing the mail filter")
+        for name, lease in (("stop-round", waiting), ("stop-busy", busy)):
+            self.add(name, "stop", lease)
+            self.assertTrue(self.decisions.hold_notice(name))
+        self.poll()
+        self.assertFalse(self.stored("stop-round"))
+        self.assertTrue(self.stored("stop-busy"))
+        self.assertIn("settled: the worker waits on purpose (Waiting on: issue:4)", self.settled("stop-round")[0])
+        self.assertEqual(self.settled("stop-busy"), [])
+
     def test_the_orchestrator_settles_one_decision_by_hand(self):
         lease = self.live(9)
         self.add("hand-q", "question", lease)

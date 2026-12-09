@@ -174,8 +174,10 @@ class Verdicts:
 
     def _route_verdict(self, repo, issue, sha):
         stored = self.canonical_verdict(repo, issue, sha)
-        if stored is None or stored.routed:
+        if stored is None:
             return False
+        if stored.routed:
+            return self.adopt_released_verdict(repo, issue, sha, stored)
         fix = stored.verdict == "FIX"
         routed = self._connection.execute(
             "UPDATE tickets SET state = ?, fix_rounds = fix_rounds + ?, notes = ?, updated_at = ? "

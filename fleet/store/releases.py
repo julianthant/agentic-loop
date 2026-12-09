@@ -33,11 +33,19 @@ RELEASES_SCHEMA = (
         claim TEXT,
         holds TEXT NOT NULL,
         done TEXT NOT NULL DEFAULT '[]',
-        finished INTEGER NOT NULL DEFAULT 0
+        finished INTEGER NOT NULL DEFAULT 0,
+        rule TEXT NOT NULL DEFAULT 'adopt'
     )""",
     """CREATE UNIQUE INDEX IF NOT EXISTS one_unfinished_release ON release_operations (issue) WHERE NOT finished""",
 )
 PROVISIONAL = "ask:%"
+ADOPTED_VERDICT = "adopt"
+
+
+def migrate_releases(connection):
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(release_operations)")}
+    if columns and "rule" not in columns:
+        connection.execute("ALTER TABLE release_operations ADD COLUMN rule TEXT NOT NULL DEFAULT 'adopt'")
 
 
 class Holds:
@@ -136,8 +144,9 @@ class Releases(Holds):
                 holds = {"owner": None if owner is None else owner["op"],
                          "operations": [row["id"] for row in self.hold_operations(issue)]}
                 self._connection.execute(
-                    "INSERT INTO release_operations (id, issue, reason, targets, claim, holds) VALUES (?, ?, ?, ?, ?, ?)",
-                    (operation, issue, reason, json.dumps(targets), claim, json.dumps(holds)))
+                    "INSERT INTO release_operations (id, issue, reason, targets, claim, holds, rule) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (operation, issue, reason, json.dumps(targets), claim, json.dumps(holds), ADOPTED_VERDICT))
                 self._connection.execute("DELETE FROM tickets WHERE issue = ?", (issue,))
         return self.release_operation(issue)
 
@@ -153,7 +162,7 @@ class Releases(Holds):
             return None
         return {"id": row["id"], "issue": row["issue"], "reason": row["reason"], "targets": json.loads(row["targets"]),
                 "claim": row["claim"], "holds": json.loads(row["holds"]), "done": json.loads(row["done"]),
-                "finished": bool(row["finished"])}
+                "finished": bool(row["finished"]), "rule": row["rule"]}
 
     def release_step_done(self, operation, step):
         with self._connection:
@@ -181,3 +190,25 @@ class Releases(Holds):
                 self._connection.execute(f"DELETE FROM hold_operations WHERE issue = ? AND id IN ({marks})",
                                          (row["issue"], *ops))
             self._connection.execute("UPDATE release_operations SET finished = 1 WHERE id = ?", (operation,))
+
+    def released_rule(self, issue):
+        row = self._connection.execute(
+            "SELECT rule FROM release_operations WHERE issue = ? AND finished ORDER BY rowid DESC LIMIT 1",
+            (issue,)).fetchone()
+        return None if row is None else row["rule"]
+
+    def verdict_blocks_review(self, current, legacy):
+        verdict = self.canonical_verdict(*current.key, current.head_sha)
+        if self.released_rule(current.issue) == ADOPTED_VERDICT and verdict and verdict.routed:
+            return True
+        return bool(legacy or verdict)
+
+    def adopt_released_verdict(self, repo, issue, sha, stored):
+        if self.released_rule(issue) != ADOPTED_VERDICT:
+            return False
+        fix = stored.verdict == "FIX"
+        return self._connection.execute(
+            "UPDATE tickets SET state = ?, notes = ?, updated_at = ? "
+            "WHERE repository = ? AND issue = ? AND head_sha = ? AND state IN ('ci_green', 'reviewing')",
+            ("fix" if fix else "push", stored.findings if fix else None, self._clock(), repo, issue, sha),
+        ).rowcount == 1

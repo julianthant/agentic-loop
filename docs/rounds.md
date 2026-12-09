@@ -36,7 +36,10 @@ in the same worktree and includes the progress note and failed job errors in
 the brief. Three red rounds on the tier put the ticket on the decision list.
 Other completed runs that cannot clear CI, such as a cancelled run, put the
 ticket on the decision list immediately. An explicit `fleet release` discards
-the saved round and requeues the ticket.
+the saved round and requeues the ticket. The release record names one rule, adopt:
+a later round on that same head reuses the stored canonical verdict, so a PUSH is
+ready to land and a FIX returns to the FIX path without counting that earlier routing
+again. A different head starts a new review.
 
 Run `fleet done --blocked <reason>` to end the session and put the reason on
 the decision list. A coder whose session disappears before `fleet done` can

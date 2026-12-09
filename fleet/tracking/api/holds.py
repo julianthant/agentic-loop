@@ -1,5 +1,3 @@
-"""Link a Needs you hold to the question it waits on, and clear it only when that question's asker resumes."""
-
 from fleet.loop.decide import HOLD_STATE
 from fleet.store import open_project
 

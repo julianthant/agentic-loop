@@ -156,6 +156,34 @@ class ThresholdMoveTests(LoopCase):
         brief = worker_brief(self.project, info, restarted=True)
         self.assertIn(str(self.project.root / "roadmap" / "tickets" / "1" / "handoff-coder.md"), brief)
 
+    def stop_turn(self):
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.update_lease(1, "coder", dispatch="ctx_1", terminal="term_1", event={"kind": "stop"})
+
+    def test_last_call_moves_an_idle_coder_to_another_seat_in_the_same_worktree(self):
+        orca = self.orcas["mac"]
+        worktree = orca.ensure_worktree(repo=self.project.hosts["mac"], branch="task/a", base="main")
+        self.usage("acct-plus", session=98)
+        self.usage("acct-spare", session=10)
+        self.check()
+        self.clock.now += 60
+        self.stop_turn()
+        self.clock.now += 299
+        self.check()
+        self.assertEqual(orca.workers, [])
+
+        self.clock.now += 1
+        self.assertIn((1, "queued"), self.moves(self.check()))
+        successor = next(lease for lease in self.leases() if lease.issue == 1)
+        self.assertEqual((successor.session.account, successor.session.tier, successor.restarts),
+                         ("acct-spare", "normal", 1))
+        [worker] = orca.workers
+        self.assertEqual(worker["worktree"], worktree)
+        [brief] = [fields["brief"] for name, fields in orca.calls if name == "start_worker"]
+        self.assertIn("handoff-coder.md", brief)
+        self.assertIn("progress.md", brief)
+        self.assertTrue(any(issue == 1 and state.startswith("started: ") for issue, state in self.moves(self.check())))
+
 
 class ReviewerMoveTests(LoopCase):
     OPUS = "claude/opus/medium"

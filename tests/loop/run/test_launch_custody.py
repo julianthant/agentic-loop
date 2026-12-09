@@ -92,8 +92,6 @@ class RecoveredLaunchTest(LandingCase):
 
         def plant(request, _operation):
             self.store_worker_receipt(retry_id(request), "ctx_unleased", "term_unleased")
-            orca.workers.append({"dispatchId": "ctx_unleased", "terminal": "term_unleased",
-                                 "run": "run_fleet", "state": "ready"})
 
         seen = self.lose(plant)
 
@@ -125,7 +123,6 @@ class RecoveredLaunchTest(LandingCase):
         def plant(request, _operation):
             self.orcas["mac"].environment = "paired"
             self.store_worker_receipt(retry_id(request), "ctx_recovered", "term_recovered", host="paired")
-            self.remember_worker("ctx_recovered", "term_recovered")
 
         self.loop.local_host = "other"
         self.loop.machine = {**self.loop.machine, "accounts": {**self.loop.machine["accounts"], "local_host": "other"}}
@@ -201,15 +198,15 @@ class RecoveredLaunchTest(LandingCase):
         self.assertEqual((lease.session.account, lease.session.dispatch, lease.session.terminal),
                          (reserved, "ctx_receipt", "term_receipt"))
 
-    def remember_worker(self, dispatch, terminal):
-        self.orcas["mac"].workers.append({"dispatchId": dispatch, "terminal": terminal, "state": "ready"})
-
     def store_worker_receipt(self, request, dispatch, terminal, *, account="acct-mac", host=None, **outcome):
         self.orcas["mac"].request_receipts[(host, request)] = {
             "state": "completed", "method": "orchestration.workerStart",
             "receipt": {"dispatchId": dispatch, "accountId": account, **outcome,
                         "effects": [{"kind": "terminal", "action": "created", "role": "agent", "id": terminal}]},
         }
+        if (outcome.get("state") not in {"starting", "outcome_unknown", "failed"}
+                and outcome.get("turnStart") != "unobserved"):
+            self.orcas["mac"].workers.append({"dispatchId": dispatch, "terminal": terminal, "state": "ready"})
 
     def test_a_lost_discovery_retry_acceptance_leases_the_retry_when_the_pull_request_closes(self):
         self.queue_conflict()
@@ -220,7 +217,6 @@ class RecoveredLaunchTest(LandingCase):
             self.store_worker_receipt(original, "ctx_stopped", "term_stopped",
                                       state="outcome_unknown", turnStart="unobserved")
             self.store_worker_receipt(discovery_retry(original), "ctx_retry", "term_retry")
-            self.remember_worker("ctx_retry", "term_retry")
 
         seen = self.lose(plant)
         original = retry_id(seen["request"])
@@ -272,8 +268,6 @@ class RecoveredLaunchTest(LandingCase):
 
         def plant(request, _operation):
             self.store_worker_receipt(retry_id(request), "ctx_misrouted", "term_misrouted", account="other-account")
-            orca.workers.append({"dispatchId": "ctx_misrouted", "terminal": "term_misrouted",
-                                 "run": "run_fleet", "state": "ready"})
 
         self.lose(plant)
         self.pr = None

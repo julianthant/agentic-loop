@@ -6,15 +6,25 @@ from fleet.loop.run.custody import (fence, recover_replacement, replacement_lock
                                     stop_reserved_worker)
 from fleet.loop.run.harness import account_key, screen_stop
 from fleet.loop.run.questions import cancel_replacement
-from fleet.store import open_project, record_session_base
+from fleet.store import lease_activity, open_project, record_session_base
 from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
 
 
 def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now=time, tracking_url=None,
-            log="restarted", committed=lambda session: None, cleanup_failed=lambda reason: None):
+            log="restarted", committed=lambda session: None, cleanup_failed=lambda reason: None, require_idle=False):
     with replacement_lock(project.database, lease.issue, lease.role):
         if old_orca is not None:
             recover_replacement(old_orca, accounts, project.database, lease)
+        if require_idle:
+            with open_project(project.database) as store:
+                state = store.ticket_round(project.repository, lease.issue)
+                current = next((row for row in store.list_leases() if (row.issue, row.role, row.session) ==
+                                (lease.issue, lease.role, lease.session)), None)
+            if not current or state and state.state != "coding":
+                return "skipped: lease changed before admission"
+            if ((current.harness or {}).get("turn") != (lease.harness or {}).get("turn")
+                    or lease_activity(current.harness, now()) != "idle"):
+                return "skipped: worker is live or its exit is unconfirmed"
         return _restart(orca, old_orca, accounts, project, info, seat, action, lease, run=run, machine=machine,
                         now=now, tracking_url=tracking_url, log=log, committed=committed, cleanup_failed=cleanup_failed)
 

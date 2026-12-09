@@ -350,9 +350,11 @@ it again once a seat frees. A resting session still answers the 10-minute lease 
 `fleet lease update`; one that dies while resting is restarted as usual, on a seat the thresholds
 allow. No session is stopped mid-step. When the kept session's account reaches
 98% of a window, the loop texts it once to write its handoff to `roadmap/tickets/<n>/handoff-<role>.md`
-and keep working; a restart brief names that file before the progress file. The loop check lists
-the accounts over the threshold and records a `move` action per session being moved (`moving:` or
-`resting:`) and a `last call` action for a kept session at 98%.
+and keep working. After five minutes of idle time following the prompt, the loop moves a coder to
+another account on the same host and tier in the same worktree. The restart brief names the handoff
+before the progress file. If no seat is free, the loop records `waiting:` and retries on its next pass.
+The loop check lists accounts over the threshold and records a `move` per handoff prompt or idle
+restart, and a `last call` for a kept session at 98%.
 
 A provider sign-in or billing refusal on the session's screen or during its launch holds its account
 with the reason `sign-in required`. Fleet retries the ticket on another available account. A successful

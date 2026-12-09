@@ -2,6 +2,7 @@ from dataclasses import replace
 
 from fleet.loop.run import Loop
 from fleet.loop.run.briefs import worker_brief
+from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.inputs import read_ticket
 from fleet.orca.adapter import OrcaError
 from fleet.store import LeaseSession, open_project
@@ -22,9 +23,14 @@ class ThresholdMoveTests(LoopCase):
         self.lease(1, age=300)
         self.lease(2, age=60)
 
-    def usage(self, *names, session=87):
-        reading = UsageReading(self.clock.now, (UsageWindow("session", session, None), UsageWindow("weekly", 10, None)))
-        self.accounts.record_pass({AccountKey("mac", "codex", name): reading for name in names}, now=self.clock.now)
+    def usage(self, *names, session=87, spare=None):
+        rates = {name: session for name in names}
+        if spare is not None:
+            rates["acct-spare"] = spare
+        readings = {AccountKey("mac", "codex", name): UsageReading(
+            self.clock.now, (UsageWindow("session", used, None), UsageWindow("weekly", 10, None)))
+            for name, used in rates.items()}
+        self.accounts.record_pass(readings, now=self.clock.now)
 
     def lease(self, issue, *, age, account="acct-plus"):
         session = LeaseSession(f"ctx_{issue}", f"term_{issue}", "mac", account, ROUTE, "normal")
@@ -156,18 +162,17 @@ class ThresholdMoveTests(LoopCase):
         brief = worker_brief(self.project, info, restarted=True)
         self.assertIn(str(self.project.root / "roadmap" / "tickets" / "1" / "handoff-coder.md"), brief)
 
-    def stop_turn(self):
+    def turn(self, kind):
         with open_project(self.project.database, clock=self.clock) as store:
-            store.update_lease(1, "coder", dispatch="ctx_1", terminal="term_1", event={"kind": "stop"})
+            store.update_lease(1, "coder", dispatch="ctx_1", terminal="term_1", event={"kind": kind})
 
     def test_last_call_moves_an_idle_coder_to_another_seat_in_the_same_worktree(self):
         orca = self.orcas["mac"]
         worktree = orca.ensure_worktree(repo=self.project.hosts["mac"], branch="task/a", base="main")
-        self.usage("acct-plus", session=98)
-        self.usage("acct-spare", session=10)
+        self.usage("acct-plus", session=98, spare=10)
         self.check()
         self.clock.now += 60
-        self.stop_turn()
+        self.turn("stop")
         self.clock.now += 299
         self.check()
         self.assertEqual(orca.workers, [])
@@ -183,6 +188,55 @@ class ThresholdMoveTests(LoopCase):
         self.assertIn("handoff-coder.md", brief)
         self.assertIn("progress.md", brief)
         self.assertTrue(any(issue == 1 and state.startswith("started: ") for issue, state in self.moves(self.check())))
+
+    def test_a_new_turn_resets_the_last_call_idle_window(self):
+        self.usage("acct-plus", session=98, spare=10)
+        self.check()
+        self.turn("stop")
+        self.clock.now += 299
+        self.turn("prompt")
+        self.clock.now += 1
+        self.check()
+        self.assertEqual(self.orcas["mac"].workers, [])
+        self.turn("stop")
+        self.clock.now += 299
+        self.check()
+        self.assertEqual(self.orcas["mac"].workers, [])
+        self.clock.now += 1
+        self.assertIn((1, "queued"), self.moves(self.check()))
+
+    def test_last_call_waits_for_another_seat_and_retries_each_check(self):
+        self.usage("acct-plus", session=98)
+        self.check()
+        self.turn("stop")
+        self.clock.now += 300
+        for delay in (0, 60, 600):
+            self.clock.now += delay
+            self.usage("acct-plus", session=98)
+            [state] = [state for issue, state in self.moves(self.check()) if issue == 1]
+            self.assertTrue(state.startswith("waiting: idle after last call"), state)
+            self.assertEqual(self.orcas["mac"].workers, [])
+
+        self.usage("acct-plus", session=98, spare=10)
+        self.assertIn((1, "queued"), self.moves(self.check()))
+        self.assertEqual(next(lease for lease in self.leases() if lease.issue == 1).session.account, "acct-spare")
+
+    def test_a_manual_handoff_wins_if_it_already_holds_the_replacement_lock(self):
+        self.usage("acct-plus", session=98, spare=10)
+        self.check()
+        self.turn("stop")
+        self.clock.now += 300
+        incumbent = next(lease for lease in self.leases() if lease.issue == 1).session
+        successor = replace(incumbent, dispatch="ctx_handoff", terminal="term_handoff", account="acct-spare")
+        with replacement_lock(self.project.database, 1, "coder"):
+            self.assertIn((1, "queued"), self.moves(self.loop.check()))
+            with open_project(self.project.database, clock=self.clock) as store:
+                store.replace_session(1, "coder", successor, previously=incumbent, log="handed_off")
+        self.jobs.wait(5)
+
+        self.check()
+        self.assertEqual(next(lease for lease in self.leases() if lease.issue == 1).session, successor)
+        self.assertEqual(self.orcas["mac"].workers, [])
 
 
 class ReviewerMoveTests(LoopCase):

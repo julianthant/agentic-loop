@@ -67,10 +67,10 @@ class AutoSettleTest(IdleStopCase):
                 self.assertIn(f"settled: {GONE}", self.settled(f"old-{issue}")[0])
         self.assertFalse(self.decisions.has_mail())
 
-    def test_a_forwarded_unanswered_stop_of_a_retired_dispatch_is_cleared(self):
+    def test_a_forwarded_unanswered_stop_of_a_replaced_dispatch_waits_for_its_answer(self):
         self.replaced(16, "old-16", "stop", forward_id="fwd-16")
         self.poll()
-        self.assertFalse(self.stored("old-16"))
+        self.assertTrue(self.stored("old-16"))
 
     def test_stop_rows_of_the_current_dispatch_are_kept(self):
         lease = self.live(17)

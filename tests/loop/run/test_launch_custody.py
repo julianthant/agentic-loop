@@ -375,8 +375,8 @@ class RecoveredLaunchTest(LandingCase):
         self.orcas["mac"].terminal_replies[:] = [(0, '{"values":{"FLEET_DISPATCH_ID":"ctx_paired"}}')] * 4
         self.pr = None
         self.check()
-        self.assertEqual((self.leases()[0].session.dispatch, self.leases()[0].session.terminal),
-                         ("ctx_paired", "term_paired"))
+        session = self.leases()[0].session
+        self.assertEqual((session.dispatch, session.terminal), ("ctx_paired", "term_paired"))
         names = [name for name, _ in self.orcas["mac"].calls]
         self.assertEqual((names.count("send_text"), "bind_worker_environment" in names), (1, False))
 

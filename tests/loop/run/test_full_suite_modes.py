@@ -5,6 +5,7 @@ from tests.loop.run.test_full_suite import RunnerFixture
 SUITE = """import json, os, sys
 from pathlib import Path
 mask = os.umask(0)
+os.umask(mask)
 created = Path(os.environ["GO_FILE"]).with_name("created")
 created.mkdir()
 print("modes", oct(mask), *(oct(Path(path).stat().st_mode & 0o777) for path in (".", "suite.py", "tests", created)))

@@ -143,7 +143,6 @@ class Loop:
         live_seats = [lease for lease in self._live if not lease.exited]
         seats.extend([*live_seats, *self._in_flight.values()])
         accounts = configured_usage(self.accounts, self.machine, now=now)
-        # A warned idle coder still holds its ticket while waiting for a successor seat.
         threshold_seats = [replace(lease, updated_at=now)
                            if lease.role == "coder" and lease.session.dispatch in self._last_calls
                            and lease_activity(lease.harness, now) == "idle"

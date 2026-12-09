@@ -39,8 +39,6 @@ def verdict(kind, sha="b" * 40, tier="normal", association="OWNER"):
 
 
 class FakeTracking:
-    """A tracking API with an in-memory issue, runs, accounts and lease rows."""
-
     def __init__(self):
         self.leases = [lease_row("coder", CODER) | {"coder_routes": [CODER["route"], CODER["route"]]}]
         self.coder_sessions = [{"dispatch": CODER["dispatch"], "route": CODER["route"], "started_at": 1.0, "base": BASE}]
@@ -167,13 +165,13 @@ class CommandCase(unittest.TestCase):
         config = tempfile.TemporaryDirectory()
         self.addCleanup(config.cleanup)
         self.config = config.name
+        Path(self.config, "config.toml").write_text('orca_route = ["codex", "claude", "antigravity", "grok"]\n', encoding="utf-8")
         Tracking({REPO: Project(Path(self.config) / "project.sqlite3")}, None,
                  accounts_database=Path(self.config) / "accounts.sqlite3").register_projects()
         AccountsStore(Path(self.config) / "accounts.sqlite3").record_check(
             "loop_run", {"checked_at": time(), "run": "run_fleet"})
 
     def read_usage(self, store, machine):
-        """The just-in-time Orca read: what the rows of self.tracking.accounts say Orca shows now."""
         readings = {}
         for row in self.tracking.accounts:
             exhausted = () if row["available"] else (UsageWindow("session", 100, None),)

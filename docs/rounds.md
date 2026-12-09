@@ -198,9 +198,10 @@ machine config names the paired remote host with `hosts.wsl.environment`. A proj
 without the table gets no runs. The run is not a required check and blocks nothing.
 
 When the `base_branch` head differs from the last recorded run, the loop starts a
-run in the WSL checkout. The checkout is dedicated to the runner: Fleet fetches
-`origin`, detaches at the requested commit, checks for local changes, and runs the
-command there. A dirty checkout records `not run` and keeps the local changes,
+run in the WSL checkout. The checkout is dedicated to the runner: Fleet removes group
+and other write access from its files and folders, fetches `origin`, detaches at the
+requested commit, checks for local changes, and runs the command there with umask 022, so
+projects that refuse group-writable paths pass on hosts whose default umask is 002. A dirty checkout records `not run` and keeps the local changes,
 including ignored files that would be overwritten by checkout.
 Each project runs one at a time, off the loop thread. Heads that arrive during a run are skipped and
 only the newest is run next. A paused loop starts and collects nothing.

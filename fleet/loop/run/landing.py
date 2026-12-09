@@ -12,6 +12,7 @@ from fleet.loop.run.briefs import progress_path
 from fleet.loop.run.closed import finish_closed
 from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.inputs import TrackingError, read_ticket
+from fleet.loop.run.landing_tracking import retry_tracking
 from fleet.loop.run.settlement import fresh_head
 from fleet.store import open_project
 from fleet.store.tickets import moved
@@ -66,7 +67,7 @@ def decision_reason(error, state):
             return f"git {verb} failed during landing"
         return "GitHub did not complete a landing request"
     if kind == "TrackingError":
-        return "tracking did not supply fresh landing information"
+        return f"tracking did not supply fresh landing information: {detail}"
     if kind == "OrcaError":
         return "the remote worktree operation failed during landing"
     return f"landing could not advance from {state} ({kind})"
@@ -86,8 +87,7 @@ def flags(loop, project, pending):
             reason = f"push has not advanced for {int((now - state.updated_at) // 60)} min"
         else:
             continue
-        found.append({"repository": state.repository, "issue": state.issue, "tier": state.tier,
-                      "condition": "landing", "at": state.updated_at, "reason": reason})
+        found.append({"repository": state.repository, "issue": state.issue, "tier": state.tier, "condition": "landing", "at": state.updated_at, "reason": reason})
     return found
 
 
@@ -98,11 +98,7 @@ def gate_pending(gate, comments, head):
     gate_label = rf"(?:{name} )?gate"
     target = r"(?:[\w-]+ head |head |commit )?([0-9a-f]{7,40})"
     ending = r"(?: \([^()]*\))?(?:\.|:?$)"
-    clear = re.compile(
-        rf"(?:the )?{gate_label} cleared(?: (?:for|at|on)|:)? {target}"
-        rf"(?:(?: and|[.;,]) carries to {target})?{ending}",
-        re.IGNORECASE,
-    )
+    clear = re.compile(rf"(?:the )?{gate_label} cleared(?: (?:for|at|on)|:)? {target}(?:(?: and|[.;,]) carries to {target})?{ending}", re.IGNORECASE)
     carry = re.compile(rf"(?:the )?cleared {gate_label} carries to {target}{ending}", re.IGNORECASE)
     saw_clearance = False
     for comment in trusted(comments):
@@ -130,6 +126,10 @@ def update_gate(store, state, row, gate):
 
 
 def advance(loop, project, state):
+    retry_tracking(lambda: advance_landing(loop, project, state), state, NO_BASE)
+
+
+def advance_landing(loop, project, state):
     repo, issue = state.key
     with advisor_lock(repo, issue), open_project(project.database) as store:
         if not store.match_unleased_round(state):

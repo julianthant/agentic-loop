@@ -31,7 +31,7 @@ one process. See the [tracking API](fleet/tracking/api/README.md) for setup, rou
 Use `/api/issue-lookup` to read issue state by number or exact title, including issues outside the recent list.
 For a red run, read its jobs through `/api/jobs`, a job's first log errors through `/api/job-errors`,
 a commit's failed-job errors through `/api/ci-errors` and its artifacts through `/api/artifact(s)`.
-The service reopens the `fleet loop` tab when the loop stops checking and wakes the orchestrator once
+The service starts `fleet loop` again within two minutes of seeing that loop exit because the checkout moved, and otherwise reopens the tab when the loop has stopped checking for two minutes. It wakes the orchestrator once
 per red staging or production run; `fleet install` writes its launchd entry. See [install](docs/install.md).
 
 ## Lease heartbeat
@@ -53,20 +53,20 @@ The worker can run the commands below directly. Explicit command options still o
 
 ### Goal-first agents
 
-Fleet uses `orca agent launch --surface terminal` for starts, restarts, handoffs and reviews for
-agents listed in `goal_first` (Grok by default). That sends the brief's opening `/goal` as the first
-input. These sessions run outside Orca's Run and use a `launch-<uuid>` lease identity derived from
-the request key. The terminal binding includes that identity and `FLEET_RUN`.
+Fleet uses `orca agent launch --surface terminal` for starts, restarts, handoffs and reviews, so the
+brief's opening `/goal` is the first input. Sessions run outside Orca's Run with a `launch-<uuid>`
+lease identity from the request key; the terminal binding includes that identity and `FLEET_RUN`.
 Fleet saves the brief and operation ID before launch. The ID combines the first attempt's epoch
-milliseconds with 32 hex digits from the request key. Retries replay the same launch. If Orca
-fails to hand off the prompt, Fleet requires proof the terminal stopped before trying a new launch.
-`fleet ask` mails the loop's Run, so goal-first seats are available only on the loop host.
-On finish, restart or handoff, Fleet closes the old session by its terminal handle.
+milliseconds with 32 hex digits from the request key. Retries replay that launch. If Orca fails to
+hand off the prompt, Fleet requires proof the terminal stopped before a new one. `fleet ask` mails the
+loop's Run, so goal-first seats run only on the loop host. On finish, restart or handoff, Fleet closes
+the old session by its terminal handle.
 
-Set the top-level `goal_first` list only to change the default `["grok"]`, naming only agents that a
-tier or role route uses. Write a Grok route as `grok/grok-4.7/xhigh`. In `[accounts.grok-system]`, set
-`agent = "grok"`, `orca_id = "system"`, and `hosts = ["local"]` (replace `local` with the loop host's `accounts.local_host` value if set).
-In `[limits.grok-system]`, set `one_session = { weekly_above = 94 }`. Omit `sessions` to use `seats.default_sessions` (default 4).
+Every routed agent takes this route. `orca_route`, empty by default, names agents that use
+`orca orchestration worker-start` instead, and only agents a tier or role route uses. Those may sit
+off the loop host. Write a Grok route as `grok/grok-4.7/xhigh`. In `[accounts.grok-system]`, set
+`agent = "grok"`, `orca_id = "system"`, and `hosts = ["local"]` (replace `local` with the loop host's
+`accounts.local_host` value if set). In `[limits.grok-system]`, set `one_session = { weekly_above = 94 }`. Omit `sessions` to use `seats.default_sessions` (default 4).
 
 - `fleet track --state <state> --step <text>` requires lease ownership and writes the lease stage, then
   the card's Agent state and Step through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`).

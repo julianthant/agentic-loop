@@ -341,7 +341,7 @@ class WorktreeTest(unittest.TestCase):
         self.assertEqual(len(runner.calls), 2)
 
     def test_relative_checkout_is_resolved_on_the_paired_host_before_creation(self):
-        runner = PairedRunner(fail("selector_not_found"), (0, "/checkouts/projects/app\n"), ok({}),
+        runner = PairedRunner(fail("selector_not_found"), (0, "/checkouts/projects/app\n"), (0, ""), ok({}),
                               ok({"worktree": {"path": "/wt/a"}}))
         orca = Orca(runner, environment="paired-host")
         self.assertEqual(orca.ensure_worktree(repo="projects/app", branch="task/a", base="main"), "/wt/a")

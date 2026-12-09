@@ -1,6 +1,7 @@
 import json
 import re
 from dataclasses import dataclass
+from time import sleep
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -10,6 +11,7 @@ from fleet.loop.decide import Ticket, release_reason
 
 TIMEOUT = 5
 LOOKUP_TIMEOUT = 30
+SAMPLE_RETRY_WAIT = 1
 
 
 class TrackingError(RuntimeError):
@@ -71,8 +73,11 @@ class TrackingClient:
 
     def _sample(self, repo, name, kind, **query):
         sample = self._send("GET", name, {"repo": repo, **query})
-        if sample.get("stale") or not isinstance(sample.get("data"), kind):
-            raise TrackingError(f"tracking has no fresh {name} for {repo}")
+        if not _fresh(sample, kind):
+            sleep(SAMPLE_RETRY_WAIT)
+            sample = self._send("GET", name, {"repo": repo, **query})
+        if not _fresh(sample, kind):
+            raise TrackingError(_refusal(name, repo, sample))
         return sample["data"]
 
     def issues_by_prefix(self, repo, prefix):
@@ -98,6 +103,16 @@ class TrackingClient:
                 return json.loads(reply.read())
         except (OSError, ValueError) as error:
             raise TrackingError(f"tracking {method} {route}: {error}") from error
+
+
+def _fresh(sample, kind):
+    return isinstance(sample, dict) and not sample.get("stale") and isinstance(sample.get("data"), kind)
+
+
+def _refusal(name, repo, sample):
+    stale = sample.get("stale") if isinstance(sample, dict) else None
+    error = sample.get("error") if isinstance(sample, dict) else None
+    return f"tracking has no fresh {name} for {repo}; stale {stale}; error {error}"
 
 
 @dataclass(frozen=True)

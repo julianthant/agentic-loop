@@ -43,7 +43,7 @@ class LivenessDecisionTest(unittest.TestCase):
         call = turn(40 * MINUTE, till=0)
         self.assertEqual(self.actions(leased(40 * MINUTE, observed(output_ago=1, turn=call))),
                          [Action("interrupt", 1, "coder", 0, "normal")])
-        call["interrupted_at"] = NOW - 30 * MINUTE
+        call["interrupted_at"] = NOW - MINUTE
         self.assertEqual(self.actions(leased(40 * MINUTE, observed(turn=call))), [])
 
     def test_generation_stays_fresh_until_the_cap(self):
@@ -81,6 +81,38 @@ class LivenessDecisionTest(unittest.TestCase):
         harness = {"managed": True}
         self.assertEqual(self.actions(leased(16 * MINUTE, harness)), [Action("prompt", 1, "coder", 0, "normal")])
         self.assertEqual(self.actions(leased(16 * MINUTE, harness, prompted=True)), [])
+
+    def test_a_confirmed_exit_restarts_on_the_next_check_even_while_waiting_on_a_question(self):
+        harness = {"managed": True, "confirmed_exit": True, **observed(turn=turn(38 * MINUTE, phase="idle"))}
+        gone = leased(38 * MINUTE, harness, prompted=True)
+        self.assertEqual(decide([ticket(card="In progress")], [gone], NOW, waiting={gone.session.dispatch}),
+                         [Action("restart", 1, "coder", 1, "normal")])
+
+    def test_a_managed_idle_coder_prompted_once_restarts_at_the_dead_age(self):
+        idle = {"managed": True, **observed(turn=turn(14 * MINUTE, phase="idle"))}
+        self.assertEqual(self.actions(leased(14 * MINUTE, idle, prompted=True)), [])
+        idle["turn"] = turn(16 * MINUTE, phase="idle")
+        self.assertEqual(self.actions(leased(16 * MINUTE, idle)), [Action("prompt", 1, "coder", 0, "normal")])
+        self.assertEqual(self.actions(leased(16 * MINUTE, idle, prompted=True)),
+                         [Action("restart", 1, "coder", 1, "normal")])
+
+    def test_the_dead_age_counts_from_the_prompt(self):
+        idle = leased(79 * MINUTE, {"managed": True, **observed(turn=turn(79 * MINUTE, phase="idle"))})
+        self.assertEqual(self.actions(replace(idle, prompted_at=NOW - MINUTE)), [])
+        self.assertEqual(self.actions(replace(idle, prompted_at=NOW - 15 * MINUTE)),
+                         [Action("restart", 1, "coder", 1, "normal")])
+
+    def test_an_interrupted_tool_call_with_no_answer_restarts_at_the_dead_age(self):
+        call = turn(40 * MINUTE, till=-30 * MINUTE, interrupted_at=NOW - 14 * MINUTE)
+        self.assertEqual(self.actions(leased(40 * MINUTE, {"managed": True, **observed(turn=call)}, prompted=True)), [])
+        call["interrupted_at"] = NOW - 15 * MINUTE
+        self.assertEqual(self.actions(leased(40 * MINUTE, {"managed": True, **observed(turn=call)}, prompted=True)),
+                         [Action("restart", 1, "coder", 1, "normal")])
+
+    def test_a_coder_queued_for_custody_is_left_alone_past_the_dead_age(self):
+        idle = leased(15 * 60 * MINUTE, {"managed": True, **observed(turn=turn(15 * 60 * MINUTE, phase="idle"))},
+                      prompted=True)
+        self.assertEqual(decide([ticket(card="In progress")], [idle], NOW, waiting={idle.session.dispatch}), [])
 
     def test_only_a_confirmed_exit_after_the_round_left_coding_ends_the_coder_lease(self):
         gone = leased(MINUTE, {"confirmed_exit": True})

@@ -144,17 +144,22 @@ seat = { sessions = { gemini = 2, claude = 1, gpt = 0 } }
             with self.subTest(invalid=invalid), self.assertRaises(ConfigError):
                 self.load(f"[limits.seat]\n{invalid}\n")
 
-    def test_goal_first_agents_default_to_grok_and_validate(self):
-        self.assertEqual(self.load()["goal_first"], ["grok"])
-        self.assertEqual(self.load('goal_first = []\n')["goal_first"], [])
-        with self.assertRaisesRegex(ConfigError, "goal_first"):
-            self.load('goal_first = "grok"\n')
-        with self.assertRaisesRegex(ConfigError, "goal_first"):
-            self.load('goal_first = ["grock"]\n')
+    def test_orca_route_defaults_to_no_opt_in_and_refuses_goal_first(self):
+        everyone = ["antigravity", "claude", "codex", "grok"]
+        loaded = self.load()
+        self.assertEqual((loaded["orca_route"], loaded["goal_first"]), ([], everyone))
+        empty = self.load("orca_route = []\n")
+        self.assertEqual((empty["orca_route"], empty["goal_first"]), ([], everyone))
+        opted = self.load('orca_route = ["grok"]\n')
+        self.assertEqual(opted["orca_route"], ["grok"])
+        self.assertEqual(opted["goal_first"], ["antigravity", "claude", "codex"])
+        for text in ('goal_first = ["grok"]\n', 'orca_route = "grok"\n', 'orca_route = ["grock"]\n'):
+            with self.subTest(text=text), self.assertRaisesRegex(ConfigError, "orca_route"):
+                self.load(text)
         no_grok = '[roles]\naudit_workers = ["claude/claude-haiku-5-5/high"]\n'
-        self.assertEqual(self.load(no_grok)["goal_first"], ["grok"])
-        with self.assertRaisesRegex(ConfigError, "goal_first"):
-            self.load('goal_first = ["grok"]\n' + no_grok)
+        self.assertEqual(self.load(no_grok)["goal_first"], ["antigravity", "claude", "codex"])
+        with self.assertRaisesRegex(ConfigError, "orca_route"):
+            self.load('orca_route = ["grok"]\n' + no_grok)
 
     def test_malformed_route_is_refused(self):
         with self.assertRaisesRegex(ConfigError, "'tiers.top'"):

@@ -36,11 +36,21 @@ in the same worktree and includes the progress note and failed job errors in
 the brief. Three red rounds on the tier put the ticket on the decision list.
 Other completed runs that cannot clear CI, such as a cancelled run, put the
 ticket on the decision list immediately. An explicit `fleet release` discards
-the saved round and requeues the ticket.
+the saved round and requeues the ticket. The release record names one rule, adopt:
+a later round on that same head reuses the stored canonical verdict, so a PUSH is
+ready to land and a FIX returns to the FIX path without counting that earlier routing
+again. A different head starts a new review.
 
 Run `fleet done --blocked <reason>` to end the session and put the reason on
 the decision list. A coder whose session disappears before `fleet done` can
-be restarted in the same round. Tickets using the existing workflow keep
+be restarted in the same round. The loop restarts a coder at the next check once
+Orca confirms its session exited. An open operator question holds that restart until
+the answer arrives, and the answer restarts it. A coder that
+ends its turn is prompted once. If it then stays idle for 15 minutes after that
+prompt, its last turn event and its last lease renewal, the loop restarts it. A coder
+whose overdue tool call was interrupted is restarted 15 minutes after the interrupt
+if nothing else happens. A live coder queued for custody or waiting on an open
+question is still left alone. Tickets using the existing workflow keep
 their coder lease until the coder explicitly hands off the round.
 
 An open ticket's round is flagged in `/api/loop` decisions after more than 15 minutes
@@ -170,6 +180,11 @@ a fresh one. It dispatches no rerun, so the repository's metadata workflow must
 run on the PR `edited` event. Landing keeps the PR body from GitHub instead of
 `pr-body.md`. It adds a missing closing keyword first and requests auto-merge only
 after `PR metadata` passes later than the last body edit.
+
+When the PR already has the intended title and body, Fleet records that
+revision without rewriting the PR. A passing metadata run for the same PR and
+landing head can count if it was created at or after that revision. A real
+write still uses GitHub's write timestamp as the earliest eligible run time.
 
 After a merge, the loop completes the card and removes the ticket's recorded
 terminals, advisor checkout, Orca worktrees and branches. Failed removals stay

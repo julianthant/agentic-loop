@@ -1,3 +1,4 @@
+from dataclasses import replace
 from functools import partial
 from os import environ
 from threading import Lock
@@ -14,7 +15,7 @@ from fleet.loop.run.actions import Project
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
-from fleet.loop.run.custody import reconcile
+from fleet.loop.run.custody import prune_launch_holds, reconcile
 from fleet.loop.run.dispatch import conflict_dispatches, dispatch_action
 from fleet.loop.run.harness import observations, ping_host
 from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
@@ -26,7 +27,7 @@ from fleet.loop.run.seating import seatable
 from fleet.loop.run.stray_admission import check_admission
 from fleet.loop.run.sweeps import check_sweep
 from fleet.loop.run.switch import switch_limited, switch_seats
-from fleet.store import StoreError, open_project
+from fleet.store import StoreError, lease_activity, open_project
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.authors import reviewer_exclusions
 from fleet.store.parked import WAKING_STAGE
@@ -51,9 +52,12 @@ class Loop:
         self._pause_flag = paused
         self.paused = paused or machine.get("paused", False)
         self.clock = clock
+        self.launch_holds = {}
         self.progress_window = max(1, int(environ.get("FLEET_PROGRESS_WINDOW_SECONDS", STUCK_SECONDS)))
         self.jobs = jobs or Jobs()
         self.log, self.log_actions = log, log_actions
+        for orca in orcas.values():
+            orca.log = log
         self.pull = pull
         self.pulls = MainPulls(lambda root, branch: self.pull(root, branch), accounts.path, clock, self._submit)
         self.hosts_down = set()
@@ -64,7 +68,7 @@ class Loop:
         self._results_lock, self._seat_lock = Lock(), Lock()
         self._in_flight, self._live, self._seats = {}, (), None
         self._switches = {}
-        self._moves, self._last_calls, self._blocker_samples = {}, set(), {}
+        self._moves, self._last_calls, self._blocker_samples = {}, {}, {}
 
     def run(self, stop, poll=POLL):
         while not stop.is_set():
@@ -82,13 +86,18 @@ class Loop:
             stop.wait(poll)
 
     def _reload_exit(self):
-        from fleet.tracking.supervise.code import recorded_code
+        from fleet.loop.run.binding import coordinator
+        from fleet.tracking.supervise.code import record_loop_exit, recorded_code
         if not recorded_code(self.accounts)["stale"]:
             return False
         with self.jobs._lock:
             if any(job["running"] for job in self.jobs._jobs.values()):
                 return False
         self.log("fleet loop: the checkout moved past the commit this loop started from; exiting")
+        try:
+            record_loop_exit(self.accounts, self.clock(), coordinator(self.accounts))
+        except AccountsStoreError:
+            pass
         return True
 
     def check(self, request_id=0):
@@ -142,10 +151,15 @@ class Loop:
         live_seats = [lease for lease in self._live if not lease.exited]
         seats.extend([*live_seats, *self._in_flight.values()])
         accounts = configured_usage(self.accounts, self.machine, now=now)
-        over, extra, last = extra_sessions(accounts, live_seats, self.machine["limits"], now)
+        threshold_seats = [replace(lease, updated_at=now)
+                           if lease.role == "coder" and lease.session.dispatch in self._last_calls
+                           and lease_activity(lease.harness, now) == "idle"
+                           else lease for lease in live_seats]
+        over, extra, last = extra_sessions(accounts, threshold_seats, self.machine["limits"], now)
         moves = {(lease.repository, lease.issue, lease.role): reason for lease, reason in extra}
-        last_calls = {(lease.repository, lease.issue, lease.role): reason for lease, reason in last}
-        self._last_calls &= {lease.session.dispatch for lease, _ in last}
+        last_calls = {lease.session.dispatch: reason for lease, reason in last}
+        for dispatch in self._last_calls.keys() - last_calls.keys():
+            self._last_calls.pop(dispatch, None)
         live = {lease.session.dispatch: lease for leases in project_leases.values() for lease in leases}
         for dispatch in (self._moves.keys() | move_requests) - {lease.session.dispatch for lease, _ in extra}:
             lease = live.get(dispatch)
@@ -171,7 +185,8 @@ class Loop:
         switching, snapshots = {}, {(project.repository.casefold(), row["number"]): row.get("state")
                                     for project, rows in prepared for row in rows}
         for project, rows in prepared:
-            switches = switch_limited(self, project, rows, project_leases[project.repository], seats, accounts, now)
+            switches = switch_limited(self, project, rows, project_leases[project.repository], seats, accounts, now,
+                                      last_calls=last_calls)
             switching[project.repository] = {record["issue"] for record in switches}
             records += switches
         accounts = configured_usage(self.accounts, self.machine, now=now)
@@ -214,7 +229,9 @@ class Loop:
                   and (lease.issue not in states or states[lease.issue].state == "coding")]
         pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now, *self._reviewer_answers.get(
             project.repository, ((), ())), evidence=rounds.blocker_states(self, project.repository, states, snapshots))
-        round_flags += landing.flags(self, project, pending) + self.custody_flags.get(project.repository, [])
+        prune_launch_holds(self, project.repository, states, tickets, leases)
+        round_flags += landing.flags(self, project, pending) + self.custody_flags.get(project.repository, []) + [
+            flag for flag in self.launch_holds.values() if flag["repository"] == project.repository]
         try:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
                                    self.orcas if not self.paused else {}, self.progress_window, self._admit) + round_flags
@@ -247,7 +264,7 @@ class Loop:
                                 "state": self._submit(key, work)})
             if info and lease.role != "advisor" and (reason := moves.get((lease.repository, lease.issue, lease.role))):
                 records.append(self._move(project, lease, info, reason, seats, accounts, now))
-            if info and (reason := last_calls.get((lease.repository, lease.issue, lease.role))):
+            if info and (reason := last_calls.get(lease.session.dispatch)):
                 records.append(self._last_call(project, lease, reason))
         planned = decide(tickets.values(), leases, now, self._waiting, self._answered.get(project.repository, set()),
                          linked=self._linked.get(project.repository, frozenset()))
@@ -262,6 +279,9 @@ class Loop:
             if action.issue in switching or action.issue in closed:
                 continue
             lease = leases_by_key.get((action.issue, action.role))
+            if (action.kind == "prompt" and action.role == "coder" and lease.session.dispatch in last_calls
+                    and lease_activity(lease.harness, now) == "idle"):
+                continue
             record = {"repository": project.repository, "issue": action.issue, "role": action.role,
                       "kind": action.kind, "attempt": action.attempt, "tier": action.tier}
             round_state = states[action.issue] if action.kind in rounds.ROUND_KINDS else None
@@ -345,7 +365,7 @@ class Loop:
         elif dispatch not in self._last_calls:
             def tell(current):
                 tells.tell_to_write_handoff(self.orcas[host], current, reason)
-                self._last_calls.add(dispatch)
+                self._last_calls[dispatch] = self.clock()
             self._submit((project.repository, "last call", lease.issue, lease.role, dispatch),
                          partial(self._admit, project, lease, tell))
         return {"repository": project.repository, "issue": lease.issue, "role": lease.role, "kind": "last call",

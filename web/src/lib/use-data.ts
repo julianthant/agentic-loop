@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { readRunner } from './health.ts'
 import { apply, emptyStore, type Store } from './model.ts'
 import type { ProjectInfo } from './panels.ts'
+import { openStream, type Source } from './stream.ts'
 
 export type Feed = {
   projects: string[]; info: Record<string, ProjectInfo>; store: Store; live: boolean
@@ -68,20 +69,21 @@ export function useFeed(): Feed {
       void read('custody', `custody?repo=${encodeURIComponent(repo)}`, 'custody', repo, false)
       void runner(repo)
     }), 30_000)
-    const stream = new EventSource('/api/events')
-    stream.onopen = () => setFeed((last) => ({ ...last, live: true }))
-    stream.onerror = () => setFeed((last) => ({ ...last, live: false }))
-    stream.addEventListener('reset', () => void load())
-    for (const name of ['issues', 'milestones', 'card', 'runs', 'loop', 'accounts', 'loop_check', 'status', 'event']) {
-      stream.addEventListener(name, (event) => {
-        const frame = JSON.parse((event as MessageEvent<string>).data) as { repository: string | null; number?: number; data: unknown }
+    const stopStream = openStream({
+      create: () => new EventSource('/api/events') as unknown as Source,
+      names: ['issues', 'milestones', 'card', 'runs', 'loop', 'accounts', 'loop_check', 'status', 'event'],
+      onLive: (live) => setFeed((last) => ({ ...last, live })),
+      onReset: () => void load(),
+      onReopen: () => void load(),
+      onFrame: (name, event) => {
+        const frame = JSON.parse(event.data) as { repository: string | null; number?: number; data: unknown }
         patch(name, frame.repository, frame.data, frame.number)
-      })
-    }
+      },
+    })
     return () => {
       closed = true
       clearInterval(poll)
-      stream.close()
+      stopStream()
     }
   }, [])
   const check = useCallback(async (kind: 'loop') => {

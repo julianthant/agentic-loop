@@ -1,0 +1,87 @@
+from unittest.mock import patch
+
+from fleet.cli.release import release_ticket
+from fleet.cli.start import Controls
+from fleet.store import LeaseSession, open_project
+
+from .support import REPO, ROUTE
+from .test_review_rounds import FINDING
+from .test_rounds import BRANCH, run
+from .test_verdict_settlement import NEXT, SHA, VerdictCase
+
+SAME_HEAD = {"adopt": {"PUSH": "push", "FIX": "fix"}}
+NEW_HEAD = {"adopt": "reviewing"}
+
+
+class ReleasedVerdictTest(VerdictCase):
+    def routed(self, verdict):
+        self.green()
+        self.assertTrue(self.verdict(verdict)["accepted"])
+        self.ticks()
+        with open_project(self.project.database) as store:
+            stored = store.canonical_verdict(REPO, 1, SHA)
+        self.assertEqual((stored.verdict, bool(stored.routed)), (verdict, True))
+        return len(self.reviewers())
+
+    def release(self):
+        controls = Controls(self.loop.machine, self.project, "mac", self.tracking, self.accounts)
+        orca = self.orcas["mac"]
+
+        def write_card(tracking, repo, number, field, value, operation):
+            tracking.write_card(repo, number, field, value)
+            return False
+
+        with (patch.object(Controls, "orca", lambda _self, host=None: orca),
+              patch("fleet.cli.release.write_card", write_card),
+              patch("fleet.cli.release.GitHub")):
+            result = release_ticket(controls, 1, "requeue the round", "released-1")
+        with open_project(self.project.database) as store:
+            record = store.release_receipt(result["operation"])
+            self.assertIsNone(store.ticket_round(REPO, 1))
+        self.assertEqual((record["rule"], record["finished"]), ("adopt", True))
+        return record
+
+    def handoff(self, sha):
+        session = LeaseSession("ctx_released", "term_released", "mac", "acct-mac", ROUTE, "normal")
+        with open_project(self.project.database, accounts=self.loop.machine["accounts"]) as store:
+            store.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
+        self.tracking.branch_heads = {BRANCH: sha}
+        self.runs(run(sha=sha, conclusion="success"))
+        self.push(sha, owner=(session.dispatch, session.terminal))
+        self.assertEqual((self.ticket().state, self.ticket().head_sha), ("ci_pending", sha))
+
+    def test_an_unchanged_head_adopts_a_routed_push_without_a_new_reviewer(self):
+        before = self.routed("PUSH")
+        rule = self.release()["rule"]
+        self.handoff(SHA)
+        self.check()
+        self.assertEqual(self.ticket().state, SAME_HEAD[rule]["PUSH"])
+        self.assertEqual(self.ticket().fix_rounds, 0)
+        self.assertFalse([lease for lease in self.leases() if lease.role == "reviewer"])
+        self.assertEqual(len(self.reviewers()), before)
+
+    def test_an_unchanged_head_adopts_a_routed_fix_without_counting_it_again(self):
+        before = self.routed("FIX")
+        rule = self.release()["rule"]
+        self.handoff(SHA)
+        self.assertEqual(self.ticket().fix_rounds, 0)
+        self.check()
+        self.assertEqual(self.ticket().state, SAME_HEAD[rule]["FIX"])
+        self.assertEqual((self.ticket().fix_rounds, self.ticket().blocked), (0, None))
+        self.check()
+        self.assertEqual(self.ticket().fix_rounds, 0)
+        self.assertNotIn("FIX rounds", self.ticket().blocked or "")
+        self.assertEqual(len(self.reviewers()), before)
+        self.assertIn(self.ticket().state, ("fix", "coding"))
+        self.assertIn(FINDING, self.coders()[-1]["brief"])
+
+    def test_a_released_round_on_a_new_head_starts_a_new_review(self):
+        self.routed("PUSH")
+        rule = self.release()["rule"]
+        before = len(self.reviewers())
+        self.handoff(NEXT)
+        self.ticks()
+        self.assertEqual(self.ticket().state, NEW_HEAD[rule])
+        self.assertEqual(self.reviewer().commit, NEXT)
+        self.assertNotIn(self.ticket().state, ("push", "fix"))
+        self.assertGreater(len(self.reviewers()), before)

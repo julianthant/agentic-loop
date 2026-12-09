@@ -49,7 +49,7 @@ SAFE_REASONS = frozenset({
 SAFE_PREFIXES = ("failed: fetch", "failed: merge --ff-only", "skipped: git status failed",
                  "skipped: not a git checkout", "waiting: the claimed seat")
 STATE_LABELS = frozenset({"failed", "handoff due", "idle", "moving", "needs a decision", "queued",
-                          "released", "resting", "running", "skipped", "started", "waiting"})
+                          "released", "resting", "running", "skipped", "started", "starting", "waiting"})
 SWITCH_LABELS = frozenset({"idle", "queued", "running", "started", "waiting"})
 CODER_COUNT = r"(?:antigravity|claude|codex|grok) [0-9]+"
 PERCENT = r"[0-9]+(?:\.[0-9]+)?(?:e[+-][0-9]+)?%"

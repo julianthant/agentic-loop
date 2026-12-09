@@ -9,8 +9,10 @@ from fleet.loop.run.custody import restart_request_key
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import seatable
-from fleet.store import Lease, LeaseSession, lease_activity
+from fleet.store import Lease, LeaseSession, lease_activity, open_project
 from fleet.store.parked import WAKING_STAGE
+
+LAST_CALL_IDLE_SECONDS = 5 * 60
 
 
 @dataclass
@@ -21,6 +23,7 @@ class Switch:
     destination: actions.Seat
     reason: str
     queued_at: float
+    kind: str
     successor: LeaseSession | None = None
 
 
@@ -47,7 +50,7 @@ def switch_seats(loop, seats):
     return occupied
 
 
-def switch_limited(loop, project, rows, leases, seats, accounts, now):
+def switch_limited(loop, project, rows, leases, seats, accounts, now, *, last_calls):
     live = {lease.issue: lease.session for lease in leases if lease.role == "coder"}
     for slot, switch in list(loop._switches.items()):
         if slot[0] == project.repository and live.get(slot[1]) != switch.lease.session:
@@ -69,7 +72,7 @@ def switch_limited(loop, project, rows, leases, seats, accounts, now):
         slot = (project.repository, lease.issue)
         previous = loop._switches.get(slot)
         if previous and (previous.successor or loop.jobs.state(previous.key) == "running"):
-            records.append(_record(project, lease) | {"state": "queued"})
+            records.append(_record(project, lease, previous.kind) | {"state": "queued"})
             continue
         account = next((a for a in accounts if a.key == actions.account_key(session)), None)
         life = lease_activity(lease.harness, now)
@@ -77,31 +80,43 @@ def switch_limited(loop, project, rows, leases, seats, accounts, now):
                                        dead=lease.exited or life == "dead"
                                        or (life is None and now - lease.updated_at >= DEAD_AGE))
         saved = actions.saved_seat(loop.accounts, previous.request) if previous else None
+        kind = "switch"
+        sent_at = loop._last_calls.get(session.dispatch)
+        if saved:
+            kind = previous.kind
+            reason = previous.reason if kind == "move" else reason or previous.reason
+        elif (session.dispatch in last_calls and life == "idle" and sent_at is not None
+              and now - max(sent_at, lease.harness["turn"]["at"]) >= LAST_CALL_IDLE_SECONDS):
+            with open_project(project.database) as store:
+                state = store.ticket_round(project.repository, lease.issue)
+            if state is None or state.state == "coding":
+                reason, kind = "idle after last call", "move"
         if reason or saved:
             accounts[:] = configured_usage(loop.accounts, loop.machine, now=now)
-            records.append(_queue(loop, project, lease, info, reason or previous.reason, seats, accounts, now))
+            records.append(_queue(loop, project, lease, info, reason, seats, accounts, now, kind))
         else:
             loop._switches.pop(slot, None)
     return records
 
 
-def _record(project, lease):
-    return {"repository": project.repository, "issue": lease.issue, "role": "coder", "kind": "switch",
+def _record(project, lease, kind):
+    return {"repository": project.repository, "issue": lease.issue, "role": "coder", "kind": kind,
             "attempt": lease.restarts + 1, "tier": lease.session.tier, "account": lease.session.account}
 
 
-def _queue(loop, project, lease, info, reason, seats, accounts, now):
+def _queue(loop, project, lease, info, reason, seats, accounts, now, kind):
     session = lease.session
     action = Action("restart", lease.issue, "coder", lease.restarts + 1, session.tier)
     key = (project.repository, "restart", lease.issue, "coder", action.attempt)
-    record = _record(project, lease)
+    record = _record(project, lease, kind)
     if loop.jobs.state(key) != "idle":
         return record | {"state": "queued"}
     request = restart_request_key(loop.accounts, project, action, lease)
     seat = actions.saved_seat(loop.accounts, request)
     if seat is None:
         others = [other for other in switch_seats(loop, seats) if other is not lease]
-        free = [a for a in seatable(accounts, loop.machine) if a.key.host == session.host]
+        free = [a for a in seatable(accounts, loop.machine)
+                if a.key.host == session.host and (kind != "move" or a.key != actions.account_key(session))]
         pick = pick_seat(session.tier, info.kind, "coder", loop.machine["tiers"], free, others, now=now,
                          limits=loop.machine["limits"], split=loop.machine.get("split"))
         if pick.route is None:
@@ -109,7 +124,7 @@ def _queue(loop, project, lease, info, reason, seats, accounts, now):
         seat = actions.Seat(session.host, pick.account.account, pick.route, session.tier)
     if seat.host in loop._down() or seat.host not in loop.orcas or seat.host not in project.hosts:
         return record | {"state": "waiting: host down"}
-    switch = Switch(lease, key, request, seat, reason, now)
+    switch = Switch(lease, key, request, seat, reason, now, kind)
     loop._switches[(project.repository, lease.issue)] = switch
     loop.jobs.submit(key, partial(_switch, loop, project, info, action, switch, record, now), report=record)
     return record | {"state": "queued"}
@@ -135,7 +150,8 @@ def _switch(loop, project, info, action, switch, record, now):
                        action, current, run=loop.run_id, machine=loop.machine,
                        log=("switched_account", f"from {old.account}: {reason}"),
                        tracking_url=loop.tracking.url if seat.host != loop.local_host else None,
-                       committed=committed, cleanup_failed=cleanup)
+                       committed=committed, cleanup_failed=cleanup,
+                       require_idle=switch.kind == "move" and not actions.saved_seat(loop.accounts, switch.request))
 
     if lease.stage == "Merging" and actions.pr_mid_merge(project.repository, info.branch):
         return "waiting: mid-merge"
@@ -147,5 +163,7 @@ def _switch(loop, project, info, action, switch, record, now):
         cleanup(f"{type(error).__name__}: {error}")
     else:
         if switch.successor is None:
+            if switch.kind == "move" and outcome.startswith("skipped: "):
+                return outcome
             return f"failed: {outcome.removeprefix('skipped: ')}"
     return None

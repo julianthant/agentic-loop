@@ -155,12 +155,16 @@ def load_machine(environ=os.environ):
                 len(route.split("/")) == 2 and "" not in route.split("/") and type(weight) is int and weight > 0
                 for route, weight in weights.items()):
             raise ConfigError(f"{path}: '{key}.weights' must map model/effort to a positive integer")
-    goal_first = config.get("goal_first", ["grok"])
     agents = {route.split("/")[0] for value in [*tiers.values(), *roles.values()]
               for route in (value if isinstance(value, list) else [value])}
-    if "goal_first" in config and (not isinstance(goal_first, list) or not all(
-            isinstance(agent, str) and agent in agents for agent in goal_first)):
-        raise ConfigError(f"{path}: 'goal_first' must list agents that a tier or role route names: {sorted(agents)}")
+    if "goal_first" in config:
+        raise ConfigError(f"{path}: 'goal_first' is removed; name the Orca route with 'orca_route'")
+    orca_route = config.get("orca_route", [])
+    if not isinstance(orca_route, list) or not all(
+            isinstance(agent, str) and agent in agents for agent in orca_route):
+        raise ConfigError(f"{path}: 'orca_route' must list agents that a tier or role route names: {sorted(agents)}")
+    orca_route = list(orca_route)
+    goal_first = sorted(agents - set(orca_route))
     loop = config.get("loop", {})
     parking = loop.get("park_minutes", {})
     if not isinstance(parking, dict) or not all(
@@ -219,6 +223,7 @@ def load_machine(environ=os.environ):
         "park_minutes": DEFAULT_PARK_MINUTES | parking,
         "hosts": hosts,
         "goal_first": goal_first,
+        "orca_route": orca_route,
         "split": _read_split(path, config.get("split", {}), roles),
     }
 

@@ -1,3 +1,4 @@
+from threading import Event
 from unittest.mock import patch
 
 from fleet.loop.run.custody import worker_start_key
@@ -53,3 +54,25 @@ class StartResidueTest(LoopCase):
         orca.fail_next("start_worker")
         self.check()
         self.assertEqual(orca.worktrees, {"task/a": "/existing"})
+
+    def test_a_refused_start_reports_starting_then_failed_with_its_reason_and_never_started(self):
+        orca = self.orcas["mac"]
+        failure = OrcaError("Orca allocated a different branch for task/a")
+        failure.refused = True
+        entered, release = Event(), Event()
+
+        def refuse(**fields):
+            entered.set()
+            if not release.wait(10):
+                raise AssertionError("the start was never released")
+            raise failure
+
+        with patch.object(orca, "start_worker", refuse):
+            [first] = [action for action in self.loop.check()["actions"] if action["kind"] == "start"]
+            self.assertTrue(entered.wait(5))
+            self.assertEqual(first["state"], "starting")
+            release.set()
+            self.jobs.wait(5)
+            later = [action["state"] for action in self.loop.check()["actions"] if action["kind"] == "start"]
+        self.assertEqual(later, ["failed: OrcaError: Orca allocated a different branch for task/a", "waiting"])
+        self.assertTrue(any("start refused: Orca allocated a different branch" in line for line in self.logs))

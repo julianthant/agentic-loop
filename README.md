@@ -379,8 +379,7 @@ from the API.
   being moved off them and whether it is moving or resting until a seat frees.
 - **Now**: tickets with work on them by milestone, with the Code → Task CI → Review → Merge track
   built from the card stage, the lease and the linked PR, the step, and the lease's role, route,
-  account (the machine config's key), host, age and restarts. A collapsed **Waiting** section ends the
-  list with one line per parked round.
+  account (the machine config's key), host, age and restarts. A collapsed **Waiting** section ends the list with one line per parked round.
 - **Roadmap**: Features × waves. A wave is one more than the longest `blocked_by` chain of tickets
   in front of a ticket; open tickets without a Feature share the last row, and Features whose open
   tickets are all held fold behind a button. Each square and Feature opens its details. A dropdown

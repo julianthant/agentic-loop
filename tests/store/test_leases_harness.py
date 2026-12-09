@@ -78,6 +78,7 @@ class HarnessLeaseTest(unittest.TestCase):
         self.event("prompt")
         self.event("stop")
         self.assertIsNone(liveness_action(self.lease(), self.now, 600, 900))
+        self.assertEqual(liveness_action(self.lease(), self.now + 900, 600, 900), "restart")
         self.event("prompt")
         self.event("tool-start", id="work", timeout=60)
         self.event("tool-end", id="work")

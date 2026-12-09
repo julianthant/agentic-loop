@@ -41,7 +41,9 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         lines.append(f"A session before you stopped: read {handoff} if it exists, then {progress}, "
                      "and continue from its next step.")
     lines.extend((
-        f"Keep the pull request body in {progress.with_name('pr-body.md')}.",
+        f"Keep the pull request body in {progress.with_name('pr-body.md')}. "
+        "Its first line is `Title: <Area>: <what the operator gets>`; the loop sets the PR title from it "
+        "and holds landing without it.",
         "After pushing, record the full SHA in progress.md. If task CI only runs for pull requests, make sure "
         "there is a draft PR targeting the configured base without closing keywords. Then run fleet done --pushed <sha>.",
         "The loop owns CI, review, landing and cleanup after that handoff.",

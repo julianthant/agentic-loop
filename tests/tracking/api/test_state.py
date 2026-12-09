@@ -93,6 +93,21 @@ class OrchestratorStatusTest(TestCase):
         self.tracking.decisions.mark_forwarded("q", "fwd")
         self.assertEqual(entries(901), plain)
 
+    def test_a_stop_notice_is_flagged_overdue_like_a_question(self):
+        self.tracking.decisions.add(Decision("s", "stop", "ctx_asker", "Stopped", "Stopped", 100))
+
+        def subject(now):
+            with patch("fleet.tracking.api.state.time", return_value=now):
+                code, decisions = self.request("/api/decisions")
+                self.assertEqual(code, 200)
+                [decision] = decisions
+                return decision["subject"]
+
+        self.assertEqual(subject(700), "Stopped")
+        self.assertEqual(subject(701), "Stop from ctx_asker is still waiting to be forwarded. Stopped")
+        self.tracking.decisions.mark_forwarded("s", "fwd")
+        self.assertEqual(subject(901), "Stopped")
+
     def test_restart_clears_the_old_question_from_waiting_before_mail_cleanup(self):
         repo = "team/project"
         with open_project(self.tracking.project(repo).database) as store:

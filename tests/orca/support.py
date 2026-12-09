@@ -72,6 +72,6 @@ class PairedRunner:
             return {"tail": lines[start:], "limited": start > oldest, "truncated": False,
                     "oldestCursor": str(oldest), "nextCursor": str(latest), "latestCursor": str(latest)}
         start = max(oldest, int(argv[argv.index("--cursor") + 1]))
-        end = min(len(lines), start + self.preview * 3)
+        end = min(len(lines), start + self.preview)
         return {"tail": lines[start:end], "limited": end < len(lines), "truncated": start > 0,
                 "oldestCursor": str(oldest), "nextCursor": str(min(end, latest)), "latestCursor": str(latest)}

@@ -30,8 +30,7 @@ class PairedTransportTest(TestCase):
         runner = PairedRunner((0, output), preview=400)
         self.assertEqual(Orca(runner, environment="paired-host").terminal_output(["cmd"], 10), (0, output))
         reads = [argv for argv in runner.calls if argv[1:3] == ["terminal", "read"]]
-        self.assertEqual(reads[1][reads[1].index("--cursor") + 1], "0")
-        self.assertGreater(len(reads), 2)
+        self.assertEqual([argv[argv.index("--cursor") + 1] for argv in reads][:3], ["0", "400", "800"])
 
     def test_a_corrupt_receipt_read_from_its_start_still_fails_its_digest(self):
         runner = PairedRunner((0, self.large_output()), preview=400, corrupt=True)

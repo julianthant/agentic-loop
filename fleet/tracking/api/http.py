@@ -89,20 +89,23 @@ def make_server(address, tracking, *, token=None, host_names=(), page=None):
         def log_message(self, *args):
             pass
 
-        def authorize(self):
-            headers = self.headers.get_all("Host", [])
+        def check_host_origin(self):
+            port = self.server.server_port
             names = {host, *(name.lower() for name in host_names)}
             if loopback:
                 names.add("localhost")
-            port = self.server.server_port
             allowed = {f"{name}:{port}" for name in names}
             if port == 80:
                 allowed.update(names)
+            headers = self.headers.get_all("Host", [])
             if len(headers) != 1 or headers[0].lower() not in allowed:
                 raise APIError(400, "Invalid Host header")
             origins = self.headers.get_all("Origin", [])
             if origins and origins not in ([f"http://{headers[0]}"], [f"https://{headers[0]}"]):
                 raise APIError(403, "Origin must match the service")
+
+        def authorize(self):
+            self.check_host_origin()
             if token and not compare_digest(self.headers.get("Authorization", "").encode(),
                                             f"Bearer {token}".encode()):
                 raise APIError(401, "API token required")
@@ -134,7 +137,12 @@ def make_server(address, tracking, *, token=None, host_names=(), page=None):
                     pass
 
         def do_GET(self):
-            if serve_static(self, page, token):
+            try:
+                self.check_host_origin()
+            except APIError as error:
+                self.send_json({"error": str(error)}, error.status)
+                return
+            if serve_static(self, page, token if loopback else None):
                 return
             self.dispatch(self.read)
 

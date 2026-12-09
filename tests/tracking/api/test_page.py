@@ -19,18 +19,28 @@ def page_token(body):
     return json.loads(line.removeprefix(b"  var token = ").removesuffix(b";"))
 
 
-def boot(test, dist, token=None):
+def boot(test, dist, token=None, bind="127.0.0.1"):
     root = Path(test.enterContext(TemporaryDirectory()))
     tracking = Tracking({
         "team/project": Project(root / "project.sqlite3"),
     }, FakePoller(), accounts_database=root / "accounts.sqlite3")
-    server = make_server(("127.0.0.1", 0), tracking, token=token, page=dist)
+    server = make_server((bind, 0), tracking, token=token, page=dist)
     test.addCleanup(server.server_close)
     thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     thread.start()
     test.addCleanup(thread.join)
     test.addCleanup(server.shutdown)
     return f"http://127.0.0.1:{server.server_port}", server.server_port
+
+
+def opened(port, path, headers):
+    connection = HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        connection.request("GET", path, headers=headers)
+        response = connection.getresponse()
+        return response.status, response.read()
+    finally:
+        connection.close()
 
 
 def read(url, path, headers=None):
@@ -112,6 +122,86 @@ class PageHTTPTest(TestCase):
         self.assertEqual(denied[0], 401)
         self.assertEqual(denied[1], "application/json")
         self.assertNotIn(b"static-events", denied[2])
+
+    def test_a_foreign_host_or_origin_receives_neither_the_page_nor_the_token(self):
+        host = f"127.0.0.1:{self.port}"
+        for path in ("/", "/assets/app.js"):
+            with self.subTest(path=path):
+                status, body = opened(self.port, path, {"Host": f"evil.example:{self.port}"})
+                self.assertEqual(status, 400)
+                self.assertEqual(json.loads(body), {"error": "Invalid Host header"})
+                self.assertNotIn(TOKEN.encode(), body)
+                self.assertNotIn(b"var token = ", body)
+                self.assertNotIn(b"window.fetch", body)
+                self.assertNotIn(b"page-marker", body)
+                self.assertNotIn(b"asset-marker", body)
+        status, body = opened(self.port, "/", {"Host": host, "Origin": "https://example.test"})
+        self.assertEqual(status, 403)
+        self.assertEqual(json.loads(body), {"error": "Origin must match the service"})
+        self.assertNotIn(TOKEN.encode(), body)
+        self.assertNotIn(b"var token = ", body)
+        self.assertNotIn(b"window.fetch", body)
+        self.assertNotIn(b"page-marker", body)
+
+    def test_an_allowed_loopback_host_embeds_the_token_without_authorization(self):
+        host = f"127.0.0.1:{self.port}"
+        status, body = opened(self.port, "/", {"Host": host})
+        self.assertEqual(status, 200)
+        self.assertEqual(page_token(body), TOKEN)
+        self.assertIn(b"page-marker", body)
+        status, body = opened(self.port, "/", {"Host": host, "Authorization": "Bearer wrong"})
+        self.assertEqual(status, 200)
+        self.assertEqual(page_token(body), TOKEN)
+        status, body = opened(self.port, "/", {"Host": host, "Origin": f"http://{host}"})
+        self.assertEqual(status, 200)
+        self.assertEqual(page_token(body), TOKEN)
+        status, body = opened(self.port, "/", {"Host": f"localhost:{self.port}"})
+        self.assertEqual(status, 200)
+        self.assertEqual(page_token(body), TOKEN)
+
+    def test_api_checks_stay_on_the_api(self):
+        host = f"127.0.0.1:{self.port}"
+        status, body = opened(self.port, "/api/status", {"Host": host})
+        self.assertEqual(status, 401)
+        self.assertNotIn(TOKEN.encode(), body)
+        self.assertNotIn(b"page-marker", body)
+        status, body = opened(self.port, "/api/status", {
+            "Host": host, "Authorization": f"Bearer {TOKEN}", "Origin": "https://example.test"})
+        self.assertEqual(status, 403)
+        self.assertEqual(json.loads(body), {"error": "Origin must match the service"})
+        self.assertNotIn(TOKEN.encode(), body)
+        status, body = opened(self.port, "/api/status", {"Host": f"evil.example:{self.port}"})
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body), {"error": "Invalid Host header"})
+        self.assertNotIn(TOKEN.encode(), body)
+
+
+class RemoteBindTest(TestCase):
+    def test_a_non_loopback_bind_serves_the_index_without_the_token(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        dist = directory / "dist"
+        dist.mkdir()
+        (dist / "index.html").write_bytes(INDEX)
+        _url, port = boot(self, dist, TOKEN, bind="0.0.0.0")
+        host = f"0.0.0.0:{port}"
+        status, body = opened(port, "/", {"Host": host})
+        self.assertEqual(status, 200)
+        self.assertEqual(body, INDEX)
+        self.assertNotIn(TOKEN.encode(), body)
+        self.assertNotIn(b"var token = ", body)
+        self.assertNotIn(b"window.fetch", body)
+        status, body = opened(port, "/", {"Host": f"evil.example:{port}"})
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body), {"error": "Invalid Host header"})
+        self.assertNotIn(TOKEN.encode(), body)
+        self.assertNotIn(b"page-marker", body)
+        status, body = opened(port, "/api/status", {"Host": host})
+        self.assertEqual(status, 401)
+        self.assertNotIn(TOKEN.encode(), body)
+        status, body = opened(port, "/api/status", {"Host": host, "Authorization": f"Bearer {TOKEN}"})
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"page-marker", body)
+        self.assertNotIn(TOKEN.encode(), body)
 
 
 class OpenPageTest(TestCase):

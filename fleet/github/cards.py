@@ -76,7 +76,8 @@ class CardWriter:
 def _field_value(field, key, value):
     if key == "text":
         return {"text": value}
-    options = [option["id"] for option in field["options"] if option["name"] == value]
+    options = [option["id"] for option in field["options"] if option["name"].casefold() == value.casefold()]
     if len(options) != 1:
-        raise CardFieldError("Unknown or ambiguous card field option")
+        names = ", ".join(option["name"] for option in field["options"])
+        raise CardFieldError(f"Unknown or ambiguous card field option {value!r}. Valid options: {names}")
     return {"singleSelectOptionId": options[0]}

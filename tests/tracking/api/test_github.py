@@ -98,8 +98,12 @@ class GitHubIntegrationTest(TestCase):
         self.assertEqual(detail["cards"][0]["stage"], {"name": "Coding"})
         self.assertEqual(detail["card_revision"], revision)
         self.assertEqual(self.github.graph_calls[-1], {"ids": ["issue"]})
-        with self.assertRaises(CardFieldError):
+        with self.assertRaises(CardFieldError) as refused:
             writer("card", "stage", "Unknown")
+        self.assertIn("Valid options:", str(refused.exception))
+        self.assertIn("Coding", str(refused.exception))
+        writer("card", "stage", "coding")
+        self.assertEqual(self.github.writes[-1]["value"], {"singleSelectOptionId": "coding"})
         writer("card", "stage", None)
         self.assertEqual(self.github.writes[-1], {"projectId": "board", "itemId": "card", "fieldId": "stage"})
         unconfirmed = CardWriter(self.poller.card_field, lambda *_: Response(200, {}, {"data": {}}))

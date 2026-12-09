@@ -1,0 +1,85 @@
+from fleet.loop.mail.stops import HELD, purposeful
+from fleet.store import StoreError, open_project
+from fleet.store.accounts import AccountsStoreError
+
+SETTLED_KINDS = ("question", "stop", "idle stop", "failed report")
+UNDELIVERABLE = "answered-undeliverable: the asker is gone"
+GONE = "the asker's dispatch has exited with no live lease"
+
+
+def settle_reason(decision, issue, live, closed, waiting, late=False):
+    asked = decision.kind == "question"
+    if late != asked:
+        return None
+    surfaced = decision.forward_id is not None or decision.answer is not None
+    if issue in closed and (surfaced or decision.kind == "question"):
+        return f"ticket #{issue} is closed"
+    if not live and surfaced:
+        return UNDELIVERABLE if decision.answer not in (None, HELD) else GONE
+    if live and decision.kind == "idle stop" and waiting:
+        return f"the worker waits on purpose ({waiting})"
+    return None
+
+
+def _issue_state(tracking, repository, issue, cache):
+    key = (repository, issue)
+    if key not in cache:
+        try:
+            cache[key] = (tracking.issue(repository, issue) or {}).get("state") if tracking is not None else None
+        except Exception:
+            cache[key] = None
+    return cache[key]
+
+
+def _facts(projects, decision, tracking, cache):
+    for project in projects:
+        try:
+            with open_project(project.database) as store:
+                seat = store.asker_seat(decision.sender)
+                if seat is None:
+                    continue
+                issue, live = seat
+                round_row = store.ticket_round(project.repository, issue)
+        except StoreError:
+            continue
+        closed = {issue} if _issue_state(tracking, project.repository, issue, cache) == "closed" else set()
+        blocked = None if round_row is None else round_row.blocked
+        return issue, live, closed, blocked if purposeful(blocked) else None
+    return None
+
+
+def settlements(decisions, projects, tracking, late=False):
+    found, cache = {}, {}
+    for decision in decisions:
+        if decision.kind not in SETTLED_KINDS:
+            continue
+        facts = _facts(projects, decision, tracking, cache)
+        if facts is not None and (reason := settle_reason(decision, *facts, late)):
+            found[decision.message_id] = reason
+    return found
+
+
+def settle(store, log, decisions, reasons):
+    by_id = {decision.message_id: decision for decision in decisions}
+    settled = store.settle_stranded({question: by_id[question].forward_id for question in reasons if question in by_id})
+    for question in settled:
+        log(f"fleet loop: mail {question}: settled: {reasons[question]}")
+    return set(settled)
+
+
+def auto_settle(store, log, projects, tracking, late=False):
+    try:
+        decisions = store.list_decisions()
+        reasons = settlements(decisions, projects, tracking, late)
+        return settle(store, log, decisions, reasons) if reasons else set()
+    except AccountsStoreError as error:
+        log(f"fleet loop: settle failed: {error}")
+        return set()
+
+
+def settle_by_hand(store, message_id, reason, log):
+    decision = next((row for row in store.list_decisions() if row.message_id == message_id), None)
+    if decision is None:
+        return False
+    settle(store, log, [decision], {message_id: f"settled by hand: {reason}"})
+    return True

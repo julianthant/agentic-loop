@@ -26,11 +26,19 @@ class Orca(FakeOrca):
     def __init__(self):
         super().__init__()
         self.hidden = set()
+        self.disconnected = set()
 
     def call(self, *args, timeout=None):
         self.record("call", args=args)
-        return {"terminals": [{"handle": handle, "title": title} for handle, title in self.titles.items()
-                              if handle not in self.hidden]}
+        rows = []
+        for handle, title in self.titles.items():
+            if handle in self.hidden:
+                continue
+            row = {"handle": handle, "title": title}
+            if handle in self.disconnected:
+                row["connected"] = False
+            rows.append(row)
+        return {"terminals": rows}
 
     def close_terminal(self, terminal):
         super().close_terminal(terminal)
@@ -200,6 +208,77 @@ class LoopTabTest(SupervisorCase):
         self.assertIn(("close_terminal", {"terminal": "term_old"}), self.orca.calls)
         self.assertNotIn("term_old", self.orca.titles)
         self.assertEqual(sum(title == "fleet loop" for title in self.orca.titles.values()), 1)
+
+    def test_a_quiet_replacement_opens_one_tab_and_keeps_the_restart_mark(self):
+        checked = self.clock.now
+        self.loop_checked(checked)
+        self.orca.titles["term_loop"] = "fleet loop"
+        self.clock.now += 10
+        exit_at = self.clock.now
+        record_loop_exit(self.accounts, exit_at, "term_loop")
+        with redirect_stderr(io.StringIO()):
+            self.tick(15)
+        self.assertLess(self.clock.now - checked, LOOP_DOWN_AFTER)
+        self.assertEqual(self.calls("open_terminal"), [])
+        self.assertEqual(self.calls("send_text"),
+                         [{"terminal": "term_loop", "text": "fleet loop /checkouts/app"}])
+        writes = []
+        record_check = self.accounts.record_check
+
+        def capture(kind, result):
+            if kind == "loop_tab":
+                writes.append(dict(result))
+            return record_check(kind, result)
+
+        self.accounts.record_check = capture
+        later = io.StringIO()
+        with redirect_stderr(later):
+            self.tick(LOOP_DOWN_AFTER - (self.clock.now - checked) + 1)
+            for _ in range(4):
+                self.tick(10)
+        self.assertNotIn("after that exit", later.getvalue())
+        self.assertEqual(len(self.calls("open_terminal")), 1)
+        self.assertEqual([row.get("restarted_exit") for row in writes], [exit_at, exit_at])
+        self.assertIsNone(writes[0]["terminal"])
+        self.assertEqual(self.accounts.check_state("loop_tab")["result"]["restarted_exit"], exit_at)
+        replacement = self.accounts.check_state("loop_tab")["result"]["terminal"]
+        newer = self.clock.now
+        record_loop_exit(self.accounts, newer, replacement)
+        with redirect_stderr(io.StringIO()):
+            self.tick(10)
+        self.assertEqual(len(self.calls("open_terminal")), 1)
+        self.assertEqual(self.calls("send_text")[-1],
+                         {"terminal": replacement, "text": "fleet loop /checkouts/app"})
+        self.assertEqual(self.accounts.check_state("loop_tab")["result"]["restarted_exit"], newer)
+        self.assertEqual(sum(title == "fleet loop" for title in self.orca.titles.values()), 1)
+
+    def test_a_disconnected_listed_tab_is_replaced_while_the_check_is_fresh(self):
+        started = self.clock.now
+        self.loop_checked(started)
+        self.orca.titles["term_dead"] = "fleet loop"
+        self.orca.disconnected.add("term_dead")
+        record_loop_exit(self.accounts, started, "term_dead")
+        writes = []
+        record_check = self.accounts.record_check
+
+        def capture(kind, result):
+            if kind == "loop_tab":
+                writes.append(dict(result))
+            return record_check(kind, result)
+
+        self.accounts.record_check = capture
+        self.tick(15)
+        self.assertLess(self.clock.now - started, LOOP_DOWN_AFTER)
+        self.assertEqual(self.calls("send_text"), [])
+        self.assertEqual(len(self.calls("open_terminal")), 1)
+        self.assertIn(("close_terminal", {"terminal": "term_dead"}), self.orca.calls)
+        self.assertEqual([row.get("restarted_exit") for row in writes], [started, started])
+        self.assertIsNone(writes[0]["terminal"])
+        self.assertEqual(self.accounts.check_state("loop_tab")["result"]["restarted_exit"], started)
+        self.assertEqual(sum(title == "fleet loop" for title in self.orca.titles.values()), 1)
+        self.tick()
+        self.assertEqual(len(self.calls("open_terminal")), 1)
+        self.assertEqual(self.calls("send_text"), [])
 
 
 class ReleaseWakeTest(SupervisorCase):

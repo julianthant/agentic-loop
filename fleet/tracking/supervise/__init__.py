@@ -36,6 +36,12 @@ def code_change_exit(exit_result, tab_result, loop_result):
     return exited_at
 
 
+def restarted_mark(record, code_exit):
+    if code_exit is not None:
+        return code_exit
+    return (record or {}).get("restarted_exit")
+
+
 def red_runs(runs, branches):
     for branch in branches:
         done = [run for run in runs if run.get("head_branch") == branch and run.get("event") != "pull_request"
@@ -56,7 +62,8 @@ def tab(orca, title, skip=()):
 
 
 def listed(orca, handle):
-    return bool(handle) and any(row.get("handle") == handle for row in _terminals(orca))
+    return bool(handle) and any(row.get("handle") == handle and row.get("connected") is not False
+                                for row in _terminals(orca))
 
 
 def _terminals(orca):
@@ -140,20 +147,20 @@ class Supervisor:
         previous = record.get("terminal")
         if code_exit is not None and self._reuse_exited_loop(exit_result.get("terminal"), now, record, code_exit):
             return
+        mark = restarted_mark(record, code_exit)
         stale = [*record.get("stale", []), *([previous] if previous else [])][-KEEP_STALE:]
         terminal = tab(self.orca, LOOP_TITLE, skip=stale) if record.get("outage") == outage else None
         if terminal == exit_result.get("terminal"):
             terminal = None
         replaced = record.get("close") or (exit_result.get("terminal") if code_exit is not None else None) or previous
         if terminal is None:
-            self.checks.record_check("loop_tab", {"checked_at": now, "outage": outage, "terminal": None,
-                                                  "stale": stale, "close": replaced})
+            self._record_loop_tab(now, outage, None, stale, mark, close=replaced)
             try:
                 terminal = self.orca.open_terminal(worktree=self.worktree, title=LOOP_TITLE, command=self.loop_command)
             except Exception as error:
                 self._note_reload_failure(now, error)
                 raise
-        self._record_loop_tab(now + 0.001, outage, terminal, stale, code_exit)
+        self._record_loop_tab(now + 0.001, outage, terminal, stale, mark)
         if code_exit is not None:
             self._log_restart_gap(now, code_exit)
         self._close_replaced(replaced, terminal)
@@ -165,12 +172,12 @@ class Supervisor:
             self.orca.send_text(terminal, self.loop_command)
         except Exception:
             return False
-        self._record_loop_tab(now, exited_at, terminal, record.get("stale") or [], exited_at)
+        self._record_loop_tab(now, exited_at, terminal, record.get("stale") or [], restarted_mark(record, exited_at))
         self._log_restart_gap(now, exited_at)
         return True
 
-    def _record_loop_tab(self, at, outage, terminal, stale, restarted_exit):
-        body = {"checked_at": at, "outage": outage, "terminal": terminal, "stale": list(stale), "close": None}
+    def _record_loop_tab(self, at, outage, terminal, stale, restarted_exit, close=None):
+        body = {"checked_at": at, "outage": outage, "terminal": terminal, "stale": list(stale), "close": close}
         if restarted_exit is not None:
             body["restarted_exit"] = restarted_exit
         self.checks.record_check("loop_tab", body)

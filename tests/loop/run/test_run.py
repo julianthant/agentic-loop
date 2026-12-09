@@ -48,7 +48,8 @@ class StartTest(LoopCase):
     def test_start_claims_starts_one_titled_worker_and_opens_its_lease(self):
         result = self.check()
         orca = self.orcas["mac"]
-        self.assertEqual([action["state"] for action in result["actions"]], ["started; coders codex 0"])
+        self.assertEqual([action["state"] for action in result["actions"]], ["starting"])
+        self.assertEqual([action["state"] for action in self.started()], ["started; coders codex 0"])
         self.assertEqual(len(orca.workers), 1)
         self.assertEqual(orca.workers[0]["worktree"], "/checkouts/mac-worktrees/task/a")
         self.assertEqual(orca.titles[orca.workers[0]["terminal"]], "#1 coder · gpt-sol")
@@ -130,7 +131,8 @@ class StartTest(LoopCase):
         self.loop.orcas["mac"] = orca
         self.check()
         self.assertEqual((len(orca.workers), self.leases()), (1, []))
-        self.assertEqual(self.check()["actions"][0]["state"], "waiting")
+        self.assertEqual([action["state"] for action in self.check()["actions"]],
+                         ["failed: RuntimeError: crashed after start", "waiting"])
         self.clock.now += 61
         self.check()
         self.assertEqual(len(orca.workers), 1)
@@ -171,7 +173,7 @@ class StartTest(LoopCase):
         self.loop.machine = MACHINE | {"limits": {"acct-mac": {"sessions": 1}}}
         self.tracking.rows = [row(1), row(2, body="Branch: task/b")]
         states = [action["state"] for action in self.check()["actions"]]
-        self.assertEqual(states[0], "started; coders codex 0")
+        self.assertEqual(states[0], "starting")
         self.assertTrue(states[1].startswith("waiting: "))
 
 

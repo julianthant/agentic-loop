@@ -139,6 +139,14 @@ class LoopCase(unittest.TestCase):
         drain_relays()
         return result
 
+    def started(self, **match):
+        for _ in range(4):
+            found = [action for action in self.check()["actions"] if action["kind"] == "start"
+                     and action["state"].startswith("started") and match.items() <= action.items()]
+            if found:
+                return found
+        return found
+
     def leases(self):
         with open_project(self.project.database) as store:
             return store.list_leases()

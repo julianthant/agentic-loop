@@ -91,7 +91,7 @@ time it was taken and the queue in order. A resource removed from `fleet.toml` w
 held or queued stays listed as `retired`: its holder can confirm and release it, its
 queue drains, and no new take is accepted. The roadmap page shows the same list as a
 Custody panel, absent for a project with no resources, and marks a hold older than two
-hours the way it marks a Needs a decision item.
+hours in amber.
 
 ## Loop-routed review
 

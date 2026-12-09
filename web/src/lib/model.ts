@@ -1,5 +1,5 @@
 import type { RunnerReport } from './health.ts'
-import { mergeEvents, type AccountsState, type CustodyResource, type LoopState, type Mail, type Run, type SessionEvent, type Status } from './panels.ts'
+import { mergeEvents, type AccountsState, type CustodyResource, type LoopState, type Run, type SessionEvent, type Status } from './panels.ts'
 export type Ref = { number: number; state: string; repository?: { nameWithOwner: string } }
 export type Session = { host?: string | null; route?: string | null; account?: string | null }
 export type Harness = {
@@ -11,25 +11,21 @@ export type Lease = { role: string; stage: string; restarts: number; escalations
 export type Pull = { number: number; title?: string; html_url?: string; url?: string; draft?: boolean; merged_at?: string | null; state?: string }
 export type Card = { status?: { name: string } | null; stage?: { name: string } | null; step?: { text: string } | null } | null
 export type Round = { state: string; ci_rounds: number; fix_rounds: number; blocked: string | null; asking?: boolean; hold?: 'operator' | 'question' | null; waits_on?: { repository: string; number: number }[]; needs_person?: boolean }
-export type Waiting = { questions: { id: string; text: string | null }[]; question_hold: boolean }
 export type Row = {
   number: number; title: string; state: 'open' | 'closed'; html_url?: string
   milestone: { number: number; title: string } | null
   parent: Ref | null; sub_issues: Ref[]; card: Card; leases: Lease[]; labels?: { name: string }[]
-  type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string; round?: Round | null; waiting?: Waiting | null
+  type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string; round?: Round | null; parked?: string
 }
 export type Milestone = { number: number; title: string; open_issues: number; closed_issues: number; tickets?: { open: number; closed: number } }
-export type TestSlots = {
-  capacity: number; holders: { repository: string; issue: number; taken_at: number }[]
-}
 export type Store = {
   issues: Record<string, Row[]>; milestones: Record<string, Milestone[]>; runs: Record<string, Run[]>
   events: Record<string, SessionEvent[]>; custody: Record<string, CustodyResource[]>; runner: Record<string, RunnerReport>
-  loop: LoopState | null; accounts: AccountsState | null; status: Status | null; decisions: Mail[] | null; testSlots: TestSlots | null
+  loop: LoopState | null; accounts: AccountsState | null; status: Status | null
 }
 export type Ticket = { row: Row; stage: string; step: string | null; lease: { role: string; age: number; restarts: number } | null }
 
-export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, events: {}, custody: {}, runner: {}, loop: null, accounts: null, status: null, decisions: null, testSlots: null }
+export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, events: {}, custody: {}, runner: {}, loop: null, accounts: null, status: null }
 const byNumber = (a: { number: number }, b: { number: number }) => a.number - b.number
 const toList = (data: unknown): Milestone[] => Object.values((data ?? {}) as Record<string, Milestone>).sort(byNumber)
 
@@ -49,8 +45,6 @@ export function apply(store: Store, name: string, repo: string | null, data: unk
   }
   if (name === 'runner' && repo && data) return { ...store, runner: { ...store.runner, [repo]: data as RunnerReport } }
   if (name === 'status' && data) return { ...store, status: data as Status }
-  if (name === 'test-slots' && data) return { ...store, testSlots: data as TestSlots }
-  if (name === 'decisions' && Array.isArray(data)) return { ...store, decisions: data as Mail[] }
   if (name === 'card' && repo && store.issues[repo]) {
     const rows = store.issues[repo].map((row) => (row.number === number ? { ...row, card: data as Card } : row))
     return { ...store, issues: { ...store.issues, [repo]: rows } }
@@ -69,7 +63,6 @@ export const awaitsOperator = (row: Row) => {
   return row.round ? !!row.round.asking || (card && row.round.hold !== 'question') : card
 }
 export const remaining = (rows: Row[]) => rows.filter(isOpen).length
-export const strays = (rows: Row[]) => rows.filter((row) => isOpen(row) && (!row.card || !row.milestone))
 
 export function ticketOf(row: Row, now: number): Ticket {
   const lease = [...row.leases].sort((a, b) => b.updated_at - a.updated_at)[0]

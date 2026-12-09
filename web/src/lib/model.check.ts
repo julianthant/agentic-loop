@@ -1,13 +1,9 @@
 import assert from 'node:assert/strict'
-import { custodyLines, HOLD_LIMIT, eventLine, mergeEvents, loopMeta, loopNotes, ago, byAgent, decisions, thresholds, loopHealth, mailDecisions, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
-import { apply, emptyStore, remaining, stageOf, strays, ticketOf, type Row } from './model.ts'
+import { custodyLines, HOLD_LIMIT, eventLine, mergeEvents, loopMeta, loopNotes, ago, byAgent, thresholds, loopHealth, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
+import { apply, emptyStore, remaining, stageOf, ticketOf, type Row } from './model.ts'
 import './roadmap.check.ts'
 import './health.check.ts'
-
-const slots = { capacity: 2, holders: [{ repository: 'team/project', issue: 7, taken_at: 50 }] }
-const withSlots = apply(emptyStore, 'test-slots', null, slots)
-assert.deepEqual(withSlots.testSlots, slots)
-assert.deepEqual(apply(withSlots, 'test-slots', null, { capacity: 2, holders: [] }).testSlots, { capacity: 2, holders: [] })
+import './page.check.ts'
 
 const card = { stage: { name: 'Coding' }, step: { text: 'Writing tests' } }
 const R = (number: number, o: Partial<Row> = {}): Row => ({
@@ -19,8 +15,6 @@ const rows = [R(10, { sub_issues: [{ number: 11, state: 'open' }] }), R(11)]
 
 const mixed = [R(1), R(2, { card: null }), R(3, { milestone: null }), R(4, { state: 'closed', card: null })]
 assert.equal(remaining(mixed), 3)
-assert.deepEqual(strays(mixed).map((r) => r.number), [2, 3])
-assert.deepEqual(strays([R(1), R(2, { state: 'closed', milestone: null })]), [])
 assert.equal(stageOf(R(5, { card: null })), 'No card')
 assert.equal(stageOf(R(5, { card: { status: { name: 'Todo' } } })), 'Todo')
 assert.equal(stageOf(R(5, { card: { status: { name: 'Todo' } }, labels: [{ name: 'later' }] })), 'Held')
@@ -65,17 +59,6 @@ assert.deepEqual(redRuns(runs, info).map((r) => r.branch), ['staging'])
 assert.deepEqual(redRuns([...runs, run(7, 'staging', 'success', '2026-01-06T00:00:00Z')], info), [])
 assert.deepEqual(redRuns(runs, undefined), [])
 
-const ask = R(8, { card: { stage: { name: 'Needs you' }, step: { text: 'Pick a route' } } })
-assert.deepEqual(decisions([R(7), ask, { ...ask, number: 9, state: 'closed' }]).map((d) => [d.row.number, d.step]), [[8, 'Operator hold']])
-const flag = { repository: 'team/project', issue: 7, tier: 'normal', condition: 'fix', reason: 'stuck: 3 FIX rounds' }
-assert.deepEqual(decisions([R(7), ask], [flag]).map((d) => [d.row.number, d.step]), [[7, flag.reason], [8, 'Operator hold']])
-
-const mail = { message_id: 'm1', kind: 'question', sender: 'ctx_1', subject: '#7: which table?', body: 'b', received_at: 5, forward_id: 'f1', answer: null }
-const withMail = apply(emptyStore, 'decisions', null, [mail, { ...mail, message_id: 'm2', answer: 'Yes' }])
-assert.deepEqual(mailDecisions(withMail.decisions).map((m) => [m.message_id, m.subject]), [['m1', '#7: which table?']])
-assert.deepEqual(apply(withMail, 'decisions', null, []).decisions, [])
-assert.equal(apply(withMail, 'decisions', null, null).decisions, withMail.decisions, 'a failed read keeps the last list')
-assert.deepEqual(mailDecisions(emptyStore.decisions), [])
 console.log('model ok')
 
 const moving = { repository: 'o/r', issue: 7, role: 'coder', kind: 'move', account: 'plus', state: 'resting: plus: one session at 5-hour 87% >= 85%; no route' }

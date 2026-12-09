@@ -1,21 +1,20 @@
-// Shared pieces: the state mark, legend, status bar, panel frame and the popover and tabs primitives.
-import { Check, Minus, X } from 'lucide-react'
+import { Check, Clock, Minus, X } from 'lucide-react'
 import { Popover as P, Tabs as T } from 'radix-ui'
 import type { ReactNode } from 'react'
 import { KIND_LABEL, KINDS, type Kind, type Tally } from '../lib/roadmap.ts'
 
 export const cn = (...names: (string | false | null | undefined)[]) => names.filter(Boolean).join(' ')
 
-// One ticket's state. Shape carries it as well as colour: solid = in progress, "!" = needs you,
-// x = blocked, dash on a dashed box = held, hollow = available, check = done.
 export function Mark({ kind, className }: { kind: Kind | 'done'; className?: string }) {
   return (
     <span aria-hidden className={cn('inline-grid size-4 shrink-0 place-items-center rounded-[4px] border-[1.5px] text-xs leading-none font-extrabold',
       kind === 'run' && 'border-run bg-run', kind === 'you' && 'border-you bg-you text-[#1a1205]', kind === 'blk' && 'border-blk bg-blk-bg text-blk',
       kind === 'held' && 'border-dashed border-faint text-muted-foreground', kind === 'ready' && 'border-faint',
+      kind === 'wait' && 'border-faint text-muted-foreground',
       kind === 'done' && 'border-done bg-done-bg text-done', className)}>
       {kind === 'you' && '!'}
       {kind === 'blk' && <X className="size-3" strokeWidth={3} />}
+      {kind === 'wait' && <Clock className="size-2.5" strokeWidth={3} />}
       {kind === 'held' && <Minus className="size-3" strokeWidth={3} />}
       {kind === 'done' && <Check className="size-3" strokeWidth={3} />}
     </span>
@@ -31,7 +30,6 @@ export function Legend({ className }: { className?: string }) {
   )
 }
 
-// A count of closed tickets: the number and a drawn check, in the done colour.
 export function Closed({ n, label }: { n: number; label?: string }) {
   return <span aria-label={label} className="inline-flex items-center gap-0.5 text-xs font-semibold text-done">{n}<Check aria-hidden className="size-3.5" strokeWidth={2.5} /></span>
 }
@@ -40,16 +38,15 @@ export function StatusBadge({ kind }: { kind: Kind | 'done' }) {
   return (
     <span className={cn('inline-flex h-6 items-center gap-1.5 rounded-md px-2 text-xs font-semibold',
       kind === 'run' && 'bg-run-bg text-run', kind === 'you' && 'bg-you-bg text-you', kind === 'blk' && 'bg-blk-bg text-blk',
-      (kind === 'ready' || kind === 'held') && 'bg-accent text-muted-foreground', kind === 'done' && 'bg-done-bg text-done')}>
+      (kind === 'ready' || kind === 'held' || kind === 'wait') && 'bg-accent text-muted-foreground', kind === 'done' && 'bg-done-bg text-done')}>
       <Mark kind={kind} className="size-3.5" />{kind === 'done' ? 'Done' : KIND_LABEL[kind]}
     </span>
   )
 }
 
-// Stacked bar of closed and open work by state, with a marked count for each part below it.
 export function StatusBar({ t, closed }: { t: Tally; closed: number }) {
   const seg: [Kind | 'done', number, string][] = [['done', closed, 'bg-done'], ['run', t.run, 'bg-run'], ['you', t.you, 'bg-you'],
-    ['blk', t.blk, 'bg-blk'], ['ready', t.ready, 'bg-faint/70'], ['held', t.held, 'bg-faint/35']]
+    ['blk', t.blk, 'bg-blk'], ['wait', t.wait, 'bg-faint/50'], ['ready', t.ready, 'bg-faint/70'], ['held', t.held, 'bg-faint/35']]
   const parts = seg.filter(([, n]) => n > 0)
   return (
     <div className="grid gap-2">
@@ -92,7 +89,6 @@ export function Empty({ children }: { children: ReactNode }) {
   return <p className="py-1.5 text-[13px] text-muted-foreground">{children}</p>
 }
 
-// A trigger that opens details in a popover; the trigger keeps its own accessible name.
 export function Pop({ trigger, children, side }: { trigger: ReactNode; children: ReactNode; side?: 'left' | 'bottom' }) {
   return (
     <P.Root>
@@ -123,7 +119,6 @@ export function Tabs({ tabs }: { tabs: { value: string; label: string; content: 
   )
 }
 
-// A small switch between views inside one card.
 export function Views({ label, views }: { label: string; views: { value: string; label: string; content: ReactNode }[] }) {
   return (
     <T.Root defaultValue={views[0].value} className="grid gap-2">

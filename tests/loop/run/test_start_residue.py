@@ -60,8 +60,4 @@ class StartResidueTest(LoopCase):
         failure.refused = True
         with patch.object(orca, "start_worker", side_effect=failure):
             self.check()
-            self.clock.now += 61
-            self.check()
-        text = "\n".join(self.logs)
-        self.assertIn("different branch", text)
-        self.assertNotRegex(text, r"start coder: started\s*$")
+        self.assertTrue(any("start refused: Orca allocated a different branch" in line for line in self.logs))

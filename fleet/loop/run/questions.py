@@ -65,13 +65,11 @@ def answer_leases(projects, log, question, sender, answer):
 
 
 def close_stop_question(projects, log, question, sender):
-    plain = sender.removeprefix("dispatch:")
-
     def work(store):
-        matches = [lease for lease in store.list_leases()
-                   if plain in (lease.session.dispatch, lease.session.terminal)]
-        if any(question in store.question_ids(lease)[1] for lease in matches):
+        if any(question in store.question_ids(lease)[1] for lease in store.list_leases()):
             store.question_delivered(question, sender)
+        else:
+            store.drop_question(question)
         return True
 
     _results, failed = _each_project(projects, log, work)
@@ -97,7 +95,7 @@ def _project_mail(orca, store, log, project, only=None, confirmed=False, settle=
                       retired=retired, confirmed=confirmed, view=view)
 
 
-def _general_mail(orca, store, log, view=None):
+def _general_mail(orca, store, log, projects, view=None):
     try:
         lease_free = store.lease_free_aliases()
     except AccountsStoreError as error:
@@ -113,7 +111,7 @@ def _general_mail(orca, store, log, view=None):
 
     return check_mail(orca, store, log, intake=False, canonical=unowned,
                       accepts=lambda asker: asker is not False, relay=partial(relay_each, str(store.path)),
-                      view=view)
+                      closed=partial(close_stop_question, projects, log), view=view)
 
 
 def _route_projects(orca, store, log, projects, confirmed=False, view=None):
@@ -121,7 +119,7 @@ def _route_projects(orca, store, log, projects, confirmed=False, view=None):
         return _project_mail(orca, store, log, project, confirmed=confirmed, view=view) == set()
 
     works = {project.repository: partial(project_mail, project) for project in projects}
-    works[None] = lambda: _general_mail(orca, store, log, view) == set()
+    works[None] = lambda: _general_mail(orca, store, log, projects, view) == set()
     return start_relays((str(store.path), "routing", uuid4()), works)
 
 

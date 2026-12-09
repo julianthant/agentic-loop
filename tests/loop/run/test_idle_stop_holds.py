@@ -1,3 +1,4 @@
+from dataclasses import replace
 from unittest.mock import patch
 
 from fleet.loop.mail.registration import register
@@ -11,6 +12,11 @@ class HeldStopQuestionTest(IdleStopCase):
     def questions(self, lease):
         with open_project(self.project.database) as store:
             return store.question_ids(lease)
+
+    def filed(self, issue):
+        with open_project(self.project.database) as store:
+            return {row["id"] for row in store._connection.execute(
+                "SELECT id FROM questions WHERE issue = ? AND answer IS NULL", (issue,))}
 
     def unforwarded(self, message_id):
         decision = self.decision(message_id)
@@ -88,3 +94,42 @@ class HeldStopQuestionTest(IdleStopCase):
         current = next(item for item in self.leases() if item.issue == lease.issue)
         self.assertEqual(self.admission(current), "ran")
         self.assertEqual(self.questions(current), (set(), set()))
+
+    def test_a_replaced_dispatch_hold_clears_the_successor_and_admission_runs(self):
+        former = self.live(4, step="Editing the mail filter")
+        successor = replace(former.session, dispatch="ctx_next_4", terminal="term_next_4")
+        with open_project(self.project.database) as store:
+            store.replace_session(former.issue, "coder", successor, previously=former.session, log="handed_off")
+        current = next(item for item in self.leases() if item.issue == former.issue)
+        self.assertEqual((current.session.dispatch, current.session.terminal), ("ctx_next_4", "term_next_4"))
+        self.orca.titles[successor.terminal] = "coder"
+        self.quiet_orchestrator()
+        self.poll(notice("prior-a", former), notice("prior-b", former))
+        self.assertEqual(self.sends(), [])
+        self.unforwarded("prior-a")
+        self.unforwarded("prior-b")
+        self.assertEqual(self.filed(former.issue), {"prior-a", "prior-b"})
+        register(self.accounts, "term_operator")
+        self.poll()
+        self.assertEqual(len(self.sends()), 1)
+        rows = [self.decision(message_id) for message_id in ("prior-a", "prior-b")]
+        forwarded = [item for item in rows if item.forward_id]
+        held = [item for item in rows if item.answer == "held"]
+        self.assertEqual(len(forwarded), 1)
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0].kind, "idle stop")
+        self.assertIsNone(held[0].forward_id)
+        self.assertEqual(self.filed(former.issue), {forwarded[0].message_id})
+        current = next(item for item in self.leases() if item.issue == former.issue)
+        self.assertNotIn(held[0].message_id, self.questions(current)[1])
+        self.poll({"id": "ans-prior", "type": "status", "thread_id": forwarded[0].forward_id, "body": "continue",
+                   "from_handle": "term_operator"})
+        reply = next(fields for name, fields in self.orca.calls if name == "reply")
+        self.assertEqual(reply["message_id"], forwarded[0].message_id)
+        self.assertTrue(reply["body"].endswith("\n\ncontinue"))
+        self.assertFalse(self.stored(forwarded[0].message_id))
+        self.assertEqual(len(self.sends()), 1)
+        current = next(item for item in self.leases() if item.issue == former.issue)
+        self.assertEqual(self.filed(former.issue), set())
+        self.assertEqual(self.questions(current), (set(), set()))
+        self.assertEqual(self.admission(current), "ran")

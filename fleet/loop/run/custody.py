@@ -10,6 +10,7 @@ from fleet.orca.launch import absent, launched, stopped
 from fleet.orca.profile import claude_account
 from fleet.orca.worker_environment import lease_environment, publish_environment, read_published
 from fleet.store import LeaseSession, StoreError, displaced_workers, events, open_project, seats
+from fleet.store.accounts import AccountsStoreError
 
 GONE = {"dispatch_not_found", "dispatch_inactive"}
 
@@ -137,7 +138,7 @@ def recovered_session(loop, project, state, orca, request, issued, saved, found)
     from fleet.loop.run.actions import MANAGED_LEASE_ROUTES
     from fleet.loop.run.briefs import round_brief
     from fleet.loop.run.conflicts import brief_outstanding, holds_dispatch, receipt_account
-    from fleet.loop.run.inputs import read_ticket
+    from fleet.loop.run.inputs import TrackingError, read_ticket
 
     worktree = state.worktree or saved.get("created_worktree")
     loop.accounts.reservations(seats.note_dispatch, worker_start_key(issued), found["dispatch"],
@@ -156,7 +157,7 @@ def recovered_session(loop, project, state, orca, request, issued, saved, found)
         return "unresolved", None
     try:
         held = holds_dispatch(read_published(orca, loop.accounts, session.terminal, remote=remote), session.dispatch)
-    except Exception:
+    except (OrcaError, OSError, ValueError, AccountsStoreError):
         return "unresolved", None
     outstanding = brief_outstanding(loop.accounts.check_state(f"worker_brief:{session.terminal}")["result"],
                                     session.dispatch)
@@ -173,7 +174,7 @@ def recovered_session(loop, project, state, orca, request, issued, saved, found)
                 publish_environment(orca, loop.accounts, session, values, run=run)
             orca.send_text(session.terminal, brief)
             note_brief(loop.accounts, session.terminal, session.dispatch, sent=True)
-        except Exception:
+        except (OrcaError, OSError, ValueError, StoreError, AccountsStoreError, TrackingError):
             return "unresolved", None
     with open_project(project.database, accounts=loop.machine["accounts"]) as store:
         owned = store.open_round_lease(state, session, base=saved.get("base"),

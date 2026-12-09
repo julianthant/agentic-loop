@@ -26,10 +26,9 @@ class RecoveredLaunchTest(LandingCase):
     def lose(self, plant):
         seen = {}
 
-        def stop(*, before_start, request, operation=None, **_fields):
+        def stop(*, before_start, request, brief, operation=None, **_fields):
             before_start()
-            seen["request"] = request
-            seen["operation"] = operation
+            seen.update(request=request, operation=operation, brief=brief)
             plant(request, operation)
             raise RuntimeError("lost the launch response")
 
@@ -63,7 +62,7 @@ class RecoveredLaunchTest(LandingCase):
     def test_a_goal_first_stop_before_submission_launches_nothing_when_the_pull_request_closes(self):
         self.assert_goal_first_stays_reserved(lambda _request, _operation: None)
 
-    def test_a_lost_goal_first_acceptance_binds_the_run_before_the_brief(self):
+    def test_a_lost_goal_first_acceptance_stays_reserved_when_the_pull_request_closes(self):
         def plant(_request, operation):
             self.orcas["mac"].launch_receipts[operation] = {
                 "accountId": "acct-mac",
@@ -72,7 +71,6 @@ class RecoveredLaunchTest(LandingCase):
             }
 
         self.assert_goal_first_stays_reserved(plant)
-        self.assertFalse(any(name == "launch_receipt" for name, _ in self.orcas["mac"].calls))
 
     def brief_after_binding(self):
         seen = []
@@ -126,11 +124,12 @@ class RecoveredLaunchTest(LandingCase):
 
         self.loop.local_host = "other"
         self.loop.machine = {**self.loop.machine, "accounts": {**self.loop.machine["accounts"], "local_host": "other"}}
-        self.orcas["mac"].terminal_replies.append((0, self.progress.read_text(encoding="utf-8")))
+        self.orcas["mac"].terminal_replies.append((0, "progress at launch"))
         seen = self.lose(plant)
+        self.assertIn("Progress from the previous round:\nprogress at launch", seen["brief"])
         self.assertFalse(any(name == "bind_worker_environment" for name, _ in self.orcas["mac"].calls))
-        self.orcas["mac"].terminal_replies.append((0, self.progress.read_text(encoding="utf-8")))
-        self.orcas["mac"].terminal_replies.insert(0, (0, ""))
+        before = len(self.orcas["mac"].calls)
+        self.orcas["mac"].terminal_replies[:] = [(0, ""), (0, "progress at recovery")]
         self.pr["baseRefName"] = "wrong-base"
         self.check()
         self.check()
@@ -148,10 +147,11 @@ class RecoveredLaunchTest(LandingCase):
                 "FLEET_DISPATCH_ID": "ctx_recovered",
             },
         }])
-        names = [name for name, _ in self.orcas["mac"].calls]
+        names = [name for name, _ in self.orcas["mac"].calls[before:]]
         self.assertLess(names.index("terminal_output"), names.index("bind_worker_environment"))
         self.assertLess(names.index("bind_worker_environment"), names.index("send_text"))
-        shown = next(fields["argv"] for name, fields in self.orcas["mac"].calls if name == "terminal_output")
+        shown = next(fields["argv"] for name, fields in self.orcas["mac"].calls[before:] if name == "terminal_output")
+        self.assertIn("progress at recovery", str(self.orcas["mac"].calls[before + names.index("send_text")]))
         self.assertEqual(shown[:4], ["fleet", "lease", "show", "term_recovered"])
 
     def test_a_lost_local_acceptance_stores_the_binding_before_the_brief(self):

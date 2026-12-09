@@ -302,7 +302,7 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
     remote = seat.host != machine["accounts"].get("local_host", "local")
     describe = partial(worker_brief, project, info, restarted=resumed or action.kind == "restart", answers=answers)
     if round_state:
-        brief = round_brief(orca, project, info, round_state, remote=remote, read_remote_progress=False)
+        brief = round_brief(orca, project, info, round_state, remote=remote)
     elif remote and workspace:
         def brief(worktree):
             return describe(remote_worktree=worktree)

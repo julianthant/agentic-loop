@@ -252,7 +252,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         if pull["headRefOid"] != observed or pull["autoMergeRequest"]:
             return
     state = update_gate(store, state, row, info.gate)
-    title, body = landing_metadata(loop, project, state, pull, info.title)
+    title, body = landing_metadata(loop, project, state, pull)
     changed = pull and (pull["title"], pull["body"]) != (title, body)
     write = pull is None or changed or not metadata.recorded(state.landing_write, pull)
     if pull and (write or state.blocked or observed != state.head_sha):
@@ -368,16 +368,15 @@ def latest_landing_run(tracking, state, workflow):
     return rounds.latest_run(tracking.commit_runs(state.repository, state.head_sha).values(), state, workflow)
 
 
-def landing_metadata(loop, project, state, pull, issue_title):
-    title = pull["title"] if pull else issue_title
+def landing_metadata(loop, project, state, pull):
     if pull and rounds.admitted_failure(state):
-        body = pull["body"].strip()
+        title, body = pull["title"], pull["body"].strip()
     else:
         path = progress_path(project.root, state.issue).with_name("pr-body.md")
-        body = pull_body(loop, project, state, path).strip()
-        first, _, rest = body.partition("\n")
-        if first.startswith("Title: ") and first[7:].strip():
-            title, body = first[7:].strip(), rest.strip()
+        first, _, rest = pull_body(loop, project, state, path).strip().partition("\n")
+        title, body = first.removeprefix("Title: ").strip(), rest.strip()
+        if not first.startswith("Title: ") or not title:
+            raise LandingWait("the landing pr-body.md has no Title: first line")
     closing = f"Closes #{state.issue}"
     if not re.search(rf"(?m)^{closing}[ \t]*\r?$", body):
         body = f"{closing}\n\n{body}".rstrip()

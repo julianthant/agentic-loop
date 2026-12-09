@@ -1,4 +1,4 @@
-from fleet.loop.mail.stops import purposeful
+from fleet.loop.mail.stops import HELD, purposeful
 from fleet.store import StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
 
@@ -15,7 +15,7 @@ def settle_reason(decision, issue, live, closed, waiting, late=False):
     if issue in closed and (surfaced or decision.kind == "question"):
         return f"ticket #{issue} is closed"
     if not live and surfaced:
-        return UNDELIVERABLE if decision.answer is not None else GONE
+        return UNDELIVERABLE if decision.answer not in (None, HELD) else GONE
     if decision.kind == "idle stop" and waiting:
         return f"the worker waits on purpose ({waiting})"
     return None

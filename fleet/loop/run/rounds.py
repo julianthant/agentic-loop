@@ -66,6 +66,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
         if held and not (issue in recoverable and not held_or_nonwork(ticket, frozenset({issue}))):
             continue
         if state.blocked and issue in coding:
+            flags.extend(stale_wait(state, evidence, ticket, True))
             continue
         if issue in leased and not state.blocked:
             dead = dead_reviewer(state, [lease for lease in leases if lease.issue == issue], now, issue in answered)
@@ -83,10 +84,8 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                           if evidence[repo, number] not in ("open", "closed")]
             if unresolved:
                 reason += " (unresolved: " + ", ".join(unresolved) + ")"
-            elif ticket.open_blockers or any(evidence.get(ref) != "closed" for ref in refs):
-                continue
-            elif issue in leased:
-                flags.append(stale_wait(state, refs))
+            elif ticket.open_blockers or any(evidence.get(ref) != "closed" for ref in refs) or issue in leased:
+                flags.extend(stale_wait(state, evidence, ticket, issue in leased))
                 continue
             elif state.resume_rounds >= ROUND_LIMIT:
                 reason = f"stuck after {state.resume_rounds} dependency resumes: {reason}"

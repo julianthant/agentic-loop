@@ -39,7 +39,10 @@ def blockers(state):
     return frozenset()
 
 
-def stale_wait(state, refs):
+def stale_wait(state, evidence, ticket, leased):
+    refs = blockers(state)
+    if not (leased and refs) or ticket.open_blockers or any(evidence.get(ref) != "closed" for ref in refs):
+        return []
     closed = ", ".join(f"{repository}#{number}" for repository, number in sorted(refs))
-    return {"repository": state.repository, "issue": state.issue, "tier": state.tier, "at": state.updated_at,
-            "condition": "stale-wait", "reason": f"the round waits on {closed}, which has closed"}
+    return [{"repository": state.repository, "issue": state.issue, "tier": state.tier, "at": state.updated_at,
+             "condition": "stale-wait", "reason": f"the round waits on {closed}, which has closed"}]

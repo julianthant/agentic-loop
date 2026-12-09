@@ -15,8 +15,9 @@ from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
 from fleet.loop.run.briefs import goal_first_brief, round_brief, worker_brief
-from fleet.loop.run.custody import (note_worker_refusal, reject_account, replacement_lock, retire_restart_collision,
-                                    saved_intent, stop_reserved_worker, worker_request, worker_start_key)
+from fleet.loop.run.custody import (note_brief, note_worker_refusal, reject_account, replacement_lock,
+                                    retire_restart_collision, saved_intent, stop_reserved_worker, worker_request,
+                                    worker_start_key)
 from fleet.loop.run.harness import account_key, switch_reason as switch_reason
 from fleet.loop.run.questions import cancel_replacement
 from fleet.orca.adapter import OrcaError
@@ -143,6 +144,7 @@ def _launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, ti
         if session is not None:
             if environment is not None:
                 values = environment() if callable(environment) else environment
+                note_brief(accounts, session.terminal, session.dispatch, sent=True)
                 publish_environment(orca, accounts, session, values, run=run if launched(session.dispatch) else None)
             return session, base
     cancel_replacement(occupant and occupant[0], request, machine["accounts"])

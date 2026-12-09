@@ -375,9 +375,8 @@ class RecoveredLaunchTest(LandingCase):
         self.orcas["mac"].terminal_replies[:] = [(0, '{"values":{"FLEET_DISPATCH_ID":"ctx_paired"}}')] * 4
         self.pr = None
         self.check()
-        session = self.leases()[0].session
+        session, names = self.leases()[0].session, [name for name, _ in self.orcas["mac"].calls]
         self.assertEqual((session.dispatch, session.terminal), ("ctx_paired", "term_paired"))
-        names = [name for name, _ in self.orcas["mac"].calls]
         self.assertEqual((names.count("send_text"), "bind_worker_environment" in names), (1, False))
 
     def test_a_failed_brief_is_sent_on_the_next_pass_without_leaving_a_lease(self):

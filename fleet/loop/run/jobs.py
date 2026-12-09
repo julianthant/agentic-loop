@@ -24,6 +24,7 @@ class Jobs:
                 return False
             job["running"] = True
             thread = Thread(target=self._run, args=(key, work, report, retry), daemon=True)
+            job["thread"] = thread
             self._threads = [alive for alive in self._threads if alive.is_alive()] + [thread]
         thread.start()
         return True
@@ -54,6 +55,13 @@ class Jobs:
         with self._lock:
             threads = list(self._threads)
         for thread in threads:
+            thread.join(timeout)
+
+    def join(self, key, timeout):
+        with self._lock:
+            job = self._jobs.get(key)
+            thread = job.get("thread") if job else None
+        if thread is not None:
             thread.join(timeout)
 
     def _run(self, key, work, report, retry):

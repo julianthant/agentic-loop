@@ -34,6 +34,7 @@ from fleet.store.questions import release_fence
 
 INTERVAL = 60
 POLL = 1
+MAIL_JOIN = 5
 __all__ = ["INTERVAL", "Loop", "Project"]
 class Loop:
     def __init__(self, projects, tracking, orcas, accounts, machine, *, run, paused=False, clock=time, jobs=None, log=print,
@@ -112,7 +113,8 @@ class Loop:
         self._waiting, self._answered, self._linked = set(waiting_sessions(self.accounts.path, self.log)), {}, {}
         self._reviewer_answers = {}
         if self.local_host in self.orcas:
-            self.jobs.submit(("mail",), mail_job(self.orcas[self.local_host], self.accounts.path, self.log, self.projects))
+            self.jobs.submit(("mail",), mail_job(self.orcas[self.local_host], self.accounts.path, self.log,
+                                                  self.projects, self.tracking))
         self.jobs.submit(("late answers",), partial(relay_late_answers, self.projects, self.orcas, self.log, self.accounts.path))
         records = self.jobs.take_results()
         project_leases, move_requests = {}, set()
@@ -175,6 +177,7 @@ class Loop:
         accounts = configured_usage(self.accounts, self.machine, now=now)
         decisions = list(model_drift(self._live, now))
         decisions.extend(restart_mail_flags(self.accounts.path, self._live))
+        self.jobs.join(("mail",), MAIL_JOIN)
         for project, rows in prepared:
             work, flags = self._check_project(project, rows, project_leases[project.repository], seats, accounts,
                                                  switching[project.repository], moves, last_calls, now, snapshots)
@@ -285,7 +288,8 @@ class Loop:
 
     def _admit(self, project, lease, work, *, recovery=False, carry_answers=True):
         return admit(self.orcas.get(self.local_host), self.accounts.path, self.log, self.projects, project, lease, work,
-                     accounts=self.machine["accounts"], recovery=recovery, carry_answers=carry_answers, clock=self.clock)
+                     accounts=self.machine["accounts"], recovery=recovery, carry_answers=carry_answers,
+                     clock=self.clock, tracking=self.tracking)
 
     def _project(self, lease):
         return next(project for project in self.projects if project.repository == lease.repository)

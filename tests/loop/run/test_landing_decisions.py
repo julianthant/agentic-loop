@@ -117,3 +117,27 @@ class LandingDecisionTest(LandingCase):
             self.clock.now += 16 * 60 + 30
             decisions = self.check()["decisions"]
         self.assertEqual([(row["issue"], row["reason"]) for row in decisions], [(1, "push has not advanced for 16 min")])
+
+    def test_the_title_first_line_is_written_and_left_out_of_the_body(self):
+        self.body.write_text("Title: Area: real title\n\n## Summary\nAfter.\n", encoding="utf-8")
+        self.approve()
+        self.assertEqual(self.pr["title"], "Area: real title")
+        self.assertEqual(self.pr["body"], "Closes #1\n\n## Summary\nAfter.")
+
+    def assert_untitled_waits(self, text):
+        self.body.write_text(text, encoding="utf-8")
+        self.review_push()
+        self.check()
+        self.writes.clear()
+        self.assert_wait("the landing pr-body.md has no Title: first line", "landing")
+        self.assertEqual(self.writes, [])
+        self.assertIsNone(self.pr)
+
+    def test_a_heading_is_not_a_title(self):
+        self.assert_untitled_waits("# Area: real title\n\nAfter.\n")
+
+    def test_a_title_line_below_the_first_line_waits(self):
+        self.assert_untitled_waits("Intro.\nTitle: Area: real title\n")
+
+    def test_an_empty_title_line_waits(self):
+        self.assert_untitled_waits("Title: \n\nAfter.\n")

@@ -371,16 +371,15 @@ from the API.
 - Header: **Check loop** (it names the loop only when the loop is down or paused), **Usage**
   (the reading the last pick used, with its Orca age), the countdown to the next GitHub read and whether the stream
   is live; below it, counts of tickets in flight, needing you,
-  blocked, available and held, total tickets and tickets remaining (across all milestones), open issues and strays.
+  blocked, available and held, total tickets and tickets remaining (across all milestones) and open issues.
 - **Who** column: the newest lease on two lines, role and short model on top, then account, host,
   lease age, coder restarts and escalations. The full route is the tooltip and an age past 10 minutes turns amber.
-- **Strays**: open issues with no card or no milestone, which the loop cannot see.
 - Red staging or production CI until a green run follows.
 - Accounts over their `one_session` usage threshold, from the last loop check, with each session
   being moved off them and whether it is moving or resting until a seat frees.
 - **Now**: tickets with work on them by milestone, with the Code → Task CI → Review → Merge track
   built from the card stage, the lease and the linked PR, the step, and the lease's role, route,
-  account (the machine config's key), host, age and restarts.
+  account (the machine config's key), host, age and restarts. A collapsed **Waiting** section ends the list with one line per parked round.
 - **Roadmap**: Features × waves. A wave is one more than the longest `blocked_by` chain of tickets
   in front of a ticket; open tickets without a Feature share the last row, and Features whose open
   tickets are all held fold behind a button. Each square and Feature opens its details. A dropdown
@@ -390,8 +389,9 @@ from the API.
   and **Features** groups them under their Feature. Below: blockers that sit in other milestones.
 
 States: Needs you, In progress (a lease or an In Progress card), Held (a Todo ticket labelled
-`later`), Blocked (an open `blocked_by`) and Available. Each has its own mark shape and colour: done
-green, in progress blue, Needs you amber, Blocked and failed steps red; Held and Available stay
+`later`), Blocked (an open `blocked_by` or a blocked round), Waiting (a round with no lease whose
+`waits_on` names an open issue, that has `needs_person`, or that is queued for custody) and Available. Each has its own mark shape and colour: done
+green, in progress blue, Needs you amber, Blocked and failed steps red; Waiting, Held and Available stay
 gray. The rest of the page is graphite.
 Below 1024px the page splits into Now, Roadmap and Milestones tabs.
 

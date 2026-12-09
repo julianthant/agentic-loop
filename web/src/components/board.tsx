@@ -26,8 +26,26 @@ const Title = ({ m, row }: { m: Model; row: Row }) => {
   )
 }
 
+function Waiting({ m }: { m: Model }) {
+  if (!m.waiting.length) return null
+  return (
+    <details className="mt-4 border-t pt-3 text-[13px] text-muted-foreground">
+      <summary className="cursor-pointer rounded-md py-1 font-semibold hover:text-foreground">Waiting · {m.waiting.length}</summary>
+      <ul>{m.waiting.map((row) => (
+        <li key={row.number} className="min-w-0 border-b py-2 last:border-b-0">
+          <IssueLink row={row} className="block truncate font-medium">#{row.number} {row.title}</IssueLink>
+          <p className="truncate text-xs" title={row.parked}>{row.parked}</p>
+        </li>
+      ))}</ul>
+    </details>
+  )
+}
+
 export function NowTable({ m }: { m: Model }) {
-  if (!m.sections.length) return <Empty>No ticket has work on it right now.</Empty>
+  return <>{m.sections.length ? <Active m={m} /> : <Empty>No ticket has work on it right now.</Empty>}<Waiting m={m} /></>
+}
+
+function Active({ m }: { m: Model }) {
   const head = (s: Model['sections'][number]) => <><span className="font-semibold">{s.name}</span> <span className="text-xs font-normal text-muted-foreground">· {s.rows.length}</span></>
   return (
     <>

@@ -1,11 +1,10 @@
-import { isMerged, isOpen, type Row } from './model.ts'
+import { awaitsOperator, isMerged, isOpen, type Row } from './model.ts'
 
 export type LoopAction = { repository: string; issue: number; role: string; kind: string; state: string; tier?: string; account?: string }
 export type OverThreshold = { agent: string; account: string; reason: string }
-type Backstop = { repository: string; issue: number; tier: string; condition: string; reason: string }
 export type LoopResult = {
   checked_at: number; next_check_at: number; actions: LoopAction[]; hosts_down: string[]; paused?: boolean
-  over_threshold?: OverThreshold[]; decisions?: Backstop[]
+  over_threshold?: OverThreshold[]
 }
 export type SessionEvent = { id: number; at: number; repository: string; issue: number; role: string; kind: string; route: string | null; account: string | null; dispatch?: string | null; text?: string | null }
 export type Check = { request_id: number; pending: boolean; result: { checked_at: number } | null }
@@ -18,10 +17,6 @@ export type Usage = {
 export type AccountsState = { last_checked_at: number | null; usage: Usage[] }
 export type Run = { id: number; name: string; head_branch: string; status: string; conclusion: string | null; event: string; html_url?: string; created_at: string }
 export type ProjectInfo = { repository: string; staging_branch?: string | null; production_branch?: string | null }
-export type Mail = {
-  message_id: string; kind: string; sender: string; subject: string; body: string
-  received_at: number; forward_id: string | null; answer: string | null
-}
 export type CustodyEntry = { issue: number; since: number }
 export type CustodyResource = { resource: string; host: string | null; retired: boolean; holder: CustodyEntry | null; queue: CustodyEntry[] }
 export type Status = { next_poll_at?: Record<string, number | null> }
@@ -59,55 +54,22 @@ export function redRuns(runs: Run[], info: ProjectInfo | undefined) {
   })
 }
 
-const landingFlag = (row: Row, flag: Backstop) => flag.condition === 'landing-round' || !!row.round?.state.startsWith('landing')
-
-function dependencyWait(row: Row, rows: Row[], repo: string, otherProjects: Record<string, Row[]>) {
-  if (row.round?.needs_person) return null
-  const states = (row.round?.waits_on ?? []).map(({ repository, number }) => {
+export function parkedReason(row: Row, rows: Row[], resources: CustodyResource[], repo: string, otherProjects: Record<string, Row[]>) {
+  const round = row.round
+  if (!round || row.leases.length || !isOpen(row) || isMerged(row) || awaitsOperator(row)) return null
+  const waitsOnOpen = round.waits_on?.some(({ repository, number }) => {
     const project = repository.toLowerCase()
     const issue = (project === repo.toLowerCase() ? rows
       : Object.entries(otherProjects).find(([key]) => key.toLowerCase() === project)?.[1])?.find((r) => r.number === number)
     const linked = row.blocked_by?.find((r) =>
       r.number === number && (r.repository?.nameWithOwner ?? repo).toLowerCase() === project)
-    return issue?.state ?? linked?.state.toLowerCase()
+    return (issue?.state ?? linked?.state.toLowerCase()) === 'open'
   })
-  return states.includes('open') && states.every((state) => state === 'open' || state === 'closed')
-    ? row.round?.blocked?.trim() : null
-}
-
-const waitReason = (row: Row, rows: Row[], resources: CustodyResource[], repo: string, otherProjects: Record<string, Row[]>) => {
-  const dependency = dependencyWait(row, rows, repo, otherProjects)
-  if (dependency) return dependency
+  const blocked = round.blocked?.trim()
+  if (blocked && (round.needs_person || waitsOnOpen)) return blocked
   const resource = resources.find((r) => r.queue.some((entry) => entry.issue === row.number))
   return resource ? `Waiting for ${resource.resource}` : null
 }
-
-export const waitingItems = (rows: Row[], resources: CustodyResource[] = [], repo = '', otherProjects: Record<string, Row[]> = {}) =>
-  rows.filter((row) => isOpen(row) && !isMerged(row)).flatMap((row) => {
-    const step = waitReason(row, rows, resources, repo, otherProjects)
-    return step ? [{ row, key: `${row.number}:wait`, step }] : []
-  })
-
-export const decisions = (rows: Row[], flags: Backstop[] = [], resources: CustodyResource[] = [], repo = '',
-  otherProjects: Record<string, Row[]> = {}) =>
-  rows.filter(isOpen).flatMap((row) => {
-    const item = (key: string, kind: string, text?: string | null) => ({ row, key: `${row.number}:${key}`, step: text?.trim() || kind })
-    const operatorHold = !isMerged(row) && row.card?.stage?.name === 'Needs you' && !row.waiting?.question_hold
-    const blocked = row.round?.blocked?.trim()
-    const wait = isMerged(row) ? null : waitReason(row, rows, resources, repo, otherProjects)
-    const activeFlags = flags.filter((flag) => flag.issue === row.number && !(wait && flag.condition === 'ci-round' &&
-      flag.reason === wait))
-    const operatorWait = !isMerged(row) && !operatorHold && row.round?.needs_person && blocked &&
-      !activeFlags.some((flag) => flag.reason === blocked)
-    return [
-      ...(row.waiting?.questions ?? []).map((q) => item(q.id, 'Unanswered question', q.text)),
-      ...(operatorHold ? [item('hold', 'Operator hold')] : []),
-      ...(operatorWait ? [item('operator', blocked)] : []),
-      ...activeFlags.map((flag) =>
-        item(`${flag.tier}:${flag.condition}`, landingFlag(row, flag) ? 'Merge needs a person' : 'Loop flag', flag.reason)),
-    ]
-  })
-export const mailDecisions = (mail: Mail[] | null) => (mail ?? []).filter((m) => m.answer == null)
 
 export const loopMeta = (loop: LoopState | null, now: number) =>
   loop?.result ? `${loop.result.paused ? 'Paused' : 'Running'} · checked ${ago(loop.result.checked_at, now)}` : undefined

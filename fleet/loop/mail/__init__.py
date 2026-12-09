@@ -318,9 +318,9 @@ def _forward(orca, store, log, decision):
 
 
 def overdue_question(decision, now):
-    if (decision.kind == "question" and decision.forward_id is None and decision.answer is None
+    if (decision.kind in ("question", "stop") and decision.forward_id is None and decision.answer is None
             and now - decision.received_at > 600):
-        return f"Question from {decision.sender} is still waiting to be forwarded"
+        return f"{decision.kind.capitalize()} from {decision.sender} is still waiting to be forwarded"
     return None
 
 

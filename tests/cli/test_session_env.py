@@ -54,6 +54,11 @@ class SessionEnvironmentTest(unittest.TestCase):
         handoff = self.parsed("coder", ["handoff"], "start", "guarded", "--file", "h.md")
         self.assertEqual((handoff.issue, handoff.role, handoff.dispatch, handoff.project), (7, "coder", "ctx_coder", ROOT))
 
+    def test_the_coder_brief_starts_the_pr_body_with_the_title_line(self):
+        info = TicketInfo(7, "Title", "backend", "task/7")
+        brief = worker_brief(Project(REPO, ROOT, DB, "main", {}), info, restarted=False)
+        self.assertIn("Its first line is `Title: <Area>: <what the operator gets>`", brief)
+
     def test_a_reviewer_gets_its_own_role_and_the_same_project(self):
         self.bind("coder")
         self.bind("reviewer")

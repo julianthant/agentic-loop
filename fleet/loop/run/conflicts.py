@@ -50,4 +50,4 @@ def holds_dispatch(record, dispatch):
 
 
 def brief_outstanding(record, dispatch):
-    return not (isinstance(record, dict) and record.get("dispatch") == dispatch and record.get("sent") is True)
+    return isinstance(record, dict) and record.get("dispatch") == dispatch and record.get("sent") is not True

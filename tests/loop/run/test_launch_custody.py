@@ -339,7 +339,7 @@ class RecoveredLaunchTest(LandingCase):
         self.assertIsNone(self.accounts.read_worker_environment("term_unseen"))
         self.assertFalse(any(name in {"stop_worker", "send_text"} for name, _ in self.orcas["mac"].calls))
 
-    def test_a_terminal_that_holds_this_dispatch_without_a_brief_record_is_briefed_once(self):
+    def test_a_terminal_that_already_holds_this_dispatch_is_leased_without_another_brief(self):
         self.queue_conflict()
 
         def plant(request, _operation):
@@ -358,10 +358,10 @@ class RecoveredLaunchTest(LandingCase):
         self.assertEqual((lease.session.dispatch, lease.session.terminal), ("ctx_held", "term_held"))
         self.assertEqual(lease.session.account, saved_intent(self.accounts, rounds.request_key(self.ticket()))["account"])
         self.assertFalse(publish.called)
-        self.assertEqual([name for name, _ in self.orcas["mac"].calls].count("send_text"), 1)
+        self.assertFalse(any(name == "send_text" for name, _ in self.orcas["mac"].calls))
         self.assertEqual(self.accounts.read_worker_environment("term_held"), planted)
 
-    def test_a_paired_terminal_that_holds_this_dispatch_without_a_brief_record_is_briefed_without_rebinding(self):
+    def test_a_paired_terminal_that_already_holds_this_dispatch_is_not_briefed_again(self):
         self.queue_conflict()
 
         def plant(request, _operation):
@@ -375,9 +375,9 @@ class RecoveredLaunchTest(LandingCase):
         self.orcas["mac"].terminal_replies[:] = [(0, '{"values":{"FLEET_DISPATCH_ID":"ctx_paired"}}')] * 4
         self.pr = None
         self.check()
-        session, names = self.leases()[0].session, [name for name, _ in self.orcas["mac"].calls]
-        self.assertEqual((session.dispatch, session.terminal), ("ctx_paired", "term_paired"))
-        self.assertEqual((names.count("send_text"), "bind_worker_environment" in names), (1, False))
+        self.assertEqual((self.leases()[0].session.dispatch, self.leases()[0].session.terminal),
+                         ("ctx_paired", "term_paired"))
+        self.assertFalse(any(name in {"send_text", "bind_worker_environment"} for name, _ in self.orcas["mac"].calls))
 
     def test_a_failed_brief_is_sent_on_the_next_pass_without_leaving_a_lease(self):
         self.queue_conflict()

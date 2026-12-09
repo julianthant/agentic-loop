@@ -93,8 +93,9 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
         return receipt(loop._submit(key, work))
     orca = loop.orcas[seat.host]
     if action.kind == "start":
-        return receipt(loop._submit(key, partial(actions.start, loop.tracking, orca, loop.accounts, project, info, seat,
-                                                 action, run=loop.run_id, machine=loop.machine)))
+        work = partial(actions.start, loop.tracking, orca, loop.accounts, project, info, seat, action,
+                       run=loop.run_id, machine=loop.machine)
+        return receipt("started" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key))
     work = partial(restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action,
                    run=loop.run_id, machine=loop.machine,
                    tracking_url=loop.tracking.url if host != loop.local_host else None)

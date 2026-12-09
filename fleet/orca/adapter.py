@@ -8,6 +8,7 @@ from shlex import join
 from time import monotonic, sleep
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
+from fleet.github.checkout import git
 from fleet.orca.advisor import mail_message, service_environment
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
 from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_settled, worker_start_receipt
@@ -365,6 +366,7 @@ class Orca:
             if code or not path:
                 raise OrcaError("paired Orca could not resolve the checkout relative to the host's home")
             repo = path.rstrip("\r\n")
+        self._prune_remote_refs(repo)
         create = ("worktree", "create", "--repo", f"path:{repo}", "--name", branch, "--branch", branch,
                   "--base-branch", base, "--no-parent", "--setup", "skip")
         try:
@@ -389,6 +391,16 @@ class Orca:
                 raise error
             return path
         return self._ticket_worktree(branch)
+
+    def _prune_remote_refs(self, repo):
+        argv = ["git", "-C", repo, "fetch", "--prune", "origin"]
+        try:
+            if self.environment in (None, "local"):
+                git(repo, *argv[3:])
+            else:
+                self.terminal_output(argv, self.timeout)
+        except (OSError, TimeoutError, OrcaError):
+            return
 
     def remove_unlaunched_worktree(self, path):
         self.call("worktree", "rm", "--worktree", f"path:{path}", "--delete-branch")

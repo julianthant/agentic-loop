@@ -51,7 +51,7 @@ export function useFeed(): Feed {
         if (closed) return
         repos = list.map((p) => p.repository)
         setFeed((last) => ({ ...last, projects: list.map((p) => p.repository), info: Object.fromEntries(list.map((p) => [p.repository, p])), error: null }))
-        const jobs = [read('loop', 'loop', 'loop', null, false), read('accounts', 'accounts', 'accounts', null, false), read('status', 'status', 'status', null, false), read('decisions', 'decisions', 'decisions', null, false), read('test-slots', 'test-slots', 'test-slots', null, false)]
+        const jobs = [read('loop', 'loop', 'loop', null, false), read('accounts', 'accounts', 'accounts', null, false), read('status', 'status', 'status', null, false)]
         for (const { repository: repo } of list) {
           const q = encodeURIComponent(repo)
           for (const name of ['issues', 'milestones', 'runs']) jobs.push(read(name, `${name}?repo=${q}`, name, repo, true))
@@ -72,7 +72,7 @@ export function useFeed(): Feed {
     stream.onopen = () => setFeed((last) => ({ ...last, live: true }))
     stream.onerror = () => setFeed((last) => ({ ...last, live: false }))
     stream.addEventListener('reset', () => void load())
-    for (const name of ['issues', 'milestones', 'card', 'runs', 'loop', 'accounts', 'loop_check', 'status', 'decisions', 'test-slots', 'event']) {
+    for (const name of ['issues', 'milestones', 'card', 'runs', 'loop', 'accounts', 'loop_check', 'status', 'event']) {
       stream.addEventListener(name, (event) => {
         const frame = JSON.parse((event as MessageEvent<string>).data) as { repository: string | null; number?: number; data: unknown }
         patch(name, frame.repository, frame.data, frame.number)

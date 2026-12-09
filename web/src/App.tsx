@@ -1,20 +1,17 @@
-import { TriangleAlert } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { CustodyPanel } from './components/custody.tsx'
 import { HealthPanel } from './components/health.tsx'
 import { Milestones, NowTable, RoadmapGrid } from './components/board.tsx'
 import { Heading, Mark, Panel, Tabs, cn } from './components/ui.tsx'
-import { remaining, strays, type Row } from './lib/model.ts'
+import { remaining } from './lib/model.ts'
 import { healthOf } from './lib/health.ts'
 import { build, type Model } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
-import { custodyLines, decisions, span, waitingItems } from './lib/panels.ts'
+import { custodyLines } from './lib/panels.ts'
 import { CiPanel, LoopButton, LoopPanel, nextRead } from './panels.tsx'
 import { UsageButton } from './usage.tsx'
 
-const link = (row: Row) => (row.html_url ? <a className="hover:underline" href={row.html_url}>#{row.number}</a> : <>#{row.number}</>)
-
-function Counts({ m, open, lost }: { m: Model; open: number; lost: number }) {
+function Counts({ m, open }: { m: Model; open: number }) {
   const stat = (mark: ReactNode, n: number, label: string, warn = false) => (
     <li className={cn('flex items-center gap-2 px-4 py-2.5', warn && n > 0 && 'text-you')}>
       {mark}<b className="text-lg font-bold tabular-nums">{n}</b><span className="text-[13px] text-muted-foreground">{label}</span>
@@ -30,7 +27,6 @@ function Counts({ m, open, lost }: { m: Model; open: number; lost: number }) {
       {stat(null, m.project.total, 'tickets')}
       {stat(<Mark kind="done" />, m.project.remaining, 'remaining')}
       {stat(null, open, 'open issues')}
-      {stat(null, lost, 'strays', true)}
     </ul>
   )
 }
@@ -59,12 +55,8 @@ export default function App() {
   const repo = picked && projects.includes(picked) ? picked : projects[0]
   const rows = (repo && store.issues[repo]) || null
   const milestones = (repo && store.milestones[repo]) || null
-  const m = useMemo(() => (repo && rows ? build(rows, milestones ?? [], repo) : null), [repo, rows, milestones])
-  const lost = rows ? strays(rows) : []
-  const resources = repo ? store.custody[repo] : undefined
-  const pending = decisions(rows ?? [], store.loop?.result?.decisions?.filter((flag) => flag.repository === repo),
-    resources, repo, store.issues)
-  const waiting = waitingItems(rows ?? [], resources, repo, store.issues)
+  const custody = repo ? store.custody[repo] : undefined
+  const m = useMemo(() => (repo && rows ? build(rows, milestones ?? [], repo, custody, store.issues) : null), [repo, rows, milestones, custody, store.issues])
 
   const nowPanel = m && <Panel id="h-now" title="Now" meta={`${m.now.length} in flight`}><NowTable m={m} /></Panel>
   const road = m && (
@@ -96,49 +88,17 @@ export default function App() {
             <UsageButton accounts={store.accounts} loop={store.loop} now={now} />
           </div>
         </div>
-        {m && <Counts m={m} open={remaining(rows ?? [])} lost={lost.length} />}
+        {m && <Counts m={m} open={remaining(rows ?? [])} />}
       </header>
       {error && <p role="alert" className="rounded-xl border border-you/50 bg-you-bg/30 p-4 text-sm">Could not load the roadmap. {error}</p>}
       {!repo && !error && <p role="status" className="text-sm text-muted-foreground">Loading the roadmap…</p>}
       {repo && !m && <p role={errors.issues ? 'alert' : 'status'} className="text-sm text-muted-foreground">{errors.issues ? `Could not load issues. ${errors.issues}` : 'Loading issues…'}</p>}
-      <div className="grid gap-4 md:grid-cols-2">
-        <Panel id="h-test-slots" title="WSL test slots" meta={store.testSlots ? `${store.testSlots.holders.length} / ${store.testSlots.capacity} in use` : undefined}>
-          {errors['test-slots'] ? <p role="alert" className="text-sm text-you">Could not load WSL test slots.</p>
-            : !store.testSlots ? <p role="status" className="text-sm text-muted-foreground">Loading test slots…</p>
-            : store.testSlots.holders.length > 0 ? (
-              <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-                {store.testSlots.holders.map((slot) => (
-                  <li key={`${slot.repository}#${slot.issue}`}>
-                    <a className="hover:underline" href={`https://github.com/${slot.repository}/issues/${slot.issue}`}>{slot.repository}#{slot.issue}</a>
-                    <span className="ml-2 tabular-nums text-muted-foreground">{span(now - slot.taken_at)}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : <p className="text-sm text-muted-foreground">{store.testSlots.capacity ? 'No slots in use.' : 'WSL testing is disabled.'}</p>}
-        </Panel>
-        <LoopPanel loop={store.loop} events={repo ? store.events[repo] : undefined} repo={repo} error={errors.loop} eventError={errors.events} now={now} />
-      </div>
+      <LoopPanel loop={store.loop} events={repo ? store.events[repo] : undefined} repo={repo} error={errors.loop} eventError={errors.events} now={now} />
       {repo && (
         <>
           <CiPanel runs={store.runs[repo]} info={info[repo]} error={errors.runs} />
           <HealthPanel repo={repo} health={healthOf(store.runner[repo], now)} error={errors.runner} />
           <CustodyPanel repo={repo} lines={custodyLines(store.custody[repo], rows ?? [], now)} error={errors.custody} />
-          {([{ id: 'h-decisions', title: 'Needs a decision', items: pending }, { id: 'h-waiting', title: 'Waiting', items: waiting }])
-            .map(({ id, title, items }) => items.length > 0 && (
-            <Panel key={id} id={id} title={title}>
-              <ul className="grid gap-1 text-sm">
-                {items.map(({ row, step, key }) => (
-                  <li key={key} className="min-w-0 break-words">{link(row)} {row.title}<p className={cn('line-clamp-2', id === 'h-decisions' ? 'text-you' : 'text-muted-foreground')} title={step}>{step}</p></li>
-                ))}
-              </ul>
-            </Panel>
-          ))}
-          {lost.length > 0 && (
-            <section aria-labelledby="h-strays" className="rounded-xl border border-you/50 bg-you-bg/30 p-4">
-              <h2 id="h-strays" className="mb-1.5 inline-flex items-center gap-2 text-sm font-semibold"><TriangleAlert aria-hidden className="size-4 text-you" />Strays · {lost.length} open issues the loop cannot see (no card or no milestone)</h2>
-              <ul className="grid gap-0.5">{lost.map((row) => <li key={row.number} className="text-sm">{link(row)} {row.title} <span className="text-xs text-muted-foreground">· {row.card ? 'no milestone' : 'no card'}</span></li>)}</ul>
-            </section>
-          )}
           {wide ? (
             <>
               {nowPanel}{road}{ms}

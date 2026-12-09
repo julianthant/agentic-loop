@@ -36,3 +36,18 @@ def route_conflict(loop, project, state):
 
 def conflict_round(state):
     return state.source == "ci" and (state.notes or "").startswith(CONFLICT_NOTES)
+
+
+def receipt_account(allowed, observed, leased):
+    if observed and observed == allowed:
+        return leased
+    return None
+
+
+def holds_dispatch(record, dispatch):
+    values = record.get("values") if isinstance(record, dict) else None
+    return isinstance(values, dict) and values.get("FLEET_DISPATCH_ID") == dispatch
+
+
+def brief_outstanding(record, dispatch):
+    return isinstance(record, dict) and record.get("dispatch") == dispatch and record.get("sent") is not True

@@ -294,7 +294,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
 
     def admit_loop_review(self, current, request, dead=None, legacy=()):
         with self._transaction(immediate=True):
-            if dead is None and (legacy or self.canonical_verdict(*current.key, current.head_sha)):
+            if dead is None and self.verdict_blocks_review(current, legacy):
                 return False
             return self._can_review(current, dead) and self._admit_attempt(
                 current.issue, current.head_sha, request, dead and dead.dispatch)

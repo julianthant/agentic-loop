@@ -43,7 +43,7 @@ class LivenessDecisionTest(unittest.TestCase):
         call = turn(40 * MINUTE, till=0)
         self.assertEqual(self.actions(leased(40 * MINUTE, observed(output_ago=1, turn=call))),
                          [Action("interrupt", 1, "coder", 0, "normal")])
-        call["interrupted_at"] = NOW - 30 * MINUTE
+        call["interrupted_at"] = NOW - MINUTE
         self.assertEqual(self.actions(leased(40 * MINUTE, observed(turn=call))), [])
 
     def test_generation_stays_fresh_until_the_cap(self):

@@ -104,6 +104,13 @@ class GitHubIntegrationTest(TestCase):
         self.assertIn("Coding", str(refused.exception))
         writer("card", "stage", "coding")
         self.assertEqual(self.github.writes[-1]["value"], {"singleSelectOptionId": "coding"})
+        options = [{"id": "a", "name": "Coding"}, {"id": "b", "name": "coding"}]
+        field = {"id": "stage", "dataType": "SINGLE_SELECT", "options": options}
+        node = {"id": "card", "isArchived": False, "current": None, "project": {"id": "board", "field": field}}
+        twins = CardWriter(lambda *_: Response(200, {}, {"data": {"node": node}}), self.github.graphql)
+        with self.assertRaises(CardFieldError) as ambiguous:
+            twins("card", "stage", "CODING")
+        self.assertIn("Coding, coding", str(ambiguous.exception))
         writer("card", "stage", None)
         self.assertEqual(self.github.writes[-1], {"projectId": "board", "itemId": "card", "fieldId": "stage"})
         unconfirmed = CardWriter(self.poller.card_field, lambda *_: Response(200, {}, {"data": {}}))

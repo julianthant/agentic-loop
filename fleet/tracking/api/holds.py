@@ -11,6 +11,8 @@ CLAIM = "claim "
 
 def card_arguments(body):
     field, value = body.get("field"), body.get("value")
+    if field == "stage" and isinstance(value, str) and value.casefold() == HOLD_STATE.casefold():
+        value = HOLD_STATE
     extra = body.keys() - {"field", "value"}
     question, owner, release = body.get("question"), body.get("owner"), body.get("release")
     if extra - {"question", "owner", "release"} or len(extra) > 1:

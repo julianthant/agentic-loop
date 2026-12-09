@@ -1,5 +1,3 @@
-"""Set one field on an existing GitHub Projects v2 card."""
-
 CARD_FIELDS = {
     "status": ("Status", "name"),
     "stage": ("Agent state", "name"),
@@ -45,14 +43,17 @@ class CardWriter:
             expected_type = "TEXT" if value_key == "text" else "SINGLE_SELECT"
             if card_field["dataType"] != expected_type:
                 raise CardFieldError("Card field has an unexpected type")
+            if value is not None and value_key == "name":
+                value = _option(card_field, value)["name"]
             if item["current"] == (None if value is None else {value_key: value}):
-                return
+                return value
             payload = {"projectId": project["id"], "itemId": item_id, "fieldId": card_field["id"]}
             if value is not None:
                 payload["value"] = _field_value(card_field, value_key, value)
         except (KeyError, TypeError) as error:
             raise CardWriteError("GitHub returned invalid card data") from error
         self._apply(item_id, payload)
+        return value
 
     def _apply(self, item_id, payload):
         if "value" in payload:
@@ -73,11 +74,15 @@ class CardWriter:
             raise CardWriteError("GitHub did not confirm the card mutation")
 
 
-def _field_value(field, key, value):
-    if key == "text":
-        return {"text": value}
-    options = [option["id"] for option in field["options"] if option["name"].casefold() == value.casefold()]
+def _option(field, value):
+    options = [option for option in field["options"] if option["name"].casefold() == value.casefold()]
     if len(options) != 1:
         names = ", ".join(option["name"] for option in field["options"])
         raise CardFieldError(f"Unknown or ambiguous card field option {value!r}. Valid options: {names}")
-    return {"singleSelectOptionId": options[0]}
+    return options[0]
+
+
+def _field_value(field, key, value):
+    if key == "text":
+        return {"text": value}
+    return {"singleSelectOptionId": _option(field, value)["id"]}

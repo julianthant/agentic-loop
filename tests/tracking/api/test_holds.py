@@ -275,6 +275,17 @@ class QuestionHoldTest(TestCase):
         self.assertEqual(self.request(CARDS, HOLD | {"question": "msg_2"})[0], 200)
         self.assertEqual(self.owner_and_ops(), ("msg_2", 0))
 
+    def test_every_case_of_needs_you_takes_the_hold_path(self):
+        self.open_lease()
+        lower = {"field": "stage", "value": "needs you"}
+        session = {"role": "coder", **OWNER}
+        self.assertEqual(self.request(CARDS, lower | {"owner": session})[0], 400)
+        self.assertEqual(self.card_writes, [])
+        self.assertEqual(self.request(CARDS, lower)[0], 200)
+        self.assertEqual(self.card_writes[-1], ("card", "stage", "Needs you"))
+        with self.store() as store:
+            self.assertEqual(store.question_holds(), {7: "coder"})
+
     def test_a_fresh_issue_read_is_only_for_one_issue(self):
         sources = self.poller.snapshot("team/project")
         self.poller.issue = lambda repo, number: (sources["issues"]["data"][7], sources["issue_details"]["data"][7])

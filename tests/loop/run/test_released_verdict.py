@@ -33,7 +33,7 @@ class ReleasedVerdictTest(VerdictCase):
 
         with (patch.object(Controls, "orca", lambda _self, host=None: orca),
               patch("fleet.cli.release.write_card", write_card),
-              patch("fleet.cli.release.GitHub", autospec=True)):
+              patch("fleet.cli.release.GitHub")):
             result = release_ticket(controls, 1, "requeue the round", "released-1")
         with open_project(self.project.database) as store:
             record = store.release_receipt(result["operation"])

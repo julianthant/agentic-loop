@@ -32,6 +32,9 @@ def start_conflict(loop, project, action, info, seats, accounts, now, record, pa
     return dispatch_action(loop, project, action, info, None, seats, accounts, now, record, state, parked)
 
 
+SETTLE = 0.5
+
+
 def logged_refusal(loop, project, action, work):
     try:
         return work()
@@ -103,9 +106,14 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
         return receipt(loop._submit(key, work))
     orca = loop.orcas[seat.host]
     if action.kind == "start":
-        return receipt(loop._submit(key, partial(logged_refusal, loop, project, action, partial(
+        work = partial(logged_refusal, loop, project, action, partial(
             actions.start, loop.tracking, orca, loop.accounts, project, info, seat, action,
-            run=loop.run_id, machine=loop.machine))))
+            run=loop.run_id, machine=loop.machine))
+        if not loop.jobs.submit(key, work):
+            return receipt(loop.jobs.state(key))
+        loop.jobs.join(key, SETTLE)
+        failure = loop.jobs.error(key) if loop.jobs.state(key) != "running" else None
+        return receipt(f"failed: {failure}" if failure else "started")
     work = partial(restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action,
                    run=loop.run_id, machine=loop.machine,
                    tracking_url=loop.tracking.url if host != loop.local_host else None)

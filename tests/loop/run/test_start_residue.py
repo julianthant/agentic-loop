@@ -54,10 +54,13 @@ class StartResidueTest(LoopCase):
         self.check()
         self.assertEqual(orca.worktrees, {"task/a": "/existing"})
 
-    def test_a_refused_start_is_logged_as_failed_with_its_reason(self):
+    def test_a_refused_start_is_logged_with_its_reason_and_never_as_started(self):
         orca = self.orcas["mac"]
         failure = OrcaError("Orca allocated a different branch for task/a")
         failure.refused = True
         with patch.object(orca, "start_worker", side_effect=failure):
-            self.check()
+            result = self.check()
+        [start] = [action for action in result["actions"] if action["kind"] == "start"]
+        self.assertTrue(start["state"].startswith("failed: "))
+        self.assertNotIn("started", start["state"])
         self.assertTrue(any("start refused: Orca allocated a different branch" in line for line in self.logs))

@@ -1,4 +1,5 @@
 import subprocess
+import sys
 from pathlib import PurePosixPath, PureWindowsPath
 
 from fleet.github.checkout import git
@@ -17,9 +18,13 @@ def prepared_checkout(orca, repo):
         repo = path.rstrip("\r\n")
     try:
         if remote:
-            orca.terminal_output(["git", "-C", repo, "fetch", "--prune", "origin"], orca.timeout)
+            code, output = orca.terminal_output(["git", "-C", repo, "fetch", "--prune", "origin"], orca.timeout)
         else:
-            git(repo, "fetch", "--prune", "origin")
-    except (OSError, TimeoutError, subprocess.SubprocessError, OrcaError):
-        pass
+            code, output = git(repo, "fetch", "--prune", "origin")
+        reason = f"git fetch --prune exited {code}: {output}" if code else None
+    except (OSError, TimeoutError, subprocess.SubprocessError, OrcaError) as error:
+        reason = f"{type(error).__name__}: {error}"
+    if reason:
+        emit = getattr(orca, "log", None) or (lambda line: print(line, file=sys.stderr))
+        emit(f"fleet orca: prune of {repo} skipped: {reason}")
     return repo

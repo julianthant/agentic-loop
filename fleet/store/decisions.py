@@ -154,7 +154,7 @@ class DecisionsStore:
         with self._connect() as connection:
             for question, forward_id in forwards.items():
                 held = connection.execute(
-                    "SELECT answer IS NOT NULL AS stored FROM decisions WHERE message_id = ?", (question,)).fetchone()
+                    "SELECT answer IS NOT NULL AND answer != 'held' AS stored FROM decisions WHERE message_id = ?", (question,)).fetchone()
                 connection.execute("INSERT OR IGNORE INTO superseded_questions VALUES (?)", (question,))
                 connection.execute("DELETE FROM decisions WHERE message_id = ?", (question,))
                 connection.execute("DELETE FROM forward_targets WHERE id = ?", (question,))

@@ -2,7 +2,7 @@ from fleet.loop.mail.stops import HELD, purposeful
 from fleet.store import StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
 
-SETTLED_KINDS = ("question", "stop", "idle stop", "failed report")
+SETTLED_KINDS = ("question", "stop", "idle stop", "stop rate", "failed report")
 UNDELIVERABLE = "answered-undeliverable: the asker is gone"
 GONE = "the asker's dispatch has exited with no live lease"
 
@@ -39,6 +39,8 @@ def _facts(projects, decision, tracking, cache):
                 if seat is None:
                     continue
                 issue, live = seat
+                if live and store.retired_questions({decision.message_id: decision.sender}):
+                    live = False
                 round_row = store.ticket_round(project.repository, issue)
         except StoreError:
             continue

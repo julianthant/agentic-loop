@@ -4,6 +4,7 @@ from time import time
 from uuid import uuid4
 
 from fleet.loop.mail.registration import forget, log_waiting, registration
+from fleet.loop.mail.stops import adopt_unleased, deliver_stop, stop_message, unleased_pending
 from fleet.orca import OrcaError
 from fleet.orca.failure import TERMINAL_GONE
 from fleet.store import Decision, StoreError
@@ -118,7 +119,7 @@ def _route(message, forwarded, awaiting):
     pile = sort_mail(message, forwarded)
     if pile == "answer":
         decision = forwarded[message["thread_id"]]
-        return pile, decision.sender if decision.kind in WORKER_MAIL_KINDS else None
+        return pile, decision.sender if _routed(decision.kind) else None
     if pile == "drop" and awaiting and message.get("thread_id") not in (None, message.get("id")):
         return "wait", None
     return pile, sender_of(message) if pile == "forward" else None
@@ -126,7 +127,12 @@ def _route(message, forwarded, awaiting):
 
 def _receipt(pile, message, now):
     if pile == "forward":
-        kind = "question" if message.get("type") in QUESTION_TYPES else "failed report"
+        if stop_message(message):
+            kind = "stop"
+        elif message.get("type") in QUESTION_TYPES:
+            kind = "question"
+        else:
+            kind = "failed report"
         return {"decision": Decision(message["id"], kind, sender_of(message), message.get("subject") or "",
                                      message.get("body") or "", now())}
     if pile == "answer":
@@ -150,12 +156,16 @@ def _receipts(store, log, now, messages):
     return clean
 
 
+def _routed(kind):
+    return kind in WORKER_MAIL_KINDS or kind == "stop"
+
+
 def _relayable(decision):
-    return decision.kind in WORKER_MAIL_KINDS or decision.answer is None
+    return _routed(decision.kind) or decision.answer is None
 
 
 def _asker(canonical, decision):
-    return canonical(decision.sender) if decision.kind in WORKER_MAIL_KINDS else None
+    return canonical(decision.sender) if _routed(decision.kind) else None
 
 
 def _supersede(store, log, journal, pending, retired, confirmed):
@@ -164,7 +174,8 @@ def _supersede(store, log, journal, pending, retired, confirmed):
                   and (row.forward_id is None or confirmed and row.forward_id not in threads)}
     decisions = {row.message_id for row in pending}
     candidates.update((message["id"], sender_of(message)) for message in journal
-                      if message.get("type") in QUESTION_TYPES and message["id"] not in decisions)
+                      if message.get("type") in QUESTION_TYPES and message["id"] not in decisions
+                      and not stop_message(message))
     superseded = store.supersede(retired(candidates)) if candidates else set()
     for question in superseded:
         log(f"fleet loop: mail {question}: superseded")
@@ -185,7 +196,8 @@ def _settle_stranded(store, log, journal, pending, canonical, retired):
 
 
 def check_mail(orca, store, log=print, *, now=time, answered=None, asked=None,
-               intake=True, canonical=_plain, accepts=lambda _: True, relay=_inline, retired=None, confirmed=True):
+               intake=True, canonical=_plain, accepts=lambda _: True, relay=_inline, retired=None, confirmed=True,
+               view=None, closed=None):
     read_ok = not intake or intake_mail(orca, store, log) is not None
     try:
         journal, pending = store.journaled(), store.list_decisions()
@@ -208,18 +220,23 @@ def check_mail(orca, store, log=print, *, now=time, answered=None, asked=None,
         if pile != "wait":
             asker = None if sender is None else canonical(sender)
             inbox.setdefault(asker, []).append(("notice" if pile == "answer" and sender is None else pile, message))
+    clock = view.now if view is not None else now
+    adopted = adopt_unleased(inbox, accepts, view, sender_of) | unleased_pending(pending, canonical, accepts, view)
     owner = partial(_asker, canonical)
     askers = set(inbox) | {owner(decision) for decision in pending if _relayable(decision)}
-    context = (orca, store, log, answered, asked)
-    works = {asker: (lambda asker=asker: _receipts(store, log, now, inbox.get(asker, ()))
-                     and _deliver(context, lambda decision: _relayable(decision) and owner(decision) == asker))
+    if adopted and accepts(None):
+        askers.add(None)
+    context = (orca, store, log, answered, asked, clock, view, closed)
+    works = {asker: (lambda asker=asker: _receipts(store, log, clock, inbox.get(asker, ()))
+                     and _deliver(context, lambda decision: _relayable(decision) and (
+                         owner(decision) == asker or (asker is None and decision.message_id in adopted))))
              for asker in askers if accepts(asker)}
     affected = relay(works) - {None}
     return affected if read_ok else None
 
 
 def _deliver(context, mine):
-    orca, store, log, answered, asked = context
+    orca, store, log, answered, asked, clock, view, closed = context
     try:
         current = store.list_decisions()
     except AccountsStoreError as error:
@@ -228,6 +245,11 @@ def _deliver(context, mine):
     clean = True
     for decision in filter(mine, current):
         try:
+            if (decision.kind == "stop" and view is not None and decision.forward_id is None
+                    and decision.answer is None):
+                if not deliver_stop(orca, store, log, decision, clock, view, asked, closed):
+                    clean = False
+                continue
             if (asked and decision.kind == "question" and decision.forward_id is None and decision.answer is None
                     and not asked(decision.message_id, decision.sender)):
                 clean = False
@@ -243,7 +265,7 @@ def _deliver(context, mine):
                     reason = "has finished" if error.code == "dispatch_inactive" else "was fenced"
                     log(f"fleet loop: mail {decision.message_id}: its sender {reason}; answer not relayed")
                     undelivered = decision.answer
-                if (answered and decision.kind == "question"
+                if (answered and decision.kind in ("question", "stop")
                         and not answered(decision.message_id, decision.sender, undelivered)):
                     log(f"fleet loop: mail {decision.message_id}: no lease took the answer; it waits for the next check")
                     clean = False

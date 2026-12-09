@@ -4,7 +4,7 @@ from pathlib import Path
 from fleet.finish import merged
 from fleet.github.landing import LandingGit, LandingPulls
 from fleet.loop.decide import held_or_nonwork
-from fleet.loop.escalation import RED, trusted
+from fleet.loop.escalation import RED, timestamp, trusted
 from fleet.loop.run import metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
@@ -253,22 +253,24 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
             return
     state = update_gate(store, state, row, info.gate)
     title, body = landing_metadata(loop, project, state, pull)
-    changed = pull and (pull["title"], pull["body"]) != (title, body)
-    write = pull is None or changed or not metadata.recorded(state.landing_write, pull)
-    if pull and (write or state.blocked or observed != state.head_sha):
+    changed = pull is None or (pull["title"], pull["body"]) != (title, body)
+    needs_receipt = changed or not metadata.recorded(state.landing_write, pull)
+    if pull and (needs_receipt or state.blocked or observed != state.head_sha):
         pulls.draft(pull)
         pull = {**pull, "isDraft": True}
-    if write:
-        response = pulls.rewrite(pull["number"], title, body) if pull else pulls.create(title, body)
-        number = response["number"]
-        store.record_owned(issue, "pr", "", str(number))
-        if not store.record_landing_write(state, metadata.receipt(number, response.get("updated_at"),
-                                                                  observed, title, body)):
+    if needs_receipt:
+        if changed:
+            response = pulls.rewrite(pull["number"], title, body) if pull else pulls.create(title, body)
+            number, at = response["number"], timestamp(response.get("updated_at"))
+            store.record_owned(issue, "pr", "", str(number))
+        else:
+            number, at = pull["number"], metadata.revision_at(pull)
+        if not store.record_landing_write(state, metadata.receipt(number, at, observed, title, body)):
             return
     if observed != state.head_sha:
         git.push(observed, state.head_sha)
         store.record_landing_push(state)
-    if write or observed != state.head_sha:
+    if needs_receipt or observed != state.head_sha:
         return
     number = pull["number"]
     workflow = loop.tracking.task_workflow(repo)
@@ -323,8 +325,8 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     pending, checks = pulls.required_checks(pull)
     current = pulls.find()
     if (not current or (current["number"], current["headRefOid"]) != (number, state.head_sha)
-            or (current["title"], current["body"], current.get("lastEditedAt"))
-            != (title, body, pull.get("lastEditedAt"))):
+            or (current["title"], current["body"], metadata.revision_at(current))
+            != (title, body, metadata.revision_at(pull))):
         return
     red = [row for row in checks if row["bucket"] in ("fail", "cancel")]
     if any(row["name"] != rounds.METADATA_CHECK for row in red):

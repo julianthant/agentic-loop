@@ -19,6 +19,7 @@ from fleet.tracking.supervise.code import (
     CODE_ROOT, CodeTracking, InFlight, checkout_head, exit_when_stale, failed_start, report, restart_record,
     retry_waiting, started_by_launchd, started_fields, update_restart, wake_after_failures, wake_pending,
 )
+from fleet.tracking.supervise.page import existing_page, prepare_page
 
 DRAIN_SECONDS = 10
 PENDING = {"exiting", "starting", "failed"}
@@ -130,8 +131,9 @@ def serve(args, *, clock=time):
         tracking = CodeTracking(projects, poller, root=CODE_ROOT, started=started,
                                 card_writer=CardWriter(poller.card_field, transport.graphql),
                                 accounts_database=accounts.path, restart=restart)
+        page = prepare_page(CODE_ROOT)
         with make_server((args.bind, args.port), tracking, token=os.environ.get("FLEET_API_TOKEN"),
-                         host_names=args.host_name) as server:
+                         host_names=args.host_name, page=page) as server:
             flight = InFlight()
             flight.watch(server)
             tracking.register_projects()
@@ -201,7 +203,7 @@ def serve_failed_restart(args, accounts, started, restart, clock):
 
     persist()
     with make_server((args.bind, args.port), tracking, token=os.environ.get("FLEET_API_TOKEN"),
-                     host_names=args.host_name) as server:
+                     host_names=args.host_name, page=existing_page(CODE_ROOT)) as server:
         class StatusOnly(server.RequestHandlerClass):
             def read(self, route, repo, params):
                 if route == "status":

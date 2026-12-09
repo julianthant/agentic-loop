@@ -35,6 +35,13 @@ checkout = "checkout"
             (root / "fleet.toml").write_text(config)
             (root / ".gitignore").write_text("roadmap/\n")
             error = io.StringIO()
+            code_root = Path(__file__).resolve().parents[3]
+            prepared = {}
+
+            def prepare(checkout):
+                prepared["root"] = checkout
+                return checkout / "page"
+
             with (
                 redirect_stderr(error),
                 patch.dict("os.environ", {"GH_TOKEN": "fixture", "FLEET_CONFIG_DIR": str(root / "config")}),
@@ -43,6 +50,7 @@ checkout = "checkout"
                 patch("fleet.cli.serve.Orca") as orca,
                 patch("fleet.cli.serve.checkout_head", return_value="a" * 40) as head,
                 patch("fleet.cli.serve.exit_when_stale") as on_stale,
+                patch("fleet.cli.serve.prepare_page", side_effect=prepare),
                 patch.object(Thread, "join", autospec=True, side_effect=Thread.join) as join,
             ):
                 orca.return_value.open_terminal.return_value = "fixture-terminal"
@@ -51,12 +59,14 @@ checkout = "checkout"
                     self.assertEqual(code, 1)
                     self.assertIn("'allow_ci_rerun' must be a bool", error.getvalue())
                     server.assert_not_called()
+                    self.assertEqual(prepared, {})
                     return
                 self.assertEqual(code, 0, error.getvalue())
                 self.assertEqual(len({call.args[0] for call in join.call_args_list}), 2)
             service = server.call_args.args[1]
-            code_root = Path(__file__).resolve().parents[3]
             self.assertNotEqual(root, code_root)
+            self.assertEqual(prepared["root"], code_root)
+            self.assertEqual(server.call_args.kwargs["page"], code_root / "page")
             head.assert_called_once_with(code_root)
             self.assertEqual(service.code_root, code_root)
             self.assertEqual(service.code_started, "a" * 40)

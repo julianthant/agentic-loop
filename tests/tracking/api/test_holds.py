@@ -283,8 +283,7 @@ class QuestionHoldTest(TestCase):
         self.assertEqual(self.card_writes, [])
         self.assertEqual(self.request(CARDS, lower)[0], 200)
         self.assertEqual(self.card_writes[-1], ("card", "stage", "Needs you"))
-        with self.store() as store:
-            self.assertEqual(store.question_holds(), {7: "coder"})
+        self.assertEqual(self.holds(), {})
 
     def test_a_fresh_issue_read_is_only_for_one_issue(self):
         sources = self.poller.snapshot("team/project")

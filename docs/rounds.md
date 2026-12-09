@@ -43,7 +43,14 @@ again. A different head starts a new review.
 
 Run `fleet done --blocked <reason>` to end the session and put the reason on
 the decision list. A coder whose session disappears before `fleet done` can
-be restarted in the same round. Tickets using the existing workflow keep
+be restarted in the same round. The loop restarts a coder at the next check once
+Orca confirms its session exited. An open operator question holds that restart until
+the answer arrives, and the answer restarts it. A coder that
+ends its turn is prompted once. If it then stays idle for 15 minutes after that
+prompt, its last turn event and its last lease renewal, the loop restarts it. A coder
+whose overdue tool call was interrupted is restarted 15 minutes after the interrupt
+if nothing else happens. A live coder queued for custody or waiting on an open
+question is still left alone. Tickets using the existing workflow keep
 their coder lease until the coder explicitly hands off the round.
 
 An open ticket's round is flagged in `/api/loop` decisions after more than 15 minutes

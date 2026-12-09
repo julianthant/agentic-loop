@@ -8,6 +8,7 @@ from email.message import Message
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import parse_qsl, urlsplit
 
 from fleet.cli import main
 from fleet.github.client import GitHubError
@@ -30,7 +31,8 @@ def pull(merged=True, sha=HEAD):
 class FakeTracking:
     """Answers tracking API requests in place of urlopen, keeping one lease and one card."""
 
-    def __init__(self, pull=None, heads=None, fail=None, dispatch="ctx_one"):
+    def __init__(self, pull=None, heads=None, fail=None, dispatch="ctx_one", state="open"):
+        self.states = {15: state}
         self.pull = pull or {}
         self.dispatch = dispatch
         self.heads = heads or {}
@@ -65,7 +67,9 @@ class FakeTracking:
             leases.append(self.advisor)
         if route == "leases":
             return reply(leases)
-        data = {"issues": {"number": 15, "pull_request": self.pull, "leases": leases},
+        number = int(dict(parse_qsl(urlsplit(request.full_url).query)).get("number", 15))
+        issue = {"number": number, "state": self.states.get(number, "open"), "pull_request": self.pull, "leases": leases}
+        data = {"issues": issue,
                 "pulls": {"40": self.pull} if self.pull.get("head") else {}, "heads": self.heads}[route]
         return reply({"data": data, "stale": False})
 
@@ -108,7 +112,7 @@ class FakeOrcaCli:
             if self.terminal_open:
                 self.terminal_open -= 1
                 return ok({"terminal": {"connected": True, "orphaned": True}})
-            if self.closed_record:  # Orca keeps a closed terminal's record and answers ok
+            if self.closed_record:
                 return ok({"terminal": {"connected": False, "orphaned": True}})
             return 1, json.dumps({"ok": False, "error": {"code": "terminal_handle_stale"}})
         return ok({})

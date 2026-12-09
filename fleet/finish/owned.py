@@ -1,4 +1,4 @@
-"""Remove only resources recorded for a merged ticket."""
+"""Remove only resources recorded for a finished ticket."""
 
 from pathlib import Path
 
@@ -24,8 +24,21 @@ def clean_owned(project, issue, pull, orcas, down, *, act):
             or branch == project.base_branch
             or (pull.get("base") or {}).get("ref", project.base_branch) != project.base_branch):
         return [("keep owned resources: the merged pull has no matching task head", True)]
+    return remove_rows(project, issue, lambda row: (branch, sha), orcas, down, act=act)
+
+
+def clean_abandoned(project, issue, heads, orcas, down, *, act):
+    def published(row):
+        name = row.detail if row.kind == "worktree" else row.identity
+        return name, heads.get(name)
+
+    return remove_rows(project, issue, published, orcas, down, act=act, keep={"remote_branch", "pr"})
+
+
+def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset()):
     with open_project(project.database) as store:
-        rows = sorted(store.owned(issue), key=lambda resource: ORDER[resource.kind])
+        rows = sorted((row for row in store.owned(issue) if row.kind not in keep),
+                      key=lambda resource: ORDER[resource.kind])
         results, unavailable = [], set(down)
         for row in rows:
             label = f"{row.kind} {row.identity}"
@@ -38,7 +51,7 @@ def clean_owned(project, issue, pull, orcas, down, *, act):
                 continue
             try:
                 if act:
-                    remove_one(project, orcas.get(row.host), row, branch, sha)
+                    remove_one(project, orcas.get(row.host), row, *proof(row))
                     store.forget_owned(row)
                 results.append((f"{'removed' if act else 'would remove'} {label}", False))
             except (GitHubError, OrcaError, OSError) as error:
@@ -74,7 +87,7 @@ def remove_worktree(orca, repo, row, branch, sha):
     if (current.get("isMainWorktree") or (current.get("projectId") or "").casefold() != f"github:{repo}".casefold()
             or (current.get("branch") or "").removeprefix("refs/heads/") != recorded_branch
             or not safe_ref(recorded_branch, current.get("head"), row.head, branch, sha)):
-        raise OrcaError("worktree no longer matches the merged task head")
+        raise OrcaError("worktree no longer matches the owned or finished head")
     try:
         orca.remove_unlaunched_worktree(path)
     except OrcaError as error:
@@ -102,7 +115,7 @@ def delete_local(project, orca, row, branch, sha):
     if code == 1:
         return
     if code or not safe_ref(name, head.strip(), row.head, branch, sha):
-        raise GitHubError("local branch no longer matches the owned or merged head")
+        raise GitHubError("local branch no longer matches the owned or finished head")
     code, output = run("branch", "-d", "--", name)
     if code:
         raise GitHubError(f"local branch cleanup failed: {output}")

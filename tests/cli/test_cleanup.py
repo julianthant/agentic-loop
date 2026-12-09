@@ -166,3 +166,66 @@ class OwnedCleanupCommandTest(unittest.TestCase):
         self.assertEqual(self.orca.verbs(), ["worktree list", "worktree rm"])
         with open_project(self.database) as store:
             self.assertEqual(len(store.owned(16)), 2)
+
+    def with_test_host(self):
+        config = self.root / "fleet.toml"
+        config.write_text(config.read_text() + '[hosts.wsl]\ncheckout = "app"\n', encoding="utf-8")
+        self.enterContext(patch("fleet.cli.cleanup.load_machine", return_value={
+            "accounts": {"local_host": "mac"}, "hosts": {"wsl": {"environment": "Runner"}},
+        }))
+
+    def test_lists_finished_worktrees_beside_a_test_host(self):
+        self.with_test_host()
+        self.register()
+        code, out, err = self.cleanup()
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"would remove worktree {self.path}", out)
+
+    def test_act_never_touches_the_test_host(self):
+        self.with_test_host()
+        self.register()
+        with open_project(self.database) as store:
+            store.own_worktree(15, "wsl", "/runner/finish", self.branch)
+        code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn(f"removed worktree {self.path}", out)
+        self.assertIn("keep worktree /runner/finish: host wsl is unavailable", out)
+        self.assertFalse([argv for argv in self.orca.calls if "Runner" in argv or "path:/runner/finish" in argv])
+
+    def abandon(self, *, state="closed", head=None):
+        self.tracking = FakeTracking(state=state)
+        with open_project(self.database, accounts={}) as store:
+            store.own_worktree(15, "mac", self.path, self.branch, head or self.sha)
+
+    def test_removes_the_untouched_worktree_of_a_ticket_closed_without_a_merge(self):
+        self.abandon()
+        code, out, err = self.cleanup()
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"would remove worktree {self.path}", out)
+        code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"removed worktree {self.path}", out)
+        self.assertEqual(self.orca.worktrees, [])
+        self.assertEqual(self.command("branch", "--list", self.branch), "")
+        self.assertIn(self.sha, self.command("ls-remote", "origin", f"refs/heads/{self.branch}"))
+        self.assertEqual(self.cleanup("--act")[:2], (0, ""))
+
+    def test_keeps_unpublished_commits_of_a_ticket_closed_without_a_merge(self):
+        self.abandon(head="c" * 40)
+        code, out, err = self.cleanup("--act")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn(f"keep worktree {self.path}", out)
+        self.assertNotIn("worktree rm", self.orca.verbs())
+
+    def test_leaves_the_worktree_of_an_open_ticket(self):
+        self.abandon(state="open")
+        self.assertEqual(self.cleanup("--act"), (0, "", ""))
+        self.assertNotIn("worktree rm", self.orca.verbs())
+
+    def test_keeps_a_branch_that_an_open_ticket_also_owns(self):
+        self.abandon()
+        self.tracking.states[16] = "open"
+        with open_project(self.database) as store:
+            store.own_worktree(16, "mac", self.path, self.branch, self.sha)
+        self.assertEqual(self.cleanup("--act"), (0, "", ""))
+        self.assertNotIn("worktree rm", self.orca.verbs())

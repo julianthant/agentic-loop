@@ -1,15 +1,16 @@
 import os
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
 from fleet.cli.track import TrackingError, api, session_arguments
-from fleet.config.machine import load_machine, orca_target
+from fleet.config.machine import WSL_HOST, load_machine, orca_target
 from fleet.config.project import ConfigError, load_project
 from fleet.finish import merged
 from fleet.finish.cleanup import clean_worktrees, worktree_leftovers
-from fleet.finish.owned import clean_owned
+from fleet.finish.owned import clean_abandoned, clean_owned
 from fleet.loop.run.advisor import advisor_lock
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import TERMINAL_GONE
@@ -20,7 +21,7 @@ sleep, clock = time.sleep, time.monotonic
 
 
 def add_parser(verbs):
-    parser = verbs.add_parser("cleanup", help="list, or with --act remove, worktrees left by merged tickets")
+    parser = verbs.add_parser("cleanup", help="list, or with --act remove, worktrees left by finished tickets")
     session_arguments(parser, ("repo",))
     parser.add_argument("--project", type=Path, default=Path(os.getenv("FLEET_PROJECT") or Path.cwd()))
     parser.add_argument("--branch", help="only the worktree on this branch")
@@ -36,7 +37,7 @@ def run(args):
             return fail(f"terminal {args.after} still open after {WAIT_SECONDS // 60} min; "
                         f"run `fleet cleanup --repo {args.repo} --act` later")
         pulls, heads = sample("pulls", args.repo), sample("heads", args.repo)
-        results, ledger_branches = finish_ledger(args, orca, pulls)
+        results, ledger_branches = finish_ledger(args, orca, pulls, heads)
         legacy = [pull for pull in pulls.values() if (pull.get("head") or {}).get("ref") not in ledger_branches]
         found = worktree_leftovers(orca, args.repo, legacy, heads, args.branch)
     except (ConfigError, OrcaError, StoreError, TrackingError) as error:
@@ -60,7 +61,7 @@ def released(orca, terminal):
     return False
 
 
-def finish_ledger(args, orca, pulls):
+def finish_ledger(args, orca, pulls, heads):
     root = args.project.resolve()
     database = root / "roadmap" / "project.sqlite3"
     if not database.is_file():
@@ -68,15 +69,16 @@ def finish_ledger(args, orca, pulls):
     config = load_project(root)
     if config["repository"].casefold() != args.repo.casefold():
         return [], set()
+    hosts = {host: entry["checkout"] for host, entry in config["hosts"].items() if host != WSL_HOST}
     project = SimpleNamespace(repository=args.repo, root=root, database=database, base_branch=config["base_branch"],
-                              hosts={host: entry["checkout"] for host, entry in config["hosts"].items()})
+                              hosts=hosts)
     with open_project(database) as store:
         ledger = store.owned()
     if not ledger:
         return [], set()
     machine = load_machine()
     local = machine["accounts"].get("local_host", "local")
-    orcas = {host: Orca(**orca_target(machine, host)) for host in config["hosts"]
+    orcas = {host: Orca(**orca_target(machine, host)) for host in hosts
              if host != local and host in machine["hosts"]}
     orcas[local] = orca
     results, branches = [], set()
@@ -89,12 +91,41 @@ def finish_ledger(args, orca, pulls):
                   or (row.kind == "worktree" and row.detail == branch)}
         for issue in sorted(issues):
             branches.add(branch)
-            with advisor_lock(args.repo, issue), open_project(database) as store:
-                if any(lease.issue == issue for lease in store.list_leases()):
-                    results.append((f"keep owned resources for #{issue}: wait for its lease to end", True))
-                else:
-                    results.extend(clean_owned(project, issue, pull, orcas, set(), act=args.act))
+            clean = partial(clean_owned, project, issue, pull, orcas, set(), act=args.act)
+            results.extend(unleased(project, issue, clean))
+    results.extend(finish_abandoned(args, project, ledger, pulls, heads, orcas))
     return results, branches
+
+
+def finish_abandoned(args, project, ledger, pulls, heads, orcas):
+    owned = {(row.issue, row.detail if row.kind == "worktree" else row.identity)
+             for row in ledger if row.kind in ("worktree", "local_branch")}
+    in_use = {(pull.get("head") or {}).get("ref") for pull in pulls.values()
+              if merged(pull) or (pull.get("state") or "").lower() != "closed"}
+    results, states = [], {}
+    for issue in sorted({issue for issue, _ in owned}):
+        branches = {branch for number, branch in owned if number == issue}
+        if branches & in_use or args.branch is not None and args.branch not in branches:
+            continue
+        try:
+            for number in sorted({number for number, branch in owned if branch in branches}):
+                if number not in states:
+                    states[number] = sample("issues", args.repo, number=number).get("state")
+                if states[number] != "closed":
+                    break
+            else:
+                clean = partial(clean_abandoned, project, issue, heads, orcas, set(), act=args.act)
+                results.extend(unleased(project, issue, clean))
+        except TrackingError as error:
+            results.append((f"keep owned resources for #{issue}: {error}", True))
+    return results
+
+
+def unleased(project, issue, clean):
+    with advisor_lock(project.repository, issue), open_project(project.database) as store:
+        if any(lease.issue == issue for lease in store.list_leases()):
+            return [(f"keep owned resources for #{issue}: wait for its lease to end", True)]
+        return clean()
 
 
 def leftovers(orca, repo, branch=None):
@@ -102,8 +133,8 @@ def leftovers(orca, repo, branch=None):
     return worktree_leftovers(orca, repo, pulls.values(), heads, branch)
 
 
-def sample(route, repo):
-    reply = api(route, repo=repo)
+def sample(route, repo, **query):
+    reply = api(route, repo=repo, **query)
     if reply.get("stale") or not isinstance(reply.get("data"), dict):
         raise TrackingError(f"{route} are not available from tracking yet")
     return reply["data"]

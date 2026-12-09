@@ -136,8 +136,11 @@ In `[limits.grok-system]`, set `one_session = { weekly_above = 94 }`. Omit `sess
   `sweep` action. The sweep uses tracking's title-prefix lookup, including issues outside the recent page.
   It deletes an evidence folder only when every matching issue closed more than 24 hours ago.
   Loose paths are reported.
-- `fleet cleanup [--branch <name>] [--act]` lists merged ticket resources from the project ledger
-  and finds published legacy worktrees. With `--act` it removes the listed resources.
+- `fleet cleanup [--branch <name>] [--act]` lists finished ticket resources from the project ledger
+  and finds published legacy worktrees. With `--act` it removes the listed resources. It skips the
+  `wsl` test host. For a ticket closed without a merge, it removes ledger terminals, advisor checkouts,
+  worktrees and local branches, keeping the remote branch. A worktree or branch goes only when its head
+  is the one Fleet created it at or the branch head on GitHub.
   Legacy cleanup removes a worktree only when its head is the merged pull
   request's head or the branch head on GitHub; any other worktree is kept and reported, and
   Orca keeps one with local changes.

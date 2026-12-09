@@ -9,6 +9,7 @@ from fleet.store import StoreError, open_project
 from fleet.store.accounts import AccountsStore
 
 NOTICE = "worker stopped without reporting"
+HANDED_BACK = "the round was already handed back"
 HOUR = 3600
 HELD = "held"
 _WAIT = re.compile(r"^\s*Waiting on:\s*(issue|ticket|custody|ci|review)\b", re.IGNORECASE)
@@ -64,6 +65,28 @@ def _matches(view, sender):
 
 def leased(view, sender):
     return bool(_matches(view, sender))
+
+
+def handed_back(view, sender):
+    names = _names(sender)
+    for project in view.projects:
+        try:
+            with open_project(project.database) as store:
+                leased_issues = {lease.issue for lease in store.list_leases() if lease.role == "coder"}
+                for state in store.ticket_rounds(project.repository).values():
+                    if _returned(state, store.parked_coder(state.issue), names, leased_issues):
+                        return True
+        except StoreError:
+            continue
+    return False
+
+
+def _returned(state, parked, names, leased_issues):
+    session = parked.session if parked is not None and not parked.closed else None
+    recorded = {state.dispatch, f"dispatch:{state.dispatch}", state.terminal}
+    parked_as = set() if session is None else {session.dispatch, f"dispatch:{session.dispatch}", session.terminal}
+    return (state.state != "coding" and state.issue not in leased_issues and session is not None
+            and session.dispatch == state.dispatch and bool(names & recorded) and bool(names & parked_as))
 
 
 def _card_step(tracking, repository, issue):

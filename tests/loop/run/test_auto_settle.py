@@ -8,7 +8,7 @@ from fleet.loop.run.rounds import plan
 from fleet.store import Decision, open_project
 from fleet.store.tickets import TicketRound
 from tests.loop.run.support import REPO, ROUTE, LoopCase, row
-from tests.loop.run.test_idle_stops import IdleStopCase
+from tests.loop.run.test_idle_stops import IdleStopCase, notice
 
 
 class AutoSettleTest(IdleStopCase):
@@ -129,6 +129,58 @@ class AutoSettleTest(IdleStopCase):
         self.assertFalse(self.stored("hand-q"))
         self.assertIn("settled by hand: operator handled it", lines[0])
         self.assertFalse(settle_by_hand(self.decisions, "hand-q", "again", lines.append))
+
+    def hand_back(self, issue):
+        lease = self.live(issue)
+        with open_project(self.project.database) as store:
+            store.complete_round(REPO, issue, dispatch=lease.session.dispatch, terminal=lease.session.terminal,
+                                 branch=f"task/{issue}", worktree=f"/checkout/{issue}", pushed="a" * 40)
+            state, parked = store.ticket_round(REPO, issue), store.parked_coder(issue)
+            coder = any(row.issue == issue and row.role == "coder" for row in store.list_leases())
+        self.assertNotEqual(state.state, "coding")
+        self.assertEqual(state.dispatch, lease.session.dispatch)
+        self.assertFalse(coder)
+        self.assertIsNotNone(parked)
+        self.assertFalse(parked.closed)
+        self.assertEqual((parked.session.dispatch, parked.session.terminal),
+                         (lease.session.dispatch, lease.session.terminal))
+        return lease
+
+    def test_a_stop_for_a_handed_back_round_is_settled_and_not_forwarded(self):
+        for reason in (None, "finished"):
+            with self.subTest(stopReason=reason):
+                issue = 30 if reason is None else 31
+                lease = self.hand_back(issue)
+                message = notice(f"handed-{issue}", lease)
+                if reason is not None:
+                    message["payload"] = {**message["payload"], "stopReason": reason}
+                before = len(self.sends())
+                self.poll(message)
+                self.assertEqual(len(self.sends()), before)
+                self.assertFalse(self.stored(f"handed-{issue}"))
+                settled = self.settled(f"handed-{issue}")
+                self.assertEqual(len(settled), 1)
+                self.assertIn("settled: the round was already handed back", settled[0])
+                self.assertNotIn(GONE, settled[0])
+                self.assertNotIn(UNDELIVERABLE, settled[0])
+        before = len(self.sends())
+        self.poll(notice("other-dispatch", sender="ctx_other"))
+        self.assertEqual(len(self.sends()), before + 1)
+        self.assertTrue(self.stored("other-dispatch"))
+        self.assertEqual(self.settled("other-dispatch"), [])
+
+    def test_a_stop_for_a_coding_round_is_forwarded_once(self):
+        lease = self.live(32, blocked="Editing the mail filter")
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.ticket_round(REPO, 32).state, "coding")
+            self.assertTrue(any(row.issue == 32 and row.role == "coder" for row in store.list_leases()))
+        before = len(self.sends())
+        self.poll(notice("coding-stop", lease))
+        self.assertEqual(len(self.sends()), before + 1)
+        self.assertEqual(self.sends()[-1]["body"], "Worker stopped without reporting")
+        self.assertTrue(self.stored("coding-stop"))
+        self.assertIsNotNone(self.decision("coding-stop").forward_id)
+        self.assertFalse(any("handed back" in line for line in self.logs))
 
 
 class StaleWaitTest(LoopCase):

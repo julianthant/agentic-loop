@@ -364,9 +364,7 @@ For a sign-in failure during launch, the successful reading must be observed aft
 
 ## Page
 
-`web/` is the roadmap page for every project the tracking service serves. It reads the tracking
-API and follows its stream; the project switcher picks the project. Milestone names and order come
-from the API.
+Open the roadmap at the tracking service, `http://127.0.0.1:8790/` unless `--bind` or `--port` changed it. `fleet serve` answers that URL with the built page in `web/dist` and answers `/api` with the tracking API, on the same origin. Launchd keeps `fleet serve` running. After a merge the idle service exits and launchd starts it again; the new process runs `npm run build` in `web/` when `web/dist` is missing or that merge changed `web/`. A merge that leaves `web/` unchanged keeps the build already in `web/dist`. When `FLEET_API_TOKEN` is set, every `/api` route, including the event stream, still requires `Authorization: Bearer <token>` and still rejects a foreign Origin. A browser can open the page with no Authorization header. The page and its other files use the same Host and Origin checks as `/api`, and a foreign Host is refused before any file is sent. The served page embeds that token only for an allowed Host on a loopback bind, and sends it on its `/api` fetches and on the event stream, because a browser cannot set `Authorization` on `EventSource`. A remote bind serves the built page and does not embed the token. The token stays out of the repository. `web/` is the roadmap page for every project the tracking service serves. It reads the tracking API and follows its stream; the project switcher picks the project. Milestone names and order come from the API.
 
 - Header: **Check loop** (it names the loop only when the loop is down or paused), **Usage**
   (the reading the last pick used, with its Orca age), the countdown to the next GitHub read and whether the stream
@@ -395,6 +393,4 @@ green, in progress blue, Needs you amber, Blocked and failed steps red; Waiting,
 gray. The rest of the page is graphite.
 Below 1024px the page splits into Now, Roadmap and Milestones tabs.
 
-In `web/`, `npm run dev` serves the page against the service at `FLEET_API` (default
-`http://127.0.0.1:8790`) and sends `FLEET_API_TOKEN` when set. `npm run check` runs the view-function
-checks (states, stage track, waves, Feature roll-up, milestone gates) and `npm run build` builds it.
+In `web/`, `npm run dev` is the development server. It serves the page against `FLEET_API` (default `http://127.0.0.1:8790`) and sends `FLEET_API_TOKEN` when set. `npm run check` runs the view-function checks (states, stage track, waves, Feature roll-up, milestone gates) and `npm run build` builds the page `fleet serve` hosts.

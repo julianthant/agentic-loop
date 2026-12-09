@@ -222,7 +222,9 @@ def mail_job(orca, path, log, projects, tracking=None, now=time):
         except (OrcaError, AccountsStoreError) as error:
             log(f"fleet loop: orchestrator check failed: {error}")
         auto_settle(DecisionsStore(path), log, projects, tracking)
-        return poll_mail(orca, path, log, projects, tracking=tracking, now=now)
+        polled = poll_mail(orca, path, log, projects, tracking=tracking, now=now)
+        auto_settle(DecisionsStore(path), log, projects, tracking, late=True)
+        return polled
 
     return check
 

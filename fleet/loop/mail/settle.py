@@ -7,7 +7,10 @@ UNDELIVERABLE = "answered-undeliverable: the asker is gone"
 GONE = "the asker's dispatch has exited with no live lease"
 
 
-def settle_reason(decision, issue, live, closed, waiting):
+def settle_reason(decision, issue, live, closed, waiting, late=False):
+    asked = decision.kind == "question"
+    if late != asked:
+        return None
     surfaced = decision.forward_id is not None or decision.answer is not None
     if issue in closed and (surfaced or decision.kind == "question"):
         return f"ticket #{issue} is closed"
@@ -45,13 +48,13 @@ def _facts(projects, decision, tracking, cache):
     return None
 
 
-def settlements(decisions, projects, tracking):
+def settlements(decisions, projects, tracking, late=False):
     found, cache = {}, {}
     for decision in decisions:
         if decision.kind not in SETTLED_KINDS:
             continue
         facts = _facts(projects, decision, tracking, cache)
-        if facts is not None and (reason := settle_reason(decision, *facts)):
+        if facts is not None and (reason := settle_reason(decision, *facts, late)):
             found[decision.message_id] = reason
     return found
 
@@ -64,10 +67,10 @@ def settle(store, log, decisions, reasons):
     return set(settled)
 
 
-def auto_settle(store, log, projects, tracking):
+def auto_settle(store, log, projects, tracking, late=False):
     try:
         decisions = store.list_decisions()
-        reasons = settlements(decisions, projects, tracking)
+        reasons = settlements(decisions, projects, tracking, late)
         return settle(store, log, decisions, reasons) if reasons else set()
     except AccountsStoreError as error:
         log(f"fleet loop: settle failed: {error}")

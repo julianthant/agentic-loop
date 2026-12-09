@@ -183,8 +183,7 @@ environment, so set those in the shell profile.
   loop and `fleet start` report `waiting: unknown tier '<line>'; the tiers are ...`.
 - `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, transfers
   the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
-- `fleet reroute <n> --tier <t>` or `--route <r>` records the change on the lease and any new route on the card, then restarts the coder.
-  Changing agents clears the roadmap account until seated. The store rejects a configured account paired with a route for another agent.
+- `fleet reroute <n> --tier <t>` or `--route <r>` records the change on the lease and any new route on the card, then restarts the coder. Changing agents clears the roadmap account until seated. The store rejects a configured account paired with a route for another agent.
 - `fleet decisions settle <message-id> --reason <text>` settles one item on Needs a decision by hand and logs the reason. Each loop check also settles, with a logged reason, a question or notice that was already forwarded or answered whose ticket is closed or whose asker has no lease left (an answer for a gone asker settles as answered-undeliverable), and a held stop notice for a worker whose round says `Waiting on:`. A leased round waiting on an issue that has closed is flagged `stale-wait`.
 - `fleet release <n> --reason <text> --request <id>` posts the reason on the issue, releases its advisor (removing its
   detached checkout first), coder and reviewer sessions, then requeues the card: Step is the reason, Agent

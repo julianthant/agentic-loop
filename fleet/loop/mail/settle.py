@@ -39,7 +39,7 @@ def _facts(projects, decision, tracking, cache, awaiting=frozenset()):
                 if seat is None:
                     continue
                 issue, live = seat
-                if (live and decision.kind != "question" and decision.sender not in awaiting
+                if (live and decision.answer == HELD and decision.sender not in awaiting
                         and store.retired_questions({decision.message_id: decision.sender})):
                     live = False
                 round_row = store.ticket_round(project.repository, issue)

@@ -1,7 +1,9 @@
 from dataclasses import replace
+from unittest.mock import patch
 
 from fleet.loop.decide import Ticket
 from fleet.loop.mail.settle import GONE, UNDELIVERABLE, settle_by_hand
+from fleet.loop.run import questions
 from fleet.loop.run.rounds import plan
 from fleet.store import Decision, open_project
 from fleet.store.tickets import TicketRound
@@ -59,9 +61,9 @@ class AutoSettleTest(IdleStopCase):
                 (f"new-{issue}", f"new-term-{issue}", issue))
 
     def test_stop_rows_of_a_retired_dispatch_are_cleared_while_a_replacement_holds_the_seat(self):
-        for issue, kind in ((13, "idle stop"), (14, "stop rate"), (15, "stop")):
+        for issue, kind, forward in ((13, "idle stop", None), (14, "stop rate", "old-14")):
             with self.subTest(kind=kind):
-                self.replaced(issue, f"old-{issue}", kind, forward_id=f"fwd-{issue}", answer="held")
+                self.replaced(issue, f"old-{issue}", kind, forward_id=forward, answer="held")
                 self.poll()
                 self.assertFalse(self.stored(f"old-{issue}"))
                 self.assertIn(f"settled: {GONE}", self.settled(f"old-{issue}")[0])
@@ -71,6 +73,16 @@ class AutoSettleTest(IdleStopCase):
         self.replaced(16, "old-16", "stop", forward_id="fwd-16")
         self.poll()
         self.assertTrue(self.stored("old-16"))
+
+    def test_an_answered_stop_of_a_replaced_dispatch_whose_relay_failed_is_relayed_on_the_retry(self):
+        self.replaced(18, "old-18", "stop", forward_id="fwd-18", answer="continue")
+        with patch.object(questions, "answer_leases", return_value=False):
+            self.poll()
+        self.assertTrue(self.stored("old-18"))
+        self.assertEqual(self.settled("old-18"), [])
+        self.poll()
+        self.assertFalse(self.stored("old-18"))
+        self.assertEqual(len([name for name, _ in self.orca.calls if name == "reply"]), 2)
 
     def test_stop_rows_of_the_current_dispatch_are_kept(self):
         lease = self.live(17)

@@ -1,7 +1,9 @@
 from dataclasses import replace
+from unittest.mock import patch
 
 from fleet.loop.decide import Ticket
 from fleet.loop.mail.settle import GONE, UNDELIVERABLE, settle_by_hand
+from fleet.loop.run import questions
 from fleet.loop.run.rounds import plan
 from fleet.store import Decision, open_project
 from fleet.store.tickets import TicketRound
@@ -48,6 +50,46 @@ class AutoSettleTest(IdleStopCase):
                 self.poll()
                 self.assertFalse(self.stored(f"gone-{issue}"))
                 self.assertIn(f"settled: {GONE}", self.settled(f"gone-{issue}")[0])
+
+    def replaced(self, issue, message_id, kind, **fields):
+        lease = self.live(issue)
+        self.tracking.rows = [row(issue)]
+        self.add(message_id, kind, lease, **fields)
+        with open_project(self.project.database) as store, store._transaction():
+            store._connection.execute(
+                "UPDATE leases SET dispatch = ?, terminal = ? WHERE issue = ? AND role = 'coder'",
+                (f"new-{issue}", f"new-term-{issue}", issue))
+
+    def test_stop_rows_of_a_retired_dispatch_are_cleared_while_a_replacement_holds_the_seat(self):
+        for issue, kind, forward in ((13, "idle stop", None), (14, "stop rate", "old-14")):
+            with self.subTest(kind=kind):
+                self.replaced(issue, f"old-{issue}", kind, forward_id=forward, answer="held")
+                self.poll()
+                self.assertFalse(self.stored(f"old-{issue}"))
+                self.assertIn(f"settled: {GONE}", self.settled(f"old-{issue}")[0])
+        self.assertFalse(self.decisions.has_mail())
+
+    def test_a_forwarded_unanswered_stop_of_a_replaced_dispatch_waits_for_its_answer(self):
+        self.replaced(16, "old-16", "stop", forward_id="fwd-16")
+        self.poll()
+        self.assertTrue(self.stored("old-16"))
+
+    def test_an_answered_stop_of_a_replaced_dispatch_whose_relay_failed_is_relayed_on_the_retry(self):
+        self.replaced(18, "old-18", "stop", forward_id="fwd-18", answer="continue")
+        with patch.object(questions, "answer_leases", return_value=False):
+            self.poll()
+        self.assertTrue(self.stored("old-18"))
+        self.assertFalse([line for line in self.settled("old-18") if "settled:" in line])
+        self.poll()
+        self.assertFalse(self.stored("old-18"))
+        self.assertEqual(len([name for name, _ in self.orca.calls if name == "reply"]), 2)
+
+    def test_stop_rows_of_the_current_dispatch_are_kept(self):
+        lease = self.live(17)
+        self.tracking.rows = [row(17)]
+        self.add("cur-17", "stop rate", lease, forward_id="cur-17", answer="held")
+        self.poll()
+        self.assertTrue(self.stored("cur-17"))
 
     def test_a_reply_to_a_gone_asker_settles_as_answered_undeliverable(self):
         self.gone(8, "answered-8", "failed report", forward_id="fwd-8", answer="Merge it")

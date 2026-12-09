@@ -1,10 +1,11 @@
+import json
 import tempfile
 import unittest
 import unittest.mock
 from dataclasses import replace
 from pathlib import Path
 
-from fleet.store import LeaseSession, open_project
+from fleet.store import Decision, DecisionsStore, LeaseSession, open_project
 
 
 class QuestionStoreTest(unittest.TestCase):
@@ -236,3 +237,31 @@ class QuestionHoldStoreTest(unittest.TestCase):
         self.store.finish_release("lease-free")
         self.assertEqual(self.store.hold_operations(42), [])
         self.assertIsNotNone(operator)
+
+
+class SettleStrandedTest(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.store = DecisionsStore(Path(directory) / "accounts.sqlite3")
+
+    def journal(self, message_id, thread):
+        with self.store._connect() as connection:
+            connection.execute("INSERT INTO mail_journal (id, message) VALUES (?, ?)",
+                               (message_id, json.dumps({"thread_id": thread})))
+
+    def journaled(self):
+        with self.store._connect(write=False) as connection:
+            return {row["id"] for row in connection.execute("SELECT id FROM mail_journal")}
+
+    def settle(self, answer):
+        self.store.add(Decision("q", "stop", "ctx", "#1: s", "s", 1, forward_id="fwd", answer=answer))
+        self.journal("fwd", "other")
+        return self.store.settle_stranded({"q": "fwd"})["q"]
+
+    def test_a_held_row_settles_without_superseding_its_forward(self):
+        self.assertEqual(self.settle("held")[1], False)
+        self.assertIn("fwd", self.journaled())
+
+    def test_a_stored_answer_supersedes_its_forward(self):
+        self.assertEqual(self.settle("continue")[1], True)
+        self.assertNotIn("fwd", self.journaled())

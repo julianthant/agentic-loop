@@ -2,7 +2,7 @@ from fleet.loop.mail.stops import HELD, purposeful
 from fleet.store import StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
 
-SETTLED_KINDS = ("question", "stop", "idle stop", "failed report")
+SETTLED_KINDS = ("question", "stop", "idle stop", "stop rate", "failed report")
 UNDELIVERABLE = "answered-undeliverable: the asker is gone"
 GONE = "the asker's dispatch has exited with no live lease"
 
@@ -31,7 +31,7 @@ def _issue_state(tracking, repository, issue, cache):
     return cache[key]
 
 
-def _facts(projects, decision, tracking, cache):
+def _facts(projects, decision, tracking, cache, awaiting=frozenset()):
     for project in projects:
         try:
             with open_project(project.database) as store:
@@ -39,6 +39,9 @@ def _facts(projects, decision, tracking, cache):
                 if seat is None:
                     continue
                 issue, live = seat
+                if (live and decision.answer == HELD and decision.sender not in awaiting
+                        and store.retired_questions({decision.message_id: decision.sender})):
+                    live = False
                 round_row = store.ticket_round(project.repository, issue)
         except StoreError:
             continue
@@ -50,10 +53,11 @@ def _facts(projects, decision, tracking, cache):
 
 def settlements(decisions, projects, tracking, late=False):
     found, cache = {}, {}
+    awaiting = {row.sender for row in decisions if row.forward_id is not None and row.answer is None}
     for decision in decisions:
         if decision.kind not in SETTLED_KINDS:
             continue
-        facts = _facts(projects, decision, tracking, cache)
+        facts = _facts(projects, decision, tracking, cache, awaiting)
         if facts is not None and (reason := settle_reason(decision, *facts, late)):
             found[decision.message_id] = reason
     return found

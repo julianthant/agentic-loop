@@ -9,8 +9,8 @@ from fleet.loop.run import actions, landing, parking, settlement
 from fleet.loop.run._dependency_wait import blockers, stale_wait
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
-from fleet.loop.run.custody import (conflict_launch, note_worker_refusal, replacement_lock, stop_confirmed,
-                                    stop_reserved_worker, worker_request)
+from fleet.loop.run.custody import (conflict_launch, note_worker_refusal, replacement_lock,
+                                    stop_confirmed, stop_reserved_worker, track_launch_hold, worker_request)
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.orca import OrcaError
 from fleet.store import lease_occupied, open_project
@@ -327,6 +327,7 @@ def start(loop, project, info, seat, action, state, parked=None):
     request = request_key(state)
     if conflicted(state):
         kind, found = conflict_launch(loop, project, state, request)
+        track_launch_hold(loop, kind, request, (repo, issue), state.tier)
         if kind == "accepted":
             if found:
                 reconcile_card(loop.tracking, project, issue, found)

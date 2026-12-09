@@ -1,3 +1,4 @@
+import subprocess
 from pathlib import PurePosixPath, PureWindowsPath
 
 from fleet.github.checkout import git
@@ -19,6 +20,6 @@ def prepared_checkout(orca, repo):
             orca.terminal_output(["git", "-C", repo, "fetch", "--prune", "origin"], orca.timeout)
         else:
             git(repo, "fetch", "--prune", "origin")
-    except (OSError, TimeoutError, OrcaError):
+    except (OSError, TimeoutError, subprocess.SubprocessError, OrcaError):
         pass
     return repo

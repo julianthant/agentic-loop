@@ -93,7 +93,7 @@ def _coder_action(ticket, lease, now, waiting, answered, generating_cap, linked)
         return _release_action(lease)
     if lease.issue in answered:
         return Action("restart", lease.issue, lease.role, lease.restarts + 1, lease.session.tier)
-    if waiting_on(lease, waiting):
+    if waiting_on(lease, waiting) and not lease.exited:
         return None
     kind = liveness_action(lease, now, PROMPT_AGE, DEAD_AGE, generating_cap)
     if kind is None:

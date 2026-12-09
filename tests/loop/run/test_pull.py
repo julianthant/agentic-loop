@@ -322,7 +322,7 @@ class LoopPullTest(LoopCase):
             raise RuntimeError("boom")
         result = self.loop_with(pull).check()
         self.jobs.wait(5)
-        self.assertEqual([action for action in result["actions"] if action["kind"] == "start"][0]["state"], "started; coders codex 0")
+        self.assertEqual([action for action in result["actions"] if action["kind"] == "start"][0]["state"], "starting")
 
     def test_a_pull_that_worked_adds_no_action(self):
         self.assertEqual(self.pulls(self.loop_with(quiet_pull)), [])

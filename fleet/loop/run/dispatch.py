@@ -7,6 +7,7 @@ from fleet.loop.run.inputs import unknown_tier
 from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import coders, dispatch_seat
 from fleet.loop.run.switch import switch_seats
+from fleet.orca import OrcaError
 from fleet.store import Lease, LeaseSession, open_project
 
 
@@ -29,6 +30,16 @@ def start_conflict(loop, project, action, info, seats, accounts, now, record, pa
     if state is None or not rounds.conflicted(state):
         return
     return dispatch_action(loop, project, action, info, None, seats, accounts, now, record, state, parked)
+
+
+def logged_refusal(loop, project, action, work, started):
+    try:
+        work()
+    except OrcaError as error:
+        if error.refused:
+            loop.log(f"fleet loop: {project.repository}#{action.issue} start refused: {error}")
+        raise
+    return started()
 
 
 def dispatch_action(loop, project, action, info, lease, seats, accounts, now, record, round_state=None, parked=None):
@@ -93,8 +104,10 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
         return receipt(loop._submit(key, work))
     orca = loop.orcas[seat.host]
     if action.kind == "start":
-        return receipt(loop._submit(key, partial(actions.start, loop.tracking, orca, loop.accounts, project, info, seat,
-                                                 action, run=loop.run_id, machine=loop.machine)))
+        work = partial(logged_refusal, loop, project, action, partial(
+            actions.start, loop.tracking, orca, loop.accounts, project, info, seat, action,
+            run=loop.run_id, machine=loop.machine), partial(receipt, "started"))
+        return receipt("starting" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key))
     work = partial(restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action,
                    run=loop.run_id, machine=loop.machine,
                    tracking_url=loop.tracking.url if host != loop.local_host else None)

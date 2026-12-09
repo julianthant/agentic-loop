@@ -37,12 +37,12 @@ class CoderSplitTest(LoopCase):
     def test_a_down_host_never_wins_the_balance_over_a_reachable_seat(self):
         self.orcas["pc"].down = True
         self.loop.hosts_down.add("pc")
-        [start] = [action for action in self.check()["actions"] if action["kind"] == "start"]
+        [start] = self.started()
         self.assertEqual(start["state"], "started; coders codex 1, claude 0")
         self.assertEqual([lease.session.host for lease in self.leases() if lease.issue == 1], ["mac"])
 
     def test_a_start_state_shows_the_live_split_without_its_own_pending_launch(self):
-        [start] = [action for action in self.check()["actions"] if action["kind"] == "start"]
+        [start] = self.started()
         self.assertEqual(start["state"], "started; coders codex 1, claude 0")
         self.assertEqual([lease.session.host for lease in self.leases() if lease.issue == 1], ["pc"])
 
@@ -53,16 +53,19 @@ class CoderSplitTest(LoopCase):
         self.tracking.rows.append(row(3, body="Tier: normal\nKind: backend\nBranch: `task/c`"))
         self.clock.now += 1
         [start] = [action for action in self.loop.check()["actions"] if action["kind"] == "start" and action["issue"] == 3]
-        self.assertEqual(start["state"], "started; coders codex 1, claude 1")
+        self.assertEqual(start["state"], "starting")
         orca.release.set()
         self.jobs.wait(5)
+        [start] = [action for action in self.loop.check()["actions"]
+                   if action["kind"] == "start" and action["issue"] == 3 and action["state"].startswith("started")]
+        self.assertEqual(start["state"], "started; coders codex 1, claude 1")
         self.assertEqual({lease.issue: lease.session.host for lease in self.leases()}, {1: "pc", 2: "mac", 3: "mac"})
 
     def test_a_same_check_switch_keeps_its_live_incumbent_in_the_split(self):
         self.orcas["mac"].screens["term_old_2"] = ["You've hit your usage limit."]
         actions = self.check()["actions"]
         self.assertIn("switch", [action["kind"] for action in actions])
-        [start] = [action for action in actions if action["kind"] == "start"]
+        [start] = self.started()
         self.assertEqual(start["state"], "started; coders codex 2, claude 0")
 
     def test_a_published_successor_keeps_its_live_incumbent_in_the_split(self):
@@ -78,7 +81,7 @@ class CoderSplitTest(LoopCase):
         with patch.object(self.jobs, "submit", finish_restart):
             actions = self.check()["actions"]
         self.assertIn("switch", [action["kind"] for action in actions])
-        [start] = [action for action in actions if action["kind"] == "start"]
+        [start] = self.started()
         self.assertEqual(start["state"], "started; coders codex 2, claude 0")
 
     def occupy(self, issue, host, account, route):
@@ -102,7 +105,7 @@ class CoderSplitTest(LoopCase):
         self.loop.machine = BALANCED | {"split": {"normal": 3}}
         self.claim_first_ticket()
         self.occupy(4, "pc", "acct-pc", CLAUDE)
-        [start] = [action for action in self.check()["actions"] if action["kind"] == "start"]
+        [start] = self.started()
         self.assertEqual(start["state"], "started; coders codex 3, claude 3")
 
     def test_a_pinned_restart_reports_the_tier_loads_with_configured_weights(self):
@@ -167,14 +170,14 @@ class CoderSplitTest(LoopCase):
 
     def test_a_start_receipt_carries_the_fill_pace_that_chose_its_seat(self):
         self.fill(AccountKey("pc", "claude", "acct-pc"))
-        [start] = [action for action in self.check()["actions"] if action["kind"] == "start"]
+        [start] = self.started()
         self.assertEqual(start["state"], "started; coders codex 1, claude 0; filling claude weekly 10% of 57% pace")
 
     def test_a_start_receipt_leaves_out_a_pace_when_another_seat_wins(self):
         self.fill(AccountKey("pc", "claude", "acct-pc"))
         self.orcas["pc"].down = True
         self.loop.hosts_down.add("pc")
-        [start] = [action for action in self.check()["actions"] if action["kind"] == "start"]
+        [start] = self.started()
         self.assertEqual(start["state"], "started; coders codex 1, claude 0")
 
     def test_a_recovered_launch_keeps_the_receipt_of_its_original_pick(self):
@@ -192,7 +195,7 @@ class CoderSplitTest(LoopCase):
         self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(self.clock.now, ()),
                                    key: UsageReading(self.clock.now, (UsageWindow("weekly", 99, None),))},
                                   now=self.clock.now)
-        [start] = [action for action in self.check()["actions"] if action["kind"] == "start"]
+        [start] = self.started()
         self.assertEqual(start["state"], "started; coders codex 1, claude 0; filling claude weekly 10% of 57% pace")
 
     def test_a_failed_reservation_write_leaves_other_tickets_starting(self):

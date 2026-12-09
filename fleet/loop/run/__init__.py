@@ -86,13 +86,18 @@ class Loop:
             stop.wait(poll)
 
     def _reload_exit(self):
-        from fleet.tracking.supervise.code import recorded_code
+        from fleet.loop.run.binding import coordinator
+        from fleet.tracking.supervise.code import record_loop_exit, recorded_code
         if not recorded_code(self.accounts)["stale"]:
             return False
         with self.jobs._lock:
             if any(job["running"] for job in self.jobs._jobs.values()):
                 return False
         self.log("fleet loop: the checkout moved past the commit this loop started from; exiting")
+        try:
+            record_loop_exit(self.accounts, self.clock(), coordinator(self.accounts))
+        except AccountsStoreError:
+            pass
         return True
 
     def check(self, request_id=0):

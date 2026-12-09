@@ -16,6 +16,7 @@ from fleet.tracking.supervise import orchestrator
 
 CODE_ROOT = Path(__file__).resolve().parents[3]
 LOOP_CODE = "loop_code"
+LOOP_EXIT = "loop_exit"
 RETRY_FIRST = 30
 RETRY_CAP = 600
 WAKE_AFTER_ATTEMPTS = 3
@@ -43,6 +44,10 @@ def started_by_launchd():
 
 def record_loop_start(accounts, root, started):
     accounts.record_check(LOOP_CODE, {"checked_at": time(), "commit": started, "root": str(root)})
+
+
+def record_loop_exit(accounts, when, terminal):
+    accounts.record_check(LOOP_EXIT, {"checked_at": when, "exited_at": when, "terminal": terminal, "reason": "code"})
 
 
 def is_event_stream(method, target):

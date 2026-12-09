@@ -84,6 +84,29 @@ class DecisionsStore:
             connection.execute("UPDATE decisions SET forward_id = ? WHERE message_id = ?", (forward_id, message_id))
             connection.execute("DELETE FROM forward_targets WHERE id = ?", (message_id,))
 
+    def hold_notice(self, message_id):
+        with self._connect() as connection:
+            return connection.execute(
+                "UPDATE decisions SET kind = 'idle stop', answer = 'held' "
+                "WHERE message_id = ? AND forward_id IS NULL AND answer IS NULL",
+                (message_id,)).rowcount == 1
+
+    def commit_stop_send(self, message_id, forward_id, marker, sender, received_at):
+        with self._connect() as connection:
+            wrote = connection.execute(
+                "UPDATE decisions SET forward_id = ? WHERE message_id = ? AND forward_id IS NULL",
+                (forward_id, message_id)).rowcount == 1
+            connection.execute("DELETE FROM forward_targets WHERE id = ?", (message_id,))
+            if not wrote:
+                return
+            if connection.execute("SELECT 1 FROM decisions WHERE message_id = ?", (marker,)).fetchone():
+                connection.execute(
+                    "UPDATE decisions SET received_at = ? WHERE message_id = ?", (received_at, marker))
+                return
+            connection.execute(
+                "INSERT INTO decisions VALUES (?, 'stop rate', ?, '', '', ?, ?, 'held')",
+                (marker, sender, received_at, marker))
+
     def forward_target(self, message_id, terminal):
         with self._connect() as connection:
             if terminal:

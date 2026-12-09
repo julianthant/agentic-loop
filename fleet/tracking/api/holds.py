@@ -1,5 +1,3 @@
-"""Link a Needs you hold to the question it waits on, and clear it only when that question's asker resumes."""
-
 from fleet.loop.decide import HOLD_STATE
 from fleet.store import open_project
 
@@ -11,6 +9,8 @@ CLAIM = "claim "
 
 def card_arguments(body):
     field, value = body.get("field"), body.get("value")
+    if field == "stage" and isinstance(value, str) and value.casefold() == HOLD_STATE.casefold():
+        value = HOLD_STATE
     extra = body.keys() - {"field", "value"}
     question, owner, release = body.get("question"), body.get("owner"), body.get("release")
     if extra - {"question", "owner", "release"} or len(extra) > 1:

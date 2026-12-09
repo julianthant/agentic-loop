@@ -188,7 +188,7 @@ class Tracking:
                         self._card_mutation.attempted = True
                         return mutate(*args, **kwargs)
                     writer._mutate, writer._mutation_tracked = tracked, True
-        writer(card_id, field, value)
+        return writer(card_id, field, value)
 
     def write_card(self, repo, number, field, value, *, before=None, after=None):
         if self.card_writer is None:
@@ -199,7 +199,7 @@ class Tracking:
                 raise APIError(404, "Issue has no active project card")
             undo = before(card) if before is not None else None
             try:
-                self._write_card_field(card["id"], field, value)
+                written = self._write_card_field(card["id"], field, value)
             except CardFieldError as error:
                 if undo is not None:
                     undo()
@@ -210,6 +210,7 @@ class Tracking:
                 raise
             if after is not None:
                 after()
+            value = written if isinstance(written, str) else value
             projected = None if value is None else {CARD_FIELDS[field][1]: value}
             tracked = number in (self.poller.snapshot(repo)["issues"]["data"] or {})
             if tracked:

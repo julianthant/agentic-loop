@@ -4,14 +4,14 @@ from fleet.loop.run import rounds
 from fleet.loop.run.custody import conflict_launch
 from fleet.orca.adapter import retry_id
 
+from . import test_launch_custody
 from .test_landing import LandingCase
-from .test_launch_custody import RecoveredLaunchTest
 
 
 class RecoveryErrorTest(LandingCase):
-    queue_conflict = RecoveredLaunchTest.queue_conflict
-    lose = RecoveredLaunchTest.lose
-    store_worker_receipt = RecoveredLaunchTest.store_worker_receipt
+    queue_conflict = test_launch_custody.RecoveredLaunchTest.queue_conflict
+    lose = test_launch_custody.RecoveredLaunchTest.lose
+    store_worker_receipt = test_launch_custody.RecoveredLaunchTest.store_worker_receipt
 
     def assert_surfaces(self, broken):
         self.queue_conflict()

@@ -370,6 +370,7 @@ class RecoveredLaunchTest(LandingCase):
 
         self.loop.local_host = "other"
         self.loop.machine = {**self.loop.machine, "accounts": {**self.loop.machine["accounts"], "local_host": "other"}}
+        self.orcas["mac"].terminal_replies.append((0, "progress at launch"))
         self.lose(plant)
         self.orcas["mac"].terminal_replies[:] = [(0, '{"values":{"FLEET_DISPATCH_ID":"ctx_paired"}}')] * 4
         self.pr = None

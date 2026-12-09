@@ -27,7 +27,7 @@ class StartClaimTest(unittest.TestCase):
                     "orca_account": "acct-pc", "checked_at": time()}
         for argv, refusal in ((("start", "7"), "off the loop host"), (("start", "7", "--host", "mac"), "off the loop host"),
                               (("start", "7", "--host", "mac"), "replay it"), (("start", "7", "--route", OPUS), "replay it")):
-            if refusal == "replay it":  # Orca may have started the reserved worker; a new claim would start a second
+            if refusal == "replay it":
                 self.accounts.record_check(f"worker_start:{retry_id(f'fleet:{REPO}#7:coder:claim-0123456789ab')}", reserved)
             code, _, err = self.fleet(*argv)
             self.assertEqual((code, refusal in err), (1, True))

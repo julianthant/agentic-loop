@@ -15,7 +15,7 @@ from fleet.loop.run.actions import Project
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
-from fleet.loop.run.custody import reconcile
+from fleet.loop.run.custody import prune_launch_holds, reconcile
 from fleet.loop.run.dispatch import conflict_dispatches, dispatch_action
 from fleet.loop.run.harness import observations, ping_host
 from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
@@ -224,6 +224,7 @@ class Loop:
                   and (lease.issue not in states or states[lease.issue].state == "coding")]
         pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now, *self._reviewer_answers.get(
             project.repository, ((), ())), evidence=rounds.blocker_states(self, project.repository, states, snapshots))
+        prune_launch_holds(self, project.repository, states, tickets, leases)
         round_flags += landing.flags(self, project, pending) + self.custody_flags.get(project.repository, []) + [
             flag for flag in self.launch_holds.values() if flag["repository"] == project.repository]
         try:

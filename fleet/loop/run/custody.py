@@ -2,6 +2,7 @@ from pathlib import Path
 from time import time
 from uuid import UUID
 
+from fleet.loop.decide import held_or_nonwork
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.custody import host_lock
 from fleet.orca.failure import discovery_retry, opened_terminals, settled_worker_start
@@ -11,6 +12,7 @@ from fleet.orca.profile import claude_account
 from fleet.orca.worker_environment import lease_environment, publish_environment, read_published
 from fleet.store import LeaseSession, StoreError, displaced_workers, events, open_project, seats
 from fleet.store.accounts import AccountsStoreError
+from fleet.store.conflicts import BASE_CONFLICT
 
 GONE = {"dispatch_not_found", "dispatch_inactive"}
 LAUNCH_HOLD_SECONDS = 15 * 60
@@ -47,6 +49,17 @@ def track_launch_hold(loop, kind, request, hold, tier):
             "repository": hold[0], "issue": hold[1], "tier": tier, "condition": "launch-hold",
             "at": since + LAUNCH_HOLD_SECONDS,
             "reason": f"the conflict coder launch is unresolved after {LAUNCH_HOLD_SECONDS // 60} minutes"}
+
+
+def prune_launch_holds(loop, repository, states, tickets, leases):
+    leased = {lease.issue for lease in leases}
+    for hold in [hold for hold in loop.launch_holds if hold[0] == repository]:
+        state, ticket = states.get(hold[1]), tickets.get(hold[1])
+        live = (state is not None and state.state == "ci_failed" and state.blocked == BASE_CONFLICT
+                and hold[1] not in leased and ticket is not None and ticket.open
+                and not held_or_nonwork(ticket) and not ticket.open_blockers)
+        if not live:
+            del loop.launch_holds[hold]
 
 
 def start_status(orca, request):

@@ -4,6 +4,7 @@ import { apply, emptyStore, remaining, stageOf, ticketOf, type Row } from './mod
 import './roadmap.check.ts'
 import './health.check.ts'
 import './page.check.ts'
+import './stream.check.ts'
 
 const card = { stage: { name: 'Coding' }, step: { text: 'Writing tests' } }
 const R = (number: number, o: Partial<Row> = {}): Row => ({

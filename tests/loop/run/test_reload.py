@@ -31,6 +31,7 @@ class MachineReloadTest(LoopCase):
 
     def write_config(self, loop_table, extra=""):
         (self.dir / "config.toml").write_text(
+            'orca_route = ["codex"]\n'
             '[accounts]\nlocal_host = "mac"\n[accounts.acct-mac]\nagent = "codex"\nhosts = ["mac"]\n'
             '[tiers]\nnormal = ["codex/gpt-sol/medium"]\n' + loop_table + extra,
             encoding="utf-8",

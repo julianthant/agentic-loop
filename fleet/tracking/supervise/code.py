@@ -1,6 +1,7 @@
 import os
 import sys
 from contextlib import contextmanager
+from math import inf, nextafter
 from pathlib import Path
 from threading import Condition
 from time import time
@@ -131,7 +132,9 @@ class CodeTracking(Tracking):
     def status(self, **kwargs):
         code = report(self.code_started, self.code_root)
         status = super().status(**kwargs) if self.poller is not None else {"sources": {}}
-        return status | {"code": code, "stale_code": code["stale"], "restart": self.restart}
+        body = status | {"code": code, "stale_code": code["stale"], "restart": self.restart}
+        failure = start_failure(self.accounts)
+        return body if failure is None else body | {"loop_start": failure}
 
     def check_state(self, kind):
         state = super().check_state(kind)
@@ -145,7 +148,7 @@ class CodeTracking(Tracking):
 def stale_loop_notice(root, started, log=print):
     stale = report(started, root)["stale"]
     if stale:
-        log("fleet loop: the checkout moved past the commit this loop started from; restart the loop to run the new code")
+        log("fleet loop: the checkout moved past the commit this loop started from")
     return stale
 
 
@@ -244,3 +247,74 @@ def exit_when_stale(root, started, flight, stop_server, *, launchd, accounts):
                   file=sys.stderr)
             stop_server()
     return step
+
+
+def recorded_code(accounts):
+    record = (accounts.check_state(LOOP_CODE)["result"] or {})
+    root = record.get("root")
+    if not root:
+        return {"started": record.get("commit"), "head": None, "stale": False}
+    return report(record.get("commit"), root)
+
+
+def replacement_failure(accounts, now, startup_window, down_after):
+    tab = accounts.check_state("loop_tab")["result"] or {}
+    opened_at = tab.get("checked_at")
+    if not tab.get("terminal") or opened_at is None:
+        return None
+    loop_at = (accounts.check_state("loop")["result"] or {}).get("checked_at")
+    if loop_at is not None and now - loop_at <= down_after:
+        return None
+    if tab.get("outage") != (loop_at or 0):
+        return None
+    if loop_at is not None and loop_at > opened_at:
+        return None
+    if now - opened_at <= startup_window:
+        return None
+    code = recorded_code(accounts)
+    if not code["head"]:
+        return None
+    if code["stale"]:
+        return "the replacement loop is not running"
+    started_at = (accounts.check_state(LOOP_CODE)["result"] or {}).get("checked_at")
+    if started_at is not None and started_at > opened_at:
+        return "the replacement loop is not running"
+    return None
+
+
+def note_failed_start(accounts, head, error, now):
+    key = f"loop_start:{head}"
+    current = accounts.check_state(key)["result"] or {}
+    if current.get("outcome") == "failed":
+        return current
+    record = {"checked_at": now, "target": head, "outcome": "failed", "error": str(error), "woken": False}
+    return accounts.record_check(key, record)["result"]
+
+
+def wake_is_pending(failure):
+    return bool(failure) and failure.get("outcome") == "failed" and not failure.get("woken")
+
+
+def remember_start_wake(accounts, head):
+    key = f"loop_start:{head}"
+    current = accounts.check_state(key)["result"] or {}
+    if not wake_is_pending(current):
+        return
+    later = nextafter(current["checked_at"], inf)
+    accounts.record_check(key, current | {"woken": True, "checked_at": later})
+
+
+def start_failure(accounts):
+    if accounts is None:
+        return None
+    head = recorded_code(accounts)["head"]
+    if not head:
+        return None
+    record = accounts.check_state(f"loop_start:{head}")["result"] or {}
+    if record.get("outcome") != "failed" or not record.get("error") or record.get("target") != head:
+        return None
+    heard = (accounts.check_state("loop")["result"] or {}).get("checked_at")
+    failed_at = record.get("checked_at")
+    if heard is not None and failed_at is not None and heard > failed_at:
+        return None
+    return {"target": head, "outcome": "failed", "error": record["error"]}

@@ -13,6 +13,7 @@ from fleet.store import LeaseSession, StoreError, displaced_workers, events, ope
 from fleet.store.accounts import AccountsStoreError
 
 GONE = {"dispatch_not_found", "dispatch_inactive"}
+LAUNCH_HOLD_SECONDS = 15 * 60
 
 
 def worker_request(accounts, request):
@@ -33,6 +34,19 @@ def restart_request_key(accounts, project, action, lease):
 
 def saved_intent(accounts, request):
     return accounts.check_state(worker_start_key(worker_request(accounts, request)))["result"]
+
+
+def track_launch_hold(loop, kind, request, hold, tier):
+    if kind != "unresolved":
+        loop.launch_holds.pop(hold, None)
+        return
+    saved = saved_intent(loop.accounts, request)
+    since = saved.get("checked_at") if saved else None
+    if since is not None and loop.clock() - since >= LAUNCH_HOLD_SECONDS:
+        loop.launch_holds[hold] = {
+            "repository": hold[0], "issue": hold[1], "tier": tier, "condition": "launch-hold",
+            "at": since + LAUNCH_HOLD_SECONDS,
+            "reason": f"the conflict coder launch is unresolved after {LAUNCH_HOLD_SECONDS // 60} minutes"}
 
 
 def start_status(orca, request):

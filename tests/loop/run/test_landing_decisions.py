@@ -1,9 +1,12 @@
+import inspect
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.github.checkout import git
+from fleet.loop.run.inputs import TrackingError, _refusal
 from fleet.store import open_project
 
+from .support import REPO
 from .test_landing import LandingCase
 from .test_rounds import BRANCH, run
 
@@ -141,3 +144,106 @@ class LandingDecisionTest(LandingCase):
 
     def test_an_empty_title_line_waits(self):
         self.assert_untitled_waits("Title: \n\nAfter.\n")
+
+    def issue_decisions(self, result, issue=1):
+        return [row for row in result["decisions"] if row["issue"] == issue]
+
+    def place_landing(self, state):
+        if state == "push":
+            self.assertEqual(self.ticket().state, "push")
+            return
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.enter_landing(self.ticket(), state, base=self.base))
+        self.assertEqual(self.ticket().state, state)
+
+    def fail_landing_reads(self, messages):
+        real = getattr(self, "_fresh_issue", self.tracking.fresh_issue)
+        self._fresh_issue = real
+        seen = []
+
+        def fresh_issue(repo, number):
+            landing = any(frame.filename.endswith("fleet/loop/run/landing.py") for frame in inspect.stack())
+            if not landing:
+                return real(repo, number)
+            message = messages[len(seen)] if len(seen) < len(messages) else None
+            seen.append(message)
+            if message is not None:
+                raise TrackingError(message)
+            return real(repo, number)
+
+        self.tracking.fresh_issue = fresh_issue
+        return seen
+
+    def refusal(self, stale, error=None):
+        return _refusal("issues", REPO, {"stale": stale, "error": error})
+
+    def test_one_non_stale_tracking_error_retries_on_the_next_check(self):
+        self.review_push()
+        message = self.refusal(False)
+        for state in ("push", "landing", "landing_check"):
+            with self.subTest(state=state):
+                self.place_landing(state)
+                seen = self.fail_landing_reads([message, message])
+                self.check()
+                self.assertEqual((self.ticket().state, seen), (state, [message]))
+                observed = self.check()
+                self.assertEqual(self.issue_decisions(observed), [])
+                self.assertEqual((self.ticket().state, seen), (state, [message, message]))
+
+    def test_a_retried_tracking_read_advances_landing_without_a_decision(self):
+        self.review_push()
+        message = self.refusal(False)
+        seen = self.fail_landing_reads([message])
+        self.check()
+        self.assertEqual((self.ticket().state, seen), ("push", [message]))
+        observed = self.check()
+        self.assertEqual(self.issue_decisions(observed), [])
+        self.assertEqual(self.ticket().state, "landing")
+        self.assertEqual(seen, [message, None])
+        followed = self.check()
+        self.assertFalse(any(message in row["reason"] for row in followed["decisions"]))
+
+    def test_three_identical_tracking_errors_raise_one_decision(self):
+        self.review_push()
+        message = self.refusal(False, error="landing sample")
+        seen = self.fail_landing_reads([message, message, message])
+        self.check()
+        self.assertEqual(self.issue_decisions(self.check()), [])
+        self.assertEqual(self.issue_decisions(self.check()), [])
+        self.assertEqual(seen, [message, message, message])
+        self.assertEqual(self.ticket().state, "push")
+        [decision] = self.issue_decisions(self.check())
+        self.assertIn(message, decision["reason"])
+        self.assertEqual((self.ticket().state, seen), ("push", [message, message, message]))
+
+    def test_a_different_tracking_error_before_three_repeats_raises_no_decision(self):
+        self.review_push()
+        first, second = self.refusal(False, error="one"), self.refusal(False, error="two")
+        seen = self.fail_landing_reads([first, first, second, second])
+        for _ in range(4):
+            self.assertEqual(self.issue_decisions(self.check()), [])
+        self.assertEqual((self.ticket().state, seen), ("push", [first, first, second, second]))
+
+    def test_a_run_refusal_without_a_stale_marker_retries_without_a_decision(self):
+        self.review_push()
+        message = f"tracking has no fresh runs for {REPO}@{self.reviewed}"
+        seen = self.fail_landing_reads([message, message])
+        self.check()
+        self.assertEqual(self.issue_decisions(self.check()), [])
+        self.assertEqual((self.ticket().state, seen), ("push", [message, message]))
+
+    def assert_stale_sample_decides(self, stale):
+        self.review_push()
+        message = self.refusal(stale, error="stale sample")
+        seen = self.fail_landing_reads([message, message, message])
+        self.check()
+        [decision] = self.issue_decisions(self.check())
+        self.assertIn(message, decision["reason"])
+        self.assertEqual(self.ticket().state, "push")
+        self.assertLess(len(seen), 3)
+
+    def test_a_stale_true_sample_raises_a_decision_on_that_occurrence(self):
+        self.assert_stale_sample_decides(True)
+
+    def test_a_truthy_stale_marker_raises_a_decision_on_that_occurrence(self):
+        self.assert_stale_sample_decides("second-sample-was-stale")

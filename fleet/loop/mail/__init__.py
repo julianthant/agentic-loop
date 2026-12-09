@@ -4,7 +4,8 @@ from time import time
 from uuid import uuid4
 
 from fleet.loop.mail.registration import forget, log_waiting, registration
-from fleet.loop.mail.stops import adopt_unleased, deliver_stop, stop_message, unleased_pending
+from fleet.loop.mail.settle import settle
+from fleet.loop.mail.stops import HANDED_BACK, adopt_unleased, deliver_stop, handed_back, stop_message, unleased_pending
 from fleet.orca import OrcaError
 from fleet.orca.failure import TERMINAL_GONE
 from fleet.store import Decision, StoreError
@@ -247,6 +248,9 @@ def _deliver(context, mine):
         try:
             if (decision.kind == "stop" and view is not None and decision.forward_id is None
                     and decision.answer is None):
+                if handed_back(view, decision.sender):
+                    settle(store, log, [decision], {decision.message_id: HANDED_BACK})
+                    continue
                 if not deliver_stop(orca, store, log, decision, clock, view, asked, closed):
                     clean = False
                 continue

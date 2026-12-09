@@ -95,5 +95,6 @@ relayed, the worker received the answer, and the list was empty again.
   `question`.
 - `orca terminal list` reports each terminal's own title, which its program may overwrite. Tab
   titles are read from `--include-visual-layouts`.
-- Orca also mails the Run "Worker stopped without reporting" escalations. They are not questions
-  and are dropped.
+- Orca also mails the Run "Worker stopped without reporting" escalations. A notice for a round
+  already handed back is settled and not forwarded. The same notice is still forwarded while the
+  round is coding.

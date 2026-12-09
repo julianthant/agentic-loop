@@ -53,20 +53,20 @@ The worker can run the commands below directly. Explicit command options still o
 
 ### Goal-first agents
 
-Fleet uses `orca agent launch --surface terminal` for starts, restarts, handoffs and reviews for
-agents listed in `goal_first` (Grok by default). That sends the brief's opening `/goal` as the first
-input. These sessions run outside Orca's Run and use a `launch-<uuid>` lease identity derived from
-the request key. The terminal binding includes that identity and `FLEET_RUN`.
+Fleet uses `orca agent launch --surface terminal` for starts, restarts, handoffs and reviews, so the
+brief's opening `/goal` is the first input. Sessions run outside Orca's Run with a `launch-<uuid>`
+lease identity from the request key; the terminal binding includes that identity and `FLEET_RUN`.
 Fleet saves the brief and operation ID before launch. The ID combines the first attempt's epoch
-milliseconds with 32 hex digits from the request key. Retries replay the same launch. If Orca
-fails to hand off the prompt, Fleet requires proof the terminal stopped before trying a new launch.
-`fleet ask` mails the loop's Run, so goal-first seats are available only on the loop host.
-On finish, restart or handoff, Fleet closes the old session by its terminal handle.
+milliseconds with 32 hex digits from the request key. Retries replay that launch. If Orca fails to
+hand off the prompt, Fleet requires proof the terminal stopped before a new one. `fleet ask` mails the
+loop's Run, so goal-first seats run only on the loop host. On finish, restart or handoff, Fleet closes
+the old session by its terminal handle.
 
-Set the top-level `goal_first` list only to change the default `["grok"]`, naming only agents that a
-tier or role route uses. Write a Grok route as `grok/grok-4.7/xhigh`. In `[accounts.grok-system]`, set
-`agent = "grok"`, `orca_id = "system"`, and `hosts = ["local"]` (replace `local` with the loop host's `accounts.local_host` value if set).
-In `[limits.grok-system]`, set `one_session = { weekly_above = 94 }`. Omit `sessions` to use `seats.default_sessions` (default 4).
+Every routed agent takes this route. `orca_route`, empty by default, names agents that use
+`orca orchestration worker-start` instead, and only agents a tier or role route uses. Those may sit
+off the loop host. Write a Grok route as `grok/grok-4.7/xhigh`. In `[accounts.grok-system]`, set
+`agent = "grok"`, `orca_id = "system"`, and `hosts = ["local"]` (replace `local` with the loop host's
+`accounts.local_host` value if set). In `[limits.grok-system]`, set `one_session = { weekly_above = 94 }`. Omit `sessions` to use `seats.default_sessions` (default 4).
 
 - `fleet track --state <state> --step <text>` requires lease ownership and writes the lease stage, then
   the card's Agent state and Step through the tracking API (`FLEET_API_URL`, `FLEET_API_TOKEN`).
@@ -182,7 +182,7 @@ environment, so set those in the shell profile.
 - `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, transfers
   the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the change on the lease and any new route on the card, then restarts the coder. Changing agents clears the roadmap account until seated. The store rejects a configured account paired with a route for another agent.
-- `fleet decisions settle <message-id> --reason <text>` settles one item on Needs a decision by hand and logs the reason. Each loop check also settles, with a logged reason, a question or notice that was already forwarded or answered whose ticket is closed or whose asker has no lease left (an answer for a gone asker settles as answered-undeliverable), and a held stop notice for a worker whose round says `Waiting on:`. A leased round waiting on an issue that has closed is flagged `stale-wait`.
+- `fleet decisions settle <message-id> --reason <text>` settles one item on Needs a decision by hand and logs the reason. Each loop check also settles, with a logged reason, a question or notice that was already forwarded or answered whose ticket is closed or whose asker has no lease left (an answer for a gone asker settles as answered-undeliverable), and a held stop notice for a worker whose round says `Waiting on:`. A `Worker stopped without reporting` notice for a round already handed back is settled and not forwarded, and the same notice is still forwarded while the round is coding. A leased round waiting on an issue that has closed is flagged `stale-wait`.
 - `fleet release <n> --reason <text> --request <id>` posts the reason on the issue, releases its advisor (removing its
   detached checkout first), coder and reviewer sessions, then requeues the card: Step is the reason, Agent
   state `Queued`, Status `Todo`, with no hold or leftover claim. Rerunning the same request resumes or replays it.

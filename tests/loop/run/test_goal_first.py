@@ -31,8 +31,6 @@ class ProvenCloses(FakeOrca):
 
 
 class UnknownLaunchOnce(FakeOrca):
-    """Reserves the start as the adapter does, then loses Orca's reply once."""
-
     lost = False
 
     def start_worker(self, **fields):
@@ -45,8 +43,6 @@ class UnknownLaunchOnce(FakeOrca):
 
 
 class LostCloseOnce(FakeOrca):
-    """Reserves the launch, notes the host its terminal ran on, then loses the reply to the close once."""
-
     lost = False
 
     def start_worker(self, **fields):
@@ -60,8 +56,6 @@ class LostCloseOnce(FakeOrca):
 
 
 class RacingReservation(FakeOrca):
-    """Another caller reserves the same request with the other way of starting just before this one does."""
-
     def __init__(self, accounts, key, winner):
         super().__init__()
         self.accounts, self.key, self.winner = accounts, key, winner
@@ -258,7 +252,7 @@ class LoadedRouteLaunchTest(unittest.TestCase):
         launch = next(argv for argv in runner.calls if tuple(argv[1:3]) == ("agent", "launch"))
         self.assertTrue(launch[launch.index("--prompt") + 1].startswith("/goal "))
         self.assertNotIn(("orchestration", "worker-start"), [tuple(argv[1:3]) for argv in runner.calls])
-        self.assertTrue(session["dispatch"].startswith("launch-"))
+        self.assertTrue(session.dispatch.startswith("launch-"))
 
     def test_a_loaded_goal_first_agent_is_not_seated_off_the_loop_host(self):
         runner = CommandRunner()
@@ -272,4 +266,4 @@ class LoadedRouteLaunchTest(unittest.TestCase):
         runner, session = self.launch(self.machine('orca_route = ["codex"]\n'), "pc")
         self.assertIn(("orchestration", "worker-start"), [tuple(argv[1:3]) for argv in runner.calls])
         self.assertNotIn(("agent", "launch"), [tuple(argv[1:3]) for argv in runner.calls])
-        self.assertEqual(session["dispatch"], "ctx_1")
+        self.assertEqual(session.dispatch, "ctx_1")

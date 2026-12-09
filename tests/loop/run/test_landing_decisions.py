@@ -118,182 +118,26 @@ class LandingDecisionTest(LandingCase):
             decisions = self.check()["decisions"]
         self.assertEqual([(row["issue"], row["reason"]) for row in decisions], [(1, "push has not advanced for 16 min")])
 
-    def test_a_later_level_one_heading_is_the_written_title(self):
-        name = self.tracking.rows[0]["title"]
-        self.body.write_text(f"Title: {name}\n\nBefore.\n# Shipped title\nAfter.\n", encoding="utf-8")
-        self.approve()
-        self.assertEqual(self.pr["title"], "Shipped title")
-        self.assertNotEqual(self.pr["title"], name)
-        self.assertEqual(self.pr["body"], f"Closes #1\n\nTitle: {name}\n\nBefore.\nAfter.")
-        self.assertNotIn("# Shipped title", self.pr["body"])
-
-    def test_a_later_third_level_heading_is_the_written_title(self):
-        self.body.write_text("Before.\n### Third level title ###\nAfter.\n", encoding="utf-8")
-        self.approve()
-        self.assertEqual(self.pr["title"], "Third level title")
-        self.assertEqual(self.pr["body"], "Closes #1\n\nBefore.\nAfter.")
-        self.assertNotIn("### Third level title ###", self.pr["body"])
-
-    def test_landing_without_an_atx_heading_names_pr_body_and_skips_the_ticket_name(self):
-        name = self.tracking.rows[0]["title"]
-        self.body.write_text(f"Title: {name}\n\nNo heading here.\n", encoding="utf-8")
-        self.review_push()
-        self.check()
-        self.writes.clear()
-        self.assert_wait("the landing pr-body.md has no heading", "landing")
-        self.assertFalse(any(fields.get("title") == name for _, _, fields in self.writes))
-        self.assertIsNone(self.pr)
-
-    def assert_published_fence(self, marker):
-        self.body.write_text(
-            f"Intro.\n{marker}sh\n# run the check\n{marker}\n## Area: real title\nAfter.\n",
-            encoding="utf-8",
-        )
+    def test_the_title_first_line_is_written_and_left_out_of_the_body(self):
+        self.body.write_text("Title: Area: real title\n\n## Summary\nAfter.\n", encoding="utf-8")
         self.approve()
         self.assertEqual(self.pr["title"], "Area: real title")
-        self.assertEqual(
-            self.pr["body"],
-            f"Closes #1\n\nIntro.\n{marker}sh\n# run the check\n{marker}\nAfter.",
-        )
-        self.assertNotIn("## Area: real title", self.pr["body"])
+        self.assertEqual(self.pr["body"], "Closes #1\n\n## Summary\nAfter.")
 
-    def test_a_backtick_fence_before_the_heading_keeps_the_fenced_line(self):
-        self.assert_published_fence("```")
-
-    def test_a_tilde_fence_before_the_heading_keeps_the_fenced_line(self):
-        self.assert_published_fence("~~~")
-
-    def assert_fenced_hash_waits(self, marker):
-        name = self.tracking.rows[0]["title"]
-        self.body.write_text(f"Intro.\n{marker}sh\n# run the check\n{marker}\n", encoding="utf-8")
+    def assert_untitled_waits(self, text):
+        self.body.write_text(text, encoding="utf-8")
         self.review_push()
         self.check()
         self.writes.clear()
-        self.assert_wait("the landing pr-body.md has no heading", "landing")
-        self.assertFalse(any(fields.get("title") in {name, "run the check"} for _, _, fields in self.writes))
+        self.assert_wait("the landing pr-body.md has no Title: first line", "landing")
+        self.assertEqual(self.writes, [])
         self.assertIsNone(self.pr)
 
-    def test_a_backtick_fence_without_a_heading_names_pr_body(self):
-        self.assert_fenced_hash_waits("```")
+    def test_a_heading_is_not_a_title(self):
+        self.assert_untitled_waits("# Area: real title\n\nAfter.\n")
 
-    def test_a_tilde_fence_without_a_heading_names_pr_body(self):
-        self.assert_fenced_hash_waits("~~~")
+    def test_a_title_line_below_the_first_line_waits(self):
+        self.assert_untitled_waits("Intro.\nTitle: Area: real title\n")
 
-    def test_an_unclosed_fence_hides_a_later_heading_and_waits(self):
-        name = self.tracking.rows[0]["title"]
-        self.body.write_text("Intro.\n```sh\n# run the check\n## Area: real title\n", encoding="utf-8")
-        self.review_push()
-        self.check()
-        self.writes.clear()
-        self.assert_wait("the landing pr-body.md has no heading", "landing")
-        self.assertFalse(any(fields.get("title") in {name, "run the check", "Area: real title"}
-                             for _, _, fields in self.writes))
-        self.assertIsNone(self.pr)
-
-    def assert_setext_title(self, underline):
-        self.body.write_text(f"Before.\n\nArea: real title\n{underline}\nAfter.\n", encoding="utf-8")
-        self.approve()
-        self.assertEqual(self.pr["title"], "Area: real title")
-        self.assertEqual(self.pr["body"], "Closes #1\n\nBefore.\n\nAfter.")
-        self.assertNotIn(underline.strip(), self.pr["body"])
-        self.assertNotIn("Area: real title", self.pr["body"])
-
-    def test_a_setext_heading_over_equals_is_the_written_title(self):
-        self.assert_setext_title("  ===  ")
-
-    def test_a_setext_heading_over_dashes_is_the_written_title(self):
-        self.assert_setext_title("---")
-
-    def test_a_bare_dash_rule_is_not_the_written_title(self):
-        name = self.tracking.rows[0]["title"]
-        self.body.write_text("Before.\n\n---\nAfter.\n", encoding="utf-8")
-        self.review_push()
-        self.check()
-        self.writes.clear()
-        self.assert_wait("the landing pr-body.md has no heading", "landing")
-        self.assertFalse(any(fields.get("title") in {name, "---", "Before.", "After."}
-                             for _, _, fields in self.writes))
-        self.assertIsNone(self.pr)
-
-    def assert_no_title(self, block):
-        self.body.write_text(f"Intro.\n\n{block}\n", encoding="utf-8")
-        self.review_push()
-        self.check()
-        self.writes.clear()
-        self.assert_wait("the landing pr-body.md has no heading", "landing")
-        self.assertIsNone(self.pr)
-
-    def assert_later_title(self, block):
-        self.body.write_text(f"{block}\n\n## Area: real title\n", encoding="utf-8")
-        self.approve()
-        self.assertEqual(self.pr["title"], "Area: real title")
-        self.assertEqual(self.pr["body"], f"Closes #1\n\n{block}")
-
-    def test_a_list_item_is_not_a_title(self):
-        self.assert_no_title("- second check passed\n---")
-
-    def test_a_list_item_keeps_the_later_title(self):
-        self.assert_later_title("- second check passed\n---")
-
-    def test_a_numbered_item_is_not_a_title(self):
-        self.assert_no_title("1. step\n===")
-
-    def test_a_numbered_item_keeps_the_later_title(self):
-        self.assert_later_title("1. step\n===")
-
-    def test_a_quote_is_not_a_title(self):
-        self.assert_no_title("> quoted output\n---")
-
-    def test_a_quote_keeps_the_later_title(self):
-        self.assert_later_title("> quoted output\n---")
-
-    def test_a_closing_html_tag_is_not_a_title(self):
-        self.assert_no_title("</details>\n---")
-
-    def test_a_closing_html_tag_keeps_the_later_title(self):
-        self.assert_later_title("</details>\n---")
-
-    def test_a_lazy_list_line_is_not_a_title(self):
-        self.assert_no_title("- item\ncontinued\n---")
-
-    def test_a_lazy_list_line_keeps_the_later_title(self):
-        self.assert_later_title("- item\ncontinued\n---")
-
-    def test_a_wrapped_paragraph_is_not_a_title(self):
-        self.assert_no_title("First line\nsecond line\n---")
-
-    def test_a_wrapped_paragraph_keeps_the_later_title(self):
-        self.assert_later_title("First line\nsecond line\n---")
-
-    def test_a_list_item_fence_is_not_a_title(self):
-        self.assert_no_title("- ```sh\n  # run the check\n  run the check\n  ```")
-
-    def test_a_list_item_fence_keeps_the_later_title(self):
-        self.assert_later_title("- ```sh\n  # run the check\n  run the check\n  ```")
-
-    def test_an_html_comment_is_not_a_title(self):
-        self.assert_no_title("<!--\n# draft note\n-->")
-
-    def test_an_html_comment_keeps_the_later_title(self):
-        self.assert_later_title("<!--\n# draft note\n-->")
-
-    def test_an_inline_opened_comment_is_not_a_title(self):
-        self.assert_no_title("Intro. <!--\n# draft note\n-->")
-
-    def test_an_inline_opened_comment_keeps_the_later_title(self):
-        self.assert_later_title("Intro. <!--\n# draft note\n-->")
-
-    def test_a_comment_inside_details_is_not_a_title(self):
-        self.assert_no_title("<details>\n<!--\n\n# draft note\n-->\n</details>")
-
-    def test_a_comment_inside_details_keeps_the_later_title(self):
-        self.assert_later_title("<details>\n<!--\n\n# draft note\n-->\n</details>")
-
-    def test_a_preformatted_block_is_not_a_title(self):
-        self.assert_no_title("<pre>\n\n# draft note\n</pre>")
-
-    def test_a_preformatted_block_keeps_the_later_title(self):
-        self.assert_later_title("<pre>\n\n# draft note\n</pre>")
-
-    def test_a_comment_marker_in_inline_code_does_not_hide_the_heading(self):
-        self.assert_later_title("Skips `<!--` markers.")
+    def test_an_empty_title_line_waits(self):
+        self.assert_untitled_waits("Title: \n\nAfter.\n")

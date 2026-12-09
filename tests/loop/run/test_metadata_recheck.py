@@ -132,7 +132,7 @@ class MetadataRecheckTest(MetadataCase):
     def test_landing_corrects_the_draft_body_before_pushing_and_waits_for_the_edit_run(self):
         self.draft("CLEAN")
         self.pr["body"] = "Refs #1"
-        self.body.write_text("# Reviewed title\n\nCloses #1\n\nReviewed evidence.\n", encoding="utf-8")
+        self.body.write_text("Title: Reviewed title\n\nCloses #1\n\nReviewed evidence.\n", encoding="utf-8")
         self.review_push()
         self.check()
 

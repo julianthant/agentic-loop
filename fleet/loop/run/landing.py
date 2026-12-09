@@ -12,7 +12,6 @@ from fleet.loop.run.briefs import progress_path
 from fleet.loop.run.closed import finish_closed
 from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.inputs import TrackingError, read_ticket
-from fleet.loop.run.landing_heading import heading_body
 from fleet.loop.run.settlement import fresh_head
 from fleet.store import open_project
 from fleet.store.tickets import moved
@@ -374,10 +373,10 @@ def landing_metadata(loop, project, state, pull):
         title, body = pull["title"], pull["body"].strip()
     else:
         path = progress_path(project.root, state.issue).with_name("pr-body.md")
-        found = heading_body(pull_body(loop, project, state, path))
-        if found is None:
-            raise LandingWait("the landing pr-body.md has no heading")
-        title, body = found
+        first, _, rest = pull_body(loop, project, state, path).strip().partition("\n")
+        title, body = first.removeprefix("Title: ").strip(), rest.strip()
+        if not first.startswith("Title: ") or not title:
+            raise LandingWait("the landing pr-body.md has no Title: first line")
     closing = f"Closes #{state.issue}"
     if not re.search(rf"(?m)^{closing}[ \t]*\r?$", body):
         body = f"{closing}\n\n{body}".rstrip()

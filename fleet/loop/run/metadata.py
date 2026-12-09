@@ -24,7 +24,7 @@ def revision(title, body):
 
 
 def receipt(number, written_at, head, title, body):
-    return json.dumps({"number": number, "at": timestamp(written_at), "write_head": head,
+    return json.dumps({"number": number, "at": written_at, "write_head": head,
                        "revision": revision(title, body)})
 
 
@@ -33,11 +33,17 @@ def recorded(saved, pull):
     return saved if saved.get("number") == pull["number"] else {}
 
 
+def revision_at(pull):
+    title_edit = next(iter((pull.get("titleEdits") or {}).get("nodes") or []), None)
+    return max(timestamp(pull.get("createdAt")), timestamp(pull.get("lastEditedAt")),
+               timestamp((title_edit or {}).get("createdAt")))
+
+
 def written_at(saved, pull):
     saved = recorded(saved, pull)
+    edited = revision_at(pull)
     if saved.get("revision") == revision(pull["title"], pull["body"]):
-        return saved["at"]
-    edited = timestamp(pull.get("lastEditedAt"))
+        return max(saved["at"], edited)
     return edited if edited > saved.get("at", 0) else 0
 
 

@@ -9,7 +9,10 @@ from fleet.github.tickets import task_branch_problem
 from fleet.store.authors import COMMIT
 
 PULL_FIELDS = """
-    id number state isDraft title body lastEditedAt headRefOid headRefName baseRefName
+    id number state isDraft title body createdAt lastEditedAt headRefOid headRefName baseRefName
+    titleEdits: timelineItems(last: 1, itemTypes: [RENAMED_TITLE_EVENT]) {
+      nodes { ... on RenamedTitleEvent { createdAt } }
+    }
     autoMergeRequest { enabledAt }
     headRepository { nameWithOwner }
     baseRef { branchProtectionRule { requiresStatusChecks requiredStatusCheckContexts } }

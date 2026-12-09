@@ -171,6 +171,11 @@ run on the PR `edited` event. Landing keeps the PR body from GitHub instead of
 `pr-body.md`. It adds a missing closing keyword first and requests auto-merge only
 after `PR metadata` passes later than the last body edit.
 
+When the PR already has the intended title and body, Fleet records that
+revision without rewriting the PR. A passing metadata run for the same PR and
+landing head can count if it was created at or after that revision. A real
+write still uses GitHub's write timestamp as the earliest eligible run time.
+
 After a merge, the loop completes the card and removes the ticket's recorded
 terminals, advisor checkout, Orca worktrees and branches. Failed removals stay
 in the project database for a retry. `fleet cleanup` reads the same records.

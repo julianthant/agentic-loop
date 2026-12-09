@@ -6,7 +6,7 @@ from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.run import actions, landing, parking, settlement
-from fleet.loop.run._dependency_wait import blockers
+from fleet.loop.run._dependency_wait import blockers, stale_wait
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
 from fleet.loop.run.custody import (conflict_launch, note_worker_refusal, replacement_lock, stop_confirmed,
@@ -66,6 +66,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
         if held and not (issue in recoverable and not held_or_nonwork(ticket, frozenset({issue}))):
             continue
         if state.blocked and issue in coding:
+            flags.extend(stale_wait(state, evidence, ticket, True))
             continue
         if issue in leased and not state.blocked:
             dead = dead_reviewer(state, [lease for lease in leases if lease.issue == issue], now, issue in answered)
@@ -84,6 +85,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             if unresolved:
                 reason += " (unresolved: " + ", ".join(unresolved) + ")"
             elif ticket.open_blockers or any(evidence.get(ref) != "closed" for ref in refs) or issue in leased:
+                flags.extend(stale_wait(state, evidence, ticket, issue in leased))
                 continue
             elif state.resume_rounds >= ROUND_LIMIT:
                 reason = f"stuck after {state.resume_rounds} dependency resumes: {reason}"

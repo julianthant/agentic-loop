@@ -20,21 +20,22 @@ class WaitFieldsTest(TestCase):
     def test_a_reason_is_classified_as_the_loop_reads_it(self):
         dependency = ([("team/project", 2)], False)
         person = ([], True)
-        dependency_and_person = (dependency[0], True)
         neither = ([], False)
         for reason, expected in (
                 ("Waiting on: issue:2 \u2014 rerun after merge", dependency),
                 ("Waiting on: ticket:Team/Operator#2", ([("team/operator", 2)], False)),
                 ("Waiting on: ticket:Team/Approval#2", ([("team/approval", 2)], False)),
                 ("Waiting on: operator", person),
-                ("Waiting on: ticket:2 then orchestrator approval", person),
-                ("Waiting on: issue:2; release approval for #3", person),
-                ("Waiting on: issue:2. Release approval for #2", dependency_and_person),
-                ("Waiting on: issue:2. Release approval for 3", dependency_and_person),
-                ("Waiting on: ticket:Team/Operator#2. Approval required", ([("team/operator", 2)], True)),
-                ("Waiting on: custody. Release approval is required.", person),
-                ("Waiting on: custody. Please decide whether to deploy.", person),
-                ("Waiting on: custody. Decide how to proceed.", person),
+                ("Waiting on: ruling", person),
+                ("Waiting on: approval for the release", person),
+                ("Waiting on: please decide whether to deploy", person),
+                ("Waiting on: issue:2. Ruling: use the first design", dependency),
+                ("Waiting on: issue:2554. Ruling: wait", ([("team/project", 2554)], False)),
+                ("Waiting on: ticket:2 then orchestrator approval", neither),
+                ("Waiting on: issue:2; release approval for #3", neither),
+                ("Waiting on: issue:2. Release approval for #2", dependency),
+                ("Waiting on: custody. Release approval is required.", neither),
+                ("Waiting on: custody. Please decide whether to deploy.", neither),
                 ("Waiting on: custody.", neither),
                 ("Waiting on: issue:2 and ticket:", neither),
                 ("No operator access", neither),

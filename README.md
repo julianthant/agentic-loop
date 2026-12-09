@@ -31,7 +31,7 @@ one process. See the [tracking API](fleet/tracking/api/README.md) for setup, rou
 Use `/api/issue-lookup` to read issue state by number or exact title, including issues outside the recent list.
 For a red run, read its jobs through `/api/jobs`, a job's first log errors through `/api/job-errors`,
 a commit's failed-job errors through `/api/ci-errors` and its artifacts through `/api/artifact(s)`.
-The service reopens the `fleet loop` tab when the loop stops checking and wakes the orchestrator once
+The service starts `fleet loop` again within two minutes of seeing that loop exit because the checkout moved, and otherwise reopens the tab when the loop has stopped checking for two minutes. It wakes the orchestrator once
 per red staging or production run; `fleet install` writes its launchd entry. See [install](docs/install.md).
 
 ## Lease heartbeat

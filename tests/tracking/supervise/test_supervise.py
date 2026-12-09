@@ -1,11 +1,14 @@
+import io
 import re
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 
 from fleet.orca.fake import FakeOrca
 from fleet.store.accounts import AccountsStore
 from fleet.tracking.supervise import LOOP_DOWN_AFTER, Supervisor
+from fleet.tracking.supervise.code import record_loop_exit
 
 REPO = "example-org/example-app"
 PROJECTS = [{"repository": REPO, "staging_branch": "staging", "production_branch": "main"}]
@@ -20,9 +23,19 @@ class Clock:
 
 
 class Orca(FakeOrca):
+    def __init__(self):
+        super().__init__()
+        self.hidden = set()
+
     def call(self, *args, timeout=None):
         self.record("call", args=args)
-        return {"terminals": [{"handle": handle, "title": title} for handle, title in self.titles.items()]}
+        return {"terminals": [{"handle": handle, "title": title} for handle, title in self.titles.items()
+                              if handle not in self.hidden]}
+
+    def close_terminal(self, terminal):
+        super().close_terminal(terminal)
+        self.titles.pop(terminal, None)
+        self.hidden.discard(terminal)
 
 
 class Poller:
@@ -139,6 +152,54 @@ class LoopTabTest(SupervisorCase):
         self.clock.now += 10
         again.tick()
         self.assertEqual(len(self.calls("open_terminal")), 1)
+
+    def test_a_check_at_the_two_minute_mark_opens_no_tab(self):
+        self.loop_checked(self.clock.now)
+        self.tick(LOOP_DOWN_AFTER)
+        self.assertEqual(self.calls("open_terminal"), [])
+        self.assertEqual(self.calls("send_text"), [])
+
+    def test_a_code_change_exit_restarts_the_same_tab_while_the_check_is_fresh(self):
+        started = self.clock.now
+        self.loop_checked(started)
+        self.orca.titles["term_loop"] = "fleet loop"
+        record_loop_exit(self.accounts, started, "term_loop")
+        error = io.StringIO()
+        with redirect_stderr(error):
+            self.tick(15)
+        self.assertLess(self.clock.now - started, LOOP_DOWN_AFTER)
+        self.assertIn(f"{self.clock.now - started:.0f}s after that exit", error.getvalue())
+        self.assertEqual(self.calls("send_text"),
+                         [{"terminal": "term_loop", "text": "fleet loop /checkouts/app"}])
+        self.assertEqual(self.calls("open_terminal"), [])
+        self.assertNotIn(("close_terminal", {"terminal": "term_loop"}), self.orca.calls)
+        self.assertEqual([title for title in self.orca.titles.values() if title == "fleet loop"], ["fleet loop"])
+        with redirect_stderr(io.StringIO()):
+            self.tick()
+        self.assertEqual(len(self.calls("send_text")), 1)
+        self.assertEqual(len(self.calls("open_terminal")), 0)
+
+    def test_two_code_change_exits_leave_one_fleet_loop_tab(self):
+        self.loop_checked(self.clock.now)
+        self.orca.titles["term_loop"] = "fleet loop"
+        record_loop_exit(self.accounts, self.clock.now, "term_loop")
+        self.tick(15)
+        record_loop_exit(self.accounts, self.clock.now, "term_loop")
+        self.tick(10)
+        self.assertEqual(self.calls("open_terminal"), [])
+        self.assertEqual(len([call for call in self.calls("send_text") if call["terminal"] == "term_loop"]), 2)
+        self.assertEqual(sum(title == "fleet loop" for title in self.orca.titles.values()), 1)
+
+    def test_a_code_change_exit_without_a_listed_tab_opens_one_and_closes_the_exited_tab(self):
+        self.loop_checked(self.clock.now)
+        self.orca.titles["term_old"] = "fleet loop"
+        self.orca.hidden.add("term_old")
+        record_loop_exit(self.accounts, self.clock.now, "term_old")
+        self.tick(15)
+        self.assertEqual(len(self.calls("open_terminal")), 1)
+        self.assertIn(("close_terminal", {"terminal": "term_old"}), self.orca.calls)
+        self.assertNotIn("term_old", self.orca.titles)
+        self.assertEqual(sum(title == "fleet loop" for title in self.orca.titles.values()), 1)
 
 
 class ReleaseWakeTest(SupervisorCase):

@@ -29,7 +29,7 @@ class LandingCase(ReviewCase):
         self.command("push", "origin", "main")
         self.command("switch", BRANCH)
         self.body = self.progress.with_name("pr-body.md")
-        self.body.write_text("Reviewed task evidence.\n", encoding="utf-8")
+        self.body.write_text("Title: Reviewed task evidence\n\nReviewed task evidence.\n", encoding="utf-8")
         self.command("init", "-b", "main", path=self.project.root)
         self.command("remote", "add", "origin", str(self.remote), path=self.project.root)
         self.pr = None

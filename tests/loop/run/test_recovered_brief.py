@@ -1,4 +1,3 @@
-from fleet.loop.run.custody import note_brief
 from fleet.orca.adapter import retry_id
 from fleet.orca.worker_environment import write_environment
 
@@ -9,6 +8,7 @@ from .test_launch_custody import RecoveredLaunchTest
 class RecoveredBriefTest(LandingCase):
     queue_conflict = RecoveredLaunchTest.queue_conflict
     lose = RecoveredLaunchTest.lose
+    store_worker_receipt = RecoveredLaunchTest.store_worker_receipt
 
     def hold(self, brief):
         self.queue_conflict()
@@ -22,7 +22,8 @@ class RecoveredBriefTest(LandingCase):
                   "FLEET_DISPATCH_ID": "ctx_held"}
         write_environment(self.accounts, "term_held", values)
         if brief is not None:
-            note_brief(self.accounts, "term_held", brief[0], sent=brief[1])
+            self.accounts.record_check("worker_brief:term_held", {"checked_at": self.clock.now, "dispatch": brief[0],
+                                                                  "sent": brief[1]})
         self.pr = None
         self.check()
         [lease] = self.leases()

@@ -1,4 +1,3 @@
-import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -37,6 +36,6 @@ class PruneTicketRefTest(unittest.TestCase):
 
     def test_a_fetch_that_times_out_still_creates_the_worktree(self):
         runner = Runner(fail("selector_not_found"), ok({"worktree": {"path": "/wt/a", "branch": "refs/heads/task/a"}}))
-        with patch("fleet.orca.prune.git", side_effect=subprocess.TimeoutExpired("git", 120)):
+        with patch("fleet.github.checkout.TIMEOUT", 0.0001):
             path = Orca(runner).ensure_worktree(repo="/repo", branch="task/a", base="main", on_create=lambda path: None)
         self.assertEqual(path, "/wt/a")

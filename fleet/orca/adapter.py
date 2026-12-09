@@ -149,12 +149,27 @@ class Orca:
             raise OrcaError("paired Orca terminal create receipt lacks a handle")
         try:
             while True:
-                result = self.call("terminal", "read", "--terminal", handle, "--limit", "5000", timeout=remaining())
-                if (receipt := _read_receipt((result.get("terminal") or {}).get("tail") or [], nonce)) is not None:
+                preview = self.call("terminal", "read", "--terminal", handle, "--limit", "5000",
+                                    timeout=remaining()).get("terminal") or {}
+                lines = preview.get("tail") or []
+                if preview.get("limited") and preview.get("oldestCursor") is not None and nonce + " END " in "\n".join(lines):
+                    lines = self._retained_output(handle, preview["oldestCursor"], remaining)
+                if (receipt := _read_receipt(lines, nonce)) is not None:
                     return receipt
                 sleep(min(0.2, remaining()))
         finally:
             self.call("terminal", "close", "--terminal", handle, timeout=min(timeout, 5))
+
+    def _retained_output(self, handle, cursor, remaining):
+        lines = []
+        while True:
+            page = self.call("terminal", "read", "--terminal", handle, "--cursor", str(cursor), "--limit", "5000",
+                             timeout=remaining()).get("terminal") or {}
+            lines += page.get("tail") or []
+            following = page.get("nextCursor")
+            if not page.get("limited") or following in (None, cursor, page.get("latestCursor")):
+                return lines
+            cursor = following
 
     def create_run(self, terminal, *, request):
         receipt = self.call("orchestration", "run-create", "--objective", "Fleet loop", "--from", terminal,

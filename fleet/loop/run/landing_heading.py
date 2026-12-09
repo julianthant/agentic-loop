@@ -1,9 +1,13 @@
 import re
 
-_FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
+_FENCE = re.compile(r"^([ \t]{0,3}(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)*)(`{3,}|~{3,})(.*)$")
 _ATX = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.+)$")
 _SETEXT = re.compile(r"^[ \t]{0,3}(=+|-+)[ \t]*$")
-_BARE_RULE = re.compile(r"=+|-+")
+_RAW_HTML = re.compile(r"<(pre|script|style|textarea)(?=[\s>]|$)", re.IGNORECASE)
+_HTML_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>]|$)")
+_CODE_SPAN = re.compile(r"(`+).*?\1")
+_OTHER_BLOCK = re.compile(
+    r"[ \t>#<|]|[-+*](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|\[[^\]]*\]:|([-_*=])(?:[ \t]*\1)*[ \t]*$")
 
 
 def heading_body(text):
@@ -16,22 +20,27 @@ def heading_body(text):
 
 
 def _heading_span(lines):
-    fence = None
+    fence = html_end = None
     for index, line in enumerate(lines):
         if fence:
             if _closes(line, fence):
                 fence = None
             continue
-        if opener := _opener(line):
-            fence = opener
+        if html_end is not None:
+            html_end = _html_end_after(line, html_end)
+            continue
+        if fence := _opener(line):
+            continue
+        if (opened := _html_start(line)) is not None:
+            html_end = _html_end_after(line, opened)
             continue
         title = _atx_title(line)
         if title:
             return index, index, title
-        if title == "":
-            continue
-        if text := _setext_title(lines, index):
-            return index, index + 1, text
+        if title is None and (setext := _setext_title(lines, index)):
+            return index, index + 1, setext
+        if _leaves_comment_open(line):
+            html_end = "-->"
     return None
 
 
@@ -39,18 +48,42 @@ def _opener(line):
     match = _FENCE.match(line)
     if not match:
         return None
-    marker, info = match.group(1), match.group(2)
+    lead, marker, info = match.groups()
     if marker[0] == "`" and "`" in info:
         return None
-    return marker
+    return marker, len(lead) + 3 if lead.strip() else 3
 
 
-def _closes(line, opener):
-    match = _FENCE.match(line)
-    if not match or match.group(2).strip():
-        return False
-    marker = match.group(1)
-    return marker[0] == opener[0] and len(marker) >= len(opener)
+def _closes(line, fence):
+    opener, indent = fence
+    marker = line.strip()
+    return (len(line) - len(line.lstrip(" \t")) <= indent
+            and len(marker) >= len(opener) and marker == opener[0] * len(marker))
+
+
+def _html_start(line):
+    text = line.lstrip()
+    if text.startswith("<!--"):
+        return "-->"
+    if raw := _RAW_HTML.match(text):
+        return f"</{raw.group(1).lower()}>"
+    return "" if _HTML_TAG.match(text) else None
+
+
+def _html_end_after(line, end):
+    if end == "-->":
+        closed = "-->" in line and line.rfind("<!--") <= line.rfind("-->")
+        return None if closed else end
+    if end:
+        return None if end in line.lower() else end
+    if _leaves_comment_open(line):
+        return "-->"
+    return end if line.strip() else None
+
+
+def _leaves_comment_open(line):
+    visible = _CODE_SPAN.sub("", line)
+    return visible.rfind("<!--") > visible.rfind("-->")
 
 
 def _atx_title(line):
@@ -61,15 +94,12 @@ def _atx_title(line):
 
 
 def _setext_title(lines, index):
-    if index + 1 >= len(lines):
+    if index + 1 >= len(lines) or index and lines[index - 1].strip():
         return None
     rule = _SETEXT.match(lines[index + 1])
     if not rule or len(rule.group(1)) < 3:
         return None
     line = lines[index]
-    if len(line) - len(line.lstrip(" \t")) >= 4:
+    if not line.strip() or _OTHER_BLOCK.match(line):
         return None
-    text = line.strip()
-    if not text or _BARE_RULE.fullmatch(text):
-        return None
-    return text
+    return line.strip()

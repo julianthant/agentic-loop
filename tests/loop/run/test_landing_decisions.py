@@ -131,7 +131,7 @@ class LandingDecisionTest(LandingCase):
         self.body.write_text("Before.\n### Third level title ###\nAfter.\n", encoding="utf-8")
         self.approve()
         self.assertEqual(self.pr["title"], "Third level title")
-        self.assertEqual(self.pr["body"], "Closes #1\n\nBefore.\nAfter.")
+        self.assertEqual(self.pr["body"], "Closes #1\n\nBefore.\n\nAfter.")
         self.assertNotIn("### Third level title ###", self.pr["body"])
 
     def test_landing_without_an_atx_heading_names_pr_body_and_skips_the_ticket_name(self):
@@ -191,10 +191,10 @@ class LandingDecisionTest(LandingCase):
         self.assertIsNone(self.pr)
 
     def assert_setext_title(self, underline):
-        self.body.write_text(f"Before.\nArea: real title\n{underline}\nAfter.\n", encoding="utf-8")
+        self.body.write_text(f"Before.\n\nArea: real title\n{underline}\nAfter.\n", encoding="utf-8")
         self.approve()
         self.assertEqual(self.pr["title"], "Area: real title")
-        self.assertEqual(self.pr["body"], "Closes #1\n\nBefore.\nAfter.")
+        self.assertEqual(self.pr["body"], "Closes #1\n\nBefore.\n\nAfter.")
         self.assertNotIn(underline.strip(), self.pr["body"])
         self.assertNotIn("Area: real title", self.pr["body"])
 
@@ -214,3 +214,86 @@ class LandingDecisionTest(LandingCase):
         self.assertFalse(any(fields.get("title") in {name, "---", "Before.", "After."}
                              for _, _, fields in self.writes))
         self.assertIsNone(self.pr)
+
+    def assert_no_title(self, block):
+        self.body.write_text(f"Intro.\n\n{block}\n", encoding="utf-8")
+        self.review_push()
+        self.check()
+        self.writes.clear()
+        self.assert_wait("the landing pr-body.md has no heading", "landing")
+        self.assertIsNone(self.pr)
+
+    def assert_later_title(self, block):
+        self.body.write_text(f"{block}\n\n## Area: real title\n", encoding="utf-8")
+        self.approve()
+        self.assertEqual(self.pr["title"], "Area: real title")
+        self.assertEqual(self.pr["body"], f"Closes #1\n\n{block}")
+
+    def test_a_list_item_is_not_a_title(self):
+        self.assert_no_title("- second check passed\n---")
+
+    def test_a_list_item_keeps_the_later_title(self):
+        self.assert_later_title("- second check passed\n---")
+
+    def test_a_numbered_item_is_not_a_title(self):
+        self.assert_no_title("1. step\n===")
+
+    def test_a_numbered_item_keeps_the_later_title(self):
+        self.assert_later_title("1. step\n===")
+
+    def test_a_quote_is_not_a_title(self):
+        self.assert_no_title("> quoted output\n---")
+
+    def test_a_quote_keeps_the_later_title(self):
+        self.assert_later_title("> quoted output\n---")
+
+    def test_a_closing_html_tag_is_not_a_title(self):
+        self.assert_no_title("</details>\n---")
+
+    def test_a_closing_html_tag_keeps_the_later_title(self):
+        self.assert_later_title("</details>\n---")
+
+    def test_a_lazy_list_line_is_not_a_title(self):
+        self.assert_no_title("- item\ncontinued\n---")
+
+    def test_a_lazy_list_line_keeps_the_later_title(self):
+        self.assert_later_title("- item\ncontinued\n---")
+
+    def test_a_wrapped_paragraph_is_not_a_title(self):
+        self.assert_no_title("First line\nsecond line\n---")
+
+    def test_a_wrapped_paragraph_keeps_the_later_title(self):
+        self.assert_later_title("First line\nsecond line\n---")
+
+    def test_a_list_item_fence_is_not_a_title(self):
+        self.assert_no_title("- ```sh\n  # run the check\n  run the check\n  ```")
+
+    def test_a_list_item_fence_keeps_the_later_title(self):
+        self.assert_later_title("- ```sh\n  # run the check\n  run the check\n  ```")
+
+    def test_an_html_comment_is_not_a_title(self):
+        self.assert_no_title("<!--\n# draft note\n-->")
+
+    def test_an_html_comment_keeps_the_later_title(self):
+        self.assert_later_title("<!--\n# draft note\n-->")
+
+    def test_an_inline_opened_comment_is_not_a_title(self):
+        self.assert_no_title("Intro. <!--\n# draft note\n-->")
+
+    def test_an_inline_opened_comment_keeps_the_later_title(self):
+        self.assert_later_title("Intro. <!--\n# draft note\n-->")
+
+    def test_a_comment_inside_details_is_not_a_title(self):
+        self.assert_no_title("<details>\n<!--\n\n# draft note\n-->\n</details>")
+
+    def test_a_comment_inside_details_keeps_the_later_title(self):
+        self.assert_later_title("<details>\n<!--\n\n# draft note\n-->\n</details>")
+
+    def test_a_preformatted_block_is_not_a_title(self):
+        self.assert_no_title("<pre>\n\n# draft note\n</pre>")
+
+    def test_a_preformatted_block_keeps_the_later_title(self):
+        self.assert_later_title("<pre>\n\n# draft note\n</pre>")
+
+    def test_a_comment_marker_in_inline_code_does_not_hide_the_heading(self):
+        self.assert_later_title("Skips `<!--` markers.")

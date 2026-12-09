@@ -217,6 +217,8 @@ class RecoveredLaunchTest(LandingCase):
             self.store_worker_receipt(original, "ctx_stopped", "term_stopped",
                                       state="outcome_unknown", turnStart="unobserved")
             self.store_worker_receipt(discovery_retry(original), "ctx_retry", "term_retry")
+            self.orcas["mac"].workers.append({"dispatchId": "ctx_retry", "terminal": "term_retry",
+                                              "run": "run_fleet", "state": "ready"})
 
         seen = self.lose(plant)
         original = retry_id(seen["request"])

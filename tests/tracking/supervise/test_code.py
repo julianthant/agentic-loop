@@ -68,8 +68,7 @@ class ReportTest(CodeCase):
         self.assertFalse(stale_loop_notice(self.root, self.started, lines.append))
         self.advance()
         self.assertTrue(stale_loop_notice(self.root, self.started, lines.append))
-        self.assertEqual(len(lines), 1)
-        self.assertIn("restart", lines[0])
+        self.assertEqual(lines, ["fleet loop: the checkout moved past the commit this loop started from"])
 
 
 class StatusTest(CodeCase):
@@ -251,7 +250,7 @@ class IdleExitTest(CodeCase):
 
 
 class FailedRestartTest(CodeCase):
-    def test_failed_replacement_serves_status_and_skips_repeated_start_for_that_sha(self):
+    def test_a_replacement_before_the_deadline_keeps_the_failed_attempt(self):
         self.advance()
         target = checkout_head(self.root)
         stop = mock.Mock()
@@ -276,7 +275,7 @@ class FailedRestartTest(CodeCase):
               mock.patch("fleet.cli.serve.make_server", side_effect=capture),
               mock.patch("fleet.cli.serve.projects_at", side_effect=ValueError("Startup fault")) as setup,
               ThreadPoolExecutor(max_workers=1) as executor):
-            for _ in range(2):
+            for _ in (1, 2):
                 worker = executor.submit(serve, args)
                 server = servers.get(timeout=5)
                 try:
@@ -286,6 +285,7 @@ class FailedRestartTest(CodeCase):
                         body = json.load(response)
                     self.assertEqual(body["restart"]["target"], target)
                     self.assertEqual(body["restart"]["outcome"], "failed")
+                    self.assertEqual(body["restart"]["attempts"], 1)
                     self.assertTrue(body["restart"]["error"])
                     self.assertFalse(worker.done())
                     with self.assertRaises(HTTPError) as denied:
@@ -299,4 +299,4 @@ class FailedRestartTest(CodeCase):
                 finally:
                     server.shutdown()
                 self.assertEqual(worker.result(timeout=5), 0)
-            setup.assert_called_once_with(args.roots)
+            self.assertEqual(setup.call_count, 1)

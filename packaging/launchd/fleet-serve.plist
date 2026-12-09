@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- fleet install fills the @…@ values for this machine and writes the result to LaunchAgents. -->
 <plist version="1.0">
 <dict>
     <key>Label</key>
@@ -9,7 +8,20 @@
     <array>
         <string>/bin/sh</string>
         <string>-c</string>
-        <string>export GH_TOKEN="${GH_TOKEN:-$(gh auth token)}"; exec "$0" serve "$@"</string>
+        <string>if [ -z "${GH_TOKEN:-$GITHUB_TOKEN}" ]; then
+bounded='my $limit = shift; my $pid = fork // die "fork: $!\n";
+if (!$pid) { setpgrp; exec @ARGV; die "$ARGV[0]: $!\n" }
+$SIG{ALRM} = sub { kill "KILL", -$pid; die "gh auth token timed out after $limit s\n" };
+alarm $limit; waitpid $pid, 0; exit($? != 0)'
+errors=$(mktemp)
+for pause in 2 5 10 20 0; do
+if token=$(/usr/bin/perl -e "$bounded" "${FLEET_TOKEN_TIMEOUT:-20}" gh auth token 2&gt;"$errors") &amp;&amp; [ -n "$token" ]; then export GH_TOKEN="$token"; unset FLEET_TOKEN_ERROR; break; fi
+export FLEET_TOKEN_ERROR="$(cat "$errors")"
+sleep "$pause"
+done
+rm -f "$errors"
+fi
+exec "$0" serve "$@"</string>
         <string>@FLEET@</string>
         <string>@SERVE_ARGUMENTS@</string>
     </array>

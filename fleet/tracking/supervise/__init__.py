@@ -7,6 +7,7 @@ from fleet.store.run_breaker import mark_woken, pending_wakes
 
 INTERVAL = 10
 LOOP_DOWN_AFTER = 120
+STARTUP_WINDOW = 120
 LOOP_TITLE = "fleet loop"
 ORCHESTRATOR_TITLE = "orchestrator"
 KEEP_WOKEN = 200
@@ -110,15 +111,45 @@ class Supervisor:
         confirmed = record.get("outage") if record.get("terminal") else None
         outage = outage_to_reopen(self.checks.check_state("loop")["result"], confirmed, now)
         if outage is None:
+            self._note_reload_failure(now)
             return
         stale = [*record.get("stale", []), *([record["terminal"]] if record.get("terminal") else [])][-KEEP_STALE:]
         terminal = tab(self.orca, LOOP_TITLE, skip=stale) if record.get("outage") == outage else None
         if terminal is None:
             self.checks.record_check("loop_tab", {"checked_at": now, "outage": outage, "terminal": None,
                                                   "stale": stale})
-            terminal = self.orca.open_terminal(worktree=self.worktree, title=LOOP_TITLE, command=self.loop_command)
+            try:
+                terminal = self.orca.open_terminal(worktree=self.worktree, title=LOOP_TITLE, command=self.loop_command)
+            except Exception as error:
+                self._note_reload_failure(now, error)
+                raise
         self.checks.record_check("loop_tab", {"checked_at": now + 0.001, "outage": outage, "terminal": terminal,
                                               "stale": stale})
+
+    def _note_reload_failure(self, now, error=None):
+        from fleet.tracking.supervise.code import (
+            note_failed_start, recorded_code, remember_start_wake, replacement_failure, wake_is_pending)
+        code = recorded_code(self.checks)
+        if error is None:
+            error = replacement_failure(self.checks, now, STARTUP_WINDOW, LOOP_DOWN_AFTER)
+        elif not code["stale"] or not code["head"]:
+            return
+        if not error or not code["head"]:
+            return
+        failure = note_failed_start(self.checks, code["head"], error, now)
+        if wake_is_pending(failure) and self._wake_start_failure(failure):
+            remember_start_wake(self.checks, code["head"])
+
+    def _wake_start_failure(self, failure):
+        terminal = orchestrator(self.orca)
+        if not terminal:
+            return False
+        try:
+            self.orca.send_text(terminal,
+                                f"Fleet loop failed to start on {failure['target']}: {failure['error']}")
+        except (OrcaError, TimeoutError, OSError):
+            return False
+        return True
 
     def watch_release(self):
         now = self.clock()

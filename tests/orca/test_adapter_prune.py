@@ -4,7 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from fleet.orca import Orca
-from tests.orca.support import Runner, fail, ok
+from tests.orca.support import Runner, ok
+from tests.orca.test_adapter import fail
 
 
 def git(path, *args):

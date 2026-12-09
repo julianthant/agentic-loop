@@ -52,6 +52,7 @@ class Loop:
         self._pause_flag = paused
         self.paused = paused or machine.get("paused", False)
         self.clock = clock
+        self.launch_holds = {}
         self.progress_window = max(1, int(environ.get("FLEET_PROGRESS_WINDOW_SECONDS", STUCK_SECONDS)))
         self.jobs = jobs or Jobs()
         self.log, self.log_actions = log, log_actions
@@ -223,7 +224,8 @@ class Loop:
                   and (lease.issue not in states or states[lease.issue].state == "coding")]
         pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now, *self._reviewer_answers.get(
             project.repository, ((), ())), evidence=rounds.blocker_states(self, project.repository, states, snapshots))
-        round_flags += landing.flags(self, project, pending) + self.custody_flags.get(project.repository, [])
+        round_flags += landing.flags(self, project, pending) + self.custody_flags.get(project.repository, []) + [
+            flag for flag in self.launch_holds.values() if flag["repository"] == project.repository]
         try:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
                                    self.orcas if not self.paused else {}, self.progress_window, self._admit) + round_flags

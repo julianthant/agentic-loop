@@ -9,8 +9,8 @@ from fleet.loop.run import actions, landing, parking, settlement
 from fleet.loop.run._dependency_wait import blockers, stale_wait
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
-from fleet.loop.run.custody import (conflict_launch, note_worker_refusal, replacement_lock, stop_confirmed,
-                                    stop_reserved_worker, worker_request)
+from fleet.loop.run.custody import (conflict_launch, note_worker_refusal, replacement_lock, saved_intent,
+                                    stop_confirmed, stop_reserved_worker, worker_request)
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.orca import OrcaError
 from fleet.store import lease_occupied, open_project
@@ -21,6 +21,7 @@ from fleet.store.verdicts import VERDICT_STAGE
 ROUND_LIMIT = 3
 FIX_LIMIT = 3
 IDLE_ROUND_SECONDS = 15 * 60
+LAUNCH_HOLD_SECONDS = 15 * 60
 METADATA_CHECK = "PR metadata"
 RESUME = "resume_blocked"
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry", RESUME})
@@ -327,6 +328,9 @@ def start(loop, project, info, seat, action, state, parked=None):
     request = request_key(state)
     if conflicted(state):
         kind, found = conflict_launch(loop, project, state, request)
+        hold = (repo, issue)
+        if kind != "unresolved":
+            loop.launch_holds.pop(hold, None)
         if kind == "accepted":
             if found:
                 reconcile_card(loop.tracking, project, issue, found)
@@ -334,6 +338,13 @@ def start(loop, project, info, seat, action, state, parked=None):
         notes = conflict_notes(loop, project, state)
         with open_project(project.database) as store:
             if kind == "unresolved":
+                saved = saved_intent(loop.accounts, request)
+                since = saved.get("checked_at") if saved else None
+                if since is not None and loop.clock() - since >= LAUNCH_HOLD_SECONDS:
+                    loop.launch_holds[hold] = {
+                        "repository": repo, "issue": issue, "tier": state.tier, "condition": "launch-hold",
+                        "at": since + LAUNCH_HOLD_SECONDS,
+                        "reason": f"the conflict coder launch is unresolved after {LAUNCH_HOLD_SECONDS // 60} minutes"}
                 return "waiting: the launch receipt does not prove the coder is unissued"
             if notes is None:
                 if kind == "unissued":

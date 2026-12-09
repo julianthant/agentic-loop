@@ -5,7 +5,7 @@ batch and sorts each message by type:
 
 | Mail | Pile | What the loop does |
 | --- | --- | --- |
-| `question` or `escalation` | forward | Lists it under "Needs a decision" and sends it to the registered orchestrator terminal. |
+| `question` or `escalation` | forward | Lists it in `/api/decisions` and sends it to the registered orchestrator terminal. |
 | `worker_done` with outcome `failed` | forward | The same. |
 | A message in the thread of one of the loop's forwards | answer | Replies to the original message with the answer, then removes the item from the list. |
 | Anything else | drop | Writes one log line and drops it. |

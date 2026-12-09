@@ -43,7 +43,7 @@ the decision list. A coder whose session disappears before `fleet done` can
 be restarted in the same round. Tickets using the existing workflow keep
 their coder lease until the coder explicitly hands off the round.
 
-An open ticket's round appears under Needs a decision after more than 15 minutes
+An open ticket's round is flagged in `/api/loop` decisions after more than 15 minutes
 without progress if it has no lease, flag, open blocker, pending CI or landing
 wait, or planned action. The idle flag clears when the round moves or gets a
 lease. A round parked for an operator decision keeps its existing reason.
@@ -83,7 +83,7 @@ named waiters first in that order, keeps the others in their order behind them a
 the holder in place. `fleet custody release <resource> --issue <n>` frees the resource
 for a holder that cannot release it. If supplied, `--repo` must match the selected project.
 
-A hold older than the resource's `max_minutes` (default 60) raises one Needs a decision
+A hold older than the resource's `max_minutes` (default 60) raises one decision
 flag that names the holder. Fleet leaves the resource held.
 
 `GET /api/custody?repo=<owner/name>` lists each resource with its host, holder, the

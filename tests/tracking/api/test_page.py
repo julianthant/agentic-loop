@@ -192,9 +192,19 @@ class RemoteBindTest(TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(page_token(body), TOKEN)
         self.assertIn(b"page-marker", body)
-        status, body = opened(port, "/api/status", {"Host": f"0.0.0.0:{port}"})
+        host = f"0.0.0.0:{port}"
+        status, body = opened(port, "/api/status", {"Host": host})
         self.assertEqual(status, 401)
         self.assertNotIn(TOKEN.encode(), body)
+        status, body = opened(port, "/api/status", {"Host": host, "Authorization": f"Bearer {TOKEN}"})
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"page-marker", body)
+        self.assertNotIn(TOKEN.encode(), body)
+        request = Request(f"http://127.0.0.1:{port}/api/events", headers={
+            "Host": host, "Authorization": f"Bearer {page_token(opened(port, '/', {'Host': host})[1])}"})
+        with urlopen(request, timeout=2) as stream:
+            self.assertEqual(stream.headers["Content-Type"], "text/event-stream")
+            self.assertEqual(stream.readline(), b"event: reset\n")
 
     def test_a_foreign_host_on_a_wildcard_bind_gets_neither_page_nor_token(self):
         port = self.serve()
@@ -211,3 +221,20 @@ class RemoteBindTest(TestCase):
             with self.subTest(address=address):
                 self.assertEqual(page_token_for(address, TOKEN), expected)
         self.assertIsNone(page_token_for("127.0.0.1", None))
+
+
+class OpenPageTest(TestCase):
+    def test_an_open_service_returns_the_built_index_bytes(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        dist = directory / "dist"
+        dist.mkdir()
+        (dist / "index.html").write_bytes(INDEX)
+        url, _port = boot(self, dist)
+        status, kind, body = read(url, "/")
+        self.assertEqual((status, kind, body), (200, "text/html; charset=utf-8", INDEX))
+        self.assertEqual(read(url, "/")[2], body)
+        self.assertNotIn(b"window.fetch", body)
+        status, kind, payload = read(url, "/api/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(kind, "application/json")
+        self.assertEqual(json.loads(payload)["rest"]["available"], 10)

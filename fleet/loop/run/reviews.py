@@ -12,6 +12,7 @@ from fleet.loop.run.briefs import reviewer_brief
 from fleet.loop.run.custody import (exited, note_worker_refusal, recover_start, replacement_lock, saved_intent,
                                     stop_confirmed, stop_reserved_worker, worker_request, worker_start_key)
 from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.release import release as release_lease
 from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
 from fleet.orca.worker_environment import lease_environment
@@ -204,6 +205,25 @@ def reconcile_attempt(loop, project, issue, occupant):
                                worktree=state and state.worktree, pane=recovered.get("pane"),
                                execution_host=recovered.get("execution_host") or saved.get("execution_host"))
     stop_start(loop, project, orca, issue, request, dispatch, terminal)
+
+
+REVIEWER_LAUNCHES = 3
+
+
+def reviewers_exhausted(lease):
+    return lease.restarts + 1 >= REVIEWER_LAUNCHES
+
+
+def give_up(loop, project, state, lease):
+    orca = loop.orcas[lease.session.host]
+    session = lease.session
+    if not stop_confirmed(orca, loop.accounts, session.dispatch, session.terminal):
+        return
+    if not release_lease(orca, project, lease, accounts=loop.machine["accounts"], check_store=loop.accounts):
+        return
+    with open_project(project.database) as store:
+        store.hold_round(state, f"{lease.restarts + 1} reviewers for {state.head_sha[:7]} exited without a verdict: "
+                                f"choose how to review this head.")
 
 
 def has_verdict(store, state, fresh):

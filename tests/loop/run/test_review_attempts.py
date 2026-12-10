@@ -22,6 +22,11 @@ class ReviewAttemptTest(ReviewCase):
             store.open_lease(1, "coder", repository=REPO, stage="Reviewing", session=session)
         return session
 
+    def expect_dead_reviewer(self):
+        with open_project(self.project.database) as store:
+            with store._connection as connection:
+                connection.execute("UPDATE review_attempts SET expected = 'dead-dispatch' WHERE issue = 1")
+
     def lose_first_reply(self):
         orca, original, lost = self.orcas["mac"], self.orcas["mac"].start_worker, []
 
@@ -88,6 +93,27 @@ class ReviewAttemptTest(ReviewCase):
         [worker] = self.orcas["mac"].workers
         self.assertEqual(self.reviewer().session.dispatch, worker["dispatchId"])
         self.assertEqual((self.attempt().phase, self.attempt().dispatch), ("bound", worker["dispatchId"]))
+
+    def test_a_start_whose_outcome_is_unknown_stays_starting_and_the_round_is_not_held(self):
+        with self.lose_first_reply():
+            self.green()
+        self.expect_dead_reviewer()
+        request = self.attempt().request
+        with patch("fleet.loop.run.reviews.recover_start", return_value=None):
+            self.clock.now += 61
+            self.check()
+        self.assertEqual((self.attempt().request, self.attempt().phase), (request, "starting"))
+        self.assertIsNone(self.ticket().blocked)
+
+    def test_a_start_proven_failed_without_a_terminal_settles_the_attempt(self):
+        with self.lose_first_reply():
+            self.green()
+        self.expect_dead_reviewer()
+        with patch("fleet.loop.run.reviews.recover_start", return_value={}), \
+                patch("fleet.loop.run.reviews.note_worker_refusal", return_value=True):
+            self.clock.now += 61
+            self.check()
+        self.assertIsNone(self.attempt())
 
     def test_a_proven_refusal_releases_the_attempt_and_allows_a_new_start(self):
         self.orcas["mac"].fail_next("start_worker")

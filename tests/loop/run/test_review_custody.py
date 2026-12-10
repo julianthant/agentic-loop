@@ -74,6 +74,23 @@ class ReviewCustodyTest(ReviewCase):
         self.assertEqual(self.orcas["mac"].titles[terminal], successor["title"])
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds, len(self.coders())), ("coding", 1, 1))
 
+    def test_repeated_reviewer_exits_release_the_lease_and_hold_the_round_for_the_orchestrator(self):
+        self.green()
+        self.check()
+        for _ in range(2):
+            self.kill(self.reviewer())
+            for _ in range(3):
+                self.check()
+        self.assertEqual(len(self.reviewers()), 3)
+        last = self.reviewer()
+        self.kill(last)
+        for _ in range(4):
+            result = self.check()
+        self.assertEqual(len(self.reviewers()), 3)
+        self.assertEqual([lease.role for lease in self.leases()], [])
+        self.assertIn("exited without a verdict", self.ticket().blocked)
+        self.assertTrue(any("exited without a verdict" in decision["reason"] for decision in result["decisions"]))
+
     def test_a_resolved_linked_question_hold_lets_a_dead_reviewer_recover(self):
         self.green()
         lease = self.reviewer()

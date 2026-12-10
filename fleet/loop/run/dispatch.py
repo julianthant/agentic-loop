@@ -70,6 +70,8 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
     if action.kind == "review" and info.kind.casefold() == "ui":
         return loop._submit(key, partial(reviews.clear_ui, loop, project, round_state))
     dead = lease if action.kind == "review" else None
+    if dead and round_state and reviews.reviewers_exhausted(dead):
+        return loop._submit(key, partial(reviews.give_up, loop, project, round_state, dead))
     request = rounds.request_key(round_state, dead and dead.session.dispatch) if round_state else None
     saved = actions.saved_seat(loop.accounts, request) if round_state else None
     occupied = switch_seats(loop, seats)

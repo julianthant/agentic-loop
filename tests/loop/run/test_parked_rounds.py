@@ -45,7 +45,7 @@ class BlockedRoundsTest(RoundCase):
         [started] = self.starts()
         self.assertEqual(started["worktree"], str(self.worktree))
         self.assertIn(str(self.progress), started["brief"])
-        self.assertIn(f"/goal Implement {REPO}#1 and merge it with green CI.", started["brief"])
+        self.assertIn(f"/goal Implement {REPO}#1 and hand off the pushed head with fleet done.", started["brief"])
         self.assertIn("handoff-coder.md", started["brief"])
         self.assertEqual(len(self.leases()), 1)
         self.assertIsNone(self.ticket().blocked)

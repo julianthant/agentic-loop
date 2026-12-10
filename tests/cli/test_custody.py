@@ -72,7 +72,7 @@ class CustodyBudgetCommandTest(TestCase):
         return code, output.getvalue(), error.getvalue()
 
     def age(self, seconds):
-        with open_project(self.database) as store:
+        with open_project(self.database) as store, store._transaction():
             store._connection.execute(
                 "UPDATE custody SET since = ? WHERE resource = 'window' AND issue = 7 AND state = 'held'",
                 (store._clock() - seconds,))

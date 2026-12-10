@@ -40,7 +40,7 @@ class CustodyBudgetTest(LoopCase):
         return [body for body in self.bodies() if "fleet ask" in body]
 
     def set_since(self, issue, since):
-        with open_project(self.project.database) as store:
+        with open_project(self.project.database) as store, store._transaction():
             store._connection.execute(
                 "UPDATE custody SET since = ? WHERE resource = 'window' AND issue = ? AND state = 'held'",
                 (since, issue))

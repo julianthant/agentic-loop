@@ -132,7 +132,7 @@ class CustodyHTTPTest(TestCase):
         self.assertEqual(self.request()[1]["resources"], [])
 
     def age(self, seconds, issue=7):
-        with open_project(self.database) as store:
+        with open_project(self.database) as store, store._transaction():
             store._connection.execute(
                 "UPDATE custody SET since = ? WHERE resource = 'window' AND issue = ? AND state = 'held'",
                 (store._clock() - seconds, issue))

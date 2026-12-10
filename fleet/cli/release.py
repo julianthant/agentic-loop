@@ -101,6 +101,7 @@ class Release:
                 break
             self._done(field)
         with open_project(self.c.project.database) as store:
+            store.drop_loop_attempts(self.number)
             store.finish_release(self.operation["id"])
 
     def _commented(self):

@@ -87,6 +87,10 @@ class ReviewAttempts:
                 "DELETE FROM review_attempts WHERE issue = ? AND request = ? AND "
                 "(phase = 'claimed' OR (phase = 'starting' AND ?))", (issue, request, settled)).rowcount == 1
 
+    def drop_loop_attempts(self, issue):
+        with self._transaction(immediate=True):
+            self._connection.execute("DELETE FROM review_attempts WHERE issue = ? AND owner = 'loop'", (issue,))
+
     def stop_attempt(self, issue, request, dispatch):
         with self._transaction(immediate=True):
             return self._connection.execute(

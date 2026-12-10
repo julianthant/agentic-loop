@@ -99,6 +99,18 @@ class ReleaseTest(ControlsCase):
         self.assertIn(("stop_worker", {"dispatch": "review-dispatch", "terminal": "review-pane"}), self.orca.calls)
         self.assertEqual(self.tracking.cards[-3:], REQUEUED)
 
+    def test_release_removes_a_loop_review_attempt_left_in_starting(self):
+        self.assertEqual(self.fleet("start", "7")[0], 0)
+        with open_project(self.database) as store:
+            with store._connection as connection:
+                connection.execute(
+                    "INSERT INTO review_attempts (issue, sha, request, owner, expected, phase) "
+                    "VALUES (7, 'abc', 'r1', 'loop', 'dead-dispatch', 'starting')")
+        with patch("fleet.cli.release.GitHub", autospec=True):
+            self.assertEqual(self.fleet(*ARGS)[0], 0)
+        with open_project(self.database) as store:
+            self.assertIsNone(store.review_attempt(7))
+
     def posting(self):
         github = self.enterContext(patch("fleet.cli.release.GitHub", autospec=True))
         issue = self.tracking.rows[0]

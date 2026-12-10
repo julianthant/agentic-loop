@@ -89,6 +89,18 @@ class ReviewAttemptTest(ReviewCase):
         self.assertEqual(self.reviewer().session.dispatch, worker["dispatchId"])
         self.assertEqual((self.attempt().phase, self.attempt().dispatch), ("bound", worker["dispatchId"]))
 
+    def test_a_replacement_start_that_died_is_settled_and_held_for_the_orchestrator(self):
+        with self.lose_first_reply():
+            self.green()
+        with open_project(self.project.database) as store:
+            with store._connection as connection:
+                connection.execute("UPDATE review_attempts SET expected = 'dead-dispatch' WHERE issue = 1")
+        with patch("fleet.loop.run.reviews.recover_start", return_value=None):
+            self.clock.now += 61
+            self.check()
+        self.assertIsNone(self.attempt())
+        self.assertIn("exited before it started", self.ticket().blocked)
+
     def test_a_proven_refusal_releases_the_attempt_and_allows_a_new_start(self):
         self.orcas["mac"].fail_next("start_worker")
         self.green()

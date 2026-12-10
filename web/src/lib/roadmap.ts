@@ -37,18 +37,18 @@ export function harnessText(h: Harness | null | undefined, now: number) {
   return last ? `${state}, active ${ago(last, now)}` : state
 }
 
-export function whoParts(l: Lease, now: number, coder = l) {
+export function whoParts(l: Lease, now: number, coder = l, queued?: string | null) {
   const [agent = '', model, effort] = (l.session?.route ?? '').split('/')
   const role = l.role[0].toUpperCase() + l.role.slice(1)
   const top = [role, [model && shortModel(model, agent), effort].filter(Boolean).join(' ')].filter(Boolean).join(' · ')
-  const age = ago(l.updated_at, now)
+  const age = queued ? queued.charAt(0).toLowerCase() + queued.slice(1) : ago(l.updated_at, now)
   const items = [
     l.session?.account?.replace(new RegExp(`^${agent}-`), ''), l.session?.host, age, harnessText(l.harness, now),
     l.same_model_fallback && 'Same-model fallback',
     coder.restarts > 0 && `${coder.restarts} restart${coder.restarts === 1 ? '' : 's'}`,
     !!coder.escalations && `${coder.escalations} escalation${coder.escalations === 1 ? '' : 's'}`,
   ].filter((x): x is string => !!x)
-  return { top, items, ageIndex: items.indexOf(age), stale: now - l.updated_at > STALE_LEASE, route: l.session?.route ?? undefined }
+  return { top, items, ageIndex: items.indexOf(age), stale: !queued && now - l.updated_at > STALE_LEASE, route: l.session?.route ?? undefined }
 }
 
 const hasWork = (row: Row) => row.leases.length > 0 || row.card?.status?.name === 'In Progress'

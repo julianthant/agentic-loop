@@ -377,7 +377,7 @@ Open the roadmap at the tracking service, `http://127.0.0.1:8790/` unless `--bin
   being moved off them and whether it is moving or resting until a seat frees.
 - **Now**: tickets with work on them by milestone, with the Code → Task CI → Review → Merge track
   built from the card stage, the lease and the linked PR, the step, and the lease's role, route,
-  account (the machine config's key), host, age and restarts. A collapsed **Waiting** section ends the list with one line per parked round.
+  account (the machine config's key), host, age (a coder queued for custody shows `queued for <resource>, #<position>` instead, never amber) and restarts. A collapsed **Waiting** section ends the list with one line per parked round.
 - **Roadmap**: Features × waves. A wave is one more than the longest `blocked_by` chain of tickets
   in front of a ticket; open tickets without a Feature share the last row, and Features whose open
   tickets are all held fold behind a button. Each square and Feature opens its details. A dropdown
@@ -388,7 +388,7 @@ Open the roadmap at the tracking service, `http://127.0.0.1:8790/` unless `--bin
 
 States: Needs you, In progress (a lease or an In Progress card), Held (a Todo ticket labelled
 `later`), Blocked (an open `blocked_by` or a blocked round), Waiting (a round with no lease whose
-`waits_on` names an open issue, that has `needs_person`, or that is queued for custody) and Available. Each has its own mark shape and colour: done
+`waits_on` names an open issue or that has `needs_person`, or any round queued for custody, leased or not, even with a gate pending) and Available. Each has its own mark shape and colour: done
 green, in progress blue, Needs you amber, Blocked and failed steps red; Waiting, Held and Available stay
 gray. The rest of the page is graphite.
 Below 1024px the page splits into Now, Roadmap and Milestones tabs.

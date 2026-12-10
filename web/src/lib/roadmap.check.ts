@@ -98,7 +98,7 @@ for (const row of idle.waiting) {
   assert.deepEqual([statusOf(row).label, statusOf(row).blocked], ['Waiting', null])
   assert.ok(!trackOf(row)!.includes('failed') && !trackOf(row)!.includes('active'))
 }
-assert.equal(idle.waiting[0].parked, 'Waiting for test copy')
+assert.equal(idle.waiting[0].parked, 'Queued for test copy, #1')
 assert.equal(idle.waiting[1].parked, 'Waiting on: issue:2554')
 
 const parkedIn = (row: Row, others: Row[] = [], projects: Record<string, Row[]> = {}) =>
@@ -191,6 +191,20 @@ assert.deepEqual([none.grid.length, none.now.length, none.sections.length, none.
 const busy = build([T(1, { leases: [lease('Coding')] }), T(2, { card: { status: { name: 'In Progress' }, stage: { name: 'Needs you' } } }), T(3, { milestone: null, leases: [lease('Merging')] }), T(4)], [M(1, 'A')], REPO)
 assert.deepEqual(busy.sections.map((s) => [s.name, s.rows.map((t) => t.number)]), [['A', [2, 1]], ['No milestone', [3]]])
 assert.deepEqual(tally(busy.now), { total: 3, done: 0, remaining: 3, you: 1, run: 2, blk: 0, wait: 0, held: 0, ready: 0 })
+
+const gateQueue = [{ resource: 'timing-window', host: null, retired: false, holder: { issue: 1, since: 1 }, queue: [{ issue: 8, since: 1 }, { issue: 9, since: 2 }, { issue: 10, since: 3 }] }]
+const gate = (n: number, row: Partial<Row> = {}) => blockedBy(n, 'gate pending: copy proof', {}, row)
+const gated = build([gate(9, { leases: [lease('Coding', 1)] }), gate(11, { leases: [lease('Coding', 1)] }), gate(10), gate(12)], [M(1, 'A')], REPO, gateQueue)
+const byNum = (n: number) => [...gated.waiting, ...gated.blocked, ...gated.now].find((t) => t.number === n)!
+assert.equal(kindOf(byNum(9)), 'wait')
+assert.equal(byNum(9).parked, 'Queued for timing-window, #2')
+assert.deepEqual([statusOf(byNum(9)).label, statusOf(byNum(9)).blocked], ['Waiting', null])
+assert.equal(byNum(10).parked, 'Queued for timing-window, #3')
+assert.equal(kindOf(byNum(11)), 'blk')
+assert.equal(statusOf(byNum(11)).label, 'Blocked')
+assert.equal(kindOf(byNum(12)), 'blk')
+assert.deepEqual(whoParts(lease('Coding', 1), 100000, lease('Coding', 1), byNum(9).parked).items, ['queued for timing-window, #2'])
+assert.equal(whoParts(lease('Coding', 1), 100000, lease('Coding', 1), byNum(9).parked).stale, false)
 console.log('roadmap ok')
 
 const session = { route: 'claude/claude-sonnet-5-5/medium', account: 'claude-acct-a', host: 'mac' }

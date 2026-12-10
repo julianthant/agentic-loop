@@ -56,7 +56,10 @@ export function redRuns(runs: Run[], info: ProjectInfo | undefined) {
 
 export function parkedReason(row: Row, rows: Row[], resources: CustodyResource[], repo: string, otherProjects: Record<string, Row[]>) {
   const round = row.round
-  if (!round || row.leases.length || !isOpen(row) || isMerged(row) || awaitsOperator(row)) return null
+  if (!round || !isOpen(row) || isMerged(row) || awaitsOperator(row)) return null
+  const resource = resources.find((r) => r.queue.some((entry) => entry.issue === row.number))
+  const queued = resource ? `Queued for ${resource.resource}, #${resource.queue.findIndex((entry) => entry.issue === row.number) + 1}` : null
+  if (row.leases.length) return queued
   const waitsOnOpen = round.waits_on?.some(({ repository, number }) => {
     const project = repository.toLowerCase()
     const issue = (project === repo.toLowerCase() ? rows
@@ -67,8 +70,7 @@ export function parkedReason(row: Row, rows: Row[], resources: CustodyResource[]
   })
   const blocked = round.blocked?.trim()
   if (blocked && (round.needs_person || waitsOnOpen)) return blocked
-  const resource = resources.find((r) => r.queue.some((entry) => entry.issue === row.number))
-  return resource ? `Waiting for ${resource.resource}` : null
+  return queued
 }
 
 export const loopMeta = (loop: LoopState | null, now: number) =>

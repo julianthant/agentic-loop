@@ -10,6 +10,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from fleet.orca.advisor import mail_message, service_environment
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
 from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_settled, worker_start_receipt
+from fleet.orca.hook_trust import account_config, operator_config, sync_hook_trust
 from fleet.orca.launch import launch_agent, launched
 from fleet.orca.profile import claude_account
 from fleet.orca.prune import prepared_checkout
@@ -229,6 +230,8 @@ class Orca:
                     except OrcaError as error:
                         error.refused = True
                         raise
+                if agent == "codex" and not system and self.environment in (None, "local"):
+                    sync_hook_trust(operator_config(), account_config(account))
                 receipt = start(before_start() if before_start is not None else None)
                 terminals = [effect.get("id") for effect in receipt.get("effects") or []
                              if effect.get("kind") == "terminal" and effect.get("role") == "agent" and effect.get("id")]

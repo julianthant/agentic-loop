@@ -268,6 +268,7 @@ selection. A mismatch refuses the start. Fleet records the seat before sending t
 so a retry uses the account and route of the original attempt. Starts, restarts, reviewers and
 ticket handoffs share this custody path.
 Set `orca_id` on a machine account when its config key differs from Orca's account ID.
+Before each local Codex launch on a managed account, Fleet copies `trusted_content_hash` and `enabled` into that account's Codex home `config.toml` for each `[hooks.state]` hook the account home already lists with the same `trusted_hash` as `~/.codex/config.toml` (or `$CODEX_HOME`), so a plugin the operator re-trusted does not stop the session at "Hooks need review". It adds and trusts no other hook, leaves every other line unchanged, and saves the old file as `config.toml.fleet-hook-trust.bak`.
 Fleet verifies managed accounts before opening a worker's lease. It reads Claude's running
 profile and uses Orca's launch receipt or a post-launch account read for other agents.
 When Orca lists no accounts for an agent configured with `orca_id = "system"`, Fleet launches with no selection change and records the system account.

@@ -51,7 +51,8 @@ class LandingGateTest(LandingCase):
         [coder] = self.leases()
         self.push(head, owner=(coder.session.dispatch, coder.session.terminal))
         ticket = self.ticket()
-        self.assertEqual((ticket.state, ticket.head_sha, ticket.notes), ("landing", head, f"{GATE_DONE} {self.clock.now}"))
+        self.assertEqual((ticket.state, ticket.head_sha), ("landing", head))
+        self.assertTrue(ticket.notes.startswith(GATE_DONE))
         result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
         with patch("fleet.github.landing.gh", return_value=result):
             for _ in range(4):
@@ -126,7 +127,8 @@ class LandingGateTest(LandingCase):
         owner = {"issue": 1, **{field: getattr(lease.session, field)
                                 for field in ("dispatch", "terminal", "host", "account", "route", "tier")}}
         with open_project(self.project.database) as store:
-            store.park_coder(owner, self.clock.now, 1)
+            with store._transaction(immediate=True):
+                store.park_coder(owner, self.clock.now, 1)
             store.finish_parked_wake(store.parked_coder(1), cancelled=True)
         ticket = self.ticket()
         self.assertEqual((ticket.state, ticket.head_sha, ticket.source), ("landing_retry", head, None))

@@ -46,7 +46,7 @@ def closed_worktree_leftovers(listing, repo, pulls, heads, closed, base, branch=
             continue
         head = worktree.get("head") or ""
         rows.append({"path": worktree["path"], "branch": name, "head": head,
-                     "proven": bool(head) and head in (heads.get(name), heads.get(base))})
+                     "proven": bool(head) and head in (heads.get(name), heads.get(base)), "terminals": True})
     return rows
 
 
@@ -60,6 +60,10 @@ def clean_worktrees(orca, rows, *, act):
             results.append((f"would remove {path} and branch {branch}", False))
         else:
             try:
+                if row.get("terminals"):
+                    for terminal in orca.call("terminal", "list", "--worktree", f"path:{path}",
+                                              "--limit", "1000").get("terminals") or []:
+                        orca.close_terminal(terminal["handle"])
                 orca.call("worktree", "rm", "--worktree", f"path:{path}", "--delete-branch")
                 results.append((f"removed {path} and branch {branch}", False))
             except OrcaError as error:

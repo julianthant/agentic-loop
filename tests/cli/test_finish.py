@@ -102,6 +102,8 @@ class FakeOrcaCli:
         if verb == "orchestration worker-stop" and self.refuse_stop:
             self.refuse_stop = False
             return 1, json.dumps({"ok": False, "error": {"code": "runtime_unavailable"}})
+        if verb == "terminal list":
+            return ok({"terminals": getattr(self, "terminals", [])})
         if verb == "worktree show":
             path = argv[argv.index("--worktree") + 1].removeprefix("path:")
             row = next((entry for entry in self.worktrees if entry["path"] == path), None)

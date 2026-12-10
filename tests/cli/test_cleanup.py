@@ -258,6 +258,16 @@ class ClosedWithoutPullCleanupTest(unittest.TestCase):
         self.assertEqual(orca.worktrees[0]["path"], "/checkouts/project")
         self.assertEqual(len(orca.worktrees), 1)
 
+    def test_closes_the_terminals_of_the_worktree_before_removing_it(self):
+        tracking = FakeTracking(state="closed", heads={"main": HEAD})
+        tracking.titles = {15: "dashboard / ux-audit: audit the dashboard"}
+        tracking.lease = False
+        orca = FakeOrcaCli([worktree(self.path, self.branch, HEAD)])
+        orca.terminals = [{"handle": "pane-one"}]
+        code, _, _ = invoke("cleanup", tracking, orca, "--project", str(self.root), "--act")
+        self.assertEqual(code, 0)
+        self.assertEqual(orca.verbs()[-3:], ["terminal list", "terminal close", "worktree rm"])
+
     def test_lists_without_removing_when_not_acting(self):
         code, out, orca = self.run_cleanup(args=())
         self.assertEqual((code, out), (0, f"would remove {self.path} and branch {self.branch}\n"))

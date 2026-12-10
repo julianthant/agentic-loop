@@ -18,7 +18,7 @@ from fleet.loop.run.briefs import goal_first_brief, round_brief, worker_brief
 from fleet.loop.run.custody import (note_brief, note_worker_refusal, reject_account, replacement_lock,
                                     retire_restart_collision, saved_intent, stop_reserved_worker, worker_request,
                                     worker_start_key)
-from fleet.loop.run.harness import account_key, switch_reason as switch_reason
+from fleet.loop.run.harness import MANAGED_LEASE_ROUTES, account_key, switch_reason as switch_reason
 from fleet.loop.run.questions import cancel_replacement
 from fleet.orca.adapter import OrcaError
 from fleet.orca.launch import launch_operation, launched
@@ -29,7 +29,6 @@ from fleet.store.events import by_hand
 from fleet.store.tickets import PUBLISHING
 
 SIGN_IN_COOLDOWN = 30 * 60
-MANAGED_LEASE_ROUTES = ("claude/", "codex/")
 WITH_THE_LOOP = frozenset({*PUBLISHING, "push", "landing", "landing_check"})
 
 

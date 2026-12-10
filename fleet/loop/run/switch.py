@@ -10,6 +10,7 @@ from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import seatable
 from fleet.store import Lease, LeaseSession, lease_activity, open_project
+from fleet.store.accounts import BLOCKED_AT_PROMPT
 from fleet.store.parked import WAKING_STAGE
 
 LAST_CALL_IDLE_SECONDS = 5 * 60
@@ -115,8 +116,10 @@ def _queue(loop, project, lease, info, reason, seats, accounts, now, kind):
     seat = actions.saved_seat(loop.accounts, request)
     if seat is None:
         others = [other for other in switch_seats(loop, seats) if other is not lease]
+        current = actions.account_key(session)
         free = [a for a in seatable(accounts, loop.machine)
-                if a.key.host == session.host and (kind != "move" or a.key != actions.account_key(session))]
+                if a.key.host == session.host and (kind != "move" or a.key != current)
+                and not (reason == BLOCKED_AT_PROMPT and a.key.agent == current.agent)]
         pick = pick_seat(session.tier, info.kind, "coder", loop.machine["tiers"], free, others, now=now,
                          limits=loop.machine["limits"], split=loop.machine.get("split"))
         if pick.route is None:

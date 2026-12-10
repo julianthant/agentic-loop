@@ -17,7 +17,7 @@ from fleet.store.accounts import BLOCKED_AT_PROMPT, SIGN_IN_REQUIRED, UNREACHABL
 LIMIT_LINES = 15
 QUOTA_HOLD = 60 * 60
 BLOCKED_HOLD = 12 * 60 * 60
-PROMPT_LINES = 6
+MANAGED_LEASE_ROUTES = ("claude/", "codex/")
 HUNG_PROMPT = ("The loop interrupted your last tool call after its declared deadline. Rerun it with a "
                "timeout, or run a long command through fleet watch -- <command> and end your turn.")
 
@@ -136,7 +136,8 @@ def first_turn_seconds():
 def blocked_first_screen(accounts, lease, tail, at):
     session = lease.session
     kind = f"first_turn:{session.dispatch}"
-    if lease.role != "coder" or (lease.harness or {}).get("turn") is not None:
+    if (lease.role != "coder" or not session.route.startswith(MANAGED_LEASE_ROUTES)
+            or (lease.harness or {}).get("turn") is not None):
         return None
     first = accounts.check_state(kind)["result"]
     if first is None:

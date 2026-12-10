@@ -230,7 +230,7 @@ class Orca:
                     except OrcaError as error:
                         error.refused = True
                         raise
-                if agent == "codex" and account != "system" and self.environment in (None, "local"):
+                if agent == "codex" and not system and self.environment in (None, "local"):
                     sync_hook_trust(operator_config(), account_config(account))
                 receipt = start(before_start() if before_start is not None else None)
                 terminals = [effect.get("id") for effect in receipt.get("effects") or []

@@ -7,6 +7,7 @@ from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.run import actions
 from fleet.loop.run.custody import restart_request_key
 from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.release import release
 from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import seatable
 from fleet.store import Lease, LeaseSession, lease_activity, open_project
@@ -79,7 +80,8 @@ def switch_limited(loop, project, rows, leases, seats, accounts, now, *, last_ca
         life = lease_activity(lease.harness, now)
         reason = actions.switch_reason(loop.orcas[session.host], loop.accounts, lease, account, now, clock=loop.clock,
                                        dead=lease.exited or life == "dead"
-                                       or (life is None and now - lease.updated_at >= DEAD_AGE))
+                                       or (life is None and now - lease.updated_at >= DEAD_AGE),
+                                       terminated=lease.exited or life == "dead", recheck=partial(_current, project))
         saved = actions.saved_seat(loop.accounts, previous.request) if previous else None
         kind = "switch"
         sent_at = loop._last_calls.get(session.dispatch)
@@ -100,6 +102,11 @@ def switch_limited(loop, project, rows, leases, seats, accounts, now, *, last_ca
     return records
 
 
+def _current(project, lease):
+    with open_project(project.database) as store:
+        return next((row for row in store.list_leases() if (row.issue, row.role) == (lease.issue, lease.role)), None)
+
+
 def _record(project, lease, kind):
     return {"repository": project.repository, "issue": lease.issue, "role": "coder", "kind": kind,
             "attempt": lease.restarts + 1, "tier": lease.session.tier, "account": lease.session.account}
@@ -117,14 +124,25 @@ def _queue(loop, project, lease, info, reason, seats, accounts, now, kind):
     if seat is None:
         others = [other for other in switch_seats(loop, seats) if other is not lease]
         current = actions.account_key(session)
-        free = [a for a in seatable(accounts, loop.machine)
-                if a.key.host == session.host and (kind != "move" or a.key != current)
-                and not (reason == BLOCKED_AT_PROMPT and a.key.agent == current.agent)]
+        blocked = reason == BLOCKED_AT_PROMPT
+        down = loop._down()
+
+        def eligible(a):
+            if not blocked:
+                return a.key.host == session.host and (kind != "move" or a.key != current)
+            return (a.key.host in project.hosts and a.key.host in loop.orcas and a.key.host not in down
+                    and (a.key.host, a.key.agent) != (current.host, current.agent))
+
+        free = [a for a in seatable(accounts, loop.machine) if eligible(a)]
         pick = pick_seat(session.tier, info.kind, "coder", loop.machine["tiers"], free, others, now=now,
                          limits=loop.machine["limits"], split=loop.machine.get("split"))
         if pick.route is None:
+            if blocked and release(loop.orcas[session.host], project, lease, accounts=loop.accounts,
+                                   check_store=loop.accounts, log=("ended", "stopped at a startup prompt with no first turn")):
+                loop._switches.pop((project.repository, lease.issue), None)
+                return record | {"state": f"released: {reason}; no other route has a seat"}
             return record | {"state": f"waiting: {reason}; " + "; ".join(pick.wait_reasons)}
-        seat = actions.Seat(session.host, pick.account.account, pick.route, session.tier)
+        seat = actions.Seat(pick.account.host, pick.account.account, pick.route, session.tier)
     if seat.host in loop._down() or seat.host not in loop.orcas or seat.host not in project.hosts:
         return record | {"state": "waiting: host down"}
     switch = Switch(lease, key, request, seat, reason, now, kind)

@@ -363,7 +363,7 @@ For a sign-in failure during launch, the successful reading must be observed aft
 30-minute cooldown.
 
 A coder on a `claude/` or `codex/` route with no first turn after `FLEET_FIRST_TURN_SECONDS` (default 600) of loop observation and text on its screen is stuck at a startup prompt such as Codex's "Hooks need review".
-The loop holds its account as `blocked at startup prompt` for 12 hours, restarts the ticket on a route of another agent, since the prompt comes from that host's CLI config, and adds a `blocked` decision quoting the screen. Fleet never answers the prompt; dismiss it in that CLI by hand.
+The loop holds its account as `blocked at startup prompt` for 12 hours, moves the ticket to another agent's route, on another project host if this one has none, since the prompt comes from that host's CLI config (the lease is released when no seat is free), and adds a `blocked` decision quoting only the prompt lines. Only a screen with a known prompt line counts, and the hold is written once per failed launch. Fleet never answers the prompt; dismiss it in that CLI by hand.
 
 ## Page
 

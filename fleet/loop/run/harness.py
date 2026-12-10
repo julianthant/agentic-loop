@@ -1,4 +1,5 @@
 import hashlib
+import re
 from functools import partial
 from os import environ
 from time import time
@@ -18,6 +19,8 @@ LIMIT_LINES = 15
 QUOTA_HOLD = 60 * 60
 BLOCKED_HOLD = 12 * 60 * 60
 MANAGED_LEASE_ROUTES = ("claude/", "codex/")
+STARTUP_PROMPT = re.compile(r"hooks? needs? review|do you trust|trust (this|the) (folder|directory|workspace)|"
+                            r"\[y/n\]|\(y/n\)|press enter to (continue|confirm)|enter to confirm", re.IGNORECASE)
 HUNG_PROMPT = ("The loop interrupted your last tool call after its declared deadline. Rerun it with a "
                "timeout, or run a long command through fleet watch -- <command> and end your turn.")
 
@@ -126,28 +129,46 @@ def screen_stop(orca, lease, accounts, clock):
     if hold_for_screen_quota(accounts, account_key(lease.session), orca, lease.session, tail,
                              seen_at=at, duration=QUOTA_HOLD):
         return "usage-limit stop on the session"
-    return blocked_first_screen(accounts, lease, tail, at)
+    return None
 
 
 def first_turn_seconds():
-    return max(1, int(environ.get("FLEET_FIRST_TURN_SECONDS", "600")))
+    try:
+        return max(1, int(environ.get("FLEET_FIRST_TURN_SECONDS", "600")))
+    except ValueError:
+        return 600
 
 
-def blocked_first_screen(accounts, lease, tail, at):
+def first_screen_stop(orca, lease, accounts, clock, recheck):
     session = lease.session
-    kind = f"first_turn:{session.dispatch}"
-    if (lease.role != "coder" or not session.route.startswith(MANAGED_LEASE_ROUTES)
-            or (lease.harness or {}).get("turn") is not None):
+    if lease.role != "coder" or not session.route.startswith(MANAGED_LEASE_ROUTES) \
+            or (lease.harness or {}).get("turn") is not None:
         return None
+    kind = f"first_turn:{session.dispatch}"
     first = accounts.check_state(kind)["result"]
+    at = clock()
     if first is None:
         accounts.record_check(kind, {"checked_at": at})
         return None
-    prompt = "\n".join(line.strip() for line in tail if line.strip())[-400:]
-    if at - first["checked_at"] < first_turn_seconds() or not prompt:
+    if first.get("until") is not None:
+        return BLOCKED_AT_PROMPT
+    if at - first["checked_at"] < first_turn_seconds():
+        return None
+    try:
+        tail = orca.read_tail(session.terminal, lines=LIMIT_LINES)
+    except Exception:
+        return None
+    prompt = "\n".join(line.strip() for line in tail if STARTUP_PROMPT.search(line))
+    if not prompt:
+        return None
+    current = recheck(lease)
+    if current is None or current.session.dispatch != session.dispatch or (current.harness or {}).get("turn") is not None:
         return None
     key = account_key(session)
-    accounts.record_blocked_hold(key, at=at, until=at + BLOCKED_HOLD)
+    until = at + BLOCKED_HOLD
+    if not accounts.record_blocked_hold(key, at=at, until=until):
+        return None
+    accounts.record_check(kind, {"checked_at": first["checked_at"], "until": until})
     DecisionsStore(accounts.path).add(Decision(
         f"{lease.repository}#{lease.issue}:blocked:{session.dispatch}", "blocked", lease.repository,
         f"#{lease.issue} {session.account} stopped at a startup prompt with no first turn",
@@ -160,11 +181,15 @@ def account_key(session):
     return AccountKey(session.host, session.route.split("/")[0], session.account)
 
 
-def switch_reason(orca, store, lease, account, now, *, dead, clock=time):
+def switch_reason(orca, store, lease, account, now, *, dead, terminated=None, recheck=None, clock=time):
     reason = account and account_limit(account, lease.session.route, now)
     stopped = screen_stop(orca, lease, store, clock) if not reason and not dead else None
     if stopped == SIGN_IN_REQUIRED:
         return stopped
     if stopped == UNREACHABLE:
         return stopped
-    return (reason or stopped) if not dead or reason == SIGN_IN_REQUIRED else None
+    if not reason and not stopped and recheck is not None and not (dead if terminated is None else terminated):
+        stopped = first_screen_stop(orca, lease, store, clock, recheck)
+    if not dead or reason == SIGN_IN_REQUIRED:
+        return reason or stopped
+    return stopped if stopped == BLOCKED_AT_PROMPT else None

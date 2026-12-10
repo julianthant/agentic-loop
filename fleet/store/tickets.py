@@ -154,8 +154,10 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                  previous.reviewed_sha if landing else None, previous.landing_base if landing and (gate or not repeated) else None,
                  None if gate else recheck if repeated else None,
                  previous.resume_rounds if same_tier and blocked else 0,
-                 previous.landing_write if previous else None, GATE_DONE if gate else None),
+                 previous.landing_write if previous else None, f"{GATE_DONE} {self._clock()}" if gate else None),
             )
+            if blocked and previous and previous.source == "gate":
+                self.keep_gate_round(previous)
             self.own_worktree(issue, owner["host"], worktree, branch)
             if pushed:
                 self.record_owned(issue, "remote_branch", "", branch)

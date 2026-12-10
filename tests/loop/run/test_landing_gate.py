@@ -2,6 +2,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.loop.run.gates import gate_pending
+from fleet.store import open_project
+from fleet.store.landing import GATE_DONE, GATE_ROUND
 
 from .test_landing import LandingCase
 from .test_rounds import BRANCH, run
@@ -49,7 +51,7 @@ class LandingGateTest(LandingCase):
         [coder] = self.leases()
         self.push(head, owner=(coder.session.dispatch, coder.session.terminal))
         ticket = self.ticket()
-        self.assertEqual((ticket.state, ticket.head_sha, ticket.notes), ("landing", head, "Gate round handed back."))
+        self.assertEqual((ticket.state, ticket.head_sha, ticket.notes), ("landing", head, f"{GATE_DONE} {self.clock.now}"))
         result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
         with patch("fleet.github.landing.gh", return_value=result):
             for _ in range(4):
@@ -117,3 +119,60 @@ class LandingGateTest(LandingCase):
         cleared = {"author_association": "OWNER", "body": f"Ruling: copy proof gate **cleared** for {self.reviewed}."}
         self.assertEqual(gate_pending("copy proof", [carry], later), f"gate pending: copy proof (head {later[:10]})")
         self.assertIsNone(gate_pending("copy proof", [cleared, carry], later))
+
+    def test_a_cancelled_gate_wake_returns_to_the_gate_round_and_keeps_its_head(self):
+        _, head = self.gated_round()
+        [lease] = self.leases()
+        owner = {"issue": 1, **{field: getattr(lease.session, field)
+                                for field in ("dispatch", "terminal", "host", "account", "route", "tier")}}
+        with open_project(self.project.database) as store:
+            store.park_coder(owner, self.clock.now, 1)
+            store.finish_parked_wake(store.parked_coder(1), cancelled=True)
+        ticket = self.ticket()
+        self.assertEqual((ticket.state, ticket.head_sha, ticket.source), ("landing_retry", head, None))
+        self.assertTrue(ticket.notes.startswith(GATE_ROUND))
+
+    def test_a_dependency_block_keeps_the_gate_round_and_its_head(self):
+        _, head = self.gated_round()
+        [coder] = self.leases()
+        code, output = self.invoke("--blocked", "Waiting on: issue:9", owner=(coder.session.dispatch, coder.session.terminal))
+        self.assertEqual(code, 0, output)
+        ticket = self.ticket()
+        self.assertEqual((ticket.state, ticket.head_sha, ticket.source), ("coding", head, "gate"))
+        self.assertTrue(ticket.notes.startswith(GATE_ROUND))
+
+    def test_the_gate_brief_asks_for_proof_without_a_new_push(self):
+        _, head = self.gated_round()
+        [coder] = self.coders()
+        self.assertIn("/goal Prove the landing gate for", coder["brief"])
+        self.assertIn("do not commit or push", coder["brief"])
+        self.assertNotIn("hand off the pushed fix", coder["brief"])
+
+    def test_the_hold_expires_from_the_handback_even_when_the_first_pass_comes_late(self):
+        _, head = self.gated_round()
+        [coder] = self.leases()
+        self.push(head, owner=(coder.session.dispatch, coder.session.terminal))
+        self.command("switch", "main")
+        self.commit_file("later.txt", "later development\n")
+        self.command("push", "origin", "main")
+        self.command("switch", BRANCH)
+        self.loop.machine = self.loop.machine | {"gate_hold_minutes": 0}
+        self.clock.now += 5
+        result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
+        with patch("fleet.github.landing.gh", return_value=result):
+            for _ in range(3):
+                self.check()
+        self.assertNotEqual(self.remote_sha(), head)
+
+    def test_a_queued_gate_round_returns_to_landing_when_the_gate_is_cleared_before_dispatch(self):
+        row, head = self.gated_round()
+        self.assertEqual(self.ticket().source, "gate")
+        with open_project(self.project.database) as store:
+            store.delete_lease(1, "coder")
+            store._connection.execute("UPDATE tickets SET state = 'landing_retry', source = NULL WHERE issue = 1")
+        row["comments"].append({"author_association": "OWNER", "body": f"Ruling: copy proof gate **cleared** for {head}."})
+        starts = len(self.coders())
+        for _ in range(3):
+            self.check()
+        self.assertEqual(len(self.coders()), starts)
+        self.assertNotEqual(self.ticket().state, "landing_retry")

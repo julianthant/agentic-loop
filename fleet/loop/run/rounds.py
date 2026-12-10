@@ -5,7 +5,7 @@ from pathlib import Path
 from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
-from fleet.loop.run import actions, gates, landing, parking, settlement
+from fleet.loop.run import actions, gate_round, gates, landing, parking, settlement
 from fleet.loop.run._dependency_wait import blockers, stale_wait
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
@@ -99,8 +99,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
         if state.state == "ci_pending" or state.state in landing.LANDING_STATES and (not reason or gate_hold):
             if state.state == "ci_pending" or not ticket.open_blockers:
                 pending.append(state)
-            if gate_hold:
-                condition = "landing-gate"
+            condition = "landing-gate" if gate_hold else condition
         elif conflicted(state):
             reason = None
             if issue not in leased and not ticket.open_blockers:
@@ -316,7 +315,8 @@ def start(loop, project, info, seat, action, state, parked=None):
     if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or current_info.branch != state.branch:
         return
     with open_project(project.database) as store:
-        if not store.match_unleased_round(state) or not current_head(store, state):
+        if (not store.match_unleased_round(state) or not current_head(store, state)
+                or gate_round.release(loop, store, state)):
             return
         if action.kind == RESUME:
             refs = blockers(state)

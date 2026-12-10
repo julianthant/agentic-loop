@@ -45,11 +45,15 @@ class LandingRounds:
             )
             return True
 
+    def keep_gate_round(self, previous):
+        self._connection.execute("UPDATE tickets SET head_sha = ?, source = 'gate', notes = ? "
+                                 "WHERE repository = ? AND issue = ?", (previous.head_sha, previous.notes, *previous.key))
+
     def open_round_lease(self, current, session, *, managed, base, stage="Coding"):
         with self._transaction(immediate=True):
             sources = {"fix": "review", "landing_retry": "landing", "ci_failed": "ci"}
             gate = current.state == "landing_retry" and str(current.notes).startswith(GATE_ROUND)
-            source = "gate" if gate else sources.get(current.state)
+            source = "gate" if gate else current.source if current.state == "coding" else sources.get(current.state)
             if (current.state not in sources and not (current.state == "coding" and current.blocked)
                     or not self.match_unleased_round(current)):
                 return any(lease.issue == current.issue and lease.role == "coder" and lease.session == session

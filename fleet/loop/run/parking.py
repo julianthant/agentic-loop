@@ -10,6 +10,7 @@ from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import round_brief
 from fleet.loop.run.conflicts import conflict_notes, conflict_round
 from fleet.loop.run.custody import GONE
+from fleet.loop.run.gate_round import superseded
 from fleet.loop.run.harness import account_key
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.settlement import fresh_head
@@ -172,6 +173,10 @@ def deliver(loop, project, parked):
             orca.close_terminal(session.terminal)
             store.finish_parked_wake(parked, cancelled=True)
             return "wake cancelled: task branch moved"
+        if superseded(loop, state):
+            orca.close_terminal(session.terminal)
+            store.finish_parked_wake(parked, cancelled=True)
+            return "wake cancelled: the gate round is no longer needed"
         if conflict_round(state):
             if (issued := issued_wake(orca, parked)) != "absent":
                 return finish_issued_wake(loop, store, parked, issued)

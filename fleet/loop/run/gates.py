@@ -40,9 +40,23 @@ def update_gate(store, state, row, gate):
     return store.ticket_round(*state.key)
 
 
+def is_gate_round(state):
+    return state.source == "gate" or (state.state == "landing_retry" and str(state.notes).startswith(GATE_ROUND))
+
+
+def handed_back_at(state):
+    notes = str(state.notes)
+    if not notes.startswith(GATE_DONE):
+        return None
+    try:
+        return float(notes.removeprefix(GATE_DONE))
+    except ValueError:
+        return None
+
+
 def gate_held(loop, state):
-    hold = loop.machine.get("gate_hold_minutes", 120) * 60
-    return state.notes == GATE_DONE and loop.clock() - state.updated_at <= hold
+    at = handed_back_at(state)
+    return at is not None and loop.clock() - at <= loop.machine.get("gate_hold_minutes", 120) * 60
 
 
 def gate_round_notes(state, gate):

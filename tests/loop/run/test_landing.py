@@ -226,8 +226,9 @@ class LandingTest(LandingCase):
         with patch("fleet.github.landing.gh", return_value=result):
             for _ in range(4):
                 self.check()
-        self.assertEqual((self.ticket().state, len(self.coders())), ("landing", 1))
-        self.assertIn(f"gate pending: copy proof (head {head[:10]})", [item["reason"] for item in self.check()["decisions"]])
+            self.assertEqual((self.ticket().state, len(self.coders())), ("landing", 1))
+            self.assertIn(f"gate pending: copy proof (head {head[:10]})",
+                          [item["reason"] for item in self.check()["decisions"]])
 
         row["comments"].append({"author_association": "OWNER",
                                 "body": f"Ruling: copy proof gate **cleared** for {head} (acceptance at comment 123)."})

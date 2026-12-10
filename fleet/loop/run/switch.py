@@ -137,7 +137,7 @@ def _queue(loop, project, lease, info, reason, seats, accounts, now, kind):
         pick = pick_seat(session.tier, info.kind, "coder", loop.machine["tiers"], free, others, now=now,
                          limits=loop.machine["limits"], split=loop.machine.get("split"))
         if pick.route is None:
-            if blocked and release(loop.orcas[session.host], project, lease, accounts=loop.accounts,
+            if blocked and release(loop.orcas[session.host], project, lease, accounts=loop.machine["accounts"],
                                    check_store=loop.accounts, log=("ended", "stopped at a startup prompt with no first turn")):
                 loop._switches.pop((project.repository, lease.issue), None)
                 return record | {"state": f"released: {reason}; no other route has a seat"}

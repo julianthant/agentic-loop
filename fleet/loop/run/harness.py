@@ -168,7 +168,7 @@ def first_screen_stop(orca, lease, accounts, clock, recheck):
     until = at + BLOCKED_HOLD
     if not accounts.record_blocked_hold(key, at=at, until=until):
         return None
-    accounts.record_check(kind, {"checked_at": first["checked_at"], "until": until})
+    accounts.record_check(kind, {"checked_at": at, "until": until})
     DecisionsStore(accounts.path).add(Decision(
         f"{lease.repository}#{lease.issue}:blocked:{session.dispatch}", "blocked", lease.repository,
         f"#{lease.issue} {session.account} stopped at a startup prompt with no first turn",

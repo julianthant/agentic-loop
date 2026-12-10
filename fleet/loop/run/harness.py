@@ -1,6 +1,8 @@
 import hashlib
 from functools import partial
+from os import environ
 from time import time
+from uuid import uuid4
 
 from fleet.accounts.pick import account_limit
 from fleet.accounts.usage import hold_for_screen_quota, sign_in_refused, unreachable_lines
@@ -10,11 +12,13 @@ from fleet.loop.decide.liveness import exited_after_handoff, liveness_action
 from fleet.loop.run.custody import GONE, recover_idle_replacement
 from fleet.orca.adapter import OrcaError
 from fleet.orca.harness import read_harness
-from fleet.store import lease_activity, open_project
-from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE, AccountKey
+from fleet.store import Decision, DecisionsStore, lease_activity, open_project
+from fleet.store.accounts import BLOCKED_AT_PROMPT, SIGN_IN_REQUIRED, UNREACHABLE, AccountKey
 
 LIMIT_LINES = 15
 QUOTA_HOLD = 60 * 60
+BLOCKED_HOLD = 12 * 60 * 60
+PROMPT_LINES = 6
 HUNG_PROMPT = ("The loop interrupted your last tool call after its declared deadline. Rerun it with a "
                "timeout, or run a long command through fleet watch -- <command> and end your turn.")
 
@@ -123,7 +127,33 @@ def screen_stop(orca, lease, accounts, clock):
     if hold_for_screen_quota(accounts, account_key(lease.session), orca, lease.session, tail,
                              seen_at=at, duration=QUOTA_HOLD):
         return "usage-limit stop on the session"
-    return None
+    return blocked_first_screen(accounts, lease, tail, at)
+
+
+def first_turn_seconds():
+    return max(1, int(environ.get("FLEET_FIRST_TURN_SECONDS", "600")))
+
+
+def blocked_first_screen(accounts, lease, tail, at):
+    session = lease.session
+    kind = f"first_turn:{session.dispatch}"
+    if lease.role != "coder" or (lease.harness or {}).get("turn") is not None:
+        return None
+    first = accounts.check_state(kind)["result"]
+    if first is None:
+        accounts.record_check(kind, {"checked_at": at})
+        return None
+    prompt = "\n".join(line.strip() for line in tail if line.strip())[-400:]
+    if at - first["checked_at"] < first_turn_seconds() or not prompt:
+        return None
+    key = account_key(session)
+    accounts.record_blocked_hold(key, at=at, until=at + BLOCKED_HOLD)
+    DecisionsStore(accounts.path).add(Decision(
+        f"{lease.repository}#{lease.issue}:blocked:{session.dispatch}", "blocked", lease.repository,
+        f"#{lease.issue} {session.account} stopped at a startup prompt with no first turn",
+        f"{key.agent} on {key.host} account {session.account} shows:\n{prompt}\n"
+        f"Dismiss it in that CLI by hand; the account is held for {BLOCKED_HOLD // 3600}h.", at))
+    return BLOCKED_AT_PROMPT
 
 
 def account_key(session):

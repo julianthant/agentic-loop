@@ -362,6 +362,12 @@ usage reading whose observation is newer than the hold clears it.
 For a sign-in failure during launch, the successful reading must be observed after a
 30-minute cooldown.
 
+A coder session that shows no first turn after `FLEET_FIRST_TURN_SECONDS` (default 600) of loop
+observation, with text on its screen, is stuck at a startup prompt such as Codex's "Hooks need
+review". The loop holds its account as `blocked at startup prompt` for 12 hours, restarts the ticket
+on the next route, and adds a `blocked` decision that quotes the screen. Fleet never answers the
+prompt; dismiss it in that CLI by hand.
+
 ## Page
 
 Open the roadmap at the tracking service, `http://127.0.0.1:8790/` unless `--bind` or `--port` changed it. `fleet serve` answers that URL with the built page in `web/dist` and answers `/api` with the tracking API, on the same origin. Launchd keeps `fleet serve` running. After a merge the idle service exits and launchd starts it again; the new process runs `npm run build` in `web/` when `web/dist` is missing or that merge changed `web/`. A merge that leaves `web/` unchanged keeps the build already in `web/dist`. When `FLEET_API_TOKEN` is set, every `/api` route, including the event stream, still requires `Authorization: Bearer <token>` and still rejects a foreign Origin. A browser can open the page with no Authorization header. The page and its other files use the same Host and Origin checks as `/api`, and a foreign Host is refused before any file is sent. The served page embeds that token only when the request passes the Host check and comes from a loopback client, whatever the bind address, and sends it on its `/api` fetches and on the event stream, because a browser cannot set `Authorization` on `EventSource`. A client that is not on loopback gets the built page without the token. Open `http://127.0.0.1:8790/` on the machine that runs the service, including when launchd binds `0.0.0.0`; that Host must be allowed, as with `--host-name`. The token stays out of the repository. `web/` is the roadmap page for every project the tracking service serves. It reads the tracking API and follows its stream; the project switcher picks the project. Milestone names and order come from the API.

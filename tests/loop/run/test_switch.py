@@ -202,6 +202,38 @@ class SwitchTest(LoopCase):
         [account] = [account for account in self.accounts.list_accounts(now=self.clock.now) if account.key == key]
         self.assertEqual(account.reason, "sign-in required")
 
+    def test_a_session_stuck_at_a_startup_prompt_is_failed_held_and_named_for_the_operator(self):
+        self.tracking.rows = [row(1, status="In Progress")]
+        self.seen()
+        self.open_lease(age=60)
+        prompt = "Hooks need review: 3 hooks are new or changed"
+        self.orcas["mac"].screens["term_old_1"] = [prompt, "> 1. Review hooks"]
+        self.check()
+        self.clock.now += 11 * 60
+        self.seen()
+
+        [record] = self.check()["actions"]
+
+        self.assertEqual(record["kind"], "switch")
+        self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
+        [account] = [a for a in self.accounts.list_accounts(now=self.clock.now) if a.key.account == "acct-mac"]
+        self.assertEqual(account.reason, "blocked at startup prompt")
+        [decision] = [d for d in DecisionsStore(self.accounts.path).list_decisions() if d.kind == "blocked"]
+        self.assertIn(prompt, decision.body)
+
+    def test_a_session_still_inside_the_first_turn_window_is_left_alone(self):
+        self.tracking.rows = [row(1, status="In Progress")]
+        self.seen()
+        self.open_lease(age=60)
+        self.orcas["mac"].screens["term_old_1"] = ["Hooks need review: 3 hooks are new or changed"]
+        self.check()
+        self.clock.now += 60
+        self.seen()
+
+        self.check()
+
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+
     def test_escalation_quoting_a_codex_start_error_leaves_the_claude_sender_available(self):
         key, session = self.open_claude_lease()
         self.orcas["mac"].inbox = [{

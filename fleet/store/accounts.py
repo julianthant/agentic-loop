@@ -11,6 +11,7 @@ from fleet.store import seats
 USAGE_MAX_AGE = 15 * 60
 SIGN_IN_REQUIRED = "sign-in required"
 UNREACHABLE = "unreachable"
+BLOCKED_AT_PROMPT = "blocked at startup prompt"
 
 
 @dataclass(frozen=True)
@@ -80,7 +81,7 @@ class AccountUsage:
 
 _ADDED_COLUMNS = {
     "quota_held_at": "REAL", "sign_in_held_at": "REAL", "unreachable_at": "REAL", "confirmed_at": "REAL", "failure": "TEXT",
-    "unreachable_kind": "TEXT", "failure_at": "REAL", "evidence_at": "REAL",
+    "unreachable_kind": "TEXT", "failure_at": "REAL", "evidence_at": "REAL", "blocked_until": "REAL",
 }
 
 
@@ -103,6 +104,7 @@ class AccountsStore:
                         windows TEXT NOT NULL DEFAULT '[]', checked_at REAL NOT NULL, stale INTEGER NOT NULL DEFAULT 1,
                         quota_until REAL, quota_held_at REAL, sign_in_held_at REAL, unreachable_at REAL,
                         confirmed_at REAL, failure TEXT, unreachable_kind TEXT, failure_at REAL, evidence_at REAL,
+                        blocked_until REAL,
                         PRIMARY KEY (host, agent, account)
                     )
                 """)
@@ -254,6 +256,12 @@ class AccountsStore:
         with self._connect() as connection:
             return _accept(connection, astuple(key), at, "sign_in_held_at = MAX(COALESCE(sign_in_held_at, ?), ?)", held, held)
 
+    def record_blocked_hold(self, key, *, at, until):
+        with self._connect() as connection:
+            return connection.execute(
+                "UPDATE accounts SET blocked_until = MAX(COALESCE(blocked_until, ?), ?) WHERE (host, agent, account) = (?, ?, ?)",
+                (until, until, *astuple(key))).rowcount == 1
+
     def record_unreachable(self, key, *, at, kind=UNREACHABLE, screen=None):
         with self._check_state(write=True) as connection:
             if screen is not None:
@@ -371,6 +379,8 @@ def _account_usage(row, now):
         reason = SIGN_IN_REQUIRED
     elif row["unreachable_at"] is not None:
         reason = UNREACHABLE
+    elif row["blocked_until"] is not None and now < row["blocked_until"]:
+        reason = BLOCKED_AT_PROMPT
     elif quota_until is not None and now < quota_until:
         reason = "quota hold"
     elif row["failure"] is not None:

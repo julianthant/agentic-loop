@@ -1,3 +1,5 @@
+from .authors import record_session_base
+
 GATE_ROUND = "Gate round: "
 GATE_DONE = "Gate round handed back."
 
@@ -41,4 +43,20 @@ class LandingRounds:
                  failure if state == "landing_retry" else current.failure,
                  *current.key),
             )
+            return True
+
+    def open_round_lease(self, current, session, *, managed, base, stage="Coding"):
+        with self._transaction(immediate=True):
+            sources = {"fix": "review", "landing_retry": "landing", "ci_failed": "ci"}
+            gate = current.state == "landing_retry" and str(current.notes).startswith(GATE_ROUND)
+            source = "gate" if gate else sources.get(current.state)
+            if (current.state not in sources and not (current.state == "coding" and current.blocked)
+                    or not self.match_unleased_round(current)):
+                return any(lease.issue == current.issue and lease.role == "coder" and lease.session == session
+                           for lease in self.list_leases())
+            self.open_lease(current.issue, "coder", repository=current.repository, stage=stage, session=session, managed=managed, log="started")
+            record_session_base(self, current.issue, session.dispatch, base)
+            self._connection.execute("UPDATE tickets SET state = 'coding', blocked = NULL, source = ?, updated_at = ?, "
+                                     "resume_rounds = resume_rounds + ? WHERE repository = ? AND issue = ?",
+                                     (source, self._clock(), int(current.state == "coding"), *current.key))
             return True

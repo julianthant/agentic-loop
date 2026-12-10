@@ -5,7 +5,7 @@ from pathlib import Path
 from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
-from fleet.loop.run import actions, landing, parking, settlement
+from fleet.loop.run import actions, gates, landing, parking, settlement
 from fleet.loop.run._dependency_wait import blockers, stale_wait
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
@@ -92,7 +92,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             else:
                 planned.append(Action(RESUME, issue, "coder", 0, state.tier))
                 continue
-        gate_hold = bool(reason and reason.startswith(landing.GATE_PENDING))
+        gate_hold = bool(reason and reason.startswith(gates.GATE_PENDING))
         if state.state == "push" and not reason and ticket.open_blockers:
             reason = "landing waits for " + ", ".join(f"#{number}" for number in ticket.open_blockers)
             condition = "landing-round"

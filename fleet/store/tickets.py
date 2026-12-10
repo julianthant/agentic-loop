@@ -1,10 +1,10 @@
 import json
 from dataclasses import dataclass
 
-from .authors import record_session_base, write_head_author
+from .authors import write_head_author
 from .columns import known
 from .errors import StoreError
-from .landing import GATE_DONE, GATE_ROUND, LandingRounds
+from .landing import GATE_DONE, LandingRounds
 from .lease_rows import LeaseNotFound, SessionMismatch
 from .owned import OwnedResources
 from .parked import PARKED_SCHEMA, RESET_WAKING_STAGE, ParkedCoders
@@ -276,21 +276,6 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
     def clear_blocked_handoff(self, repo, issue):
         self._connection.execute("UPDATE tickets SET blocked = NULL, updated_at = ? WHERE repository = ? AND issue = ? "
                                  "AND state = 'coding' AND blocked IS NOT NULL", (self._clock(), repo, issue))
-
-    def open_round_lease(self, current, session, *, managed, base, stage="Coding"):
-        with self._transaction(immediate=True):
-            sources = {"fix": "review", "landing_retry": "landing", "ci_failed": "ci"}
-            gate = current.state == "landing_retry" and str(current.notes).startswith(GATE_ROUND)
-            if (current.state not in sources and not (current.state == "coding" and current.blocked)
-                    or not self.match_unleased_round(current)):
-                return any(lease.issue == current.issue and lease.role == "coder" and lease.session == session
-                           for lease in self.list_leases())
-            self.open_lease(current.issue, "coder", repository=current.repository, stage=stage, session=session, managed=managed, log="started")
-            record_session_base(self, current.issue, session.dispatch, base)
-            self._connection.execute("UPDATE tickets SET state = 'coding', blocked = NULL, source = ?, updated_at = ?, "
-                                     "resume_rounds = resume_rounds + ? WHERE repository = ? AND issue = ?",
-                                     ("gate" if gate else sources.get(current.state), self._clock(), int(current.state == "coding"), *current.key))
-            return True
 
     def claim_loop_review(self, current, request, dead=None):
         with self._transaction(immediate=True):

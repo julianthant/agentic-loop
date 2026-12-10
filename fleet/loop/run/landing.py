@@ -4,22 +4,22 @@ from pathlib import Path
 from fleet.finish import merged
 from fleet.github.landing import LandingGit, LandingPulls
 from fleet.loop.decide import held_or_nonwork
-from fleet.loop.escalation import RED, timestamp, trusted
+from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run import metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
 from fleet.loop.run.closed import finish_closed
 from fleet.loop.run.custody import stop_confirmed
+from fleet.loop.run.gates import GATE_PENDING, gate_held, gate_round_notes, update_gate
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.landing_tracking import retry_tracking
 from fleet.loop.run.settlement import fresh_head
 from fleet.store import open_project
-from fleet.store.landing import GATE_DONE, GATE_ROUND
+from fleet.store.landing import GATE_DONE
 from fleet.store.tickets import moved
 
 LANDING_STATES = frozenset({"push", "landing", "landing_check"})
-GATE_PENDING = "gate pending: "
 NO_BASE = "no fresh base branch head for landing"
 SAFE_GITHUB_REASONS = frozenset({
     "landing requires the ticket's configured task branch",
@@ -90,40 +90,6 @@ def flags(loop, project, pending):
             continue
         found.append({"repository": state.repository, "issue": state.issue, "tier": state.tier, "condition": "landing", "at": state.updated_at, "reason": reason})
     return found
-
-
-def gate_pending(gate, comments, head):
-    if not gate:
-        return None
-    name = re.escape(gate).replace(r"\ ", "[ -]")
-    gate_label = rf"(?:{name} )?gate"
-    target = r"(?:[\w-]+ head |head |commit )?([0-9a-f]{7,40})"
-    ending = r"(?: \([^()]*\))?(?:\.|:?$)"
-    clear = re.compile(rf"(?:the )?{gate_label} cleared(?: (?:for|at|on)|:)? {target}(?:(?: and|[.;,]) carries to {target})?{ending}", re.IGNORECASE)
-    carry = re.compile(rf"(?:the )?cleared {gate_label} carries to {target}{ending}", re.IGNORECASE)
-    saw_clearance = False
-    for comment in trusted(comments):
-        if not comment["body"].startswith("Ruling:"):
-            continue
-        lines = comment["body"].removeprefix("Ruling:").replace("**", "").replace("`", "").splitlines()
-        for line in lines:
-            line = line.strip()
-            match = clear.match(line)
-            if match:
-                saw_clearance = True
-            elif saw_clearance:
-                match = carry.match(line)
-            if match and any(sha and head.startswith(sha.lower()) for sha in match.groups()):
-                return None
-    return f"{GATE_PENDING}{gate} (head {head[:10]})"
-
-
-def update_gate(store, state, row, gate):
-    reason = gate_pending(gate, row.get("comments") or [], state.head_sha)
-    if reason == state.blocked:
-        return state
-    store.hold_round(state, reason, replace=state.blocked)
-    return store.ticket_round(*state.key)
 
 
 def advance(loop, project, state):
@@ -340,10 +306,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         return
     if gate_wait:
         if state.notes != GATE_DONE:
-            gate = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])[1].gate
-            notes = (f"{GATE_ROUND}run the {gate} gate once on head {state.head_sha}, the merged head that is about to land. "
-                     "Do not change the branch. Record the proof, post the acceptance results, clear the gate "
-                     f"through fleet ask, then run fleet done --pushed {state.head_sha} with no new commit.")
+            notes = gate_round_notes(state, read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])[1].gate)
             store.settle_landing(state, "landing_retry", notes=notes)
         return
     fresh = loop.tracking.fresh_issue(repo, issue)
@@ -351,11 +314,6 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     if (ticket.open and not held_or_nonwork(ticket) and not ticket.open_blockers and info.branch == state.branch
             and not update_gate(store, state, fresh, info.gate).blocked):
         pulls.enable(current, state.head_sha)
-
-
-def gate_held(loop, state):
-    hold = loop.machine.get("gate_hold_minutes", 120) * 60
-    return state.notes == GATE_DONE and loop.clock() - state.updated_at <= hold
 
 
 def metadata_pending(loop, state, pulls, pull, runs, checks=(), *, required=False):

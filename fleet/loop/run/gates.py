@@ -1,0 +1,51 @@
+import re
+
+from fleet.loop.escalation import trusted
+from fleet.store.landing import GATE_DONE, GATE_ROUND
+
+GATE_PENDING = "gate pending: "
+
+
+def gate_pending(gate, comments, head):
+    if not gate:
+        return None
+    name = re.escape(gate).replace(r"\ ", "[ -]")
+    gate_label = rf"(?:{name} )?gate"
+    target = r"(?:[\w-]+ head |head |commit )?([0-9a-f]{7,40})"
+    ending = r"(?: \([^()]*\))?(?:\.|:?$)"
+    clear = re.compile(rf"(?:the )?{gate_label} cleared(?: (?:for|at|on)|:)? {target}(?:(?: and|[.;,]) carries to {target})?{ending}", re.IGNORECASE)
+    carry = re.compile(rf"(?:the )?cleared {gate_label} carries to {target}{ending}", re.IGNORECASE)
+    saw_clearance = False
+    for comment in trusted(comments):
+        if not comment["body"].startswith("Ruling:"):
+            continue
+        lines = comment["body"].removeprefix("Ruling:").replace("**", "").replace("`", "").splitlines()
+        for line in lines:
+            line = line.strip()
+            match = clear.match(line)
+            if match:
+                saw_clearance = True
+            elif saw_clearance:
+                match = carry.match(line)
+            if match and any(sha and head.startswith(sha.lower()) for sha in match.groups()):
+                return None
+    return f"{GATE_PENDING}{gate} (head {head[:10]})"
+
+
+def update_gate(store, state, row, gate):
+    reason = gate_pending(gate, row.get("comments") or [], state.head_sha)
+    if reason == state.blocked:
+        return state
+    store.hold_round(state, reason, replace=state.blocked)
+    return store.ticket_round(*state.key)
+
+
+def gate_held(loop, state):
+    hold = loop.machine.get("gate_hold_minutes", 120) * 60
+    return state.notes == GATE_DONE and loop.clock() - state.updated_at <= hold
+
+
+def gate_round_notes(state, gate):
+    return (f"{GATE_ROUND}run the {gate} gate once on head {state.head_sha}, the merged head that is about to land. "
+            "Do not change the branch. Record the proof, post the acceptance results, clear the gate "
+            f"through fleet ask, then run fleet done --pushed {state.head_sha} with no new commit.")

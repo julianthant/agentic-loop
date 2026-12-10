@@ -83,7 +83,7 @@ def round_notes(state, progress):
 
 
 def landing_round(state):
-    return state.state == "landing_retry" or state.state == "coding" and state.source == "landing"
+    return state.state == "landing_retry" or state.state == "coding" and state.source in ("landing", "gate")
 
 
 def round_brief(orca, project, info, state, *, remote, resumed=False):

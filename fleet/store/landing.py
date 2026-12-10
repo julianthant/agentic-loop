@@ -1,3 +1,7 @@
+GATE_ROUND = "Gate round: "
+GATE_DONE = "Gate round handed back."
+
+
 class LandingRounds:
     def record_landing_write(self, current, receipt):
         with self._transaction(immediate=True):
@@ -33,7 +37,8 @@ class LandingRounds:
                 "ci_rounds = ci_rounds + ?, failure = ? "
                 "WHERE repository = ? AND issue = ?",
                 (state, notes, blocked, self._clock(), None if state == "push" else current.landing_base,
-                 int(state == "landing_retry"), failure if state == "landing_retry" else current.failure,
+                 int(state == "landing_retry" and not str(notes).startswith(GATE_ROUND)),
+                 failure if state == "landing_retry" else current.failure,
                  *current.key),
             )
             return True

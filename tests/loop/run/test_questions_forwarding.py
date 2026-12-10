@@ -14,6 +14,29 @@ from tests.loop.run.support import LoopCase, drain_relays, row
 
 
 class QuestionForwardingTest(LoopCase):
+    def test_mail_reaches_the_registered_tab_in_one_check_while_its_terminal_is_disconnected(self):
+        self.open_lease(age=60)
+        [lease] = self.leases()
+        orca = self.orcas["mac"]
+        orca.titles["term_operator"] = "Current turn"
+        register(self.accounts, "term_operator")
+        orca.inbox = [
+            {"id": "msg_question", "type": "question", "body": "Which base?",
+             "from_handle": lease.session.terminal},
+            {"id": "msg_stop", "type": "escalation", "subject": "Worker stopped without reporting",
+             "from_handle": "dispatch:ctx_stopped"},
+        ]
+        poll = mail_job(orca, self.accounts.path, self.logs.append, [self.project])
+        with patch.object(orca, "terminal_alive", return_value=False):
+            poll()
+            drain_relays()
+
+        forwards = DecisionsStore(self.accounts.path).list_decisions()
+        self.assertEqual({row.message_id for row in forwards}, {"msg_question", "msg_stop"})
+        self.assertTrue(all(row.forward_id for row in forwards))
+        self.assertEqual([fields["to"] for name, fields in orca.calls if name == "send_mail"],
+                         ["term_operator", "term_operator"])
+
     def test_fleet_wait_is_forwarded_after_registration_and_cleared_by_a_threaded_reply(self):
         self.open_lease(age=60)
         [lease] = self.leases()

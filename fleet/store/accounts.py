@@ -7,6 +7,7 @@ from pathlib import Path
 from time import time
 
 from fleet.store import seats
+from fleet.store.account_idle import confirm_idle
 
 USAGE_MAX_AGE = 15 * 60
 SIGN_IN_REQUIRED = "sign-in required"
@@ -339,7 +340,7 @@ def _record_reading(connection, key, reading, now, current=True):
         at = now if reading.observed_at is None else reading.observed_at
         return _accept(connection, identity, at, "failure = ?, failure_at = ?, stale = 1", reading.kind, at)
     if reading.idle:
-        _confirm_idle(connection, key, reading, now)
+        confirm_idle(connection, key, reading, now)
         return False
     at = reading.observed_at
     if not _accept(connection, identity, at, "observed_at = ?, windows = ?, stale = 0, confirmed_at = NULL, failure = NULL, "
@@ -354,21 +355,6 @@ def _record_reading(connection, key, reading, now, current=True):
             (*identity, at),
         )
     return True
-
-
-def _confirm_idle(connection, key, reading, now):
-    windows = json.dumps([astuple(window) for window in reading.windows])
-    connection.execute(
-        """
-        UPDATE accounts SET confirmed_at = ?, stale = 0,
-            failure = CASE WHEN failure_at > ? THEN failure END, failure_at = CASE WHEN failure_at > ? THEN failure_at END,
-            windows = CASE WHEN observed_at IS NULL OR observed_at <= ? THEN ? ELSE windows END,
-            observed_at = CASE WHEN observed_at IS NULL OR observed_at <= ? THEN ? ELSE observed_at END
-        WHERE (host, agent, account) = (?, ?, ?)
-            AND sign_in_held_at IS NULL AND (quota_until IS NULL OR quota_until <= ?)
-        """,
-        (now, now, now, reading.observed_at, windows, reading.observed_at, reading.observed_at, *astuple(key), now),
-    )
 
 
 def _account_usage(row, now):

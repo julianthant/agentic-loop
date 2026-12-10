@@ -362,11 +362,8 @@ usage reading whose observation is newer than the hold clears it.
 For a sign-in failure during launch, the successful reading must be observed after a
 30-minute cooldown.
 
-A coder session that shows no first turn after `FLEET_FIRST_TURN_SECONDS` (default 600) of loop
-observation, with text on its screen, is stuck at a startup prompt such as Codex's "Hooks need
-review". The loop holds its account as `blocked at startup prompt` for 12 hours, restarts the ticket
-on the next route, and adds a `blocked` decision that quotes the screen. Fleet never answers the
-prompt; dismiss it in that CLI by hand.
+A coder with no first turn after `FLEET_FIRST_TURN_SECONDS` (default 600) of loop observation and text on its screen is stuck at a startup prompt such as Codex's "Hooks need review".
+The loop holds its account as `blocked at startup prompt` for 12 hours, restarts the ticket on the next route and adds a `blocked` decision quoting the screen. Fleet never answers the prompt; dismiss it in that CLI by hand.
 
 ## Page
 

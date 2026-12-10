@@ -2,7 +2,6 @@ import hashlib
 from functools import partial
 from os import environ
 from time import time
-from uuid import uuid4
 
 from fleet.accounts.pick import account_limit
 from fleet.accounts.usage import hold_for_screen_quota, sign_in_refused, unreachable_lines

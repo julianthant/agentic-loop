@@ -207,6 +207,13 @@ def reconcile_attempt(loop, project, issue, occupant):
     stop_start(loop, project, orca, issue, request, dispatch, terminal)
 
 
+REVIEWER_LAUNCHES = 3
+
+
+def reviewers_exhausted(lease):
+    return lease.restarts + 1 >= REVIEWER_LAUNCHES
+
+
 def give_up(loop, project, state, lease):
     orca = loop.orcas[lease.session.host]
     session = lease.session

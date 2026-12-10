@@ -138,6 +138,7 @@ off the loop host. Write a Grok route as `grok/grok-4.7/xhigh`. In `[accounts.gr
   Loose paths are reported.
 - `fleet cleanup [--branch <name>] [--act]` lists finished ticket resources from the project ledger and finds published legacy worktrees. With `--act` it removes the listed resources. It skips the `wsl` test host.
   For a ticket closed without a merge, it removes ledger terminals, advisor checkouts, worktrees and local branches, keeping the remote branch. A worktree or branch goes only when its head is the one Fleet created it at or the branch head on GitHub.
+  A task worktree with no ledger rows whose ticket is closed, has no live lease and no open or merged pull request is removed with its local branch when its head is the base branch head or the branch head on GitHub; otherwise it is kept and reported, and Orca keeps one with local changes. The remote branch stays.
   Legacy cleanup removes a worktree only when its head is the merged pull request's head or the branch head on GitHub; any other worktree is kept and reported, and Orca keeps one with local changes.
 
 ## Tickets

@@ -33,6 +33,7 @@ class FakeTracking:
 
     def __init__(self, pull=None, heads=None, fail=None, dispatch="ctx_one", state="open"):
         self.states = {15: state}
+        self.titles = {}
         self.pull = pull or {}
         self.dispatch = dispatch
         self.heads = heads or {}
@@ -67,6 +68,10 @@ class FakeTracking:
             leases.append(self.advisor)
         if route == "leases":
             return reply(leases)
+        if route == "issue-lookup":
+            prefix = dict(parse_qsl(urlsplit(request.full_url).query))["prefix"]
+            return reply([{"number": number, "title": prefix + " title", "state": state}
+                          for number, state in self.states.items() if self.titles.get(number, "").startswith(prefix)])
         number = int(dict(parse_qsl(urlsplit(request.full_url).query)).get("number", 15))
         issue = {"number": number, "state": self.states.get(number, "open"), "pull_request": self.pull, "leases": leases}
         data = {"issues": issue,

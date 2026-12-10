@@ -1,4 +1,5 @@
 import json
+from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -125,6 +126,13 @@ def resolve_page(dist, raw_path):
 
 def content_type(path):
     return _TYPES.get(Path(path).suffix.lower(), "application/octet-stream")
+
+
+def page_token_for(client, token):
+    try:
+        return token if ip_address(client).is_loopback else None
+    except ValueError:
+        return None
 
 
 def index_with_token(body, token):

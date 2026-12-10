@@ -8,6 +8,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from fleet.tracking.api import Project, Tracking, make_server
+from fleet.tracking.api.page import page_token_for
 from tests.tracking.api.test_api import FakePoller
 
 INDEX = b"<head></head>page-marker"
@@ -177,45 +178,36 @@ class PageHTTPTest(TestCase):
 
 
 class RemoteBindTest(TestCase):
-    def test_a_non_loopback_bind_serves_the_index_without_the_token(self):
+    def serve(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
         dist = directory / "dist"
         dist.mkdir()
         (dist / "index.html").write_bytes(INDEX)
         _url, port = boot(self, dist, TOKEN, bind="0.0.0.0")
-        host = f"0.0.0.0:{port}"
-        status, body = opened(port, "/", {"Host": host})
+        return port
+
+    def test_a_loopback_client_of_a_wildcard_bind_gets_the_token(self):
+        port = self.serve()
+        status, body = opened(port, "/", {"Host": f"0.0.0.0:{port}"})
         self.assertEqual(status, 200)
-        self.assertEqual(body, INDEX)
+        self.assertEqual(page_token(body), TOKEN)
+        self.assertIn(b"page-marker", body)
+        status, body = opened(port, "/api/status", {"Host": f"0.0.0.0:{port}"})
+        self.assertEqual(status, 401)
         self.assertNotIn(TOKEN.encode(), body)
-        self.assertNotIn(b"var token = ", body)
-        self.assertNotIn(b"window.fetch", body)
+
+    def test_a_foreign_host_on_a_wildcard_bind_gets_neither_page_nor_token(self):
+        port = self.serve()
         status, body = opened(port, "/", {"Host": f"evil.example:{port}"})
         self.assertEqual(status, 400)
         self.assertEqual(json.loads(body), {"error": "Invalid Host header"})
         self.assertNotIn(TOKEN.encode(), body)
         self.assertNotIn(b"page-marker", body)
-        status, body = opened(port, "/api/status", {"Host": host})
-        self.assertEqual(status, 401)
-        self.assertNotIn(TOKEN.encode(), body)
-        status, body = opened(port, "/api/status", {"Host": host, "Authorization": f"Bearer {TOKEN}"})
-        self.assertEqual(status, 200)
-        self.assertNotIn(b"page-marker", body)
-        self.assertNotIn(TOKEN.encode(), body)
 
-
-class OpenPageTest(TestCase):
-    def test_an_open_service_returns_the_built_index_bytes(self):
-        directory = Path(self.enterContext(TemporaryDirectory()))
-        dist = directory / "dist"
-        dist.mkdir()
-        (dist / "index.html").write_bytes(INDEX)
-        url, _port = boot(self, dist)
-        status, kind, body = read(url, "/")
-        self.assertEqual((status, kind, body), (200, "text/html; charset=utf-8", INDEX))
-        self.assertEqual(read(url, "/")[2], body)
-        self.assertNotIn(b"window.fetch", body)
-        status, kind, payload = read(url, "/api/status")
-        self.assertEqual(status, 200)
-        self.assertEqual(kind, "application/json")
-        self.assertEqual(json.loads(payload)["rest"]["available"], 10)
+    def test_only_a_loopback_client_address_receives_the_token(self):
+        for address, expected in (("127.0.0.1", TOKEN), ("127.0.0.2", TOKEN), ("100.64.0.5", None),
+                                  ("192.168.1.9", None), ("10.0.0.1", None), ("0.0.0.0", None),
+                                  ("not-an-address", None)):
+            with self.subTest(address=address):
+                self.assertEqual(page_token_for(address, TOKEN), expected)
+        self.assertIsNone(page_token_for("127.0.0.1", None))

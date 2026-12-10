@@ -21,7 +21,7 @@ from .custody import read_custody, write_custody
 from .events import Observer
 from .holds import card_arguments, write_field
 from .leases import write_lease
-from .page import serve_static
+from .page import page_token_for, serve_static
 from .runner import BODY_LIMIT, read_runner, write_runner
 from .state import APIError
 from .test_slots import write_test_slot
@@ -142,7 +142,7 @@ def make_server(address, tracking, *, token=None, host_names=(), page=None):
             except APIError as error:
                 self.send_json({"error": str(error)}, error.status)
                 return
-            if serve_static(self, page, token if loopback else None):
+            if serve_static(self, page, page_token_for(self.client_address[0], token)):
                 return
             self.dispatch(self.read)
 

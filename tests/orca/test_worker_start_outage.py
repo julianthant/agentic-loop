@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from fleet.accounts.usage import launch_evidence, launch_outage
 from fleet.orca import Orca, OrcaError
-from tests.orca.support import Runner, ok, setUpModule  # noqa: F401 - unittest runs this module fixture
+from tests.orca.support import Runner, ok
 from tests.orca.test_worker_start import DISCOVERY_SCREEN, STOPPED, active, unobserved_start
 
 

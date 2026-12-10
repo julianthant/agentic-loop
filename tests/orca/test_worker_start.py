@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from fleet.orca import Orca, OrcaError
 from fleet.orca.launch import launch_dispatch, launch_operation, launched
-from tests.orca.support import Runner, ok, setUpModule  # noqa: F401 - unittest runs this module fixture
+from tests.orca.support import Runner, ok
 
 
 def active():

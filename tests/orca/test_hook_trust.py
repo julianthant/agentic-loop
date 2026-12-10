@@ -67,7 +67,7 @@ class HookTrustTest(unittest.TestCase):
         state = tomllib.loads(self.account.read_text())["hooks"]["state"]
         self.assertEqual(state[OTHER]["trusted_content_hash"], OLD)
         self.assertEqual(state[UNTRUSTED]["trusted_content_hash"], OLD)
-        self.operator.write_text(OPERATOR + f'\n[hooks.state."absent@x:h:session_start:0:0"]\ntrusted_hash = "sha256:z"\n')
+        self.operator.write_text(OPERATOR + '\n[hooks.state."absent@x:h:session_start:0:0"]\ntrusted_hash = "sha256:z"\n')
         sync_hook_trust(self.operator, self.account)
         self.assertNotIn("absent@x:h:session_start:0:0", tomllib.loads(self.account.read_text())["hooks"]["state"])
 

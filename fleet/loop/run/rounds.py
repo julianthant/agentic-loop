@@ -19,6 +19,7 @@ from fleet.store.tickets import PUBLISHING, moved
 from fleet.store.verdicts import VERDICT_STAGE
 
 ROUND_LIMIT = 3
+REVIEWER_LAUNCHES = 3
 FIX_LIMIT = 3
 IDLE_ROUND_SECONDS = 15 * 60
 METADATA_CHECK = "PR metadata"
@@ -398,3 +399,7 @@ def reconcile_card(tracking, project, issue, session):
         if lease is not None:
             for field, value in card_updates(ticket, info, lease):
                 tracking.write_card(repo, issue, field, value)
+
+
+def reviewers_exhausted(lease):
+    return lease.restarts + 1 >= REVIEWER_LAUNCHES

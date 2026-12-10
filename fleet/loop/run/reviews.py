@@ -12,6 +12,7 @@ from fleet.loop.run.briefs import reviewer_brief
 from fleet.loop.run.custody import (exited, note_worker_refusal, recover_start, replacement_lock, saved_intent,
                                     stop_confirmed, stop_reserved_worker, worker_request, worker_start_key)
 from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.release import release as release_lease
 from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
 from fleet.orca.worker_environment import lease_environment
@@ -193,9 +194,6 @@ def reconcile_attempt(loop, project, issue, occupant):
             start_review(loop, project, seat, state, dead, occupant, recovering=True)
         return
     recovered = recover_start(orca, issued, saved, state and state.worktree, f"#{issue} reviewer")
-    if attempt.expected and not dead and not recovered:
-        settle_stale(project, issue, state, request, attempt.expected)
-        return
     if recovered is None:
         return
     if not recovered:
@@ -209,12 +207,16 @@ def reconcile_attempt(loop, project, issue, occupant):
     stop_start(loop, project, orca, issue, request, dispatch, terminal)
 
 
-def settle_stale(project, issue, state, request, expected):
-    release(project, issue, request, settled=True)
-    if state is not None:
-        with open_project(project.database) as store:
-            store.hold_round(state, f"The replacement reviewer for {state.head_sha[:7]} exited before it started "
-                                    f"after {expected} died: choose how to review this head.")
+def give_up(loop, project, state, lease):
+    orca = loop.orcas[lease.session.host]
+    session = lease.session
+    if not stop_confirmed(orca, loop.accounts, session.dispatch, session.terminal):
+        return
+    if not release_lease(orca, project, lease, accounts=loop.machine["accounts"], check_store=loop.accounts):
+        return
+    with open_project(project.database) as store:
+        store.hold_round(state, f"{lease.restarts + 1} reviewers for {state.head_sha[:7]} exited without a verdict: "
+                                f"choose how to review this head.")
 
 
 def has_verdict(store, state, fresh):

@@ -305,9 +305,7 @@ reachable `FLEET_API_URL` in the remote worker environment. The brief uses a non
 
 ## Landing gates
 
-A ticket with `Gate:` other than `none` proves its gate once, on the head the loop is about to land. The loop merges development first, waits for green task CI and the carried PUSH on that merged head, and then starts one gate round on that exact head. The round's brief says "Gate round" and tells the coder not to change the branch. Its handback is `fleet done --pushed <head>` with that same head and no new commit, and it does not count as a CI or landing round.
-
-While the gate round runs, and after it hands back until a trusted `Ruling:` clears the gate at the head, the loop merges no further development into the ticket's branch. A cleared head lands even if the base moved. If no ruling arrives within `loop.gate_hold_minutes` (default 120) of the handback, the hold ends: the next merge makes a new head and the gate runs again on it. A head that changed during the hold is never cleared by an earlier ruling.
+A ticket with `Gate:` other than `none` proves its gate once, on the head the loop is about to land. The loop merges development first, waits for green task CI and the carried PUSH on that merged head, then starts one gate round on that exact head. The round hands back with `fleet done --pushed <head>` on that same head and no new commit, and it is not a CI or landing round. The loop merges no development into the ticket while the round runs, or after it until a trusted `Ruling:` clears the gate; a cleared head lands even if the base moved. If no ruling arrives within `loop.gate_hold_minutes` (default 120) of the handback, the hold ends and the next merge makes a new head that is gated again.
 
 ## Seat choice
 

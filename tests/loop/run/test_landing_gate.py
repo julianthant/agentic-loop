@@ -1,6 +1,8 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from fleet.loop.run.gates import gate_pending
+
 from .test_landing import LandingCase
 from .test_rounds import BRANCH, run
 
@@ -93,3 +95,25 @@ class LandingGateTest(LandingCase):
             for _ in range(3):
                 self.check()
         self.assertNotEqual(self.remote_sha(), head)
+
+    def test_only_a_trusted_ruling_naming_the_head_clears_the_gate(self):
+        head = self.reviewed
+        pending = f"gate pending: copy proof (head {head[:10]})"
+        rejected = [
+            {"author_association": "NONE", "body": f"Ruling: gate cleared for {head}."},
+            {"author_association": "OWNER", "body": f"Ruling: copy proof gate **cleared** for {self.base}."},
+            {"author_association": "OWNER", "body": f"Ruling: gate cleared for {head} is premature."},
+            {"author_association": "OWNER", "body": f"Ruling: gate not cleared for {head}."},
+        ]
+        self.assertEqual(gate_pending("copy proof", rejected, head), pending)
+        cleared = {"author_association": "OWNER",
+                   "body": f"Ruling: copy proof gate **cleared** for {head} (acceptance at comment 123):\n\n- Copy proof passed."}
+        self.assertIsNone(gate_pending("copy proof", [*rejected, cleared], head))
+
+    def test_a_cleared_gate_carries_to_a_later_head_only_after_a_clearance(self):
+        later = self.base
+        carry = {"author_association": "OWNER",
+                 "body": f"Ruling: the cleared copy-proof gate carries to landing head {later[:10]}."}
+        cleared = {"author_association": "OWNER", "body": f"Ruling: copy proof gate **cleared** for {self.reviewed}."}
+        self.assertEqual(gate_pending("copy proof", [carry], later), f"gate pending: copy proof (head {later[:10]})")
+        self.assertIsNone(gate_pending("copy proof", [cleared, carry], later))

@@ -46,11 +46,22 @@ def run(args):
         print(f"{args.resource} released")
         return 0
     if result["granted"]:
-        print(f"{args.resource} granted. Run fleet custody release {args.resource} when done.")
+        print(_granted(args.resource, result))
         return 0
     print(f"waiting: {args.resource} held by {args.repo}#{result['holder']}; you are number {result['position']} "
           "in the queue. End your turn and wait: the loop mails you when you hold it.", file=sys.stderr)
     return 75
+
+
+def _granted(resource, result):
+    budget, elapsed, over = result["budget"], result["elapsed"], result["over"]
+    if over:
+        clock = f"{elapsed:g} minutes elapsed, {over:g} minutes over"
+    elif elapsed:
+        clock = f"{elapsed:g} minutes elapsed, {result['left']:g} minutes left"
+    else:
+        return f"{resource} granted for {budget:g} minutes. Run fleet custody release {resource} when done."
+    return f"{resource}: {clock} of {budget:g}. Run fleet custody release {resource} when done."
 
 
 def _orchestrate(args, role):

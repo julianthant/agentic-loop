@@ -29,7 +29,7 @@ handoff commands.
 | `production_branch` | yes | production branch |
 | `hosts.<name>.checkout` | yes, one host at least | checkout path on that host; relative paths start at the host's home |
 | `custody.<name>.host` | no | a resource one coder holds at a time ([custody](../rounds.md#resource-custody)); the host must be listed in `hosts` |
-| `custody.<name>.max_minutes` | no | minutes a hold lasts before it raises a decision (default 60) |
+| `custody.<name>.max_minutes` | no | minutes a holder may keep the resource (default 60). The grant, a repeated take and the grant mail show this budget, and the holder sees minutes elapsed against it. One minute before it ends the loop mails the holder once to release or to ask for more time, and at the budget it raises one decision that names the elapsed time and the budget. The resource stays held |
 | `size_ceilings` | no | project file that lists file size ceilings |
 | `work_dir` | no | task-material folder inside the project, such as `.work`; unset turns off finish cleanup and the loop sweep |
 

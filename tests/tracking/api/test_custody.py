@@ -122,10 +122,30 @@ class CustodyHTTPTest(TestCase):
         self.assertEqual((listed["resource"], listed["retired"], listed["holder"]["issue"]), ("window", True, 7))
         self.assertEqual(self.request(8, "take")[0], 409)
         self.assertEqual(self.request(7, "release")[0], 200)
-        self.assertEqual(self.request(8, "take"), (200, {"granted": True, "holder": 8, "position": 0}))
+        self.assertEqual(self.request(8, "take"), (200, {
+            "granted": True, "holder": 8, "position": 0, "budget": 60, "elapsed": 0, "left": 60, "over": 0}))
         self.assertEqual(self.request(7, "release")[0], 200)
         self.assertEqual(self.request(7, "take")[0], 409)
         self.assertEqual(self.request(8, "release")[0], 200)
         self.assertEqual(self.request(8, "release")[0], 200)
         self.assertEqual(self.request(8, "take")[0], 409)
         self.assertEqual(self.request()[1]["resources"], [])
+
+    def age(self, seconds, issue=7):
+        with open_project(self.database) as store:
+            store._connection.execute(
+                "UPDATE custody SET since = ? WHERE resource = 'window' AND issue = ? AND state = 'held'",
+                (store._clock() - seconds, issue))
+
+    def test_take_reports_the_default_and_configured_budget_and_the_clock(self):
+        status, body = self.request(7)
+        self.assertEqual(status, 200)
+        self.assertEqual((body["budget"], body["elapsed"], body["left"], body["over"]), (60, 0, 60, 0))
+        self.age(2 * 60 + 30)
+        body = self.request(7)[1]
+        self.assertEqual((body["budget"], body["elapsed"], body["left"], body["over"]), (60, 2, 58, 0))
+        path = self.database.parent.parent / "fleet.toml"
+        path.write_text(path.read_text() + "max_minutes = 15\n")
+        self.age(18 * 60 + 30)
+        body = self.request(7)[1]
+        self.assertEqual((body["budget"], body["elapsed"], body["left"], body["over"]), (15, 18, 0, 3))

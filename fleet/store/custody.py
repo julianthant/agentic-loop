@@ -55,7 +55,16 @@ CUSTODY_SCHEMA = (
     """CREATE TRIGGER IF NOT EXISTS forget_closed_custody_handoff AFTER DELETE ON leases
     WHEN OLD.role = 'coder'
     BEGIN DELETE FROM custody_handoffs WHERE dispatch = OLD.dispatch; END""",
+    """CREATE TABLE IF NOT EXISTS custody_warnings (
+        resource TEXT NOT NULL,
+        issue INTEGER NOT NULL,
+        since REAL NOT NULL,
+        PRIMARY KEY (resource, issue, since)
+    )""",
 )
+
+
+DEFAULT_MINUTES = 60
 
 
 class NotHolder(Exception):
@@ -137,6 +146,29 @@ def drop_exited(store, issue, session):
             "AND exited_at IS NOT NULL)", (issue, *identity))
 
 
+def budget_minutes(entry):
+    raw = entry.get("max_minutes", DEFAULT_MINUTES) if isinstance(entry, dict) else DEFAULT_MINUTES
+    if type(raw) not in (int, float) or not raw > 0:
+        return DEFAULT_MINUTES
+    return raw
+
+
+def figures(since, now, budget):
+    elapsed = max(0, int((now - since) // 60))
+    if elapsed > budget:
+        left, over = 0, elapsed - budget
+    else:
+        left, over = budget - elapsed, 0
+    return {"budget": budget, "elapsed": elapsed, "left": left, "over": over}
+
+
+def hold_figures(store, resource, entry):
+    holder = listing(store, resource)["holder"]
+    if holder is None:
+        return {}
+    return figures(holder["since"], store._clock(), budget_minutes(entry))
+
+
 def holds(store):
     return [dict(row) for row in store._connection.execute(
         "SELECT resource, issue, since FROM custody WHERE state = 'held' ORDER BY resource")]
@@ -186,6 +218,28 @@ def told(store, seq, issue, session):
         store._connection.execute(
             "UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE issue = ? AND role = 'coder'",
             (store._clock(), issue))
+
+
+def warning_open(store, resource, issue, since):
+    db = store._connection
+    held = db.execute(
+        "SELECT 1 FROM custody WHERE resource = ? AND issue = ? AND state = 'held' AND since = ?",
+        (resource, issue, since)).fetchone()
+    if held is None:
+        return False
+    return db.execute(
+        "SELECT 1 FROM custody_warnings WHERE resource = ? AND issue = ? AND since = ?",
+        (resource, issue, since)).fetchone() is None
+
+
+def mark_warned(store, resource, issue, since):
+    with store._transaction(immediate=True):
+        if not warning_open(store, resource, issue, since):
+            return False
+        store._connection.execute(
+            "INSERT INTO custody_warnings (resource, issue, since) VALUES (?, ?, ?)",
+            (resource, issue, since))
+        return True
 
 
 def _state(db, resource, issue):

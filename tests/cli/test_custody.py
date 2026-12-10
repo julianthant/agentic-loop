@@ -2,12 +2,17 @@ import io
 import json
 import os
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
 from unittest import TestCase
 from unittest.mock import patch
 
 from fleet.cli import main
 from fleet.store import LeaseSession, custody, open_project
+from fleet.tracking.api import Project, Tracking, make_server
 from tests.cli.controls_support import REPO, ControlsCase
+from tests.tracking.api.test_custody import EXAMPLE, CustodyPoller
 
 ENV = {"FLEET_REPO": "team/project", "FLEET_ISSUE": "7", "FLEET_ROLE": "coder",
        "FLEET_DISPATCH_ID": "current", "ORCA_TERMINAL_HANDLE": "pane"}
@@ -26,10 +31,72 @@ class CustodyCommandTest(TestCase):
         self.assertIn("End your turn", error.getvalue())
 
     def test_free_take_is_granted(self):
+        output = io.StringIO()
+        granted = {"granted": True, "holder": 7, "position": 0, "budget": 60, "elapsed": 0, "left": 60, "over": 0}
         with (patch.dict(os.environ, ENV, clear=True),
-              patch("fleet.cli.custody.api", return_value={"granted": True, "holder": 7, "position": 0}),
-              redirect_stdout(io.StringIO())):
+              patch("fleet.cli.custody.api", return_value=granted),
+              redirect_stdout(output)):
             self.assertEqual(main(["custody", "take", "window"]), 0)
+        self.assertIn("60 minutes", output.getvalue())
+
+
+class CustodyBudgetCommandTest(TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        (root / "fleet.toml").write_text(EXAMPLE + '\n[custody.window]\nhost = "laptop"\n')
+        (root / "roadmap").mkdir()
+        self.root = root
+        self.database = root / "roadmap" / "project.sqlite3"
+        poller = CustodyPoller()
+        poller.issues = {7: {"number": 7, "state": "open", "type": {"name": "Task"}}}
+        self.enterContext(patch("fleet.config.machine.config_dir", return_value=root))
+        tracking = Tracking({"team/project": Project(self.database)}, poller,
+                            accounts_database=root / "accounts.sqlite3")
+        server = self.enterContext(make_server(("127.0.0.1", 0), tracking))
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.env = {"FLEET_REPO": "team/project", "FLEET_ISSUE": "7", "FLEET_ROLE": "coder",
+                    "FLEET_DISPATCH_ID": "ctx_7", "ORCA_TERMINAL_HANDLE": "pane-7",
+                    "FLEET_API_URL": f"http://127.0.0.1:{server.server_port}"}
+        owner = {"dispatch": "ctx_7", "terminal": "pane-7"}
+        session = LeaseSession(**owner, host="mac", account="", route="agent/model/effort", tier="normal")
+        with open_project(self.database) as store:
+            store.open_lease(7, "coder", repository="team/project", stage="Coding", session=session)
+
+    def take(self):
+        output, error = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, self.env, clear=True), redirect_stdout(output), redirect_stderr(error):
+            code = main(["custody", "take", "window"])
+        return code, output.getvalue(), error.getvalue()
+
+    def age(self, seconds):
+        with open_project(self.database) as store:
+            store._connection.execute(
+                "UPDATE custody SET since = ? WHERE resource = 'window' AND issue = 7 AND state = 'held'",
+                (store._clock() - seconds,))
+
+    def test_grant_and_repeat_take_show_the_shared_budget_and_the_clock(self):
+        code, out, error = self.take()
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("60 minutes", out)
+        self.age(2 * 60 + 30)
+        code, out, error = self.take()
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("2 minutes elapsed", out)
+        self.assertIn("58 minutes left", out)
+        path = self.root / "fleet.toml"
+        path.write_text(path.read_text() + "max_minutes = 15\n")
+        self.age(0)
+        code, out, error = self.take()
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("15 minutes", out)
+        self.age(18 * 60 + 30)
+        code, out, error = self.take()
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("18 minutes elapsed", out)
+        self.assertIn("3 minutes over", out)
 
 
 class CustodyControlTest(ControlsCase):

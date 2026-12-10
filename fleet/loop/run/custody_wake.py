@@ -7,7 +7,7 @@ from fleet.loop.run.inputs import read_ticket
 from fleet.store import StoreError, custody, lease_activity, open_project
 
 
-MAX_MINUTES = 60
+WARN_BEFORE_MINUTES = 1
 
 
 def gone(lease, now):
@@ -21,7 +21,9 @@ def exemptions(loop, prepared, now):
         try:
             with open_project(project.database, accounts=loop.machine["accounts"]) as store:
                 exempt |= wake(loop, project, store, tickets, now)
-                loop.custody_flags[project.repository] = overdue(loop, project, store, now)
+                held, budgets = _budgets(loop, project, store)
+                remind(loop, project, store, held, budgets, now)
+                loop.custody_flags[project.repository] = overdue(project, store, held, budgets, now)
         except StoreError as error:
             loop.log(f"fleet loop: {project.repository}: {error}")
     return exempt
@@ -52,29 +54,82 @@ def wake(loop, project, store, tickets, now):
     return exempt
 
 
-def overdue(loop, project, store, now):
+def overdue(project, store, held, budgets, now):
+    tiers = {lease.issue: lease.session.tier for lease in store.list_leases() if lease.role == "coder"}
+    flags = []
+    for row in held:
+        resource, issue = row["resource"], row["issue"]
+        minutes = budgets[resource]
+        due = row["since"] + minutes * 60
+        if now >= due and issue in tiers:
+            elapsed = custody.figures(row["since"], now, minutes)["elapsed"]
+            flags.append({"repository": project.repository, "issue": issue, "tier": tiers[issue],
+                          "condition": f"custody:{resource}", "at": due,
+                          "reason": f"has held {resource} for {elapsed:g} minutes of a {minutes:g} minute budget"})
+    return flags
+
+
+def remind(loop, project, store, held, budgets, now):
+    if loop.paused:
+        return
+    leases = {lease.issue: lease for lease in store.list_leases() if lease.role == "coder" and not lease.exited}
+    for row in held:
+        budget = budgets[row["resource"]]
+        due = row["since"] + budget * 60
+        if not (due - WARN_BEFORE_MINUTES * 60 <= now < due):
+            continue
+        lease = leases.get(row["issue"])
+        if lease is None or lease.session.host not in loop.orcas or lease.session.host in loop._down():
+            continue
+        if not custody.warning_open(store, row["resource"], row["issue"], row["since"]):
+            continue
+        shown = custody.figures(row["since"], now, budget)
+        loop.jobs.submit((project.repository, "custody-warn", row["resource"], row["issue"], row["since"]),
+                         partial(_warn, loop, project, row, lease.session, shown["budget"], shown["elapsed"]))
+
+
+def _budgets(loop, project, store):
     held = custody.holds(store)
     if not held:
-        return []
+        return held, {}
+    named = _named(loop, project)
+    budgets = {}
+    for row in held:
+        resource = row["resource"]
+        if resource not in budgets:
+            budgets[resource] = _minutes(loop, project, named, resource)
+    return held, budgets
+
+
+def _named(loop, project):
     try:
         named = load_project(project.root).get("custody", {})
     except (ConfigError, OSError) as error:
         loop.log(f"fleet loop: {project.repository}: custody limits use the default: {error}")
         named = {}
-    tiers = {lease.issue: lease.session.tier for lease in store.list_leases() if lease.role == "coder"}
-    flags = []
-    for row in held:
-        resource, issue = row["resource"], row["issue"]
-        minutes = named.get(resource, {}).get("max_minutes", MAX_MINUTES)
-        if type(minutes) not in (int, float) or not minutes > 0:
-            loop.log(f"fleet loop: {project.repository}: custody.{resource}.max_minutes must be a positive number")
-            minutes = MAX_MINUTES
-        due = row["since"] + minutes * 60
-        if now >= due and issue in tiers:
-            flags.append({"repository": project.repository, "issue": issue, "tier": tiers[issue],
-                          "condition": f"custody:{resource}", "at": due,
-                          "reason": f"has held {resource} for more than {minutes:g} minutes"})
-    return flags
+    return named if isinstance(named, dict) else {}
+
+
+def _minutes(loop, project, named, resource):
+    entry = named.get(resource, {})
+    if not isinstance(entry, dict):
+        entry = {}
+    raw = entry.get("max_minutes", custody.DEFAULT_MINUTES)
+    minutes = custody.budget_minutes(entry)
+    if "max_minutes" in entry and minutes != raw:
+        loop.log(f"fleet loop: {project.repository}: custody.{resource}.max_minutes must be a positive number")
+    return minutes
+
+
+def _entry(project, resource):
+    try:
+        named = load_project(project.root).get("custody", {})
+    except (ConfigError, OSError):
+        return {}
+    if not isinstance(named, dict):
+        return {}
+    entry = named.get(resource, {})
+    return entry if isinstance(entry, dict) else {}
 
 
 def _mail(loop, project, row, session):
@@ -84,10 +139,32 @@ def _mail(loop, project, row, session):
     with open_project(project.database) as store:
         if not custody.grant_pending(store, row["seq"], issue, session):
             return
+    minutes = custody.budget_minutes(_entry(project, resource))
     loop.orcas[session.host].send_mail(
         to=session.terminal, kind="handoff", subject=f"#{issue} now holds {resource}",
-        body=f"You are next for {resource}. Run fleet custody take {resource} and use the resource only when it reports "
-             f"granted. Run fleet custody release {resource} when done.",
+        body=f"You are next for {resource} for {minutes:g} minutes. Run fleet custody take {resource} and use the "
+             f"resource only when it reports granted. Run fleet custody release {resource} when done.",
         request=f"fleet:custody:{project.repository}:{resource}:{row['seq']}:" + ":".join(session.worker_identity))
     with open_project(project.database, clock=loop.clock) as store:
         custody.told(store, row["seq"], issue, session)
+
+
+def _warn(loop, project, row, session, budget, elapsed):
+    if loop.paused:
+        return
+    resource, issue, since = row["resource"], row["issue"], row["since"]
+    with open_project(project.database) as store:
+        if not custody.warning_open(store, resource, issue, since):
+            return
+        current = next((lease for lease in store.list_leases()
+                        if lease.issue == issue and lease.role == "coder" and not lease.exited
+                        and lease.session.worker_identity == session.worker_identity), None)
+        if current is None or current.session.host not in loop.orcas or current.session.host in loop._down():
+            return
+    loop.orcas[session.host].send_mail(
+        to=session.terminal, kind="handoff", subject=f"#{issue} {resource} is near its budget",
+        body=f"You have held {resource} for {elapsed:g} minutes of its {budget:g} minute budget. "
+             f"Release it with fleet custody release {resource}, or ask for more time with fleet ask.",
+        request=f"fleet:custody-warn:{project.repository}:{resource}:{issue}:{since}")
+    with open_project(project.database) as store:
+        custody.mark_warned(store, resource, issue, since)

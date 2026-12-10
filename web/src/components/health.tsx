@@ -1,41 +1,37 @@
+import type { ReactNode } from 'react'
+import { Mark, Pop, cn } from './ui.tsx'
 import { OctagonX } from 'lucide-react'
-import type { healthOf } from '../lib/health.ts'
-import { Mark, Panel } from './ui.tsx'
+import { chipOf, type ChipState } from '../lib/health.ts'
 
-type Health = NonNullable<ReturnType<typeof healthOf>>
+type Chip = NonNullable<ReturnType<typeof chipOf>>
 
-const STATES = {
-  pass: { label: 'Passed', tone: 'text-done', mark: <Mark kind="done" /> },
-  fail: { label: 'Failed', tone: 'text-you', mark: <OctagonX aria-hidden className="size-4" /> },
-  running: { label: 'Running', tone: 'text-run', mark: <Mark kind="run" /> },
-  'not run': { label: 'Not run', tone: 'text-muted-foreground', mark: <Mark kind="held" /> },
+const TONE: Record<ChipState, string> = { pass: 'text-done', red: 'text-you', running: 'text-run', breaker: 'text-you', unavailable: 'text-muted-foreground' }
+const MARK: Record<ChipState, ReactNode> = {
+  pass: <Mark kind="done" />, red: <OctagonX aria-hidden className="size-3.5" />, running: <Mark kind="run" />,
+  breaker: <OctagonX aria-hidden className="size-3.5" />, unavailable: <Mark kind="held" />,
 }
 
-export function HealthPanel({ repo, health, error }: { repo: string; health: Health | null; error?: string }) {
-  if (!error && !health) return null
-  const state = health?.state ? STATES[health.state] : null
+export function HealthChip({ repo, chip }: { repo: string; chip: Chip | null }) {
+  if (!chip) return null
+  const sha = chip.sha?.slice(0, 7)
   return (
-    <Panel id="h-health" title="Development health" meta="Full suite">
-      <div className="grid min-w-0 gap-1.5 text-sm break-words">
-        {error && <p role="alert" className="text-you">Could not load development health. {error}</p>}
-        {health?.breaker && (
-          <p className="rounded-md border border-you/50 bg-you-bg/40 p-2"><b className="text-you">Circuit breaker tripped.</b> {health.breaker}</p>
-        )}
-        {health && state && (
-          <p className="flex flex-wrap items-center gap-x-2">
-            <b className={`inline-flex items-center gap-1.5 ${state.tone}`}>{state.mark}{state.label}</b>
-            {health.sha && <a className="font-mono hover:underline" href={`https://github.com/${repo}/commit/${health.sha}`}>{health.sha.slice(0, 7)}</a>}
-            <span className="text-muted-foreground tabular-nums">{health.when}</span>
-          </p>
-        )}
-        {health?.reason && <p className="text-muted-foreground">{health.reason}</p>}
-        {health && health.red !== null && (
+    <Pop side="bottom" trigger={
+      <button type="button" title={chip.detail} aria-label={`Full suite ${chip.word}${sha ? ` at ${sha}` : ''}. ${chip.detail}`}
+        className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1 text-[13px] font-medium transition-colors hover:bg-accent">
+        <span className={cn('inline-flex items-center gap-1.5', TONE[chip.state])}>{MARK[chip.state]}{chip.word}</span>
+        {sha && <span className="font-mono text-xs text-muted-foreground">{sha}</span>}
+      </button>
+    }>
+      <div className="grid min-w-0 gap-1.5 break-words">
+        <p><b className={TONE[chip.state]}>{chip.word}</b> <span className="text-muted-foreground">Full suite{chip.when ? ` · ${chip.when}` : ''}</span></p>
+        <p>{chip.detail}</p>
+        {chip.tickets.length > 0 && (
           <p className="flex flex-wrap gap-x-2">
-            <span>{health.red} red {health.red === 1 ? 'file' : 'files'}</span>
-            {health.tickets.map((n) => <a key={n} className="underline underline-offset-2" href={`https://github.com/${repo}/issues/${n}`}>#{n}</a>)}
+            {chip.tickets.map((n) => <a key={n} className="underline underline-offset-2" href={`https://github.com/${repo}/issues/${n}`}>#{n}</a>)}
           </p>
         )}
+        {chip.sha && <a className="font-mono underline underline-offset-2" href={`https://github.com/${repo}/commit/${chip.sha}`}>Run on {sha}</a>}
       </div>
-    </Panel>
+    </Pop>
   )
 }

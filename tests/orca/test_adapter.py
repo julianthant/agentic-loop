@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import retry_id
-from tests.orca.support import PairedRunner, Runner, ok
+from tests.orca.support import PairedRunner, Runner, ok, setUpModule  # noqa: F401 - unittest runs this module fixture
 
 START_RECEIPT = {
     "dispatchId": "ctx_1",

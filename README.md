@@ -268,6 +268,7 @@ selection. A mismatch refuses the start. Fleet records the seat before sending t
 so a retry uses the account and route of the original attempt. Starts, restarts, reviewers and
 ticket handoffs share this custody path.
 Set `orca_id` on a machine account when its config key differs from Orca's account ID.
+Every Codex session needs the `codex` command on the loop host's `PATH` to be a wrapper that passes `--dangerously-bypass-hook-trust`, so a plugin hook the operator re-trusted never stops a worker at "Hooks need review". Fleet does not create or edit the wrapper. Before each local Codex start, Fleet resolves `codex` and reads that file. If it is missing or lacks the flag, as after a Codex update replaces the wrapper, the start is refused with a named error, the seat stays held, and the orchestrator decides.
 Fleet verifies managed accounts before opening a worker's lease. It reads Claude's running
 profile and uses Orca's launch receipt or a post-launch account read for other agents.
 When Orca lists no accounts for an agent configured with `orca_id = "system"`, Fleet launches with no selection change and records the system account.

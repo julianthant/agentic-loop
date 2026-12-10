@@ -1,9 +1,11 @@
 import base64
 import hashlib
 import json
+import unittest
 import zlib
 from shlex import split
 from textwrap import wrap
+from unittest.mock import patch
 
 
 class Runner:
@@ -75,3 +77,9 @@ class PairedRunner:
         end = min(len(lines), start + self.preview)
         return {"tail": lines[start:end], "limited": end < len(lines), "truncated": start > 0,
                 "oldestCursor": str(oldest), "nextCursor": str(min(end, latest)), "latestCursor": str(latest)}
+
+
+def setUpModule():
+    patcher = patch("fleet.orca.adapter.require_codex_wrapper")
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)

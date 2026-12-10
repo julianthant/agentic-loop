@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { healthOf, readRunner, type RunnerReport, type SuiteRun } from './health.ts'
+import { chipOf, healthOf, readRunner, type RunnerReport, type SuiteRun } from './health.ts'
 import { apply, emptyStore } from './model.ts'
 
 const sha = 'a'.repeat(40)
@@ -29,6 +29,18 @@ assert.equal(healthOf(report({ pending, run: null }), 220)!.state, 'running')
 assert.equal(healthOf(report({ breaker: { reason: '12 files newly red' } }), 220)!.breaker, '12 files newly red')
 const tripped = healthOf(report({ run: null, breaker: { reason: 'host down' } }), 220)!
 assert.deepEqual([tripped.state, tripped.sha, tripped.breaker], [null, null, 'host down'])
+
+const chip = (r: RunnerReport | undefined, error?: string) => chipOf(healthOf(r, 220), error)
+assert.equal(chip(undefined), null)
+assert.deepEqual([chip(report())!.state, chip(report())!.word, chip(report())!.sha], ['pass', 'Pass', sha])
+assert.deepEqual([chip(report({ run: run({ outcome: 'fail', red }) }))!.state, chip(report({ run: run({ outcome: 'fail', red }) }))!.detail], ['red', '2 red files'])
+assert.equal(chip(report({ pending: { sha, started_at: 200 } }))!.word, 'Running')
+const broken = chip(report({ run: null, breaker: { reason: 'the full suite could not run' } }))!
+assert.deepEqual([broken.state, broken.word, broken.detail], ['breaker', 'Breaker', 'Breaker: the full suite could not run'])
+assert.equal(chip(report({ run: run({ outcome: 'fail', red }), breaker: { reason: 'x' } }))!.state, 'breaker')
+const unavailable = chip(report({ run: run({ outcome: 'not run', reason: 'the runner checkout is dirty' }) }))!
+assert.deepEqual([unavailable.state, unavailable.word, unavailable.detail], ['unavailable', 'Unavailable', 'the runner checkout is dirty'])
+assert.deepEqual([chip(undefined, 'boom')!.state, chip(undefined, 'boom')!.detail], ['unavailable', 'Could not load development health. boom'])
 
 const asked: string[] = []
 const replies: Record<string, unknown> = {

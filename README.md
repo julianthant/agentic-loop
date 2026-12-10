@@ -366,18 +366,18 @@ For a sign-in failure during launch, the successful reading must be observed aft
 
 Open the roadmap at the tracking service, `http://127.0.0.1:8790/` unless `--bind` or `--port` changed it. `fleet serve` answers that URL with the built page in `web/dist` and answers `/api` with the tracking API, on the same origin. Launchd keeps `fleet serve` running. After a merge the idle service exits and launchd starts it again; the new process runs `npm run build` in `web/` when `web/dist` is missing or that merge changed `web/`. A merge that leaves `web/` unchanged keeps the build already in `web/dist`. When `FLEET_API_TOKEN` is set, every `/api` route, including the event stream, still requires `Authorization: Bearer <token>` and still rejects a foreign Origin. A browser can open the page with no Authorization header. The page and its other files use the same Host and Origin checks as `/api`, and a foreign Host is refused before any file is sent. The served page embeds that token only when the request passes the Host check and comes from a loopback client, whatever the bind address, and sends it on its `/api` fetches and on the event stream, because a browser cannot set `Authorization` on `EventSource`. A client that is not on loopback gets the built page without the token. Open `http://127.0.0.1:8790/` on the machine that runs the service, including when launchd binds `0.0.0.0`; that Host must be allowed, as with `--host-name`. The token stays out of the repository. `web/` is the roadmap page for every project the tracking service serves. It reads the tracking API and follows its stream; the project switcher picks the project. Milestone names and order come from the API.
 
-- Header: **Check loop** (it names the loop only when the loop is down or paused), **Usage**
+- Header: the full-suite **health chip** (a dot and one word: Pass, Red, Running, Breaker or Unavailable, then the short SHA; its popover gives the reason, the red-file count with their tickets and a link to the run's commit), **Check loop** (it names the loop when the loop is down, paused or a host is down), **Usage**
   (the reading the last pick used, with its Orca age), the countdown to the next GitHub read and whether the stream
   is live; below it, counts of tickets in flight, needing you,
   blocked, available and held, total tickets and tickets remaining (across all milestones) and open issues.
-- **Who** column: the newest lease on two lines, role and short model on top, then account, host,
+- **Who** column: a round in task CI or review with no lease reads `Waiting on task CI` or `Waiting on review`. Otherwise the newest lease on two lines, role and short model on top, then account, host,
   lease age, coder restarts and escalations. The full route is the tooltip and an age past 10 minutes turns amber.
 - Red staging or production CI until a green run follows.
 - Accounts over their `one_session` usage threshold, from the last loop check, with each session
   being moved off them and whether it is moving or resting until a seat frees.
 - **Now**: tickets with work on them by milestone, with the Code → Task CI → Review → Merge track
   built from the card stage, the lease and the linked PR, the step, and the lease's role, route,
-  account (the machine config's key), host, age (a coder queued for custody shows `queued for <resource>, #<position>` instead, never amber) and restarts. A collapsed **Waiting** section ends the list with one line per parked round.
+  account (the machine config's key), host, age (a coder queued for custody shows `queued for <resource>, #<position>` instead, never amber) and restarts.
 - **Roadmap**: Features × waves. A wave is one more than the longest `blocked_by` chain of tickets
   in front of a ticket; open tickets without a Feature share the last row, and Features whose open
   tickets are all held fold behind a button. Each square and Feature opens its details. A dropdown

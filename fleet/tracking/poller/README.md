@@ -38,3 +38,5 @@ local card write requests a targeted detail refresh on the next poll, including 
 REST record stayed the same.
 
 Cards added, edited or removed outside Fleet leave the issue unchanged, so every 30 seconds the poller reads the Project's items (one GraphQL call per 100 cards, at most ten pages) and requests a targeted detail refresh for each issue whose card timestamp changed. The first scan only records a baseline.
+Card scans share up to one quarter of the rolling hourly GraphQL limit across projects. Each scan
+request also leaves the configured GraphQL floor available for issue details and on-demand reads.

@@ -2,6 +2,7 @@ from pathlib import Path
 from time import time
 from uuid import UUID
 
+from fleet.config.project import ConfigError, load_project
 from fleet.loop.decide import held_or_nonwork
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.custody import host_lock
@@ -10,12 +11,30 @@ from fleet.orca.harness import read_harness
 from fleet.orca.launch import absent, launched, stopped
 from fleet.orca.profile import claude_account
 from fleet.orca.worker_environment import lease_environment, publish_environment, read_published
-from fleet.store import LeaseSession, StoreError, displaced_workers, events, open_project, seats
+from fleet.store import LeaseSession, StoreError, custody, displaced_workers, events, open_project, seats
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.conflicts import BASE_CONFLICT
 
 GONE = {"dispatch_not_found", "dispatch_inactive"}
 LAUNCH_HOLD_SECONDS = 15 * 60
+QUIET_START_SECONDS = 20 * 60
+
+
+def quiet_hosts(loop, now):
+    hosts = set()
+    for project in loop.projects:
+        if not (project.root / "fleet.toml").is_file():
+            continue
+        try:
+            resources = load_project(project.root).get("custody", {})
+            quiet = {name: entry["host"] for name, entry in resources.items() if entry.get("quiet_start") is True}
+            if quiet:
+                with open_project(project.database, accounts=loop.machine["accounts"]) as store:
+                    hosts.update(quiet[name] for name in custody.unstarted(store, now - QUIET_START_SECONDS)
+                                 if name in quiet)
+        except (ConfigError, OSError, StoreError) as error:
+            loop.log(f"fleet loop: {project.repository}: could not read quiet-start grants: {error}")
+    return hosts
 
 
 def worker_request(accounts, request):

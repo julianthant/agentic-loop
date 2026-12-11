@@ -2,6 +2,7 @@ from functools import partial
 
 from fleet.loop.decide import Action
 from fleet.loop.run import actions, gate_round, reviews, rounds, tells
+from fleet.loop.run.custody import quiet_hosts
 from fleet.loop.run.harness import interrupt, restart_unless_live
 from fleet.loop.run.inputs import unknown_tier
 from fleet.loop.run.restart import restart
@@ -74,11 +75,17 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
     request = rounds.request_key(round_state, dead and dead.session.dispatch) if round_state else None
     saved = actions.saved_seat(loop.accounts, request) if round_state else None
     occupied = switch_seats(loop, seats)
-    if action.kind == "review":
+    quiet = quiet_hosts(loop, loop.clock()) if starting and lease is None else set()
+    available = (loop.orcas.keys() & project.hosts.keys()) - down
+    if host in quiet or (quiet and available <= quiet):
+        seat = "waiting: host quiet for a custody grant"
+    elif action.kind == "review":
         seat = saved or reviews.pick(loop, info, round_state, occupied, accounts, now)
     else:
         seat = saved or dispatch_seat(loop.accounts, loop.machine, project, action, info, claim, accounts, occupied,
-                                      loop.orcas.keys() - down, host, now, lease)
+                                      available - quiet, host, now, lease)
+    if getattr(seat, "host", None) in quiet:
+        seat = "waiting: host quiet for a custody grant"
 
     def receipt(state):
         return state + coders(action, state, seat)

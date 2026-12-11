@@ -21,16 +21,18 @@ from .custody import read_custody, write_custody
 from .events import Observer
 from .holds import card_arguments, write_field
 from .leases import write_lease
+from .outcomes import read_outcomes
 from .page import page_token_for, serve_static
 from .runner import BODY_LIMIT, read_runner, write_runner
 from .state import APIError
 from .test_slots import write_test_slot
 
 JOB_READS = {"jobs": "Run ID", "job-errors": "Job ID", "artifacts": "Run ID"}
-PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", "ci-errors", "artifact", "custody", *JOB_READS}
+PROJECT_READS = {"issues", "issue-lookup", "milestones", "pulls", "runs", "heads", "leases", "ci-errors", "artifact", "custody", "outcomes", *JOB_READS}
 QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {"repo", "sha", "cursor"},
            "artifacts": {"repo", "number", "name"}, "events": {"repo", "since", "limit"},
-           "issues": {"repo", "number", "fresh"}, "runs": {"repo", "sha"}, "runner": {"repo", "sha", "run", "log", "state"}}
+           "issues": {"repo", "number", "fresh"}, "runs": {"repo", "sha"}, "runner": {"repo", "sha", "run", "log", "state"},
+           "outcomes": {"repo", "since"}}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slots"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
 
@@ -290,6 +292,8 @@ def make_server(address, tracking, *, token=None, host_names=(), page=None):
                 return self.send_json(tracking.issue(repo, issue_number(raw_number), fresh=True))
             if route == "custody":
                 return self.send_json(read_custody(tracking, repo))
+            if route == "outcomes":
+                return self.send_json(read_outcomes(tracking, repo, params.get("since")))
             label = JOB_READS.get(route)
             number = issue_number(raw_number, label or "Issue number") if raw_number is not None or label else None
             self.send_json(tracking.read(route, repo, number))

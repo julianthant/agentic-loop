@@ -7,6 +7,7 @@ from fleet.loop.decide import decide, release_reason
 from fleet.loop.run import parking, rounds as coding_rounds
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.inputs import TrackingError, read_ticket
+from fleet.loop.run.outcomes import settle_closes
 from fleet.loop.run.release import release
 from fleet.orca import OrcaError
 from fleet.store import forget_coder_sessions, open_project, session_issues
@@ -19,6 +20,7 @@ def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pe
     closed = {row["number"] for row in rows if row.get("state") == "closed"}
     known = {row["number"] for row in rows}
     with open_project(project.database, accounts=accounts) as store:
+        settle_closes(store, repo, rows, log)
         forget_coder_sessions(store, closed)
         unseen = session_issues(store) - known
         owned = store.owned_issues()
@@ -57,6 +59,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
             pending.pop(key, None)
             return
         with open_project(project.database, accounts=accounts) as store:
+            settle_closes(store, repo, [row], log)
             leases = {lease.role: lease for lease in store.list_leases() if lease.issue == number}
             round_state = store.ticket_round(repo, number)
             resources = store.owned(number)

@@ -1,6 +1,6 @@
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -140,6 +140,7 @@ class TicketInfo:
     status: str | None = None
     agent: str | None = None
     gate: str | None = None
+    comments: tuple = ()
 
 
 def _line(body, name):
@@ -191,8 +192,19 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
     )
     gate = _line(row.get("body"), "Gate") or "none"
     info = TicketInfo(number, row.get("title") or "", kind, _branch(row.get("body")) or f"task/{number}",
-                      status, (card.get("agent") or {}).get("text"), None if gate.casefold() == "none" else gate)
+                      status, (card.get("agent") or {}).get("text"), None if gate.casefold() == "none" else gate,
+                      issue_comments(row))
     return ticket, info
+
+
+def issue_comments(row):
+    comments = row.get("comments")
+    return tuple(comments) if isinstance(comments, list) else ()
+
+
+def fresh_coder_info(tracking, project, info):
+    row = tracking.fresh_issue(project.repository, info.issue)
+    return replace(info, comments=issue_comments(row))
 
 
 def release_reason_now(tracking, repo, number, tiers):

@@ -117,7 +117,8 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
     if action.kind == "start":
         work = partial(logged_refusal, loop, project, action, partial(
             actions.start, loop.tracking, orca, loop.accounts, project, info, seat, action,
-            run=loop.run_id, machine=loop.machine), partial(receipt, "started"))
+            run=loop.run_id, machine=loop.machine,
+            before_reserve=partial(actions.admit_coder_start, loop, seat.host)), partial(receipt, "started"))
         return receipt("starting" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key))
     work = partial(restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action,
                    run=loop.run_id, machine=loop.machine,

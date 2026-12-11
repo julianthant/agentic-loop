@@ -352,6 +352,7 @@ def start(loop, project, info, seat, action, state, parked=None):
     orca = loop.orcas[seat.host]
     session, base = actions.start_worker(orca, loop.accounts, project, info, seat, action, request, run=loop.run_id,
                                          machine=loop.machine, round_state=state,
+                                         before_reserve=partial(actions.admit_coder_start, loop, seat.host),
                                          tracking_url=None if seat.host == loop.local_host else loop.tracking.url)
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:

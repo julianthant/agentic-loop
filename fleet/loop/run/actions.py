@@ -15,7 +15,7 @@ from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
 from fleet.loop.run.briefs import goal_first_brief, round_brief, worker_brief
-from fleet.loop.run.custody import (note_brief, note_worker_refusal, reject_account, replacement_lock,
+from fleet.loop.run.custody import (note_brief, note_worker_refusal, quiet_hosts, reject_account, replacement_lock,
                                     retire_restart_collision, saved_intent, stop_reserved_worker, worker_request,
                                     worker_start_key)
 from fleet.loop.run.harness import MANAGED_LEASE_ROUTES, account_key, switch_reason as switch_reason
@@ -34,6 +34,11 @@ WITH_THE_LOOP = frozenset({*PUBLISHING, "push", "landing", "landing_check"})
 
 class AccountHeld(OrcaError):
     pass
+
+
+def admit_coder_start(loop, host):
+    if host in quiet_hosts(loop, loop.clock()):
+        raise OrcaError("host quiet for a custody grant")
 
 
 class SignInRefused(AccountHeld):
@@ -228,6 +233,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
             accounts.record_check(key, record | {"base": base, "prepare_base": False,
                                                  "checked_at": max(time(), nextafter(record["checked_at"], inf))})
         fresh = prior is None
+        if before_reserve is not None and prepare is not None:
+            before_reserve()
         if workspace:
             return worktree, prompt(worktree) if callable(prompt) else prompt
 
@@ -295,7 +302,8 @@ class NewWorktree:
 
 
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None,
-                 answers=(), fenced=lambda: True, round_state=None, replacement_locked=False, resumed=False):
+                 answers=(), fenced=lambda: True, round_state=None, replacement_locked=False, resumed=False,
+                 before_reserve=None):
     ensure = partial(orca.ensure_worktree, repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
     workspace = (NewWorktree(ensure, project.database, info.issue, seat.host)
                  if action.kind == "start" else None)
@@ -318,7 +326,7 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
                                                tracking_url=tracking_url),
         prepare=(lambda: worktree_head(orca, workspace.path if workspace else path) if fenced() else None)
         if action.role == "coder" else None, restart=action.kind == "restart", workspace=workspace,
-        replacement_locked=replacement_locked)
+        replacement_locked=replacement_locked, before_reserve=before_reserve)
 
 
 def admit_start(project, issue, force=False):
@@ -329,7 +337,8 @@ def admit_start(project, issue, force=False):
     return state
 
 
-def start(tracking, orca, accounts, project, info, seat, action, *, run, machine, force=False, log="started"):
+def start(tracking, orca, accounts, project, info, seat, action, *, run, machine, force=False, log="started",
+          before_reserve=None):
     previous = admit_start(project, action.issue, force)
     forced = previous and previous.state in WITH_THE_LOOP
     tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
@@ -339,7 +348,7 @@ def start(tracking, orca, accounts, project, info, seat, action, *, run, machine
     try:
         session, base = start_worker(orca, accounts, project, info, seat, action, request,
                                      run=run, machine=machine, tracking_url=tracking.url if remote else None,
-                                     resumed=previous is not None)
+                                     resumed=previous is not None, before_reserve=before_reserve)
     except OrcaError as error:
         if error.refused or isinstance(error, AccountHeld):
             tracking.write_card(project.repository, action.issue, "agent", None)

@@ -218,6 +218,8 @@ def completion_evidence(tracking, repo, number, body):
                    and (lease.session.dispatch, lease.session.terminal) == (body["dispatch"], body["terminal"])
                    for lease in store.list_leases()):
             return None, None
+        if current.source == "gate":
+            return None, None
         verdict = store.canonical_verdict(repo, number, sha)
         if current.source == "review" or (verdict and verdict.verdict == "FIX"):
             return None, None

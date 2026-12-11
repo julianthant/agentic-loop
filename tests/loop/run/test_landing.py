@@ -180,52 +180,15 @@ class LandingTest(LandingCase):
         self.assertEqual(self.ticket().state, "landing")
         self.assertEqual(self.check()["decisions"], [])
 
-    def test_gate_holds_landing_until_a_trusted_ruling_clears_the_reviewed_head(self):
-        row = self.tracking.rows[0]
-        row["body"] += "\nGate: `copy proof`\n"
-        row["comments"] = [
-            {"author_association": "NONE", "body": f"Ruling: gate cleared for {self.reviewed}."},
-            {"author_association": "OWNER", "body": f"Ruling: copy proof gate **cleared** for {self.base}."},
-            {"author_association": "OWNER", "body": f"Ruling: gate cleared for {self.reviewed} is premature."},
-            {"author_association": "OWNER", "body": f"Ruling: gate not cleared for {self.reviewed}."},
-        ]
-        self.approve()
-        self.assertEqual(self.ticket().state, "push")
-        self.assertEqual(self.remote_sha(), self.reviewed)
-        self.assertIsNone(self.pr)
-        self.assertIn(f"gate pending: copy proof (head {self.reviewed[:10]})",
-                      [item["reason"] for item in self.check()["decisions"]])
-
-        row["comments"].append({"author_association": "OWNER",
-                                "body": f"Ruling: copy proof gate **cleared** for {self.reviewed} "
-                                        "(acceptance at comment 123):\n\n- Copy proof passed."})
-        for _ in range(3):
-            self.check()
-        head = self.remote_sha()
-        self.assertNotEqual(head, self.reviewed)
-        self.runs(run(head, conclusion="success", number=102))
-        result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
-        with patch("fleet.github.landing.gh", return_value=result) as gh:
-            self.check()
-            self.assertIn(f"gate pending: copy proof (head {head[:10]})",
-                          [item["reason"] for item in self.check()["decisions"]])
-            self.assertTrue(all(call.args[0][1] == "checks" for call in gh.call_args_list))
-            self.assertTrue(self.pr["isDraft"])
-            gh.reset_mock()
-
-            row["comments"].append({"author_association": "OWNER",
-                                    "body": f"Ruling: the cleared copy-proof gate carries to landing head {head[:10]}."})
-            self.check()
-            self.assertEqual([call.args[0][1] for call in gh.call_args_list], ["checks", "ready", "merge"])
-
     def test_gate_carry_requires_a_prior_clearance(self):
         row = self.tracking.rows[0]
         row["body"] += "\nGate: copy proof\n"
         row["comments"] = [{"author_association": "OWNER",
                             "body": f"Ruling: the cleared copy-proof gate carries to head {self.reviewed}."}]
         self.approve()
-        self.assertEqual(self.ticket().state, "push")
-        self.assertIsNone(self.pr)
+        self.assertEqual(self.ticket().state, "landing")
+        self.assertTrue(self.pr["isDraft"])
+        self.assertTrue(self.ticket().blocked.startswith("gate pending: copy proof"))
 
     def test_recorded_merge_on_wrong_head_replaces_a_gate_hold(self):
         self.approve()

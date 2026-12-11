@@ -1,3 +1,9 @@
+from .authors import record_session_base
+
+GATE_ROUND = "Gate round: "
+GATE_DONE = "Gate round handed back."
+
+
 class LandingRounds:
     def record_landing_write(self, current, receipt):
         with self._transaction(immediate=True):
@@ -33,7 +39,37 @@ class LandingRounds:
                 "ci_rounds = ci_rounds + ?, failure = ? "
                 "WHERE repository = ? AND issue = ?",
                 (state, notes, blocked, self._clock(), None if state == "push" else current.landing_base,
-                 int(state == "landing_retry"), failure if state == "landing_retry" else current.failure,
+                 int(state == "landing_retry" and not str(notes).startswith(GATE_ROUND)),
+                 failure if state == "landing_retry" else current.failure,
                  *current.key),
             )
+            return True
+
+    def keep_gate_round(self, previous):
+        self._connection.execute("UPDATE tickets SET head_sha = ?, source = 'gate', notes = ?, failure = ? "
+                                 "WHERE repository = ? AND issue = ?",
+                                 (previous.head_sha, previous.notes, previous.failure, *previous.key))
+
+    def refresh_gate_round(self, current, notes, failure):
+        with self._transaction(immediate=True):
+            if self.ticket_round(*current.key) != current:
+                return None
+            self._connection.execute("UPDATE tickets SET notes = ?, failure = ? WHERE repository = ? AND issue = ?",
+                                     (notes, failure, *current.key))
+            return self.ticket_round(*current.key)
+
+    def open_round_lease(self, current, session, *, managed, base, stage="Coding"):
+        with self._transaction(immediate=True):
+            sources = {"fix": "review", "landing_retry": "landing", "ci_failed": "ci"}
+            gate = current.state == "landing_retry" and str(current.notes).startswith(GATE_ROUND)
+            source = "gate" if gate else current.source if current.state == "coding" else sources.get(current.state)
+            if (current.state not in sources and not (current.state == "coding" and current.blocked)
+                    or not self.match_unleased_round(current)):
+                return any(lease.issue == current.issue and lease.role == "coder" and lease.session == session
+                           for lease in self.list_leases())
+            self.open_lease(current.issue, "coder", repository=current.repository, stage=stage, session=session, managed=managed, log="started")
+            record_session_base(self, current.issue, session.dispatch, base)
+            self._connection.execute("UPDATE tickets SET state = 'coding', blocked = NULL, source = ?, updated_at = ?, "
+                                     "resume_rounds = resume_rounds + ? WHERE repository = ? AND issue = ?",
+                                     (source, self._clock(), int(current.state == "coding"), *current.key))
             return True

@@ -4,13 +4,15 @@ from pathlib import Path
 from fleet.finish import merged
 from fleet.github.landing import LandingGit, LandingPulls
 from fleet.loop.decide import held_or_nonwork
-from fleet.loop.escalation import RED, timestamp, trusted
+from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run import metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
 from fleet.loop.run.closed import finish_closed
 from fleet.loop.run.custody import stop_confirmed
+from fleet.loop.run.gates import (GATE_PENDING, gate_held, gate_pending, gate_record, gate_round_notes, handed_back_at,
+                                  update_gate)
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.landing_tracking import retry_tracking
 from fleet.loop.run.settlement import fresh_head
@@ -18,7 +20,6 @@ from fleet.store import open_project
 from fleet.store.tickets import moved
 
 LANDING_STATES = frozenset({"push", "landing", "landing_check"})
-GATE_PENDING = "gate pending: "
 NO_BASE = "no fresh base branch head for landing"
 SAFE_GITHUB_REASONS = frozenset({
     "landing requires the ticket's configured task branch",
@@ -91,40 +92,6 @@ def flags(loop, project, pending):
     return found
 
 
-def gate_pending(gate, comments, head):
-    if not gate:
-        return None
-    name = re.escape(gate).replace(r"\ ", "[ -]")
-    gate_label = rf"(?:{name} )?gate"
-    target = r"(?:[\w-]+ head |head |commit )?([0-9a-f]{7,40})"
-    ending = r"(?: \([^()]*\))?(?:\.|:?$)"
-    clear = re.compile(rf"(?:the )?{gate_label} cleared(?: (?:for|at|on)|:)? {target}(?:(?: and|[.;,]) carries to {target})?{ending}", re.IGNORECASE)
-    carry = re.compile(rf"(?:the )?cleared {gate_label} carries to {target}{ending}", re.IGNORECASE)
-    saw_clearance = False
-    for comment in trusted(comments):
-        if not comment["body"].startswith("Ruling:"):
-            continue
-        lines = comment["body"].removeprefix("Ruling:").replace("**", "").replace("`", "").splitlines()
-        for line in lines:
-            line = line.strip()
-            match = clear.match(line)
-            if match:
-                saw_clearance = True
-            elif saw_clearance:
-                match = carry.match(line)
-            if match and any(sha and head.startswith(sha.lower()) for sha in match.groups()):
-                return None
-    return f"{GATE_PENDING}{gate} (head {head[:10]})"
-
-
-def update_gate(store, state, row, gate):
-    reason = gate_pending(gate, row.get("comments") or [], state.head_sha)
-    if reason == state.blocked:
-        return state
-    store.hold_round(state, reason, replace=state.blocked)
-    return store.ticket_round(*state.key)
-
-
 def advance(loop, project, state):
     retry_tracking(lambda: advance_landing(loop, project, state), state, NO_BASE)
 
@@ -157,9 +124,6 @@ def advance_landing(loop, project, state):
             remove_finder_files(git)
         pulls = LandingPulls(repo, state.branch, project.base_branch)
         if state.state == "push":
-            state = update_gate(store, state, row, info.gate)
-            if state.blocked:
-                return
             base = state.landing_base if state.reviewed_sha == state.head_sha else None
             if base is None or git.checked("rev-parse", "HEAD") == state.head_sha:
                 current_base = base_head(project)
@@ -318,7 +282,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         pulls.draft(pull)
         store.settle_landing(state, "landing", blocked=f"Landing CI ended with {conclusion or 'no conclusion'}.")
         return
-    if base_head(project) != state.landing_base:
+    if base_head(project) != state.landing_base and not gate_held(loop, state):
         pulls.draft(pull)
         store.settle_landing(state, "push")
         return
@@ -335,9 +299,19 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         retry_required_checks(store, state, project.base_branch, number,
                               [row for row in red if not rounds.stale_check(admitted, row)])
         return
-    if metadata_pending(loop, state, pulls, current, runs, checks) or pending or state.blocked:
+    gate_wait = bool(state.blocked and state.blocked.startswith(GATE_PENDING))
+    if metadata_pending(loop, state, pulls, current, runs, checks) or pending or (state.blocked and not gate_wait):
         return
     if sample != latest_landing_run(loop.tracking, state, workflow):
+        return
+    if gate_wait:
+        if handed_back_at(state) is None:
+            fresh = loop.tracking.fresh_issue(repo, issue)
+            ticket, info = read_ticket(fresh, loop.machine["tiers"])
+            if (ticket.open and not held_or_nonwork(ticket) and not ticket.open_blockers and info.branch == state.branch
+                    and gate_pending(info.gate, fresh.get("comments") or [], state.head_sha)):
+                store.settle_landing(state, "landing_retry", notes=gate_round_notes(state, info.gate),
+                                     failure=gate_record(info.gate, sample))
         return
     fresh = loop.tracking.fresh_issue(repo, issue)
     ticket, info = read_ticket(fresh, loop.machine["tiers"])

@@ -1,10 +1,10 @@
 import json
 from dataclasses import dataclass
 
-from .authors import record_session_base, write_head_author
+from .authors import write_head_author
 from .columns import known
 from .errors import StoreError
-from .landing import LandingRounds
+from .landing import GATE_DONE, LandingRounds
 from .lease_rows import LeaseNotFound, SessionMismatch
 from .owned import OwnedResources
 from .parked import PARKED_SCHEMA, RESET_WAKING_STAGE, ParkedCoders
@@ -126,7 +126,8 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                 raise RoundConflict("This coder round is being released.")
             repeated = previous and pushed and previous.head_sha == pushed
             reuse = repeated and same_head and same_head[0] == previous and previous.source != "landing"
-            if repeated:
+            gate = bool(previous and previous.source == "gate" and repeated)
+            if repeated and not gate:
                 verdict = self.canonical_verdict(repo, issue, pushed)
                 if (previous.source == "review" or (verdict and (verdict.verdict == "FIX" or reuse))
                         or not (reuse or (recheck and previous.source in ("ci", "landing")))):
@@ -135,23 +136,28 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                                         "SELECT 1 FROM review_attempts WHERE issue = ?", (issue, issue)).fetchone():
                 raise RoundConflict("Finish any reviewer or advisor lease before ending the coder round.")
             same_tier = previous and previous.tier == owner["tier"]
-            landing = previous and previous.source == "landing"
+            landing = previous and previous.source in ("landing", "gate")
             next_state = ("landing_check" if landing else "ci_pending") if pushed else "coding"
             if reuse:
                 next_state = same_head[1]
+            elif gate:
+                next_state = "landing"
             elif repeated and landing:
                 next_state = "push"
             self._connection.execute(
                 "INSERT OR REPLACE INTO tickets (repository, issue, state, head_sha, branch, worktree, ci_rounds, tier, "
                 "updated_at, host, dispatch, terminal, blocked, fix_rounds, coder_route, reviewed_sha, landing_base, "
-                "failure, resume_rounds, landing_write) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "failure, resume_rounds, landing_write, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (repo, issue, next_state, pushed, branch, worktree,
                  previous.ci_rounds if same_tier else 0, owner["tier"], self._clock(), owner["host"], dispatch,
                  terminal, blocked, previous.fix_rounds if same_tier else 0, previous.coder_route if reuse else owner["route"],
-                 previous.reviewed_sha if landing else None, previous.landing_base if landing and not repeated else None,
-                 recheck if repeated else None, previous.resume_rounds if same_tier and blocked else 0,
-                 previous.landing_write if previous else None),
+                 previous.reviewed_sha if landing else None, previous.landing_base if landing and (gate or not repeated) else None,
+                 None if gate else recheck if repeated else None,
+                 previous.resume_rounds if same_tier and blocked else 0,
+                 previous.landing_write if previous else None, f"{GATE_DONE} {self._clock()}" if gate else None),
             )
+            if blocked and previous and previous.source == "gate":
+                self.keep_gate_round(previous)
             self.own_worktree(issue, owner["host"], worktree, branch)
             if pushed:
                 self.record_owned(issue, "remote_branch", "", branch)
@@ -272,20 +278,6 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
     def clear_blocked_handoff(self, repo, issue):
         self._connection.execute("UPDATE tickets SET blocked = NULL, updated_at = ? WHERE repository = ? AND issue = ? "
                                  "AND state = 'coding' AND blocked IS NOT NULL", (self._clock(), repo, issue))
-
-    def open_round_lease(self, current, session, *, managed, base, stage="Coding"):
-        with self._transaction(immediate=True):
-            sources = {"fix": "review", "landing_retry": "landing", "ci_failed": "ci"}
-            if (current.state not in sources and not (current.state == "coding" and current.blocked)
-                    or not self.match_unleased_round(current)):
-                return any(lease.issue == current.issue and lease.role == "coder" and lease.session == session
-                           for lease in self.list_leases())
-            self.open_lease(current.issue, "coder", repository=current.repository, stage=stage, session=session, managed=managed, log="started")
-            record_session_base(self, current.issue, session.dispatch, base)
-            self._connection.execute("UPDATE tickets SET state = 'coding', blocked = NULL, source = ?, updated_at = ?, "
-                                     "resume_rounds = resume_rounds + ? WHERE repository = ? AND issue = ?",
-                                     (sources.get(current.state), self._clock(), int(current.state == "coding"), *current.key))
-            return True
 
     def claim_loop_review(self, current, request, dead=None):
         with self._transaction(immediate=True):

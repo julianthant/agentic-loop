@@ -29,8 +29,7 @@ def restart(c, number, *, override=None):
     seat = actions.saved_seat(c.accounts, request) or pick(c, tier, info.kind, override=override,
                                                            replacing=(number, "coder"))
     session = replace_coder(c.orca(seat.host), old_orca, c.accounts, c.project, info, seat, action, lease,
-                            tracking=c.tracking, run=require_run(c.accounts), machine=c.machine,
-                            log=by_hand("restarted"))
+                            run=require_run(c.accounts), machine=c.machine, log=by_hand("restarted"))
     c.tracking.write_card(c.project.repository, number, "agent", session.route)
     lease = coder_lease(c, number)
     return {"issue": number, "route": session.route, "account": session.account, "dispatch": lease.session.dispatch,

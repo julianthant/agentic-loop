@@ -2,16 +2,18 @@ import json
 import re
 from dataclasses import dataclass
 from time import sleep
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from fleet.config.machine import DEFAULT_TIERS
 from fleet.github.tickets import branch_name
-from fleet.loop.decide import Ticket, release_reason
+from fleet.loop.decide import HOLD_STATE, Ticket, release_reason
 
 TIMEOUT = 5
 LOOKUP_TIMEOUT = 30
 SAMPLE_RETRY_WAIT = 1
+TRANSPORT_RETRY_WAIT = 1
 
 
 class TrackingError(RuntimeError):
@@ -89,20 +91,33 @@ class TrackingClient:
         return rows
 
     def write_card(self, repo, number, field, value):
-        return self._send("POST", "cards", {"repo": repo, "number": number}, {"field": field, "value": value})
+        hold = field == "stage" and isinstance(value, str) and value.casefold() == HOLD_STATE.casefold()
+        return self._send("POST", "cards", {"repo": repo, "number": number}, {"field": field, "value": value},
+                          retry_write=not hold)
 
-    def _send(self, method, route, query, body=None, *, timeout=TIMEOUT):
+    def _send(self, method, route, query, body=None, *, timeout=TIMEOUT, retry_write=False):
         request = Request(f"{self.url}/api/{route}?{urlencode(query)}", method=method,
                           data=None if body is None else json.dumps(body).encode())
         if body is not None:
             request.add_header("Content-Type", "application/json")
         if self.token:
             request.add_header("Authorization", f"Bearer {self.token}")
-        try:
-            with self.opener(request, timeout=timeout) as reply:
-                return json.loads(reply.read())
-        except (OSError, ValueError) as error:
-            raise TrackingError(f"tracking {method} {route}: {error}") from error
+        for can_retry in (method == "GET" or retry_write, False):
+            try:
+                with self.opener(request, timeout=timeout) as reply:
+                    return json.loads(reply.read())
+            except (OSError, ValueError) as error:
+                if not can_retry or not _transient(error):
+                    raise TrackingError(f"tracking {method} {route}: {error}") from error
+                sleep(TRANSPORT_RETRY_WAIT)
+
+
+def _transient(error):
+    if isinstance(error, HTTPError):
+        return 500 <= error.code < 600
+    if isinstance(error, URLError):
+        error = error.reason
+    return isinstance(error, TimeoutError)
 
 
 def _fresh(sample, kind):

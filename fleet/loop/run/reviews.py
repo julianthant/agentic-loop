@@ -241,7 +241,6 @@ def reconcile_attempt(loop, project, issue, occupant):
             start_review(loop, project, seat, state, dead, occupant, recovering=True)
         return
     if quiet:
-        # Replaying a saved operation can issue the start. Only inspect receipts during the hold.
         kind, recovered = read_record(orca, issued, saved)
         if kind != "accepted":
             return

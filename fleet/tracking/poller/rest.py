@@ -1,5 +1,6 @@
 import re
 from collections import OrderedDict
+from threading import Lock
 from urllib.parse import quote, urlencode
 
 from .deadline import UNBOUNDED, DeadlineReached
@@ -20,6 +21,7 @@ class RepositoryReads:
         self._quota = quota
         self._pages = {}
         self._demand_pages = OrderedDict()
+        self._pages_lock = Lock()
         self._tickets = {}
         self._release_workflow = project.get("release_workflow")
         self._release_branches = tuple(dict.fromkeys(
@@ -28,21 +30,28 @@ class RepositoryReads:
 
     def _page(self, path, *, source, demand=False, allow_missing=False, deadline=UNBOUNDED):
         pages = self._demand_pages if demand else self._pages
-        tag, cached = pages.get(path, (None, None))
-        if demand and path in pages:
-            pages.move_to_end(path)
+        with self._pages_lock:
+            entry = pages.get(path)
+            if demand and entry is not None:
+                pages.move_to_end(path)
+        tag, cached = entry if entry is not None else (None, None)
         reply = self._quota.request("rest", source, lambda: self._transport.rest(path, tag, deadline))
         if reply.status == 304 and tag:
             return cached
-        if allow_missing and reply.status == 404:
-            pages.pop(path, None)
-            return None
-        if reply.status != 200:
+        missing = allow_missing and reply.status == 404
+        if reply.status != 200 and not missing:
             raise RestError(reply.status, path)
-        pages[path] = reply.headers.get("etag"), reply.data
-        if demand and len(pages) > 128:
-            pages.popitem(last=False)
-        return reply.data
+        data = None if missing else reply.data
+        with self._pages_lock:
+            if pages.get(path) is not entry:
+                return data
+            if missing:
+                pages.pop(path, None)
+            else:
+                pages[path] = reply.headers.get("etag"), data
+                if demand and len(pages) > 128:
+                    pages.popitem(last=False)
+        return data
 
     def _rows(self, endpoint, *, source=None, key=None, latest=False, max_pages=None, per_page=100, demand=False,
               deadline=UNBOUNDED, **parameters):

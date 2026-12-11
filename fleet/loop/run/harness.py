@@ -177,7 +177,6 @@ def first_screen_stop(orca, lease, accounts, clock, recheck, first):
     current = recheck(lease)
     if current is None or current.session != session or (current.harness or {}).get("turn") is not None:
         return None
-    # A retry from the same first observation must keep the first committed intent.
     intent = accounts.record_check(kind, {"checked_at": nextafter(first["checked_at"], inf),
                                          "at": at, "prompt": prompt, "until": at + BLOCKED_HOLD})["result"]
     return finish_blocked_hold(accounts, lease, kind, intent) if "prompt" in intent else BLOCKED_AT_PROMPT
@@ -223,9 +222,10 @@ def switch_reason(orca, store, lease, account, now, *, dead, terminated=None, re
     managed = lease.role == "coder" and lease.session.route.startswith(MANAGED_LEASE_ROUTES)
     kind = f"first_turn:{lease.session.dispatch}"
     first = store.check_state(kind)["result"] if managed else None
-    if first and first.get("until") is not None:
+    recorded = first is not None and first.get("until") is not None
+    if recorded:
         stopped = finish_blocked_hold(store, lease, kind, first) if "prompt" in first else BLOCKED_AT_PROMPT
-        if (lease.harness or {}).get("turn") is None:
+        if stopped == BLOCKED_AT_PROMPT and (lease.harness or {}).get("turn") is None:
             return stopped
     reason = account and account_limit(account, lease.session.route, now)
     stopped = screen_stop(orca, lease, store, clock) if not reason and not dead else None
@@ -233,7 +233,8 @@ def switch_reason(orca, store, lease, account, now, *, dead, terminated=None, re
         return stopped
     if stopped == UNREACHABLE:
         return stopped
-    if managed and not reason and not stopped and recheck is not None and not (dead if terminated is None else terminated):
+    if (managed and not recorded and not reason and not stopped and recheck is not None
+            and not (dead if terminated is None else terminated)):
         stopped = first_screen_stop(orca, lease, store, clock, recheck, first)
     if not dead or reason == SIGN_IN_REQUIRED:
         return reason or stopped

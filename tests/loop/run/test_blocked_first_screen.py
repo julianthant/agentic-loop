@@ -276,6 +276,32 @@ class BlockedFirstScreenTest(StuckCase):
         self.assertIsNone(stopped)
         self.assertEqual(self.blocked(), [])
 
+    def test_an_unwritten_startup_hold_does_not_hide_an_account_limit(self):
+        self.stuck(account="acct-ghost")
+        self.clock.now += 11 * 60
+        self.seen()
+        lease = self.leases()[0]
+        key = AccountKey("mac", "codex", "acct-ghost")
+        at = self.clock.now
+        self.assertIsNone(self.startup_reason(lease))
+
+        [account] = [entry for entry in self.accounts.list_accounts(now=at) if entry.key.account == "acct-mac"]
+        snapshot = replace(account, key=key, quota_until=at + 3600)
+        self.assertEqual(switch_reason(self.orcas["mac"], self.accounts, lease, snapshot, at,
+                                       dead=False, recheck=lambda current: current, clock=self.clock), "quota hold")
+        self.assertEqual(self.blocked(), [])
+
+        self.clock.now += 60
+        self.orcas["mac"].screens[lease.session.terminal] = []
+        self.seated = (*self.seated, (key.host, key.agent, key.account))
+        self.seen()
+
+        self.assertEqual(self.startup_reason(lease), BLOCKED_AT_PROMPT)
+        [decision] = self.blocked()
+        self.assertEqual(decision.received_at, at)
+        self.assertEqual(self._reason("acct-ghost", at + 12 * 60 * 60 - 1), BLOCKED_AT_PROMPT)
+        self.assertNotEqual(self._reason("acct-ghost", at + 12 * 60 * 60), BLOCKED_AT_PROMPT)
+
     def startup_reason(self, lease, recheck=lambda current: current):
         return switch_reason(self.orcas["mac"], self.accounts, lease, None, self.clock.now,
                              dead=False, recheck=recheck, clock=self.clock)

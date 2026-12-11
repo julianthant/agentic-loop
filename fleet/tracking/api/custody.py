@@ -42,10 +42,8 @@ def write_custody(tracking, repo, issue, body):
             if action == "take":
                 with tracking.cards.lock_for(repo, issue):
                     _check_take(tracking, repo, issue)
-                    result = custody.take(store, resource, issue, acquire=resource in named, **owner)
-                    if result["granted"]:
-                        result = result | custody.hold_figures(store, resource, named.get(resource, {}))
-                    return result
+                    return custody.take(store, resource, issue, acquire=resource in named,
+                                         budget=custody.budget_minutes(named.get(resource, {})), **owner)
             custody.release(store, resource, issue, **owner)
     except LeaseNotFound as error:
         raise APIError(404, "Unknown coder lease") from error

@@ -123,7 +123,8 @@ class CustodyHTTPTest(TestCase):
         self.assertEqual(self.request(8, "take")[0], 409)
         self.assertEqual(self.request(7, "release")[0], 200)
         self.assertEqual(self.request(8, "take"), (200, {
-            "granted": True, "holder": 8, "position": 0, "budget": 60, "elapsed": 0, "left": 60, "over": 0}))
+            "granted": True, "holder": 8, "position": 0, "fresh": True,
+            "budget": 60, "elapsed": 0, "left": 60, "over": 0}))
         self.assertEqual(self.request(7, "release")[0], 200)
         self.assertEqual(self.request(7, "take")[0], 409)
         self.assertEqual(self.request(8, "release")[0], 200)
@@ -149,3 +150,80 @@ class CustodyHTTPTest(TestCase):
         self.age(18 * 60 + 30)
         body = self.request(7)[1]
         self.assertEqual((body["budget"], body["elapsed"], body["left"], body["over"]), (15, 18, 0, 3))
+
+    def raw(self, issue):
+        data = json.dumps(self.owners[issue] | {"action": "take", "resource": "window"}).encode()
+        response = urlopen(Request(f"{self.base}&number={issue}", data=data,
+                                   headers={"Content-Type": "application/json"}), timeout=5)
+        with response:
+            return response.status, response.read().decode()
+
+    def test_a_repeat_at_thirty_seconds_keeps_a_clock_and_a_partial_minute_past_the_hour_is_over(self):
+        body = self.request(7)[1]
+        self.assertTrue(body["fresh"])
+        self.age(30)
+        body = self.request(7)[1]
+        self.assertEqual((body["fresh"], body["elapsed"], body["left"], body["over"]), (False, 0, 60, 0))
+        self.age(60 * 60 + 30)
+        body = self.request(7)[1]
+        self.assertFalse(body["fresh"])
+        self.assertEqual(body["left"], 0)
+        self.assertGreater(body["over"], 0)
+
+    def test_a_half_minute_budget_is_over_at_expiry(self):
+        path = self.database.parent.parent / "fleet.toml"
+        path.write_text(path.read_text() + "max_minutes = 0.5\n")
+        body = self.request(7)[1]
+        self.assertEqual((body["fresh"], body["budget"], body["left"]), (True, 0.5, 0.5))
+        self.age(30)
+        body = self.request(7)[1]
+        self.assertFalse(body["fresh"])
+        self.assertEqual((body["budget"], body["left"]), (0.5, 0))
+
+    def test_a_non_finite_budget_is_an_hour_of_standard_json(self):
+        path = self.database.parent.parent / "fleet.toml"
+        path.write_text(path.read_text() + "max_minutes = inf\n")
+        status, text = self.raw(7)
+        self.assertEqual(status, 200)
+        self.assertNotIn("Infinity", text)
+        self.assertNotIn("NaN", text)
+        body = json.loads(text)
+        self.assertEqual(body["budget"], 60)
+        self.assertTrue(body["fresh"])
+
+    def test_the_grant_clock_stays_on_the_holder_that_committed_the_take(self):
+        real = custody.take
+
+        def take_then_replace(store, resource, issue, **kwargs):
+            result = real(store, resource, issue, **kwargs)
+            if result.get("granted") and issue == 7:
+                custody.release(store, resource, issue, **self.owners[7])
+                custody.take(store, resource, 8, **self.owners[8])
+                store._connection.execute(
+                    "UPDATE custody SET since = ? WHERE resource = ? AND issue = 8 AND state = 'held'",
+                    (store._clock() - 600, resource))
+            return result
+
+        with patch("fleet.tracking.api.custody.custody.take", take_then_replace):
+            status, body = self.request(7)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["holder"], 7)
+        self.assertEqual((body["budget"], body["elapsed"], body["left"]), (60, 0, 60))
+        listed = self.request()[1]["resources"][0]
+        self.assertEqual(listed["holder"]["issue"], 8)
+
+    def test_the_grant_clock_survives_a_release_before_the_response_is_built(self):
+        real = custody.take
+
+        def take_then_release(store, resource, issue, **kwargs):
+            result = real(store, resource, issue, **kwargs)
+            if result.get("granted"):
+                custody.release(store, resource, issue, **self.owners[issue])
+            return result
+
+        with patch("fleet.tracking.api.custody.custody.take", take_then_release):
+            status, body = self.request(7)
+        self.assertEqual(status, 200)
+        self.assertEqual((body["granted"], body["holder"], body["budget"], body["elapsed"], body["left"]),
+                         (True, 7, 60, 0, 60))
+        self.assertIsNone(self.request()[1]["resources"][0]["holder"])

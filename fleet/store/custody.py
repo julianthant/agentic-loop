@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from math import isfinite
 
 
 NOW = "((julianday('now') - 2440587.5) * 86400.0)"
@@ -71,24 +72,30 @@ class NotHolder(Exception):
     pass
 
 
-def take(store, resource, issue, *, dispatch, terminal, acquire=True):
+def take(store, resource, issue, *, dispatch, terminal, acquire=True, budget=None):
     with store.owned_lease(issue, "coder", dispatch=dispatch, terminal=terminal):
         db = store._connection
         state = _state(db, resource, issue)
         if not acquire and state != "held":
             raise NotHolder(f"{resource} is no longer configured; issue {issue} cannot acquire it.")
+        fresh = False
         if state in (None, "released"):
             busy = db.execute("SELECT 1 FROM custody WHERE resource = ? AND state = 'held'", (resource,)).fetchone()
             db.execute("DELETE FROM custody WHERE resource = ? AND issue = ?", (resource, issue))
+            fresh = not busy
             db.execute("INSERT INTO custody (resource, issue, dispatch, state, since, told) VALUES (?, ?, ?, ?, ?, ?)",
                        (resource, issue, dispatch, "queued" if busy else "held", store._clock(), 0 if busy else 1))
         else:
             db.execute("UPDATE custody SET dispatch = ?, told = (state = 'held') WHERE resource = ? AND issue = ?",
                        (dispatch, resource, issue))
         holder, queue = _line(db, resource)
-    waiting = [row["issue"] for row in queue]
-    return {"granted": holder["issue"] == issue, "holder": holder["issue"],
-            "position": waiting.index(issue) + 1 if issue in waiting else 0}
+        waiting = [row["issue"] for row in queue]
+        result = {"granted": holder["issue"] == issue, "holder": holder["issue"],
+                  "position": waiting.index(issue) + 1 if issue in waiting else 0}
+        if result["granted"] and budget is not None and holder is not None and holder["issue"] == issue:
+            result["fresh"] = fresh
+            result |= figures(holder["since"], store._clock(), budget)
+        return result
 
 
 def release(store, resource, issue, *, dispatch, terminal):
@@ -148,30 +155,27 @@ def drop_exited(store, issue, session):
 
 def budget_minutes(entry):
     raw = entry.get("max_minutes", DEFAULT_MINUTES) if isinstance(entry, dict) else DEFAULT_MINUTES
-    if type(raw) not in (int, float) or not raw > 0:
+    if type(raw) not in (int, float) or not isfinite(raw) or not raw > 0:
         return DEFAULT_MINUTES
     return raw
 
 
 def figures(since, now, budget):
-    elapsed = max(0, int((now - since) // 60))
-    if elapsed > budget:
-        left, over = 0, elapsed - budget
+    age = max(0.0, now - since)
+    elapsed = int(age // 60)
+    if age >= budget * 60:
+        left = 0
+        shown = elapsed - budget
+        over = shown if shown > 0 else age / 60 - budget
     else:
-        left, over = budget - elapsed, 0
+        left = budget - elapsed
+        over = 0
     return {"budget": budget, "elapsed": elapsed, "left": left, "over": over}
-
-
-def hold_figures(store, resource, entry):
-    holder = listing(store, resource)["holder"]
-    if holder is None:
-        return {}
-    return figures(holder["since"], store._clock(), budget_minutes(entry))
 
 
 def holds(store):
     return [dict(row) for row in store._connection.execute(
-        "SELECT resource, issue, since FROM custody WHERE state = 'held' ORDER BY resource")]
+        "SELECT resource, issue, dispatch, since FROM custody WHERE state = 'held' ORDER BY resource")]
 
 
 def listing(store, resource):

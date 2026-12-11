@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 from fleet.store import DecisionsStore, custody, open_project
@@ -99,3 +100,143 @@ class CustodyBudgetTest(LoopCase):
         self.assertIn("5 minute budget", flags[0]["reason"])
         self.assertEqual(self.line(), (1, [2, 3]))
         self.assertEqual(len(self.listed()), 1)
+
+    def test_a_check_a_minute_before_the_deadline_sends_the_warning(self):
+        self.limit("max_minutes = 5\n")
+        self.clock.now += 5 * 60 - 60.1
+        self.check()
+        self.assertEqual(len(self.warnings()), 1)
+        self.clock.now += 60.2
+        self.check()
+        self.assertEqual(len(self.warnings()), 1)
+        self.assertEqual([flag["issue"] for flag in self.decisions()], [1])
+        self.assertEqual(self.line(), (1, [2, 3]))
+
+    def test_a_warning_that_runs_after_the_deadline_is_not_sent_or_consumed(self):
+        self.limit("max_minutes = 5\n")
+        self.clock.now += 5 * 60 - 60.1
+        offset = {"seconds": 0}
+        base = self.loop.clock
+        self.loop.clock = lambda: base() + offset["seconds"]
+        ran = {"late": False}
+        real = self.jobs.submit
+
+        def submit(key, work, **kwargs):
+            if isinstance(key, tuple) and "custody-warn" in key:
+                def late():
+                    ran["late"] = True
+                    offset["seconds"] = 61
+                    return work()
+                return real(key, late, **kwargs)
+            return real(key, work, **kwargs)
+
+        self.jobs.submit = submit
+        self.check()
+        self.jobs.submit = real
+        self.loop.clock = base
+        self.assertTrue(ran["late"])
+        self.assertEqual(self.warnings(), [])
+        self.check()
+        self.assertEqual(len(self.warnings()), 1)
+
+    def test_a_successor_is_not_warned_until_it_takes_the_hold(self):
+        self.limit("max_minutes = 5\n")
+        self.clock.now += 5 * 60 - 60.1
+        old = next(lease for lease in self.leases() if lease.issue == 1)
+        successor = replace(old.session, dispatch="successor_1", terminal="term_new_1")
+        with open_project(self.project.database, clock=self.clock) as store:
+            self.assertTrue(store.restart_session(old, successor))
+        submitted = []
+        real = self.jobs.submit
+
+        def submit(key, work, **kwargs):
+            if isinstance(key, tuple) and "custody-warn" in key:
+                submitted.append(key)
+            return real(key, work, **kwargs)
+
+        self.jobs.submit = submit
+        self.check()
+        self.jobs.submit = real
+        self.assertEqual((submitted, self.warnings()), ([], []))
+        with open_project(self.project.database, clock=self.clock) as store:
+            self.assertTrue(custody.take(
+                store, "window", 1, dispatch=successor.dispatch, terminal=successor.terminal)["granted"])
+        self.check()
+        self.assertEqual(len(self.warnings()), 1)
+        mailed = [fields["to"] for name, fields in self.orcas["mac"].calls
+                  if name == "send_mail" and "fleet ask" in fields["body"]]
+        self.assertEqual(mailed, ["term_new_1"])
+
+    def test_a_restart_before_the_warning_is_sent_does_not_consume_it(self):
+        self.limit("max_minutes = 5\n")
+        self.clock.now += 5 * 60 - 60.1
+        ran = {"restarted": False}
+        real = self.jobs.submit
+
+        def submit(key, work, **kwargs):
+            if isinstance(key, tuple) and "custody-warn" in key:
+                def before():
+                    current = next(lease for lease in self.leases() if lease.issue == 1)
+                    successor = replace(current.session, dispatch="successor_1", terminal="term_new_1")
+                    with open_project(self.project.database, clock=self.clock) as store:
+                        self.assertTrue(store.restart_session(current, successor))
+                    ran["restarted"] = True
+                    return work()
+                return real(key, before, **kwargs)
+            return real(key, work, **kwargs)
+
+        self.jobs.submit = submit
+        self.check()
+        self.jobs.submit = real
+        self.assertTrue(ran["restarted"])
+        self.assertEqual(self.warnings(), [])
+        successor = next(lease for lease in self.leases() if lease.issue == 1).session
+        with open_project(self.project.database, clock=self.clock) as store:
+            self.assertTrue(custody.take(
+                store, "window", 1, dispatch=successor.dispatch, terminal=successor.terminal)["granted"])
+        self.check()
+        self.assertEqual(len(self.warnings()), 1)
+        mailed = [fields["to"] for name, fields in self.orcas["mac"].calls
+                  if name == "send_mail" and "fleet ask" in fields["body"]]
+        self.assertEqual(mailed, ["term_new_1"])
+
+    def clock_take(self, issue, budget):
+        session = self.sessions[issue]
+        with open_project(self.project.database, clock=self.clock) as store:
+            return custody.take(store, "window", issue, dispatch=session.dispatch, terminal=session.terminal,
+                                budget=budget)
+
+    def test_a_partial_minute_past_the_budget_is_over_for_the_take_and_the_loop(self):
+        self.limit()
+        self.set_since(1, self.clock.now - (60 * 60 + 30))
+        result = self.clock_take(1, 60)
+        self.assertFalse(result["fresh"])
+        self.assertEqual(result["left"], 0)
+        self.assertGreater(result["over"], 0)
+        self.assertEqual([flag["issue"] for flag in self.decisions()], [1])
+        self.assertEqual(self.line(), (1, [2, 3]))
+
+    def test_a_half_minute_budget_is_over_at_expiry_and_stays_held(self):
+        self.limit("max_minutes = 0.5\n")
+        started = self.clock.now
+        self.clock.now = started + 29.9
+        self.assertEqual(self.decisions(), [])
+        self.clock.now = started + 30
+        result = self.clock_take(1, 0.5)
+        self.assertEqual(result["budget"], 0.5)
+        self.assertEqual(result["left"], 0)
+        self.assertFalse(result["fresh"])
+        flags = self.decisions()
+        self.assertEqual([flag["issue"] for flag in flags], [1])
+        self.assertIn("0.5", flags[0]["reason"])
+        self.assertEqual(self.line(), (1, [2, 3]))
+
+    def test_a_non_finite_budget_falls_back_to_an_hour_the_loop_can_reach(self):
+        self.limit("max_minutes = inf\n")
+        self.clock.now += 30 * 60
+        self.assertEqual(self.decisions(), [])
+        result = self.clock_take(1, custody.budget_minutes({"max_minutes": float("inf")}))
+        self.assertEqual(result["budget"], 60)
+        self.clock.now += 30 * 60
+        self.assertEqual([flag["issue"] for flag in self.decisions()], [1])
+        self.assertEqual(self.line(), (1, [2, 3]))

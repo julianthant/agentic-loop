@@ -32,12 +32,24 @@ class CustodyCommandTest(TestCase):
 
     def test_free_take_is_granted(self):
         output = io.StringIO()
-        granted = {"granted": True, "holder": 7, "position": 0, "budget": 60, "elapsed": 0, "left": 60, "over": 0}
+        granted = {"granted": True, "holder": 7, "position": 0, "fresh": True,
+                   "budget": 60, "elapsed": 0, "left": 60, "over": 0}
         with (patch.dict(os.environ, ENV, clear=True),
               patch("fleet.cli.custody.api", return_value=granted),
               redirect_stdout(output)):
             self.assertEqual(main(["custody", "take", "window"]), 0)
-        self.assertIn("60 minutes", output.getvalue())
+        self.assertIn("granted for 60 minutes", output.getvalue())
+
+    def test_a_previous_grant_without_a_clock_stays_successful(self):
+        output = io.StringIO()
+        granted = {"granted": True, "holder": 7, "position": 0}
+        with (patch.dict(os.environ, ENV, clear=True),
+              patch("fleet.cli.custody.api", return_value=granted),
+              redirect_stdout(output)):
+            self.assertEqual(main(["custody", "take", "window"]), 0)
+        text = output.getvalue()
+        self.assertIn("unavailable", text)
+        self.assertIn("window granted", text)
 
 
 class CustodyBudgetCommandTest(TestCase):
@@ -97,6 +109,35 @@ class CustodyBudgetCommandTest(TestCase):
         self.assertEqual((code, error), (0, ""))
         self.assertIn("18 minutes elapsed", out)
         self.assertIn("3 minutes over", out)
+
+    def test_a_repeat_before_a_full_minute_prints_the_clock_and_past_the_budget_prints_over(self):
+        code, out, error = self.take()
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("granted for 60 minutes", out)
+        self.age(30)
+        code, out, error = self.take()
+        self.assertEqual((code, error), (0, ""))
+        self.assertNotIn("granted for", out)
+        self.assertIn("0 minutes elapsed", out)
+        self.assertIn("60 minutes left", out)
+        self.age(60 * 60 + 30)
+        code, out, error = self.take()
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("minutes over", out)
+        self.assertNotIn("minutes left", out)
+
+    def test_a_half_minute_budget_is_over_at_expiry(self):
+        path = self.root / "fleet.toml"
+        path.write_text(path.read_text() + "max_minutes = 0.5\n")
+        code, out, error = self.take()
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("granted for 0.5 minutes", out)
+        self.age(30)
+        code, out, error = self.take()
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("minutes over", out)
+        self.assertNotIn("minutes left", out)
+        self.assertNotIn("granted for", out)
 
 
 class CustodyControlTest(ControlsCase):

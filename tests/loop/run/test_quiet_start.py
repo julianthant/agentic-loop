@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import patch
 
 from fleet.loop.run import Project
 from fleet.loop.run.actions import Seat, claim_text
@@ -31,6 +32,29 @@ class QuietStartTest(LoopCase):
     def assert_held(self):
         self.assertFalse(self.started())
         self.assertEqual([lease.issue for lease in self.leases()], [2])
+
+    def test_grant_during_queued_coder_preparation_defers_launch(self):
+        orca = self.orcas["mac"]
+        ensure = orca.ensure_worktree
+        owners = []
+
+        def prepare(**fields):
+            worktree = ensure(**fields)
+            if not owners:
+                owners.append(grant(self, self.project))
+            return worktree
+
+        with patch.object(orca, "ensure_worktree", side_effect=prepare):
+            self.assertEqual(self.check()["actions"][0]["state"], "starting")
+        [owner] = owners
+        self.assertEqual(orca.workers, [])
+        self.assert_held()
+
+        with open_project(self.project.database, clock=self.clock) as store:
+            custody.started(store, "window", 2, **owner)
+        self.assertTrue(self.started(issue=1))
+        self.assertEqual(len(orca.workers), 1)
+        self.assertEqual({lease.issue for lease in self.leases()}, {1, 2})
 
     def test_measurement_start_ends_the_hold_and_retake_does_not(self):
         owner = grant(self, self.project)

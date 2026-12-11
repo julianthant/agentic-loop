@@ -17,6 +17,16 @@ SHA = "a" * 40
 RUN = {"id": 31, "head_sha": SHA, "head_branch": BRANCH, "path": ".github/workflows/ci.yml",
        "head_repository": {"full_name": REPO}, "run_number": 13, "run_attempt": 1,
        "status": "completed", "conclusion": "failure"}
+CANCELLED_JOB = {
+    "run_id": 31, "run_attempt": 1, "head_sha": SHA, "status": "completed", "conclusion": "cancelled",
+    "steps": [
+        {"name": "Set up job", "status": "completed", "conclusion": "success"},
+        {"name": "Run actions/checkout@v7", "status": "completed", "conclusion": "success"},
+        {"name": "Run actions/setup-node@v7", "status": "completed", "conclusion": "success"},
+        {"name": "Run npm ci", "status": "in_progress", "conclusion": None},
+        {"name": "Lint README.md and docs, and check their links", "status": "pending", "conclusion": None},
+    ],
+}
 LEASE = {"role": "coder", "session": {"dispatch": "ctx_coder", "terminal": "term_coder"}}
 REASON = "team/project#42"
 
@@ -29,7 +39,9 @@ class RerunTest(unittest.TestCase):
         self.project = {"repository": REPO, "task_ci_workflow": "ci.yml", "allow_ci_rerun": True}
         self.issue = {"number": 14, "body": f"Branch: `{BRANCH}`", "state": "open", "leases": [LEASE], "comments": []}
         self.runs = [dict(RUN)]
+        self.jobs = {"stale": False, "error": None, "data": [CANCELLED_JOB]}
         self.branch_sha = SHA
+        self.head_during_job_read = SHA
         self.fail_comment = self.fail_rerun = False
         self.reruns = []
 
@@ -38,7 +50,11 @@ class RerunTest(unittest.TestCase):
         result = {
             "projects": [self.project],
             "issues": {"stale": False, "data": self.issue},
+            "jobs": self.jobs,
         }[route]
+        if route == "jobs":
+            self.assertEqual(parse_qs(urlsplit(request.full_url).query), {"repo": [REPO], "number": ["31"]})
+            self.branch_sha = self.head_during_job_read
         return io.BytesIO(json.dumps(result).encode())
 
     def github(self, argv, **kwargs):
@@ -108,6 +124,41 @@ class RerunTest(unittest.TestCase):
     def test_refuses_a_head_that_was_replaced(self):
         self.branch_sha = "b" * 40
         self.assert_refused_without_write("not the pushed task head")
+
+    def test_reruns_cancelled_setup_once_and_logs_reason(self):
+        self.runs = [RUN | {"conclusion": "cancelled"}]
+        code, output = self.invoke()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.reruns, [f"repos/{REPO}/actions/runs/31/rerun-failed-jobs"])
+        self.assertEqual(len(self.issue["comments"]), 1)
+        self.assertIn(REASON, self.issue["comments"][0]["body"])
+        code, output = self.invoke()
+        self.assertEqual(code, 1, output)
+        self.assertIn("already has a logged CI rerun", output)
+        self.assertEqual(len(self.reruns), 1)
+        self.assertEqual(len(self.issue["comments"]), 1)
+
+    def test_refuses_if_any_cancelled_job_started_a_check(self):
+        self.runs = [RUN | {"conclusion": "cancelled"}]
+        for status, conclusion in (("in_progress", None), ("completed", "success"), ("completed", "cancelled")):
+            with self.subTest(status=status, conclusion=conclusion):
+                check = CANCELLED_JOB["steps"][-1] | {"status": status, "conclusion": conclusion}
+                self.jobs["data"] = [CANCELLED_JOB, CANCELLED_JOB | {"steps": [check]}]
+                self.assert_refused_without_write("not cancelled before checks")
+
+    def test_refuses_cancelled_setup_when_a_new_push_supersedes_it(self):
+        self.runs = [RUN | {"conclusion": "cancelled"}]
+        self.head_during_job_read = "b" * 40
+        self.assert_refused_without_write("not the pushed task head")
+
+    def test_refuses_cancelled_setup_without_fresh_first_attempt_steps(self):
+        self.runs = [RUN | {"conclusion": "cancelled"}]
+        for sample in (self.jobs | {"stale": True}, self.jobs | {"data": []},
+                       self.jobs | {"data": [CANCELLED_JOB | {"steps": []}]},
+                       self.jobs | {"data": [CANCELLED_JOB | {"run_attempt": 2}]}):
+            with self.subTest(sample=sample):
+                self.jobs = sample
+                self.assert_refused_without_write("not cancelled before checks")
 
     def test_refuses_if_the_latest_run_is_green_or_still_running(self):
         for status, conclusion in (("completed", "success"), ("in_progress", None)):

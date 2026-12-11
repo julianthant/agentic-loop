@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from fleet.accounts.pick import pick_seat
 from fleet.loop.decide import Action
+from fleet.loop.run.inputs import TrackingError
 from fleet.loop.run.log import LoopLog
 from fleet.loop.run.actions import Seat
 from fleet.loop.run.seating import coders
@@ -13,6 +14,23 @@ from .support import MACHINE, ROUTE, LoopCase, row
 
 
 class DecisionLogTest(LoopCase):
+    def test_failed_job_logs_the_exception_class_and_message(self):
+        self.loop.log_actions = LoopLog(self.dir).actions
+        self.tracking.rows = []
+        report = {"repository": self.project.repository, "issue": 7, "kind": "verdict stop", "role": "reviewer"}
+
+        def fail():
+            raise TrackingError("tracking GET issues: timed out")
+
+        key = (self.project.repository, "verdict stop", 7, "reviewer")
+        self.assertTrue(self.jobs.submit(key, fail, report=report, retry=True))
+        self.jobs.join(key, 5)
+        self.check()
+
+        [path] = (self.dir / "loop-logs").glob("*.log")
+        expected = f"{self.project.repository}#7 verdict stop reviewer: failed: TrackingError: tracking GET issues: timed out"
+        self.assertTrue(any(line.endswith(expected) for line in path.read_text().splitlines()))
+
     def test_log_keeps_safe_producer_reasons_and_removes_private_values(self):
         cases = (
             ("waking", "waking"),

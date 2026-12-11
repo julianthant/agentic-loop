@@ -57,8 +57,16 @@ a later round on that same head reuses the stored canonical verdict, so a PUSH i
 ready to land and a FIX returns to the FIX path without counting that earlier routing
 again. A different head starts a new review.
 
-Run `fleet done --blocked <reason>` to end the session and put the reason on
-the decision list. A coder whose session disappears before `fleet done` can
+Save the continuation point in `progress.md` and run
+`fleet done --blocked "Waiting on: issue:<n>"` when a round discovers a dependency.
+`ticket:<n>` also works. Fleet releases the coder lease on handoff, links each
+confirmed open dependency in GitHub, and sets the card to Waiting with the
+blocker in Step. Once the blockers close, a coder resumes from the saved
+progress in the same worktree. The roadmap shows dependency waits, seat waits
+and custody queues as Waiting. A wait on the operator appears as Needs you.
+
+Other `fleet done --blocked` reasons can put the round on the decision list.
+A coder whose session disappears before `fleet done` can
 be restarted in the same round. The loop restarts a coder at the next check once
 Orca confirms its session exited. An open operator question holds that restart until
 the answer arrives, and the answer restarts it. A coder that

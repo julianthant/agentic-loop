@@ -1,10 +1,13 @@
 from functools import partial
 from hashlib import sha256
 
+from fleet.github.client import GitHub
+from fleet.github.tickets import link_blockers
 from fleet.loop.decide import PROMPT_AGE, held_or_nonwork
 from fleet.loop.escalation import AFTER_ADVICE, evidence, timestamp, trusted
 from fleet.loop.run import tells
-from fleet.loop.run._dependency_wait import RULING_WAIT, dependency_refs
+from fleet.loop.run._dependency_wait import RULING_WAIT, blockers, dependency_refs, wait_step
+from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.orca import OrcaError
 from fleet.store import Decision, DecisionsStore, StoreError, open_project
@@ -29,13 +32,15 @@ def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, or
                    snapshots, fresh_blocker):
     active = [row for row in leases if row.role == "coder" and (ticket := tickets.get(row.issue)) and ticket.open
               and not held_or_nonwork(ticket)]
-    if not active:
-        return []
-    jobs.submit((project.repository, "backstop"),
-                lambda: refresh(project, tracking, infos, active, now, log, orcas, progress_window,
-                                partial(_prompt_later, jobs, admit, tracking),
-                                partial(_wake_later, jobs, admit, tracking, fresh_blocker), snapshots))
+    if active:
+        jobs.submit((project.repository, "backstop"),
+                    lambda: refresh(project, tracking, infos, active, now, log, orcas, progress_window,
+                                    partial(_prompt_later, jobs, admit, tracking),
+                                    partial(_wake_later, jobs, admit, tracking, fresh_blocker), snapshots))
     with open_project(project.database) as store:
+        if orcas:
+            _publish_waits(project, tracking, jobs, tickets, leases, orcas, store.ticket_rounds(project.repository),
+                           snapshots, fresh_blocker)
         return [
             {"repository": project.repository, "issue": row.issue, "tier": row.session.tier,
              "condition": condition, **flag}
@@ -45,6 +50,50 @@ def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, or
             for condition, flag in state["flags"].items()
             if flag and (condition == "fix" or state.get("escalations") == row.escalations)
         ]
+
+
+def _publish_waits(project, tracking, jobs, tickets, leases, orcas, states, snapshots, fresh_blocker):
+    leased = {lease.issue for lease in leases}
+    for issue, state in states.items():
+        ticket = tickets.get(issue)
+        if issue in leased or not ticket or not ticket.open or held_or_nonwork(ticket):
+            continue
+        refs = blockers(state)
+        if refs and (state.repository.casefold(), issue) not in refs and any(snapshots.get(ref) != "closed" for ref in refs):
+            jobs.submit((state.repository, "declared wait", issue), partial(
+                _publish_wait, project, tracking, orcas.get(state.host), state, refs, fresh_blocker))
+
+
+def _publish_wait(project, tracking, orca, state, refs, fresh_blocker):
+    repo, issue = state.key
+    with advisor_lock(repo, issue):
+        with open_project(project.database) as store:
+            if not store.match_unleased_round(state):
+                return
+        row = tracking.fresh_issue(repo, issue)
+        ticket, _ = read_ticket(row)
+        if not ticket.open or held_or_nonwork(ticket):
+            return
+        linked = {((link.get("repository") or {}).get("nameWithOwner", repo).casefold(), link["number"]): link["state"]
+                  for link in row.get("blocked_by") or ()}
+        pending = {ref for ref in refs if linked.get(ref) == "OPEN"}
+        for ref in sorted(refs - linked.keys()):
+            try:
+                if fresh_blocker(ref) == "open":
+                    pending.add(ref)
+            except TrackingError:
+                continue
+        if not pending:
+            return
+        if (missing := sorted(pending - linked.keys())) and not link_blockers(GitHub(), repo, issue, missing):
+            return
+        step = wait_step(repo, pending)
+        if ((row.get("card") or {}).get("step") or {}).get("text") != step:
+            tracking.write_card(repo, issue, "step", step)
+        if ticket.agent_state != "Waiting":
+            tracking.write_card(repo, issue, "stage", "Waiting")
+        if orca is not None and orca.terminal_alive(state.terminal):
+            orca.close_terminal(state.terminal)
 
 
 def _prompt_later(jobs, admit, tracking, project, lease, orca, generation, now, log):

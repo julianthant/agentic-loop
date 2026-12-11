@@ -126,7 +126,7 @@ class SeatRaceTest(LoopCase):
         with ThreadPoolExecutor() as pool, patch.object(store_type, "restart_session", pause_transfer):
             replacement = pool.submit(restart, self.orcas["mac"], None, self.accounts, self.project, info,
                                       Seat("mac", "acct-mac", ROUTE, "normal"), action, predecessor,
-                                      tracking=self.tracking, run="run_fleet", machine=machine)
+                                      run="run_fleet", machine=machine)
             at_transfer.wait(5)
             try:
                 with self.assertRaisesRegex(AccountHeld, "no free sessions"):

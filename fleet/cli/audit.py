@@ -21,5 +21,4 @@ def audit(c):
         "Each worker reports dead code, stale flags and high-risk bugs as file:line facts. "
         "Merge their findings into one report ranked by risk and send it in your final report.",
     ))
-    # One audit a day: a repeat on the same day finds the running lead.
     return start_role(c, "audit_lead", key=f":audit:{today()}", title="audit lead", brief=brief)

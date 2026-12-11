@@ -5,7 +5,6 @@ from uuid import NAMESPACE_URL, uuid5
 from fleet.orca.failure import TERMINAL_GONE, OrcaError
 
 LAUNCH_PREFIX = "launch-"
-# Outcomes after which a launch may have started an agent: a retry must replay its operation id, never take a new one.
 UNKNOWN_LAUNCH = {None, "agent_session_operation_unknown", "agent_session_operation_conflict", "runtime_timeout"}
 
 
@@ -39,10 +38,7 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
     handle = outcome.get("handle") if outcome.get("kind") == "terminal" else None
     delivered = (result.get("prompt") or {}).get("outcome")
     if handle and delivered != "handed-to-terminal":
-        # Orca replays a stored prompt outcome without sending it again, so only a stopped terminal frees a new launch.
         problem = f"agent launch opened {handle} but its prompt was {delivered or 'not reported'}"
-        # Absence proves a stop only on the launch's own execution host. Orca's receipt may not name it, so it is
-        # read from the live terminal and saved before the close, for a replay that finds the terminal gone.
         host = outcome.get("executionHostId") or host or listed_host(orca, worktree, handle)
         if host and note_host is not None:
             note_host(host)
@@ -78,7 +74,7 @@ def stopped(orca, worktree, handle, pane, host):
         return True
     except OrcaError as error:
         if error.code not in TERMINAL_GONE:
-            return False  # live, unverifiable, or no answer
+            return False
     if not pane:
         return False
     listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")

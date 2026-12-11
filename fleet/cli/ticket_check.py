@@ -19,5 +19,4 @@ def ticket_check(c):
         "(shared owned paths or the same outcome) and tickets out of date with the code, each with its "
         "issue numbers and the file:line evidence, in your final report.",
     ))
-    # One check a day: a repeat on the same day finds the running session.
     return start_role(c, "orchestrator", key=f":ticket-check:{today()}", title="ticket check", brief=brief)

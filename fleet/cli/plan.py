@@ -29,7 +29,6 @@ def plan(c, number):
 def start_role(c, role, *, key, title, brief):
     """Start one session on role's model in the project's checkout; a repeated key finds the first one."""
     route = c.machine["roles"][role]
-    # shortcut: these sessions hold no lease, so later seat picks do not count them; add a lease role if seats run short.
     seat = pick(c, role, "backend", override=route)
     started = launch_worker(
         c.orca(), c.accounts, c.machine, seat, run=require_run(c.accounts), worktree=c.project.hosts[c.host],

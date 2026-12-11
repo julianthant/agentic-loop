@@ -66,17 +66,18 @@ def _clock_text(result):
 
 
 def _granted(resource, result):
+    instructions = f"Run fleet custody release {resource} when done."
+    if result.get("quiet_start") is True:
+        instructions = f"Run fleet custody started {resource} when measurement begins. {instructions}"
     if not {"budget", "elapsed", "left", "over"} <= result.keys():
-        return (f"{resource} granted. The time budget is unavailable from this tracking service. "
-                f"Run fleet custody release {resource} when done.")
+        return f"{resource} granted. The time budget is unavailable from this tracking service. {instructions}"
     budget = result["budget"]
-    release = f"Run fleet custody release {resource} when done."
     if result.get("fresh") and not result["elapsed"] > 0:
-        return f"{resource} granted for {budget:g} minutes. {release}"
+        return f"{resource} granted for {budget:g} minutes. {instructions}"
     clock = _clock_text(result)
     if result.get("fresh"):
-        return f"{resource} granted for {budget:g} minutes. {clock} of {budget:g}. {release}"
-    return f"{resource}: {clock} of {budget:g}. {release}"
+        return f"{resource} granted for {budget:g} minutes. {clock} of {budget:g}. {instructions}"
+    return f"{resource}: {clock} of {budget:g}. {instructions}"
 
 
 def _orchestrate(args, role):

@@ -77,11 +77,23 @@ class CustodyBudgetCommandTest(TestCase):
         with open_project(self.database) as store:
             store.open_lease(7, "coder", repository="team/project", stage="Coding", session=session)
 
-    def take(self):
+    def take(self, action="take"):
         output, error = io.StringIO(), io.StringIO()
         with patch.dict(os.environ, self.env, clear=True), redirect_stdout(output), redirect_stderr(error):
-            code = main(["custody", "take", "window"])
+            code = main(["custody", action, "window"])
         return code, output.getvalue(), error.getvalue()
+
+    def test_started_requires_a_current_grant_and_is_safe_to_repeat(self):
+        code, _, error = self.take("started")
+        self.assertEqual(code, 1)
+        self.assertIn("does not hold", error)
+        self.assertEqual(self.take()[0], 0)
+        with patch.dict(self.env, {"FLEET_DISPATCH_ID": "old-coder"}):
+            code, _, error = self.take("started")
+        self.assertEqual(code, 1)
+        self.assertIn("does not own the lease", error)
+        self.assertEqual(self.take("started"), (0, "window measurement started\n", ""))
+        self.assertEqual(self.take("started"), (0, "window measurement started\n", ""))
 
     def pin(self, seconds, issue=7):
         moment = 1_700_000_000.0

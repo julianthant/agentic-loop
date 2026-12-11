@@ -1,8 +1,11 @@
 from functools import partial
+from hashlib import sha256
 
 from fleet.loop.decide import PROMPT_AGE, held_or_nonwork
-from fleet.loop.escalation import AFTER_ADVICE, evidence, trusted
-from fleet.loop.run.inputs import TrackingError
+from fleet.loop.escalation import AFTER_ADVICE, evidence, timestamp, trusted
+from fleet.loop.run import tells
+from fleet.loop.run._dependency_wait import RULING_WAIT, dependency_refs
+from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.orca import OrcaError
 from fleet.store import Decision, DecisionsStore, StoreError, open_project
 
@@ -22,14 +25,16 @@ def publish_backstop(accounts, repository, flags):
     ))
 
 
-def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, orcas, progress_window, admit):
+def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, orcas, progress_window, admit,
+                   snapshots, fresh_blocker):
     active = [row for row in leases if row.role == "coder" and (ticket := tickets.get(row.issue)) and ticket.open
               and not held_or_nonwork(ticket)]
     if not active:
         return []
     jobs.submit((project.repository, "backstop"),
                 lambda: refresh(project, tracking, infos, active, now, log, orcas, progress_window,
-                                        partial(_prompt_later, jobs, admit)))
+                                partial(_prompt_later, jobs, admit, tracking),
+                                partial(_wake_later, jobs, admit, tracking, fresh_blocker), snapshots))
     with open_project(project.database) as store:
         return [
             {"repository": project.repository, "issue": row.issue, "tier": row.session.tier,
@@ -42,12 +47,12 @@ def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, or
         ]
 
 
-def _prompt_later(jobs, admit, project, lease, orca, generation, now, log):
+def _prompt_later(jobs, admit, tracking, project, lease, orca, generation, now, log):
     jobs.submit((project.repository, "progress prompt", lease.issue),
-                partial(_prompt, admit, project, lease, orca, generation, now, log))
+                partial(_prompt, admit, tracking, project, lease, orca, generation, now, log))
 
 
-def _prompt(admit, project, lease, orca, generation, now, log):
+def _prompt(admit, tracking, project, lease, orca, generation, now, log):
     def send(current):
         if not _mark_prompted(project, lease, generation, now, now):
             return False
@@ -59,8 +64,8 @@ def _prompt(admit, project, lease, orca, generation, now, log):
         return True
 
     try:
-        admit(project, lease, send)
-    except (OrcaError, StoreError) as error:
+        admit(project, lease, lambda current: tells.unless_parked(tracking, project, current, send))
+    except (OrcaError, StoreError, TrackingError) as error:
         log(f"fleet loop: {project.repository}#{lease.issue}: {error}")
 
 
@@ -82,7 +87,65 @@ def _mark_prompted(project, lease, generation, expected, prompted_at):
     return True
 
 
-def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, prompt):
+def _wait_state(previous, issue, round_state, lease, now):
+    if not (reason := tells.parked_reason(issue, round_state)):
+        return None
+    saved = previous.get("wait")
+    owner = list(lease.session.worker_identity)
+    if saved and (saved["reason"], saved["owner"]) == (reason, owner):
+        return saved
+    turn = (lease.harness or {}).get("turn") or {}
+    since = turn["at"] if turn.get("phase") == "idle" else now
+    if round_state and round_state.blocked and reason == round_state.blocked.replace("`", " ").strip():
+        since = round_state.updated_at
+    return {"reason": reason, "owner": owner, "since": since, "observed_at": now, "notified": False}
+
+
+def _ruling(comments, since):
+    return any(row["body"].startswith("Ruling:") and timestamp(row.get("created_at")) > since for row in comments)
+
+
+def _wake_candidate(wait, repo, snapshots, comments):
+    reason = wait["reason"]
+    if RULING_WAIT.match(reason):
+        return _ruling(comments, wait["since"])
+    refs = dependency_refs(reason, repo)
+    return refs and all(snapshots.get(ref) != "open" for ref in refs)
+
+
+def _wake_later(jobs, admit, tracking, fresh_blocker, project, lease, orca, wait):
+    jobs.submit((project.repository, "wait wake", lease.issue),
+                partial(admit, project, lease, partial(_wake, tracking, fresh_blocker, project, orca, wait)))
+
+
+def _wake(tracking, fresh_blocker, project, orca, wait, lease):
+    repo, issue, tier = project.repository, lease.issue, lease.session.tier
+    refs = dependency_refs(wait["reason"], repo)
+    if any(fresh_blocker(ref) != "closed" for ref in sorted(refs)):
+        return
+    row = tracking.issue(repo, issue)
+    ticket, _ = read_ticket(row)
+    with open_project(project.database) as store:
+        if (store.backstop(issue, tier).get("wait") != wait or not ticket.open or held_or_nonwork(ticket)
+                or tells.parked_reason(row, store.ticket_round(repo, issue)) != wait["reason"]):
+            return
+    if RULING_WAIT.match(wait["reason"]):
+        if not _ruling(trusted(row.get("comments") or []), wait["since"]):
+            return
+    elif not refs or ticket.open_blockers:
+        return
+    host, terminal, dispatch = lease.session.worker_identity
+    reason_key = sha256(wait["reason"].encode()).hexdigest()[:16]
+    orca.send_mail(to=terminal, kind="handoff", subject=f"#{issue} wait resolved",
+                   body=f"{wait['reason']}\nRead the current issue, update the card Step, and continue the round.",
+                   request=f"fleet:wait:{repo}:{issue}:{host}:{terminal}:{dispatch}:{wait['observed_at']}:{reason_key}")
+    with open_project(project.database) as store, store.question_admission():
+        state = store.backstop(issue, tier)
+        if state.get("wait") == wait:
+            store.save_backstop(lease, state | {"wait": wait | {"notified": True}})
+
+
+def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, prompt, wake, snapshots):
     repo = project.repository
     heads, runs, workflow = tracking.heads(repo), tracking.runs(repo), tracking.task_workflow(repo)
     for lease in leases:
@@ -94,11 +157,21 @@ def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, 
             noted_at = progress_note_at(project, lease, now)
             with open_project(project.database) as store, store.question_admission():
                 previous = store.backstop(lease.issue, lease.session.tier)
+                wait = _wait_state(previous, issue, store.ticket_round(repo, lease.issue), lease, now)
+                if not wait and previous.get("wait"):
+                    noted_at = now
                 state = decide_backstop(previous, lease, heads.get(branch), comments, runs.values(), branch, workflow,
                                         now, card_stage, noted_at, progress_window)
+                if wait:
+                    state.update(wait=wait, progress_prompt_due=False)
+                    state["flags"].pop("no-commit", None)
                 if state != previous:
                     store.save_backstop(lease, state)
-            if state.get("progress_prompt_due") and (orca := orcas.get(lease.session.host)):
+            if not (orca := orcas.get(lease.session.host)):
+                continue
+            if wait and not wait["notified"] and _wake_candidate(wait, repo, snapshots, comments):
+                wake(project, lease, orca, wait)
+            elif state.get("progress_prompt_due"):
                 prompt(project, lease, orca, _generation(state), now, log)
         except (OrcaError, TrackingError, StoreError) as error:
             log(f"fleet loop: {repo}#{lease.issue}: {error}")

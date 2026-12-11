@@ -1,6 +1,7 @@
 import hashlib
 import re
 from functools import partial
+from math import inf, nextafter
 from os import environ
 from time import time
 
@@ -174,18 +175,25 @@ def first_screen_stop(orca, lease, accounts, clock, recheck, first):
     if not prompt:
         return None
     current = recheck(lease)
-    if current is None or current.session.dispatch != session.dispatch or (current.harness or {}).get("turn") is not None:
+    if current is None or current.session != session or (current.harness or {}).get("turn") is not None:
         return None
+    intent = accounts.record_check(kind, {"checked_at": nextafter(first["checked_at"], inf),
+                                         "at": at, "prompt": prompt, "until": at + BLOCKED_HOLD})["result"]
+    return finish_blocked_hold(accounts, lease, kind, intent) if "prompt" in intent else BLOCKED_AT_PROMPT
+
+
+def finish_blocked_hold(accounts, lease, kind, intent):
+    session = lease.session
     key = account_key(session)
-    until = at + BLOCKED_HOLD
+    at, until = intent["at"], intent["until"]
     if not accounts.record_blocked_hold(key, at=at, until=until):
         return None
-    accounts.record_check(kind, {"checked_at": at, "until": until})
     DecisionsStore(accounts.path).add(Decision(
         f"{lease.repository}#{lease.issue}:blocked:{session.dispatch}", "blocked", lease.repository,
         f"#{lease.issue} {session.account} stopped at a startup prompt with no first turn",
-        f"{key.agent} on {key.host} account {session.account} shows:\n{prompt}\n"
+        f"{key.agent} on {key.host} account {session.account} shows:\n{intent['prompt']}\n"
         f"Dismiss it in that CLI by hand; the account is held for {BLOCKED_HOLD // 3600}h.", at))
+    accounts.record_check(kind, {"checked_at": at, "until": until})
     return BLOCKED_AT_PROMPT
 
 
@@ -212,16 +220,21 @@ def account_key(session):
 
 def switch_reason(orca, store, lease, account, now, *, dead, terminated=None, recheck=None, clock=time):
     managed = lease.role == "coder" and lease.session.route.startswith(MANAGED_LEASE_ROUTES)
-    first = store.check_state(f"first_turn:{lease.session.dispatch}")["result"] if managed else None
-    if first and first.get("until") is not None:
-        return BLOCKED_AT_PROMPT
+    kind = f"first_turn:{lease.session.dispatch}"
+    first = store.check_state(kind)["result"] if managed else None
+    recorded = first is not None and first.get("until") is not None
+    if recorded:
+        stopped = finish_blocked_hold(store, lease, kind, first) if "prompt" in first else BLOCKED_AT_PROMPT
+        if stopped == BLOCKED_AT_PROMPT and (lease.harness or {}).get("turn") is None:
+            return stopped
     reason = account and account_limit(account, lease.session.route, now)
     stopped = screen_stop(orca, lease, store, clock) if not reason and not dead else None
     if stopped == SIGN_IN_REQUIRED:
         return stopped
     if stopped == UNREACHABLE:
         return stopped
-    if managed and not reason and not stopped and recheck is not None and not (dead if terminated is None else terminated):
+    if (managed and not recorded and not reason and not stopped and recheck is not None
+            and not (dead if terminated is None else terminated)):
         stopped = first_screen_stop(orca, lease, store, clock, recheck, first)
     if not dead or reason == SIGN_IN_REQUIRED:
         return reason or stopped

@@ -3,9 +3,10 @@ from unittest.mock import patch
 from fleet.orca import OrcaError
 from fleet.orca.adapter import retry_id
 from fleet.orca.worker_environment import write_environment
-from fleet.store import LeaseSession, open_project, seats
+from fleet.store import LeaseSession, custody, open_project, seats
 
-from .support import REPO, ROUTE
+from .support import REPO, ROUTE, row
+from .test_quiet_start import grant
 from .test_review_rounds import ReviewCase
 from .test_rounds import SHA
 
@@ -116,6 +117,58 @@ class ReviewAttemptTest(ReviewCase):
         [worker] = self.orcas["mac"].workers
         self.assertEqual(self.reviewer().session.dispatch, worker["dispatchId"])
         self.assertEqual((self.attempt().phase, self.attempt().dispatch), ("bound", worker["dispatchId"]))
+
+    def quiet_grant(self):
+        self.tracking.rows.append(row(2, status="In Progress"))
+        owner = grant(self, self.project)
+        worker_state = self.orcas["mac"].worker_state
+        shown = worker_state.side_effect
+        worker_state.side_effect = lambda dispatch, **kwargs: (
+            {} if dispatch == owner["dispatch"] else shown(dispatch, **kwargs))
+        return owner
+
+    def test_an_unissued_reviewer_attempt_waits_through_the_quiet_hold(self):
+        orca = self.orcas["mac"]
+
+        def fail_before_issue(**launch):
+            launch["before_start"]()
+            raise OrcaError("connection dropped before issuing worker start")
+
+        with patch.object(orca, "start_worker", side_effect=fail_before_issue):
+            self.green()
+        attempt = self.attempt()
+        self.assertEqual((attempt.phase, self.leases(), orca.workers), ("starting", [], []))
+        owner = self.quiet_grant()
+        self.clock.now += 61
+        for _ in range(3):
+            self.check()
+        self.assertEqual(self.attempt(), attempt)
+        self.assertEqual(self.reviewers(), [])
+        with open_project(self.project.database, clock=self.clock) as store:
+            custody.started(store, "window", 2, **owner)
+        for _ in range(3):
+            self.check()
+        self.assertEqual(self.reviewer().commit, SHA)
+        self.assertEqual(len(self.reviewers()), 1)
+
+    def test_a_started_reviewer_is_adopted_during_the_quiet_hold(self):
+        orca = self.orcas["mac"]
+        with self.lose_first_reply():
+            self.green()
+        [worker] = orca.workers
+        [issued] = orca.starts
+        self.assertEqual((self.attempt().phase, self.leases()), ("starting", []))
+        orca.request_receipts[(None, retry_id(issued))] = {
+            "state": "completed", "method": "orchestration.workerStart",
+            "receipt": {"dispatchId": worker["dispatchId"], "accountId": worker["account"],
+                        "effects": [{"kind": "terminal", "role": "agent", "id": worker["terminal"]}]},
+        }
+        self.quiet_grant()
+        self.clock.now += 61
+        with patch.object(orca, "start_worker", wraps=orca.start_worker) as start:
+            self.check()
+        start.assert_not_called()
+        self.assertEqual(self.reviewer().session.dispatch, worker["dispatchId"])
 
     def test_a_proven_refusal_releases_the_attempt_and_allows_a_new_start(self):
         self.orcas["mac"].fail_next("start_worker")

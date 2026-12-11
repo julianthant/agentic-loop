@@ -1,29 +1,25 @@
-"""Find cards changed outside Fleet by watching the Project's item timestamps."""
+"""Find external card changes with conditional Project Items REST reads."""
 
+import re
 from http.client import HTTPException
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from .quota import PollUnavailable
 
 PAGES = 10
-ITEMS = """
-query CardScan($owner: String!, $board: Int!, $cursor: String) {
-  repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $board) {
-    items(first: 100, after: $cursor) {
-      nodes { updatedAt isArchived content { ... on Issue { number repository { nameWithOwner } } } }
-      pageInfo { hasNextPage endCursor }
-    }
-  } } }
-  rateLimit { cost }
-}
-"""
+NEXT = re.compile(r'<([^<>]+)>;\s*rel="next"')
 
 
 class CardScan:
     def __init__(self, project, transport, quota):
         self._repository = project["repository"]
-        self._variables = {"owner": self._repository.split("/")[0], "board": project["board"]}
+        self._owner = quote(self._repository.split("/")[0], safe="")
+        self._repository_url = f"https://api.github.com/repos/{self._repository}".casefold()
+        self._board = project["board"]
         self._transport = transport
         self._quota = quota
+        self._endpoint = None
+        self._pages = {}
         self._stamps = None
 
     def changed(self):
@@ -37,20 +33,53 @@ class CardScan:
             return set()
         return {number for number in before.keys() | stamps.keys() if before.get(number) != stamps.get(number)}
 
+    def _request(self, path, tag=None):
+        return self._quota.request("rest", "card_scan", lambda: self._transport.rest(path, tag))
+
     def _read(self):
-        stamps, cursor = {}, None
+        if self._endpoint is None:
+            owner = self._request(f"/users/{self._owner}")
+            if owner.status != 200 or not isinstance(owner.data, dict):
+                raise PollUnavailable("GitHub project owner unavailable")
+            kind = {"User": "users", "Organization": "orgs"}.get(owner.data.get("type"))
+            if kind is None:
+                raise PollUnavailable("GitHub project owner type unavailable")
+            self._endpoint = f"/{kind}/{self._owner}/projectsV2/{self._board}/items"
+
+        params = {"per_page": 100, "q": f"repo:{self._repository} is:issue"}
+        pages, stamps = {}, {}
         for _ in range(PAGES):
-            reply = self._quota.request("graphql", "card_scan", lambda: self._transport.graphql(
-                ITEMS, self._variables | {"cursor": cursor}
-            ))
-            if reply.status != 200 or not isinstance(reply.data, dict) or reply.data.get("errors"):
-                raise PollUnavailable("GitHub GraphQL card scan failed")
-            page = reply.data["data"]["repositoryOwner"]["projectV2"]["items"]
-            for item in page["nodes"]:
-                content = item.get("content") or {}
-                if content.get("repository", {}).get("nameWithOwner") == self._repository:
-                    stamps[content["number"]] = (item["updatedAt"], item["isArchived"])
-            if not page["pageInfo"]["hasNextPage"]:
+            path = f"{self._endpoint}?{urlencode(params)}"
+            if path in pages:
+                raise PollUnavailable("GitHub project items did not advance the cursor")
+            pages[path] = self._page(path)
+            _, batch, cursor = pages[path]
+            stamps.update(batch)
+            if cursor is None:
+                self._pages = pages
                 return stamps
-            cursor = page["pageInfo"]["endCursor"]
+            params["after"] = cursor
         raise PollUnavailable("GitHub Project has more cards than one scan reads")
+
+    def _page(self, path):
+        cached = self._pages.get(path)
+        tag = cached[0] if cached is not None else None
+        reply = self._request(path, tag)
+        if reply.status == 304 and tag:
+            return cached
+        if reply.status != 200 or not isinstance(reply.data, list):
+            raise PollUnavailable("GitHub REST card scan failed")
+        stamps = {}
+        for item in reply.data:
+            content = item.get("content") or {}
+            if (item.get("content_type") == "Issue"
+                    and str(content.get("repository_url", "")).casefold() == self._repository_url):
+                stamps[content["number"]] = (item["updated_at"], item["archived_at"])
+        match = NEXT.search(reply.headers.get("link", ""))
+        cursor = None
+        if match:
+            after = parse_qs(urlsplit(match[1]).query).get("after", [])
+            if len(after) != 1:
+                raise PollUnavailable("GitHub project items returned an invalid cursor")
+            cursor = after[0]
+        return reply.headers.get("etag"), stamps, cursor

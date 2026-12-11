@@ -20,14 +20,15 @@ from fleet.loop.escalation import trusted
 from fleet.loop.run.actions import Seat, launch_worker, note_worker_refusal, saved_seat, worker_request, worker_start_key
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
+from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.inputs import _branch, ticket_kind
+from fleet.loop.run.reviews import START_IN_PROGRESS, WAIT_FOR_LEASE, publish_reviewer
 from fleet.loop.run.seating import seatable
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import retry_id
-from fleet.orca.custody import host_lock
 from fleet.orca.failure import settled_worker_start, worker_settled
 from fleet.orca.launch import launched
-from fleet.store import Lease, LeaseSession, head_author, lease_occupied, route_models
+from fleet.store import Lease, LeaseSession, StoreError, head_author, lease_occupied, open_project, route_models
 from fleet.orca.worker_environment import lease_environment
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.authors import legacy_coder_models
@@ -55,9 +56,11 @@ def run(args):
     if not SHA.fullmatch(args.commit):
         return fail("commit must be a full 40-character SHA")
     try:
-        with host_lock(f"reviewer-{retry_id(f'{args.repo.casefold()}#{args.issue}')}"):
+        with replacement_lock(args.db, args.issue, "reviewer", blocking=False):
             return review(args, owner)
-    except (TrackingError, OrcaError, AccountsStoreError, ConfigError, GitHubError, OSError) as error:
+    except BlockingIOError:
+        return fail(START_IN_PROGRESS)
+    except (TrackingError, OrcaError, AccountsStoreError, ConfigError, GitHubError, OSError, StoreError) as error:
         return fail(str(error))
 
 
@@ -91,6 +94,11 @@ def review(args, owner):
     if kind.casefold() == "ui":
         print(f"#{number} is a UI ticket: it has no reviewer; green task CI clears it")
         return 0
+    if Path(args.db).is_file():
+        with open_project(args.db) as project_store:
+            attempt = project_store.review_attempt(number)
+            if attempt and attempt.phase == "starting":
+                return fail(START_IN_PROGRESS)
     if "coder_sessions" not in issue:
         return fail(f"tracking does not record who authored #{number}'s heads; update it before starting a reviewer")
     sessions = issue["coder_sessions"]
@@ -110,6 +118,7 @@ def review(args, owner):
     where = {"repo": repo, "number": number}
     retirement_key = f"reviewer_retired:{repo.casefold()}#{number}"
     pending_key = f"reviewer_pending:{repo.casefold()}#{number}"
+    environment = lease_environment(repo, number, "reviewer", args.db)
     retired = store.check_state(retirement_key)["result"] or {}
     old = leases.get("reviewer")
     settled = None
@@ -125,6 +134,7 @@ def review(args, owner):
             if (old["commit"] == commit and pending.get("review") == [dispatch, terminal, commit, receipt]
                     and (old["session"]["route"].split("/")[1] in excluded_models)
                     == old.get("same_model_fallback", False)):
+                publish_reviewer(orca, store, LeaseSession(**old["session"]), environment, require_run(store))
                 store.record_check(pending_key, {"checked_at": time()})
                 print(f"#{number} reviewer already started for {commit[:7]} ({dispatch})")
                 return 0
@@ -145,10 +155,11 @@ def review(args, owner):
         if pick.route is None:
             return fail("no free reviewer route: " + "; ".join(pick.wait_reasons), code=75)
         seat = Seat(pick.account.host, pick.account.account, pick.route, tier, same_model_fallback=pick.same_model_fallback)
+    run_id = require_run(store)
     started = start_reviewer(
-        orca, store, machine, seat, run=require_run(store), worktree=str(worktree()), excluded_models=excluded_models,
+        orca, store, machine, seat, run=run_id, worktree=str(worktree()), excluded_models=excluded_models,
         brief=brief(repo, number, commit, args.db), title=f"#{number} reviewer",
-        environment=lease_environment(repo, number, "reviewer", args.db), request=request,
+        occupant=(args.db, number, "reviewer"), replacement_locked=True, request=request,
     )
     session = asdict(started)
     fallback = {"same_model_fallback": True} if started.route.split("/")[1] in excluded_models else {}
@@ -163,6 +174,7 @@ def review(args, owner):
                        "session": session, "spawned_by": owner, "previously": old["restarts"], "stage": "Reviewing",
                        "commit": commit, "log": {"kind": "reviewer_started", "text": commit[:7]},
                        **attribution, **fallback}, **where)
+    publish_reviewer(orca, store, started, environment, run_id)
     store.record_check(pending_key, {"checked_at": time()})
     model = started.route.split("/")[1]
     print(f"#{number} reviewer · {model} started for {commit[:7]} ({session['dispatch']})")
@@ -241,6 +253,7 @@ def brief(repo, number, commit, db):
         "Role: load the reviewer skill.",
         f"You are the reviewer for {repo}#{number} at commit {commit}, in its coder's worktree. Edit nothing.",
         *session_lines(),
+        WAIT_FOR_LEASE,
         "Finish with one command, which posts the verdict, tells the coder and ends your lease: "
         "fleet verdict PUSH|FIX --body-file <findings file>",
     ])

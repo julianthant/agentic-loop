@@ -45,8 +45,8 @@ def claimed(store):
         "SELECT e.seq FROM custody_expiry e JOIN custody c ON c.seq = e.seq WHERE c.state = 'held'")}
 
 
-def claim(store, candidates):
-    if not candidates:
+def record_scan(store, candidates, in_budget):
+    if not candidates and not in_budget:
         return
     with store._transaction(immediate=True):
         store._connection.executemany(
@@ -54,6 +54,10 @@ def claim(store, candidates):
             SELECT :seq, :resource, :issue, :since, :tier, :at, :reason
             WHERE EXISTS (SELECT 1 FROM custody WHERE seq = :seq AND since = :since AND state = 'held')
                OR EXISTS (SELECT 1 FROM custody_ended WHERE seq = :seq AND since = :since AND ended >= :at)""", candidates)
+        store._connection.executemany(
+            """DELETE FROM custody_ended WHERE seq = ?
+            AND NOT EXISTS (SELECT 1 FROM custody_expiry WHERE seq = custody_ended.seq)""",
+            ((seq,) for seq in in_budget))
 
 
 def pending(store, *, include_delivered):

@@ -59,19 +59,24 @@ def overdue(loop, project, store, held, budgets, now, ended, *, include_delivere
     tiers = {lease.issue: lease.session.tier for lease in store.list_leases() if lease.role == "coder"}
     claimed = custody_expiry.claimed(store)
     candidates = []
+    in_budget = []
     for row in (*held, *ended):
         when = row.get("ended", now)
         resource, issue = row["resource"], row["issue"]
         minutes = budgets[resource]
         due = row["since"] + minutes * 60
         tier = row.get("tier") or tiers.get(issue)
-        if when < due or tier is None or row["seq"] in claimed:
+        if when < due:
+            if "ended" in row:
+                in_budget.append(row["seq"])
+            continue
+        if tier is None or row["seq"] in claimed:
             continue
         elapsed = custody.figures(row["since"], when, minutes)["elapsed"]
         candidates.append({"seq": row["seq"], "resource": resource, "issue": issue,
                            "since": row["since"], "tier": tier, "at": due,
                            "reason": f"has held {resource} for {elapsed:g} minutes of a {minutes:g} minute budget"})
-    custody_expiry.claim(store, candidates)
+    custody_expiry.record_scan(store, candidates, in_budget)
     flags = []
     decisions = DecisionsStore(loop.accounts.path)
     for row in custody_expiry.pending(store, include_delivered=include_delivered):

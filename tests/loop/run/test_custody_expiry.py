@@ -4,7 +4,7 @@ from threading import Barrier
 from unittest.mock import patch
 
 from fleet.loop.run.custody_wake import nudge, wake
-from fleet.store import DecisionsStore, custody, events, open_project
+from fleet.store import DecisionsStore, custody, custody_expiry, events, open_project
 from fleet.store.accounts import AccountsStoreError
 from tests.loop.run.support import LoopCase, row
 
@@ -70,6 +70,22 @@ class CustodyExpiryTest(LoopCase):
         self.decisions.resolve(decision.message_id)
         nudge(self.loop)
         self.assertEqual((self.flags(), self.listed(), self.holder()["issue"]), ([], [], 2))
+
+    def test_scans_discard_releases_inside_the_budget(self):
+        for issue in self.sessions:
+            self.custody(custody.release, issue)
+        for scan in (lambda: nudge(self.loop), self.flags):
+            for _ in range(32):
+                self.assertTrue(self.custody(custody.take, 1)["granted"])
+                self.clock.now += 2
+                self.custody(custody.release, 1)
+            with open_project(self.project.database) as store:
+                self.assertGreaterEqual(len(custody_expiry.ended(store)), 32)
+            scan()
+            with open_project(self.project.database) as store:
+                self.assertEqual(custody_expiry.ended(store), [])
+                self.assertEqual(store._connection.execute("SELECT count(*) FROM custody_ended").fetchone()[0], 0)
+            self.assertEqual(self.listed(), [])
 
     def test_release_during_failed_publication_preserves_the_claim_for_retry(self):
         self.clock.now += 301

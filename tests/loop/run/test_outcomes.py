@@ -1,4 +1,6 @@
-from fleet.store import open_project
+from unittest.mock import patch
+
+from fleet.store import StoreError, coder_sessions, open_project
 from fleet.store.outcomes import closed_outcomes
 
 from .support import REPO, row
@@ -43,3 +45,15 @@ class ClosedOutcomeTest(ClosedTicketCase):
         self.check()
 
         self.assertEqual(self.outcomes(), [])
+
+    def test_a_failed_outcome_write_is_logged_and_does_not_stop_cleanup_and_a_later_check_records_it(self):
+        self.close_ticket()
+        with patch("fleet.loop.run.outcomes.record_closes", side_effect=StoreError("database is locked")):
+            self.check()
+
+        with open_project(self.project.database) as store:
+            self.assertEqual(coder_sessions(store, 1), [])
+        self.assertTrue(any("outcomes not recorded" in line for line in self.logs))
+        self.assertEqual(self.outcomes(), [])
+        self.check()
+        self.assertEqual([found["issue"] for found in self.outcomes()], [1])

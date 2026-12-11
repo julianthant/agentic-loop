@@ -1,4 +1,8 @@
+import sqlite3
+from contextlib import contextmanager
+
 from .authors import NOW
+from .errors import StoreError
 
 LOG_SESSION = f"INSERT OR IGNORE INTO outcome_sessions VALUES (NEW.issue, NEW.dispatch, NEW.route, NEW.tier, {NOW})"
 OUTCOMES_SCHEMA = (
@@ -42,6 +46,9 @@ CLOSED = """SELECT outcome.issue, outcome.kind, outcome.skills, outcome.ci_round
     WHERE outcome.repository = ? AND outcome.closed_at >= ?
     GROUP BY outcome.issue HAVING outcome.closed_at >= max(session.started_at)
     ORDER BY outcome.closed_at, outcome.issue"""
+SESSIONS = """SELECT issue, route, tier FROM outcome_sessions
+    WHERE issue IN (SELECT issue FROM ticket_outcomes WHERE repository = ? AND closed_at >= ?)
+    ORDER BY issue, started_at, rowid"""
 
 
 def create_outcomes(connection):
@@ -52,9 +59,10 @@ def create_outcomes(connection):
 def due_closes(store, repo, landed):
     if not landed:
         return []
-    last = dict(store._connection.execute("SELECT issue, max(started_at) FROM outcome_sessions GROUP BY issue").fetchall())
-    recorded = {row["issue"]: row for row in store._connection.execute(
-        "SELECT issue, closed_at, merged FROM ticket_outcomes WHERE repository = ?", (repo,))}
+    with _store_errors():
+        last = dict(store._connection.execute("SELECT issue, max(started_at) FROM outcome_sessions GROUP BY issue").fetchall())
+        recorded = {row["issue"]: row for row in store._connection.execute(
+            "SELECT issue, closed_at, merged FROM ticket_outcomes WHERE repository = ?", (repo,))}
     return [issue for issue, merged in landed.items()
             if issue in last and _due(recorded.get(issue), last[issue], merged)]
 
@@ -67,9 +75,17 @@ def _due(recorded, last_start, merged):
 def record_closes(store, repo, closes):
     if not closes:
         return
-    with store._transaction(immediate=True):
+    with _store_errors(), store._transaction(immediate=True):
         store._connection.executemany(RECORD_CLOSE, [(repo, issue, kind, skills, int(merged))
                                                     for issue, kind, skills, merged in closes])
+
+
+@contextmanager
+def _store_errors():
+    try:
+        yield
+    except sqlite3.Error as error:
+        raise StoreError(f"Outcome record error: {error}") from error
 
 
 def closed_outcomes(store, repo, since):
@@ -77,12 +93,13 @@ def closed_outcomes(store, repo, since):
     reviewed = {row["issue"]: row for row in store._connection.execute(
         "SELECT issue, count(*) AS reviews, sum(verdict = 'FIX') AS fixes FROM verdicts WHERE repository = ? GROUP BY issue",
         (repo,))}
-    return [_outcome(store, row, reviewed.get(row["issue"])) for row in rows]
+    sessions = {}
+    for session in store._connection.execute(SESSIONS, (repo, since)):
+        sessions.setdefault(session["issue"], []).append(session)
+    return [_outcome(row, sessions[row["issue"]], reviewed.get(row["issue"])) for row in rows]
 
 
-def _outcome(store, row, reviewed):
-    sessions = store._connection.execute(
-        "SELECT route, tier FROM outcome_sessions WHERE issue = ? ORDER BY started_at, rowid", (row["issue"],)).fetchall()
+def _outcome(row, sessions, reviewed):
     tiers = [session["tier"] for session in sessions if session["tier"]]
     return {
         "issue": row["issue"], "tier": tiers[-1] if tiers else None, "kind": row["kind"], "skills": row["skills"],

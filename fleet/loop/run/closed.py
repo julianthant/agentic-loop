@@ -20,7 +20,7 @@ def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pe
     closed = {row["number"] for row in rows if row.get("state") == "closed"}
     known = {row["number"] for row in rows}
     with open_project(project.database, accounts=accounts) as store:
-        settle_closes(store, repo, rows)
+        settle_closes(store, repo, rows, log)
         forget_coder_sessions(store, closed)
         unseen = session_issues(store) - known
         owned = store.owned_issues()
@@ -59,7 +59,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
             pending.pop(key, None)
             return
         with open_project(project.database, accounts=accounts) as store:
-            settle_closes(store, repo, [row])
+            settle_closes(store, repo, [row], log)
             leases = {lease.role: lease for lease in store.list_leases() if lease.issue == number}
             round_state = store.ticket_round(repo, number)
             resources = store.owned(number)

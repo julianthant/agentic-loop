@@ -20,6 +20,7 @@ from fleet.loop.run.custody import (note_brief, note_worker_refusal, quiet_hosts
                                     worker_start_key)
 from fleet.loop.run.harness import MANAGED_LEASE_ROUTES, account_key, switch_reason as switch_reason
 from fleet.loop.run.questions import cancel_replacement
+from fleet.loop.run.worktree import NewWorktree
 from fleet.orca.adapter import OrcaError
 from fleet.orca.launch import launch_operation, launched
 from fleet.orca.worker_environment import lease_environment, publish_environment
@@ -281,28 +282,6 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
                             seat.tier), seat, base
     reject_account(orca, accounts, request, started["dispatch"], started["terminal"], intent, ran_on)
     return None, seat, None
-
-
-@dataclass
-class NewWorktree:
-    create: object
-    database: Path
-    issue: int
-    host: str
-    path: str | None = None
-    created: str | None = None
-
-    def resolve(self):
-        if self.path is None:
-            self.path = self.create(on_create=self.record_created, on_receipt=self.note_receipt)
-        return self.path
-
-    def record_created(self, path):
-        self.created = path
-
-    def note_receipt(self, path, branch, head):
-        with open_project(self.database) as store:
-            store.own_worktree(self.issue, self.host, path, branch, head)
 
 
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None,

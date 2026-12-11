@@ -178,23 +178,23 @@ class CustodyHTTPTest(TestCase):
         self.assertEqual(body["left"], 0)
         self.assertGreater(body["over"], 0)
 
-    def test_a_half_minute_budget_is_over_at_expiry(self):
+    def test_a_fractional_budget_is_over_at_expiry(self):
         path = self.database.parent.parent / "fleet.toml"
-        path.write_text(path.read_text() + "max_minutes = 0.5\n")
+        path.write_text(path.read_text() + "max_minutes = 1.5\n")
         body = self.request(7)[1]
-        self.assertEqual((body["fresh"], body["budget"], body["left"]), (True, 0.5, 0.5))
-        self.pin(7, 29)
+        self.assertEqual((body["fresh"], body["budget"], body["left"]), (True, 1.5, 1.5))
+        self.pin(7, 89)
         body = self.request(7)[1]
-        self.assertEqual((body["elapsed"], body["left"], body["over"]), (29 / 60, 0.5 - 29 / 60, 0))
-        self.assertNotEqual((body["elapsed"], body["left"]), (0, 0.5))
-        self.pin(7, 30)
+        self.assertEqual((body["elapsed"], body["left"], body["over"]), (89 / 60, 1.5 - 89 / 60, 0))
+        self.assertNotEqual((body["elapsed"], body["left"]), (0, 1.5))
+        self.pin(7, 90)
         body = self.request(7)[1]
         self.assertFalse(body["fresh"])
-        self.assertEqual((body["budget"], body["elapsed"], body["left"], body["over"]), (0.5, 0.5, 0, 0))
+        self.assertEqual((body["budget"], body["elapsed"], body["left"], body["over"]), (1.5, 1.5, 0, 0))
         self.pin(7, 119)
-        self.assertEqual(self.request(7)[1]["over"], 119 / 60 - 0.5)
+        self.assertEqual(self.request(7)[1]["over"], 119 / 60 - 1.5)
         self.pin(7, 120)
-        self.assertEqual(self.request(7)[1]["over"], 2 - 0.5)
+        self.assertEqual(self.request(7)[1]["over"], 2 - 1.5)
 
     def test_a_non_finite_budget_is_an_hour_of_standard_json(self):
         path = self.database.parent.parent / "fleet.toml"

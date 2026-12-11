@@ -182,6 +182,24 @@ class CustodyStoreTest(TestCase):
         custody.force_release(self.store, "window", 1)
         self.assertEqual(self.line(), (2, [3]))
 
+    def test_previous_promotion_initializer_leaves_one_trigger_for_two_waiters(self):
+        for issue in (1, 2, 3):
+            self.take(issue)
+        legacy_promote = """UPDATE custody
+            SET state = 'held', since = ((julianday('now') - 2440587.5) * 86400.0), told = 0
+            WHERE seq = (SELECT MIN(seq) FROM custody WHERE resource = OLD.resource AND state = 'queued')"""
+        legacy_release = f"""CREATE TRIGGER IF NOT EXISTS pass_released_custody AFTER UPDATE OF state ON custody
+            WHEN OLD.state = 'held' AND NEW.state = 'released' BEGIN {legacy_promote}; END"""
+        with self.store._connection as db:
+            db.execute("DROP TRIGGER pass_released_custody")
+            db.execute(legacy_release)
+        with open_project(self.database, clock=lambda: 1000.0) as upgraded:
+            with self.store._connection as db:
+                db.execute(legacy_release)
+            custody.release(upgraded, "window", 1, **self.owners[1])
+            holder = custody.listing(upgraded, "window")["holder"]
+            self.assertEqual((holder["issue"], holder["since"], self.line()), (2, 1000, (2, [3])))
+
     def test_a_previous_order_keeps_the_holder_and_queue_after_opened_is_removed(self):
         self.assertEqual(
             [row["name"] for row in self.store._connection.execute("PRAGMA table_info(custody)")],

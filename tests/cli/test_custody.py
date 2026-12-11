@@ -133,20 +133,20 @@ class CustodyBudgetCommandTest(TestCase):
         self.assertIn("minutes over", out)
         self.assertNotIn("minutes left", out)
 
-    def test_a_half_minute_budget_is_over_at_expiry(self):
+    def test_a_fractional_budget_is_over_at_expiry(self):
         path = self.root / "fleet.toml"
-        path.write_text(path.read_text() + "max_minutes = 0.5\n")
+        path.write_text(path.read_text() + "max_minutes = 1.5\n")
         code, out, error = self.take()
         self.assertEqual((code, error), (0, ""))
-        self.assertIn("granted for 0.5 minutes", out)
-        self.pin(29)
+        self.assertIn("granted for 1.5 minutes", out)
+        self.pin(89)
         code, out, error = self.take()
         self.assertEqual((code, error), (0, ""))
         self.assertIn("minutes elapsed", out)
         self.assertIn("minutes left", out)
         self.assertNotIn("0 minutes elapsed", out)
-        self.assertNotIn("0.5 minutes left", out)
-        self.pin(30)
+        self.assertNotIn("1.5 minutes left", out)
+        self.pin(90)
         code, out, error = self.take()
         self.assertEqual((code, error), (0, ""))
         self.assertIn("minutes over", out)

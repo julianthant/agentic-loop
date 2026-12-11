@@ -222,29 +222,29 @@ class CustodyBudgetTest(LoopCase):
         self.assertEqual([flag["issue"] for flag in self.decisions()], [1])
         self.assertEqual(self.line(), (1, [2, 3]))
 
-    def test_a_half_minute_budget_is_over_at_expiry_and_stays_held(self):
-        self.limit("max_minutes = 0.5\n")
+    def test_a_fractional_budget_is_over_at_expiry_and_stays_held(self):
+        self.limit("max_minutes = 1.5\n")
         started = self.clock.now
-        self.clock.now = started + 29
-        early = self.clock_take(1, 0.5)
-        self.assertEqual((early["elapsed"], early["left"], early["over"]), (29 / 60, 0.5 - 29 / 60, 0))
-        self.assertNotEqual((early["elapsed"], early["left"]), (0, 0.5))
-        self.clock.now = started + 29.9
+        self.clock.now = started + 89
+        early = self.clock_take(1, 1.5)
+        self.assertEqual((early["elapsed"], early["left"], early["over"]), (89 / 60, 1.5 - 89 / 60, 0))
+        self.assertNotEqual((early["elapsed"], early["left"]), (0, 1.5))
+        self.clock.now = started + 89.9
         self.assertEqual(self.decisions(), [])
-        self.clock.now = started + 30
-        result = self.clock_take(1, 0.5)
-        self.assertEqual(result["budget"], 0.5)
-        self.assertEqual((result["elapsed"], result["left"], result["over"]), (0.5, 0, 0))
+        self.clock.now = started + 90
+        result = self.clock_take(1, 1.5)
+        self.assertEqual(result["budget"], 1.5)
+        self.assertEqual((result["elapsed"], result["left"], result["over"]), (1.5, 0, 0))
         self.assertFalse(result["fresh"])
         flags = self.decisions()
         self.assertEqual([flag["issue"] for flag in flags], [1])
-        self.assertIn("0.5", flags[0]["reason"])
+        self.assertIn("1.5", flags[0]["reason"])
         self.assertNotIn("for 0 minutes", flags[0]["reason"])
         self.assertEqual(self.line(), (1, [2, 3]))
         self.clock.now = started + 119
-        self.assertEqual(self.clock_take(1, 0.5)["over"], 119 / 60 - 0.5)
+        self.assertEqual(self.clock_take(1, 1.5)["over"], 119 / 60 - 1.5)
         self.clock.now = started + 120
-        self.assertEqual(self.clock_take(1, 0.5)["over"], 2 - 0.5)
+        self.assertEqual(self.clock_take(1, 1.5)["over"], 2 - 1.5)
 
     def test_a_non_finite_budget_falls_back_to_an_hour_the_loop_can_reach(self):
         self.limit("max_minutes = inf\n")

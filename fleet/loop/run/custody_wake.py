@@ -4,7 +4,8 @@ from fleet.config.project import ConfigError, load_project
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.inputs import read_ticket
-from fleet.store import StoreError, custody, lease_activity, open_project
+from fleet.store import Decision, DecisionsStore, StoreError, custody, custody_expiry, lease_activity, open_project
+from fleet.store.accounts import AccountsStoreError
 
 
 WARN_LEAD_SECONDS = 120
@@ -21,11 +22,11 @@ def exemptions(loop, prepared, now):
         try:
             with open_project(project.database, clock=loop.clock, accounts=loop.machine["accounts"]) as store:
                 exempt |= wake(loop, project, store, tickets, now)
-                ended = custody.ended(store)
+                ended = custody_expiry.ended(store)
                 held, budgets = _budgets(loop, project, store, ended)
                 remind(loop, project, store, held, budgets, now)
-                loop.custody_flags[project.repository] = overdue(project, store, held, budgets, now, ended)
-        except StoreError as error:
+                loop.custody_flags[project.repository] = overdue(loop, project, store, held, budgets, now, ended)
+        except (StoreError, AccountsStoreError) as error:
             loop.log(f"fleet loop: {project.repository}: {error}")
     return exempt
 
@@ -54,25 +55,34 @@ def wake(loop, project, store, tickets, now):
     return exempt
 
 
-def overdue(project, store, held, budgets, now, ended=()):
+def overdue(loop, project, store, held, budgets, now, ended, *, include_delivered=True):
     tiers = {lease.issue: lease.session.tier for lease in store.list_leases() if lease.role == "coder"}
-    flags, seen, live = [], set(), []
+    claimed = custody_expiry.claimed(store)
+    candidates = []
     for row in (*held, *ended):
         when = row.get("ended", now)
         resource, issue = row["resource"], row["issue"]
         minutes = budgets[resource]
         due = row["since"] + minutes * 60
-        identity = (issue, resource, due)
-        if when < due or issue not in tiers or identity in seen:
+        tier = row.get("tier") or tiers.get(issue)
+        if when < due or tier is None or row["seq"] in claimed:
             continue
-        seen.add(identity)
-        if "ended" not in row:
-            live.append(row["seq"])
         elapsed = custody.figures(row["since"], when, minutes)["elapsed"]
-        flags.append({"repository": project.repository, "issue": issue, "tier": tiers[issue],
-                      "condition": f"custody:{resource}", "at": due,
-                      "reason": f"has held {resource} for {elapsed:g} minutes of a {minutes:g} minute budget"})
-    custody.note_raised(store, live)
+        candidates.append({"seq": row["seq"], "resource": resource, "issue": issue,
+                           "since": row["since"], "tier": tier, "at": due,
+                           "reason": f"has held {resource} for {elapsed:g} minutes of a {minutes:g} minute budget"})
+    custody_expiry.claim(store, candidates)
+    flags = []
+    decisions = DecisionsStore(loop.accounts.path)
+    for row in custody_expiry.pending(store, include_delivered=include_delivered):
+        repo, issue, resource = project.repository, row["issue"], row["resource"]
+        decision = Decision(f"{repo}#{issue}:custody:{resource}:{row['since']}:{row['seq']}", "custody", repo,
+                            f"#{issue} {row['reason']}", f"https://github.com/{repo}/issues/{issue}", row["deadline"])
+        if decisions.publish_custody(decision, row["held"]):
+            flags.append({"repository": repo, "issue": issue, "tier": row["tier"], "condition": f"custody:{resource}",
+                          "at": row["deadline"], "reason": row["reason"]})
+        if not row["held"] or not row["delivery"]:
+            custody_expiry.acknowledge(store, row["seq"], held=row["held"])
     return flags
 
 
@@ -184,10 +194,12 @@ def nudge(loop):
     for project in loop.projects:
         try:
             with open_project(project.database, clock=loop.clock, accounts=loop.machine["accounts"]) as store:
-                held, budgets = _budgets(loop, project, store)
+                ended = custody_expiry.ended(store)
+                held, budgets = _budgets(loop, project, store, ended)
                 soon = [row for row in held if row["since"] + budgets[row["resource"]] * 60 <= horizon]
                 remind(loop, project, store, soon, budgets, now)
-        except StoreError as error:
+                overdue(loop, project, store, held, budgets, now, ended, include_delivered=False)
+        except (StoreError, AccountsStoreError) as error:
             loop.log(f"fleet loop: {project.repository}: {error}")
 
 

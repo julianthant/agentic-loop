@@ -1,10 +1,20 @@
 from contextlib import contextmanager
 from math import isfinite
 
+from . import custody_expiry
 
 NOW = "((julianday('now') - 2440587.5) * 86400.0)"
-PROMOTE = """UPDATE custody SET state = 'held', since = {since}, told = 0 WHERE seq = (
+CLOCK = f"""COALESCE((SELECT at FROM custody_promotion_clock), {NOW})"""
+EXIT_CLOCK = f"""COALESCE((SELECT at FROM custody_promotion_clock),
+    (SELECT exited_at FROM worker_exits WHERE dispatch = OLD.dispatch), {NOW})"""
+PROMOTE = """UPDATE custody SET state = 'held', since = {clock}, told = 0 WHERE seq = (
     SELECT MIN(seq) FROM custody WHERE resource = OLD.resource AND state = 'queued')"""
+PROMOTION_TRIGGERS = {
+    "pass_released_custody": f"""CREATE TRIGGER IF NOT EXISTS pass_released_custody AFTER UPDATE OF state ON custody
+    WHEN OLD.state = 'held' AND NEW.state = 'released' BEGIN {PROMOTE.format(clock=CLOCK)}; END""",
+    "pass_dropped_custody": f"""CREATE TRIGGER IF NOT EXISTS pass_dropped_custody AFTER DELETE ON custody
+    WHEN OLD.state = 'held' BEGIN {PROMOTE.format(clock=EXIT_CLOCK)}; END""",
+}
 
 CUSTODY_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS custody (
@@ -21,11 +31,8 @@ CUSTODY_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS custody_handoffs (
         dispatch TEXT PRIMARY KEY, terminal TEXT NOT NULL, host TEXT NOT NULL
     )""",
-    "DROP TRIGGER IF EXISTS pass_released_custody",
-    f"""CREATE TRIGGER IF NOT EXISTS pass_custody_at_release AFTER UPDATE OF state ON custody
-    WHEN OLD.state = 'held' AND NEW.state = 'released' BEGIN {PROMOTE.format(since="NEW.since")}; END""",
-    f"""CREATE TRIGGER IF NOT EXISTS pass_dropped_custody AFTER DELETE ON custody
-    WHEN OLD.state = 'held' BEGIN {PROMOTE.format(since=NOW)}; END""",
+    "CREATE TABLE IF NOT EXISTS custody_promotion_clock (at REAL NOT NULL)",
+    *PROMOTION_TRIGGERS.values(),
     """CREATE TRIGGER IF NOT EXISTS delete_coder_custody AFTER DELETE ON leases
     WHEN OLD.role = 'coder'
     BEGIN DELETE FROM custody WHERE issue = OLD.issue; END""",
@@ -63,16 +70,7 @@ CUSTODY_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS custody_warnings (
         seq INTEGER PRIMARY KEY
     )""",
-    """CREATE TABLE IF NOT EXISTS custody_ended (
-        seq INTEGER PRIMARY KEY,
-        resource TEXT NOT NULL,
-        issue INTEGER NOT NULL,
-        since REAL NOT NULL,
-        ended REAL NOT NULL
-    )""",
-    """CREATE TABLE IF NOT EXISTS custody_raised (
-        seq INTEGER PRIMARY KEY
-    )""",
+    *custody_expiry.SCHEMA,
     """CREATE TRIGGER IF NOT EXISTS retire_custody_notice AFTER UPDATE OF state ON custody
     WHEN OLD.state = 'held' AND NEW.state != 'held'
     BEGIN
@@ -84,12 +82,17 @@ CUSTODY_SCHEMA = (
         DELETE FROM custody_warnings WHERE seq = OLD.seq;
         DELETE FROM custody_grants WHERE seq = OLD.seq;
     END""",
-    """CREATE TRIGGER IF NOT EXISTS retire_custody_raised AFTER DELETE ON custody
-    BEGIN DELETE FROM custody_raised WHERE seq = OLD.seq; END""",
 )
 
 
 def migrate_custody(connection):
+    connection.execute("DROP TRIGGER IF EXISTS pass_custody_at_release")
+    for name, sql in PROMOTION_TRIGGERS.items():
+        current = connection.execute("SELECT sql FROM sqlite_master WHERE name = ?", (name,)).fetchone()
+        if "custody_promotion_clock" not in current["sql"]:
+            connection.execute(f"DROP TRIGGER {name}")
+            connection.execute(sql)
+    custody_expiry.migrate(connection)
     columns = {row["name"] for row in connection.execute("PRAGMA table_info(custody)")}
     if "opened" in columns:
         connection.execute(
@@ -194,10 +197,11 @@ def drop_exited(store, issue, session):
     with store._transaction(immediate=True):
         db = store._connection
         db.execute("DELETE FROM custody_handoffs WHERE dispatch = ? AND terminal = ? AND host = ?", identity)
-        db.execute(
-            "DELETE FROM custody WHERE issue = ? AND dispatch = ? AND EXISTS ("
-            "SELECT 1 FROM worker_exits WHERE dispatch = custody.dispatch AND terminal = ? AND host = ? "
-            "AND exited_at IS NOT NULL)", (issue, *identity))
+        with _promotion_at(db, store._clock()):
+            db.execute(
+                "DELETE FROM custody WHERE issue = ? AND dispatch = ? AND EXISTS ("
+                "SELECT 1 FROM worker_exits WHERE dispatch = custody.dispatch AND terminal = ? AND host = ? "
+                "AND exited_at IS NOT NULL)", (issue, *identity))
 
 
 def budget_minutes(entry):
@@ -219,11 +223,6 @@ def figures(since, now, budget):
 def holds(store):
     return [dict(row) for row in store._connection.execute(
         "SELECT seq, resource, issue, dispatch, since FROM custody WHERE state = 'held' ORDER BY resource")]
-
-
-def ended(store):
-    return [dict(row) for row in store._connection.execute(
-        "SELECT seq, resource, issue, since, ended FROM custody_ended ORDER BY seq")]
 
 
 def listing(store, resource):
@@ -288,17 +287,6 @@ def mark_warned(store, seq):
         return True
 
 
-def note_raised(store, seqs):
-    if not seqs:
-        return
-    with store._transaction(immediate=True):
-        store._connection.executemany(
-            "INSERT OR IGNORE INTO custody_raised SELECT seq FROM custody WHERE seq = ? AND state = 'held'",
-            [(seq,) for seq in seqs])
-        # Release may have recorded the hold after the loop read it.
-        store._connection.executemany("DELETE FROM custody_ended WHERE seq = ?", [(seq,) for seq in seqs])
-
-
 def _release(store, resource, issue):
     row = store._connection.execute(
         "SELECT seq, state, since FROM custody WHERE resource = ? AND issue = ?", (resource, issue)).fetchone()
@@ -307,12 +295,18 @@ def _release(store, resource, issue):
     if row["state"] == "released":
         return
     now = store._clock()
-    reported = store._connection.execute("DELETE FROM custody_raised WHERE seq = ?", (row["seq"],))
-    if not reported.rowcount:
-        store._connection.execute(
-            "INSERT OR IGNORE INTO custody_ended (seq, resource, issue, since, ended) VALUES (?, ?, ?, ?, ?)",
-            (row["seq"], resource, issue, row["since"], now))
-    store._connection.execute("UPDATE custody SET state = 'released', since = ? WHERE seq = ?", (now, row["seq"]))
+    custody_expiry.release(store, row["seq"], resource, issue, row["since"], now)
+    with _promotion_at(store._connection, now):
+        store._connection.execute("UPDATE custody SET state = 'released' WHERE seq = ?", (row["seq"],))
+
+
+@contextmanager
+def _promotion_at(db, now):
+    db.execute("INSERT INTO custody_promotion_clock VALUES (?)", (now,))
+    try:
+        yield
+    finally:
+        db.execute("DELETE FROM custody_promotion_clock")
 
 
 def _state(db, resource, issue):

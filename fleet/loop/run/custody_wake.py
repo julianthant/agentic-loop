@@ -181,11 +181,14 @@ def _mail(loop, project, row, session):
     with open_project(project.database, clock=loop.clock) as store:
         if not custody.grant_pending(store, row["seq"], issue, session):
             return
-    minutes = custody.budget_minutes(_entry(project, resource))
+    entry = _entry(project, resource)
+    minutes = custody.budget_minutes(entry)
+    started = (f"Run fleet custody started {resource} when measurement begins. "
+               if entry.get("quiet_start") is True else "")
     loop.orcas[session.host].send_mail(
         to=session.terminal, kind="handoff", subject=f"#{issue} now holds {resource}",
         body=f"You are next for {resource} for {minutes:g} minutes. Run fleet custody take {resource} and use the "
-             f"resource only when it reports granted. Run fleet custody release {resource} when done.",
+             f"resource only when it reports granted. {started}Run fleet custody release {resource} when done.",
         request=f"fleet:custody:{project.repository}:{resource}:{row['seq']}:" + ":".join(session.worker_identity))
     with open_project(project.database, clock=loop.clock) as store:
         custody.told(store, row["seq"], issue, session)

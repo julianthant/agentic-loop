@@ -177,6 +177,7 @@ The loop retires a reviewer only after Orca confirms it stopped and no saved
 answer to its questions is waiting for delivery. The loop reuses the saved exit
 confirmation across restarts and when the reviewer's host is unavailable.
 Settlement failures appear in the loop's actions and are retried with backoff.
+The loop log includes the exception class and any allowlisted error message on the failed action line.
 A live reviewer gets the answer first. The loop replaces a dead reviewer with
 such an answer, or a dead reviewer before its verdict, in place on the same head
 so the replacement can receive the answer. A `Needs you` hold linked to the

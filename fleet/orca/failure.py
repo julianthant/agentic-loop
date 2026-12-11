@@ -59,7 +59,7 @@ def clean_failed_start(orca, error, *, codex):
         raise failure from error
 
 
-def worker_start_receipt(orca, agent, command):
+def worker_start_receipt(orca, agent, command, *, before_retry=None):
     codex = agent == "codex"
     timeout = orca.timeout
     if codex:
@@ -81,6 +81,8 @@ def worker_start_receipt(orca, agent, command):
                 retry = discovery_retry(command[request_index])
                 command = (*command[:request_index], retry, *command[request_index + 1:])
                 time.sleep(2)
+                if before_retry is not None:
+                    before_retry(retry)
     except OrcaError as error:
         if evidence:
             error.provider_diagnostic, error.observed_at = evidence[0]

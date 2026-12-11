@@ -20,7 +20,6 @@ from fleet.loop.run.custody import (note_brief, note_worker_refusal, quiet_hosts
                                     worker_start_key)
 from fleet.loop.run.harness import MANAGED_LEASE_ROUTES, account_key, switch_reason as switch_reason
 from fleet.loop.run.questions import cancel_replacement
-from fleet.loop.run.worktree import NewWorktree
 from fleet.orca.adapter import OrcaError
 from fleet.orca.launch import launch_operation, launched
 from fleet.orca.worker_environment import lease_environment, publish_environment
@@ -164,6 +163,8 @@ def _launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, ti
 
 def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title, request, attempt, excluded_models,
                    prepare=None, occupant=None, restart=False, workspace=None, before_reserve=None):
+    from fleet.loop.run.dispatch import admit_coder_issue
+
     issued = worker_request(accounts, request)
     key = worker_start_key(issued)
     saved = accounts.check_state(key)["result"]
@@ -196,6 +197,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
               **({"same_model_fallback": True} if seat.same_model_fallback else {}),
               **({"receipt": seat.receipt} if seat.receipt else {})}
 
+    admit_issue = partial(admit_coder_issue, before_reserve, orca, accounts, request, issued)
     reserved_here, fresh, base = False, False, None
 
     def reserve():
@@ -237,9 +239,9 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
                 record = record | {"created_worktree": workspace.created}
             accounts.record_check(key, record | {"base": base, "prepare_base": False,
                                                  "checked_at": max(time(), nextafter(record["checked_at"], inf))})
-        fresh = prior is None
         if before_reserve is not None and prepare is not None:
-            before_reserve()
+            admit_issue(safe_to_retire=bool(record.get("prepare_base")))
+        fresh = prior is None
         if workspace:
             return worktree, prompt(worktree) if callable(prompt) else prompt
 
@@ -253,6 +255,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
             account=account, run=run, brief=prompt, title=f"{title} · {model}", request=issued, before_start=reserve,
             reselect=attempt > 0, goal_first=goal_first, operation=operation,
             launch_host=(saved or {}).get("execution_host"), note_host=note_host,
+            before_retry=(lambda retry: admit_issue(safe_to_retire=fresh, retry=retry))
+            if before_reserve is not None and prepare is not None else None,
         )
     except OrcaError as error:
         error.fleet_issued = issued
@@ -287,6 +291,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
 def start_worker(orca, accounts, project, info, seat, action, key, *, run, machine, tracking_url=None,
                  answers=(), fenced=lambda: True, round_state=None, replacement_locked=False, resumed=False,
                  before_reserve=None):
+    from fleet.loop.run.dispatch import NewWorktree
+
     ensure = partial(orca.ensure_worktree, repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
     workspace = (NewWorktree(ensure, project.database, info.issue, seat.host)
                  if action.kind == "start" else None)

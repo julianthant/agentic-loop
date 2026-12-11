@@ -1,8 +1,11 @@
+from contextlib import suppress
+from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 
 from fleet.loop.decide import Action
 from fleet.loop.run import actions, gate_round, reviews, rounds, tells
-from fleet.loop.run.custody import quiet_hosts
+from fleet.loop.run.custody import note_worker_refusal, quiet_hosts, start_status
 from fleet.loop.run.harness import interrupt, restart_unless_live
 from fleet.loop.run.inputs import unknown_tier
 from fleet.loop.run.restart import restart
@@ -10,6 +13,28 @@ from fleet.loop.run.seating import coders, dispatch_seat
 from fleet.loop.run.switch import switch_seats
 from fleet.orca import OrcaError
 from fleet.store import Lease, LeaseSession, open_project
+
+
+@dataclass
+class NewWorktree:
+    create: object
+    database: Path
+    issue: int
+    host: str
+    path: str | None = None
+    created: str | None = None
+
+    def resolve(self):
+        if self.path is None:
+            self.path = self.create(on_create=self.record_created, on_receipt=self.note_receipt)
+        return self.path
+
+    def record_created(self, path):
+        self.created = path
+
+    def note_receipt(self, path, branch, head):
+        with open_project(self.database) as store:
+            store.own_worktree(self.issue, self.host, path, branch, head)
 
 
 def conflict_dispatches(loop, project, pending, infos, seats, accounts, now, parked):
@@ -48,6 +73,18 @@ def defer_for_custody(work):
         return work()
     except actions.HostQuiet as error:
         return f"waiting: {error}"
+
+
+def admit_coder_issue(check, orca, accounts, request, issued, *, safe_to_retire, retry=None):
+    try:
+        check()
+    except actions.HostQuiet:
+        if retry is not None and not safe_to_retire:
+            with suppress(OrcaError, OSError):
+                safe_to_retire = start_status(orca, retry).get("state") == "absent"
+        if safe_to_retire:
+            note_worker_refusal(accounts, request, issued)
+        raise
 
 
 def dispatch_action(loop, project, action, info, lease, seats, accounts, now, record, round_state=None, parked=None):

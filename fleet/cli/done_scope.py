@@ -1,14 +1,13 @@
 import sys
 from pathlib import Path
 
-from fleet.cli.track import api
 from fleet.config.project import load_project
 from fleet.github.checkout import git
 from fleet.github.tickets import owned_pathspecs
 
 
-def scope_problem(project, ticket, worktree, args):
-    owned = owned_pathspecs((api("issues", repo=args.repo, number=args.issue).get("data") or {}).get("body"))
+def scope_problem(project, ticket, worktree, args, issue):
+    owned = owned_pathspecs(issue.get("body"))
     config = load_project(Path(project))
     tickets = config.get("tickets", {})
     listed = tickets.get("name_in_pr_body", [])

@@ -82,6 +82,9 @@ off the loop host. Write a Grok route as `grok/grok-4.7/xhigh`. In `[accounts.gr
   The session ends its turn and Orca wakes it with the answer and a reminder to `fleet track`.
   Local asks register in the project store and remote asks through the tracking lease API, both before sending.
   An ended session's answer stays saved until a restart includes it or the successor receives it.
+  Each loop check forwards Run mail to the registered orchestrator, including during a terminal disconnect.
+  Failed forwards stay in `/api/decisions` with their original message ID and retry on later checks.
+  If Orca confirms the registered terminal is gone, pending mail waits for the next registration.
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project
   checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
   starts the successor in the ticket's worktree on a free route of the lease's tier and moves the
@@ -271,6 +274,7 @@ selection. A mismatch refuses the start. Fleet records the seat before sending t
 so a retry uses the account and route of the original attempt. Starts, restarts, reviewers and
 ticket handoffs share this custody path.
 Set `orca_id` on a machine account when its config key differs from Orca's account ID.
+Every Codex session needs the `codex` command on the loop host's `PATH` to be a wrapper that passes `--dangerously-bypass-hook-trust`, so a plugin hook the operator re-trusted never stops a worker at "Hooks need review". Fleet does not create or edit the wrapper. Before each local Codex start, Fleet resolves `codex` and reads that file. If it is missing or lacks the flag, as after a Codex update replaces the wrapper, the start is refused with a named error, the seat stays held, and the orchestrator decides.
 Fleet verifies managed accounts before opening a worker's lease. It reads Claude's running
 profile and uses Orca's launch receipt or a post-launch account read for other agents.
 When Orca lists no accounts for an agent configured with `orca_id = "system"`, Fleet launches with no selection change and records the system account.
@@ -292,23 +296,18 @@ name. For example, project `[hosts.build]` and account `hosts = ["build"]` use t
 environment = "Paired Build"
 ```
 
-The local key comes from `accounts.local_host` and defaults to `local`. Fleet refuses to start
-the loop or run ticket controls when a project names an unconfigured host. The paired server
-needs a registered checkout and a shell with `python3` and `orca` on its PATH. Fleet runs account
-commands in short-lived paired terminals and verifies their receipts. To use noninteractive SSH
-for a host's account commands, explicitly set `ssh_alias` on its machine entry.
-`worker-start --on` uses the paired environment and keeps the worker in the coordinator's Run.
-Each ping checks both the runtime and the account route. A claimed start or restart waits for an
-unreachable host to recover. Each loop check and each seat choice reads Orca's account usage once, just in time.
+The local key defaults to `local` and is set by `accounts.local_host`. Fleet refuses loop and ticket commands for projects with unconfigured hosts. The paired server needs a registered checkout and `python3` and `orca` on its PATH. Fleet runs account commands in short-lived paired terminals and verifies receipts. Set the host's `ssh_alias` to use noninteractive SSH for account commands.
+`worker-start --on` uses the paired environment and keeps the worker in the coordinator's Run. Pings check the runtime and account route. Claimed starts and restarts wait for unreachable hosts to recover. Each loop check and seat choice reads Orca's account usage once, just in time.
 
-Remote workers keep progress in their ticket worktree. Their `fleet lease update` posts to
-`/api/leases` using the dispatch and terminal from that session. Set `FLEET_API_TOKEN` and a
-reachable `FLEET_API_URL` in the remote worker environment. The brief uses a non-loopback
-`fleet loop --tracking` URL as a fallback when the worker has no URL set.
+Remote workers keep progress in their ticket worktree. Their `fleet lease update` posts the session's dispatch and terminal to `/api/leases`. Set `FLEET_API_TOKEN` and a reachable `FLEET_API_URL` in the remote worker environment. If the worker has no URL set, the brief uses a non-loopback `fleet loop --tracking` URL.
+
+## Landing gates
+
+A ticket with `Gate:` other than `none` proves its gate once, on the head the loop is about to land. The loop merges development first, waits for green task CI and the carried PUSH on that merged head, then starts one gate round on that exact head. The round hands back with `fleet done --pushed <head>` on that same head and no new commit, and it is not a CI or landing round. The loop merges no development into the ticket while the round runs, or after it until a trusted `Ruling:` clears the gate; a cleared head lands even if the base moved. If no ruling arrives within `loop.gate_hold_minutes` (default 120) of the handback, the hold ends and the next merge makes a new head that is gated again.
 
 ## Seat choice
 
-`fleet.accounts.pick.pick_from_stores` reads accounts and project leases. An agent's weighted load sums its live sessions: a `hard` or `top` coder weighs 2, every other coder, reviewer and advisor 1. Orchestrator and planner sessions hold no lease, so `split.unleased` names the ones that run and each weighs 2 against its `roles` agent. A `hard` coder takes a Claude route while one has a free seat, and otherwise the first free route. Any other coder goes to the free agent with the lowest load, with tier order breaking ties. The optional `[split]` table overrides the defaults: `hard = 2`, `top = 2`, `normal = 1`, `reviewer = 1`, `advisor = 1`, `orchestrator = 2`, `planner = 2` and `unleased = ["orchestrator"]`. `limits.<account>.fill_weekly_by = "2026-12-10"` fills an account first. It takes every coder it has a free seat for, in every tier, while its weekly use is behind a straight line from the start of the weekly window to 100% at the end of that date (UTC) or at the window's reset, whichever comes first, and it is under its `one_session` thresholds. Otherwise the weighted split applies. Manual `fleet start` and `fleet restart` count live sessions across every registered project, leaving out the lease a restart replaces. Every cap, usage threshold, quota hold and stale-reading refusal still decides which routes are eligible, and the loop ranks no seat on a host it knows is down. A started loop start or restart shows each agent's weighted load as its pick saw it, then the fill pace that chose the seat, as in `started; coders codex 2, claude 4; filling claude weekly 29% of 58% pace`. The loop log keeps only `started` for a receipt with a fill pace. Reviewers first try the tier's free routes with the author model excluded, then retry with that model eligible. Advisors take the first free tier route excluding the author's model. `coder_sessions` keeps each coder's route and starting HEAD in insertion order. Fleet captures HEAD in the first reservation for the exact Orca launch attempt and reuses it on replay. A same-host restart or relayed handoff captures the base after confirming the incumbent stopped. An inline handoff, promotion, or unconfirmed stop records an unknown base. A successful `fleet reroute` counts once the new session starts.
+`fleet.accounts.pick.pick_from_stores` reads accounts and project leases. An agent's weighted load sums its live sessions: a `hard` or `top` coder weighs 2, every other coder, reviewer and advisor 1. Orchestrator and planner sessions hold no lease, so `split.unleased` names the ones that run and each weighs 2 against its `roles` agent. Coders go to the free agent with the lowest weighted load, with tier order breaking ties. The optional `[split]` table overrides the defaults: `hard = 2`, `top = 2`, `normal = 1`, `reviewer = 1`, `advisor = 1`, `orchestrator = 2`, `planner = 2` and `unleased = ["orchestrator"]`. `limits.<account>.fill_weekly_by = "2026-12-10"` fills an account first. It takes every coder it has a free seat for, in every tier, while its weekly use is behind a straight line from the start of the weekly window to 100% at the end of that date (UTC) or at the window's reset, whichever comes first, and it is under its `one_session` thresholds. Otherwise the weighted split applies. Manual `fleet start` and `fleet restart` count live sessions across every registered project, leaving out the lease a restart replaces. Every cap, usage threshold, quota hold and stale-reading refusal still decides which routes are eligible, and the loop ranks no seat on a host it knows is down. A started loop start or restart shows each agent's weighted load as its pick saw it, then the fill pace that chose the seat, as in `started; coders codex 2, claude 4; filling claude weekly 29% of 58% pace`. The loop log keeps only `started` for a receipt with a fill pace. Reviewers first try the tier's free routes with the author model excluded, then retry with that model eligible. Advisors take the first free tier route excluding the author's model. `coder_sessions` keeps each coder's route and starting HEAD in insertion order. Fleet captures HEAD in the first reservation for the exact Orca launch attempt and reuses it on replay. A same-host restart or relayed handoff captures the base after confirming the incumbent stopped. An inline handoff, promotion, or unconfirmed stop records an unknown base. A successful `fleet reroute` counts once the new session starts.
 
 `fleet review` uses Git ancestry to find the last session whose starting HEAD lacks the reviewed commit. It waits if a base is missing, Git cannot compare a base, the oldest base already contains the commit, or a later base lacks a commit that an earlier one contains. Coder sessions survive lease release. The loop removes them after confirming the issue closed and its leases ended. Tracking exposes the history as `coder_sessions`. Older trackers lack this history, so review waits before launching. UI tickets clear on green task CI before the authorship check.
 
@@ -359,11 +358,11 @@ before the progress file. If no seat is free, the loop records `waiting:` and re
 The loop check lists accounts over the threshold and records a `move` per handoff prompt or idle
 restart, and a `last call` for a kept session at 98%.
 
-A provider sign-in or billing refusal on the session's screen or during its launch holds its account
-with the reason `sign-in required`. Fleet retries the ticket on another available account. A successful
-usage reading whose observation is newer than the hold clears it.
-For a sign-in failure during launch, the successful reading must be observed after a
-30-minute cooldown.
+A provider sign-in or billing refusal on the session's screen or during its launch holds its account with the reason `sign-in required`. Fleet retries the ticket on another available account.
+A successful usage reading whose observation is newer than the hold clears it. For a sign-in failure during launch, the successful reading must be observed after a 30-minute cooldown.
+
+A coder on a `claude/` or `codex/` route with no first turn after `FLEET_FIRST_TURN_SECONDS` (default 600) of loop observation is stuck if the screen ends in that agent's startup dialog, including its menu choices.
+The loop holds the account as `blocked at startup prompt` for 12 hours and quotes the matched dialog in the `blocked` decision. It moves the ticket to another agent's route, using another project host when the current host has no eligible seat. While all alternates are busy, the lease and coding round stay and later account readings leave the startup retry in place. The hold is written once per failed launch. The prompt stays unanswered for the operator to dismiss by hand in that CLI.
 
 ## Page
 

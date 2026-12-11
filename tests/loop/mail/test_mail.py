@@ -313,16 +313,22 @@ class MailTest(TestCase):
         self.assertEqual(self.store.list_decisions(), [])
         self.assertEqual(self.answers, [("m1", "ctx_worker", "Yes")] * 2)
 
-    def test_a_stale_registered_handle_keeps_the_item_and_logs_its_wait_once(self):
+    def test_a_stale_send_retries_the_same_request_and_keeps_the_question_visible(self):
+        self.orca.fail_next("send_mail", code="terminal_handle_stale")
         self.orca.fail_next("send_mail", code="terminal_handle_stale")
         self.check(message("m1", "question"))
         self.check()
-        self.assertIsNone(self.store.list_decisions()[0].forward_id)
-        self.assertEqual([send["to"] for send in self.calls("send_mail")], ["term_orchestrator"])
-        self.assertEqual(len([line for line in self.logs if "m1" in line and "no orchestrator registered" in line]), 1)
+        [decision] = self.store.list_decisions()
+        self.assertEqual(decision.message_id, "m1")
+        self.assertIsNone(decision.forward_id)
+        first, retry = self.calls("send_mail")
+        self.assertEqual(first["to"], "term_orchestrator")
+        self.assertEqual(retry["request"], first["request"])
+        self.assertTrue(any("mail m1:" in line and "send_mail failed" in line for line in self.logs))
         register(AccountsStore(self.store.path), "term_new")
         self.check()
-        self.assertEqual([send["to"] for send in self.calls("send_mail")], ["term_orchestrator", "term_new"])
+        self.assertEqual([send["to"] for send in self.calls("send_mail")],
+                         ["term_orchestrator", "term_orchestrator", "term_new"])
         self.assertIsNotNone(self.store.list_decisions()[0].forward_id)
 
     def test_a_malformed_message_does_not_lose_the_rest_of_its_batch(self):

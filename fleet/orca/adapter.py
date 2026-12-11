@@ -8,6 +8,7 @@ from time import monotonic, sleep
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fleet.orca.advisor import mail_message, service_environment
+from fleet.orca.codex_wrapper import require_codex_wrapper
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
 from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_settled, worker_start_receipt
 from fleet.orca.launch import launch_agent, launched
@@ -196,6 +197,8 @@ class Orca:
             raise OrcaError("a worker start needs a bound Fleet Run")
         if not account:
             raise OrcaError("a worker start needs an account on this Orca host")
+        if agent == "codex" and self.environment in (None, "local") and not self.ssh_alias:
+            require_codex_wrapper()
         target = self.environment if self.environment not in (None, "local") else None
         lock_name = f"account-launch-{retry_id(target)}" if target else "account-launch"
         def start(path, prompt):
@@ -340,6 +343,9 @@ class Orca:
 
     def terminal_alive(self, terminal):
         return not worker_settled(self, None, terminal=terminal)
+
+    def show_terminal(self, terminal, *, timeout):
+        return self.call("terminal", "show", "--terminal", terminal, timeout=timeout)
 
     def ping(self, timeout=None):
         remote = self.environment not in (None, "local")

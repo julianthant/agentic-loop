@@ -7,9 +7,11 @@ from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.run import actions
 from fleet.loop.run.custody import restart_request_key
 from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.release import stop_blocked_worker
 from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import seatable
 from fleet.store import Lease, LeaseSession, lease_activity, open_project
+from fleet.store.accounts import BLOCKED_AT_PROMPT
 from fleet.store.parked import WAKING_STAGE
 
 LAST_CALL_IDLE_SECONDS = 5 * 60
@@ -78,14 +80,16 @@ def switch_limited(loop, project, rows, leases, seats, accounts, now, *, last_ca
         life = lease_activity(lease.harness, now)
         reason = actions.switch_reason(loop.orcas[session.host], loop.accounts, lease, account, now, clock=loop.clock,
                                        dead=lease.exited or life == "dead"
-                                       or (life is None and now - lease.updated_at >= DEAD_AGE))
+                                       or (life is None and now - lease.updated_at >= DEAD_AGE),
+                                       terminated=lease.exited or life == "dead",
+                                       recheck=partial(_startup_candidate, project, loop.accounts))
         saved = actions.saved_seat(loop.accounts, previous.request) if previous else None
         kind = "switch"
         sent_at = loop._last_calls.get(session.dispatch)
-        if saved:
+        if saved and reason != BLOCKED_AT_PROMPT:
             kind = previous.kind
             reason = previous.reason if kind == "move" else reason or previous.reason
-        elif (session.dispatch in last_calls and life == "idle" and sent_at is not None
+        elif (reason != BLOCKED_AT_PROMPT and session.dispatch in last_calls and life == "idle" and sent_at is not None
               and now - max(sent_at, lease.harness["turn"]["at"]) >= LAST_CALL_IDLE_SECONDS):
             with open_project(project.database) as store:
                 state = store.ticket_round(project.repository, lease.issue)
@@ -97,6 +101,14 @@ def switch_limited(loop, project, rows, leases, seats, accounts, now, *, last_ca
         else:
             loop._switches.pop(slot, None)
     return records
+
+
+def _startup_candidate(project, accounts, lease):
+    action = Action("restart", lease.issue, "coder", lease.restarts + 1, lease.session.tier)
+    if actions.saved_seat(accounts, restart_request_key(accounts, project, action, lease)):
+        return None
+    with open_project(project.database) as store:
+        return next((row for row in store.list_leases() if (row.issue, row.role) == (lease.issue, lease.role)), None)
 
 
 def _record(project, lease, kind):
@@ -113,15 +125,35 @@ def _queue(loop, project, lease, info, reason, seats, accounts, now, kind):
         return record | {"state": "queued"}
     request = restart_request_key(loop.accounts, project, action, lease)
     seat = actions.saved_seat(loop.accounts, request)
+    blocked = reason == BLOCKED_AT_PROMPT
+    current = actions.account_key(session)
+    if blocked and seat and actions.account_key(seat).agent == current.agent:
+        return record | {"state": f"waiting: {reason}; a replacement is already reserved on {current.agent}"}
     if seat is None:
         others = [other for other in switch_seats(loop, seats) if other is not lease]
-        free = [a for a in seatable(accounts, loop.machine)
-                if a.key.host == session.host and (kind != "move" or a.key != actions.account_key(session))]
-        pick = pick_seat(session.tier, info.kind, "coder", loop.machine["tiers"], free, others, now=now,
+        down = loop._down()
+
+        def eligible(a):
+            if not blocked:
+                return a.key.host == session.host and (kind != "move" or a.key != current)
+            return (a.key.host in project.hosts and a.key.host in loop.orcas and a.key.host not in down
+                    and a.key.agent != current.agent)
+
+        free = [a for a in seatable(accounts, loop.machine) if eligible(a)]
+        choose = partial(pick_seat, session.tier, info.kind, "coder", loop.machine["tiers"], free, others, now=now,
                          limits=loop.machine["limits"], split=loop.machine.get("split"))
+        pick = choose(host=session.host)
+        if blocked and pick.route is None:
+            pick = choose()
         if pick.route is None:
+            if blocked and not lease.exited:
+                def stop():
+                    return loop._admit(project, lease, partial(stop_blocked_worker, loop, project),
+                                       recovery=True, carry_answers=False)
+
+                loop.jobs.submit(key, stop, report=record | {"kind": "startup stop"})
             return record | {"state": f"waiting: {reason}; " + "; ".join(pick.wait_reasons)}
-        seat = actions.Seat(session.host, pick.account.account, pick.route, session.tier)
+        seat = actions.Seat(pick.account.host, pick.account.account, pick.route, session.tier)
     if seat.host in loop._down() or seat.host not in loop.orcas or seat.host not in project.hosts:
         return record | {"state": "waiting: host down"}
     switch = Switch(lease, key, request, seat, reason, now, kind)
@@ -146,6 +178,8 @@ def _switch(loop, project, info, action, switch, record, now):
             cleanup(f"{type(error).__name__}: {error}")
 
     def move(current):
+        if reason == BLOCKED_AT_PROMPT and (outcome := stop_blocked_worker(loop, project, current)):
+            return outcome
         return restart(loop.orcas[seat.host], loop.orcas[old.host], loop.accounts, project, info, seat,
                        action, current, run=loop.run_id, machine=loop.machine,
                        log=("switched_account", f"from {old.account}: {reason}"),
@@ -163,7 +197,7 @@ def _switch(loop, project, info, action, switch, record, now):
         cleanup(f"{type(error).__name__}: {error}")
     else:
         if switch.successor is None:
-            if switch.kind == "move" and outcome.startswith("skipped: "):
+            if (switch.kind == "move" or reason == BLOCKED_AT_PROMPT) and outcome.startswith(("skipped: ", "failed: ")):
                 return outcome
             return f"failed: {outcome.removeprefix('skipped: ')}"
     return None

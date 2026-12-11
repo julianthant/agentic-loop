@@ -1,3 +1,4 @@
+import re
 import tomllib
 from pathlib import Path, PureWindowsPath
 
@@ -16,8 +17,15 @@ REQUIRED = {
 }
 
 
+PATHSPEC = re.compile(r"[\w+.*?/\[\]-]+")
+
+
 class ConfigError(ValueError):
     pass
+
+
+def is_pathspec(entry):
+    return bool(PATHSPEC.fullmatch(entry)) and not entry.startswith("/") and ".." not in entry.split("/")
 
 
 def read_toml(path):
@@ -55,6 +63,11 @@ def load_project(root, *, known_hosts=None):
         for name in allowed
     ):
         raise ConfigError(f"{path}: 'landing_allow_paths' must list repository-relative file paths")
+    tickets = config.get("tickets", {})
+    for key in ("always_allowed", "name_in_pr_body"):
+        entries = tickets.get(key, []) if isinstance(tickets, dict) else None
+        if not isinstance(entries, list) or not all(isinstance(entry, str) and is_pathspec(entry) for entry in entries):
+            raise ConfigError(f"{path}: 'tickets.{key}' must list repository-relative pathspecs")
     custody = config.get("custody", {})
     if not isinstance(custody, dict):
         raise ConfigError(f"{path}: 'custody' must be a table")

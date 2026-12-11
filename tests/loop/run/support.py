@@ -113,6 +113,10 @@ class LoopCase(unittest.TestCase):
         self.dir = Path(directory.name)
         self.project = Project(REPO, self.dir, self.dir / "project.sqlite3", "main",
                                {host: f"/checkouts/{host}" for host in self.hosts})
+        hosts = "".join(f'[hosts.{host}]\ncheckout = "/checkouts/{host}"\n' for host in self.hosts)
+        (self.dir / "fleet.toml").write_text(
+            f'repository = "{REPO}"\nboard = 1\nbase_branch = "main"\ntask_ci_workflow = "ci.yml"\n'
+            f'release_workflow = "ci.yml"\nstaging_branch = "staging"\nproduction_branch = "production"\n{hosts}')
         self.accounts = AccountsStore(self.dir / "accounts.sqlite3")
         tracking = Tracking({REPO: TrackedProject(self.project.database)}, None, accounts_database=self.accounts.path)
         tracking.register_projects()

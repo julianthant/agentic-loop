@@ -11,17 +11,21 @@ milestones use numeric keys. Each milestone also carries `tickets` (`open` and `
 request samples include all open records and up to 100 recently updated records. Workflow runs
 include the newest 100 repository runs and up to 100 runs of the configured release workflow
 on each configured release branch. Issue details are keyed by issue number and contain card
-fields from the configured board, the parent, sub-issues and blockers. When GraphQL fails, the
+fields from the configured board, the parent, sub-issues and blockers. When a detail read fails, the
 detail sample keeps results that match the latest REST rows and reports the incomplete read.
 A sample stays stale until its first good read and becomes stale again at 30 seconds.
 
 `status()` reports each project's next poll attempt, rolling hourly counted calls, REST 304s,
-GraphQL points, GitHub's observed remaining quota and reset, and any shared cooldown. The
+GraphQL points, GitHub's observed remaining quota and reset, and any shared cooldown. Each
+budget's `points_last_hour_by_source` attributes the rolling-hour total to the read that spent it.
+REST 304s spend zero points. The
 standard interval is three seconds. It widens to twelve seconds when either budget falls below
 the floor and returns to three seconds after recovery. The poller stops sending requests for a
 depleted budget or during a shared cooldown. Each authenticated REST 304 refreshes its cached
-page without using primary quota. GraphQL work starts only for rows newly seen or changed in
-REST, including unfinished reads of those rows.
+page without using primary quota. Scheduled issue-detail GraphQL reads use the issue's
+`updated_at` and node ID to detect changes and also run for unresolved queries and card
+invalidations. Sub-issues and blockers use conditional REST pages. A REST link failure can retry
+without repeating a successful GraphQL detail read.
 
 Conditional requests still add request traffic. Several active projects on one token can
 trigger GitHub's secondary rate limit even when most REST responses are 304s. The poller honors

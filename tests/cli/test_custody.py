@@ -77,11 +77,31 @@ class CustodyBudgetCommandTest(TestCase):
         with open_project(self.database) as store:
             store.open_lease(7, "coder", repository="team/project", stage="Coding", session=session)
 
-    def take(self):
+    def take(self, action="take"):
         output, error = io.StringIO(), io.StringIO()
         with patch.dict(os.environ, self.env, clear=True), redirect_stdout(output), redirect_stderr(error):
-            code = main(["custody", "take", "window"])
+            code = main(["custody", action, "window"])
         return code, output.getvalue(), error.getvalue()
+
+    def test_started_requires_a_current_grant_and_is_safe_to_repeat(self):
+        code, _, error = self.take("started")
+        self.assertEqual(code, 1)
+        self.assertIn("does not hold", error)
+        self.assertEqual(self.take()[0], 0)
+        with patch.dict(self.env, {"FLEET_DISPATCH_ID": "old-coder"}):
+            code, _, error = self.take("started")
+        self.assertEqual(code, 1)
+        self.assertIn("does not own the lease", error)
+        self.assertEqual(self.take("started"), (0, "window measurement started\n", ""))
+        self.assertEqual(self.take("started"), (0, "window measurement started\n", ""))
+
+    def test_quiet_grant_tells_the_holder_to_mark_measurement_start(self):
+        path = self.root / "fleet.toml"
+        path.write_text(path.read_text() + "quiet_start = true\n")
+        code, output, error = self.take()
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("Run fleet custody started window when measurement begins.", output)
+        self.assertIn("Run fleet custody release window when done.", output)
 
     def pin(self, seconds, issue=7):
         moment = 1_700_000_000.0
@@ -100,6 +120,7 @@ class CustodyBudgetCommandTest(TestCase):
         code, out, error = self.take()
         self.assertEqual((code, error), (0, ""))
         self.assertIn("60 minutes", out)
+        self.assertEqual(out, "window granted for 60 minutes. Run fleet custody release window when done.\n")
         self.pin(2 * 60 + 30)
         code, out, error = self.take()
         self.assertEqual((code, error), (0, ""))

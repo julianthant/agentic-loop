@@ -68,7 +68,10 @@ class Jobs:
         try:
             result = work()
         except Exception as error:
-            reason = f"{type(error).__name__}: {error}"
+            error_class = type(error).__name__
+            reason = f"{error_class}: {error}"
+            if report is not None:
+                report = {**report, "error_class": error_class}
             if report is None or retry:
                 with self._lock:
                     job = self._jobs[key]

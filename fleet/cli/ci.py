@@ -15,6 +15,10 @@ from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
 
 ISSUE_REF = re.compile(r"(?:[\w.-]+/[\w.-]+)?#[1-9][0-9]*", re.ASCII)
+SETUP_STEP = re.compile(
+    r"Set up job|Complete job|Install lint tool|Run npm ci|"
+    r"(?:Post )?Run actions/(?:checkout|setup-node|setup-python)@[\w./-]+"
+)
 
 
 def add_parser(verbs):
@@ -87,11 +91,16 @@ def rerun(args, owner, github):
                   row.get("head_branch") == info.branch and
                   (row.get("head_repository") or {}).get("full_name", "").casefold() == repo.casefold()),
                  key=lambda row: row["run_number"], default=None)
-    if (not latest or latest.get("status") != "completed" or latest.get("conclusion") not in RED
+    if (not latest or latest.get("status") != "completed" or latest.get("conclusion") not in RED | {"cancelled"}
             or latest.get("run_attempt") != 1):
         raise TrackingError(f"{commit} has no completed failed first attempt of {workflow}")
 
     run_id = latest["id"]
+    if latest["conclusion"] == "cancelled":
+        if not cancelled_before_checks(repo, run_id, commit):
+            raise TrackingError(f"run {run_id} was not cancelled before checks or its setup could not be verified")
+        if github.branch_head(repo, info.branch) != commit:
+            raise TrackingError(f"{commit} is not the pushed task head of #{number}")
     audit = github.comment(repo, number, f"{marker}\n\nRun: https://github.com/{repo}/actions/runs/{run_id}"
                            f"\n\nReason: {args.reason}")
     try:
@@ -99,3 +108,24 @@ def rerun(args, owner, github):
     except GitHubError as error:
         raise TrackingError(f"{error}. The rerun is reserved at {audit} and cannot be requested again through Fleet") from error
     return audit, run_id
+
+
+def cancelled_before_checks(repo, run_id, commit):
+    sample = api("jobs", repo=repo, number=run_id)
+    jobs = sample.get("data")
+    if sample.get("stale") or sample.get("error") or not isinstance(jobs, list):
+        return False
+    if any(not isinstance(job, dict) or job.get("run_id") != run_id or job.get("run_attempt") != 1
+           or job.get("head_sha") != commit or job.get("status") != "completed" for job in jobs):
+        return False
+    cancelled = [job.get("steps") for job in jobs if job.get("conclusion") == "cancelled"]
+    return bool(cancelled) and all(isinstance(steps, list) and steps and all(before_check(step) for step in steps)
+                                   for steps in cancelled)
+
+
+def before_check(step):
+    return isinstance(step, dict) and (
+        step.get("conclusion") == "skipped"
+        or (step.get("status") in ("pending", "queued") and not step.get("started_at") and not step.get("conclusion"))
+        or (isinstance(step.get("name"), str) and SETUP_STEP.fullmatch(step["name"]) is not None)
+    )

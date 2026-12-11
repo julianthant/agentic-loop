@@ -19,6 +19,7 @@ from fleet.loop.run.custody import (note_brief, note_worker_refusal, reject_acco
                                     retire_restart_collision, saved_intent, stop_reserved_worker, worker_request,
                                     worker_start_key)
 from fleet.loop.run.harness import MANAGED_LEASE_ROUTES, account_key, switch_reason as switch_reason
+from fleet.loop.run.inputs import fresh_coder_info
 from fleet.loop.run.questions import cancel_replacement
 from fleet.orca.adapter import OrcaError
 from fleet.orca.launch import launch_operation, launched
@@ -301,7 +302,8 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
                  if action.kind == "start" else None)
     path = round_state.worktree if round_state else None if workspace else ensure()
     remote = seat.host != machine["accounts"].get("local_host", "local")
-    describe = partial(worker_brief, project, info, restarted=resumed or action.kind == "restart", answers=answers)
+    describe = partial(worker_brief, project, info, restarted=resumed or action.kind == "restart",
+                       answers=answers, orca=orca if remote else None)
     if round_state:
         brief = round_brief(orca, project, info, round_state, remote=remote)
     elif remote and workspace:
@@ -310,8 +312,7 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
     else:
         brief = describe(remote_worktree=path if remote else None)
     return launch_with_base(
-        orca, accounts, machine, seat, run=run, worktree=path,
-        brief=brief,
+        orca, accounts, machine, seat, run=run, worktree=path, brief=brief,
         title=f"#{info.issue} coder", request=key, occupant=(str(Path(project.database).absolute()), info.issue, "coder"),
         environment=lambda: lease_environment(project.repository, info.issue, "coder", project.database,
                                                remote_worktree=(workspace.path if workspace else path) if remote else None,
@@ -331,14 +332,14 @@ def admit_start(project, issue, force=False):
 
 def start(tracking, orca, accounts, project, info, seat, action, *, run, machine, force=False, log="started"):
     previous = admit_start(project, action.issue, force)
+    info = fresh_coder_info(tracking, project, info)
     forced = previous and previous.state in WITH_THE_LOOP
     tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
     tracking.write_card(project.repository, action.issue, "stage", "Coding")
-    remote = seat.host != machine["accounts"].get("local_host", "local")
     request = request_key(project, action, claim=seat.claim)
     try:
         session, base = start_worker(orca, accounts, project, info, seat, action, request,
-                                     run=run, machine=machine, tracking_url=tracking.url if remote else None,
+                                     run=run, machine=machine, tracking_url=tracking.url,
                                      resumed=previous is not None)
     except OrcaError as error:
         if error.refused or isinstance(error, AccountHeld):

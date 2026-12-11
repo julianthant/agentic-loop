@@ -2,6 +2,7 @@ from functools import partial
 
 from fleet.loop.decide import Action
 from fleet.loop.run import actions, gate_round, reviews, rounds, tells
+from fleet.loop.run.custody import quiet_hosts
 from fleet.loop.run.harness import interrupt, restart_unless_live
 from fleet.loop.run.inputs import unknown_tier
 from fleet.loop.run.restart import restart
@@ -62,33 +63,40 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
             return "waiting: restart in progress"
         return loop._submit(key, partial(loop._release, project, lease, loop.machine["accounts"]))
     if action.kind == "prompt":
-        return loop._submit(key, partial(loop._admit, project, lease,
-                                         lambda current: tells.prompt(loop.orcas[host], project, action, current)))
+        return loop._submit(key, partial(loop._admit, project, lease, lambda current: tells.unless_parked(
+            loop.tracking, project, current, partial(tells.prompt, loop.orcas[host], project, action))))
     if action.kind == "interrupt":
-        return loop._submit(key, partial(loop._admit, project, lease, lambda _: interrupt(
-            loop.orcas[host], project, lease, loop.clock, loop.machine["accounts"])))
+        return loop._submit(key, partial(loop._admit, project, lease, lambda current: tells.unless_parked(
+            loop.tracking, project, current,
+            lambda _: interrupt(loop.orcas[host], project, lease, loop.clock, loop.machine["accounts"]))))
     if action.kind == "review" and info.kind.casefold() == "ui":
         return loop._submit(key, partial(reviews.clear_ui, loop, project, round_state))
     dead = lease if action.kind == "review" else None
     request = rounds.request_key(round_state, dead and dead.session.dispatch) if round_state else None
     saved = actions.saved_seat(loop.accounts, request) if round_state else None
     occupied = switch_seats(loop, seats)
-    if action.kind == "review":
+    quiet = quiet_hosts(loop, loop.clock()) if starting and lease is None else set()
+    available = (loop.orcas.keys() & project.hosts.keys()) - down
+    if host in quiet or (quiet and available <= quiet):
+        seat = "waiting: host quiet for a custody grant"
+    elif action.kind == "review":
         seat = saved or reviews.pick(loop, info, round_state, occupied, accounts, now)
     else:
         seat = saved or dispatch_seat(loop.accounts, loop.machine, project, action, info, claim, accounts, occupied,
-                                      loop.orcas.keys() - down, host, now, lease)
+                                      available - quiet, host, now, lease)
+    if getattr(seat, "host", None) in quiet:
+        seat = "waiting: host quiet for a custody grant"
 
     def receipt(state):
         return state + coders(action, state, seat)
 
     if isinstance(seat, str):
         if round_state and gate_round.renamed(round_state, info.gate):
-            loop.jobs.submit(key, partial(rounds.start, loop, project, info, seat, action, round_state, parked))
+            loop.jobs.submit(key, partial(rounds.start, loop, project, seat, action, round_state, parked))
             return seat
         if parked is not None and not parked.closed and round_state and action.role == "coder":
             return receipt("started" if loop.jobs.submit(
-                key, partial(rounds.start, loop, project, info, seat, action, round_state, parked),
+                key, partial(rounds.start, loop, project, seat, action, round_state, parked),
                 report=record, retry=True) else loop.jobs.state(key))
         return seat
     if seat.host in down:
@@ -101,7 +109,7 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
     if round_state:
         if action.kind == "review":
             return loop._submit(key, partial(reviews.start, loop, project, info, seat, action, round_state, dead))
-        work = partial(rounds.start, loop, project, info, seat, action, round_state, parked)
+        work = partial(rounds.start, loop, project, seat, action, round_state, parked)
         if parked is not None:
             return receipt("started" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key))
         return receipt(loop._submit(key, work))
@@ -112,12 +120,15 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
             run=loop.run_id, machine=loop.machine), partial(receipt, "started"))
         return receipt("starting" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key))
     work = partial(restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action,
-                   run=loop.run_id, machine=loop.machine,
+                   tracking=loop.tracking, run=loop.run_id, machine=loop.machine,
                    tracking_url=loop.tracking.url if host != loop.local_host else None)
     started = receipt("started")
 
     def run_restart():
-        outcome = restart_unless_live(loop.orcas[host], project, lease, loop.accounts, loop.clock, work,
+        def restart_active(current):
+            return tells.unless_parked(loop.tracking, project, current, work, recovery=True)
+
+        outcome = restart_unless_live(loop.orcas[host], project, lease, loop.accounts, loop.clock, restart_active,
                                       loop.machine["accounts"], partial(loop._admit, recovery=True))
         return started if isinstance(outcome, LeaseSession) else outcome
 

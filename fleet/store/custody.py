@@ -67,6 +67,9 @@ CUSTODY_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS custody_grants (
         seq INTEGER PRIMARY KEY
     )""",
+    """CREATE TABLE IF NOT EXISTS custody_measurements (seq INTEGER PRIMARY KEY)""",
+    """CREATE TRIGGER IF NOT EXISTS forget_custody_measurement AFTER DELETE ON custody
+    BEGIN DELETE FROM custody_measurements WHERE seq = OLD.seq; END""",
     """CREATE TABLE IF NOT EXISTS custody_warnings (
         seq INTEGER PRIMARY KEY
     )""",
@@ -155,6 +158,16 @@ def take(store, resource, issue, *, dispatch, terminal, acquire=True, budget=Non
         return result
 
 
+def started(store, resource, issue, *, dispatch, terminal):
+    with store.owned_lease(issue, "coder", dispatch=dispatch, terminal=terminal):
+        db = store._connection
+        row = db.execute("SELECT seq FROM custody WHERE resource = ? AND issue = ? AND dispatch = ? AND state = 'held'",
+                         (resource, issue, dispatch)).fetchone()
+        if row is None:
+            raise NotHolder(f"Issue {issue} does not hold {resource} in this session.")
+        db.execute("INSERT OR IGNORE INTO custody_measurements (seq) VALUES (?)", (row["seq"],))
+
+
 def release(store, resource, issue, *, dispatch, terminal):
     with store.owned_lease(issue, "coder", dispatch=dispatch, terminal=terminal):
         _release(store, resource, issue)
@@ -223,6 +236,12 @@ def figures(since, now, budget):
 def holds(store):
     return [dict(row) for row in store._connection.execute(
         "SELECT seq, resource, issue, dispatch, since FROM custody WHERE state = 'held' ORDER BY resource")]
+
+
+def unstarted(store, since):
+    return {row["resource"] for row in store._connection.execute(
+        "SELECT resource FROM custody WHERE state = 'held' AND since > ? "
+        "AND seq NOT IN (SELECT seq FROM custody_measurements)", (since,))}
 
 
 def listing(store, resource):

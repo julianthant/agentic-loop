@@ -2,7 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.loop.run import parking
-from fleet.loop.run.gates import gate_pending, queued_gate
+from fleet.loop.run.gates import gate_pending, handed_back_at, queued_gate
 from fleet.orca import OrcaError
 from fleet.store import open_project
 from fleet.store.landing import GATE_DONE, GATE_ROUND
@@ -95,7 +95,7 @@ class LandingGateTest(LandingCase):
         self.command("push", "origin", "main")
         self.command("switch", BRANCH)
         self.loop.machine = self.loop.machine | {"gate_hold_minutes": 1}
-        self.clock.now += 61
+        self.clock.now = handed_back_at(self.ticket()) + 61
         result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
         with patch("fleet.github.landing.gh", return_value=result):
             for _ in range(3):
@@ -162,7 +162,7 @@ class LandingGateTest(LandingCase):
         self.command("push", "origin", "main")
         self.command("switch", BRANCH)
         self.loop.machine = self.loop.machine | {"gate_hold_minutes": 0}
-        self.clock.now += 5
+        self.clock.now = handed_back_at(self.ticket()) + 5
         result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
         with patch("fleet.github.landing.gh", return_value=result):
             for _ in range(3):

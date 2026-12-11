@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from fleet.loop.escalation import timestamp, trusted
 from fleet.loop.run.gates import is_gate_round
 from fleet.orca import OrcaError
 
@@ -19,7 +20,34 @@ def progress_path(root, issue):
     return Path(root) / "roadmap" / "tickets" / str(issue) / "progress.md"
 
 
-def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), round_head=None):
+def ruling_lines(progress, comments, *, orca=None):
+    rulings = [(timestamp(row.get("created_at")), row["body"]) for row in trusted(comments)
+               if row["body"].startswith("Ruling:")]
+    if not rulings:
+        return []
+    since = progress_mtime(progress, orca)
+    bodies = [body for posted, body in sorted(rulings, key=lambda ruling: ruling[0]) if posted > since]
+    if not bodies:
+        return []
+    return ["Read these rulings before reading progress.md. A newer ruling overrides progress.md.", *bodies]
+
+
+def progress_mtime(progress, orca):
+    if orca is not None:
+        script = ("from pathlib import Path\nimport sys\n"
+                  "try:\n    print(Path(sys.argv[1]).stat().st_mtime)\n"
+                  "except FileNotFoundError:\n    print(0)")
+        code, output = orca.terminal_output(["python3", "-c", script, str(progress)], timeout=15)
+        if code:
+            raise OrcaError("The remote worker's progress.md timestamp could not be read")
+        return float(output)
+    try:
+        return progress.stat().st_mtime
+    except FileNotFoundError:
+        return 0
+
+
+def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), round_head=None, orca=None):
     root = Path(remote_worktree) if remote_worktree else project.root
     progress = progress_path(root, info.issue)
     target = f"{project.repository}#{info.issue}"
@@ -36,6 +64,7 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         f"You are the coder for {project.repository}#{info.issue}: {info.title}",
         f"Work on branch {info.branch} in this worktree.",
         *session_lines(),
+        *ruling_lines(progress, info.comments, orca=orca),
         f"Keep your progress in {progress}.",
     ]
     if restarted:
@@ -96,7 +125,8 @@ def round_brief(orca, project, info, state, *, remote, resumed=False):
     path = state.worktree
     source = "gate" if is_gate_round(state) else "landing" if landing_round(state) else "review" if from_review(state) else "ci"
     brief = worker_brief(project, info, restarted=not resumed, remote_worktree=path if remote else None,
-                         round_head=(state.head_sha, source) if state.head_sha else None)
+                         round_head=(state.head_sha, source) if state.head_sha else None,
+                         orca=orca if remote else None)
     if not state.notes:
         return brief
     progress = progress_path(path if remote else project.root, info.issue)

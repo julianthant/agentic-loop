@@ -57,6 +57,7 @@ export function useFeed(): Feed {
           const q = encodeURIComponent(repo)
           for (const name of ['issues', 'milestones', 'runs']) jobs.push(read(name, `${name}?repo=${q}`, name, repo, true))
           jobs.push(read('custody', `custody?repo=${q}`, 'custody', repo, false))
+          jobs.push(read('outcomes', `outcomes?repo=${q}`, 'outcomes', repo, false))
           jobs.push(runner(repo))
         }
         await Promise.all(jobs)
@@ -66,6 +67,7 @@ export function useFeed(): Feed {
     }
     const poll = setInterval(() => repos.forEach((repo) => {
       void read('custody', `custody?repo=${encodeURIComponent(repo)}`, 'custody', repo, false)
+      void read('outcomes', `outcomes?repo=${encodeURIComponent(repo)}`, 'outcomes', repo, false)
       void runner(repo)
     }), 30_000)
     const stopStream = openStream({

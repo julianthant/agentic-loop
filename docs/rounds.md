@@ -6,6 +6,22 @@ After pushing the task branch, record the full commit SHA and next step in
 `roadmap/tickets/<n>/progress.md`. Run `fleet done --pushed <sha>` from the
 ticket worktree. Fleet checks that the note names the SHA and that GitHub shows
 it as the tip of the ticket branch. It releases the coder lease and parks the terminal.
+
+When the ticket's `Owned paths:` line is a comma-separated list of pathspecs (each may sit in
+backticks; `none` owns nothing), `fleet done --pushed` fetches the base branch and lists the paths
+the pushed commit changes since its merge base with it, renames as both paths. A path outside the
+owned list and the project's `tickets.always_allowed` must be named in `pr-body.md`, with the reason it
+had to change; otherwise the command refuses and names each path. Pathspecs use git's glob form: a
+directory covers everything under it, `*` stays inside one folder and `**/` crosses folders. A line
+in prose skips the check with a notice. A changed path that matches the project's
+`tickets.name_in_pr_body` must be named in `pr-body.md` whatever the ticket owns, so baseline and
+exception edits are listed for review; this check runs for every ticket.
+
+An acceptance item that needs posted proof ends with `(evidence: <name>)`, and a trusted `Ruling:`
+comment can add a name the same way. `fleet done --pushed` reads the issue fresh and refuses until each
+name has a trusted issue comment whose first line is `Evidence: <name>` and that names the pushed commit,
+or a commit with the same tree, by at least ten hex characters. The refusal lists the missing names.
+Landing-gate proof is not an evidence item; the landing round clears it.
 A parked coder uses no Fleet seat and receives no renewal or progress prompts. Repeating
 the same completion leaves the round as it is.
 
@@ -65,6 +81,7 @@ A project names each resource that one coder may use at a time in `fleet.toml`:
 ```toml
 [custody.timing-window]
 host = "mac"
+quiet_start = true
 ```
 
 A coder runs `fleet custody take <resource>`. A free resource is granted at once.
@@ -78,6 +95,14 @@ that reports it granted. `take` refuses while the loop is paused or the ticket i
 closed or on hold, leaving a pending grant intact. The loop restarts a dead coder
 with a pending grant even if its ticket is queued for another resource. Repeating
 a take or release is safe. A release by any other coder is refused.
+
+With `quiet_start = true`, a grant holds fresh automatic coder and reviewer
+starts on the resource's host across projects. Other hosts remain eligible.
+Running sessions, prompts, wakes and replacements for existing leases continue.
+When the measurement starts, the holder runs `fleet custody started <resource>`.
+The command is safe to repeat during the grant. The hold ends at the first of
+that mark, release, or 20 minutes from the grant. Each promotion gets its own
+hold. The grant's time budget continues to run from the grant.
 
 A handoff reserves the ticket's holdings and queue positions before fencing the old
 session. A successful handoff or promotion carries them to the successor. If a handoff
@@ -149,11 +174,15 @@ handoff. Conflicting comments hold that round for a decision.
 ### Settlement
 
 The loop retires a reviewer only after Orca confirms it stopped and no saved
-answer to its questions is waiting for delivery. A live reviewer gets the answer
-first. A dead reviewer with such an answer, or a dead reviewer before its verdict,
-is replaced in place on the same head, so the answer reaches the replacement; a
-`Needs you` hold linked to that reviewer's answered question allows this, while
-operator holds and unanswered links do not. Retirement routes the canonical
+answer to its questions is waiting for delivery. The loop reuses the saved exit
+confirmation across restarts and when the reviewer's host is unavailable.
+Settlement failures appear in the loop's actions and are retried with backoff.
+The loop log includes the exception class and any allowlisted error message on the failed action line.
+A live reviewer gets the answer first. The loop replaces a dead reviewer with
+such an answer, or a dead reviewer before its verdict, in place on the same head
+so the replacement can receive the answer. A `Needs you` hold linked to the
+reviewer's answered question allows this. Operator holds and unanswered links
+block replacement. Retirement routes the canonical
 verdict once: FIX starts a coder round in the same worktree with `progress.md` and
 the findings, and PUSH marks the ticket ready to land. The third FIX round on a
 tier goes to the decision list instead.

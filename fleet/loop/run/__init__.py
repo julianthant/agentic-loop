@@ -229,6 +229,8 @@ class Loop:
             return [], []
         active = [lease for lease in leases if lease.stage != WAKING_STAGE
                   and (lease.issue not in states or states[lease.issue].state == "coding")]
+        parked_issues = {row["number"] for row in rows if tells.parked_reason(row, states.get(row["number"]))}
+        answered = self._answered.get(project.repository, set())
         pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now, *self._reviewer_answers.get(
             project.repository, ((), ())), evidence=rounds.blocker_states(self, project.repository, states, snapshots))
         prune_launch_holds(self, project.repository, states, tickets, leases)
@@ -236,7 +238,8 @@ class Loop:
             flag for flag in self.launch_holds.values() if flag["repository"] == project.repository]
         try:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
-                                   self.orcas if not self.paused else {}, self.progress_window, self._admit) + round_flags
+                                   self.orcas if not self.paused else {}, self.progress_window, self._admit,
+                                   snapshots, partial(rounds.fresh_blocker_state, self)) + round_flags
             publish_backstop(self.accounts, project.repository, flags)
         except (StoreError, AccountsStoreError) as error:
             self.log(f"fleet loop: {project.repository}: {error}")
@@ -268,8 +271,10 @@ class Loop:
                 records.append(self._move(project, lease, info, reason, seats, accounts, now))
             if info and (reason := last_calls.get(lease.session.dispatch)):
                 records.append(self._last_call(project, lease, reason))
-        planned = decide(tickets.values(), leases, now, self._waiting, self._answered.get(project.repository, set()),
+        planned = decide(tickets.values(), leases, now, self._waiting, answered,
                          linked=self._linked.get(project.repository, frozenset()))
+        planned = [action for action in planned if action.issue not in parked_issues or action.kind in ("start", "release")
+                   or action.kind == "restart" and action.issue in answered]
         planned = [action for action in planned if action.issue not in states or action.kind == "release"
                    or action.kind != "start" and states[action.issue].state == "coding"
                    and leases_by_key[action.issue, action.role].stage != WAKING_STAGE] + planned_rounds

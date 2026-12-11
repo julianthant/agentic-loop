@@ -52,7 +52,6 @@ class ProjectPoll:
     def __init__(self, project, transport, quota, clock):
         self.reads = RepositoryReads(project, transport, quota)
         self.demand = RepositoryReads(project, transport, quota)
-        self.demand_lock = Lock()
         self.ci = RepositoryReads(project, transport, quota)
         self.ci_lock = Lock()
         self.lookup = IssueLookup(RepositoryReads(project, transport, quota), clock, STALE_AFTER)
@@ -114,9 +113,8 @@ class Poller:
 
     def issue(self, repository, number):
         project = self._projects[repository]
-        with project.demand_lock:
-            row = project.demand.issue(number)
-        return (row, project.details.read(row)) if row is not None else None
+        row = project.demand.issue(number)
+        return (row, project.details.read(row, project.demand)) if row is not None else None
 
     def lookup_issue(self, repository, field, value):
         project = self._projects[repository]
@@ -131,8 +129,7 @@ class Poller:
 
     def comments(self, repository, number):
         project = self._projects[repository]
-        with project.demand_lock:
-            return project.demand.comments(number)
+        return project.demand.comments(number)
 
     def jobs(self, repository, run_id):
         project = self._projects[repository]
@@ -228,7 +225,7 @@ class Poller:
             samples.popitem(last=False)
 
     def card_field(self, item, field):
-        return self._quota.request("graphql", lambda: self._transport.graphql(
+        return self._quota.request("graphql", "card_field", lambda: self._transport.graphql(
             CARD_FIELD, {"item": item, "field": field}
         ))
 
@@ -279,7 +276,7 @@ class Poller:
                         project.invalidate_card(number)
                 with project.state_lock:
                     requested = dict(project.card_requests)
-                data, error = project.details.refresh(issues.data, requested)
+                data, error = project.details.refresh(issues.data, project.reads, requested)
                 with project.state_lock:
                     for number, revision in requested.items():
                         if (project.card_requests.get(number) == revision

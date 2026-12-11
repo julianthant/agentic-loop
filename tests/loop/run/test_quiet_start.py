@@ -50,13 +50,17 @@ class QuietStartTest(LoopCase):
         self.assertTrue(self.started())
 
     def test_hold_expires_at_twenty_minutes(self):
-        grant(self, self.project)
+        owner = grant(self, self.project)
         self.clock.now += 1199
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.update_lease(2, "coder", **owner)
         now = self.clock.now
         self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(now, ())}, now=now)
         self.assert_held()
         self.clock.now += 1
         self.assertTrue(self.started())
+        with open_project(self.project.database) as store:
+            self.assertEqual(custody.listing(store, "window")["holder"]["issue"], 2)
 
     def test_an_ordinary_grant_allows_starts(self):
         grant(self, self.project, quiet=False)

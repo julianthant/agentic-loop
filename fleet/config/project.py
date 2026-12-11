@@ -64,9 +64,10 @@ def load_project(root, *, known_hosts=None):
     ):
         raise ConfigError(f"{path}: 'landing_allow_paths' must list repository-relative file paths")
     tickets = config.get("tickets", {})
-    always = tickets.get("always_allowed", []) if isinstance(tickets, dict) else None
-    if not isinstance(always, list) or not all(isinstance(entry, str) and is_pathspec(entry) for entry in always):
-        raise ConfigError(f"{path}: 'tickets.always_allowed' must list repository-relative pathspecs")
+    for key in ("always_allowed", "name_in_pr_body"):
+        entries = tickets.get(key, []) if isinstance(tickets, dict) else None
+        if not isinstance(entries, list) or not all(isinstance(entry, str) and is_pathspec(entry) for entry in entries):
+            raise ConfigError(f"{path}: 'tickets.{key}' must list repository-relative pathspecs")
     custody = config.get("custody", {})
     if not isinstance(custody, dict):
         raise ConfigError(f"{path}: 'custody' must be a table")

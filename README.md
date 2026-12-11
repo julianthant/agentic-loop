@@ -152,8 +152,8 @@ The file starts with a `# <title>` line. Each of `Outcome:`, `Stop when:`, `Owne
 The command requires a `Branch:` under `task/**` or `feasibility/**` and reads the project and open milestone
 by title from the tracking API (`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set), then
 uses `gh` to create the Task issue in that milestone, attach it to its parent, add its board
-card in Todo and add its blockers. It prints `{"number", "url"}`. A malformed body, an unknown
-milestone, parent or blocker is refused before anything is written. A failure after the issue
+card in Todo and add its blockers. It prints `{"number", "url"}`. A malformed body, an `Owned paths:`
+line that is not [pathspecs](docs/rounds.md#loop-owned-task-ci), an unknown milestone, parent or blocker is refused before anything is written. A failure after the issue
 exists prints the steps done and a rerun command with `--issue <n>`, which skips what GitHub
 already shows.
 

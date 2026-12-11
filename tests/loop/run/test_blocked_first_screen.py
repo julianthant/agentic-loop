@@ -7,7 +7,7 @@ from fleet.loop.run.harness import first_screen_stop, first_turn_seconds, switch
 from fleet.store import DecisionsStore, LeaseSession, open_project
 from fleet.store.accounts import BLOCKED_AT_PROMPT, AccountKey, UsageReading
 
-from .support import MACHINE, REPO, LoopCase, row
+from .support import MACHINE, REPO, ROUTE, LoopCase, row
 
 PROMPT = "Hooks need review: 3 hooks are new or changed"
 
@@ -39,20 +39,76 @@ class BlockedFirstScreenTest(StuckCase):
                              "accounts": {**MACHINE["accounts"], "acct-claude": {"agent": "claude", "hosts": ["mac"]}}}
 
     def test_a_session_stuck_at_a_startup_prompt_is_failed_held_and_named_for_the_operator(self):
-        self.stuck()
+        self.stuck(screen=(
+            'The brief mentions "Hooks need review" in passing.',
+            PROMPT,
+            "> 1. Review hooks",
+            "please answer [y/n]",
+            'the note quotes "enter to confirm"',
+        ))
         self.clock.now += 11 * 60
         self.seen()
+        observed = self.clock.now
 
         [record] = self.check()["actions"]
 
         self.assertEqual(record["kind"], "switch")
         self.assertEqual(self.leases()[0].session.route, "claude/opus/medium")
         self.assertEqual(self.leases()[0].session.account, "acct-claude")
-        [account] = [a for a in self.accounts.list_accounts(now=self.clock.now) if a.key.account == "acct-mac"]
-        self.assertEqual(account.reason, "blocked at startup prompt")
+        self.assertEqual(self._reason("acct-mac", observed + 12 * 60 * 60 - 1), BLOCKED_AT_PROMPT)
+        self.assertNotEqual(self._reason("acct-mac", observed + 12 * 60 * 60), BLOCKED_AT_PROMPT)
         [decision] = self.blocked()
-        self.assertIn(PROMPT, decision.body)
-        self.assertNotIn("Review hooks", decision.body)
+        self.assertEqual(decision.body.split("shows:\n", 1)[1].split("\nDismiss it", 1)[0], PROMPT)
+        self.assertEqual([name for name, _ in self.orcas["mac"].calls if name in ("send_text", "interrupt")], [])
+
+    def test_a_folder_trust_prompt_holds_only_its_own_lines(self):
+        self.stuck(screen=(
+            "Accessing workspace:",
+            "/work",
+            "Quick safety check: Is this a project you created or one you trust?",
+            "Claude Code'll be able to read, edit, and execute files here.",
+            "> 1. Yes, I trust this folder",
+            "2. No, exit",
+            "Enter to confirm   Esc to cancel",
+        ))
+        self.clock.now += 11 * 60
+        self.seen()
+
+        self.check()
+
+        [decision] = self.blocked()
+        quoted = decision.body.split("shows:\n", 1)[1].split("\nDismiss it", 1)[0]
+        self.assertEqual(quoted, "\n".join((
+            "Quick safety check: Is this a project you created or one you trust?",
+            "> 1. Yes, I trust this folder",
+            "Enter to confirm   Esc to cancel",
+        )))
+        self.assertNotIn("read, edit, and execute", decision.body)
+        self.assertEqual([name for name, _ in self.orcas["mac"].calls if name in ("send_text", "interrupt")], [])
+
+    def test_an_echoed_brief_that_mentions_the_prompt_is_not_a_hold(self):
+        self._not_a_prompt(('The echoed brief mentions Hooks need review before editing.',))
+
+    def test_a_message_containing_a_yes_no_marker_is_not_a_hold(self):
+        self._not_a_prompt(("operator message: choose [y/n] now",))
+
+    def test_quoted_enter_to_confirm_is_not_a_hold(self):
+        self._not_a_prompt(('the note quotes "enter to confirm" and continues',))
+
+    def _reason(self, account, now):
+        [row] = [item for item in self.accounts.list_accounts(now=now) if item.key.account == account]
+        return row.reason
+
+    def _not_a_prompt(self, screen):
+        self.stuck(screen=screen)
+        self.clock.now += 11 * 60
+        self.seen()
+
+        self.check()
+
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+        self.assertEqual(self.blocked(), [])
+        self.assertNotEqual(self._reason("acct-mac", self.clock.now), BLOCKED_AT_PROMPT)
 
     def test_a_session_still_inside_the_first_turn_window_is_left_alone(self):
         self.stuck()
@@ -146,15 +202,50 @@ class BlockedFirstScreenTest(StuckCase):
 
 
 class NoOtherRouteTest(StuckCase):
-    def test_a_blocked_launch_with_no_other_seat_is_released_and_the_ticket_stays_eligible(self):
+    def test_a_blocked_launch_with_no_free_seat_starts_when_one_frees(self):
         self.stuck()
+        self.persist_coding_round()
         self.clock.now += 11 * 60
         self.seen()
 
+        [waiting] = [action for action in self.check()["actions"] if action["kind"] == "switch"]
+
+        self.assertTrue(waiting["state"].startswith("waiting:"))
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+        self.assertEqual(self.round_row().state, "coding")
+        self.free_claude()
+
         self.check()
 
-        self.assertEqual(self.leases(), [])
-        self.assertEqual(len(self.blocked()), 1)
+        [lease] = self.leases()
+        self.assertEqual((lease.session.route, lease.session.account), ("claude/opus/medium", "acct-claude"))
+        self.assertNotEqual(lease.session.dispatch, "ctx_old_1")
+        self.assertEqual(self.round_row().state, "coding")
+
+    def persist_coding_round(self):
+        with open_project(self.project.database) as store, store._transaction(immediate=True):
+            store._connection.execute(
+                """INSERT INTO tickets (
+                       repository, issue, state, head_sha, branch, worktree, ci_rounds, tier, updated_at,
+                       host, dispatch, terminal, fix_rounds, coder_route, resume_rounds)
+                   VALUES (?, 1, 'coding', ?, 'task/a', '/worktree', 0, 'normal', ?, 'mac',
+                           'ctx_old_1', 'term_old_1', 0, ?, 0)""",
+                (REPO, "a" * 40, self.clock.now, ROUTE),
+            )
+
+    def round_row(self):
+        with open_project(self.project.database) as store:
+            return store.ticket_round(REPO, 1)
+
+    def free_claude(self):
+        machine = self.loop.machine
+        self.loop.machine = {
+            **machine,
+            "tiers": {**machine["tiers"], "normal": [*machine["tiers"]["normal"], "claude/opus/medium"]},
+            "accounts": {**machine["accounts"], "acct-claude": {"agent": "claude", "hosts": ["mac"]}},
+        }
+        self.seated = (*self.seated, ("mac", "claude", "acct-claude"))
+        self.seen()
 
 
 class OtherHostTest(StuckCase):

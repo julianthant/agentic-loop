@@ -7,7 +7,6 @@ from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.run import actions
 from fleet.loop.run.custody import restart_request_key
 from fleet.loop.run.inputs import read_ticket
-from fleet.loop.run.release import release
 from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import seatable
 from fleet.store import Lease, LeaseSession, lease_activity, open_project
@@ -137,10 +136,6 @@ def _queue(loop, project, lease, info, reason, seats, accounts, now, kind):
         pick = pick_seat(session.tier, info.kind, "coder", loop.machine["tiers"], free, others, now=now,
                          limits=loop.machine["limits"], split=loop.machine.get("split"))
         if pick.route is None:
-            if blocked and release(loop.orcas[session.host], project, lease, accounts=loop.machine["accounts"],
-                                   check_store=loop.accounts, log=("ended", "stopped at a startup prompt with no first turn")):
-                loop._switches.pop((project.repository, lease.issue), None)
-                return record | {"state": f"released: {reason}; no other route has a seat"}
             return record | {"state": f"waiting: {reason}; " + "; ".join(pick.wait_reasons)}
         seat = actions.Seat(pick.account.host, pick.account.account, pick.route, session.tier)
     if seat.host in loop._down() or seat.host not in loop.orcas or seat.host not in project.hosts:

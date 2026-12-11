@@ -19,8 +19,17 @@ LIMIT_LINES = 15
 QUOTA_HOLD = 60 * 60
 BLOCKED_HOLD = 12 * 60 * 60
 MANAGED_LEASE_ROUTES = ("claude/", "codex/")
-STARTUP_PROMPT = re.compile(r"hooks? needs? review|do you trust|trust (this|the) (folder|directory|workspace)|"
-                            r"\[y/n\]|\(y/n\)|press enter to (continue|confirm)|enter to confirm", re.IGNORECASE)
+_PROMPT = re.compile(
+    r"^(?:hooks need review(?:: \d+ hooks? (?:is|are) new or changed\.?)?"
+    r"|\d+ hooks? (?:is|are) new or changed\.?"
+    r"|hooks can run outside the sandbox after you trust them\.?"
+    r"|(?:press )?enter to (?:continue|confirm)(?: or esc to go back| +esc to cancel)?\.?"
+    r"|\[y/n\]|\(y/n\)"
+    r"|do you trust the files in this folder\??"
+    r"|quick safety check: is this a project you created or one you trust\??"
+    r"|(?:[›❯>]\s*)?(?:\d+\.\s+)?yes, i trust this folder"
+    r"|trust (?:this|the) (?:folder|directory|workspace)\??)$",
+    re.IGNORECASE)
 HUNG_PROMPT = ("The loop interrupted your last tool call after its declared deadline. Rerun it with a "
                "timeout, or run a long command through fleet watch -- <command> and end your turn.")
 
@@ -158,7 +167,7 @@ def first_screen_stop(orca, lease, accounts, clock, recheck):
         tail = orca.read_tail(session.terminal, lines=LIMIT_LINES)
     except Exception:
         return None
-    prompt = "\n".join(line.strip() for line in tail if STARTUP_PROMPT.search(line))
+    prompt = "\n".join(text for line in tail if (text := prompt_text(line)))
     if not prompt:
         return None
     current = recheck(lease)
@@ -175,6 +184,11 @@ def first_screen_stop(orca, lease, accounts, clock, recheck):
         f"{key.agent} on {key.host} account {session.account} shows:\n{prompt}\n"
         f"Dismiss it in that CLI by hand; the account is held for {BLOCKED_HOLD // 3600}h.", at))
     return BLOCKED_AT_PROMPT
+
+
+def prompt_text(line):
+    text = line.strip()
+    return text if _PROMPT.fullmatch(text) else None
 
 
 def account_key(session):

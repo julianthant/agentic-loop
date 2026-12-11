@@ -6,7 +6,7 @@ import sys
 from argparse import ArgumentTypeError
 from pathlib import Path
 
-from fleet.cli.done_scope import outside_problem
+from fleet.cli.done_scope import scope_problem
 from fleet.cli.track import TrackingError, _text, api, session_arguments
 from fleet.config.project import ConfigError
 from fleet.github.checkout import git
@@ -47,7 +47,7 @@ def run(args):
             ticket = Path(project) / "roadmap" / "tickets" / str(args.issue)
             if not re.search(rf"\b{args.pushed}\b", (ticket / "progress.md").read_text(encoding="utf-8")):
                 return fail(f"progress.md must name pushed commit {args.pushed}")
-            if problem := outside_problem(project, ticket, worktree, args):
+            if problem := scope_problem(project, ticket, worktree, args):
                 return fail(problem)
         outcome = {"pushed": args.pushed} if args.pushed else {"blocked": args.blocked}
         api("leases", {"action": "done", "role": "coder", "branch": branch,

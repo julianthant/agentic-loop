@@ -375,7 +375,7 @@ class CustodyWakeTest(LoopCase):
         (first,) = self.overdue()
         (second,) = self.overdue()
         self.assertEqual((first["issue"], first["at"]), (1, second["at"]))
-        self.assertEqual(self.listed(), ["#1 has held window for more than 5 minutes"])
+        self.assertEqual(self.listed(), [f"#1 has held window for {301 / 60:g} minutes of a 5 minute budget"])
         self.assertEqual(self.line(), (1, [2, 3]))
         for issue in (1, 2, 3):
             self.custody(custody.release, issue)

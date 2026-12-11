@@ -61,8 +61,25 @@ class DecisionsStore:
                 tuple(asdict(decision).values()),
             ).rowcount == 1
 
+    def publish_custody(self, decision, held):
+        with self._connect() as connection:
+            connection.execute("""CREATE TABLE IF NOT EXISTS custody_delivered (
+                message_id TEXT PRIMARY KEY, held INTEGER NOT NULL)""")
+            if connection.execute("INSERT OR IGNORE INTO custody_delivered VALUES (?, ?)",
+                                  (decision.message_id, held)).rowcount:
+                connection.execute("INSERT INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                   tuple(asdict(decision).values()))
+            elif not held:
+                connection.execute(
+                    """DELETE FROM decisions WHERE message_id IN
+                    (SELECT message_id FROM custody_delivered WHERE message_id = ? AND held = 1)""",
+                    (decision.message_id,))
+            return connection.execute("SELECT 1 FROM decisions WHERE message_id = ?",
+                                      (decision.message_id,)).fetchone() is not None
+
     def sync_backstop(self, repository, decisions):
-        pending = {row.message_id: tuple(asdict(row).values()) for row in decisions}
+        pending = {row.message_id: tuple(asdict(row).values()) for row in decisions
+                   if ":custody:" not in row.message_id}
         with self._connect() as connection:
             existing = {row["message_id"] for row in connection.execute(
                 "SELECT message_id FROM decisions WHERE kind = 'stuck' AND sender = ?", (repository,)

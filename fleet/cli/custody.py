@@ -46,11 +46,32 @@ def run(args):
         print(f"{args.resource} released")
         return 0
     if result["granted"]:
-        print(f"{args.resource} granted. Run fleet custody release {args.resource} when done.")
+        print(_granted(args.resource, result))
         return 0
     print(f"waiting: {args.resource} held by {args.repo}#{result['holder']}; you are number {result['position']} "
           "in the queue. End your turn and wait: the loop mails you when you hold it.", file=sys.stderr)
     return 75
+
+
+def _clock_text(result):
+    elapsed, left, over = result["elapsed"], result["left"], result["over"]
+    if left <= 0:
+        return f"{elapsed:g} minutes elapsed, {over:g} minutes over"
+    return f"{elapsed:g} minutes elapsed, {left:g} minutes left"
+
+
+def _granted(resource, result):
+    if not {"budget", "elapsed", "left", "over"} <= result.keys():
+        return (f"{resource} granted. The time budget is unavailable from this tracking service. "
+                f"Run fleet custody release {resource} when done.")
+    budget = result["budget"]
+    release = f"Run fleet custody release {resource} when done."
+    if result.get("fresh") and not result["elapsed"] > 0:
+        return f"{resource} granted for {budget:g} minutes. {release}"
+    clock = _clock_text(result)
+    if result.get("fresh"):
+        return f"{resource} granted for {budget:g} minutes. {clock} of {budget:g}. {release}"
+    return f"{resource}: {clock} of {budget:g}. {release}"
 
 
 def _orchestrate(args, role):

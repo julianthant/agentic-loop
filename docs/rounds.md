@@ -93,8 +93,19 @@ named waiters first in that order, keeps the others in their order behind them a
 the holder in place. `fleet custody release <resource> --issue <n>` frees the resource
 for a holder that cannot release it. If supplied, `--repo` must match the selected project.
 
-A hold older than the resource's `max_minutes` (default 60) raises one decision
-flag that names the holder. Fleet leaves the resource held.
+The grant names the hold's budget in minutes, and so does the mail that tells the
+next coder to take the resource before using it. The budget is
+`custody.<name>.max_minutes` when that value is a finite number greater than zero,
+and 60 minutes otherwise. A repeated `fleet custody take` by the holder prints the
+minutes elapsed and the minutes left, or the minutes over once the budget has passed,
+and stays safe to repeat. The loop mails that holder once before the budget ends,
+telling it to release with `fleet custody release` or to ask for more time with
+`fleet ask`. A minute check warns a hold it sees while time remains, including about
+a minute before a longer budget. The warning and the overdue decision can arrive up
+to one check late. A reminder that runs at or after the budget is
+not sent. A later hold can be mailed again. At the budget, the loop raises one decision whose reason names the elapsed
+time and the budget, including when the holder releases before that check. A later check does not raise it again.
+Fleet leaves the resource held. A promotion's mail tells the coder to take the resource before any warning for that hold.
 
 `GET /api/custody?repo=<owner/name>` lists each resource with its host, holder, the
 time it was taken and the queue in order. A resource removed from `fleet.toml` while

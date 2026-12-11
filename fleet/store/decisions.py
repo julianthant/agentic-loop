@@ -78,7 +78,8 @@ class DecisionsStore:
                                       (decision.message_id,)).fetchone() is not None
 
     def sync_backstop(self, repository, decisions):
-        pending = {row.message_id: tuple(asdict(row).values()) for row in decisions}
+        pending = {row.message_id: tuple(asdict(row).values()) for row in decisions
+                   if ":custody:" not in row.message_id}
         with self._connect() as connection:
             existing = {row["message_id"] for row in connection.execute(
                 "SELECT message_id FROM decisions WHERE kind = 'stuck' AND sender = ?", (repository,)

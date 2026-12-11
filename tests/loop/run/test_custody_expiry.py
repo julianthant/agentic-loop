@@ -3,7 +3,7 @@ from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
 
-from fleet.loop.run.custody_wake import nudge
+from fleet.loop.run.custody_wake import nudge, wake
 from fleet.store import DecisionsStore, custody, events, open_project
 from fleet.store.accounts import AccountsStoreError
 from tests.loop.run.support import LoopCase, row
@@ -93,9 +93,11 @@ class CustodyExpiryTest(LoopCase):
         session = self.sessions[1]
         with open_project(self.project.database, clock=self.clock) as store:
             with custody.preserve_handoff(store, 1, session):
-                events.confirm_exit(self.project.database, session.dispatch, self.clock.now - 30)
-                self.assertEqual(self.flags(), [])
+                self.assertTrue(events.confirm_exit(self.project.database, session.dispatch, self.clock.now - 30))
+                self.assertEqual(self.holder()["issue"], 1)
+                wake(self.loop, self.project, store, {}, self.clock.now)
                 self.assertEqual((self.holder()["issue"], self.holder()["since"]), (2, self.clock.now))
+        self.assertEqual(self.flags(), [])
         self.clock.now += 301
         (flag,) = self.flags()
         self.assertEqual((flag["issue"], flag["at"]), (2, self.clock.now - 1))

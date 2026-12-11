@@ -299,10 +299,11 @@ def settle_verdicts(loop, project, leases, states, pending, fresh_reviews, seats
                 and lease.session.host not in down and not reviewer_published(loop, lease.session)):
             loop.jobs.submit((project.repository, "review binding", lease.issue, lease.session.dispatch),
                              partial(retry_publication, loop, project, lease))
-        if lease.role == "reviewer" and lease.stage == VERDICT_STAGE and lease.session.host in loop.orcas \
-                and lease.session.host not in down:
+        if lease.role == "reviewer" and lease.stage == VERDICT_STAGE:
+            report = {"repository": project.repository, "issue": lease.issue, "role": lease.role,
+                      "kind": "verdict stop", "tier": lease.session.tier}
             loop.jobs.submit((project.repository, "verdict stop", lease.issue, "reviewer", lease.session.dispatch),
-                             partial(finish, loop, project, lease))
+                             partial(finish, loop, project, lease), report=report, retry=True)
 
 
 def advance_unleased(loop, project, state, watch_ci, dispatch, seats):
@@ -324,8 +325,13 @@ def finish(loop, project, lease):
         if store.answer_pending(lease.issue, "reviewer"):
             return
         state = store.ticket_round(project.repository, lease.issue)
-    if state is None or not stop_confirmed(loop.orcas[session.host], loop.accounts, session.dispatch,
-                                           session.terminal):
+    if state is None:
         return
+    if session.dispatch not in loop.accounts.reservations(seats.exits):
+        orca = loop.orcas.get(session.host)
+        if orca is None or session.host in loop._down():
+            return "waiting: host down"
+        if not stop_confirmed(orca, loop.accounts, session.dispatch, session.terminal):
+            return "waiting: reviewer exit unconfirmed"
     with replacement_lock(project.database, lease.issue, "reviewer"):
-        settlement.reconcile(loop.tracking, project.database, state, loop.clock(), session=session, sha=lease.commit)
+        return settlement.reconcile(loop.tracking, project.database, state, loop.clock(), session=session, sha=lease.commit)

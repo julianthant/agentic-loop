@@ -16,6 +16,12 @@ directory covers everything under it, `*` stays inside one folder and `**/` cros
 in prose skips the check with a notice. A changed path that matches the project's
 `tickets.name_in_pr_body` must be named in `pr-body.md` whatever the ticket owns, so baseline and
 exception edits are listed for review; this check runs for every ticket.
+
+An acceptance item that needs posted proof ends with `(evidence: <name>)`, and a trusted `Ruling:`
+comment can add a name the same way. `fleet done --pushed` reads the issue fresh and refuses until each
+name has a trusted issue comment whose first line is `Evidence: <name>` and that names the pushed commit,
+or a commit with the same tree, by at least ten hex characters. The refusal lists the missing names.
+Landing-gate proof is not an evidence item; the landing round clears it.
 A parked coder uses no Fleet seat and receives no renewal or progress prompts. Repeating
 the same completion leaves the round as it is.
 

@@ -4,7 +4,6 @@ import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from fleet.cli.done_scope import scope_problem
 from fleet.github.checkout import git
@@ -78,9 +77,9 @@ class OutsideOwnedPathsTest(unittest.TestCase):
         sha = commit(self.worktree, files, "change")
         args = SimpleNamespace(repo="team/app", issue=7, pushed=sha)
         output = io.StringIO()
-        with (patch("fleet.cli.done_scope.api", return_value={"data": {"body": f"Owned paths: {owned}\n"}}),
-              redirect_stderr(output)):
-            return scope_problem(self.project, self.ticket, self.worktree, args), output.getvalue()
+        with redirect_stderr(output):
+            problem = scope_problem(self.project, self.ticket, self.worktree, args, {"body": f"Owned paths: {owned}\n"})
+        return problem, output.getvalue()
 
     def test_changes_inside_owned_and_always_allowed_paths_pass(self):
         files = {"src/a.ts": "A", "AGENTS.md": "x", "src/AGENTS.md": "y", "docs/reference/r.md": "z"}

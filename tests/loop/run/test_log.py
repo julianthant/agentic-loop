@@ -1,8 +1,10 @@
 from dataclasses import replace
+from functools import partial
 from unittest.mock import patch
 
 from fleet.accounts.pick import pick_seat
 from fleet.loop.decide import Action
+from fleet.loop.run.inputs import TrackingError
 from fleet.loop.run.log import LoopLog
 from fleet.loop.run.actions import Seat
 from fleet.loop.run.seating import coders
@@ -13,6 +15,33 @@ from .support import MACHINE, ROUTE, LoopCase, row
 
 
 class DecisionLogTest(LoopCase):
+    def test_failed_job_logs_the_exception_class_and_message(self):
+        self.loop.log_actions = LoopLog(self.dir).actions
+        self.tracking.rows = []
+        cases = (
+            (7, TrackingError("tracking GET issues: timed out"), True,
+             "TrackingError: tracking GET issues: timed out"),
+            (8, TrackingError("tracking GET issues: timed out\n/private/worktree"), False,
+             "TrackingError: message omitted"),
+        )
+
+        def fail(error):
+            raise error
+
+        for issue, error, retry, _ in cases:
+            report = {"repository": self.project.repository, "issue": issue, "kind": "verdict stop", "role": "reviewer"}
+            key = (self.project.repository, "verdict stop", issue, "reviewer")
+            self.assertTrue(self.jobs.submit(key, partial(fail, error), report=report, retry=retry))
+            self.jobs.join(key, 5)
+        self.check()
+
+        [path] = (self.dir / "loop-logs").glob("*.log")
+        lines = path.read_text().splitlines()
+        for issue, _, _, expected in cases:
+            prefix = f"{self.project.repository}#{issue} verdict stop reviewer: failed: "
+            self.assertEqual([line.split(prefix, 1)[1] for line in lines if prefix in line], [expected])
+        self.assertNotIn("/private/worktree", "\n".join(lines))
+
     def test_log_keeps_safe_producer_reasons_and_removes_private_values(self):
         cases = (
             ("waking", "waking"),

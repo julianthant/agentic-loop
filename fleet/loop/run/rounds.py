@@ -309,7 +309,7 @@ def request_key(state, replacing=None):
     return f"{target}:ci-retry:{state.dispatch}:{state.head_sha}:{state.ci_rounds}"
 
 
-def start(loop, project, info, seat, action, state, parked=None):
+def start(loop, project, seat, action, state, parked=None):
     repo, issue = state.key
     ticket, current_info = read_ticket(row := loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
     if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or current_info.branch != state.branch:
@@ -350,8 +350,8 @@ def start(loop, project, info, seat, action, state, parked=None):
     if isinstance(seat, str):
         return seat
     session, base = actions.start_worker(
-        loop.orcas[seat.host], loop.accounts, project, info, seat, action, request, run=loop.run_id, machine=loop.machine,
-        round_state=state, before_reserve=partial(actions.admit_coder_start, loop, seat.host),
+        loop.orcas[seat.host], loop.accounts, project, current_info, seat, action, request, run=loop.run_id,
+        machine=loop.machine, round_state=state, before_reserve=partial(actions.admit_coder_start, loop, seat.host),
         tracking_url=None if seat.host == loop.local_host else loop.tracking.url)
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:

@@ -13,7 +13,7 @@ from fleet.orca.custody import host_lock, remember_selection, restore_selection
 from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_settled, worker_start_receipt
 from fleet.orca.launch import launch_agent, launched
 from fleet.orca.profile import claude_account
-from fleet.orca.prune import prepared_checkout
+from fleet.orca.prune import checkout_path, prepared_checkout, ticket_worktree
 
 PAGE_LIMIT = 100
 
@@ -357,8 +357,9 @@ class Orca:
         return status
 
     def ensure_worktree(self, *, repo, branch, base, on_create=None, on_receipt=None):
+        repo = checkout_path(self, repo)
         try:
-            return self._ticket_worktree(branch)
+            return ticket_worktree(self, repo, branch)
         except OrcaError as error:
             if error.code != "selector_not_found":
                 raise
@@ -375,7 +376,7 @@ class Orca:
             except OrcaError as again:
                 if again.code != "retry_not_replayable":
                     raise
-                return self._ticket_worktree(branch)
+                return ticket_worktree(self, repo, branch)
         if on_create and (worktree := created.get("worktree")) and (path := worktree.get("path")):
             on_create(path)
             actual = str(worktree.get("branch") or "").removeprefix("refs/heads/")
@@ -386,13 +387,7 @@ class Orca:
                 error.refused = True
                 raise error
             return path
-        return self._ticket_worktree(branch)
+        return ticket_worktree(self, repo, branch)
 
     def remove_unlaunched_worktree(self, path):
         self.call("worktree", "rm", "--worktree", f"path:{path}", "--delete-branch")
-
-    def _ticket_worktree(self, branch):
-        worktree = self.call("worktree", "show", "--worktree", f"branch:{branch}").get("worktree") or {}
-        if worktree.get("isMainWorktree") or not worktree.get("path"):
-            raise OrcaError(f"branch {branch} has no ticket worktree")
-        return worktree["path"]

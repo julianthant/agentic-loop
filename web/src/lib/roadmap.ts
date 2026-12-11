@@ -1,5 +1,5 @@
 import { ago, parkedReason, type CustodyResource } from './panels.ts'
-import { awaitsOperator, isMerged, isOpen, stageOf, type Harness, type Lease, type Milestone, type Ref, type Row } from './model.ts'
+import { awaitsOperator, isMerged, isOpen, personWait, stageOf, type Harness, type Lease, type Milestone, type Ref, type Row } from './model.ts'
 
 export type Kind = 'you' | 'run' | 'blk' | 'wait' | 'held' | 'ready'
 export const KINDS: Kind[] = ['you', 'run', 'blk', 'wait', 'held', 'ready']
@@ -52,15 +52,37 @@ export function whoParts(l: Lease, now: number, coder = l, queued?: string | nul
 }
 
 const hasWork = (row: Row) => row.leases.length > 0 || row.card?.status?.name === 'In Progress'
+const DEPENDENCY_WAIT = /^waiting on:\s*(?:issue\s*:|ticket\s*:|(?:[\w.-]+\/[\w.-]+)?#\d|https:\/\/github\.com\/)/i
+const SEAT_WAIT = /^(?:base conflict:\s*)?(?:waiting (?:on|for)\s*:?\s*(?:an? |the )?(?:free )?(?:coder|reviewer|advisor|seat)\b|(?:waiting:\s*)?no free (?:(?:coder|reviewer|advisor) )?(?:seats?|sessions?)\b)/i
+const CUSTODY_WAIT = /^waiting on:\s*custody\b/i
+
+function waitingReason(row: Row) {
+  if (!isOpen(row) || isMerged(row)) return null
+  if (row.parked) return row.parked
+  const round = row.round
+  const step = row.card?.step?.text?.trim()
+  if (round?.blocked) {
+    const reason = round.blocked.replaceAll('`', '').trim()
+    const dependency = round.waits_on ? round.waits_on.length > 0 : DEPENDENCY_WAIT.test(reason)
+    return dependency || SEAT_WAIT.test(reason) || CUSTODY_WAIT.test(reason) ? round.blocked : null
+  }
+  if (step && (!round || round.state === 'coding') &&
+      (DEPENDENCY_WAIT.test(step.replaceAll('`', '')) || SEAT_WAIT.test(step) || CUSTODY_WAIT.test(step))) return step
+  if (row.leases.length) return null
+  const refs = (row.blocked_by ?? []).filter(refOpen)
+  if (refs.length) return `Waiting for ${refs.map((ref) => `${ref.repository?.nameWithOwner ?? ''}#${ref.number}`).join(', ')}`
+  return !round && row.card?.stage?.name === 'Waiting' ? step ?? 'Waiting' : null
+}
 
 export function kindOf(row: Row): Kind {
   if (isMerged(row) && (row.round || hasWork(row) || row.card?.stage?.name === 'Needs you')) return 'run'
   if (awaitsOperator(row)) return 'you'
   if (row.parked) return 'wait'
+  if (!row.round && stageOf(row) === 'Held') return 'held'
+  if (waitingReason(row)) return 'wait'
   if (row.round) return row.round.blocked ? 'blk' : 'run'
   if (hasWork(row)) return 'run'
-  if (stageOf(row) === 'Held') return 'held'
-  return (row.blocked_by ?? []).some(refOpen) ? 'blk' : 'ready'
+  return 'ready'
 }
 
 export const stepOf = (stage: string) => (/merg/i.test(stage) ? 3 : /review/i.test(stage) ? 2 : /\bci\b/i.test(stage) ? 1 : 0)
@@ -75,7 +97,8 @@ const ROUND_STAGES: Record<string, [number, string]> = {
 
 export function waitOf(row: Row) {
   const state = row.round?.state
-  if (!state || row.leases.length || row.parked || !isOpen(row)) return null
+  if (row.leases.length || !isOpen(row) || awaitsOperator(row)) return null
+  if (kindOf(row) === 'wait') return waitingReason(row)
   if (state === 'ci_pending' || state === 'ci_retry') return 'Waiting on task CI'
   if (state === 'ci_green' || state === 'reviewing') return 'Waiting on review'
   return null
@@ -87,14 +110,15 @@ export function statusOf(row: Row) {
   const step = row.card?.step?.text ?? null
   const counters = round ? `CI ${round.ci_rounds}/${ROUND_LIMIT} · FIX ${round.fix_rounds}/${ROUND_LIMIT}` : null
   if (isMerged(row)) return { label: 'Merged', step: null, counters, blocked: null }
-  if (row.parked) return { label: KIND_LABEL.wait, step: row.parked, counters, blocked: null }
-  if (!round) return { label: card ?? KIND_LABEL[kindOf(row)], step, counters: null, blocked: null }
-  const you = awaitsOperator(row)
+  if (awaitsOperator(row)) return { label: KIND_LABEL.you, step: round?.blocked && (round.needs_person || personWait(round.blocked)) ? round.blocked : step, counters, blocked: null }
+  const kind = kindOf(row)
+  if (kind === 'wait') return { label: KIND_LABEL.wait, step: waitingReason(row), counters, blocked: null }
+  if (!round) return { label: card ?? KIND_LABEL[kind], step, counters: null, blocked: null }
   const coding = round.state === 'coding' && row.leases.some((l) => l.role === 'coder')
-  const answered = card === 'Needs you' || /^waiting on: operator/i.test(step ?? '')
+  const answered = card === 'Needs you' || personWait(step)
   return {
-    label: you ? KIND_LABEL.you : round.blocked ? 'Blocked' : ROUND_STAGES[round.state]?.[1] ?? round.state,
-    step: you || (coding && !round.blocked && !answered) ? step : null,
+    label: kind === 'blk' ? KIND_LABEL.blk : ROUND_STAGES[round.state]?.[1] ?? round.state,
+    step: coding && !round.blocked && !answered ? step : null,
     counters,
     blocked: round.blocked,
   }
@@ -109,8 +133,9 @@ export function trackOf(row: Row): Checkpoint[] | null {
   if (isMerged(row)) return ['done', 'done', 'done', 'done']
   const stage = card && card !== 'Needs you' ? card : lease?.stage ?? null
   const at = (round && ROUND_STAGES[round.state]?.[0]) ?? (stage ? stepOf(stage) : pull ? 1 : 0)
-  const failed = awaitsOperator(row) || !!round?.blocked || round?.state === 'ci_failed'
-  return STAGES.map((_, i) => (i < at ? 'done' : i > at || row.parked ? 'pending' : failed ? 'failed' : 'active'))
+  const kind = kindOf(row)
+  const failed = kind === 'you' || kind === 'blk' || round?.state === 'ci_failed'
+  return STAGES.map((_, i) => (i < at ? 'done' : i > at || kind === 'wait' ? 'pending' : failed ? 'failed' : 'active'))
 }
 
 export type Tally = { total: number; done: number; remaining: number } & Record<Kind, number>
@@ -216,7 +241,7 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
   const open = tickets.filter(isOpen)
   const of = (k: Kind) => open.filter((t) => kindOf(t) === k)
   const step = (t: Row) => trackOf(t)?.findIndex((c) => c !== 'done') ?? -1
-  const now = open.filter((t) => !t.parked && (t.round || kindOf(t) === 'run' || (kindOf(t) === 'you' && hasWork(t))))
+  const now = open.filter((t) => kindOf(t) !== 'wait' && (t.round || kindOf(t) === 'run' || (kindOf(t) === 'you' && hasWork(t))))
     .sort((a, b) => rank(kindOf(a)) - rank(kindOf(b)) || step(b) - step(a) || a.number - b.number)
   const sections = [...milestones.map((ms) => ({ name: ms.title, number: ms.number as number | null })), { name: 'No milestone', number: null }]
     .map((s) => ({ ...s, rows: now.filter((t) => msOf(t) === s.number) })).filter((s) => s.rows.length)

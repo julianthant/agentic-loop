@@ -1,0 +1,130 @@
+import io
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from types import SimpleNamespace
+
+from fleet.cli.done_scope import scope_problem
+from fleet.github.checkout import git
+from fleet.github.tickets import owned_pathspecs
+
+CONFIG = """repository = "team/app"
+board = 1
+base_branch = "development"
+task_ci_workflow = "ci.yml"
+release_workflow = "ci.yml"
+staging_branch = "staging"
+production_branch = "main"
+
+[hosts.mac]
+checkout = "app"
+
+[tickets]
+always_allowed = ["**/AGENTS.md", "docs/reference/", "baselines/"]
+name_in_pr_body = ["baselines/*.json"]
+"""
+
+
+def run(path, *args):
+    code, output = git(path, "-c", "user.name=t", "-c", "user.email=t@t", *args)
+    if code:
+        raise AssertionError(output)
+    return output
+
+
+def commit(path, files, message):
+    for name, text in files.items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text(text)
+    run(path, "add", "-A")
+    run(path, "commit", "-qm", message)
+    return run(path, "rev-parse", "HEAD")
+
+
+class OwnedPathsLineTest(unittest.TestCase):
+    def test_a_pathspec_list_is_read_and_prose_is_not(self):
+        cases = {
+            "Owned paths: `src/a.ts`, tests/a.test.ts, `src/b/`": ["src/a.ts", "tests/a.test.ts", "src/b/"],
+            "Owned paths: `tests/**/a*.test.ts`": ["tests/**/a*.test.ts"],
+            "Owned paths: none": [],
+            "Owned paths: the reported test files and their modules.": None,
+            "Owned paths: `docs/a.md` (only the table)": None,
+            "Owned paths: ../outside, src/a.ts": None,
+            "Owned paths: /abs/a.ts": None,
+            "Kind: backend": None,
+        }
+        for line, expected in cases.items():
+            with self.subTest(line=line):
+                self.assertEqual(owned_pathspecs(f"# t\n\nOutcome: x\n{line}\n"), expected)
+
+
+class OutsideOwnedPathsTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.origin, self.worktree, self.project = root / "origin.git", root / "worktree", root / "project"
+        run(root, "init", "-q", "--bare", "-b", "development", str(self.origin))
+        run(root, "clone", "-q", str(self.origin), str(self.worktree))
+        run(self.worktree, "checkout", "-qb", "development")
+        commit(self.worktree, {"src/a.ts": "a", "src/b.ts": "b", "README.md": "r"}, "base")
+        run(self.worktree, "push", "-q", "origin", "development")
+        run(self.worktree, "checkout", "-qb", "task/app/lane")
+        self.ticket = self.project / "roadmap" / "tickets" / "7"
+        self.ticket.mkdir(parents=True)
+        (self.project / "fleet.toml").write_text(CONFIG)
+
+    def problem(self, owned, files):
+        sha = commit(self.worktree, files, "change")
+        args = SimpleNamespace(repo="team/app", issue=7, pushed=sha)
+        output = io.StringIO()
+        with redirect_stderr(output):
+            problem = scope_problem(self.project, self.ticket, self.worktree, args, {"body": f"Owned paths: {owned}\n"})
+        return problem, output.getvalue()
+
+    def test_changes_inside_owned_and_always_allowed_paths_pass(self):
+        files = {"src/a.ts": "A", "AGENTS.md": "x", "src/AGENTS.md": "y", "docs/reference/r.md": "z"}
+        self.assertEqual(self.problem("`src/a.ts`", files), (None, ""))
+
+    def test_an_unnamed_change_outside_owned_paths_is_refused_by_name(self):
+        problem, _ = self.problem("`src/a.ts`", {"src/a.ts": "A", "src/b.ts": "B", "README.md": "R"})
+        self.assertIn("outside the ticket's Owned paths: README.md, src/b.ts.", problem)
+
+    def test_a_change_named_in_the_pr_body_passes(self):
+        (self.ticket / "pr-body.md").write_text("Edits `src/b.ts` because the import moved.\n")
+        self.assertEqual(self.problem("src/a.ts", {"src/a.ts": "A", "src/b.ts": "B"}), (None, ""))
+
+    def test_none_owns_nothing_and_a_rename_counts_both_paths(self):
+        run(self.worktree, "mv", "src/b.ts", "src/c.ts")
+        problem, _ = self.problem("none", {})
+        self.assertIn("src/b.ts, src/c.ts", problem)
+
+    def test_base_changes_merged_into_the_branch_are_not_the_tickets(self):
+        run(self.worktree, "checkout", "-q", "development")
+        commit(self.worktree, {"src/b.ts": "from base"}, "base moves")
+        run(self.worktree, "push", "-q", "origin", "development")
+        run(self.worktree, "checkout", "-q", "task/app/lane")
+        run(self.worktree, "merge", "-q", "--no-edit", "development")
+        run(self.worktree, "checkout", "-q", "development")
+        commit(self.worktree, {"README.md": "later base"}, "base moves again")
+        run(self.worktree, "push", "-q", "origin", "development")
+        run(self.worktree, "checkout", "-q", "task/app/lane")
+        self.assertEqual(self.problem("src/a.ts", {"src/a.ts": "A"}), (None, ""))
+
+    def test_a_prose_line_skips_the_check_with_a_notice(self):
+        problem, notice = self.problem("the dashboard model and its tests", {"README.md": "R"})
+        self.assertIsNone(problem)
+        self.assertIn("not a pathspec list", notice)
+
+    def test_a_listed_file_must_be_named_even_when_owned_or_always_allowed(self):
+        problem, _ = self.problem("`src/a.ts`", {"src/a.ts": "A", "baselines/shape.json": "{}"})
+        self.assertEqual(problem, "pr-body.md must name each changed baselines/shape.json, with what changed in it")
+        (self.ticket / "pr-body.md").write_text("Lowers `baselines/shape.json` for src/a.ts.\n")
+        self.assertEqual(self.problem("`src/a.ts`", {"baselines/shape.json": "{ }"}), (None, ""))
+
+    def test_a_prose_line_still_checks_listed_files_and_both_refusals_are_reported(self):
+        problem, notice = self.problem("the dashboard model", {"baselines/shape.json": "{}"})
+        self.assertIn("must name each changed baselines/shape.json", problem)
+        self.assertIn("not a pathspec list", notice)
+        problem, _ = self.problem("`src/a.ts`", {"src/b.ts": "B", "baselines/dup.json": "{}"})
+        self.assertEqual(problem.count("; "), 1)
+        self.assertIn("Owned paths: src/b.ts.", problem)

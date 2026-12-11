@@ -1,4 +1,5 @@
 import type { RunnerReport } from './health.ts'
+import type { Outcome } from './outcomes.ts'
 import type { AccountsState, CustodyResource, LoopState, Run, Status } from './panels.ts'
 export type Ref = { number: number; state: string; repository?: { nameWithOwner: string } }
 export type Session = { host?: string | null; route?: string | null; account?: string | null }
@@ -20,12 +21,12 @@ export type Row = {
 export type Milestone = { number: number; title: string; open_issues: number; closed_issues: number; tickets?: { open: number; closed: number } }
 export type Store = {
   issues: Record<string, Row[]>; milestones: Record<string, Milestone[]>; runs: Record<string, Run[]>
-  custody: Record<string, CustodyResource[]>; runner: Record<string, RunnerReport>
+  custody: Record<string, CustodyResource[]>; runner: Record<string, RunnerReport>; outcomes: Record<string, Outcome[]>
   loop: LoopState | null; accounts: AccountsState | null; status: Status | null
 }
 export type Ticket = { row: Row; stage: string; step: string | null; lease: { role: string; age: number; restarts: number } | null }
 
-export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, custody: {}, runner: {}, loop: null, accounts: null, status: null }
+export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, custody: {}, runner: {}, outcomes: {}, loop: null, accounts: null, status: null }
 const byNumber = (a: { number: number }, b: { number: number }) => a.number - b.number
 const toList = (data: unknown): Milestone[] => Object.values((data ?? {}) as Record<string, Milestone>).sort(byNumber)
 
@@ -40,6 +41,10 @@ export function apply(store: Store, name: string, repo: string | null, data: unk
     if (Array.isArray(resources)) return { ...store, custody: { ...store.custody, [repo]: resources as CustodyResource[] } }
   }
   if (name === 'runner' && repo && data) return { ...store, runner: { ...store.runner, [repo]: data as RunnerReport } }
+  if (name === 'outcomes' && repo && data) {
+    const outcomes = (data as { outcomes?: unknown }).outcomes
+    if (Array.isArray(outcomes)) return { ...store, outcomes: { ...store.outcomes, [repo]: outcomes as Outcome[] } }
+  }
   if (name === 'status' && data) return { ...store, status: data as Status }
   if (name === 'card' && repo && store.issues[repo]) {
     const rows = store.issues[repo].map((row) => (row.number === number ? { ...row, card: data as Card } : row))
@@ -53,10 +58,15 @@ const held = (row: Row) =>
 export const stageOf = (row: Row) => (held(row) ? 'Held' : row.card ? row.card.stage?.name ?? row.card.status?.name ?? 'No status' : 'No card')
 export const isOpen = (row: Row) => row.state === 'open'
 export const isMerged = (row: Row) => !!row.pull_request?.merged_at || row.pull_request?.state === 'MERGED'
+export const personWait = (text: string | null | undefined) => /^waiting on:\s*(?:operator|orchestrator)\b/i.test(text?.trim() ?? '')
 export const awaitsOperator = (row: Row) => {
   if (isMerged(row)) return false
   const card = row.card?.stage?.name === 'Needs you'
-  return row.round ? !!row.round.asking || (card && row.round.hold !== 'question') : card
+  const step = personWait(row.card?.step?.text)
+  const round = row.round
+  if (!round) return card || step
+  return !!round.asking || (card && round.hold !== 'question') || !!round.needs_person || personWait(round.blocked) ||
+    (round.state === 'coding' && !round.blocked && round.asking == null && step && row.leases.some((lease) => lease.role === 'coder'))
 }
 export const remaining = (rows: Row[]) => rows.filter(isOpen).length
 

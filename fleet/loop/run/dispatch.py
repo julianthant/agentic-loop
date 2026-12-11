@@ -136,11 +136,11 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
 
     if isinstance(seat, str):
         if round_state and gate_round.renamed(round_state, info.gate):
-            loop.jobs.submit(key, partial(rounds.start, loop, project, info, seat, action, round_state, parked))
+            loop.jobs.submit(key, partial(rounds.start, loop, project, seat, action, round_state, parked))
             return seat
         if parked is not None and not parked.closed and round_state and action.role == "coder":
             return receipt("started" if loop.jobs.submit(
-                key, partial(rounds.start, loop, project, info, seat, action, round_state, parked),
+                key, partial(rounds.start, loop, project, seat, action, round_state, parked),
                 report=record, retry=True) else loop.jobs.state(key))
         return seat
     if seat.host in down:
@@ -153,7 +153,7 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
     if round_state:
         if action.kind == "review":
             return loop._submit(key, partial(reviews.start, loop, project, info, seat, action, round_state, dead))
-        work = partial(defer_for_custody, partial(rounds.start, loop, project, info, seat, action, round_state, parked))
+        work = partial(defer_for_custody, partial(rounds.start, loop, project, seat, action, round_state, parked))
         if parked is not None:
             return receipt("started" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key))
         return receipt(loop._submit(key, work))
@@ -166,7 +166,7 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
         queued = loop.jobs.submit(key, partial(defer_for_custody, work), report=record, retry=True)
         return receipt("starting" if queued else loop.jobs.state(key))
     work = partial(restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action,
-                   run=loop.run_id, machine=loop.machine,
+                   tracking=loop.tracking, run=loop.run_id, machine=loop.machine,
                    tracking_url=loop.tracking.url if host != loop.local_host else None)
     started = receipt("started")
 

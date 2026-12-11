@@ -46,6 +46,7 @@ def write_custody(tracking, repo, issue, body):
                                           budget=custody.budget_minutes(named.get(resource, {})), **owner)
                 if not (result.get("fresh") and named.get(resource, {}).get("quiet_start") is True):
                     return result
+                result["quiet_start"] = True
             elif action == "started":
                 custody.started(store, resource, issue, **owner)
                 result = {"started": True}

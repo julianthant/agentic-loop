@@ -49,6 +49,7 @@ SAFE_REASONS = frozenset({
 })
 SAFE_PREFIXES = ("failed: fetch", "failed: merge --ff-only", "skipped: git status failed",
                  "skipped: not a git checkout", "waiting: the claimed seat")
+SAFE_JOB_MESSAGES = SAFE_REASONS | {"database is locked", "tracking GET issues: timed out"}
 STATE_LABELS = frozenset({"failed", "handoff due", "idle", "moving", "needs a decision", "queued",
                           "released", "resting", "running", "skipped", "started", "starting", "waiting"})
 SWITCH_LABELS = frozenset({"idle", "queued", "running", "started", "waiting"})
@@ -87,7 +88,7 @@ def segment_reasons(segment, kind):
     return [reason] if (reason := safe_reason(segment)) else []
 
 
-def action_state(state):
+def action_state(state, *, error_class=None):
     if state in SAFE_STATES or re.fullmatch(r"(?:woke|started cold) after [0-9]+ seconds parked", state):
         return state
     if re.fullmatch(rf"started; coders {CODER_COUNT}(?:, {CODER_COUNT})+", state):
@@ -97,6 +98,9 @@ def action_state(state):
     ):
         return "needs a decision: the claim is off the loop host, where a goal-first agent cannot start"
     kind, _, details = state.partition(": ")
+    if kind == "failed" and error_class:
+        message = details.removeprefix(f"{error_class}: ")
+        return f"failed: {error_class}: {message if message in SAFE_JOB_MESSAGES else 'message omitted'}"
     if kind == "failed" and f"skipped: {details}" in SAFE_STATES:
         return state
     if kind in SWITCH_LABELS or kind in {"handoff due", "moving", "resting"}:
@@ -138,8 +142,9 @@ class LoopLog:
 
     def actions(self, records):
         lines = [f"fleet loop: check with {len(records)} actions"]
-        lines.extend(f"{row['repository']}#{row['issue']} {row['kind']} {row['role']}: {action_state(row['state'])}"
-                     for row in records)
+        for row in records:
+            state = action_state(row["state"], error_class=row.get("error_class"))
+            lines.append(f"{row['repository']}#{row['issue']} {row['kind']} {row['role']}: {state}")
         self.append("\n".join(lines))
 
     def append(self, message):

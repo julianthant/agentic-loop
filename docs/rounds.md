@@ -6,6 +6,22 @@ After pushing the task branch, record the full commit SHA and next step in
 `roadmap/tickets/<n>/progress.md`. Run `fleet done --pushed <sha>` from the
 ticket worktree. Fleet checks that the note names the SHA and that GitHub shows
 it as the tip of the ticket branch. It releases the coder lease and parks the terminal.
+
+When the ticket's `Owned paths:` line is a comma-separated list of pathspecs (each may sit in
+backticks; `none` owns nothing), `fleet done --pushed` fetches the base branch and lists the paths
+the pushed commit changes since its merge base with it, renames as both paths. A path outside the
+owned list and the project's `tickets.always_allowed` must be named in `pr-body.md`, with the reason it
+had to change; otherwise the command refuses and names each path. Pathspecs use git's glob form: a
+directory covers everything under it, `*` stays inside one folder and `**/` crosses folders. A line
+in prose skips the check with a notice. A changed path that matches the project's
+`tickets.name_in_pr_body` must be named in `pr-body.md` whatever the ticket owns, so baseline and
+exception edits are listed for review; this check runs for every ticket.
+
+An acceptance item that needs posted proof ends with `(evidence: <name>)`, and a trusted `Ruling:`
+comment can add a name the same way. `fleet done --pushed` reads the issue fresh and refuses until each
+name has a trusted issue comment whose first line is `Evidence: <name>` and that names the pushed commit,
+or a commit with the same tree, by at least ten hex characters. The refusal lists the missing names.
+Landing-gate proof is not an evidence item; the landing round clears it.
 A parked coder uses no Fleet seat and receives no renewal or progress prompts. Repeating
 the same completion leaves the round as it is.
 
@@ -41,8 +57,16 @@ a later round on that same head reuses the stored canonical verdict, so a PUSH i
 ready to land and a FIX returns to the FIX path without counting that earlier routing
 again. A different head starts a new review.
 
-Run `fleet done --blocked <reason>` to end the session and put the reason on
-the decision list. A coder whose session disappears before `fleet done` can
+Save the continuation point in `progress.md` and run
+`fleet done --blocked "Waiting on: issue:<n>"` when a round discovers a dependency.
+`ticket:<n>` also works. Fleet releases the coder lease on handoff, links each
+confirmed open dependency in GitHub, and sets the card to Waiting with the
+blocker in Step. Once the blockers close, a coder resumes from the saved
+progress in the same worktree. The roadmap shows dependency waits, seat waits
+and custody queues as Waiting. A wait on the operator appears as Needs you.
+
+Other `fleet done --blocked` reasons can put the round on the decision list.
+A coder whose session disappears before `fleet done` can
 be restarted in the same round. The loop restarts a coder at the next check once
 Orca confirms its session exited. An open operator question holds that restart until
 the answer arrives, and the answer restarts it. A coder that
@@ -158,11 +182,15 @@ handoff. Conflicting comments hold that round for a decision.
 ### Settlement
 
 The loop retires a reviewer only after Orca confirms it stopped and no saved
-answer to its questions is waiting for delivery. A live reviewer gets the answer
-first. A dead reviewer with such an answer, or a dead reviewer before its verdict,
-is replaced in place on the same head, so the answer reaches the replacement; a
-`Needs you` hold linked to that reviewer's answered question allows this, while
-operator holds and unanswered links do not. Retirement routes the canonical
+answer to its questions is waiting for delivery. The loop reuses the saved exit
+confirmation across restarts and when the reviewer's host is unavailable.
+Settlement failures appear in the loop's actions and are retried with backoff.
+The loop log includes the exception class and any allowlisted error message on the failed action line.
+A live reviewer gets the answer first. The loop replaces a dead reviewer with
+such an answer, or a dead reviewer before its verdict, in place on the same head
+so the replacement can receive the answer. A `Needs you` hold linked to the
+reviewer's answered question allows this. Operator holds and unanswered links
+block replacement. Retirement routes the canonical
 verdict once: FIX starts a coder round in the same worktree with `progress.md` and
 the findings, and PUSH marks the ticket ready to land. The third FIX round on a
 tier goes to the decision list instead.

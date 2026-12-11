@@ -14,11 +14,12 @@ from fleet.config.machine import orca_account
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
-from fleet.loop.run.briefs import goal_first_brief, round_brief, worker_brief
+from fleet.loop.run.briefs import launch_prompt, round_brief, worker_brief
 from fleet.loop.run.custody import (note_brief, note_worker_refusal, quiet_hosts, reject_account, replacement_lock,
                                     retire_restart_collision, saved_intent, stop_reserved_worker, worker_request,
                                     worker_start_key)
 from fleet.loop.run.harness import MANAGED_LEASE_ROUTES, account_key, switch_reason as switch_reason
+from fleet.loop.run.inputs import fresh_coder_info
 from fleet.loop.run.questions import cancel_replacement
 from fleet.orca.adapter import OrcaError
 from fleet.orca.launch import launch_operation, launched
@@ -189,9 +190,9 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
     else:
         goal_first = agent in machine.get("goal_first", ())
         if goal_first and off_loop_host(seat.host, agent, machine):
-            raise OrcaError(f"{agent} starts with /goal only on the loop host, not on {seat.host}")
+            raise OrcaError(f"{agent} starts with agent launch only on the loop host, not on {seat.host}")
         operation = launch_operation(issued, int(time() * 1000)) if goal_first else None
-        prompt = goal_first_brief(brief) if goal_first else brief
+        prompt = launch_prompt(agent, brief) if goal_first else brief
     intent = {"run": run, "host": seat.host, "account": seat.account, "route": seat.route, "tier": seat.tier,
               "orca_account": account, **({"operation": operation, "brief": prompt} if goal_first else {}),
               **({"same_model_fallback": True} if seat.same_model_fallback else {}),
@@ -298,7 +299,8 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
                  if action.kind == "start" else None)
     path = round_state.worktree if round_state else None if workspace else ensure()
     remote = seat.host != machine["accounts"].get("local_host", "local")
-    describe = partial(worker_brief, project, info, restarted=resumed or action.kind == "restart", answers=answers)
+    describe = partial(worker_brief, project, info, restarted=resumed or action.kind == "restart",
+                       answers=answers, orca=orca if remote else None)
     if round_state:
         brief = round_brief(orca, project, info, round_state, remote=remote)
     elif remote and workspace:
@@ -307,8 +309,7 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
     else:
         brief = describe(remote_worktree=path if remote else None)
     return launch_with_base(
-        orca, accounts, machine, seat, run=run, worktree=path,
-        brief=brief,
+        orca, accounts, machine, seat, run=run, worktree=path, brief=brief,
         title=f"#{info.issue} coder", request=key, occupant=(str(Path(project.database).absolute()), info.issue, "coder"),
         environment=lambda: lease_environment(project.repository, info.issue, "coder", project.database,
                                                remote_worktree=(workspace.path if workspace else path) if remote else None,
@@ -329,14 +330,14 @@ def admit_start(project, issue, force=False):
 def start(tracking, orca, accounts, project, info, seat, action, *, run, machine, force=False, log="started",
           before_reserve=None):
     previous = admit_start(project, action.issue, force)
+    info = fresh_coder_info(tracking, project, info)
     forced = previous and previous.state in WITH_THE_LOOP
     tracking.write_card(project.repository, action.issue, "agent", claim_text(seat))
     tracking.write_card(project.repository, action.issue, "stage", "Coding")
-    remote = seat.host != machine["accounts"].get("local_host", "local")
     request = request_key(project, action, claim=seat.claim)
     try:
         session, base = start_worker(orca, accounts, project, info, seat, action, request,
-                                     run=run, machine=machine, tracking_url=tracking.url if remote else None,
+                                     run=run, machine=machine, tracking_url=tracking.url,
                                      resumed=previous is not None, before_reserve=before_reserve)
     except OrcaError as error:
         if error.refused or isinstance(error, AccountHeld):

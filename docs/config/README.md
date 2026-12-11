@@ -31,6 +31,8 @@ handoff commands.
 | `custody.<name>.host` | no | a resource one coder holds at a time ([custody](../rounds.md#resource-custody)); the host must be listed in `hosts` |
 | `custody.<name>.max_minutes` | no | minutes a holder may keep the resource (default 60). A finite number greater than zero, including a fraction, is that budget; any other value, including a non-finite one, uses 60. The grant, a repeated take and the grant mail show this budget, and the holder sees minutes elapsed against it. The loop mails the holder once before the budget ends. A minute check warns a hold it sees while time remains, including about a minute before a longer budget, and that warning can arrive up to one check late. It does not send that mail at or after the budget. At the budget it raises one decision that names the elapsed time and the budget, including when the holder releases before that check, and a later check does not raise it again. The resource stays held. A promotion's mail tells the coder to take the resource before any warning for that hold |
 | `size_ceilings` | no | project file that lists file size ceilings |
+| `tickets.always_allowed` | no | pathspecs any ticket may change without naming them in `pr-body.md` ([owned paths](../rounds.md#loop-owned-task-ci)) (default empty) |
+| `tickets.name_in_pr_body` | no | pathspecs a ticket must name in `pr-body.md` whenever it changes them, owned or not ([owned paths](../rounds.md#loop-owned-task-ci)) (default empty) |
 | `work_dir` | no | task-material folder inside the project, such as `.work`; unset turns off finish cleanup and the loop sweep |
 
 ## config.toml
@@ -38,10 +40,10 @@ handoff commands.
 Every table is optional. Each configured tier or role replaces its default below.
 Write routes as `agent/model/effort`.
 
-Every routed agent starts through `orca agent launch`, so its first input is the brief's opening
-`/goal` line. Goal-first seats run only on the loop host. The optional `orca_route` list defaults
-to empty and names agents that use `orca orchestration worker-start` instead. Name only agents
-that a tier or role route uses.
+Every routed agent starts through `orca agent launch`, so its first input is the brief's goal line,
+which only Grok receives behind `/goal`. Goal-first seats run only on the loop host. The optional
+`orca_route` list defaults to empty and names agents that use `orca orchestration worker-start`
+instead. Name only agents that a tier or role route uses.
 
 | Tier | Routes, in order |
 | --- | --- |

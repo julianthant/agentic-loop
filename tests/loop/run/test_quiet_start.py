@@ -125,6 +125,29 @@ class QuietStartTest(LoopCase):
         grant(self, self.project, quiet=False)
         self.assertTrue(self.started())
 
+    def promotion_mail(self, *, quiet):
+        owner = grant(self, self.project, quiet=quiet)
+        self.tracking.rows.append(row(3, status="In Progress"))
+        self.open_lease(age=0, issue=3)
+        with open_project(self.project.database, clock=self.clock) as store:
+            custody.take(store, "window", 3, dispatch="ctx_old_3", terminal="term_old_3")
+            custody.release(store, "window", 2, **owner)
+        self.check()
+        (body,) = [fields["body"] for name, fields in self.orcas["mac"].calls if name == "send_mail"]
+        return body
+
+    def test_promotion_mail_tells_the_quiet_holder_to_mark_measurement_start(self):
+        body = self.promotion_mail(quiet=True)
+        self.assertIn("fleet custody take window", body)
+        self.assertIn("Run fleet custody started window when measurement begins.", body)
+        self.assertIn("Run fleet custody release window when done.", body)
+
+    def test_ordinary_promotion_mail_uses_the_existing_notice(self):
+        self.assertEqual(
+            self.promotion_mail(quiet=False),
+            "You are next for window for 60 minutes. Run fleet custody take window and use the "
+            "resource only when it reports granted. Run fleet custody release window when done.")
+
     def test_a_promoted_grant_gets_its_own_hold(self):
         owner = grant(self, self.project)
         self.tracking.rows.append(row(3, status="In Progress"))

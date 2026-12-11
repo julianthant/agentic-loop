@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from fleet.loop.run.gates import is_gate_round
 from fleet.orca import OrcaError
 
 
@@ -25,8 +26,9 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
     goal = f"Implement {target} and hand off the pushed head with fleet done."
     if round_head:
         work = {"review": "Address the review findings for", "landing": "Resolve landing for",
-                "ci": "Fix task CI for"}[round_head[1]]
-        goal = f"{work} {target} and hand off the pushed fix with fleet done."
+                "ci": "Fix task CI for", "gate": "Prove the landing gate for"}[round_head[1]]
+        goal = (f"{work} {target} on its pushed head and hand back with fleet done." if round_head[1] == "gate"
+                else f"{work} {target} and hand off the pushed fix with fleet done.")
     lines = [
         f"/goal {goal}",
         "Role: load the worker skill.",
@@ -40,10 +42,13 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         handoff = handoff_path(root, info.issue, "coder")
         lines.append(f"A session before you stopped: read {handoff} if it exists, then {progress}, "
                      "and continue from its next step.")
+    gate = bool(round_head and round_head[1] == "gate")
     lines.extend((
         f"Keep the pull request body in {progress.with_name('pr-body.md')}. "
         "Its first line is `Title: <Area>: <what the operator gets>`; the loop sets the PR title from it "
         "and holds landing without it.",
+        ("The head is already pushed: do not commit or push. Record its full SHA in progress.md, then run "
+         "fleet done --pushed <sha> with that same SHA.") if gate else
         "After pushing, record the full SHA in progress.md. If task CI only runs for pull requests, make sure "
         "there is a draft PR targeting the configured base without closing keywords. Then run fleet done --pushed <sha>.",
         "The loop owns CI, review, landing and cleanup after that handoff.",
@@ -83,12 +88,12 @@ def round_notes(state, progress):
 
 
 def landing_round(state):
-    return state.state == "landing_retry" or state.state == "coding" and state.source == "landing"
+    return state.state == "landing_retry" or state.state == "coding" and state.source in ("landing", "gate")
 
 
 def round_brief(orca, project, info, state, *, remote, resumed=False):
     path = state.worktree
-    source = "landing" if landing_round(state) else "review" if from_review(state) else "ci"
+    source = "gate" if is_gate_round(state) else "landing" if landing_round(state) else "review" if from_review(state) else "ci"
     brief = worker_brief(project, info, restarted=not resumed, remote_worktree=path if remote else None,
                          round_head=(state.head_sha, source) if state.head_sha else None)
     if not state.notes:

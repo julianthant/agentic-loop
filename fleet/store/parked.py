@@ -102,7 +102,7 @@ class ParkedCoders:
                     return
                 self.delete_lease(parked.issue, "coder", session=parked.session, log=("ended", "wake cancelled"))
                 self._connection.execute(
-                    "UPDATE tickets SET state = CASE source WHEN 'review' THEN 'fix' WHEN 'landing' THEN 'landing_retry' "
+                    "UPDATE tickets SET state = CASE source WHEN 'review' THEN 'fix' WHEN 'landing' THEN 'landing_retry' WHEN 'gate' THEN 'landing_retry' "
                     "ELSE 'ci_failed' END, source = NULL, "
                     "blocked = CASE WHEN source = 'ci' AND blocked IS NULL AND notes LIKE 'Merge base %' THEN ? "
                     "ELSE blocked END WHERE issue = ? AND state = 'coding' AND source IS NOT NULL",

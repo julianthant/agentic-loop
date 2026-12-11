@@ -5,7 +5,7 @@ from pathlib import Path
 from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
-from fleet.loop.run import actions, landing, parking, settlement
+from fleet.loop.run import actions, gate_round, gates, landing, parking, settlement
 from fleet.loop.run._dependency_wait import blockers, stale_wait
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
@@ -92,15 +92,14 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             else:
                 planned.append(Action(RESUME, issue, "coder", 0, state.tier))
                 continue
-        gate_hold = bool(reason and reason.startswith(landing.GATE_PENDING))
+        gate_hold = bool(reason and reason.startswith(gates.GATE_PENDING))
         if state.state == "push" and not reason and ticket.open_blockers:
             reason = "landing waits for " + ", ".join(f"#{number}" for number in ticket.open_blockers)
             condition = "landing-round"
         if state.state == "ci_pending" or state.state in landing.LANDING_STATES and (not reason or gate_hold):
             if state.state == "ci_pending" or not ticket.open_blockers:
                 pending.append(state)
-            if gate_hold:
-                condition = "landing-gate"
+            condition = "landing-gate" if gate_hold else condition
         elif conflicted(state):
             reason = None
             if issue not in leased and not ticket.open_blockers:
@@ -312,11 +311,12 @@ def request_key(state, replacing=None):
 
 def start(loop, project, info, seat, action, state, parked=None):
     repo, issue = state.key
-    ticket, current_info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
+    ticket, current_info = read_ticket(row := loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
     if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or current_info.branch != state.branch:
         return
     with open_project(project.database) as store:
-        if not store.match_unleased_round(state) or not current_head(store, state):
+        if (not store.match_unleased_round(state) or not current_head(store, state) or
+                (state := gate_round.prepare_dispatch(loop, store, state, current_info.gate, row)) is None):
             return
         if action.kind == RESUME:
             refs = blockers(state)

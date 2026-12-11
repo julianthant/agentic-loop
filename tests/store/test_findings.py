@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from fleet.store import open_project
-from fleet.store.findings import blockers, check_counts, fix_blockers, listing
+from fleet.store.findings import blockers, check_counts, fix_blockers
 
 REPO = "team/project"
 SHA = "a" * 40
@@ -73,15 +73,6 @@ class FixBlockersTest(unittest.TestCase):
                          [(7, "hard", "yes", "test"), (7, "hard", "no", ""), (7, "hard", "yes", "guard"),
                           (8, "normal", "yes", "test")])
         self.assertEqual(list(check_counts(found).items()), [("test", 2), ("guard", 1), ("no", 1)])
-
-    def test_listing_shortens_the_sha_and_cuts_text_only_when_given_a_width(self):
-        self.record(7, SHA, "FIX", "1. " + "long " * 100 + "Checkable: no", 200)
-        found = fix_blockers(self.store, REPO, 100)
-
-        [cut], [whole] = listing(found, 20), listing(found)
-
-        self.assertEqual((cut["sha"], cut["text"], cut["checkable"]), ("a" * 7, "long long long long ", "no"))
-        self.assertEqual(whole["text"], " ".join(["long"] * 100))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 import re
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 AFTER_BLOCKERS = re.compile(r"(?mi)^\W*(?:non-blocking findings|post-merge checks)\W*:")
 ITEM = re.compile(r"(?m)^\s*\d+[.)]\s+")
@@ -49,8 +49,3 @@ def fix_blockers(store, repo, since):
 def check_counts(found):
     counts = Counter(blocker.check if blocker.checkable == "yes" else blocker.checkable for blocker in found)
     return dict(sorted(counts.items(), key=lambda entry: (-entry[1], entry[0])))
-
-
-def listing(found, width=None):
-    return [asdict(blocker) | {"sha": blocker.sha[:7], "text": blocker.text if width is None else blocker.text[:width]}
-            for blocker in found]

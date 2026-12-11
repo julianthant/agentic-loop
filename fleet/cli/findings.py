@@ -1,10 +1,11 @@
 from argparse import ArgumentTypeError
+from dataclasses import asdict
 from time import time
 
 from fleet.cli.plan import start_role, today
 from fleet.cli.start import add_common
 from fleet.store import open_project
-from fleet.store.findings import check_counts, fix_blockers, listing
+from fleet.store.findings import check_counts, fix_blockers
 
 DAY = 24 * 60 * 60
 TEXT_WIDTH = 240
@@ -13,28 +14,26 @@ TEXT_WIDTH = 240
 def add_parser(verbs):
     parser = verbs.add_parser("findings", help="list review blockers by Checkable tag, or start the session that groups them")
     actions = parser.add_subparsers(dest="action", required=True)
-    listed = actions.add_parser("list", help="print each FIX blocker and the count per check")
-    listed.add_argument("--since", type=days, default=7, metavar="DAYS", help="how many days back to read (default: 7)")
-    listed.add_argument("--full", action="store_true", help=f"print whole blockers, not their first {TEXT_WIDTH} characters")
-    add_common(listed, lambda args, c: found(c, args.since, args.full))
+    listing = actions.add_parser("list", help="print each FIX blocker and the count per check")
+    listing.add_argument("--since", type=days, default=7, metavar="DAYS", help="how many days back to read (default: 7)")
+    listing.add_argument("--full", action="store_true", help=f"print whole blockers, not their first {TEXT_WIDTH} characters")
+    add_common(listing, lambda args, c: report(c, args.since, args.full))
     add_common(actions.add_parser("start", help="start the findings session"), lambda args, c: session(c))
 
 
 def days(value):
-    try:
-        count = int(value)
-    except ValueError:
-        count = 0
-    if count < 1:
+    if not value.isdecimal() or int(value) < 1:
         raise ArgumentTypeError("expected a whole number of days, 1 or more")
-    return count
+    return int(value)
 
 
-def found(c, since, full):
+def report(c, since, full):
     with open_project(c.project.database) as store:
         blockers = fix_blockers(store, c.project.repository, time() - since * DAY)
+    width = None if full else TEXT_WIDTH
     return {"days": since, "verdicts": len({(blocker.issue, blocker.sha) for blocker in blockers}),
-            "counts": check_counts(blockers), "blockers": listing(blockers, None if full else TEXT_WIDTH)}
+            "counts": check_counts(blockers),
+            "blockers": [asdict(blocker) | {"sha": blocker.sha[:7], "text": blocker.text[:width]} for blocker in blockers]}
 
 
 def session(c):

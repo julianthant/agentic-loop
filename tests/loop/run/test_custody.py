@@ -69,7 +69,7 @@ class CustodyCase(LoopCase):
     def restart(self, lease, info, account):
         return restart(self.orca, self.orca, self.accounts, self.project, info,
                        Seat("mac", account, ROUTE, "normal"), Action("restart", lease.issue, "coder", 1, "normal"),
-                       lease, run="run_fleet", machine=CAP_ONE)
+                       lease, tracking=self.tracking, run="run_fleet", machine=CAP_ONE)
 
 
 class IncumbentTest(CustodyCase):

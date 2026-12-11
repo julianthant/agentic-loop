@@ -28,7 +28,7 @@ def read_custody(tracking, repo):
 
 def write_custody(tracking, repo, issue, body):
     action = body.get("action")
-    if action not in ("take", "release") or body.keys() != OWNER_FIELDS | {"action", "resource"}:
+    if action not in ("take", "started", "release") or body.keys() != OWNER_FIELDS | {"action", "resource"}:
         raise APIError(400, "Expected a custody action, resource and coder session")
     for key in OWNER_FIELDS | {"resource"}:
         require_text(body[key], key)
@@ -42,16 +42,23 @@ def write_custody(tracking, repo, issue, body):
             if action == "take":
                 with tracking.cards.lock_for(repo, issue):
                     _check_take(tracking, repo, issue)
-                    return custody.take(store, resource, issue, acquire=resource in named,
-                                         budget=custody.budget_minutes(named.get(resource, {})), **owner)
-            custody.release(store, resource, issue, **owner)
+                    result = custody.take(store, resource, issue, acquire=resource in named,
+                                          budget=custody.budget_minutes(named.get(resource, {})), **owner)
+                if not (result.get("fresh") and named.get(resource, {}).get("quiet_start") is True):
+                    return result
+            elif action == "started":
+                custody.started(store, resource, issue, **owner)
+                result = {"started": True}
+            else:
+                custody.release(store, resource, issue, **owner)
+                result = {"released": True}
     except LeaseNotFound as error:
         raise APIError(404, "Unknown coder lease") from error
     except (SessionMismatch, custody.NotHolder) as error:
         raise APIError(409, str(error)) from error
     if tracking.accounts is not None:
         tracking.accounts.request_check("loop", follow_up=True)
-    return {"released": True}
+    return result
 
 
 def _check_take(tracking, repo, issue):

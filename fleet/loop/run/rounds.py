@@ -5,7 +5,7 @@ from pathlib import Path
 from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
-from fleet.loop.run import actions, gate_round, gates, landing, parking, settlement
+from fleet.loop.run import actions, gates, landing, parking, settlement
 from fleet.loop.run._dependency_wait import blockers, stale_wait
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
@@ -93,6 +93,8 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                 planned.append(Action(RESUME, issue, "coder", 0, state.tier))
                 continue
         gate_hold = bool(reason and reason.startswith(gates.GATE_PENDING))
+        if gate_hold and gates.handed_back_at(state) is None:
+            reason = None
         if state.state == "push" and not reason and ticket.open_blockers:
             reason = "landing waits for " + ", ".join(f"#{number}" for number in ticket.open_blockers)
             condition = "landing-round"
@@ -105,14 +107,12 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             if issue not in leased and not ticket.open_blockers:
                 planned.append(Action("ci_retry", issue, "coder", state.ci_rounds, state.tier))
         elif state.state in ("ci_failed", "landing_retry") and not reason:
-            landing_retry = state.state == "landing_retry"
-            if state.ci_rounds >= ROUND_LIMIT:
-                count = "CI or landing" if landing_retry else "red CI"
-                reason = f"stuck: {state.ci_rounds} {count} rounds"
-                condition = "landing-round" if landing_retry else "ci-round"
+            reason, condition, watch = parking.retry_action(state)
+            if watch:
                 pending.append(state)
-            elif not ticket.open_blockers:
-                planned.append(Action(state.state if landing_retry else "ci_retry", issue, "coder", state.ci_rounds, state.tier))
+            elif reason is None and not ticket.open_blockers:
+                kind = state.state if state.state == "landing_retry" else "ci_retry"
+                planned.append(Action(kind, issue, "coder", state.ci_rounds, state.tier))
         elif state.state == "ci_green" and not reason:
             if not state.coder_route:
                 reason, condition = f"no recorded coder route for {state.head_sha[:7]}: choose its reviewer", "review"
@@ -152,7 +152,7 @@ def watch_pending(loop, project, pending):
     for state in pending:
         key = (state.repository, "round " + state.state, state.issue)
         if state.state in ("ci_failed", "landing_retry"):
-            work = reset_ci_rounds
+            work = parking.pending_round(state)
         elif state.state == "fix":
             work = reset_fix_rounds
         elif state.state in landing.LANDING_STATES and not landing.host_unavailable(loop, project, state, down):
@@ -316,7 +316,7 @@ def start(loop, project, info, seat, action, state, parked=None):
         return
     with open_project(project.database) as store:
         if (not store.match_unleased_round(state) or not current_head(store, state) or
-                (state := gate_round.prepare_dispatch(loop, store, state, current_info.gate, row)) is None):
+                (state := parking.prepare_dispatch(loop, store, state, current_info.gate, row)) is None):
             return
         if action.kind == RESUME:
             refs = blockers(state)
@@ -355,8 +355,8 @@ def start(loop, project, info, seat, action, state, parked=None):
                                          tracking_url=None if seat.host == loop.local_host else loop.tracking.url)
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
-            owned = current_head(store, state) and store.open_round_lease(
-                state, session, base=base, managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES))
+            owned = current_head(store, state) and parking.bind_round(store, state, partial(
+                store.open_round_lease, state, session, base=base, managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES)))
             if owned and parked is not None:
                 store.forget_parked_coder(parked)
     if not owned:

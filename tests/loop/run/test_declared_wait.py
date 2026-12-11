@@ -1,6 +1,6 @@
 from unittest.mock import patch
 
-from fleet.github.client import GitHub
+from fleet.github.client import GitHub, GitHubError
 from fleet.loop.decide import decide
 from fleet.loop.run.inputs import read_ticket
 from tests.github.fake import FakeGh
@@ -22,18 +22,22 @@ class DeclaredWaitTest(RoundCase):
             result = gh(args, payload)
             if gh.names()[-1] == "AddBlockedBy":
                 target["blockedBy"]["nodes"].append({"id": "I2"})
-                waiting["blocked_by"].append({"number": 2, "state": "OPEN", "repository": {"nameWithOwner": REPO}})
+                raise GitHubError("the blocked-by mutation applied but its reply was lost")
             return result
 
         self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
         self.assertEqual(self.leases(), [])
         self.assertIn(("close_terminal", {"terminal": "term_old_1"}), self.orcas["mac"].calls)
         with patch.object(GitHub, "graphql", GitHub(run=github).graphql):
-            for _ in range(3):
-                self.check()
+            self.check()
+            self.assertEqual(target["blockedBy"]["nodes"], [{"id": "I2"}])
+            self.clock.now += 61
+            self.check()
             self.assertEqual(gh.names().count("AddBlockedBy"), 1)
             self.assertEqual(waiting["card"]["stage"]["name"], "Waiting")
             self.assertEqual(waiting["card"]["step"]["text"], "Waiting for #2")
+            waiting["blocked_by"].append({"number": 2, "state": "OPEN", "repository": {"nameWithOwner": REPO}})
+            self.check()
             self.assertEqual(self.starts(), [])
             ticket, _ = read_ticket(waiting | {"card": waiting["card"] | {"status": {"name": "Todo"}}})
             self.assertEqual(decide([ticket], [], self.clock()), [])

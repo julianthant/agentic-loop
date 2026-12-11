@@ -18,6 +18,7 @@ assert.equal(kindOf(T(1, { leases: [lease('Coding')] })), 'run')
 assert.equal(kindOf(T(1, { card: { status: { name: 'In Progress' } } })), 'run')
 assert.equal(kindOf(T(1, { labels: [{ name: 'later' }], blocked_by: [ref(2)] })), 'held')
 assert.equal(kindOf(T(1, { blocked_by: [ref(2)] })), 'wait')
+assert.equal(statusOf(T(1, { blocked_by: [ref(2, 'OPEN', 'other/repo')] })).step, 'Waiting for other/repo#2')
 assert.equal(kindOf(T(1, { blocked_by: [ref(2, 'CLOSED')] })), 'ready')
 
 assert.equal(trackOf(T(1)), null)
@@ -116,8 +117,10 @@ const operator = blockedBy(2554, 'Waiting on: operator (Duo approval)', { needs_
 assert.equal(kindOf(operator), 'you')
 assert.deepEqual(statusOf(operator), { label: 'Needs you', step: operator.round!.blocked, counters: 'CI 0/3 · FIX 0/3', blocked: null })
 const seat = at('ci_failed', { blocked: 'base conflict: waiting for a coder' }, { leases: [] })
+const advisorSeat = blockedBy(1, 'waiting: no free advisor seat')
+const custodyWait = blockedBy(1, 'Waiting on: custody for the timing window')
 const declaredOnCard = T(1, { card: { ...todo, step: { text: 'Waiting on: ticket:2' } } })
-for (const row of [dependent, seat, declaredOnCard]) {
+for (const row of [dependent, seat, advisorSeat, custodyWait, declaredOnCard]) {
   const reason = row.round?.blocked ?? row.card?.step?.text
   assert.equal(kindOf(row), 'wait')
   assert.equal(waitOf(row), reason)
@@ -126,7 +129,8 @@ for (const row of [dependent, seat, declaredOnCard]) {
   assert.ok(!trackOf(row)?.includes('failed'))
 }
 for (const row of [at('ci_failed', { blocked: 'stuck: 3 red CI rounds' }), at('fix', { blocked: 'stuck: 3 FIX rounds' }),
-  at('landing', { blocked: 'Landing CI ended with cancelled.' }), blockedBy(1, 'Refused handback: unknown head')]) {
+  at('landing', { blocked: 'Landing CI ended with cancelled.' }), blockedBy(1, 'Refused handback: unknown head'),
+  blockedBy(1, 'Waiting on: issue:2 then operator ruling', { waits_on: [] })]) {
   assert.equal(kindOf(row), 'blk')
   assert.equal(statusOf(row).label, 'Blocked')
 }

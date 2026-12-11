@@ -124,7 +124,6 @@ def cancelled_before_checks(repo, run_id, commit):
 
 
 def before_check(step):
-    # shortcut: Actions exposes display names; use explicit step roles if workflows publish them.
     return isinstance(step, dict) and (
         step.get("conclusion") == "skipped"
         or (step.get("status") in ("pending", "queued") and not step.get("started_at") and not step.get("conclusion"))

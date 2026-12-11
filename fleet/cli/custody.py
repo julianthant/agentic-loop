@@ -10,15 +10,17 @@ from fleet.store import custody, open_project
 
 
 def add_parser(verbs):
-    parser = verbs.add_parser("custody", help="take, release or reorder a named resource from fleet.toml")
+    parser = verbs.add_parser("custody", help="take, mark started, release or reorder a named resource")
     actions = parser.add_subparsers(dest="action", required=True)
     take = actions.add_parser("take", help="take the resource or queue for it")
-    session_arguments(take, ("repo", "issue"))
+    started = actions.add_parser("started", help="mark the start of measurement on a held resource")
+    for action in (take, started):
+        session_arguments(action, ("repo", "issue"))
     release = actions.add_parser("release", help="free the resource; the orchestrator names the holder with --issue")
     for name in ("repo", "issue"):
         release.add_argument(f"--{name}", type=SESSION[name], default=os.environ.get(f"FLEET_{name.upper()}") or None)
     order = actions.add_parser("order", help="orchestrator: set the order of a resource's queue")
-    for action in (take, release, order):
+    for action in (take, started, release, order):
         action.add_argument("resource")
         action.set_defaults(run_custody=run)
     order.add_argument("issues", nargs="+", type=_issue_number)
@@ -44,6 +46,9 @@ def run(args):
         return 1
     if args.action == "release":
         print(f"{args.resource} released")
+        return 0
+    if args.action == "started":
+        print(f"{args.resource} measurement started")
         return 0
     if result["granted"]:
         print(_granted(args.resource, result))

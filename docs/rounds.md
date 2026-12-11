@@ -65,6 +65,7 @@ A project names each resource that one coder may use at a time in `fleet.toml`:
 ```toml
 [custody.timing-window]
 host = "mac"
+quiet_start = true
 ```
 
 A coder runs `fleet custody take <resource>`. A free resource is granted at once.
@@ -78,6 +79,14 @@ that reports it granted. `take` refuses while the loop is paused or the ticket i
 closed or on hold, leaving a pending grant intact. The loop restarts a dead coder
 with a pending grant even if its ticket is queued for another resource. Repeating
 a take or release is safe. A release by any other coder is refused.
+
+With `quiet_start = true`, a grant holds fresh automatic coder and reviewer
+starts on the resource's host across projects. Other hosts remain eligible.
+Running sessions, prompts, wakes and replacements for existing leases continue.
+When the measurement starts, the holder runs `fleet custody started <resource>`.
+The command is safe to repeat during the grant. The hold ends at the first of
+that mark, release, or 20 minutes from the grant. Each promotion gets its own
+hold. The grant's time budget continues to run from the grant.
 
 A handoff reserves the ticket's holdings and queue positions before fencing the old
 session. A successful handoff or promotion carries them to the successor. If a handoff

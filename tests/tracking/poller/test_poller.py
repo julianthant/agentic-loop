@@ -40,7 +40,7 @@ class FakeGitHub:
 
     def issue_details(self, id_):
         empty = {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}
-        return {"id": id_, "parent": None, "subIssues": empty, "blockedBy": empty, "projectItems": empty}
+        return {"id": id_, "parent": None, "projectItems": empty}
 
     def serve(self, path, data, tag):
         self.replies[path] = lambda etag: Response(304, {}, None) if etag == tag else Response(
@@ -70,6 +70,10 @@ class PollerTest(unittest.TestCase):
         self.assertEqual(self.github.graph_calls, [])
         self.assertEqual(self.poller.status()["rest"]["counted_last_hour"], first_reads)
         self.assertEqual(self.poller.status()["rest"]["not_modified_last_hour"], first_reads)
+        self.assertEqual(self.poller.status()["rest"]["points_last_hour_by_source"], {
+            "issues": 2, "pulls": 2, "heads": 1, "runs": 1, "milestones": 1,
+        })
+        self.assertEqual(self.poller.status()["graphql"]["points_last_hour_by_source"], {})
         issues = self.poller.snapshot(PROJECT["repository"])["issues"]
         self.assertEqual(issues["data"], {})
         self.assertEqual(issues["last_good_at"], self.clock.now)
@@ -78,8 +82,9 @@ class PollerTest(unittest.TestCase):
     def test_one_changed_issue_causes_one_graphql_read(self):
         path = "/repos/sample/first/issues?per_page=100&page=1&state=all&sort=updated&direction=desc"
         rows = [
-            {"number": 1, "node_id": "issue-1", "state": "open", "body": "before"},
-            {"number": 2, "node_id": "issue-2", "state": "open", "body": "steady"},
+            {"number": 1, "node_id": "issue-1", "state": "open", "body": "before", "updated_at": "earlier"},
+            {"number": 2, "node_id": "issue-2", "state": "open", "updated_at": "earlier",
+             "milestone": {"open_issues": 2}},
             {"number": 3, "node_id": "pull-3", "pull_request": {}},
         ]
         self.github.serve(path, rows, '"baseline"')
@@ -87,7 +92,8 @@ class PollerTest(unittest.TestCase):
         self.assertEqual([variables["ids"] for _, variables in self.github.graph_calls], [["issue-1", "issue-2"]])
         self.github.graph_calls.clear()
 
-        rows = [rows[1], rows[0] | {"body": "after"}, rows[2]]
+        rows = [rows[1] | {"milestone": {"open_issues": 3}},
+                rows[0] | {"body": "after", "updated_at": "later"}, rows[2]]
         self.github.serve(path, rows, '"changed"')
         self.clock.now += 3
         self.poller.poll()
@@ -95,10 +101,15 @@ class PollerTest(unittest.TestCase):
         self.assertEqual([variables["ids"] for _, variables in self.github.graph_calls], [["issue-1"]])
         snapshot = self.poller.snapshot(PROJECT["repository"])
         self.assertEqual(snapshot["issues"]["data"][1]["body"], "after")
+        self.assertEqual(snapshot["issues"]["data"][2]["milestone"]["open_issues"], 3)
         self.assertEqual(set(snapshot["issue_details"]["data"]), {1, 2})
         self.assertFalse(snapshot["issue_details"]["stale"])
         self.assertEqual(self.poller.status()["graphql"]["counted_last_hour"], 2)
         self.assertEqual(self.poller.status()["graphql"]["points_last_hour"], 4)
+        self.assertEqual(self.poller.status()["graphql"]["points_last_hour_by_source"], {"issue_details": 4})
+        self.clock.now += 3600
+        for budget in ("rest", "graphql"):
+            self.assertEqual(self.poller.status()[budget]["points_last_hour_by_source"], {})
 
     def test_one_projects_failure_only_ages_its_affected_source(self):
         poller = Poller([PROJECT, SECOND], self.github, clock=self.clock)
@@ -238,7 +249,7 @@ class PollerTest(unittest.TestCase):
     def test_milestones_carry_task_and_bug_totals_counted_only_when_the_milestone_changes(self):
         path = "/repos/sample/first/milestones?per_page=100&page=1&state=all"
         milestone = {"number": 3, "title": "Cut", "open_issues": 5, "closed_issues": 40}
-        totals = {"open": 2, "closed": 38}  # Features and untyped issues make up the rest of the counters
+        totals = {"open": 2, "closed": 38}
 
         self.github.serve(path, [milestone], '"one"')
         for state in ("open", "closed"):
@@ -290,30 +301,41 @@ class PollerTest(unittest.TestCase):
         self.assertEqual(poller.snapshot(SECOND["repository"])["milestones"]["data"], {12: {"number": 12}})
         self.assertTrue(poller.snapshot(PROJECT["repository"])["heads"]["stale"])
 
-    def test_issue_links_follow_cursors_and_cards_match_the_configured_board_owner(self):
+    def test_issue_links_and_matching_cards_follow_pages(self):
         issue_path = "/repos/sample/first/issues?per_page=100&page=1&state=all&sort=updated&direction=desc"
-        self.github.serve(issue_path, [{"number": 7, "node_id": "issue"}], '"one"')
+        self.github.serve(issue_path, [{"number": 7, "node_id": "issue",
+                                       "sub_issues_summary": {"total": 0}}], '"one"')
         card = {"id": "matching", "project": {"number": 2, "owner": {"login": "Sample"}}}
         wrong = {"id": "different-owner", "project": {"number": 2, "owner": {"login": "different"}}}
-        left = {"number": 8, "state": "OPEN", "repository": {"nameWithOwner": "sample/first"}}
+        blocked_by = "/repos/sample/first/issues/7/dependencies/blocked_by?per_page=100&page="
+        first_page = [{"number": n, "state": "open", "repository_url": "https://api.github.com/repos/sample/first"}
+                      for n in range(8, 108)]
+        self.github.serve(blocked_by + "1", first_page, '"first"')
+        self.github.serve(blocked_by + "2", [
+            {"number": 9, "state": "closed", "repository_url": "https://api.github.com/repos/sample/second"},
+        ], '"second"')
         right = {"number": 9, "state": "CLOSED", "repository": {"nameWithOwner": "sample/second"}}
 
         def graph(query, variables):
             self.github.graph_calls.append((query, variables))
             if "ids" in variables:
                 node = self.github.issue_details("issue")
-                node["blockedBy"] = {"nodes": [left], "pageInfo": {"hasNextPage": True, "endCursor": "more"}}
-                node["projectItems"] = {"nodes": [wrong, card], "pageInfo": {"hasNextPage": False}}
+                node["projectItems"] = {"nodes": [wrong], "pageInfo": {"hasNextPage": True, "endCursor": "more"}}
                 data = {"nodes": [node]}
             else:
-                data = {"node": {"blockedBy": {"nodes": [right], "pageInfo": {"hasNextPage": False}}}}
+                data = {"node": {"projectItems": {"nodes": [card], "pageInfo": {"hasNextPage": False}}}}
             return Response(200, {}, {"data": data | {"rateLimit": {"cost": 1}}})
 
         self.github.graphql = graph
         self.poller.poll()
         details = self.poller.snapshot(PROJECT["repository"])["issue_details"]
         self.assertEqual(details["data"][7]["cards"], [card])
-        self.assertEqual(details["data"][7]["blocked_by"], [left, right])
+        self.assertEqual(details["data"][7]["blocked_by"], [
+            {"number": n, "state": "OPEN", "repository": {"nameWithOwner": "sample/first"}} for n in range(8, 108)
+        ] + [right])
+        self.assertEqual(details["data"][7]["sub_issues"], [])
+        self.assertEqual(self.poller.status()["rest"]["points_last_hour_by_source"]["issue_details"], 2)
+        self.assertNotIn("blockedBy", self.github.graph_calls[0][0])
         self.assertEqual(self.github.graph_calls[1][1], {"id": "issue", "cursor": "more"})
 
     def test_run_retries_after_a_transport_exception(self):

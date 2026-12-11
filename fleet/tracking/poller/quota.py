@@ -25,18 +25,23 @@ class Quota:
         self._floor = floor
         self._calls = {name: deque() for name in RESERVES}
         self._counts = {name: Counter() for name in RESERVES}
+        self._sources = {name: Counter() for name in RESERVES}
         self._in_flight = dict.fromkeys(RESERVES, 0)
         self._remote = {name: (None, None) for name in RESERVES}
         self._retry_at = 0
         self._lock = Lock()
 
     def _budget(self, name, now):
-        calls, counts = self._calls[name], self._counts[name]
+        calls, counts, sources = self._calls[name], self._counts[name], self._sources[name]
         while calls and calls[0][0] <= now - 3600:
-            _, cost = calls.popleft()
+            _, cost, source = calls.popleft()
             counts[cost] -= 1
             if not counts[cost]:
                 del counts[cost]
+            if cost:
+                sources[source] -= cost
+                if not sources[source]:
+                    del sources[source]
         not_modified = counts[0]
         points = sum(cost * count for cost, count in counts.items())
         remaining, reset_at = self._remote[name]
@@ -60,9 +65,10 @@ class Quota:
     def status(self):
         with self._lock:
             now = self._clock()
-            return {name: self._budget(name, now) for name in RESERVES}
+            return {name: self._budget(name, now) | {"points_last_hour_by_source": dict(self._sources[name])}
+                    for name in RESERVES}
 
-    def request(self, name, read):
+    def request(self, name, source, read):
         reserve = RESERVES[name]
         with self._lock:
             now = self._clock()
@@ -79,8 +85,10 @@ class Quota:
                 self._in_flight[name] -= reserve
                 now = self._clock()
                 cost = self._record(name, result, now) if result is not None else reserve
-                self._calls[name].append((now, cost))
+                self._calls[name].append((now, cost, source))
                 self._counts[name][cost] += 1
+                if cost:
+                    self._sources[name][source] += cost
 
     def _record(self, name, result, now):
         headers = result.headers

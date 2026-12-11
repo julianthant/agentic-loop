@@ -51,7 +51,7 @@ class FakeGitHub:
         card = {"id": "card", "project": {"number": 1, "owner": {"login": "team"}},
                 "stage": None if self.stage is None else {"name": self.stage}}
         return Response(200, {}, {"data": {"rateLimit": {"cost": 2}, "nodes": [
-            {"id": id_, "parent": None, "blockedBy": empty, "subIssues": empty,
+            {"id": id_, "parent": None,
              "projectItems": empty | {"nodes": [card]},
              "pullRequests": {"nodes": [{"number": 19, "state": "OPEN",
                                          "repository": {"nameWithOwner": "team/project"}}]}}
@@ -65,6 +65,31 @@ class GitHubIntegrationTest(TestCase):
         self.github = FakeGitHub()
         self.now = 100
         self.poller = Poller([{"repository": self.repo, "board": 1}], self.github, clock=lambda: self.now)
+
+    def test_rest_link_retry_reuses_the_graphql_details(self):
+        rest = self.github.rest
+
+        def read(path, etag, deadline=None):
+            if "/issues/7/sub_issues?" in path:
+                if self.now == 100:
+                    return Response(503, {}, None)
+                return Response(200, {}, [
+                    {"number": 6, "state": "closed", "repository_url": "https://api.github.com/repos/team/other"},
+                ])
+            return rest(path, etag, deadline)
+
+        self.github.rest = read
+        self.poller.poll()
+        self.assertTrue(self.poller.snapshot(self.repo)["issue_details"]["stale"])
+        self.now += 3
+        self.poller.poll()
+
+        sample = self.poller.snapshot(self.repo)["issue_details"]
+        self.assertFalse(sample["stale"])
+        self.assertEqual(sample["data"][7]["sub_issues"], [
+            {"number": 6, "state": "CLOSED", "repository": {"nameWithOwner": "team/other"}},
+        ])
+        self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}])
 
     def test_demand_comments_are_conditional_and_share_the_poll_budget(self):
         self.poller.poll()

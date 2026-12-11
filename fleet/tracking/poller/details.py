@@ -31,24 +31,36 @@ step: fieldValueByName(name: "Step") { ... on ProjectV2ItemFieldTextValue { text
 agent: fieldValueByName(name: "Agent") { ... on ProjectV2ItemFieldTextValue { text } }
 area: fieldValueByName(name: "Area") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
 """
-CONNECTIONS = {"projectItems": CARD, "subIssues": LINK, "blockedBy": LINK}
 
 
-def _connection(name, after=""):
-    return f"{name}(first: 100{after}) {{ nodes {{ {CONNECTIONS[name]} }} pageInfo {{ hasNextPage endCursor }} }}"
+def _project_items(after=""):
+    return f"projectItems(first: 100{after}) {{ nodes {{ {CARD} }} pageInfo {{ hasNextPage endCursor }} }}"
 
 
-FIELDS = " ".join(_connection(name) for name in CONNECTIONS) + f"""
+FIELDS = _project_items() + f"""
 pullRequests: closedByPullRequestsReferences(first: 20, includeClosedPrs: true, orderByState: true) {{
   nodes {{ {LINK} url }}
 }}
 """
+CARD_PAGE = f"""
+query IssueCards($id: ID!, $cursor: String!) {{
+  node(id: $id) {{ ... on Issue {{ {_project_items(", after: $cursor")} }} }}
+  rateLimit {{ cost }}
+}}
+"""
+
+
 BATCH = f"""
 query IssueDetails($ids: [ID!]!) {{
   nodes(ids: $ids) {{ ... on Issue {{ id parent {{ {LINK} }} {FIELDS} }} }}
   rateLimit {{ cost }}
 }}
 """
+
+
+def _version(row):
+    updated = row.get("updated_at")
+    return (row.get("node_id"), updated) if isinstance(updated, str) and updated else row
 
 
 class IssueDetails:
@@ -58,47 +70,66 @@ class IssueDetails:
         self._transport = transport
         self._quota = quota
         self._ready = {}
+        self._links = {}
         self._card_revisions = {}
 
-    def refresh(self, rows, requested=None):
+    def refresh(self, rows, reads, requested=None):
         requested = requested or {}
+        versions = {number: _version(row) for number, row in rows.items()}
         self._card_revisions = {number: revision for number, revision in self._card_revisions.items()
                                 if number in rows}
-        self._ready = {number: (row, details) for number, (row, details) in self._ready.items()
-                       if rows.get(number) == row}
-        pending = [(number, row) for number, row in rows.items() if number not in self._ready or number in requested]
+        self._ready = {number: (version, details) for number, (version, details) in self._ready.items()
+                       if versions.get(number) == version}
+        pending = [(number, row) for number, row in rows.items()
+                   if number not in self._ready
+                   or (number in requested and self._card_revisions.get(number) != requested[number])]
         error = None
         for start in range(0, len(pending), BATCH_SIZE):
             batch = pending[start:start + BATCH_SIZE]
             try:
-                nodes = self._batch([row["node_id"] for _, row in batch])
+                nodes = self._batch([row["node_id"] for _, row in batch], "issue_details")
             except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError):
                 error = "GitHub issue details batch unavailable"
                 break
             for (number, row), node in zip(batch, nodes, strict=True):
                 try:
-                    details = self._details(row["node_id"], node)
+                    details = self._details(row["node_id"], node, "issue_details")
                     if number in requested:
                         self._card_revisions[number] = requested[number]
                     if number in self._card_revisions:
                         details["card_revision"] = self._card_revisions[number]
-                    self._ready[number] = row, details
+                    self._ready[number] = versions[number], details
                 except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError):
                     error = "GitHub issue details incomplete"
-        return {number: detail for number, (_, detail) in self._ready.items()}, error
+        merged, links = {}, {}
+        for number, (version, details) in self._ready.items():
+            row = rows[number]
+            key = (version, row.get("sub_issues_summary"), row.get("issue_dependencies_summary"),
+                   details.get("card_revision"))
+            cached = self._links.get(number)
+            try:
+                relations = cached[1] if cached is not None and cached[0] == key else reads.issue_links(row)
+            except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError):
+                error = error or "GitHub issue links incomplete"
+                continue
+            links[number] = key, relations
+            merged[number] = details | relations
+        self._links = links
+        return merged, error
 
-    def read(self, row):
+    def read(self, row, reads):
         id_ = row["node_id"]
-        return self._details(id_, self._batch([id_])[0])
+        source = "issue_on_demand"
+        return self._details(id_, self._batch([id_], source)[0], source) | reads.issue_links(row)
 
-    def _request(self, query, variables):
-        reply = self._quota.request("graphql", lambda: self._transport.graphql(query, variables))
+    def _request(self, query, variables, source):
+        reply = self._quota.request("graphql", source, lambda: self._transport.graphql(query, variables))
         if reply.status != 200 or not isinstance(reply.data, dict):
             raise PollUnavailable(f"GitHub GraphQL returned HTTP {reply.status} or invalid data")
         return reply.data
 
-    def _batch(self, ids):
-        body = self._request(BATCH, {"ids": ids})
+    def _batch(self, ids, source):
+        body = self._request(BATCH, {"ids": ids}, source)
         data = body.get("data")
         nodes = data.get("nodes") if isinstance(data, dict) else None
         if not isinstance(nodes, list) or len(nodes) != len(ids):
@@ -113,10 +144,10 @@ class IssueDetails:
             incomplete.add(path[1])
         return [None if index in incomplete else node for index, node in enumerate(nodes)]
 
-    def _details(self, id_, node):
+    def _details(self, id_, node, source):
         if not isinstance(node, dict) or node.get("id") != id_:
             raise PollUnavailable("GitHub GraphQL omitted an issue")
-        cards = [card for card in self._collect(id_, "projectItems", node["projectItems"])
+        cards = [card for card in self._collect_cards(id_, node["projectItems"], source)
                  if card["project"]["number"] == self._board
                  and card["project"]["owner"]["login"].casefold() == self._owner]
         refs = (node.get("pullRequests") or {}).get("nodes") or []
@@ -130,19 +161,11 @@ class IssueDetails:
             raise PollUnavailable("GitHub GraphQL returned invalid linked pull requests")
         return {
             "parent": node["parent"],
-            "sub_issues": self._collect(id_, "subIssues", node["subIssues"]),
-            "blocked_by": self._collect(id_, "blockedBy", node["blockedBy"]),
             "cards": cards,
             "pull_requests": refs,
         }
 
-    def _collect(self, id_, name, page):
-        query = f"""
-        query IssueLinks($id: ID!, $cursor: String!) {{
-          node(id: $id) {{ ... on Issue {{ {_connection(name, ", after: $cursor")} }} }}
-          rateLimit {{ cost }}
-        }}
-        """
+    def _collect_cards(self, id_, page, source):
         rows, seen = [], set()
         while True:
             nodes = page["nodes"]
@@ -158,7 +181,7 @@ class IssueDetails:
             if not isinstance(cursor, str) or not cursor or cursor in seen:
                 raise PollUnavailable("GitHub GraphQL did not advance its connection cursor")
             seen.add(cursor)
-            body = self._request(query, {"id": id_, "cursor": cursor})
+            body = self._request(CARD_PAGE, {"id": id_, "cursor": cursor}, source)
             if body.get("errors"):
                 raise PollUnavailable("GitHub GraphQL connection query failed")
-            page = body["data"]["node"][name]
+            page = body["data"]["node"]["projectItems"]

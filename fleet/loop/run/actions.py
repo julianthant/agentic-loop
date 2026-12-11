@@ -36,9 +36,13 @@ class AccountHeld(OrcaError):
     pass
 
 
+class HostQuiet(RuntimeError):
+    pass
+
+
 def admit_coder_start(loop, host):
     if host in quiet_hosts(loop, loop.clock()):
-        raise OrcaError("host quiet for a custody grant")
+        raise HostQuiet("host quiet for a custody grant")
 
 
 class SignInRefused(AccountHeld):

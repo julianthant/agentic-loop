@@ -43,6 +43,13 @@ def logged_refusal(loop, project, action, work, started):
     return started()
 
 
+def defer_for_custody(work):
+    try:
+        return work()
+    except actions.HostQuiet as error:
+        return f"waiting: {error}"
+
+
 def dispatch_action(loop, project, action, info, lease, seats, accounts, now, record, round_state=None, parked=None):
     key = (project.repository, action.kind, action.issue, action.role, action.attempt)
     starting = action.kind == "start" or action.kind in rounds.ROUND_KINDS
@@ -109,7 +116,7 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
     if round_state:
         if action.kind == "review":
             return loop._submit(key, partial(reviews.start, loop, project, info, seat, action, round_state, dead))
-        work = partial(rounds.start, loop, project, info, seat, action, round_state, parked)
+        work = partial(defer_for_custody, partial(rounds.start, loop, project, info, seat, action, round_state, parked))
         if parked is not None:
             return receipt("started" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key))
         return receipt(loop._submit(key, work))
@@ -119,7 +126,8 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
             actions.start, loop.tracking, orca, loop.accounts, project, info, seat, action,
             run=loop.run_id, machine=loop.machine,
             before_reserve=partial(actions.admit_coder_start, loop, seat.host)), partial(receipt, "started"))
-        return receipt("starting" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key))
+        queued = loop.jobs.submit(key, partial(defer_for_custody, work), report=record, retry=True)
+        return receipt("starting" if queued else loop.jobs.state(key))
     work = partial(restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action,
                    run=loop.run_id, machine=loop.machine,
                    tracking_url=loop.tracking.url if host != loop.local_host else None)

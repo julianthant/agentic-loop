@@ -6,6 +6,14 @@ After pushing the task branch, record the full commit SHA and next step in
 `roadmap/tickets/<n>/progress.md`. Run `fleet done --pushed <sha>` from the
 ticket worktree. Fleet checks that the note names the SHA and that GitHub shows
 it as the tip of the ticket branch. It releases the coder lease and parks the terminal.
+
+When the ticket's `Owned paths:` line is a comma-separated list of pathspecs (each may sit in
+backticks; `none` owns nothing), `fleet done --pushed` fetches the base branch and lists the paths
+the pushed commit changes since its merge base with it, renames as both paths. A path outside the
+owned list and the project's `tickets.always_allowed` must be named in `pr-body.md`, with the reason it
+had to change; otherwise the command refuses and names each path. Pathspecs use git's glob form: a
+directory covers everything under it, `*` stays inside one folder and `**/` crosses folders. A line
+in prose skips the check with a notice.
 A parked coder uses no Fleet seat and receives no renewal or progress prompts. Repeating
 the same completion leaves the round as it is.
 

@@ -193,7 +193,7 @@ environment, so set those in the shell profile.
 - `fleet audit start` starts one lead on `roles.audit_lead` whose brief names the
   `roles.audit_workers` routes.
 - `fleet ticket-check start` starts one session on `roles.orchestrator` that reports overlapping
-  tickets and tickets out of date with the code.
+  tickets and tickets out of date with the code. `fleet findings` reads review blockers back out of stored verdicts ([findings](docs/findings.md)).
 
 Orca accepts a worker start in the loop's Run only from the Run's coordinator terminal. The loop
 records its tab's terminal on every start, and each control names the terminal recorded at the
@@ -202,8 +202,8 @@ The controls work from any terminal on the host, such as the orchestrator's. Res
 once after upgrading so the terminal is recorded. A start Orca refused, with no worker created,
 is retried under a new request. A start whose outcome is unknown still joins the same request.
 
-Planner, audit and ticket-check sessions hold no lease and start in the project checkout. A repeated
-planner start for the same issue, or audit or ticket check on the same UTC day, finds the first one. `pr-body.md` starts with `Title: <Area>: <what the operator gets>`. Before landing CI, the loop writes that title, the rest of the file and a missing closing line to the draft PR, again if it holds no record of that write. Without that first line, the loop records a decision naming `pr-body.md` and writes nothing to the PR. The required PR metadata verdict comes from a PR-event run for that PR and landing head created after the recorded write. An event fired earlier can qualify if GitHub creates its run after the write. Fleet keeps metadata-only failures in landing and records a decision if no qualifying run appears within 10 minutes of the later of that write and the landing head.
+Planner, audit, ticket-check and findings sessions hold no lease and start in the project checkout. A repeated
+planner start for the same issue, or audit, ticket check or findings session on the same UTC day, finds the first one. `pr-body.md` starts with `Title: <Area>: <what the operator gets>`. Before landing CI, the loop writes that title, the rest of the file and a missing closing line to the draft PR, again if it holds no record of that write. Without that first line, the loop records a decision naming `pr-body.md` and writes nothing to the PR. The required PR metadata verdict comes from a PR-event run for that PR and landing head created after the recorded write. An event fired earlier can qualify if GitHub creates its run after the write. Fleet keeps metadata-only failures in landing and records a decision if no qualifying run appears within 10 minutes of the later of that write and the landing head.
 
 ## Loop decisions
 

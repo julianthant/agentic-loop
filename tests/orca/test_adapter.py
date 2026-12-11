@@ -274,7 +274,7 @@ class CommandLineTest(unittest.TestCase):
     def test_every_retry_request_is_a_uuid(self):
         uuid = r"^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$"
         runner = Runner(active(), ok(START_RECEIPT), active(), ok({}), ok({"messageId": "m"}), ok({}),
-                        fail("selector_not_found"), ok({}), ok({"worktree": {"path": "/wt/a"}}))
+                        NO_WORKTREES, ok({}), TICKET_WORKTREE)
         orca = Orca(runner)
         orca.start_worker(worktree="/w", agent="codex", model="sol", effort=None, brief="b", title="t",
                           request="4-coder-1", run="run_1", account="active")
@@ -305,7 +305,9 @@ def fail(code, **data):
 
 CREATE = ["orca", "worktree", "create", "--repo", "path:/repo", "--name", "task/a", "--branch", "task/a",
           "--base-branch", "main", "--no-parent", "--setup", "skip"]
-SHOW = ["orca", "worktree", "show", "--worktree", "branch:task/a", "--json"]
+LIST = ["orca", "worktree", "list", "--repo", "path:/repo", "--limit", "1000", "--json"]
+NO_WORKTREES = ok({"worktrees": []})
+TICKET_WORKTREE = ok({"worktrees": [{"path": "/wt/a", "branch": "refs/heads/task/a", "isMainWorktree": False}]})
 
 
 class WorktreeTest(unittest.TestCase):
@@ -313,51 +315,54 @@ class WorktreeTest(unittest.TestCase):
         return Orca(runner).ensure_worktree(repo="/repo", branch="task/a", base="main")
 
     def test_an_existing_worktree_is_returned_and_never_recreated(self):
-        runner = Runner(ok({"worktree": {"path": "/wt/a", "isMainWorktree": False}}))
+        runner = Runner(TICKET_WORKTREE)
         self.assertEqual(self.ensure(runner), "/wt/a")
-        self.assertEqual(runner.calls, [SHOW])
+        self.assertEqual(runner.calls, [LIST])
 
     def test_a_missing_worktree_is_created_once_from_base(self):
-        runner = Runner(fail("selector_not_found"), ok({}), ok({"worktree": {"path": "/wt/a"}}))
+        runner = Runner(NO_WORKTREES, ok({}), TICKET_WORKTREE)
         self.assertEqual(self.ensure(runner), "/wt/a")
         self.assertEqual(runner.calls[1], [*CREATE, "--json"])
 
     def test_a_create_with_an_unknown_outcome_is_joined_by_the_request_orca_named(self):
-        runner = Runner(fail("selector_not_found"), fail("runtime_timeout", requestId="orca-request", retrySafe=True), ok({}),
-                        ok({"worktree": {"path": "/wt/a"}}))
+        runner = Runner(NO_WORKTREES, fail("runtime_timeout", requestId="orca-request", retrySafe=True), ok({}),
+                        TICKET_WORKTREE)
         self.assertEqual(self.ensure(runner), "/wt/a")
         self.assertEqual(runner.calls[2], [*CREATE, "--retry-request", "orca-request", "--json"])
 
     def test_a_request_orca_no_longer_replays_creates_nothing_more(self):
-        runner = Runner(fail("selector_not_found"), fail("runtime_timeout", requestId="orca-request", retrySafe=True),
-                        fail("retry_not_replayable"), ok({"worktree": {"path": "/wt/a"}}))
+        runner = Runner(NO_WORKTREES, fail("runtime_timeout", requestId="orca-request", retrySafe=True),
+                        fail("retry_not_replayable"), TICKET_WORKTREE)
         self.assertEqual(self.ensure(runner), "/wt/a")
         self.assertEqual(len(runner.calls), 4)
+        self.assertEqual(runner.calls[-1], LIST)
 
     def test_a_refused_create_is_not_retried(self):
-        runner = Runner(fail("selector_not_found"), fail("invalid_argument", requestId="orca-request"))
+        runner = Runner(NO_WORKTREES, fail("invalid_argument", requestId="orca-request"))
         with self.assertRaises(OrcaError):
             self.ensure(runner)
         self.assertEqual(len(runner.calls), 2)
 
     def test_relative_checkout_is_resolved_on_the_paired_host_before_creation(self):
-        runner = PairedRunner(fail("selector_not_found"), (0, "/checkouts/projects/app\n"), (0, ""), ok({}),
-                              ok({"worktree": {"path": "/wt/a"}}))
+        runner = PairedRunner((0, "/checkouts/projects/app\n"), NO_WORKTREES, (0, ""), ok({}), TICKET_WORKTREE)
         orca = Orca(runner, environment="paired-host")
         self.assertEqual(orca.ensure_worktree(repo="projects/app", branch="task/a", base="main"), "/wt/a")
+        lookups = [argv[argv.index("--repo") + 1] for argv in runner.calls if argv[1:3] == ["worktree", "list"]]
+        self.assertEqual(lookups, ["path:/checkouts/projects/app"] * 2)
         [create] = [argv for argv in runner.calls if argv[1:3] == ["worktree", "create"]]
         self.assertEqual(create[create.index("--repo") + 1], "path:/checkouts/projects/app")
         self.assertEqual(create[-3:], ["--environment", "paired-host", "--json"])
 
-    def test_other_show_failures_create_nothing(self):
+    def test_other_lookup_failures_create_nothing(self):
         runner = Runner(fail("runtime_timeout"))
         with self.assertRaises(OrcaError):
             self.ensure(runner)
-        self.assertEqual(runner.calls, [SHOW])
+        self.assertEqual(runner.calls, [LIST])
 
     def test_the_main_checkout_is_never_a_ticket_worktree(self):
+        runner = Runner(ok({"worktrees": [{"path": "/repo", "branch": "refs/heads/task/a", "isMainWorktree": True}]}))
         with self.assertRaises(OrcaError):
-            self.ensure(Runner(ok({"worktree": {"path": "/repo", "isMainWorktree": True}})))
+            self.ensure(runner)
 
 
 class ResultTest(unittest.TestCase):

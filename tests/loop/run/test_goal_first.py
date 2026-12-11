@@ -9,6 +9,7 @@ from unittest.mock import patch
 from fleet.config.machine import load_machine
 from fleet.loop.decide import Action
 from fleet.loop.run.actions import Seat, claim_text, launch_worker, request_key
+from fleet.loop.run.briefs import launch_prompt
 from fleet.loop.run.seating import seatable
 from fleet.orca import Orca
 from fleet.orca.adapter import OrcaError, retry_id
@@ -51,7 +52,7 @@ class LostCloseOnce(FakeOrca):
             self.record("start_worker", **{k: v for k, v in fields.items() if k not in ("before_start", "note_host")})
             fields["before_start"]()
             fields["note_host"]("local")
-            raise OrcaError("agent launch opened t1 but its /goal prompt was unconfirmed; Orca has not confirmed it")
+            raise OrcaError("agent launch opened t1 but its prompt was unconfirmed; Orca has not confirmed it")
         return super().start_worker(**fields)
 
 
@@ -79,7 +80,7 @@ class GoalFirstTest(LoopCase):
         [lease] = self.leases()
         self.assertTrue(start["goal_first"])
         self.assertTrue(lease.session.dispatch.startswith("launch-"))
-        self.assertTrue(start["brief"].startswith("/goal "))
+        self.assertTrue(start["brief"].startswith("Implement "))
         bound = self.accounts.read_worker_environment(lease.session.terminal)["values"]
         self.assertEqual((bound["FLEET_DISPATCH_ID"], bound["FLEET_RUN"]), (lease.session.dispatch, "run_fleet"))
         self.assertNotIn("<your Dispatch ID>", start["brief"])
@@ -106,7 +107,7 @@ class GoalFirstTest(LoopCase):
         self.assertEqual(stopped["state"], "stopped")
         self.assertNotEqual(first["operation"], second["operation"])
         self.assertTrue(second["reselect"])
-        self.assertTrue(second["brief"].startswith("/goal "))
+        self.assertTrue(second["brief"].startswith("Implement "))
         bound = self.accounts.read_worker_environment(running["terminal"])["values"]
         self.assertEqual(bound["FLEET_DISPATCH_ID"], running["dispatchId"])
         self.assertIsNone(self.accounts.read_worker_environment(stopped["terminal"]))
@@ -136,11 +137,11 @@ class GoalFirstTest(LoopCase):
     def test_a_caller_that_lost_the_reservation_to_the_other_way_of_starting_starts_nothing(self):
         request = f"fleet:{REPO}#1:coder:claim-tok"
         winner = {"run": "run_fleet", "host": "mac", "account": "acct-mac", "route": ROUTE, "tier": "normal",
-                  "orca_account": "acct-mac", "operation": launch_operation(request, 1765000000000), "brief": "/goal x"}
+                  "orca_account": "acct-mac", "operation": launch_operation(request, 1765000000000), "brief": "x"}
         orca = RacingReservation(self.accounts, f"worker_start:{retry_id(request)}", winner)
         with self.assertRaisesRegex(OrcaError, "way of starting"):
             launch_worker(orca, self.accounts, MACHINE, Seat("mac", "acct-mac", ROUTE, "normal"), run="run_fleet",
-                          worktree="/w", brief="/goal x", title="t", request=request)
+                          worktree="/w", brief="x", title="t", request=request)
         self.assertEqual(orca.workers, [])
 
     def test_goal_first_agents_take_seats_only_on_the_loop_host(self):
@@ -156,7 +157,7 @@ class GoalFirstTest(LoopCase):
         self.check()
         self.assertIn(("stop_worker", {"dispatch": "launch-old", "terminal": "term_old"}), self.orcas["mac"].calls)
         [start] = self.starts()
-        self.assertTrue(start["goal_first"] and start["brief"].startswith("/goal "))
+        self.assertTrue(start["goal_first"] and start["brief"].startswith("Implement "))
         [lease] = self.leases()
         self.assertEqual(lease.restarts, 1)
         bound = self.accounts.read_worker_environment(lease.session.terminal)["values"]
@@ -221,7 +222,7 @@ class CommandRunner:
 
 
 class LoadedRouteLaunchTest(unittest.TestCase):
-    brief = "/goal Ship the change."
+    brief = "Ship the change."
 
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
@@ -250,9 +251,14 @@ class LoadedRouteLaunchTest(unittest.TestCase):
     def test_a_loaded_config_with_no_orca_route_launches_through_agent_launch(self):
         runner, session = self.launch(self.machine(), "mac")
         launch = next(argv for argv in runner.calls if tuple(argv[1:3]) == ("agent", "launch"))
-        self.assertTrue(launch[launch.index("--prompt") + 1].startswith("/goal "))
+        self.assertEqual(launch[launch.index("--prompt") + 1].splitlines()[0], "Ship the change.")
         self.assertNotIn(("orchestration", "worker-start"), [tuple(argv[1:3]) for argv in runner.calls])
         self.assertTrue(session.dispatch.startswith("launch-"))
+
+    def test_only_a_grok_launch_prompt_opens_with_goal(self):
+        self.assertEqual(launch_prompt("grok", self.brief).splitlines()[0], "/goal Ship the change.")
+        for agent in ("claude", "codex", "antigravity", "cursor"):
+            self.assertEqual(launch_prompt(agent, self.brief).splitlines()[0], "Ship the change.")
 
     def test_a_loaded_goal_first_agent_is_not_seated_off_the_loop_host(self):
         runner = CommandRunner()

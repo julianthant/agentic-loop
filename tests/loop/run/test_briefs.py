@@ -45,7 +45,10 @@ class BriefTest(TestCase):
             info = TicketInfo(1, "Resume after a blocker", "backend", "task/a", comments=tuple(comments))
             brief = round_brief(None, project, info, state, remote=False)
 
-        self.assertTrue(brief.startswith("/goal "))
+        self.assertEqual(
+            brief.splitlines()[0],
+            f"Address the review findings for {REPO}#1 and hand off the pushed fix with fleet done.",
+        )
         self.assertLess(brief.index("A newer ruling overrides progress.md."),
                         brief.index("Ruling: the blocker should merge soon."))
         self.assertLess(brief.index("Ruling: the blocker should merge soon."),

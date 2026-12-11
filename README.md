@@ -289,19 +289,10 @@ name. For example, project `[hosts.build]` and account `hosts = ["build"]` use t
 environment = "Paired Build"
 ```
 
-The local key comes from `accounts.local_host` and defaults to `local`. Fleet refuses to start
-the loop or run ticket controls when a project names an unconfigured host. The paired server
-needs a registered checkout and a shell with `python3` and `orca` on its PATH. Fleet runs account
-commands in short-lived paired terminals and verifies their receipts. To use noninteractive SSH
-for a host's account commands, explicitly set `ssh_alias` on its machine entry.
-`worker-start --on` uses the paired environment and keeps the worker in the coordinator's Run.
-Each ping checks both the runtime and the account route. A claimed start or restart waits for an
-unreachable host to recover. Each loop check and each seat choice reads Orca's account usage once, just in time.
+The local key defaults to `local` and is set by `accounts.local_host`. Fleet refuses loop and ticket commands for projects with unconfigured hosts. The paired server needs a registered checkout and `python3` and `orca` on its PATH. Fleet runs account commands in short-lived paired terminals and verifies receipts. Set the host's `ssh_alias` to use noninteractive SSH for account commands.
+`worker-start --on` uses the paired environment and keeps the worker in the coordinator's Run. Pings check the runtime and account route. Claimed starts and restarts wait for unreachable hosts to recover. Each loop check and seat choice reads Orca's account usage once, just in time.
 
-Remote workers keep progress in their ticket worktree. Their `fleet lease update` posts to
-`/api/leases` using the dispatch and terminal from that session. Set `FLEET_API_TOKEN` and a
-reachable `FLEET_API_URL` in the remote worker environment. The brief uses a non-loopback
-`fleet loop --tracking` URL as a fallback when the worker has no URL set.
+Remote workers keep progress in their ticket worktree. Their `fleet lease update` posts the session's dispatch and terminal to `/api/leases`. Set `FLEET_API_TOKEN` and a reachable `FLEET_API_URL` in the remote worker environment. If the worker has no URL set, the brief uses a non-loopback `fleet loop --tracking` URL.
 
 ## Landing gates
 

@@ -149,11 +149,14 @@ handoff. Conflicting comments hold that round for a decision.
 ### Settlement
 
 The loop retires a reviewer only after Orca confirms it stopped and no saved
-answer to its questions is waiting for delivery. A live reviewer gets the answer
-first. A dead reviewer with such an answer, or a dead reviewer before its verdict,
-is replaced in place on the same head, so the answer reaches the replacement; a
-`Needs you` hold linked to that reviewer's answered question allows this, while
-operator holds and unanswered links do not. Retirement routes the canonical
+answer to its questions is waiting for delivery. The loop reuses the saved exit
+confirmation across restarts and when the reviewer's host is unavailable.
+Settlement failures appear in the loop's actions and are retried with backoff.
+A live reviewer gets the answer first. The loop replaces a dead reviewer with
+such an answer, or a dead reviewer before its verdict, in place on the same head
+so the replacement can receive the answer. A `Needs you` hold linked to the
+reviewer's answered question allows this. Operator holds and unanswered links
+block replacement. Retirement routes the canonical
 verdict once: FIX starts a coder round in the same worktree with `progress.md` and
 the findings, and PUSH marks the ticket ready to land. The third FIX round on a
 tier goes to the decision list instead.

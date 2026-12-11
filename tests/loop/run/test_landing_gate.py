@@ -149,7 +149,7 @@ class LandingGateTest(LandingCase):
     def test_the_gate_brief_asks_for_proof_without_a_new_push(self):
         _, head = self.gated_round()
         [coder] = self.coders()
-        self.assertIn("/goal Prove the landing gate for", coder["brief"])
+        self.assertIn("Prove the landing gate for", coder["brief"])
         self.assertIn("do not commit or push", coder["brief"])
         self.assertNotIn("hand off the pushed fix", coder["brief"])
 

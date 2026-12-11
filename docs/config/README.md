@@ -38,8 +38,8 @@ handoff commands.
 Every table is optional. Each configured tier or role replaces its default below.
 Write routes as `agent/model/effort`.
 
-Every routed agent starts through `orca agent launch`, so its first input is the brief's opening
-`/goal` line. Goal-first seats run only on the loop host. The optional `orca_route` list defaults
+Every routed agent starts through `orca agent launch`, so its first input is the brief's goal line,
+which only Grok receives behind `/goal`. Goal-first seats run only on the loop host. The optional `orca_route` list defaults
 to empty and names agents that use `orca orchestration worker-start` instead. Name only agents
 that a tier or role route uses.
 

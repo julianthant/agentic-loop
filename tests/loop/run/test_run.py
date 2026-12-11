@@ -54,7 +54,7 @@ class StartTest(LoopCase):
         self.assertEqual(orca.workers[0]["worktree"], "/checkouts/mac-worktrees/task/a")
         self.assertEqual(orca.titles[orca.workers[0]["terminal"]], "#1 coder · gpt-sol")
         start = next(fields for name, fields in orca.calls if name == "start_worker")
-        self.assertTrue(start["brief"].startswith("/goal "))
+        self.assertTrue(start["brief"].startswith("Implement "))
         self.assertEqual((start["run"], start["account"]), ("run_fleet", "acct-mac"))
         [lease] = self.leases()
         self.assertEqual((lease.issue, lease.role, lease.session.dispatch), (1, "coder", "ctx_1"))

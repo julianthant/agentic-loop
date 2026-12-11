@@ -14,7 +14,7 @@ def audit(c):
     repo = c.project.repository
     workers = ", ".join(c.machine["roles"]["audit_workers"])
     brief = "\n".join((
-        f"/goal Audit the {repo} codebase and deliver one ranked findings report.",
+        f"Audit the {repo} codebase and deliver one ranked findings report.",
         "Role: audit lead. Read-only: you and your workers edit nothing.",
         f"Split the codebase into areas and start audit workers on these routes: {workers}. "
         "Spread the areas so no worker or account carries more than its share.",

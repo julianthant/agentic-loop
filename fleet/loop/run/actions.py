@@ -14,7 +14,7 @@ from fleet.config.machine import orca_account
 from fleet.github.checkout import git
 from fleet.github.client import GitHubError, gh
 from fleet.loop.run.binding import coordinator
-from fleet.loop.run.briefs import goal_first_brief, round_brief, worker_brief
+from fleet.loop.run.briefs import launch_prompt, round_brief, worker_brief
 from fleet.loop.run.custody import (note_brief, note_worker_refusal, reject_account, replacement_lock,
                                     retire_restart_collision, saved_intent, stop_reserved_worker, worker_request,
                                     worker_start_key)
@@ -178,9 +178,9 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
     else:
         goal_first = agent in machine.get("goal_first", ())
         if goal_first and off_loop_host(seat.host, agent, machine):
-            raise OrcaError(f"{agent} starts with /goal only on the loop host, not on {seat.host}")
+            raise OrcaError(f"{agent} starts with agent launch only on the loop host, not on {seat.host}")
         operation = launch_operation(issued, int(time() * 1000)) if goal_first else None
-        prompt = goal_first_brief(brief) if goal_first else brief
+        prompt = launch_prompt(agent, brief) if goal_first else brief
     intent = {"run": run, "host": seat.host, "account": seat.account, "route": seat.route, "tier": seat.tier,
               "orca_account": account, **({"operation": operation, "brief": prompt} if goal_first else {}),
               **({"same_model_fallback": True} if seat.same_model_fallback else {}),

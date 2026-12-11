@@ -40,7 +40,7 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
     delivered = (result.get("prompt") or {}).get("outcome")
     if handle and delivered != "handed-to-terminal":
         # Orca replays a stored prompt outcome without sending it again, so only a stopped terminal frees a new launch.
-        problem = f"agent launch opened {handle} but its /goal prompt was {delivered or 'not reported'}"
+        problem = f"agent launch opened {handle} but its prompt was {delivered or 'not reported'}"
         # Absence proves a stop only on the launch's own execution host. Orca's receipt may not name it, so it is
         # read from the live terminal and saved before the close, for a replay that finds the terminal gone.
         host = outcome.get("executionHostId") or host or listed_host(orca, worktree, handle)

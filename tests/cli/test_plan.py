@@ -10,6 +10,7 @@ class StandaloneSeatsTest(ControlsCase):
         (self.config / "config.toml").write_text(
             MACHINE + "\nacct-claude = { sessions = 1 }\n", encoding="utf-8")
         configured = load_machine()["accounts"]
+        orcas = {"mac": self.orca}
         for command in (("plan", "start", "--issue", "12"), ("audit", "start"), ("ticket-check", "start")):
             with self.subTest(command=command[0]):
                 code, output, error = self.fleet(*command)
@@ -17,7 +18,7 @@ class StandaloneSeatsTest(ControlsCase):
                 role = json.loads(output)
                 self.assertEqual(role["account"], "acct-claude")
                 self.orca.harness[role["dispatch"]] = {"worker": {"state": "ready"}}
-                self.assertEqual(reconcile(self.orcas_for_host(), self.accounts, configured), [])
+                self.assertEqual(reconcile(orcas, self.accounts, configured), [])
 
                 code, output, error = self.fleet("start", "7", "--route", OPUS)
                 self.assertEqual((code, output), (75, ""), error)
@@ -26,7 +27,7 @@ class StandaloneSeatsTest(ControlsCase):
                 self.assertEqual(self.leases(), [])
 
                 self.orca.harness[role["dispatch"]] = {"worker": {"state": "stopped"}}
-                self.assertEqual(reconcile(self.orcas_for_host(), self.accounts, configured), [role["dispatch"]])
+                self.assertEqual(reconcile(orcas, self.accounts, configured), [role["dispatch"]])
 
         code, output, error = self.fleet("start", "7", "--route", OPUS)
         self.assertEqual((code, error), (0, ""))
@@ -55,6 +56,3 @@ class StandaloneSeatsTest(ControlsCase):
         config.write_text(MACHINE + "\nacct-claude = { sessions = 2 }\n", encoding="utf-8")
         self.assertEqual(self.fleet("start", "7", "--route", OPUS)[0], 0)
         self.assertEqual(self.fleet("start", "8", "--route", OPUS)[0], 75)
-
-    def orcas_for_host(self):
-        return {"mac": self.orca}

@@ -271,8 +271,10 @@ class Tracking:
         if kind == "accounts":
             if self.accounts is None:
                 return {"last_checked_at": None, "usage": []}
-            return {"last_checked_at": self.accounts.last_checked_at(),
-                    "usage": [asdict(row) for row in self.accounts.list_accounts() if row.key.host != WSL_HOST]}
+            usage = [asdict(row) for row in self.accounts.list_accounts() if row.key.host != WSL_HOST]
+            for row in usage:
+                del row["standalone_routes"]
+            return {"last_checked_at": self.accounts.last_checked_at(), "usage": usage}
         state = (self.accounts.check_state(kind) if self.accounts is not None
                  else {"request_id": 0, "pending": False, "result": None})
         if kind == "loop":

@@ -73,6 +73,10 @@ def pick_seat(
     reached = {(lease.session.route.split("/")[0], lease.session.account) for lease in live
                if lease.session.dispatch == "pending" and lease.started_at == now}
     candidates = [account for account in accounts if host is None or account.key.host == host]
+    standalone = {(account.key.agent, account.key.account): account.standalone_routes for account in candidates}
+    for key, held in standalone.items():
+        sessions[key].extend(held)
+        family_sessions.update((*key, model_family(route)) for route in held)
     limits = limits or {}
     eligible = []
     for same_model_fallback in ((False, True) if role == "reviewer" else (False,)):

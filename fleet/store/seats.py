@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 
@@ -114,6 +115,16 @@ def lease_free_aliases(connection):
         "SELECT dispatch, terminal FROM seat_reservations WHERE dispatch IS NOT NULL AND slot = 'null'")
     return {name: dispatch for dispatch, terminal in rows
             for name in (dispatch, f"dispatch:{dispatch}", terminal) if name}
+
+
+def standalone_routes(connection):
+    routes = defaultdict(list)
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'seat_reservations'").fetchone():
+        for agent, account, route in connection.execute(
+            "SELECT agent, account, route FROM seat_reservations WHERE slot = 'null' AND settled_at IS NULL"
+        ):
+            routes[agent, account].append(route)
+    return {key: tuple(held) for key, held in routes.items()}
 
 
 def unresolved(connection):

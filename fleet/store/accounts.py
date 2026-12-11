@@ -64,6 +64,7 @@ class AccountUsage:
     confirmed_at: float | None = None
     failure: str | None = None
     unreachable_kind: str | None = None
+    standalone_routes: tuple[str, ...] = ()
 
     def fresh_at(self, now, windows=None):
         if self.confirmed_at is not None and self._open(now, windows):
@@ -250,7 +251,8 @@ class AccountsStore:
         now = time() if now is None else now
         with self._connect() as connection:
             rows = connection.execute("SELECT * FROM accounts ORDER BY host, agent, account").fetchall()
-        return [_account_usage(row, now) for row in rows]
+            standalone = seats.standalone_routes(connection)
+        return [_account_usage(row, now, standalone.get((row["agent"], row["account"]), ())) for row in rows]
 
     def record_sign_in_hold(self, key, *, at, until=None):
         held = at if until is None else until
@@ -357,7 +359,7 @@ def _record_reading(connection, key, reading, now, current=True):
     return True
 
 
-def _account_usage(row, now):
+def _account_usage(row, now, standalone_routes=()):
     windows = tuple(UsageWindow(*window) for window in json.loads(row["windows"]))
     quota_until = row["quota_until"]
     reason = None
@@ -376,7 +378,7 @@ def _account_usage(row, now):
     usage = AccountUsage(
         AccountKey(row["host"], row["agent"], row["account"]), True, None, windows,
         row["observed_at"], row["checked_at"], bool(row["stale"]), quota_until, row["confirmed_at"],
-        row["failure"], row["unreachable_kind"],
+        row["failure"], row["unreachable_kind"], standalone_routes,
     )
     stale = not usage.current(now)
     if reason is None and stale:

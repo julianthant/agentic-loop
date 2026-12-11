@@ -190,7 +190,7 @@ class Orca:
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
                      run=None, account=None, before_start=None, reselect=False,
-                     goal_first=False, operation=None, launch_host=None, note_host=None):
+                     goal_first=False, operation=None, launch_host=None, note_host=None, before_retry=None):
         if not request:
             raise ValueError("a worker start needs a request key")
         if not run:
@@ -209,7 +209,7 @@ class Orca:
                        "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
                        "--retry-request", retry_id(request), "--run", run,
                        *(("--from", self.coordinator) if self.coordinator else ()), "--full")
-            return worker_start_receipt(self, agent, command)
+            return worker_start_receipt(self, agent, command, before_retry=before_retry)
         started = self._start_on_account(lock_name, agent, account, reselect, before_start,
                                          lambda prepared: start(*(prepared or (worktree, brief))))
         self.rename_tab(started["terminal"], title)

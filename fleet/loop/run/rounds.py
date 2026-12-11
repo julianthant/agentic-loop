@@ -349,10 +349,10 @@ def start(loop, project, seat, action, state, parked=None):
             return outcome
     if isinstance(seat, str):
         return seat
-    orca = loop.orcas[seat.host]
-    session, base = actions.start_worker(orca, loop.accounts, project, current_info, seat, action, request,
-                                         run=loop.run_id, machine=loop.machine, round_state=state,
-                                         tracking_url=None if seat.host == loop.local_host else loop.tracking.url)
+    session, base = actions.start_worker(
+        loop.orcas[seat.host], loop.accounts, project, current_info, seat, action, request, run=loop.run_id,
+        machine=loop.machine, round_state=state, before_reserve=partial(actions.admit_coder_start, loop, seat.host),
+        tracking_url=None if seat.host == loop.local_host else loop.tracking.url)
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
             owned = current_head(store, state) and parking.bind_round(store, state, partial(
@@ -360,7 +360,7 @@ def start(loop, project, seat, action, state, parked=None):
             if owned and parked is not None:
                 store.forget_parked_coder(parked)
     if not owned:
-        stop_reserved_worker(orca, loop.accounts, request, session.dispatch, session.terminal)
+        stop_reserved_worker(loop.orcas[seat.host], loop.accounts, request, session.dispatch, session.terminal)
         raise OrcaError("the ticket changed before the coder round could be leased")
     reconcile_card(loop.tracking, project, issue, session)
     return f"started cold after {parking.age(parked, loop.clock())} seconds parked" if parked else "started"

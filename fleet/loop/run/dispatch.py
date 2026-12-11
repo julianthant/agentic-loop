@@ -1,8 +1,11 @@
+from contextlib import suppress
+from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 
 from fleet.loop.decide import Action
 from fleet.loop.run import actions, gate_round, reviews, rounds, tells
-from fleet.loop.run.custody import quiet_hosts
+from fleet.loop.run.custody import note_worker_refusal, quiet_hosts, start_status
 from fleet.loop.run.harness import interrupt, restart_unless_live
 from fleet.loop.run.inputs import unknown_tier
 from fleet.loop.run.restart import restart
@@ -10,6 +13,28 @@ from fleet.loop.run.seating import coders, dispatch_seat
 from fleet.loop.run.switch import switch_seats
 from fleet.orca import OrcaError
 from fleet.store import Lease, LeaseSession, open_project
+
+
+@dataclass
+class NewWorktree:
+    create: object
+    database: Path
+    issue: int
+    host: str
+    path: str | None = None
+    created: str | None = None
+
+    def resolve(self):
+        if self.path is None:
+            self.path = self.create(on_create=self.record_created, on_receipt=self.note_receipt)
+        return self.path
+
+    def record_created(self, path):
+        self.created = path
+
+    def note_receipt(self, path, branch, head):
+        with open_project(self.database) as store:
+            store.own_worktree(self.issue, self.host, path, branch, head)
 
 
 def conflict_dispatches(loop, project, pending, infos, seats, accounts, now, parked):
@@ -41,6 +66,25 @@ def logged_refusal(loop, project, action, work, started):
             loop.log(f"fleet loop: {project.repository}#{action.issue} start refused: {error}")
         raise
     return started()
+
+
+def defer_for_custody(work):
+    try:
+        return work()
+    except actions.HostQuiet as error:
+        return f"waiting: {error}"
+
+
+def admit_coder_issue(check, orca, accounts, request, issued, *, safe_to_retire, retry=None):
+    try:
+        check()
+    except actions.HostQuiet:
+        if retry is not None and not safe_to_retire:
+            with suppress(OrcaError, OSError):
+                safe_to_retire = start_status(orca, retry).get("state") == "absent"
+        if safe_to_retire:
+            note_worker_refusal(accounts, request, issued)
+        raise
 
 
 def dispatch_action(loop, project, action, info, lease, seats, accounts, now, record, round_state=None, parked=None):
@@ -109,7 +153,7 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
     if round_state:
         if action.kind == "review":
             return loop._submit(key, partial(reviews.start, loop, project, info, seat, action, round_state, dead))
-        work = partial(rounds.start, loop, project, seat, action, round_state, parked)
+        work = partial(defer_for_custody, partial(rounds.start, loop, project, seat, action, round_state, parked))
         if parked is not None:
             return receipt("started" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key))
         return receipt(loop._submit(key, work))
@@ -117,8 +161,10 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
     if action.kind == "start":
         work = partial(logged_refusal, loop, project, action, partial(
             actions.start, loop.tracking, orca, loop.accounts, project, info, seat, action,
-            run=loop.run_id, machine=loop.machine), partial(receipt, "started"))
-        return receipt("starting" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key))
+            run=loop.run_id, machine=loop.machine,
+            before_reserve=partial(actions.admit_coder_start, loop, seat.host)), partial(receipt, "started"))
+        queued = loop.jobs.submit(key, partial(defer_for_custody, work), report=record, retry=True)
+        return receipt("starting" if queued else loop.jobs.state(key))
     work = partial(restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action,
                    tracking=loop.tracking, run=loop.run_id, machine=loop.machine,
                    tracking_url=loop.tracking.url if host != loop.local_host else None)

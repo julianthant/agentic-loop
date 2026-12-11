@@ -128,20 +128,32 @@ class ReviewAttemptTest(ReviewCase):
         return owner
 
     def test_an_unissued_reviewer_attempt_waits_through_the_quiet_hold(self):
+        self.assert_unissued_attempt_waits(goal_first=False)
+
+    def test_an_unissued_goal_first_reviewer_attempt_waits_through_the_quiet_hold(self):
+        self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
+        self.assert_unissued_attempt_waits(goal_first=True)
+
+    def assert_unissued_attempt_waits(self, *, goal_first):
         orca = self.orcas["mac"]
 
         def fail_before_issue(**launch):
             launch["before_start"]()
             raise OrcaError("connection dropped before issuing worker start")
 
-        with patch.object(orca, "start_worker", side_effect=fail_before_issue):
+        with patch.object(orca, "start_worker", side_effect=fail_before_issue) as failed:
             self.green()
+        failed.assert_called_once()
+        self.assertEqual(failed.call_args.kwargs["goal_first"], goal_first)
+        self.assertEqual(bool(failed.call_args.kwargs["operation"]), goal_first)
         attempt = self.attempt()
         self.assertEqual((attempt.phase, self.leases(), orca.workers), ("starting", [], []))
         owner = self.quiet_grant()
         self.clock.now += 61
-        for _ in range(3):
-            self.check()
+        with patch.object(orca, "start_worker", wraps=orca.start_worker) as held:
+            for _ in range(3):
+                self.check()
+        held.assert_not_called()
         self.assertEqual(self.attempt(), attempt)
         self.assertEqual(self.reviewers(), [])
         with open_project(self.project.database, clock=self.clock) as store:
@@ -149,7 +161,8 @@ class ReviewAttemptTest(ReviewCase):
         for _ in range(3):
             self.check()
         self.assertEqual(self.reviewer().commit, SHA)
-        self.assertEqual(len(self.reviewers()), 1)
+        [reviewer] = self.reviewers()
+        self.assertEqual(reviewer["operation"], failed.call_args.kwargs["operation"])
 
     def test_a_started_reviewer_is_adopted_during_the_quiet_hold(self):
         orca = self.orcas["mac"]

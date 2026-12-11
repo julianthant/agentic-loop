@@ -67,7 +67,9 @@ class BlockedPromptStopTest(StuckCase):
             if key[:2] == (lease.repository, "restart"):
                 now = self.clock.now
                 with open_project(self.project.database) as store:
-                    store.record_harness(lease, {"observed_at": now, "turn": {"at": now, "phase": "generating"}})
+                    store.record_harness(lease, {
+                        "observed_at": now, "turn": {"at": now, "phase": "generating", "tools": {}},
+                    })
             return submit(key, work, **options)
 
         with patch.object(self.jobs, "submit", start_turn):

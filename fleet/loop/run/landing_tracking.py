@@ -1,9 +1,16 @@
 import re
+from threading import Lock
 
 from fleet.loop.run.inputs import TrackingError
 
 _FRESH = frozenset({"", "0", "False", "None"})
 _REPEATS = {}
+_READS = {}
+
+
+def fresh_issue(tracking, repo, issue):
+    with _READS.setdefault(repo, Lock()):
+        return tracking.fresh_issue(repo, issue)
 
 
 def _retryable(error, no_base):

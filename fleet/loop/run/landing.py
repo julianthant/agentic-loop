@@ -14,7 +14,7 @@ from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.gates import (GATE_PENDING, gate_held, gate_pending, gate_record, gate_round_notes, handed_back_at,
                                   update_gate)
 from fleet.loop.run.inputs import TrackingError, read_ticket
-from fleet.loop.run.landing_tracking import retry_tracking
+from fleet.loop.run.landing_tracking import fresh_issue, retry_tracking
 from fleet.loop.run.settlement import fresh_head
 from fleet.store import open_project
 from fleet.store.tickets import moved
@@ -101,7 +101,7 @@ def advance_landing(loop, project, state):
     with advisor_lock(repo, issue), open_project(project.database) as store:
         if not store.match_unleased_round(state):
             return
-        row = loop.tracking.fresh_issue(repo, issue)
+        row = fresh_issue(loop.tracking, repo, issue)
         if state.state == "landing" and finish_merged(loop, project, state, store, row):
             return
         ticket, info = read_ticket(row, loop.machine["tiers"])
@@ -306,14 +306,14 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         return
     if gate_wait:
         if handed_back_at(state) is None:
-            fresh = loop.tracking.fresh_issue(repo, issue)
+            fresh = fresh_issue(loop.tracking, repo, issue)
             ticket, info = read_ticket(fresh, loop.machine["tiers"])
             if (ticket.open and not held_or_nonwork(ticket) and not ticket.open_blockers and info.branch == state.branch
                     and gate_pending(info.gate, fresh.get("comments") or [], state.head_sha)):
                 store.settle_landing(state, "landing_retry", notes=gate_round_notes(state, info.gate),
                                      failure=gate_record(info.gate, sample))
         return
-    fresh = loop.tracking.fresh_issue(repo, issue)
+    fresh = fresh_issue(loop.tracking, repo, issue)
     ticket, info = read_ticket(fresh, loop.machine["tiers"])
     if (ticket.open and not held_or_nonwork(ticket) and not ticket.open_blockers and info.branch == state.branch
             and not update_gate(store, state, fresh, info.gate).blocked):

@@ -181,7 +181,7 @@ def _switch(loop, project, info, action, switch, record, now):
         if reason == BLOCKED_AT_PROMPT and (outcome := stop_blocked_worker(loop, project, current)):
             return outcome
         return restart(loop.orcas[seat.host], loop.orcas[old.host], loop.accounts, project, info, seat,
-                       action, current, run=loop.run_id, machine=loop.machine,
+                       action, current, tracking=loop.tracking, run=loop.run_id, machine=loop.machine,
                        log=("switched_account", f"from {old.account}: {reason}"),
                        tracking_url=loop.tracking.url if seat.host != loop.local_host else None,
                        committed=committed, cleanup_failed=cleanup,

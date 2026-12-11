@@ -1,41 +1,93 @@
 import unittest
+from urllib.parse import urlencode
 
 from fleet.tracking.poller import Poller, Response
 
 from .test_poller import PROJECT, Clock, FakeGitHub
+
+REPOSITORY = PROJECT["repository"]
+ISSUES = "/repos/sample/first/issues?per_page=100&page=1&state=all&sort=updated&direction=desc"
+ITEMS = "/users/sample/projectsV2/2/items?" + urlencode({
+    "per_page": 100, "q": "repo:sample/first is:issue",
+})
+CARD = {"id": "card", "isArchived": False, "project": {"number": 2, "owner": {"login": "sample"}}}
+
+
+def item(number, updated):
+    return {
+        "updated_at": updated,
+        "archived_at": None,
+        "content_type": "Issue",
+        "content": {"number": number, "repository_url": "https://api.github.com/repos/sample/first"},
+    }
 
 
 class CardScanTest(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
         self.github = FakeGitHub()
+        self.github.serve("/users/sample", {"type": "User"}, '"owner"')
+        self.github.serve(ISSUES, [
+            {"number": 1, "node_id": "issue-1", "state": "open", "updated_at": "steady"},
+        ], '"steady"')
         self.poller = Poller([PROJECT], self.github, clock=self.clock)
-
-    def test_card_added_outside_fleet_to_an_unchanged_issue_appears_in_the_next_scan(self):
-        path = "/repos/sample/first/issues?per_page=100&page=1&state=all&sort=updated&direction=desc"
-        self.github.serve(path, [{"number": 1, "node_id": "issue-1", "state": "open"}], '"steady"')
-        card = {"id": "card", "isArchived": False, "project": {"number": 2, "owner": {"login": "sample"}}}
-        items = []
+        self.card = None
         graphql = self.github.graphql
 
         def graph(query, variables):
-            if "CardScan" not in query:
-                reply = graphql(query, variables)
-                nodes = reply.data["data"]["nodes"]
-                nodes[0]["projectItems"]["nodes"] = [card] if items else []
-                return reply
-            return Response(200, {}, {"data": {"repositoryOwner": {"projectV2": {"items": {
-                "nodes": items, "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}})
+            reply = graphql(query, variables)
+            for node in reply.data["data"]["nodes"]:
+                node["projectItems"]["nodes"] = [self.card] if self.card else []
+            return reply
 
         self.github.graphql = graph
-        repository = PROJECT["repository"]
-        self.poller.poll()
-        self.clock.now += 30
-        self.poller.poll()
-        self.assertEqual(self.poller.snapshot(repository)["issue_details"]["data"][1]["cards"], [])
 
-        items.append({"updatedAt": "2026-12-05T10:00:00Z", "isArchived": False,
-                      "content": {"number": 1, "repository": {"nameWithOwner": repository}}})
+    def scan(self):
         self.clock.now += 30
         self.poller.poll()
-        self.assertEqual(self.poller.snapshot(repository)["issue_details"]["data"][1]["cards"], [card])
+        return self.poller.snapshot(REPOSITORY)["issue_details"]["data"][1]["cards"]
+
+    def test_unchanged_scan_uses_conditional_pages_without_spending_graphql_points(self):
+        self.card = CARD
+        self.github.serve(ITEMS, [item(1, "2026-12-05T10:00:00Z")], '"baseline"')
+        self.assertEqual(self.scan(), [CARD])
+        initial_rest_calls = len(self.github.rest_calls)
+
+        self.assertEqual(self.scan(), [CARD])
+        self.assertEqual(
+            [call for call in self.github.rest_calls[initial_rest_calls:] if "/projectsV2/" in call[0]],
+            [(ITEMS, '"baseline"')],
+        )
+        status = self.poller.status()
+        self.assertEqual(status["graphql"]["points_last_hour_by_source"], {"issue_details": 2})
+        self.assertEqual(status["rest"]["points_last_hour_by_source"]["card_scan"], 2)
+
+    def test_added_edited_and_removed_cards_refresh_in_one_scan_with_unchanged_issue(self):
+        self.github.serve(ITEMS, [], '"baseline"')
+        self.assertEqual(self.scan(), [])
+
+        self.card = CARD
+        self.github.serve(ITEMS, [item(1, "2026-12-05T10:00:00Z")], '"added"')
+        self.assertEqual(self.scan(), [CARD])
+
+        self.card = CARD | {"step": {"text": "New step"}}
+        self.github.serve(ITEMS, [item(1, "2026-12-05T10:00:30Z")], '"edited"')
+        self.assertEqual(self.scan(), [self.card])
+
+        self.card = None
+        self.github.serve(ITEMS, [], '"removed"')
+        self.assertEqual(self.scan(), [])
+
+    def test_unchanged_first_page_keeps_the_cursor_for_a_changed_second_page(self):
+        next_page = ITEMS + "&after=next"
+        link = '<https://api.github.com/user/12/projectsV2/2/items?after=next>; rel="next"'
+        self.github.replies[ITEMS] = lambda tag: Response(304, {}, None) if tag == '"first"' else Response(
+            200, {"ETag": '"first"', "Link": link}, [item(2, "2026-12-05T10:00:00Z")],
+        )
+        self.github.serve(next_page, [], '"empty page"')
+        self.assertEqual(self.scan(), [])
+
+        self.card = CARD
+        self.github.serve(next_page, [item(1, "2026-12-05T10:01:00Z")], '"changed page"')
+        self.assertEqual(self.scan(), [CARD])
+        self.assertIn((next_page, '"empty page"'), self.github.rest_calls)

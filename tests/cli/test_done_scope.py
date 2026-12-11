@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from fleet.cli.done_scope import outside_problem
+from fleet.cli.done_scope import scope_problem
 from fleet.github.checkout import git
 from fleet.github.tickets import owned_pathspecs
 
@@ -22,7 +22,8 @@ production_branch = "main"
 checkout = "app"
 
 [tickets]
-always_allowed = ["**/AGENTS.md", "docs/reference/"]
+always_allowed = ["**/AGENTS.md", "docs/reference/", "baselines/"]
+name_in_pr_body = ["baselines/*.json"]
 """
 
 
@@ -79,7 +80,7 @@ class OutsideOwnedPathsTest(unittest.TestCase):
         output = io.StringIO()
         with (patch("fleet.cli.done_scope.api", return_value={"data": {"body": f"Owned paths: {owned}\n"}}),
               redirect_stderr(output)):
-            return outside_problem(self.project, self.ticket, self.worktree, args), output.getvalue()
+            return scope_problem(self.project, self.ticket, self.worktree, args), output.getvalue()
 
     def test_changes_inside_owned_and_always_allowed_paths_pass(self):
         files = {"src/a.ts": "A", "AGENTS.md": "x", "src/AGENTS.md": "y", "docs/reference/r.md": "z"}
@@ -114,3 +115,17 @@ class OutsideOwnedPathsTest(unittest.TestCase):
         problem, notice = self.problem("the dashboard model and its tests", {"README.md": "R"})
         self.assertIsNone(problem)
         self.assertIn("not a pathspec list", notice)
+
+    def test_a_listed_file_must_be_named_even_when_owned_or_always_allowed(self):
+        problem, _ = self.problem("`src/a.ts`", {"src/a.ts": "A", "baselines/shape.json": "{}"})
+        self.assertEqual(problem, "pr-body.md must name each changed baselines/shape.json, with what changed in it")
+        (self.ticket / "pr-body.md").write_text("Lowers `baselines/shape.json` for src/a.ts.\n")
+        self.assertEqual(self.problem("`src/a.ts`", {"baselines/shape.json": "{ }"}), (None, ""))
+
+    def test_a_prose_line_still_checks_listed_files_and_both_refusals_are_reported(self):
+        problem, notice = self.problem("the dashboard model", {"baselines/shape.json": "{}"})
+        self.assertIn("must name each changed baselines/shape.json", problem)
+        self.assertIn("not a pathspec list", notice)
+        problem, _ = self.problem("`src/a.ts`", {"src/b.ts": "B", "baselines/dup.json": "{}"})
+        self.assertEqual(problem.count("; "), 1)
+        self.assertIn("Owned paths: src/b.ts.", problem)

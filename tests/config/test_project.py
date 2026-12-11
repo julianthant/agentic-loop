@@ -64,6 +64,13 @@ class ProjectConfigTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "tickets.always_allowed"):
                 self.load(EXAMPLE + f"\n[tickets]\nalways_allowed = {bad}\n")
 
+    def test_tickets_name_in_pr_body_accepts_only_repository_relative_pathspecs(self):
+        valid = self.load(EXAMPLE + '\n[tickets]\nname_in_pr_body = ["helpers/*-baseline.json"]\n')
+        self.assertEqual(valid["tickets"]["name_in_pr_body"], ["helpers/*-baseline.json"])
+        for bad in ('"a.json"', '["/abs"]', '["a b"]'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "tickets.name_in_pr_body"):
+                self.load(EXAMPLE + f"\n[tickets]\nname_in_pr_body = {bad}\n")
+
     def test_full_suite_needs_a_command_a_limit_and_the_runner_checkout(self):
         wsl = '\n[hosts.wsl]\ncheckout = "app"\n'
         table = '\n[full_suite]\ncommand = ["run"]\n'

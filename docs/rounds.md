@@ -13,7 +13,9 @@ the pushed commit changes since its merge base with it, renames as both paths. A
 owned list and the project's `tickets.always_allowed` must be named in `pr-body.md`, with the reason it
 had to change; otherwise the command refuses and names each path. Pathspecs use git's glob form: a
 directory covers everything under it, `*` stays inside one folder and `**/` crosses folders. A line
-in prose skips the check with a notice.
+in prose skips the check with a notice. A changed path that matches the project's
+`tickets.name_in_pr_body` must be named in `pr-body.md` whatever the ticket owns, so baseline and
+exception edits are listed for review; this check runs for every ticket.
 A parked coder uses no Fleet seat and receives no renewal or progress prompts. Repeating
 the same completion leaves the round as it is.
 

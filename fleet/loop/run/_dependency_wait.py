@@ -2,7 +2,6 @@ import re
 
 REPO = r"[\w.-]+/[\w.-]+"
 LABEL = r"(?:issue|ticket)\s*:\s*"
-DEPENDENCY_WAIT = re.compile(rf"^Waiting on:\s*(?={LABEL}|{REPO}#)", re.IGNORECASE)
 ISSUE_REF = re.compile(rf"(?:{LABEL})?(?:https://github\.com/({REPO})/issues/|(?:({REPO})?#)?)"
                        r"([1-9]\d*)\b", re.IGNORECASE)
 NEXT_REF = re.compile(r"\s*[,/]\s*(?:and\s+)?|\s+and\s+|\s+", re.IGNORECASE)
@@ -10,6 +9,7 @@ UNREAD_REF = re.compile(r"[\d#]|://|\b(?:issue|ticket)\s*:", re.IGNORECASE)
 CLAUSE_END = re.compile(r"\.(?=\s|$)|\s+-\s+|\s*[;,](?!\s*(?:and\s+)?https?://)", re.IGNORECASE)
 ENTRY_END = re.compile(rf"{CLAUSE_END.pattern}|\s*$|(?:{NEXT_REF.pattern})(?={ISSUE_REF.pattern})", re.IGNORECASE)
 EXPLICIT_START = rf"{LABEL}|https://github\.com/{REPO}/issues/|(?:{REPO})?#(?=\d)"
+DEPENDENCY_WAIT = re.compile(rf"^Waiting on:\s*(?={EXPLICIT_START})", re.IGNORECASE)
 PROSE_REF = re.compile(rf"(?<![\w/.-])(?={EXPLICIT_START})(?:{ISSUE_REF.pattern}|{EXPLICIT_START})", re.IGNORECASE)
 BARE_CLAUSE = re.compile(rf"(?:{CLAUSE_END.pattern})\s*(?:(?:and|also|then|plus)\s+)*\d", re.IGNORECASE)
 PERSON_WAIT = re.compile(r"\b(?:operator|orchestrator)\b", re.IGNORECASE)
@@ -26,6 +26,11 @@ def ref_key(match, repository):
 
 def blockers(state):
     return dependency_refs(state.blocked or "", state.repository) if state.state == "coding" else frozenset()
+
+
+def wait_step(repository, refs):
+    names = (f"#{number}" if repo == repository.casefold() else f"{repo}#{number}" for repo, number in sorted(refs))
+    return "Waiting for " + ", ".join(names)
 
 
 def dependency_refs(reason, repository):

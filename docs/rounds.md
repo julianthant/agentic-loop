@@ -101,11 +101,11 @@ minutes elapsed and the minutes left, or the minutes over once the budget has pa
 and stays safe to repeat. The loop mails that holder once before the budget ends,
 telling it to release with `fleet custody release` or to ask for more time with
 `fleet ask`. A minute check warns a hold it sees while time remains, including about
-a minute before a longer budget. A hold taken or promoted just after that check,
-including one whose budget is shorter than the minute, is warned by the wake between
-checks, still before the deadline. A reminder that runs at or after the budget is
+a minute before a longer budget. The warning and the overdue decision can arrive up
+to one check late. A reminder that runs at or after the budget is
 not sent. A later hold can be mailed again. At the budget, the loop raises one decision whose reason names the elapsed
-time and the budget. Fleet leaves the resource held.
+time and the budget, including when the holder releases before that check. A later check does not raise it again.
+Fleet leaves the resource held. A promotion's mail tells the coder to take the resource before any warning for that hold.
 
 `GET /api/custody?repo=<owner/name>` lists each resource with its host, holder, the
 time it was taken and the queue in order. A resource removed from `fleet.toml` while

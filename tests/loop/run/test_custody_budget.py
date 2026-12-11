@@ -126,7 +126,7 @@ class CustodyBudgetTest(LoopCase):
         real = self.jobs.submit
 
         def submit(key, work, **kwargs):
-            if isinstance(key, tuple) and "custody-warn" in key:
+            if isinstance(key, tuple) and key[1:2] == ("custody",):
                 def late():
                     ran["late"] = True
                     offset["seconds"] = 61
@@ -154,7 +154,7 @@ class CustodyBudgetTest(LoopCase):
         real = self.jobs.submit
 
         def submit(key, work, **kwargs):
-            if isinstance(key, tuple) and "custody-warn" in key:
+            if isinstance(key, tuple) and key[1:2] == ("custody",):
                 submitted.append(key)
             return real(key, work, **kwargs)
 
@@ -178,7 +178,7 @@ class CustodyBudgetTest(LoopCase):
         real = self.jobs.submit
 
         def submit(key, work, **kwargs):
-            if isinstance(key, tuple) and "custody-warn" in key:
+            if isinstance(key, tuple) and key[1:2] == ("custody",):
                 def before():
                     current = next(lease for lease in self.leases() if lease.issue == 1)
                     successor = replace(current.session, dispatch="successor_1", terminal="term_new_1")
@@ -261,41 +261,6 @@ class CustodyBudgetTest(LoopCase):
         return [fields["request"] for name, fields in self.orcas["mac"].calls
                 if name == "send_mail" and "fleet ask" in fields["body"]]
 
-    def test_a_half_minute_hold_taken_one_second_after_a_check_is_mailed_before_the_deadline(self):
-        self.check()
-        self.assertEqual((self.loop.next_check_at, self.warnings()), (self.clock.now + 60, []))
-        self.clock.now += 1
-        self.limit("max_minutes = 0.5\n")
-        for issue in (1, 2, 3):
-            self.release(issue)
-        self.hold(1)
-        deadline = self.clock.now + 30
-        self.assertGreaterEqual(self.loop.next_check_at, deadline)
-        nudge(self.loop)
-        self.jobs.wait(5)
-        self.assertEqual(len(self.warnings()), 1)
-        self.assertLess(self.clock.now, deadline)
-        self.assertIn("fleet custody release", self.warnings()[0])
-        self.assertIn("fleet ask", self.warnings()[0])
-        nudge(self.loop)
-        self.jobs.wait(5)
-        self.assertEqual(len(self.warnings()), 1)
-
-    def test_a_promotion_one_second_after_a_check_is_mailed_before_the_deadline(self):
-        self.check()
-        self.clock.now += 1
-        self.limit("max_minutes = 0.5\n")
-        self.release(1)
-        self.set_since(2, self.clock.now)
-        deadline = self.clock.now + 30
-        self.assertGreaterEqual(self.loop.next_check_at, deadline)
-        nudge(self.loop)
-        self.jobs.wait(5)
-        mailed = [fields["to"] for name, fields in self.orcas["mac"].calls
-                  if name == "send_mail" and "fleet ask" in fields["body"]]
-        self.assertEqual(mailed, ["term_old_2"])
-        self.assertLess(self.clock.now, deadline)
-
     def test_a_deadline_crossed_while_the_store_is_read_is_not_sent_or_consumed(self):
         from fleet.loop.run import custody_wake
         self.limit("max_minutes = 5\n")
@@ -314,7 +279,7 @@ class CustodyBudgetTest(LoopCase):
         real = self.jobs.submit
 
         def submit(key, work, **kwargs):
-            if isinstance(key, tuple) and "custody-warn" in key:
+            if isinstance(key, tuple) and key[1:2] == ("custody",):
                 def wrapped():
                     state["arm"] = True
                     try:
@@ -341,7 +306,7 @@ class CustodyBudgetTest(LoopCase):
         real = self.jobs.submit
 
         def submit(key, work, **kwargs):
-            if isinstance(key, tuple) and "custody-warn" in key:
+            if isinstance(key, tuple) and key[1:2] == ("custody",):
                 keys.append(key)
             return real(key, work, **kwargs)
 
@@ -366,6 +331,52 @@ class CustodyBudgetTest(LoopCase):
         self.assertEqual(len(self.warnings()), 2)
         self.assertEqual((len(keys), keys[0] == keys[1]), (2, False))
         self.assertNotEqual(first[0], second[-1])
+
+    def notice_order(self, run):
+        before = len(self.orcas["mac"].calls)
+        real = self.jobs.submit
+
+        def submit(key, work, **kwargs):
+            if isinstance(key, tuple) and key[1:2] == ("custody",):
+                def delayed():
+                    self.clock.now += 5
+                    return work()
+                return real(key, delayed, **kwargs)
+            return real(key, work, **kwargs)
+
+        self.jobs.submit = submit
+        try:
+            run()
+            self.jobs.wait(5)
+        finally:
+            self.jobs.submit = real
+        kinds = []
+        for name, fields in self.orcas["mac"].calls[before:]:
+            body = fields.get("body", "") if name == "send_mail" else ""
+            kinds += ["grant"] if "fleet custody take" in body else ["warn"] if "fleet ask" in body else []
+        return kinds
+
+    def test_a_promotion_grant_precedes_its_warning_between_checks_and_on_the_check(self):
+        self.limit("max_minutes = 1\n")
+        self.check()
+        self.release(1)
+        self.set_since(2, self.clock.now)
+        self.assertEqual(self.notice_order(lambda: nudge(self.loop)), ["grant", "warn"])
+        self.release(2)
+        self.set_since(3, self.clock.now)
+        self.assertEqual(self.notice_order(self.check), ["grant", "warn"])
+
+    def test_an_overdue_hold_released_before_the_next_check_is_decided_once(self):
+        self.limit("max_minutes = 5\n")
+        self.set_since(1, self.clock.now - (5 * 60 + 30))
+        self.release(1)
+        flags = self.decisions()
+        self.assertEqual([flag["issue"] for flag in flags], [1])
+        self.assertEqual(flags[0]["reason"], "has held window for 5.5 minutes of a 5 minute budget")
+        self.assertEqual(self.line(), (2, [3]))
+        self.assertEqual(len(self.listed()), 1)
+        self.decisions()
+        self.assertEqual((len(self.listed()), self.line()), (1, (2, [3])))
 
     def test_the_loop_nudges_custody_between_periodic_checks(self):
         stop, nudged = Event(), []

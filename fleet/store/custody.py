@@ -62,6 +62,13 @@ CUSTODY_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS custody_warnings (
         seq INTEGER PRIMARY KEY
     )""",
+    """CREATE TABLE IF NOT EXISTS custody_ended (
+        seq INTEGER PRIMARY KEY,
+        resource TEXT NOT NULL,
+        issue INTEGER NOT NULL,
+        since REAL NOT NULL,
+        ended REAL NOT NULL
+    )""",
     """CREATE TRIGGER IF NOT EXISTS retire_custody_notice AFTER UPDATE OF state ON custody
     WHEN OLD.state = 'held' AND NEW.state != 'held'
     BEGIN
@@ -141,8 +148,7 @@ def take(store, resource, issue, *, dispatch, terminal, acquire=True, budget=Non
 
 def release(store, resource, issue, *, dispatch, terminal):
     with store.owned_lease(issue, "coder", dispatch=dispatch, terminal=terminal):
-        state = _state(store._connection, resource, issue)
-        if state not in ("held", "released"):
+        if _record_end(store, resource, issue) not in ("held", "released"):
             raise NotHolder(f"Issue {issue} does not hold {resource}.")
         store._connection.execute(
             "UPDATE custody SET state = 'released' WHERE resource = ? AND issue = ?", (resource, issue))
@@ -150,7 +156,7 @@ def release(store, resource, issue, *, dispatch, terminal):
 
 def force_release(store, resource, issue):
     with store._transaction(immediate=True):
-        if _state(store._connection, resource, issue) not in ("held", "released"):
+        if _record_end(store, resource, issue) not in ("held", "released"):
             raise NotHolder(f"Issue {issue} does not hold {resource}.")
         store._connection.execute(
             "UPDATE custody SET state = 'released' WHERE resource = ? AND issue = ?", (resource, issue))
@@ -215,6 +221,11 @@ def holds(store):
         "SELECT seq, resource, issue, dispatch, since FROM custody WHERE state = 'held' ORDER BY resource")]
 
 
+def ended(store):
+    return [dict(row) for row in store._connection.execute(
+        "SELECT seq, resource, issue, since, ended FROM custody_ended ORDER BY seq")]
+
+
 def listing(store, resource):
     holder, queue = _line(store._connection, resource)
     return {"holder": holder, "queue": queue}
@@ -275,6 +286,16 @@ def mark_warned(store, seq):
             return False
         store._connection.execute("INSERT INTO custody_warnings (seq) VALUES (?)", (seq,))
         return True
+
+
+def _record_end(store, resource, issue):
+    row = store._connection.execute(
+        "SELECT seq, state, since FROM custody WHERE resource = ? AND issue = ?", (resource, issue)).fetchone()
+    if row is not None and row["state"] == "held":
+        store._connection.execute(
+            "INSERT OR IGNORE INTO custody_ended (seq, resource, issue, since, ended) VALUES (?, ?, ?, ?, ?)",
+            (row["seq"], resource, issue, row["since"], store._clock()))
+    return row["state"] if row else None
 
 
 def _state(db, resource, issue):

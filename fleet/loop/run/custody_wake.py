@@ -21,9 +21,10 @@ def exemptions(loop, prepared, now):
         try:
             with open_project(project.database, accounts=loop.machine["accounts"]) as store:
                 exempt |= wake(loop, project, store, tickets, now)
-                held, budgets = _budgets(loop, project, store)
+                ended = custody.ended(store)
+                held, budgets = _budgets(loop, project, store, ended)
                 remind(loop, project, store, held, budgets, now)
-                loop.custody_flags[project.repository] = overdue(project, store, held, budgets, now)
+                loop.custody_flags[project.repository] = overdue(project, store, held, budgets, now, ended)
         except StoreError as error:
             loop.log(f"fleet loop: {project.repository}: {error}")
     return exempt
@@ -49,23 +50,25 @@ def wake(loop, project, store, tickets, now):
         exempt.add(lease.session.dispatch)
         if (row["state"] == "held" and not loop.paused
                 and lease.session.host in loop.orcas and lease.session.host not in loop._down()):
-            loop.jobs.submit((project.repository, "custody", row["seq"], *lease.session.worker_identity),
-                             partial(_mail, loop, project, row, lease.session))
+            _submit(loop, project, row, lease.session)
     return exempt
 
 
-def overdue(project, store, held, budgets, now):
+def overdue(project, store, held, budgets, now, ended=()):
     tiers = {lease.issue: lease.session.tier for lease in store.list_leases() if lease.role == "coder"}
-    flags = []
-    for row in held:
+    flags, seen = [], set()
+    for row, when in [(row, now) for row in held] + [(row, row["ended"]) for row in ended]:
         resource, issue = row["resource"], row["issue"]
         minutes = budgets[resource]
         due = row["since"] + minutes * 60
-        if now >= due and issue in tiers:
-            elapsed = custody.figures(row["since"], now, minutes)["elapsed"]
-            flags.append({"repository": project.repository, "issue": issue, "tier": tiers[issue],
-                          "condition": f"custody:{resource}", "at": due,
-                          "reason": f"has held {resource} for {elapsed:g} minutes of a {minutes:g} minute budget"})
+        identity = (issue, resource, due)
+        if when < due or issue not in tiers or identity in seen:
+            continue
+        seen.add(identity)
+        elapsed = custody.figures(row["since"], when, minutes)["elapsed"]
+        flags.append({"repository": project.repository, "issue": issue, "tier": tiers[issue],
+                      "condition": f"custody:{resource}", "at": due,
+                      "reason": f"has held {resource} for {elapsed:g} minutes of a {minutes:g} minute budget"})
     return flags
 
 
@@ -84,17 +87,16 @@ def remind(loop, project, store, held, budgets, now):
             continue
         if not custody.warning_open(store, row["seq"]):
             continue
-        loop.jobs.submit((project.repository, "custody-warn", row["seq"]),
-                         partial(_warn, loop, project, row, lease.session))
+        _submit(loop, project, row, lease.session)
 
 
-def _budgets(loop, project, store):
+def _budgets(loop, project, store, extra=()):
     held = custody.holds(store)
-    if not held:
+    if not held and not extra:
         return held, {}
     named = _named(loop, project)
     budgets = {}
-    for row in held:
+    for row in (*held, *extra):
         resource = row["resource"]
         if resource not in budgets:
             budgets[resource] = _minutes(loop, project, named, resource)
@@ -131,6 +133,26 @@ def _entry(project, resource):
         return {}
     entry = named.get(resource, {})
     return entry if isinstance(entry, dict) else {}
+
+
+def _submit(loop, project, row, session):
+    loop.jobs.submit((project.repository, "custody", row["seq"], *session.worker_identity),
+                     partial(_notice, loop, project, row, session))
+
+
+def _notice(loop, project, row, session):
+    if loop.paused:
+        return
+    _mail(loop, project, row, session)
+    with open_project(project.database) as store:
+        current = next((item for item in custody.holds(store) if item["seq"] == row["seq"]), None)
+    if current is None:
+        return
+    budget = custody.budget_minutes(_entry(project, current["resource"]))
+    deadline = current["since"] + budget * 60
+    now = loop.clock()
+    if deadline - WARN_LEAD_SECONDS < now < deadline:
+        _warn(loop, project, current, session)
 
 
 def _mail(loop, project, row, session):

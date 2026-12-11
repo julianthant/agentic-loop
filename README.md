@@ -217,8 +217,11 @@ The loop prompts after three hours without a new commit, progress note or card s
 Ten minutes after that prompt it flags the ticket if progress is still absent. The decision list also flags three FIX
 verdicts or two failed rounds after advice on hard. Each condition gets one item per tier.
 The FIX flag survives pushes and escalations. A trusted `Ruling:` comment with exactly `Resets: FIX count` on line two clears it and restarts the count.
-Closed tickets release any remaining leases. When a linked PR merged, the loop also sets the card Done,
-clears its agent fields, and uses the cleanup proof to remove published worktrees and report any it keeps.
+Closed tickets release any remaining leases. When a linked PR merged, the loop also sets the card Done, clears its agent fields, and uses the cleanup proof to remove published worktrees and report any it keeps.
+
+## Custody
+
+A resource budget is `custody.<name>.max_minutes` when that value is a finite number greater than zero, and 60 minutes otherwise. The loop checks once a minute. Its warning and its overdue decision can arrive up to one check late. A hold released after the budget, before that check, still produces one decision, and a later check does not raise another. Fleet leaves the resource held until a release. The mail that grants a promotion tells the coder to take the resource before any warning to release it.
 
 ## Loop
 

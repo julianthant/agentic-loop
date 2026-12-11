@@ -1,3 +1,4 @@
+import json
 import re
 
 from fleet.loop.escalation import trusted
@@ -42,6 +43,18 @@ def update_gate(store, state, row, gate):
 
 def is_gate_round(state):
     return state.source == "gate" or (state.state == "landing_retry" and str(state.notes).startswith(GATE_ROUND))
+
+
+def gate_record(gate, run):
+    return json.dumps({"gate": gate, "run": [run["id"], run.get("run_attempt")]})
+
+
+def queued_gate(state):
+    try:
+        record = json.loads(state.failure) if state.failure else {}
+    except ValueError:
+        return {}
+    return record if isinstance(record, dict) and "gate" in record else {}
 
 
 def handed_back_at(state):

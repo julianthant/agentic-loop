@@ -174,6 +174,8 @@ def deliver(loop, project, parked):
             store.finish_parked_wake(parked, cancelled=True)
             return "wake cancelled: task branch moved"
         if superseded(loop, state):
+            if (issued := issued_wake(orca, parked)) != "absent":
+                return finish_issued_wake(loop, store, parked, issued)
             orca.close_terminal(session.terminal)
             store.finish_parked_wake(parked, cancelled=True)
             return "wake cancelled: the gate round is no longer needed"

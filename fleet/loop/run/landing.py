@@ -11,7 +11,8 @@ from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
 from fleet.loop.run.closed import finish_closed
 from fleet.loop.run.custody import stop_confirmed
-from fleet.loop.run.gates import GATE_PENDING, gate_held, gate_round_notes, handed_back_at, update_gate
+from fleet.loop.run.gates import (GATE_PENDING, gate_held, gate_pending, gate_record, gate_round_notes, handed_back_at,
+                                  update_gate)
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.landing_tracking import retry_tracking
 from fleet.loop.run.settlement import fresh_head
@@ -305,8 +306,12 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         return
     if gate_wait:
         if handed_back_at(state) is None:
-            notes = gate_round_notes(state, read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])[1].gate)
-            store.settle_landing(state, "landing_retry", notes=notes)
+            fresh = loop.tracking.fresh_issue(repo, issue)
+            ticket, info = read_ticket(fresh, loop.machine["tiers"])
+            if (ticket.open and not held_or_nonwork(ticket) and not ticket.open_blockers and info.branch == state.branch
+                    and gate_pending(info.gate, fresh.get("comments") or [], state.head_sha)):
+                store.settle_landing(state, "landing_retry", notes=gate_round_notes(state, info.gate),
+                                     failure=gate_record(info.gate, sample))
         return
     fresh = loop.tracking.fresh_issue(repo, issue)
     ticket, info = read_ticket(fresh, loop.machine["tiers"])

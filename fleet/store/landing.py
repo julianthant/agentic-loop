@@ -46,8 +46,9 @@ class LandingRounds:
             return True
 
     def keep_gate_round(self, previous):
-        self._connection.execute("UPDATE tickets SET head_sha = ?, source = 'gate', notes = ? "
-                                 "WHERE repository = ? AND issue = ?", (previous.head_sha, previous.notes, *previous.key))
+        self._connection.execute("UPDATE tickets SET head_sha = ?, source = 'gate', notes = ?, failure = ? "
+                                 "WHERE repository = ? AND issue = ?",
+                                 (previous.head_sha, previous.notes, previous.failure, *previous.key))
 
     def open_round_lease(self, current, session, *, managed, base, stage="Coding"):
         with self._transaction(immediate=True):

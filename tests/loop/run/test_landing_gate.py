@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from fleet.loop.run import parking
 from fleet.loop.run.gates import gate_pending
 from fleet.store import open_project
 from fleet.store.landing import GATE_DONE, GATE_ROUND
@@ -167,14 +168,57 @@ class LandingGateTest(LandingCase):
         self.assertNotEqual(self.remote_sha(), head)
 
     def test_a_queued_gate_round_returns_to_landing_when_the_gate_is_cleared_before_dispatch(self):
-        row, head = self.gated_round()
-        self.assertEqual(self.ticket().source, "gate")
-        with open_project(self.project.database) as store:
-            store.delete_lease(1, "coder")
-            store._connection.execute("UPDATE tickets SET state = 'landing_retry', source = NULL WHERE issue = 1")
+        row, head = self.unleased_queue()
         row["comments"].append({"author_association": "OWNER", "body": f"Ruling: copy proof gate **cleared** for {head}."})
         starts = len(self.coders())
         for _ in range(3):
             self.check()
         self.assertEqual(len(self.coders()), starts)
         self.assertNotEqual(self.ticket().state, "landing_retry")
+
+    def unleased_queue(self):
+        row, head = self.gated_round()
+        with open_project(self.project.database) as store:
+            store.delete_lease(1, "coder")
+            store._connection.execute("UPDATE tickets SET state = 'landing_retry', source = NULL WHERE issue = 1")
+        return row, head
+
+    def test_a_queued_gate_round_returns_to_landing_when_the_exact_head_run_changes(self):
+        _, head = self.unleased_queue()
+        self.assertIn('"run": [102, 1]', self.ticket().failure)
+        self.runs(run(head, conclusion="success", number=103))
+        starts = len(self.coders())
+        result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
+        with patch("fleet.github.landing.gh", return_value=result):
+            self.check()
+        self.assertEqual(len(self.coders()), starts)
+        self.assertNotEqual(self.ticket().state, "landing_retry")
+
+    def test_a_queued_gate_round_is_rebuilt_when_the_gate_changed_while_waiting(self):
+        row, head = self.unleased_queue()
+        row["body"] = row["body"].replace("copy proof", "storage proof")
+        starts = len(self.coders())
+        result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
+        with patch("fleet.github.landing.gh", return_value=result):
+            for _ in range(4):
+                self.check()
+        self.assertGreater(len(self.coders()), starts)
+        self.assertIn("run the storage proof gate once", self.coders()[-1]["brief"])
+
+    def test_a_superseded_gate_wake_reconciles_an_issued_wake_before_cancelling(self):
+        row, head = self.gated_round()
+        [lease] = self.leases()
+        owner = {"issue": 1, **{field: getattr(lease.session, field)
+                                for field in ("dispatch", "terminal", "host", "account", "route", "tier")}}
+        with open_project(self.project.database) as store:
+            with store._transaction(immediate=True):
+                store.park_coder(owner, self.clock.now, 1)
+            parked = store.parked_coder(1)
+        row["comments"].append({"author_association": "OWNER", "body": f"Ruling: copy proof gate **cleared** for {head}."})
+        with (patch.object(parking, "issued_wake", return_value="sent"),
+              patch.object(parking, "finish_issued_wake", return_value="reconciled") as finish,
+              patch.object(self.orcas["mac"], "close_terminal") as close):
+            self.assertEqual(parking.deliver(self.loop, self.project, parked), "reconciled")
+        finish.assert_called_once()
+        close.assert_not_called()
+        self.assertEqual(self.ticket().source, "gate")

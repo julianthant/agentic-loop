@@ -56,8 +56,9 @@ def wake(loop, project, store, tickets, now):
 
 def overdue(project, store, held, budgets, now, ended=()):
     tiers = {lease.issue: lease.session.tier for lease in store.list_leases() if lease.role == "coder"}
-    flags, seen = [], set()
-    for row, when in [(row, now) for row in held] + [(row, row["ended"]) for row in ended]:
+    flags, seen, live = [], set(), []
+    for row in (*held, *ended):
+        when = row.get("ended", now)
         resource, issue = row["resource"], row["issue"]
         minutes = budgets[resource]
         due = row["since"] + minutes * 60
@@ -65,10 +66,13 @@ def overdue(project, store, held, budgets, now, ended=()):
         if when < due or issue not in tiers or identity in seen:
             continue
         seen.add(identity)
+        if "ended" not in row:
+            live.append(row["seq"])
         elapsed = custody.figures(row["since"], when, minutes)["elapsed"]
         flags.append({"repository": project.repository, "issue": issue, "tier": tiers[issue],
                       "condition": f"custody:{resource}", "at": due,
                       "reason": f"has held {resource} for {elapsed:g} minutes of a {minutes:g} minute budget"})
+    custody.note_raised(store, live)
     return flags
 
 

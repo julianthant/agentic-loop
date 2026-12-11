@@ -69,6 +69,9 @@ CUSTODY_SCHEMA = (
         since REAL NOT NULL,
         ended REAL NOT NULL
     )""",
+    """CREATE TABLE IF NOT EXISTS custody_raised (
+        seq INTEGER PRIMARY KEY
+    )""",
     """CREATE TRIGGER IF NOT EXISTS retire_custody_notice AFTER UPDATE OF state ON custody
     WHEN OLD.state = 'held' AND NEW.state != 'held'
     BEGIN
@@ -80,6 +83,8 @@ CUSTODY_SCHEMA = (
         DELETE FROM custody_warnings WHERE seq = OLD.seq;
         DELETE FROM custody_grants WHERE seq = OLD.seq;
     END""",
+    """CREATE TRIGGER IF NOT EXISTS retire_custody_raised AFTER DELETE ON custody
+    BEGIN DELETE FROM custody_raised WHERE seq = OLD.seq; END""",
 )
 
 
@@ -288,13 +293,26 @@ def mark_warned(store, seq):
         return True
 
 
+def note_raised(store, seqs):
+    if not seqs:
+        return
+    with store._transaction(immediate=True):
+        store._connection.executemany(
+            "INSERT OR IGNORE INTO custody_raised SELECT seq FROM custody WHERE seq = ? AND state = 'held'",
+            [(seq,) for seq in seqs])
+        # Release may have recorded the hold after the loop read it.
+        store._connection.executemany("DELETE FROM custody_ended WHERE seq = ?", [(seq,) for seq in seqs])
+
+
 def _record_end(store, resource, issue):
     row = store._connection.execute(
         "SELECT seq, state, since FROM custody WHERE resource = ? AND issue = ?", (resource, issue)).fetchone()
     if row is not None and row["state"] == "held":
-        store._connection.execute(
-            "INSERT OR IGNORE INTO custody_ended (seq, resource, issue, since, ended) VALUES (?, ?, ?, ?, ?)",
-            (row["seq"], resource, issue, row["since"], store._clock()))
+        reported = store._connection.execute("DELETE FROM custody_raised WHERE seq = ?", (row["seq"],))
+        if not reported.rowcount:
+            store._connection.execute(
+                "INSERT OR IGNORE INTO custody_ended (seq, resource, issue, since, ended) VALUES (?, ?, ?, ?, ?)",
+                (row["seq"], resource, issue, row["since"], store._clock()))
     return row["state"] if row else None
 
 

@@ -93,6 +93,8 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                 planned.append(Action(RESUME, issue, "coder", 0, state.tier))
                 continue
         gate_hold = bool(reason and reason.startswith(gates.GATE_PENDING))
+        if gate_hold and gates.handed_back_at(state) is None:
+            reason = None
         if state.state == "push" and not reason and ticket.open_blockers:
             reason = "landing waits for " + ", ".join(f"#{number}" for number in ticket.open_blockers)
             condition = "landing-round"
@@ -105,14 +107,12 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             if issue not in leased and not ticket.open_blockers:
                 planned.append(Action("ci_retry", issue, "coder", state.ci_rounds, state.tier))
         elif state.state in ("ci_failed", "landing_retry") and not reason:
-            landing_retry = state.state == "landing_retry"
-            if state.ci_rounds >= ROUND_LIMIT:
-                count = "CI or landing" if landing_retry else "red CI"
-                reason = f"stuck: {state.ci_rounds} {count} rounds"
-                condition = "landing-round" if landing_retry else "ci-round"
+            reason, condition, watch = gate_round.retry_action(state)
+            if watch:
                 pending.append(state)
-            elif not ticket.open_blockers:
-                planned.append(Action(state.state if landing_retry else "ci_retry", issue, "coder", state.ci_rounds, state.tier))
+            elif reason is None and not ticket.open_blockers:
+                kind = state.state if state.state == "landing_retry" else "ci_retry"
+                planned.append(Action(kind, issue, "coder", state.ci_rounds, state.tier))
         elif state.state == "ci_green" and not reason:
             if not state.coder_route:
                 reason, condition = f"no recorded coder route for {state.head_sha[:7]}: choose its reviewer", "review"

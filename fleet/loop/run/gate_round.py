@@ -27,6 +27,25 @@ def rebuild(store, state, gate):
     return store.refresh_gate_round(state, gate_round_notes(state, gate), json.dumps(record))
 
 
+def attempts(state):
+    count = queued_gate(state).get("attempts", 0)
+    return count if type(count) is int and count >= 0 else 0
+
+
+def retry_action(state):
+    if is_gate_round(state):
+        count = attempts(state)
+        if count >= rounds.ROUND_LIMIT:
+            return f"stuck: {count} gate rounds", "landing-gate", False
+        return None, None, False
+    if state.ci_rounds >= rounds.ROUND_LIMIT:
+        landing_retry = state.state == "landing_retry"
+        label = "CI or landing" if landing_retry else "red CI"
+        condition = "landing-round" if landing_retry else "ci-round"
+        return f"stuck: {state.ci_rounds} {label} rounds", condition, True
+    return None, None, False
+
+
 def prepare_dispatch(loop, store, state, gate, row):
     if not is_gate_round(state):
         return state

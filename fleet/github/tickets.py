@@ -1,6 +1,7 @@
 import re
 from urllib.parse import quote
 
+from fleet.config.project import is_pathspec
 from fleet.github.client import CARD_FIELD, GitHubError
 
 TASK_BRANCHES = ("task/", "feasibility/")
@@ -105,6 +106,17 @@ def ticket_lines(body):
         if not values[0]:
             raise TicketRefused(f"'{label}:' is empty")
     return {label: values[0] for label, values in found.items()}
+
+
+def owned_pathspecs(body):
+    match = re.search(r"^\s*Owned paths:(.*)$", body or "", re.M)
+    if not match:
+        return None
+    value = match[1].strip()
+    if value.lower() == "none":
+        return []
+    entries = [entry.strip().strip("`") for entry in value.split(",")]
+    return entries if all(is_pathspec(entry) for entry in entries) else None
 
 
 def ref(text, repo):

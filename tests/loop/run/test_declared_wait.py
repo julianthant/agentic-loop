@@ -1,3 +1,4 @@
+from functools import partial
 from unittest.mock import patch
 
 from fleet.github.client import GitHub, GitHubError
@@ -10,6 +11,10 @@ from .test_rounds import RoundCase
 
 
 class DeclaredWaitTest(RoundCase):
+    def setUp(self):
+        self.graphql = GitHub.graphql
+        super().setUp()
+
     def test_handoff_links_the_dependency_once_and_resumes_after_it_closes(self):
         waiting = self.tracking.rows[0]
         dependency = row(2, status="In Progress")
@@ -28,7 +33,9 @@ class DeclaredWaitTest(RoundCase):
         self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
         self.assertEqual(self.leases(), [])
         self.assertIn(("close_terminal", {"terminal": "term_old_1"}), self.orcas["mac"].calls)
-        with patch.object(GitHub, "graphql", GitHub(run=github).graphql):
+        client = GitHub(run=github)
+        with (patch.object(client, "graphql", partial(self.graphql, client)),
+              patch("fleet.loop.run.backstop.GitHub", return_value=client)):
             self.check()
             self.assertEqual(target["blockedBy"]["nodes"], [{"id": "I2"}])
             self.clock.now += 61

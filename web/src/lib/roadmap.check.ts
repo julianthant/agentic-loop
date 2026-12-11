@@ -90,7 +90,7 @@ const examples = [
 const waiting = (m: ReturnType<typeof build>) => [...m.by.values()].filter((t) => isOpen(t) && kindOf(t) === 'wait').sort((a, b) => a.number - b.number)
 const queued = T(4, { round: round('coding') })
 const custody = [{ resource: 'test copy', host: null, retired: false, holder: null, queue: [{ issue: 4, since: 1 }] }]
-const idle = build([...examples, T(2530, { leases: [lease('Coding')] }), queued], [M(1, 'A')], REPO, custody)
+const idle = build([...examples, T(2530, { leases: [lease('Coding')] }), T(2554), queued], [M(1, 'A')], REPO, custody)
 assert.deepEqual(waiting(idle).map((t) => t.number), [4, 2446, 2523])
 assert.deepEqual(idle.now.map((t) => t.number), [2530])
 assert.deepEqual([idle.blocked, idle.overall.blk, idle.overall.wait], [[], 0, 3])

@@ -260,7 +260,7 @@ Add `log=confirmation` to the runner API request to read the rerun log when avai
 prints every red file with its full first error. Both default to the last recorded
 run and take `--repo`.
 
-The roadmap page shows a Development health panel for a project once it has a
+The roadmap page shows a full-suite health chip in its header for a project once it has a
 run, a running reservation or a tripped breaker. It reads two optional fields of
 `/api/runner?repo=…&state=1`: `tickets`, the numbers of the open auto-filed
 tickets, and `breaker`, `{"reason": "..."}` while tripped. Tracking does not send

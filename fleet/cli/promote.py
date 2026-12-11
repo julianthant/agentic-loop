@@ -84,7 +84,7 @@ def handoff(args, owner, issue, coder, *, locked=False):
     release(orca, current.get("advisor"), args.db, where)
     _, info = read_ticket(issue)
     brief = "\n".join([
-        f"/goal Implement {repo}#{number} and merge it with green CI.",
+        f"/goal Implement {repo}#{number} and hand off the pushed head with fleet done.",
         "Role: load the worker skill.",
         "Follow this repository's coder controls in README.md.",
         f"Continue as the hard-tier coder in the existing worktree on {info.branch}.",

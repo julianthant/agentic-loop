@@ -73,6 +73,14 @@ const ROUND_STAGES: Record<string, [number, string]> = {
   push: [3, 'Ready to land'], landing: [3, 'Landing'], landing_check: [3, 'Landing'], landing_retry: [3, 'Landing retry'],
 }
 
+export function waitOf(row: Row) {
+  const state = row.round?.state
+  if (!state || row.leases.length || row.parked || !isOpen(row)) return null
+  if (state === 'ci_pending' || state === 'ci_retry') return 'Waiting on task CI'
+  if (state === 'ci_green' || state === 'reviewing') return 'Waiting on review'
+  return null
+}
+
 export function statusOf(row: Row) {
   const round = row.round
   const card = row.card?.stage?.name
@@ -218,7 +226,6 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
     overall: tally(tickets), project: projectTotals(views, tickets.filter((t) => !milestones.some((ms) => ms.number === msOf(t)))), milestones: views, grid, maxWave, graph, now, sections,
     ready: of('ready').sort((a, b) => holds(b.number) - holds(a.number) || byNumber(a, b)),
     blocked: of('blk').sort((a, b) => blockers(a).length - blockers(b).length || holds(b.number) - holds(a.number) || byNumber(a, b)),
-    waiting: of('wait').sort(byNumber),
     held: of('held').sort(byNumber),
     you: of('you').length,
   }

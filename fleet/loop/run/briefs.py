@@ -23,7 +23,7 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
     root = Path(remote_worktree) if remote_worktree else project.root
     progress = progress_path(root, info.issue)
     target = f"{project.repository}#{info.issue}"
-    goal = f"Implement {target} and merge it with green CI."
+    goal = f"Implement {target} and hand off the pushed head with fleet done."
     if round_head:
         work = {"review": "Address the review findings for", "landing": "Resolve landing for",
                 "ci": "Fix task CI for", "gate": "Prove the landing gate for"}[round_head[1]]

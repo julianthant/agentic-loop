@@ -115,6 +115,19 @@ class IdleStopTest(IdleStopCase):
                 self.poll(notice(f"busy-{lease.issue}", lease))
                 self.assertEqual(len(self.sends()), before + 1)
 
+    def test_a_stale_send_does_not_clear_registration_for_a_stop_notice(self):
+        lease = self.live(1)
+        self.orca.fail_next("send_mail", code="terminal_handle_stale")
+
+        self.poll(notice("msg_stop_retry", lease))
+
+        self.assertIsNone(self.decision("msg_stop_retry").forward_id)
+        self.assertEqual(registration(self.accounts)["terminal"], "term_operator")
+        self.poll()
+        first, retry = self.sends()
+        self.assertEqual(retry["request"], first["request"])
+        self.assertEqual(self.decision("msg_stop_retry").forward_id, self.orca.sent[retry["request"]])
+
     def test_a_failed_card_read_is_not_idle_unless_the_round_says_so(self):
         self.tracking.issues = lambda repo: (_ for _ in ()).throw(RuntimeError("tracking down"))
         waiting = self.live(4, blocked="Waiting on: issue:8", step="Waiting on: issue:8")

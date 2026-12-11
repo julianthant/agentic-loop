@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { CustodyPanel } from './components/custody.tsx'
-import { HealthPanel } from './components/health.tsx'
+import { HealthChip } from './components/health.tsx'
 import { Milestones, NowTable, RoadmapGrid } from './components/board.tsx'
 import { Heading, Mark, Panel, Tabs, cn } from './components/ui.tsx'
 import { remaining } from './lib/model.ts'
-import { healthOf } from './lib/health.ts'
+import { chipOf, healthOf } from './lib/health.ts'
 import { build, type Model } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
 import { custodyLines } from './lib/panels.ts'
-import { CiPanel, LoopButton, LoopPanel, nextRead } from './panels.tsx'
+import { CiPanel, LoopButton, nextRead } from './panels.tsx'
 import { UsageButton } from './usage.tsx'
 
 function Counts({ m, open }: { m: Model; open: number }) {
@@ -84,6 +84,7 @@ export default function App() {
             <span role="status" className={cn('inline-flex items-center gap-1.5', !live && 'text-you')}>
               <span aria-hidden className={cn('size-2 rounded-full', live ? 'bg-done' : 'border border-you')} />{live ? 'Live' : 'Reconnecting…'}
             </span>
+            {repo && <HealthChip repo={repo} chip={chipOf(healthOf(store.runner[repo], now), errors.runner)} />}
             <LoopButton loop={store.loop} error={errors.loop} now={now} onCheck={() => void check('loop')} />
             <UsageButton accounts={store.accounts} loop={store.loop} now={now} />
           </div>
@@ -93,11 +94,9 @@ export default function App() {
       {error && <p role="alert" className="rounded-xl border border-you/50 bg-you-bg/30 p-4 text-sm">Could not load the roadmap. {error}</p>}
       {!repo && !error && <p role="status" className="text-sm text-muted-foreground">Loading the roadmap…</p>}
       {repo && !m && <p role={errors.issues ? 'alert' : 'status'} className="text-sm text-muted-foreground">{errors.issues ? `Could not load issues. ${errors.issues}` : 'Loading issues…'}</p>}
-      <LoopPanel loop={store.loop} events={repo ? store.events[repo] : undefined} repo={repo} error={errors.loop} eventError={errors.events} now={now} />
       {repo && (
         <>
           <CiPanel runs={store.runs[repo]} info={info[repo]} error={errors.runs} />
-          <HealthPanel repo={repo} health={healthOf(store.runner[repo], now)} error={errors.runner} />
           <CustodyPanel repo={repo} lines={custodyLines(store.custody[repo], rows ?? [], now)} error={errors.custody} />
           {wide ? (
             <>

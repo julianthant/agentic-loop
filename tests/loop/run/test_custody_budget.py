@@ -104,6 +104,9 @@ class CustodyBudgetTest(LoopCase):
         self.assertIn("5 minute budget", flags[0]["reason"])
         self.assertEqual(self.line(), (1, [2, 3]))
         self.assertEqual(len(self.listed()), 1)
+        nudge(self.loop)
+        self.assertEqual(self.decisions(), flags)
+        self.assertEqual(len(self.listed()), 1)
 
     def test_a_check_a_minute_before_the_deadline_sends_the_warning(self):
         self.limit("max_minutes = 5\n")

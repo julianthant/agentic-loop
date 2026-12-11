@@ -3,7 +3,7 @@ from math import isfinite
 
 
 NOW = "((julianday('now') - 2440587.5) * 86400.0)"
-PROMOTE = f"""UPDATE custody SET state = 'held', since = {NOW}, told = 0 WHERE seq = (
+PROMOTE = """UPDATE custody SET state = 'held', since = {since}, told = 0 WHERE seq = (
     SELECT MIN(seq) FROM custody WHERE resource = OLD.resource AND state = 'queued')"""
 
 CUSTODY_SCHEMA = (
@@ -21,10 +21,11 @@ CUSTODY_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS custody_handoffs (
         dispatch TEXT PRIMARY KEY, terminal TEXT NOT NULL, host TEXT NOT NULL
     )""",
-    f"""CREATE TRIGGER IF NOT EXISTS pass_released_custody AFTER UPDATE OF state ON custody
-    WHEN OLD.state = 'held' AND NEW.state = 'released' BEGIN {PROMOTE}; END""",
+    "DROP TRIGGER IF EXISTS pass_released_custody",
+    f"""CREATE TRIGGER IF NOT EXISTS pass_custody_at_release AFTER UPDATE OF state ON custody
+    WHEN OLD.state = 'held' AND NEW.state = 'released' BEGIN {PROMOTE.format(since="NEW.since")}; END""",
     f"""CREATE TRIGGER IF NOT EXISTS pass_dropped_custody AFTER DELETE ON custody
-    WHEN OLD.state = 'held' BEGIN {PROMOTE}; END""",
+    WHEN OLD.state = 'held' BEGIN {PROMOTE.format(since=NOW)}; END""",
     """CREATE TRIGGER IF NOT EXISTS delete_coder_custody AFTER DELETE ON leases
     WHEN OLD.role = 'coder'
     BEGIN DELETE FROM custody WHERE issue = OLD.issue; END""",
@@ -153,18 +154,12 @@ def take(store, resource, issue, *, dispatch, terminal, acquire=True, budget=Non
 
 def release(store, resource, issue, *, dispatch, terminal):
     with store.owned_lease(issue, "coder", dispatch=dispatch, terminal=terminal):
-        if _record_end(store, resource, issue) not in ("held", "released"):
-            raise NotHolder(f"Issue {issue} does not hold {resource}.")
-        store._connection.execute(
-            "UPDATE custody SET state = 'released' WHERE resource = ? AND issue = ?", (resource, issue))
+        _release(store, resource, issue)
 
 
 def force_release(store, resource, issue):
     with store._transaction(immediate=True):
-        if _record_end(store, resource, issue) not in ("held", "released"):
-            raise NotHolder(f"Issue {issue} does not hold {resource}.")
-        store._connection.execute(
-            "UPDATE custody SET state = 'released' WHERE resource = ? AND issue = ?", (resource, issue))
+        _release(store, resource, issue)
 
 
 def reorder(store, resource, issues):
@@ -304,16 +299,20 @@ def note_raised(store, seqs):
         store._connection.executemany("DELETE FROM custody_ended WHERE seq = ?", [(seq,) for seq in seqs])
 
 
-def _record_end(store, resource, issue):
+def _release(store, resource, issue):
     row = store._connection.execute(
         "SELECT seq, state, since FROM custody WHERE resource = ? AND issue = ?", (resource, issue)).fetchone()
-    if row is not None and row["state"] == "held":
-        reported = store._connection.execute("DELETE FROM custody_raised WHERE seq = ?", (row["seq"],))
-        if not reported.rowcount:
-            store._connection.execute(
-                "INSERT OR IGNORE INTO custody_ended (seq, resource, issue, since, ended) VALUES (?, ?, ?, ?, ?)",
-                (row["seq"], resource, issue, row["since"], store._clock()))
-    return row["state"] if row else None
+    if row is None or row["state"] == "queued":
+        raise NotHolder(f"Issue {issue} does not hold {resource}.")
+    if row["state"] == "released":
+        return
+    now = store._clock()
+    reported = store._connection.execute("DELETE FROM custody_raised WHERE seq = ?", (row["seq"],))
+    if not reported.rowcount:
+        store._connection.execute(
+            "INSERT OR IGNORE INTO custody_ended (seq, resource, issue, since, ended) VALUES (?, ?, ?, ?, ?)",
+            (row["seq"], resource, issue, row["since"], now))
+    store._connection.execute("UPDATE custody SET state = 'released', since = ? WHERE seq = ?", (now, row["seq"]))
 
 
 def _state(db, resource, issue):

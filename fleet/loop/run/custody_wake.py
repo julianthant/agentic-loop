@@ -19,7 +19,7 @@ def exemptions(loop, prepared, now):
     for project, rows in prepared:
         tickets = {ticket.issue: ticket for ticket, _ in (read_ticket(row, loop.machine["tiers"]) for row in rows)}
         try:
-            with open_project(project.database, accounts=loop.machine["accounts"]) as store:
+            with open_project(project.database, clock=loop.clock, accounts=loop.machine["accounts"]) as store:
                 exempt |= wake(loop, project, store, tickets, now)
                 ended = custody.ended(store)
                 held, budgets = _budgets(loop, project, store, ended)
@@ -148,7 +148,7 @@ def _notice(loop, project, row, session):
     if loop.paused:
         return
     _mail(loop, project, row, session)
-    with open_project(project.database) as store:
+    with open_project(project.database, clock=loop.clock) as store:
         current = next((item for item in custody.holds(store) if item["seq"] == row["seq"]), None)
     if current is None:
         return
@@ -163,7 +163,7 @@ def _mail(loop, project, row, session):
     resource, issue = row["resource"], row["issue"]
     if loop.paused:
         return
-    with open_project(project.database) as store:
+    with open_project(project.database, clock=loop.clock) as store:
         if not custody.grant_pending(store, row["seq"], issue, session):
             return
     minutes = custody.budget_minutes(_entry(project, resource))
@@ -183,7 +183,7 @@ def nudge(loop):
     horizon = loop.next_check_at
     for project in loop.projects:
         try:
-            with open_project(project.database, accounts=loop.machine["accounts"]) as store:
+            with open_project(project.database, clock=loop.clock, accounts=loop.machine["accounts"]) as store:
                 held, budgets = _budgets(loop, project, store)
                 soon = [row for row in held if row["since"] + budgets[row["resource"]] * 60 <= horizon]
                 remind(loop, project, store, soon, budgets, now)
@@ -197,7 +197,7 @@ def _warn(loop, project, row, session):
     resource, issue, seq = row["resource"], row["issue"], row["seq"]
     budget = custody.budget_minutes(_entry(project, resource))
     deadline = row["since"] + budget * 60
-    with open_project(project.database) as store:
+    with open_project(project.database, clock=loop.clock) as store:
         if not custody.warning_open(store, seq):
             return
         current = next((lease for lease in store.list_leases()
@@ -215,5 +215,5 @@ def _warn(loop, project, row, session):
         body=f"You have held {resource} for {shown['elapsed']:g} minutes of its {shown['budget']:g} minute budget. "
              f"Release it with fleet custody release {resource}, or ask for more time with fleet ask.",
         request=f"fleet:custody-warn:{project.repository}:{seq}")
-    with open_project(project.database) as store:
+    with open_project(project.database, clock=loop.clock) as store:
         custody.mark_warned(store, seq)

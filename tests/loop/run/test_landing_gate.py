@@ -197,13 +197,13 @@ class LandingGateTest(LandingCase):
     def test_a_queued_gate_round_is_rebuilt_when_the_gate_changed_while_waiting(self):
         row, head = self.unleased_queue()
         row["body"] = row["body"].replace("copy proof", "storage proof")
-        starts = len(self.coders())
+        self.assertIn("run the copy proof gate once", self.ticket().notes)
         result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
         with patch("fleet.github.landing.gh", return_value=result):
             for _ in range(4):
                 self.check()
-        self.assertGreater(len(self.coders()), starts)
-        self.assertIn("run the storage proof gate once", self.coders()[-1]["brief"])
+        self.assertIn("run the storage proof gate once", self.ticket().notes)
+        self.assertIn('"gate": "storage proof"', self.ticket().failure)
 
     def test_a_superseded_gate_wake_reconciles_an_issued_wake_before_cancelling(self):
         row, head = self.gated_round()

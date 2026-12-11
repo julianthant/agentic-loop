@@ -158,6 +158,7 @@ class CustodyBudgetCommandTest(TestCase):
         session = LeaseSession(**owner, host="mac", account="", route="agent/model/effort", tier="normal")
         with open_project(self.database) as store:
             store.open_lease(8, "coder", repository="team/project", stage="Coding", session=session)
+            custody.take(store, "window", 7, dispatch="ctx_7", terminal="pane-7")
             custody.take(store, "window", 8, **owner)
             custody.release(store, "window", 7, dispatch="ctx_7", terminal="pane-7")
         self.pin(20, issue=8)

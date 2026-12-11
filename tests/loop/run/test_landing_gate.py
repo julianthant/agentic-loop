@@ -200,7 +200,7 @@ class LandingGateTest(LandingCase):
         self.assertIn("run the copy proof gate once", self.ticket().notes)
         result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
         with patch("fleet.github.landing.gh", return_value=result):
-            for _ in range(4):
+            for _ in range(8):
                 self.check()
         self.assertIn("run the storage proof gate once", self.ticket().notes)
         self.assertIn('"gate": "storage proof"', self.ticket().failure)

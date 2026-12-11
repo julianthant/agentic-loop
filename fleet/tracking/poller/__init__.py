@@ -52,7 +52,6 @@ class ProjectPoll:
     def __init__(self, project, transport, quota, clock):
         self.reads = RepositoryReads(project, transport, quota)
         self.demand = RepositoryReads(project, transport, quota)
-        self.demand_lock = Lock()
         self.ci = RepositoryReads(project, transport, quota)
         self.ci_lock = Lock()
         self.lookup = IssueLookup(RepositoryReads(project, transport, quota), clock, STALE_AFTER)
@@ -114,9 +113,8 @@ class Poller:
 
     def issue(self, repository, number):
         project = self._projects[repository]
-        with project.demand_lock:
-            row = project.demand.issue(number)
-            return (row, project.details.read(row, project.demand)) if row is not None else None
+        row = project.demand.issue(number)
+        return (row, project.details.read(row, project.demand)) if row is not None else None
 
     def lookup_issue(self, repository, field, value):
         project = self._projects[repository]
@@ -131,8 +129,7 @@ class Poller:
 
     def comments(self, repository, number):
         project = self._projects[repository]
-        with project.demand_lock:
-            return project.demand.comments(number)
+        return project.demand.comments(number)
 
     def jobs(self, repository, run_id):
         project = self._projects[repository]

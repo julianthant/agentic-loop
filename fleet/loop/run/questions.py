@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from fleet.loop.mail import (QUESTION_TYPES, SUPERSEDES, check_mail, intake_mail, send_leased_mail,
                             sender_of)
-from fleet.loop.mail.registration import forget, registration
+from fleet.loop.mail.registration import verify_registration
 from fleet.loop.mail.settle import auto_settle
 from fleet.loop.mail.stops import StopView
 from fleet.loop.run import custody_wake
@@ -13,7 +13,7 @@ from fleet.loop.run.advisor import UNSENT, advisor_lock, receipted, relay_diagno
 from fleet.loop.run.relays import RELAY_WAIT, relay_each, start_relay, start_relays
 from fleet.orca import OrcaError
 from fleet.store import Decision, DecisionsStore, StoreError, custody, open_project
-from fleet.store.accounts import AccountsStore, AccountsStoreError
+from fleet.store.accounts import AccountsStoreError
 from fleet.store.diagnoses import pending_diagnoses
 
 RECOVERY_WAIT = 30.0
@@ -214,15 +214,9 @@ def _skip_sender(seat):
 
 def mail_job(orca, path, log, projects, tracking=None, now=time):
     def check():
-        accounts = AccountsStore(path)
-        try:
-            record = registration(accounts)
-            if (terminal := record.get("terminal")) and not orca.terminal_alive(terminal):
-                forget(accounts, record)
-        except (OrcaError, AccountsStoreError) as error:
-            log(f"fleet loop: orchestrator check failed: {error}")
         auto_settle(DecisionsStore(path), log, projects, tracking)
         polled = poll_mail(orca, path, log, projects, tracking=tracking, now=now)
+        verify_registration(orca, path, log)
         auto_settle(DecisionsStore(path), log, projects, tracking, late=True)
         return polled
 

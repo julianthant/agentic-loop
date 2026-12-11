@@ -344,6 +344,9 @@ class Orca:
     def terminal_alive(self, terminal):
         return not worker_settled(self, None, terminal=terminal)
 
+    def show_terminal(self, terminal, *, timeout):
+        return self.call("terminal", "show", "--terminal", terminal, timeout=timeout)
+
     def ping(self, timeout=None):
         remote = self.environment not in (None, "local")
         if timeout is None:

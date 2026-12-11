@@ -7,6 +7,7 @@ from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.run import actions
 from fleet.loop.run.custody import restart_request_key
 from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.release import stop_blocked_worker
 from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import seatable
 from fleet.store import Lease, LeaseSession, lease_activity, open_project
@@ -145,6 +146,12 @@ def _queue(loop, project, lease, info, reason, seats, accounts, now, kind):
         if blocked and pick.route is None:
             pick = choose()
         if pick.route is None:
+            if blocked and not lease.exited:
+                def stop():
+                    return loop._admit(project, lease, partial(stop_blocked_worker, loop, project),
+                                       recovery=True, carry_answers=False)
+
+                loop.jobs.submit(key, stop, report=record | {"kind": "startup stop"})
             return record | {"state": f"waiting: {reason}; " + "; ".join(pick.wait_reasons)}
         seat = actions.Seat(pick.account.host, pick.account.account, pick.route, session.tier)
     if seat.host in loop._down() or seat.host not in loop.orcas or seat.host not in project.hosts:
@@ -171,6 +178,8 @@ def _switch(loop, project, info, action, switch, record, now):
             cleanup(f"{type(error).__name__}: {error}")
 
     def move(current):
+        if reason == BLOCKED_AT_PROMPT and (outcome := stop_blocked_worker(loop, project, current)):
+            return outcome
         return restart(loop.orcas[seat.host], loop.orcas[old.host], loop.accounts, project, info, seat,
                        action, current, run=loop.run_id, machine=loop.machine,
                        log=("switched_account", f"from {old.account}: {reason}"),
@@ -188,7 +197,7 @@ def _switch(loop, project, info, action, switch, record, now):
         cleanup(f"{type(error).__name__}: {error}")
     else:
         if switch.successor is None:
-            if switch.kind == "move" and outcome.startswith("skipped: "):
+            if (switch.kind == "move" or reason == BLOCKED_AT_PROMPT) and outcome.startswith(("skipped: ", "failed: ")):
                 return outcome
             return f"failed: {outcome.removeprefix('skipped: ')}"
     return None

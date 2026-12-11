@@ -237,6 +237,34 @@ class BlockedFirstScreenTest(StuckCase):
         self.assertEqual(self.accounts.check_state(kind)["result"]["until"], until)
         self.assertEqual(len(self.blocked()), 1)
 
+    def test_each_interrupted_write_can_resume_with_the_original_expiry_and_prompt(self):
+        self.stuck()
+        self.clock.now += 11 * 60
+        self.seen()
+        lease = self.leases()[0]
+        at = self.clock.now
+
+        def interrupt_after(write):
+            def write_and_interrupt(*args, **kwargs):
+                write(*args, **kwargs)
+                raise RuntimeError("interrupted")
+            return write_and_interrupt
+
+        for owner, name in ((self.accounts, "record_check"), (self.accounts, "record_blocked_hold"),
+                            (DecisionsStore, "add"), (self.accounts, "record_check")):
+            with self.subTest(write=name), patch.object(owner, name, interrupt_after(getattr(owner, name))):
+                with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                    self.startup_reason(lease)
+            self.orcas["mac"].screens[lease.session.terminal] = []
+            self.clock.now += 60
+
+        self.assertEqual(self.startup_reason(lease), BLOCKED_AT_PROMPT)
+        self.assertEqual(self._reason("acct-mac", at + 12 * 60 * 60 - 1), BLOCKED_AT_PROMPT)
+        self.assertNotEqual(self._reason("acct-mac", at + 12 * 60 * 60), BLOCKED_AT_PROMPT)
+        [decision] = self.blocked()
+        self.assertEqual(decision.received_at, at)
+        self.assertIn("\n".join(CODEX_SCREEN), decision.body)
+
     def test_a_hold_that_cannot_be_written_is_not_claimed(self):
         self.stuck(account="acct-ghost")
         self.clock.now += 11 * 60

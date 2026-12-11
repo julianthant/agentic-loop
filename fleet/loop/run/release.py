@@ -1,6 +1,28 @@
 from fleet.loop.run.advisor import release_advisor
+from fleet.loop.run.custody import stop_confirmed
+from fleet.loop.run.inputs import release_reason_now
 from fleet.orca.advisor import stop_advisor
 from fleet.store import open_project
+from fleet.store.events import confirm_exit
+
+
+def stop_blocked_worker(loop, project, lease):
+    if release_reason_now(loop.tracking, project.repository, lease.issue, loop.machine["tiers"]):
+        return "skipped: ticket is held or closed"
+    with open_project(project.database) as store:
+        current = next((row for row in store.list_leases()
+                        if (row.issue, row.role, row.session) == (lease.issue, lease.role, lease.session)), None)
+        state = store.ticket_round(project.repository, lease.issue)
+    if current is None or state and state.state != "coding":
+        return "skipped: coding lease changed"
+    if (current.harness or {}).get("turn") is not None:
+        return "skipped: worker started its first turn"
+    if not current.exited:
+        session = current.session
+        if not stop_confirmed(loop.orcas[session.host], loop.accounts, session.dispatch, session.terminal):
+            return "failed: startup-prompt worker exit could not be confirmed"
+        confirm_exit(project.database, session.dispatch, loop.clock(), terminal=session.terminal, host=session.host)
+    return None
 
 
 def release(orca, project, lease, *, accounts=None, check_store=None, log="released"):

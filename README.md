@@ -360,11 +360,11 @@ before the progress file. If no seat is free, the loop records `waiting:` and re
 The loop check lists accounts over the threshold and records a `move` per handoff prompt or idle
 restart, and a `last call` for a kept session at 98%.
 
-A provider sign-in or billing refusal on the session's screen or during its launch holds its account
-with the reason `sign-in required`. Fleet retries the ticket on another available account. A successful
-usage reading whose observation is newer than the hold clears it.
-For a sign-in failure during launch, the successful reading must be observed after a
-30-minute cooldown.
+A provider sign-in or billing refusal on the session's screen or during its launch holds its account with the reason `sign-in required`. Fleet retries the ticket on another available account.
+A successful usage reading whose observation is newer than the hold clears it. For a sign-in failure during launch, the successful reading must be observed after a 30-minute cooldown.
+
+A coder on a `claude/` or `codex/` route with no first turn after `FLEET_FIRST_TURN_SECONDS` (default 600) of loop observation is stuck if the screen ends in that agent's startup dialog, including its menu choices.
+The loop holds the account as `blocked at startup prompt` for 12 hours and quotes the matched dialog in the `blocked` decision. It moves the ticket to another agent's route, using another project host when the current host has no eligible seat. While all alternates are busy, the lease and coding round stay and later account readings leave the startup retry in place. The hold is written once per failed launch. The prompt stays unanswered for the operator to dismiss by hand in that CLI.
 
 ## Page
 

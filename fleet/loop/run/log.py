@@ -30,6 +30,7 @@ SAFE_STATES = frozenset({
     "waking",
 })
 SAFE_REASONS = frozenset({
+    "blocked at startup prompt",
     "account unavailable",
     "no configured account",
     "no free sessions",

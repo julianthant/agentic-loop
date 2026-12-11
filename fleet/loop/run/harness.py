@@ -1,5 +1,7 @@
 import hashlib
+import re
 from functools import partial
+from os import environ
 from time import time
 
 from fleet.accounts.pick import account_limit
@@ -10,11 +12,31 @@ from fleet.loop.decide.liveness import exited_after_handoff, liveness_action
 from fleet.loop.run.custody import GONE, recover_idle_replacement
 from fleet.orca.adapter import OrcaError
 from fleet.orca.harness import read_harness
-from fleet.store import lease_activity, open_project
-from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE, AccountKey
+from fleet.store import Decision, DecisionsStore, lease_activity, open_project
+from fleet.store.accounts import BLOCKED_AT_PROMPT, SIGN_IN_REQUIRED, UNREACHABLE, AccountKey
 
 LIMIT_LINES = 15
 QUOTA_HOLD = 60 * 60
+BLOCKED_HOLD = 12 * 60 * 60
+MANAGED_LEASE_ROUTES = ("claude/", "codex/")
+_OPTION_PREFIX = re.compile(r"^(?:[›❯>] *)?(?:\d+\. *)?")
+_PROMPTS = {
+    "codex": (
+        r"Hooks need review:? \d+ hooks? (?:is|are) new or changed\.?"
+        r"(?: Hooks can run outside the sandbox after you trust them\.?)?",
+        ("Review hooks", "Trust all and continue", r"Continue without trusting \(hooks won't run\)"),
+        r"Press enter to confirm or esc to go back",
+    ),
+    "claude": (
+        r"(?:Quick safety check: Is this a project you created or one you trust\?"
+        r"|Do you trust the files in this folder\?)"
+        r"(?: \(Like your own code, a well-known open source project, or work from your team\)\."
+        r" If not, take a moment to review what's in this folder first\.)?"
+        r"(?: Claude Code'll be able to read, edit, and execute files here\.)?(?: Security guide)?",
+        (r"Yes, I trust this folder(?: and its repository)?", r"No, exit(?: Claude Code)?"),
+        r"Enter(?: (?:to )?confirm)?(?: [·•])? Esc(?: (?:to )?cancel)?",
+    ),
+}
 HUNG_PROMPT = ("The loop interrupted your last tool call after its declared deadline. Rerun it with a "
                "timeout, or run a long command through fleet watch -- <command> and end your turn.")
 
@@ -126,15 +148,81 @@ def screen_stop(orca, lease, accounts, clock):
     return None
 
 
+def first_turn_seconds():
+    try:
+        return max(1, int(environ.get("FLEET_FIRST_TURN_SECONDS", "600")))
+    except ValueError:
+        return 600
+
+
+def first_screen_stop(orca, lease, accounts, clock, recheck, first):
+    session = lease.session
+    if (lease.harness or {}).get("turn") is not None:
+        return None
+    kind = f"first_turn:{session.dispatch}"
+    at = clock()
+    if first is None:
+        accounts.record_check(kind, {"checked_at": at})
+        return None
+    if at - first["checked_at"] < first_turn_seconds():
+        return None
+    try:
+        tail = orca.read_tail(session.terminal, lines=LIMIT_LINES)
+    except Exception:
+        return None
+    prompt = prompt_text(account_key(session).agent, tail)
+    if not prompt:
+        return None
+    current = recheck(lease)
+    if current is None or current.session.dispatch != session.dispatch or (current.harness or {}).get("turn") is not None:
+        return None
+    key = account_key(session)
+    until = at + BLOCKED_HOLD
+    if not accounts.record_blocked_hold(key, at=at, until=until):
+        return None
+    accounts.record_check(kind, {"checked_at": at, "until": until})
+    DecisionsStore(accounts.path).add(Decision(
+        f"{lease.repository}#{lease.issue}:blocked:{session.dispatch}", "blocked", lease.repository,
+        f"#{lease.issue} {session.account} stopped at a startup prompt with no first turn",
+        f"{key.agent} on {key.host} account {session.account} shows:\n{prompt}\n"
+        f"Dismiss it in that CLI by hand; the account is held for {BLOCKED_HOLD // 3600}h.", at))
+    return BLOCKED_AT_PROMPT
+
+
+def prompt_text(agent, tail):
+    title, options, hint = _PROMPTS[agent]
+    lines = [line for raw in tail if (line := " ".join(raw.strip(" \t│╭╮╰╯─").split()))]
+    if lines and re.fullmatch(hint, lines[-1], re.IGNORECASE):
+        lines.pop()
+    menu = lines[-len(options):]
+    if len(menu) != len(options) or not all(
+        re.fullmatch(option, _OPTION_PREFIX.sub("", line), re.IGNORECASE) for option, line in zip(options, menu)
+    ):
+        return None
+    end = len(lines) - len(options)
+    for start in range(end - 1, -1, -1):
+        if re.fullmatch(title, " ".join(lines[start:end]), re.IGNORECASE):
+            return "\n".join(lines[start:])
+    return None
+
+
 def account_key(session):
     return AccountKey(session.host, session.route.split("/")[0], session.account)
 
 
-def switch_reason(orca, store, lease, account, now, *, dead, clock=time):
+def switch_reason(orca, store, lease, account, now, *, dead, terminated=None, recheck=None, clock=time):
+    managed = lease.role == "coder" and lease.session.route.startswith(MANAGED_LEASE_ROUTES)
+    first = store.check_state(f"first_turn:{lease.session.dispatch}")["result"] if managed else None
+    if first and first.get("until") is not None:
+        return BLOCKED_AT_PROMPT
     reason = account and account_limit(account, lease.session.route, now)
     stopped = screen_stop(orca, lease, store, clock) if not reason and not dead else None
     if stopped == SIGN_IN_REQUIRED:
         return stopped
     if stopped == UNREACHABLE:
         return stopped
-    return (reason or stopped) if not dead or reason == SIGN_IN_REQUIRED else None
+    if managed and not reason and not stopped and recheck is not None and not (dead if terminated is None else terminated):
+        stopped = first_screen_stop(orca, lease, store, clock, recheck, first)
+    if not dead or reason == SIGN_IN_REQUIRED:
+        return reason or stopped
+    return stopped if stopped == BLOCKED_AT_PROMPT else None

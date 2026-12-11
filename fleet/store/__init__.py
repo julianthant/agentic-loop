@@ -23,6 +23,7 @@ from .custody import CUSTODY_SCHEMA, migrate_custody
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
 from .diagnoses import DIAGNOSES_SCHEMA
 from .events import LEASE_SCHEMA as EVENT_LEASE_SCHEMA, SCHEMA as EVENTS_SCHEMA
+from .outcomes import create_outcomes
 from .owned import OWNED_SCHEMA, backfill_owned
 from .questions import QUESTIONS_SCHEMA
 from .releases import RELEASES_SCHEMA, migrate_releases
@@ -213,6 +214,7 @@ def open_project(path, *, clock=time, accounts=None):
                     connection.execute("INSERT OR IGNORE INTO coder_routes SELECT issue, route FROM leases WHERE role = 'coder'")
                 create_authors(connection)
                 migrate_tickets(connection)
+                create_outcomes(connection)
                 migrate_releases(connection)
                 if not have_owned:
                     backfill_owned(connection)

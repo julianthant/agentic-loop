@@ -95,6 +95,14 @@ class CustodyBudgetCommandTest(TestCase):
         self.assertEqual(self.take("started"), (0, "window measurement started\n", ""))
         self.assertEqual(self.take("started"), (0, "window measurement started\n", ""))
 
+    def test_quiet_grant_tells_the_holder_to_mark_measurement_start(self):
+        path = self.root / "fleet.toml"
+        path.write_text(path.read_text() + "quiet_start = true\n")
+        code, output, error = self.take()
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("Run fleet custody started window when measurement begins.", output)
+        self.assertIn("Run fleet custody release window when done.", output)
+
     def pin(self, seconds, issue=7):
         moment = 1_700_000_000.0
         real = open_project
@@ -112,6 +120,7 @@ class CustodyBudgetCommandTest(TestCase):
         code, out, error = self.take()
         self.assertEqual((code, error), (0, ""))
         self.assertIn("60 minutes", out)
+        self.assertEqual(out, "window granted for 60 minutes. Run fleet custody release window when done.\n")
         self.pin(2 * 60 + 30)
         code, out, error = self.take()
         self.assertEqual((code, error), (0, ""))

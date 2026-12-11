@@ -63,7 +63,7 @@ class VerdictRecoveryTest(VerdictCase):
             store._connection.execute(
                 "CREATE TRIGGER block_post BEFORE UPDATE OF post_started ON verdicts "
                 "BEGIN SELECT RAISE(ABORT, 'database is locked'); END")
-        with self.transport(POSTED) as command:
+        with self.transport([POSTED]) as command:
             self.check()
             result = self.check()
             [failure] = [action for action in result["actions"] if action["issue"] == 1

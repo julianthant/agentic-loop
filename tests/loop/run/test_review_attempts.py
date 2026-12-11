@@ -2,6 +2,7 @@ from unittest.mock import patch
 
 from fleet.orca import OrcaError
 from fleet.orca.adapter import retry_id
+from fleet.orca.worker_environment import write_environment
 from fleet.store import LeaseSession, open_project, seats
 
 from .support import REPO, ROUTE
@@ -12,6 +13,33 @@ LATE = ("ctx_late", "term_late")
 
 
 class ReviewAttemptTest(ReviewCase):
+    def test_reviewer_can_renew_as_soon_as_its_environment_is_visible(self):
+        renewed = []
+
+        def renew(accounts, terminal, values):
+            write_environment(accounts, terminal, values)
+            with open_project(self.project.database) as store:
+                store.update_lease(1, "reviewer", dispatch=values["FLEET_DISPATCH_ID"], terminal=terminal)
+                renewed.append(values["FLEET_DISPATCH_ID"])
+
+        with patch("fleet.orca.worker_environment.write_environment", side_effect=renew):
+            self.green()
+        self.assertEqual(renewed, [self.reviewer().session.dispatch])
+        self.assertEqual(len(self.reviewers()), 1)
+
+    def test_failed_environment_publication_retries_on_the_bound_reviewer(self):
+        with patch("fleet.orca.worker_environment.write_environment", side_effect=OSError("binding unavailable")):
+            self.green()
+            lease = self.reviewer()
+            self.assertIsNone(self.accounts.read_worker_environment(lease.session.terminal))
+
+        self.clock.now += 61
+        self.check()
+        bound = self.accounts.read_worker_environment(lease.session.terminal)
+        self.assertEqual(bound["values"]["FLEET_DISPATCH_ID"], lease.session.dispatch)
+        self.assertEqual(self.reviewer().session, lease.session)
+        self.assertEqual(len(self.reviewers()), 1)
+
     def attempt(self):
         with open_project(self.project.database) as store:
             return store.review_attempt(1)

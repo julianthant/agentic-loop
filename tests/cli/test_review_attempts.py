@@ -1,10 +1,28 @@
 from unittest.mock import patch
 
 from fleet.orca import OrcaError
+from fleet.orca.worker_environment import write_environment
 from tests.cli.test_review import SHA, CommandCase
 
 
 class ReviewAttemptCommandTest(CommandCase):
+    def test_overlapping_start_is_refused_while_the_first_start_binds(self):
+        second = []
+
+        def publish(accounts, terminal, values):
+            self.assertEqual(self.tracking.lease("reviewer")["session"]["terminal"], terminal)
+            write_environment(accounts, terminal, values)
+            second.append(self.invoke("review", SHA))
+
+        with patch("fleet.orca.worker_environment.write_environment", side_effect=publish):
+            code, output = self.invoke("review", SHA)
+        self.assertEqual(code, 0, output)
+        [(loser, reason)] = second
+        self.assertNotEqual(loser, 0)
+        self.assertIn("reviewer start already in progress", reason)
+        self.assertEqual(len(self.orca.starts), 1)
+        self.assertEqual([row["role"] for row in self.tracking.leases].count("reviewer"), 1)
+
     def failing_start(self, *, refused, lands):
         original, failed = self.orca.start_worker, []
 

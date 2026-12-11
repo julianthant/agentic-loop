@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { CustodyPanel } from './components/custody.tsx'
 import { HealthChip } from './components/health.tsx'
+import { OutcomesPanel } from './components/outcomes.tsx'
 import { Milestones, NowTable, RoadmapGrid } from './components/board.tsx'
 import { Heading, Mark, Panel, Tabs, cn } from './components/ui.tsx'
 import { remaining } from './lib/model.ts'
@@ -65,6 +66,7 @@ export default function App() {
     </Panel>
   )
   const ms = m && <section aria-labelledby="h-ms" className="grid gap-3"><Heading id="h-ms">Milestones</Heading><Milestones m={m} /></section>
+  const outcomes = repo && <OutcomesPanel outcomes={store.outcomes[repo]} error={errors.outcomes} now={now} />
 
   return (
     <main className="mx-auto grid max-w-[1440px] grid-cols-[minmax(0,1fr)] gap-4 px-4 pt-6 pb-12 sm:px-6">
@@ -100,13 +102,14 @@ export default function App() {
           <CustodyPanel repo={repo} lines={custodyLines(store.custody[repo], rows ?? [], now)} error={errors.custody} />
           {wide ? (
             <>
-              {nowPanel}{road}{ms}
+              {nowPanel}{road}{ms}{outcomes}
             </>
           ) : (
             <Tabs tabs={[
               { value: 'now', label: 'Now', content: nowPanel },
               { value: 'roadmap', label: 'Roadmap', content: road },
               { value: 'milestones', label: 'Milestones', content: ms },
+              { value: 'outcomes', label: 'Outcomes', content: outcomes },
             ]} />
           )}
         </>

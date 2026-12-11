@@ -6,6 +6,7 @@ import sys
 from argparse import ArgumentTypeError
 from pathlib import Path
 
+from fleet.cli.done_evidence import evidence_problem
 from fleet.cli.done_scope import scope_problem
 from fleet.cli.track import TrackingError, _text, api, session_arguments
 from fleet.config.project import ConfigError
@@ -47,8 +48,11 @@ def run(args):
             ticket = Path(project) / "roadmap" / "tickets" / str(args.issue)
             if not re.search(rf"\b{args.pushed}\b", (ticket / "progress.md").read_text(encoding="utf-8")):
                 return fail(f"progress.md must name pushed commit {args.pushed}")
-            if problem := scope_problem(project, ticket, worktree, args):
-                return fail(problem)
+            issue = fresh_issue(args)
+            problems = [scope_problem(project, ticket, worktree, args, issue),
+                        evidence_problem(worktree, issue, args.pushed)]
+            if any(problems):
+                return fail("; ".join(problem for problem in problems if problem))
         outcome = {"pushed": args.pushed} if args.pushed else {"blocked": args.blocked}
         api("leases", {"action": "done", "role": "coder", "branch": branch,
                        "worktree": str(worktree), **owner, **outcome}, repo=args.repo, number=args.issue, timeout=75)
@@ -60,6 +64,13 @@ def run(args):
     except (OSError, UnicodeError, ConfigError, TrackingError, OrcaError) as error:
         return fail(str(error))
     return 0
+
+
+def fresh_issue(args):
+    sample = api("issues", repo=args.repo, number=args.issue, fresh="1")
+    if not isinstance(sample, dict) or not isinstance(sample.get("data"), dict):
+        raise TrackingError("tracking has no fresh issue data")
+    return sample["data"]
 
 
 def current_worktree():

@@ -40,7 +40,7 @@ class CardScan:
     def _read(self):
         stamps, cursor = {}, None
         for _ in range(PAGES):
-            reply = self._quota.request("graphql", lambda: self._transport.graphql(
+            reply = self._quota.request("graphql", "card_scan", lambda: self._transport.graphql(
                 ITEMS, self._variables | {"cursor": cursor}
             ))
             if reply.status != 200 or not isinstance(reply.data, dict) or reply.data.get("errors"):

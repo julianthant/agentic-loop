@@ -6,6 +6,7 @@ from fleet.loop.run.gates import gate_pending
 from fleet.store import open_project
 from fleet.store.landing import GATE_DONE, GATE_ROUND
 
+from .support import REPO
 from .test_landing import LandingCase
 from .test_rounds import BRANCH, run
 
@@ -178,9 +179,11 @@ class LandingGateTest(LandingCase):
 
     def unleased_queue(self):
         row, head = self.gated_round()
-        with open_project(self.project.database) as store:
+        with open_project(self.project.database) as store, store._transaction(immediate=True):
             store.delete_lease(1, "coder")
             store._connection.execute("UPDATE tickets SET state = 'landing_retry', source = NULL WHERE issue = 1")
+        self.assertEqual(self.ticket().state, "landing_retry")
+        self.assertEqual(self.leases(), [])
         return row, head
 
     def test_a_queued_gate_round_returns_to_landing_when_the_exact_head_run_changes(self):
@@ -213,12 +216,11 @@ class LandingGateTest(LandingCase):
         session = lease.session
         owner = {"issue": 1, **{field: getattr(session, field)
                                 for field in ("dispatch", "terminal", "host", "account", "route", "tier")}}
-        with open_project(self.project.database) as store:
-            with store._transaction(immediate=True):
-                store.park_coder(owner, self.clock.now, 1)
+        with open_project(self.project.database) as store, store._transaction(immediate=True):
+            store.park_coder(owner, self.clock.now, 1)
             store.delete_lease(1, "coder")
             store._connection.execute("UPDATE tickets SET state = 'landing_retry', source = NULL WHERE issue = 1")
-            queued = self.ticket()
+            queued = store.ticket_round(REPO, 1)
             self.assertTrue(store.begin_parked_wake(queued, store.parked_coder(1), "gate-wake", managed=False))
             parked = store.parked_coder(1)
         row["body"] = row["body"].replace("copy proof", "storage proof")

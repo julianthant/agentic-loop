@@ -75,6 +75,18 @@ class TicketCommandTest(unittest.TestCase):
         self.assertEqual((code, gh.calls), (1, []))
         self.assertIn("'Tier:' occurs 2 times", err)
 
+    def test_prose_owned_paths_are_refused_with_no_write(self):
+        for owned in ("the cleanup command and its tests", "`docs/a.md` (only the table)", "../outside"):
+            gh = FakeGh()
+            code, out, err = self.invoke(BODY.replace("Owned paths: src/**", f"Owned paths: {owned}"), gh)
+            self.assertEqual((code, out, gh.calls), (1, "", []), owned)
+            self.assertIn("'Owned paths:' must be comma-separated repository-relative pathspecs", err)
+
+    def test_pathspec_and_none_owned_paths_are_accepted(self):
+        for owned in ("none", "`src/a.ts`, tests/**/a*.test.ts, `docs/reference/`"):
+            code, _, err = self.invoke(BODY.replace("Owned paths: src/**", f"Owned paths: {owned}"), FakeGh())
+            self.assertEqual(code, 0, err)
+
     def test_branch_outside_task_ci_is_refused_with_no_write(self):
         gh = FakeGh()
         body = BODY.replace("`task/area/slice`", "`fix/area/slice`. PR into main.")

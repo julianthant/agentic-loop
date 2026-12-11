@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from urllib.error import URLError
@@ -7,7 +8,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from fleet.github.client import GitHub, GitHubError
-from fleet.github.tickets import TicketFailed, TicketRefused, create_ticket
+from fleet.github.tickets import TicketFailed, TicketRefused, create_ticket, owned_pathspecs
 
 
 def add_parser(verbs):
@@ -20,8 +21,11 @@ def add_parser(verbs):
 
 def run(args):
     try:
-        result = create_ticket(GitHub(), args.body_file.read_text(encoding="utf-8"),
-                               lambda: project(args.project), milestones, resume=args.issue)
+        text = args.body_file.read_text(encoding="utf-8")
+        if args.issue is None and re.search(r"^\s*Owned paths:", text, re.M) and owned_pathspecs(text) is None:
+            raise TicketRefused("'Owned paths:' must be comma-separated repository-relative pathspecs, each optionally "
+                                "in backticks, or none; move notes to the Outcome or the acceptance items")
+        result = create_ticket(GitHub(), text, lambda: project(args.project), milestones, resume=args.issue)
     except TicketFailed as failure:
         report = {"error": str(failure), "done": failure.done}
         if failure.issue:

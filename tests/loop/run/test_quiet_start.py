@@ -1,13 +1,17 @@
 from pathlib import Path
 from unittest.mock import patch
 
-from fleet.loop.run import Project
+from fleet.loop.run import Project, actions
 from fleet.loop.run.actions import Seat, claim_text
+from fleet.orca import Orca
 from fleet.store import LeaseSession, custody, open_project
 from fleet.store.accounts import AccountKey, UsageReading
+from tests.orca.support import Runner, ok
+from tests.orca.test_worker_start import DISCOVERY_SCREEN, READY, STOPPED, active, unobserved_start
 
 from .support import REPO, ROUTE, LoopCase, row
 from .test_coder_split import BALANCED, CLAUDE
+from .test_landing import LandingCase
 from .test_review_rounds import ReviewCase
 
 
@@ -54,6 +58,37 @@ class QuietStartTest(LoopCase):
             custody.started(store, "window", 2, **owner)
         self.assertTrue(self.started(issue=1))
         self.assertEqual(len(orca.workers), 1)
+        self.assertEqual({lease.issue for lease in self.leases()}, {1, 2})
+
+    def test_grant_after_discovery_stop_defers_the_replacement_command(self):
+        runner = Runner(active(), unobserved_start(), DISCOVERY_SCREEN, ok(STOPPED))
+        owners = []
+
+        def commands(argv, timeout):
+            answer = runner(argv, timeout)
+            if argv[2] == "worker-stop":
+                owners.append(grant(self, self.project))
+                runner.replies.extend([active(), ok(READY | {"accountId": "acct-mac"}), ok({})])
+            return answer
+
+        def starts():
+            return [argv[argv.index("--retry-request") + 1] for argv in runner.calls if argv[2] == "worker-start"]
+
+        orca = Orca(commands)
+        with (patch.object(Path, "home", return_value=self.dir),
+              patch("fleet.orca.adapter.require_codex_wrapper"),
+              patch.object(self.orcas["mac"], "start_worker", side_effect=orca.start_worker),
+              patch("fleet.orca.failure.time.sleep")):
+            self.check()
+            [owner] = owners
+            self.check()
+            [first] = starts()
+            self.assertEqual([lease.issue for lease in self.leases()], [2])
+            with open_project(self.project.database, clock=self.clock) as store:
+                custody.started(store, "window", 2, **owner)
+            self.assertTrue(self.started(issue=1))
+        _, second = starts()
+        self.assertNotEqual(first, second)
         self.assertEqual({lease.issue for lease in self.leases()}, {1, 2})
 
     def test_measurement_start_ends_the_hold_and_retake_does_not(self):
@@ -126,6 +161,36 @@ class OtherHostTest(LoopCase):
         self.assertTrue(self.started(issue=3))
         [lease] = self.leases()
         self.assertEqual((lease.issue, lease.session.host, lease.session.route), (3, "pc", CLAUDE))
+
+
+class QuietConflictTest(LandingCase):
+    def test_grant_during_conflict_preparation_releases_the_unused_seat_and_resumes(self):
+        self.tracking.rows.append(row(2, status="In Progress"))
+        self.conflict()
+        self.draft("DIRTY")
+        self.push(self.reviewed)
+        self.runs()
+        worktree_head = actions.worktree_head
+        owners = []
+
+        def prepare(orca, path):
+            owners.append(grant(self, self.project))
+            return worktree_head(orca, path)
+
+        with patch.object(actions, "worktree_head", side_effect=prepare):
+            self.check()
+        [owner] = owners
+        self.check()
+        self.assertEqual(self.orcas["mac"].workers, [])
+        pending = self.accounts.reservations(lambda connection: connection.execute(
+            "SELECT request FROM seat_reservations WHERE settled_at IS NULL AND dispatch IS NULL").fetchall())
+        self.assertEqual(pending, [])
+        with open_project(self.project.database, clock=self.clock) as store:
+            custody.started(store, "window", 2, **owner)
+        self.check()
+        self.assertEqual(len(self.orcas["mac"].workers), 1)
+        self.assertIn("shared.txt", self.coders()[-1]["brief"])
+        self.assertEqual({lease.issue for lease in self.leases()}, {1, 2})
 
 
 class QuietReviewTest(ReviewCase):

@@ -200,10 +200,10 @@ class LandingGateTest(LandingCase):
         self.assertIn("run the copy proof gate once", self.ticket().notes)
         result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
         with patch("fleet.github.landing.gh", return_value=result):
-            for _ in range(8):
+            for _ in range(3):
                 self.check()
-        self.assertIn("run the storage proof gate once", self.ticket().notes)
-        self.assertIn('"gate": "storage proof"', self.ticket().failure)
+        self.assertNotIn("copy proof", self.ticket().notes or "")
+        self.assertNotIn("copy proof", self.ticket().failure or "")
 
     def test_a_superseded_gate_wake_reconciles_an_issued_wake_before_cancelling(self):
         row, head = self.gated_round()

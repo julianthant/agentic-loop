@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from unittest.mock import patch
 
 from fleet.store import Decision, DecisionsStore, custody, open_project
 
@@ -32,7 +33,17 @@ class ParkedQuietTest(LoopCase):
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [])
 
-        self.tracking.rows[4]["state"] = "closed"
+        dependency = self.tracking.rows[4]
+        still_open = dict(dependency)
+        dependency["state"] = "closed"
+        fresh_issue = self.tracking.fresh_issue
+
+        def lookup(repo, number):
+            return still_open if number == 5 else fresh_issue(repo, number)
+
+        with patch.object(self.tracking, "fresh_issue", side_effect=lookup):
+            self.check_repeatedly()
+        self.assertEqual(self.wakes(), [])
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [("send_mail", "term_old_1")])
 

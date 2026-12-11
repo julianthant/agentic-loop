@@ -62,11 +62,12 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
             return "waiting: restart in progress"
         return loop._submit(key, partial(loop._release, project, lease, loop.machine["accounts"]))
     if action.kind == "prompt":
-        return loop._submit(key, partial(loop._admit, project, lease,
-                                         lambda current: tells.prompt(loop.orcas[host], project, action, current)))
+        return loop._submit(key, partial(loop._admit, project, lease, lambda current: tells.unless_parked(
+            loop.tracking, project, current, partial(tells.prompt, loop.orcas[host], project, action))))
     if action.kind == "interrupt":
-        return loop._submit(key, partial(loop._admit, project, lease, lambda _: interrupt(
-            loop.orcas[host], project, lease, loop.clock, loop.machine["accounts"])))
+        return loop._submit(key, partial(loop._admit, project, lease, lambda current: tells.unless_parked(
+            loop.tracking, project, current,
+            lambda _: interrupt(loop.orcas[host], project, lease, loop.clock, loop.machine["accounts"]))))
     if action.kind == "review" and info.kind.casefold() == "ui":
         return loop._submit(key, partial(reviews.clear_ui, loop, project, round_state))
     dead = lease if action.kind == "review" else None
@@ -117,7 +118,10 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
     started = receipt("started")
 
     def run_restart():
-        outcome = restart_unless_live(loop.orcas[host], project, lease, loop.accounts, loop.clock, work,
+        def restart_active(current):
+            return tells.unless_parked(loop.tracking, project, current, work, recovery=True)
+
+        outcome = restart_unless_live(loop.orcas[host], project, lease, loop.accounts, loop.clock, restart_active,
                                       loop.machine["accounts"], partial(loop._admit, recovery=True))
         return started if isinstance(outcome, LeaseSession) else outcome
 

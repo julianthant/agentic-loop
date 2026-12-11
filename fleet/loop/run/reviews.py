@@ -7,14 +7,15 @@ from fleet.loop.escalation import trusted
 from fleet.loop.run import actions, rounds, settlement
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import reviewer_brief
-from fleet.loop.run.custody import (exited, note_brief, note_worker_refusal, recover_start, replacement_lock,
-                                    saved_intent, stop_confirmed, stop_reserved_worker, worker_request, worker_start_key)
+from fleet.loop.run.custody import (exited, note_brief, note_worker_refusal, quiet_hosts, read_record,
+                                    recover_start, recovered_account, replacement_lock, saved_intent, stop_confirmed,
+                                    stop_reserved_worker, worker_request, worker_start_key)
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
 from fleet.orca.launch import launched
 from fleet.orca.worker_environment import lease_environment, publish_environment
-from fleet.store import open_project, seats
+from fleet.store import LeaseSession, open_project, seats
 from fleet.store.tickets import PUBLISHING
 from fleet.store.verdicts import VERDICT_STAGE, legacy_verdicts
 
@@ -100,6 +101,8 @@ def start_review(loop, project, seat, state, dead, occupant, *, recovering=False
             return
 
     def admit():
+        if dead is None and seat.host in quiet_hosts(loop, loop.clock()):
+            raise OrcaError("host quiet for a custody grant")
         legacy = () if dead else observed(loop, state)
         with open_project(project.database) as store:
             if run != loop.run_id or not store.admit_loop_review(state, request, outgoing, legacy):
@@ -117,10 +120,16 @@ def start_review(loop, project, seat, state, dead, occupant, *, recovering=False
         raise
     finally:
         release(project, issue, request)
+    bind_review(loop, project, state, session, dead, request, run, recovering=recovering)
+
+
+def bind_review(loop, project, state, session, dead, request, run, *, recovering):
+    repo, issue = state.key
+    orca = loop.orcas[session.host]
     ticket = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
-            fallback = session.route.split("/")[1] in excluded
+            fallback = session.route.split("/")[1] in author_models(state)
             intent = saved_intent(loop.accounts, request)
             ready = (intent and same_seat(loop, project, state, intent) and reviewable(store, state, dead, *ticket)
                      and rounds.current_head(store, state)
@@ -225,12 +234,19 @@ def reconcile_attempt(loop, project, issue, occupant):
         with open_project(project.database) as store:
             eligible = (not has_verdict(store, state, fresh) and reviewable(store, state, dead, *ticket)
                         and rounds.current_head(store, state))
-    if eligible:
+    quiet = dead is None and host in quiet_hosts(loop, loop.clock())
+    if eligible and not quiet:
         if not leases or dead:
             seat = actions.saved_seat(loop.accounts, request)
             start_review(loop, project, seat, state, dead, occupant, recovering=True)
         return
-    recovered = recover_start(orca, issued, saved, state and state.worktree, f"#{issue} reviewer")
+    if quiet:
+        # Replaying a saved operation can issue the start. Only inspect receipts during the hold.
+        kind, recovered = read_record(orca, issued, saved)
+        if kind != "accepted":
+            return
+    else:
+        recovered = recover_start(orca, issued, saved, state and state.worktree, f"#{issue} reviewer")
     if recovered is None:
         return
     if not recovered:
@@ -238,10 +254,22 @@ def reconcile_attempt(loop, project, issue, occupant):
             release(project, issue, request, settled=True)
         return
     dispatch, terminal = recovered["dispatch"], recovered["terminal"]
+    if eligible:
+        if leases:
+            return
+        agent = saved["route"].split("/")[0]
+        if recovered_account(orca, agent, saved["orca_account"], recovered) != saved["orca_account"]:
+            return
+        with open_project(project.database) as store:
+            store.record_owned(issue, "terminal", host, terminal, dispatch)
     loop.accounts.reservations(seats.note_dispatch, key, dispatch, terminal=terminal, host=host,
                                worktree=state and state.worktree, pane=recovered.get("pane"),
                                execution_host=recovered.get("execution_host") or saved.get("execution_host"))
-    stop_start(loop, project, orca, issue, request, dispatch, terminal)
+    if eligible:
+        session = LeaseSession(dispatch, terminal, host, saved["account"], saved["route"], saved["tier"])
+        bind_review(loop, project, state, session, None, request, saved["run"], recovering=True)
+    else:
+        stop_start(loop, project, orca, issue, request, dispatch, terminal)
 
 
 def has_verdict(store, state, fresh):

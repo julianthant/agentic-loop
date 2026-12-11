@@ -331,21 +331,60 @@ class LandingGateTest(LandingCase):
             store.finish_parked_wake(store.parked_coder(1), cancelled=True)
         self.assertEqual(self.ticket().state, "landing_retry")
 
-    def test_a_gate_round_uses_its_own_attempt_limit(self):
-        self.unleased_queue()
+    def decision_reasons(self, result):
+        return [item["reason"] for item in result["decisions"]]
+
+    def exhaust_gate(self):
+        row, head = self.unleased_queue()
         with open_project(self.project.database) as store, store._transaction(immediate=True):
             store._connection.execute("UPDATE tickets SET ci_rounds = 3 WHERE issue = 1")
         self.assertEqual(self.ticket().ci_rounds, 3)
         started = len(self.coders())
         opened = self.check()
         self.assertEqual(len(self.coders()), started + 1)
-        self.assertNotIn("stuck: 3 CI or landing rounds", [item["reason"] for item in opened["decisions"]])
+        self.assertNotIn("stuck: 3 CI or landing rounds", self.decision_reasons(opened))
         self.cancel_gate_coder()
         self.check()
         self.assertEqual(len(self.coders()), started + 2)
         self.cancel_gate_coder()
-        result = self.check()
+        capped = self.check()
         self.assertEqual(len(self.coders()), started + 2)
-        reasons = [item["reason"] for item in result["decisions"]]
-        self.assertIn("stuck: 3 gate rounds", reasons)
-        self.assertNotIn("stuck: 3 CI or landing rounds", reasons)
+        self.assertIn("stuck: 3 gate rounds", self.decision_reasons(capped))
+        self.assertNotIn("stuck: 3 CI or landing rounds", self.decision_reasons(capped))
+        self.assertEqual(self.ticket().state, "landing_retry")
+        return row, head
+
+    def test_a_gate_round_uses_its_own_attempt_limit(self):
+        row, head = self.exhaust_gate()
+        coders = len(self.coders())
+        self.clear_gate(row, head)
+        self.check()
+        self.assertEqual(self.ticket().state, "landing")
+        self.assertEqual(len(self.coders()), coders)
+
+    def test_an_exhausted_gate_stays_capped_while_the_same_proof_is_required(self):
+        self.exhaust_gate()
+        coders = len(self.coders())
+        again = self.check()
+        self.assertEqual(len(self.coders()), coders)
+        self.assertEqual(self.ticket().state, "landing_retry")
+        self.assertIn("stuck: 3 gate rounds", self.decision_reasons(again))
+        self.assertNotIn("stuck: 3 CI or landing rounds", self.decision_reasons(again))
+
+    def test_an_exhausted_gate_returns_to_landing_when_the_gate_is_removed(self):
+        row, _head = self.exhaust_gate()
+        coders = len(self.coders())
+        row["body"] = row["body"].replace("Gate: `copy proof`", "Gate: none")
+        self.check()
+        self.assertEqual(self.ticket().state, "landing")
+        self.assertEqual(len(self.coders()), coders)
+
+    def test_an_exhausted_gate_returns_to_landing_when_a_later_run_supersedes_it(self):
+        _row, head = self.exhaust_gate()
+        coders = len(self.coders())
+        self.runs(run(head, conclusion="success", number=103))
+        result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
+        with patch("fleet.github.landing.gh", return_value=result):
+            self.check()
+        self.assertEqual(self.ticket().state, "landing")
+        self.assertEqual(len(self.coders()), coders)

@@ -107,7 +107,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             if issue not in leased and not ticket.open_blockers:
                 planned.append(Action("ci_retry", issue, "coder", state.ci_rounds, state.tier))
         elif state.state in ("ci_failed", "landing_retry") and not reason:
-            reason, condition, watch = gate_round.retry_action(state)
+            reason, condition, watch = parking.retry_action(state)
             if watch:
                 pending.append(state)
             elif reason is None and not ticket.open_blockers:
@@ -152,7 +152,7 @@ def watch_pending(loop, project, pending):
     for state in pending:
         key = (state.repository, "round " + state.state, state.issue)
         if state.state in ("ci_failed", "landing_retry"):
-            work = reset_ci_rounds
+            work = parking.pending_round(state)
         elif state.state == "fix":
             work = reset_fix_rounds
         elif state.state in landing.LANDING_STATES and not landing.host_unavailable(loop, project, state, down):
@@ -356,7 +356,7 @@ def start(loop, project, info, seat, action, state, parked=None):
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
             owned = current_head(store, state) and store.open_round_lease(
-                state, session, base=base, managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES))
+                parking.note_gate_attempt(store, state), session, base=base, managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES))
             if owned and parked is not None:
                 store.forget_parked_coder(parked)
     if not owned:

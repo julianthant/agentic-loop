@@ -1,17 +1,18 @@
 """Expire parked terminals and resume eligible sessions with the next round's brief."""
 
+import json
 from functools import partial
 from pathlib import Path
 
 from fleet.accounts.pick import LEASE_DEAD_AGE, account_route, seat_blocker
 from fleet.config.machine import DEFAULT_PARK_MINUTES
 from fleet.loop.decide import held_or_nonwork
-from fleet.loop.run import gate_round
+from fleet.loop.run import gate_round, rounds
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import round_brief
 from fleet.loop.run.conflicts import conflict_notes, conflict_round
 from fleet.loop.run.custody import GONE
-from fleet.loop.run.gates import is_gate_round
+from fleet.loop.run.gates import is_gate_round, queued_gate
 from fleet.loop.run.harness import account_key
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.settlement import fresh_head
@@ -19,6 +20,7 @@ from fleet.orca import OrcaError
 from fleet.orca.failure import TERMINAL_GONE
 from fleet.orca.harness import read_harness
 from fleet.store import open_project
+from fleet.store.landing import GATE_ROUND
 from fleet.store.parked import HANDOFF_TOKENS, seat_while
 from fleet.store.tickets import moved
 
@@ -206,3 +208,52 @@ def deliver(loop, project, parked):
             return "wake cancelled: terminal gone"
         store.finish_parked_wake(parked)
     return f"woke after {age(parked, loop.clock())} seconds parked"
+
+
+def attempts(state):
+    count = queued_gate(state).get("attempts", 0)
+    return count if type(count) is int and count >= 0 else 0
+
+
+def note_gate_attempt(store, state):
+    if state.state != "landing_retry" or not str(state.notes).startswith(GATE_ROUND):
+        return state
+    record = dict(queued_gate(state))
+    if "gate" not in record:
+        return state
+    record["attempts"] = attempts(state) + 1
+    return store.refresh_gate_round(state, state.notes, json.dumps(record)) or state
+
+
+def retry_action(state):
+    if is_gate_round(state):
+        count = attempts(state)
+        if count >= rounds.ROUND_LIMIT:
+            return f"stuck: {count} gate rounds", "landing-gate", True
+        return None, None, False
+    if state.ci_rounds >= rounds.ROUND_LIMIT:
+        landing_retry = state.state == "landing_retry"
+        label = "CI or landing" if landing_retry else "red CI"
+        condition = "landing-round" if landing_retry else "ci-round"
+        return f"stuck: {state.ci_rounds} {label} rounds", condition, True
+    return None, None, False
+
+
+def pending_round(state):
+    if is_gate_round(state):
+        return revalidate_exhausted_gate
+    return rounds.reset_ci_rounds
+
+
+def revalidate_exhausted_gate(loop, project, state):
+    if not is_gate_round(state) or attempts(state) < rounds.ROUND_LIMIT:
+        return
+    repo, issue = state.key
+    row = loop.tracking.fresh_issue(repo, issue)
+    ticket, info = read_ticket(row, loop.machine["tiers"])
+    if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or info.branch != state.branch:
+        return
+    with open_project(project.database) as store:
+        if not store.match_unleased_round(state) or not rounds.current_head(store, state):
+            return
+        gate_round.prepare_dispatch(loop, store, state, info.gate, row)

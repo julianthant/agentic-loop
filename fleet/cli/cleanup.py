@@ -9,7 +9,7 @@ from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import WSL_HOST, load_machine, orca_target
 from fleet.config.project import ConfigError, load_project
 from fleet.finish import merged
-from fleet.finish.cleanup import clean_worktrees, worktree_leftovers
+from fleet.finish.cleanup import clean_worktrees, closed_worktree_leftovers, worktree_leftovers, worktree_listing
 from fleet.finish.owned import clean_abandoned, clean_owned
 from fleet.loop.run.advisor import advisor_lock
 from fleet.orca import Orca, OrcaError
@@ -39,13 +39,58 @@ def run(args):
         pulls, heads = sample("pulls", args.repo), sample("heads", args.repo)
         results, ledger_branches = finish_ledger(args, orca, pulls, heads)
         legacy = [pull for pull in pulls.values() if (pull.get("head") or {}).get("ref") not in ledger_branches]
-        found = worktree_leftovers(orca, args.repo, legacy, heads, args.branch)
+        listing = worktree_listing(orca)
+        found = worktree_leftovers(orca, args.repo, legacy, heads, args.branch, listing)
+        taken = {row["path"] for row in found}
+        found += [row for row in closed_worktrees(args, listing, pulls, heads, ledger_branches)
+                  if row["path"] not in taken]
     except (ConfigError, OrcaError, StoreError, TrackingError) as error:
         return fail(str(error))
     results.extend(clean_worktrees(orca, found, act=args.act))
     for message, _ in results:
         print(message)
     return int(any(failed for _, failed in results))
+
+
+def closed_worktrees(args, listing, pulls, heads, ledger_branches):
+    base = base_branch(args)
+    if base is None:
+        return []
+    states = {}
+
+    def closed(branch):
+        if branch in ledger_branches:
+            return False
+        if branch not in states:
+            states[branch] = ticket_closed(args.repo, branch)
+        return states[branch]
+
+    return closed_worktree_leftovers(listing, args.repo, pulls.values(), heads, closed, base, args.branch)
+
+
+def base_branch(args):
+    root = args.project.resolve()
+    if not (root / "fleet.toml").is_file():
+        return None
+    config = load_project(root)
+    if config["repository"].casefold() != args.repo.casefold():
+        return None
+    return config["base_branch"]
+
+
+def ticket_closed(repo, branch):
+    parts = branch.split("/")
+    if len(parts) == 2 and parts[1].isdigit():
+        number = parts[1]
+    elif len(parts) == 3:
+        rows = api("issue-lookup", repo=repo, prefix=f"{parts[1]} / {parts[2]}:")
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+            return False
+        number = rows[0].get("number")
+    else:
+        return False
+    issue = api("issues", repo=repo, number=number).get("data")
+    return isinstance(issue, dict) and issue.get("state") == "closed" and not issue.get("leases")
 
 
 def released(orca, terminal):

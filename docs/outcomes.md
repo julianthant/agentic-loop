@@ -44,3 +44,12 @@ Each outcome has:
 - `merged`
 
 No token count and no cost is recorded.
+
+## The roadmap panel
+
+The roadmap page shows an Outcomes panel for the selected project, under Milestones on a wide screen
+and as the Outcomes tab on a narrow one. It reads `/api/outcomes` when the page loads and every 30
+seconds. For the last 7 or 30 days it shows one row per tier and final coder route with the tickets
+closed, the median red CI rounds, the median FIX verdicts and the median time from the first coder
+session to the close. A ticket with no recorded tier is grouped under `no tier`. With no ticket closed
+in the window it says so.

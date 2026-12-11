@@ -215,8 +215,6 @@ class RepositoryReads:
         return rows
 
     def _ticket_counts(self, row):
-        # Task and Bug issues only, from search totals. shortcut: recounted when GitHub's own counters or
-        # the milestone change, so retyping an issue alone shows up at the next such change.
         key = tuple(row.get(name) for name in ("title", "open_issues", "closed_issues", "updated_at"))
         cached = self._tickets.get(row["number"])
         if cached and cached[0] == key:
@@ -231,6 +229,6 @@ class RepositoryReads:
                     return None
                 counts[state] = data["total_count"]
         except PollUnavailable:
-            return None  # the rest of the milestone still serves; the next read retries
+            return None
         self._tickets[row["number"]] = key, counts
         return counts

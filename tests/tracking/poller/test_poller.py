@@ -249,7 +249,7 @@ class PollerTest(unittest.TestCase):
     def test_milestones_carry_task_and_bug_totals_counted_only_when_the_milestone_changes(self):
         path = "/repos/sample/first/milestones?per_page=100&page=1&state=all"
         milestone = {"number": 3, "title": "Cut", "open_issues": 5, "closed_issues": 40}
-        totals = {"open": 2, "closed": 38}  # Features and untyped issues make up the rest of the counters
+        totals = {"open": 2, "closed": 38}
 
         self.github.serve(path, [milestone], '"one"')
         for state in ("open", "closed"):

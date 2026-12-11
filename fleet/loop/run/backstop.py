@@ -82,7 +82,7 @@ def _publish_wait(project, tracking, orca, state, refs, fresh_blocker):
                 if fresh_blocker(ref) == "open":
                     pending.add(ref)
             except TrackingError:
-                continue  # The round planner reports unresolved references.
+                continue
         if not pending:
             return
         if (missing := sorted(pending - linked.keys())) and not link_blockers(GitHub(), repo, issue, missing):

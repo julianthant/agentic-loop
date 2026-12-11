@@ -18,7 +18,7 @@ def add_parser(verbs):
 def plan(c, number):
     repo = c.project.repository
     brief = "\n".join((
-        f"/goal Plan {repo}#{number} with the operator and publish its tickets.",
+        f"Plan {repo}#{number} with the operator and publish its tickets.",
         "Role: load the dev-plan skill.",
         f"You are the planner for {repo}#{number}. Read the issue and its comments, settle the plan with the "
         "operator, and publish each ticket with fleet ticket. Write no code.",

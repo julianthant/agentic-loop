@@ -58,7 +58,7 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         goal = (f"{work} {target} on its pushed head and hand back with fleet done." if round_head[1] == "gate"
                 else f"{work} {target} and hand off the pushed fix with fleet done.")
     lines = [
-        f"/goal {goal}",
+        goal,
         "Role: load the worker skill.",
         "Follow this repository's coder controls in README.md, including when to request advice.",
         f"You are the coder for {project.repository}#{info.issue}: {info.title}",
@@ -89,13 +89,14 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
     return "\n".join(lines)
 
 
-def goal_first_brief(brief):
-    return brief + "\nUse fleet ask for decisions and send no Orca orchestration mail."
+def launch_prompt(agent, brief):
+    opening = "/goal " if agent == "grok" else ""
+    return opening + brief + "\nUse fleet ask for decisions and send no Orca orchestration mail."
 
 
 def reviewer_brief(repo, number, commit):
     return "\n".join([
-        f"/goal Review {repo}#{number} at {commit} and deliver the verdict.",
+        f"Review {repo}#{number} at {commit} and deliver the verdict.",
         "Role: load the reviewer skill.",
         f"You are the reviewer for {repo}#{number} at commit {commit}, in its coder's worktree. Edit nothing.",
         *session_lines(),

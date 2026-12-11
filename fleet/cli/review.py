@@ -246,7 +246,7 @@ def worktree():
 
 def brief(repo, number, commit, db):
     return "\n".join([
-        f"/goal Review {repo}#{number} at {commit} and deliver the verdict.",
+        f"Review {repo}#{number} at {commit} and deliver the verdict.",
         "Role: load the reviewer skill.",
         f"You are the reviewer for {repo}#{number} at commit {commit}, in its coder's worktree. Edit nothing.",
         *session_lines(),

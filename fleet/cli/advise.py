@@ -243,7 +243,7 @@ def question(round_no, reason, commit, url):
 
 def brief(repo, number, db, pending):
     return "\n".join([
-        f"/goal Advise the coder of {repo}#{number}: answer each Escalation with a Diagnosis until it releases you.",
+        f"Advise the coder of {repo}#{number}: answer each Escalation with a Diagnosis until it releases you.",
         "Role: load the reviewer skill, but diagnose instead of reviewing.",
         f"You are the advisor for {repo}#{number}, in a detached checkout of the coder's head. "
         "Edit, commit, push, review and merge nothing: the coder writes every fix.",

@@ -13,11 +13,10 @@ def add_parser(verbs):
 def ticket_check(c):
     repo = c.project.repository
     brief = "\n".join((
-        f"/goal Check every open ticket in {repo} and report overlaps and tickets out of date.",
+        f"Check every open ticket in {repo} and report overlaps and tickets out of date.",
         "Role: ticket check. Read-only: edit no code and no issue.",
         f"Read every open issue in {repo} and the code each one names. Report tickets that overlap "
         "(shared owned paths or the same outcome) and tickets out of date with the code, each with its "
         "issue numbers and the file:line evidence, in your final report.",
     ))
-    # One check a day: a repeat on the same day finds the running session.
     return start_role(c, "orchestrator", key=f":ticket-check:{today()}", title="ticket check", brief=brief)

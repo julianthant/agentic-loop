@@ -54,7 +54,8 @@ The worker can run the commands below directly. Explicit command options still o
 ### Goal-first agents
 
 Fleet uses `orca agent launch --surface terminal` for starts, restarts, handoffs and reviews, so the
-brief's opening `/goal` is the first input. Sessions run outside Orca's Run with a `launch-<uuid>`
+brief is the first input. Its first line is the goal; Grok's prompt opens it with `/goal`, and other
+agents receive it as plain text. Sessions run outside Orca's Run with a `launch-<uuid>`
 lease identity from the request key; the terminal binding includes that identity and `FLEET_RUN`.
 Fleet saves the brief and operation ID before launch. The ID combines the first attempt's epoch
 milliseconds with 32 hex digits from the request key. Retries replay that launch. If Orca fails to
@@ -64,7 +65,8 @@ the old session by its terminal handle.
 
 Every routed agent takes this route. `orca_route`, empty by default, names agents that use
 `orca orchestration worker-start` instead, and only agents a tier or role route uses. Those may sit
-off the loop host. Write a Grok route as `grok/grok-4.7/xhigh`. In `[accounts.grok-system]`, set
+off the loop host and receive the plain goal line, including Grok. Write a Grok route as
+`grok/grok-4.7/xhigh`. In `[accounts.grok-system]`, set
 `agent = "grok"`, `orca_id = "system"`, and `hosts = ["local"]` (replace `local` with the loop host's
 `accounts.local_host` value if set). In `[limits.grok-system]`, set `one_session = { weekly_above = 94 }`. Omit `sessions` to use `seats.default_sessions` (default 4).
 
@@ -255,7 +257,7 @@ On reload failure, the loop keeps the last good config and reports `result.confi
   its `Branch:` line on the seat's host (the branch is the backticked name or the first word, so
   ``Branch: `task/x`. PR into main.`` reads as `task/x`), and start the coder on the first free route of its
   `Tier:` across the project's configured hosts, with a brief that
-  begins with its `/goal` line in a tab titled `#<n> coder · <model>`, open the lease, then set
+  begins with its goal line in a tab titled `#<n> coder · <model>`, open the lease, then set
   Status to In Progress. A rerun after a crash reuses the claimed seat and the claim's Orca request
   key, so Orca replays the first worker; a ticket that comes back to Todo claims again under a new
   key. While a coder's lease exists and its card is still in Todo, each check writes the route and

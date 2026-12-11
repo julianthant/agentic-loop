@@ -1,12 +1,13 @@
 import unittest
 
 from fleet.orca import Orca, OrcaError
-from tests.orca.test_adapter import Runner, fail, ok
+from tests.orca.support import Runner, ok
+from tests.orca.test_adapter import NO_WORKTREES
 
 
 class WorktreeResidueTest(unittest.TestCase):
     def test_a_suffixed_creation_reports_the_exact_worktree_for_cleanup(self):
-        runner = Runner(fail("selector_not_found"), ok({"worktree": {"path": "/wt/a-2", "branch": "refs/heads/task/a-2"}}),
+        runner = Runner(NO_WORKTREES, ok({"worktree": {"path": "/wt/a-2", "branch": "refs/heads/task/a-2"}}),
                         ok({}))
         orca = Orca(runner)
         created = []

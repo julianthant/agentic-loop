@@ -6,7 +6,7 @@ from fleet.github.checkout import git
 from fleet.orca.failure import OrcaError
 
 
-def prepared_checkout(orca, repo):
+def checkout_path(orca, repo):
     remote = orca.environment not in (None, "local")
     if remote and not (PurePosixPath(repo).is_absolute() or PureWindowsPath(repo).is_absolute()):
         code, path = orca.terminal_output(
@@ -15,7 +15,25 @@ def prepared_checkout(orca, repo):
         )
         if code or not path:
             raise OrcaError("paired Orca could not resolve the checkout relative to the host's home")
-        repo = path.rstrip("\r\n")
+        return path.rstrip("\r\n")
+    return repo
+
+
+def ticket_worktree(orca, repo, branch):
+    listing = orca.call("worktree", "list", "--repo", f"path:{repo}", "--limit", "1000")
+    if listing.get("truncated"):
+        raise OrcaError("worktree list was truncated")
+    matches = [row for row in listing.get("worktrees") or []
+               if (row.get("branch") or "").removeprefix("refs/heads/") == branch]
+    if len(matches) > 1:
+        raise OrcaError(f"branch {branch} has multiple ticket worktrees", "selector_ambiguous")
+    if not matches or matches[0].get("isMainWorktree") or not matches[0].get("path"):
+        raise OrcaError(f"branch {branch} has no ticket worktree", None if matches else "selector_not_found")
+    return matches[0]["path"]
+
+
+def prepared_checkout(orca, repo):
+    remote = orca.environment not in (None, "local")
     try:
         if remote:
             code, output = orca.terminal_output(["git", "-C", repo, "fetch", "--prune", "origin"], orca.timeout)

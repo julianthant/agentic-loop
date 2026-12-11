@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.cli import ask
-from fleet.loop.mail.registration import register
+from fleet.loop.mail.registration import register, registration
 from fleet.orca import OrcaError
 from fleet.loop.run.questions import mail_job
 from fleet.store import DecisionsStore, open_project
@@ -36,6 +36,7 @@ class QuestionForwardingTest(LoopCase):
         self.assertTrue(all(row.forward_id for row in forwards))
         self.assertEqual([fields["to"] for name, fields in orca.calls if name == "send_mail"],
                          ["term_operator", "term_operator"])
+        self.assertEqual(registration(self.accounts)["terminal"], "term_operator")
 
     def test_fleet_wait_is_forwarded_after_registration_and_cleared_by_a_threaded_reply(self):
         self.open_lease(age=60)

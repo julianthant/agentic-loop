@@ -188,6 +188,12 @@ class FakeOrca:
         self.record("terminal_alive", terminal=terminal)
         return terminal in self.titles
 
+    def show_terminal(self, terminal, *, timeout):
+        self.record("show_terminal", terminal=terminal, timeout=timeout)
+        if terminal not in self.titles:
+            raise OrcaError("terminal not found", "terminal_not_found")
+        return {"terminal": {"connected": self.terminal_alive(terminal)}}
+
     def ensure_worktree(self, *, repo, branch, base, on_create=None, on_receipt=None):
         self.record("ensure_worktree", repo=repo, branch=branch, base=base)
         if branch not in self.worktrees:

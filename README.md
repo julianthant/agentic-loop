@@ -82,6 +82,9 @@ off the loop host. Write a Grok route as `grok/grok-4.7/xhigh`. In `[accounts.gr
   The session ends its turn and Orca wakes it with the answer and a reminder to `fleet track`.
   Local asks register in the project store and remote asks through the tracking lease API, both before sending.
   An ended session's answer stays saved until a restart includes it or the successor receives it.
+  Each loop check forwards Run mail to the registered orchestrator, including during a terminal disconnect.
+  Failed forwards stay in `/api/decisions` with their original message ID and retry on later checks.
+  If Orca confirms the registered terminal is gone, pending mail waits for the next registration.
 - `fleet handoff --file <handoff> --issue <n> --role <role> --dispatch <id>` (run from the project
   checkout, or pass `--project`) copies the handoff to `roadmap/tickets/<n>/handoff-<role>.md`,
   starts the successor in the ticket's worktree on a free route of the lease's tier and moves the

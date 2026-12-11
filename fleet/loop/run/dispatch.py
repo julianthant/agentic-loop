@@ -1,7 +1,7 @@
 from functools import partial
 
 from fleet.loop.decide import Action
-from fleet.loop.run import actions, reviews, rounds, tells
+from fleet.loop.run import actions, gate_round, reviews, rounds, tells
 from fleet.loop.run.harness import interrupt, restart_unless_live
 from fleet.loop.run.inputs import unknown_tier
 from fleet.loop.run.restart import restart
@@ -83,6 +83,9 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
         return state + coders(action, state, seat)
 
     if isinstance(seat, str):
+        if round_state and gate_round.renamed(round_state, info.gate):
+            loop.jobs.submit(key, partial(rounds.start, loop, project, info, seat, action, round_state, parked))
+            return seat
         if parked is not None and not parked.closed and round_state and action.role == "coder":
             return receipt("started" if loop.jobs.submit(
                 key, partial(rounds.start, loop, project, info, seat, action, round_state, parked),

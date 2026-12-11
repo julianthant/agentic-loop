@@ -204,6 +204,30 @@ class LandingGateTest(LandingCase):
                 self.check()
         self.assertNotIn("copy proof", self.ticket().notes or "")
         self.assertNotIn("copy proof", self.ticket().failure or "")
+        self.assertIn(f"run the storage proof gate once on head {head}", self.ticket().notes)
+        self.assertIn('"run": [102, 1]', self.ticket().failure)
+
+    def test_a_waiting_gate_wake_delivers_the_renamed_brief_on_the_same_head(self):
+        row, head = self.gated_round()
+        [lease] = self.leases()
+        session = lease.session
+        owner = {"issue": 1, **{field: getattr(session, field)
+                                for field in ("dispatch", "terminal", "host", "account", "route", "tier")}}
+        with open_project(self.project.database) as store:
+            with store._transaction(immediate=True):
+                store.park_coder(owner, self.clock.now, 1)
+            store.delete_lease(1, "coder")
+            store._connection.execute("UPDATE tickets SET state = 'landing_retry', source = NULL WHERE issue = 1")
+            queued = self.ticket()
+            self.assertTrue(store.begin_parked_wake(queued, store.parked_coder(1), "gate-wake", managed=False))
+            parked = store.parked_coder(1)
+        row["body"] = row["body"].replace("copy proof", "storage proof")
+        self.assertEqual(parking.deliver(self.loop, self.project, parked), "woke after 0 seconds parked")
+        [brief] = [call["body"] for method, call in self.orcas[session.host].calls
+                   if method == "send_mail" and call["request"] == "gate-wake"]
+        self.assertIn(f"run the storage proof gate once on head {head}", brief)
+        self.assertNotIn("copy proof", brief)
+        self.assertEqual(self.ticket().head_sha, head)
 
     def test_a_superseded_gate_wake_reconciles_an_issued_wake_before_cancelling(self):
         row, head = self.gated_round()

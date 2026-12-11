@@ -6,11 +6,12 @@ from pathlib import Path
 from fleet.accounts.pick import LEASE_DEAD_AGE, account_route, seat_blocker
 from fleet.config.machine import DEFAULT_PARK_MINUTES
 from fleet.loop.decide import held_or_nonwork
+from fleet.loop.run import gate_round
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import round_brief
 from fleet.loop.run.conflicts import conflict_notes, conflict_round
 from fleet.loop.run.custody import GONE
-from fleet.loop.run.gate_round import superseded
+from fleet.loop.run.gates import is_gate_round
 from fleet.loop.run.harness import account_key
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.settlement import fresh_head
@@ -162,7 +163,8 @@ def deliver(loop, project, parked):
                 return "wake cancelled: parking window elapsed"
             return finish_issued_wake(loop, store, parked, issued)
         state = store.ticket_round(repo, issue)
-        ticket, info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
+        row = loop.tracking.fresh_issue(repo, issue)
+        ticket, info = read_ticket(row, loop.machine["tiers"])
         if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or state.branch != info.branch:
             return
         head = fresh_head(repo, state.branch)
@@ -173,12 +175,17 @@ def deliver(loop, project, parked):
             orca.close_terminal(session.terminal)
             store.finish_parked_wake(parked, cancelled=True)
             return "wake cancelled: task branch moved"
-        if superseded(loop, state):
-            if (issued := issued_wake(orca, parked)) != "absent":
-                return finish_issued_wake(loop, store, parked, issued)
-            orca.close_terminal(session.terminal)
-            store.finish_parked_wake(parked, cancelled=True)
-            return "wake cancelled: the gate round is no longer needed"
+        if is_gate_round(state):
+            ready = gate_round.ready(loop, state, info.gate, row)
+            if not ready or gate_round.renamed(state, info.gate):
+                if (issued := issued_wake(orca, parked)) != "absent":
+                    return finish_issued_wake(loop, store, parked, issued)
+                if not ready:
+                    orca.close_terminal(session.terminal)
+                    store.finish_parked_wake(parked, cancelled=True)
+                    return "wake cancelled: the gate round is no longer needed"
+                if (state := gate_round.rebuild(store, state, info.gate)) is None:
+                    return
         if conflict_round(state):
             if (issued := issued_wake(orca, parked)) != "absent":
                 return finish_issued_wake(loop, store, parked, issued)

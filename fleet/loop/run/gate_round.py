@@ -1,33 +1,36 @@
-from pathlib import Path
+import json
 
-from fleet.loop.decide import held_or_nonwork
-from fleet.loop.run.gates import gate_pending, is_gate_round, queued_gate
-from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run import rounds
+from fleet.loop.run.gates import gate_pending, gate_round_notes, is_gate_round, queued_gate
 
 
-def superseded(loop, state):
-    if not is_gate_round(state):
+def ready(loop, state, gate, row):
+    if not gate_pending(gate, row.get("comments") or [], state.head_sha):
         return False
-    repo, issue = state.key
-    row = loop.tracking.fresh_issue(repo, issue)
-    ticket, info = read_ticket(row, loop.machine["tiers"])
-    if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or info.branch != state.branch:
+    queued_run = queued_gate(state).get("run")
+    if queued_run is None:
         return True
-    queued = queued_gate(state)
-    if queued.get("gate", info.gate) != info.gate or not gate_pending(info.gate, row.get("comments") or [], state.head_sha):
-        return True
-    if "run" not in queued:
-        return False
+    repo = state.repository
     workflow = loop.tracking.task_workflow(repo)
-    runs = [run for run in loop.tracking.commit_runs(repo, state.head_sha).values()
-            if run.get("head_sha") == state.head_sha and run.get("head_branch") == state.branch
-            and Path(run.get("path") or "").name == workflow]
-    latest = max(runs, key=lambda run: (run.get("run_number") or 0, run.get("run_attempt") or 0), default=None)
-    return latest is None or [latest["id"], latest.get("run_attempt")] != queued["run"]
+    latest = rounds.latest_run(loop.tracking.commit_runs(repo, state.head_sha).values(), state, workflow)
+    return latest is not None and [latest["id"], latest.get("run_attempt")] == queued_run
 
 
-def release(loop, store, state):
-    if not superseded(loop, state):
-        return False
+def renamed(state, gate):
+    return is_gate_round(state) and queued_gate(state).get("gate", gate) != gate
+
+
+def rebuild(store, state, gate):
+    if not renamed(state, gate):
+        return state
+    record = queued_gate(state) | {"gate": gate}
+    return store.refresh_gate_round(state, gate_round_notes(state, gate), json.dumps(record))
+
+
+def prepare_dispatch(loop, store, state, gate, row):
+    if not is_gate_round(state):
+        return state
+    if ready(loop, state, gate, row):
+        return rebuild(store, state, gate)
     store.settle_landing(state, "landing")
-    return True
+    return None

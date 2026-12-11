@@ -50,6 +50,14 @@ class LandingRounds:
                                  "WHERE repository = ? AND issue = ?",
                                  (previous.head_sha, previous.notes, previous.failure, *previous.key))
 
+    def refresh_gate_round(self, current, notes, failure):
+        with self._transaction(immediate=True):
+            if self.ticket_round(*current.key) != current:
+                return None
+            self._connection.execute("UPDATE tickets SET notes = ?, failure = ? WHERE repository = ? AND issue = ?",
+                                     (notes, failure, *current.key))
+            return self.ticket_round(*current.key)
+
     def open_round_lease(self, current, session, *, managed, base, stage="Coding"):
         with self._transaction(immediate=True):
             sources = {"fix": "review", "landing_retry": "landing", "ci_failed": "ci"}

@@ -311,12 +311,12 @@ def request_key(state, replacing=None):
 
 def start(loop, project, info, seat, action, state, parked=None):
     repo, issue = state.key
-    ticket, current_info = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
+    ticket, current_info = read_ticket(row := loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
     if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or current_info.branch != state.branch:
         return
     with open_project(project.database) as store:
-        if (not store.match_unleased_round(state) or not current_head(store, state)
-                or gate_round.release(loop, store, state)):
+        if (not store.match_unleased_round(state) or not current_head(store, state) or
+                (state := gate_round.prepare_dispatch(loop, store, state, current_info.gate, row)) is None):
             return
         if action.kind == RESUME:
             refs = blockers(state)

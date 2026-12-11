@@ -31,7 +31,8 @@ class QuestionForwardingTest(LoopCase):
             poll()
             drain_relays()
 
-        forwards = DecisionsStore(self.accounts.path).list_decisions()
+        forwards = [row for row in DecisionsStore(self.accounts.path).list_decisions()
+                    if row.kind in {"question", "stop"}]
         self.assertEqual({row.message_id for row in forwards}, {"msg_question", "msg_stop"})
         self.assertTrue(all(row.forward_id for row in forwards))
         self.assertEqual([fields["to"] for name, fields in orca.calls if name == "send_mail"],

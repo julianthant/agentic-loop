@@ -6,7 +6,6 @@ from pathlib import Path
 
 RETIRED = "worker start request was retired; retry the command"
 
-# A lease can change or close before the next admission sees its dispatch.
 LEASE_SEAT_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS prior_lease_seats (
         issue INTEGER NOT NULL, role TEXT NOT NULL, dispatch TEXT NOT NULL, PRIMARY KEY (issue, role, dispatch)

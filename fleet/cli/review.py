@@ -1,5 +1,3 @@
-"""fleet review: the coder starts one reviewer for its green head."""
-
 import os
 import re
 import sys
@@ -215,7 +213,6 @@ def ci_problem(sample, workflows, commit):
         return "tracking has no fresh workflow runs"
     problems = []
     for workflow in workflows:
-        # pr.yml also runs, thinly, on task/* and feasibility/* heads; it clears only the other branch kinds.
         runs = [row for row in sample["data"].values() if row.get("head_sha") == commit
                 and Path(row.get("path") or "").name == workflow
                 and (workflow == workflows[0] or not row.get("head_branch", "").startswith(TASK_BRANCHES))]

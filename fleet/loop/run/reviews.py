@@ -1,5 +1,3 @@
-"""Seat and start the reviewer for a green round head, and retire it once its verdict is recorded."""
-
 from functools import partial
 
 from fleet.accounts.pick import pick_seat

@@ -39,9 +39,9 @@ def main(argv=None):
 
     for verb in (track, watch, ask, test_slot, done, custody, runner):
         verb.add_parser(verbs)
-    from fleet.cli import audit, plan, release, reroute, restart, start, ticket_check
+    from fleet.cli import audit, findings, plan, release, reroute, restart, start, ticket_check
 
-    for verb in (start, restart, reroute, release, plan, audit, ticket_check):
+    for verb in (start, restart, reroute, release, plan, audit, ticket_check, findings):
         verb.add_parser(verbs)
     from fleet.cli import decisions, handoff
 

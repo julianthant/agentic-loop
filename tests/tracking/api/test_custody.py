@@ -46,6 +46,19 @@ class CustodyHTTPTest(TestCase):
             store.open_lease(issue, "coder", repository="team/project", stage="Coding", session=session)
         return owner
 
+    def pin(self, issue, seconds):
+        moment = 1_700_000_000.0
+        real = open_project
+
+        def opened(path, *, clock=None, accounts=None):
+            return real(path, clock=lambda: moment, accounts=accounts)
+
+        self.enterContext(patch("fleet.tracking.api.custody.open_project", opened))
+        with real(self.database) as store, store._transaction():
+            store._connection.execute(
+                "UPDATE custody SET since = ? WHERE resource = 'window' AND issue = ? AND state = 'held'",
+                (moment - seconds, issue))
+
     def request(self, issue=None, action="take", resource="window"):
         data = None if issue is None else json.dumps(
             self.owners[issue] | {"action": action, "resource": resource}).encode()
@@ -122,6 +135,7 @@ class CustodyHTTPTest(TestCase):
         self.assertEqual((listed["resource"], listed["retired"], listed["holder"]["issue"]), ("window", True, 7))
         self.assertEqual(self.request(8, "take")[0], 409)
         self.assertEqual(self.request(7, "release")[0], 200)
+        self.pin(8, 0)
         self.assertEqual(self.request(8, "take"), (200, {
             "granted": True, "holder": 8, "position": 0, "fresh": True,
             "budget": 60, "elapsed": 0, "left": 60, "over": 0}))
@@ -132,24 +146,18 @@ class CustodyHTTPTest(TestCase):
         self.assertEqual(self.request(8, "take")[0], 409)
         self.assertEqual(self.request()[1]["resources"], [])
 
-    def age(self, seconds, issue=7):
-        with open_project(self.database) as store, store._transaction():
-            store._connection.execute(
-                "UPDATE custody SET since = ? WHERE resource = 'window' AND issue = ? AND state = 'held'",
-                (store._clock() - seconds, issue))
-
     def test_take_reports_the_default_and_configured_budget_and_the_clock(self):
         status, body = self.request(7)
         self.assertEqual(status, 200)
         self.assertEqual((body["budget"], body["elapsed"], body["left"], body["over"]), (60, 0, 60, 0))
-        self.age(2 * 60 + 30)
+        self.pin(7, 2 * 60 + 30)
         body = self.request(7)[1]
-        self.assertEqual((body["budget"], body["elapsed"], body["left"], body["over"]), (60, 2, 58, 0))
+        self.assertEqual((body["budget"], body["elapsed"], body["left"], body["over"]), (60, 2.5, 57.5, 0))
         path = self.database.parent.parent / "fleet.toml"
         path.write_text(path.read_text() + "max_minutes = 15\n")
-        self.age(18 * 60 + 30)
+        self.pin(7, 18 * 60 + 30)
         body = self.request(7)[1]
-        self.assertEqual((body["budget"], body["elapsed"], body["left"], body["over"]), (15, 18, 0, 3))
+        self.assertEqual((body["budget"], body["elapsed"], body["left"], body["over"]), (15, 18.5, 0, 3.5))
 
     def raw(self, issue):
         data = json.dumps(self.owners[issue] | {"action": "take", "resource": "window"}).encode()
@@ -161,10 +169,10 @@ class CustodyHTTPTest(TestCase):
     def test_a_repeat_at_thirty_seconds_keeps_a_clock_and_a_partial_minute_past_the_hour_is_over(self):
         body = self.request(7)[1]
         self.assertTrue(body["fresh"])
-        self.age(30)
+        self.pin(7, 30)
         body = self.request(7)[1]
-        self.assertEqual((body["fresh"], body["elapsed"], body["left"], body["over"]), (False, 0, 60, 0))
-        self.age(60 * 60 + 30)
+        self.assertEqual((body["fresh"], body["elapsed"], body["left"], body["over"]), (False, 0.5, 59.5, 0))
+        self.pin(7, 60 * 60 + 30)
         body = self.request(7)[1]
         self.assertFalse(body["fresh"])
         self.assertEqual(body["left"], 0)
@@ -175,10 +183,18 @@ class CustodyHTTPTest(TestCase):
         path.write_text(path.read_text() + "max_minutes = 0.5\n")
         body = self.request(7)[1]
         self.assertEqual((body["fresh"], body["budget"], body["left"]), (True, 0.5, 0.5))
-        self.age(30)
+        self.pin(7, 29)
+        body = self.request(7)[1]
+        self.assertEqual((body["elapsed"], body["left"], body["over"]), (29 / 60, 0.5 - 29 / 60, 0))
+        self.assertNotEqual((body["elapsed"], body["left"]), (0, 0.5))
+        self.pin(7, 30)
         body = self.request(7)[1]
         self.assertFalse(body["fresh"])
-        self.assertEqual((body["budget"], body["left"]), (0.5, 0))
+        self.assertEqual((body["budget"], body["elapsed"], body["left"], body["over"]), (0.5, 0.5, 0, 0))
+        self.pin(7, 119)
+        self.assertEqual(self.request(7)[1]["over"], 119 / 60 - 0.5)
+        self.pin(7, 120)
+        self.assertEqual(self.request(7)[1]["over"], 2 - 0.5)
 
     def test_a_non_finite_budget_is_an_hour_of_standard_json(self):
         path = self.database.parent.parent / "fleet.toml"

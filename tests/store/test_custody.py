@@ -93,20 +93,23 @@ class CustodyStoreTest(TestCase):
         self.take(1)
         self.take(2)
         self.release(1)
+        now = self.store._clock()
+        self.store._clock = lambda: now
         with self.store._transaction():
             self.store._connection.execute(
-                "UPDATE custody SET told = 1 WHERE resource = 'window' AND issue = 2 AND state = 'held'")
+                "UPDATE custody SET told = 1, since = ? WHERE resource = 'window' AND issue = 2 AND state = 'held'",
+                (now,))
         granted = custody.take(self.store, "window", 2, budget=60, **self.owners[2])
         self.assertTrue(granted["fresh"])
         self.assertEqual((granted["elapsed"], granted["left"], granted["over"]), (0, 60, 0))
         with self.store._transaction():
             self.store._connection.execute(
                 "UPDATE custody SET since = ? WHERE resource = 'window' AND issue = 2 AND state = 'held'",
-                (self.store._clock() - 90,))
+                (now - 90,))
         self.restart(2)
         retold = custody.take(self.store, "window", 2, budget=60, **self.owners[2])
         self.assertFalse(retold["fresh"])
-        self.assertEqual((retold["holder"], retold["elapsed"], retold["left"], retold["over"]), (2, 1, 59, 0))
+        self.assertEqual((retold["holder"], retold["elapsed"], retold["left"], retold["over"]), (2, 1.5, 58.5, 0))
 
     def test_project_upgrade_replaces_the_liveness_inferring_transfer(self):
         self.take(1)
@@ -178,3 +181,39 @@ class CustodyStoreTest(TestCase):
         custody.force_release(self.store, "window", 1)
         custody.force_release(self.store, "window", 1)
         self.assertEqual(self.line(), (2, [3]))
+
+    def test_a_previous_order_keeps_the_holder_and_queue_after_opened_is_removed(self):
+        self.assertEqual(
+            [row["name"] for row in self.store._connection.execute("PRAGMA table_info(custody)")],
+            ["seq", "resource", "issue", "dispatch", "state", "since", "told"])
+        database = Path(self.enterContext(TemporaryDirectory())) / "project.sqlite3"
+        with open_project(database) as store:
+            for issue in (1, 2, 3, 4):
+                owner = {"dispatch": f"ctx_{issue}", "terminal": f"pane-{issue}"}
+                session = LeaseSession(**owner, host="mac", account="", route="agent/model/effort", tier="normal")
+                store.open_lease(issue, "coder", repository="team/project", stage="Coding", session=session)
+                custody.take(store, "window", issue, **owner)
+            store._connection.execute("ALTER TABLE custody ADD COLUMN opened INTEGER NOT NULL DEFAULT 0")
+            store._connection.execute("UPDATE custody SET opened = 1 WHERE state = 'held'")
+        with open_project(database) as store:
+            db = store._connection
+            self.assertEqual([row["name"] for row in db.execute("PRAGMA table_info(custody)")],
+                             ["seq", "resource", "issue", "dispatch", "state", "since", "told"])
+            self.assertEqual(list(db.execute("SELECT * FROM custody LIMIT 1").fetchone().keys()),
+                             ["seq", "resource", "issue", "dispatch", "state", "since", "told"])
+            before = {row["issue"]: (row["dispatch"], row["since"], row["told"]) for row in db.execute(
+                "SELECT issue, dispatch, since, told FROM custody WHERE resource = 'window' AND state != 'released'")}
+            with store._transaction(immediate=True):
+                rows = {row["issue"]: row for row in db.execute(
+                    "SELECT * FROM custody WHERE resource = ? AND state != 'released' ORDER BY seq", ("window",))}
+                queued = [issue for issue, row in rows.items() if row["state"] == "queued"]
+                named = [issue for issue in dict.fromkeys((4, 2)) if issue in queued]
+                db.execute("DELETE FROM custody WHERE resource = ? AND state = 'queued'", ("window",))
+                db.executemany(
+                    "INSERT INTO custody (resource, issue, dispatch, state, since, told) VALUES (?, ?, ?, ?, ?, ?)",
+                    [tuple(rows[issue])[1:] for issue in dict.fromkeys(named + queued)])
+            listed = custody.listing(store, "window")
+            self.assertEqual((listed["holder"]["issue"], [row["issue"] for row in listed["queue"]]), (1, [4, 2, 3]))
+            after = {row["issue"]: (row["dispatch"], row["since"], row["told"]) for row in db.execute(
+                "SELECT issue, dispatch, since, told FROM custody WHERE resource = 'window' AND state != 'released'")}
+            self.assertEqual(after, before)

@@ -82,9 +82,9 @@ def remind(loop, project, store, held, budgets, now):
         lease = leases.get((row["issue"], row["dispatch"]))
         if lease is None or lease.session.host not in loop.orcas or lease.session.host in loop._down():
             continue
-        if not custody.warning_open(store, row["resource"], row["issue"], row["since"]):
+        if not custody.warning_open(store, row["seq"]):
             continue
-        loop.jobs.submit((project.repository, "custody-warn", row["resource"], row["issue"], row["since"]),
+        loop.jobs.submit((project.repository, "custody-warn", row["seq"]),
                          partial(_warn, loop, project, row, lease.session))
 
 
@@ -150,16 +150,29 @@ def _mail(loop, project, row, session):
         custody.told(store, row["seq"], issue, session)
 
 
+def nudge(loop):
+    if loop.paused:
+        return
+    now = loop.clock()
+    horizon = loop.next_check_at
+    for project in loop.projects:
+        try:
+            with open_project(project.database, accounts=loop.machine["accounts"]) as store:
+                held, budgets = _budgets(loop, project, store)
+                soon = [row for row in held if row["since"] + budgets[row["resource"]] * 60 <= horizon]
+                remind(loop, project, store, soon, budgets, now)
+        except StoreError as error:
+            loop.log(f"fleet loop: {project.repository}: {error}")
+
+
 def _warn(loop, project, row, session):
     if loop.paused:
         return
-    resource, issue, since = row["resource"], row["issue"], row["since"]
+    resource, issue, seq = row["resource"], row["issue"], row["seq"]
     budget = custody.budget_minutes(_entry(project, resource))
-    now = loop.clock()
-    if now >= since + budget * 60:
-        return
+    deadline = row["since"] + budget * 60
     with open_project(project.database) as store:
-        if not custody.warning_open(store, resource, issue, since):
+        if not custody.warning_open(store, seq):
             return
         current = next((lease for lease in store.list_leases()
                         if lease.issue == issue and lease.role == "coder" and not lease.exited
@@ -167,11 +180,14 @@ def _warn(loop, project, row, session):
                         and lease.session.worker_identity == session.worker_identity), None)
         if current is None or current.session.host not in loop.orcas or current.session.host in loop._down():
             return
-        shown = custody.figures(since, now, budget)
+    now = loop.clock()
+    if now >= deadline:
+        return
+    shown = custody.figures(row["since"], now, budget)
     loop.orcas[session.host].send_mail(
         to=session.terminal, kind="handoff", subject=f"#{issue} {resource} is near its budget",
         body=f"You have held {resource} for {shown['elapsed']:g} minutes of its {shown['budget']:g} minute budget. "
              f"Release it with fleet custody release {resource}, or ask for more time with fleet ask.",
-        request=f"fleet:custody-warn:{project.repository}:{resource}:{issue}:{since}")
+        request=f"fleet:custody-warn:{project.repository}:{seq}")
     with open_project(project.database) as store:
-        custody.mark_warned(store, resource, issue, since)
+        custody.mark_warned(store, seq)

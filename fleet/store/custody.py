@@ -15,7 +15,6 @@ CUSTODY_SCHEMA = (
         state TEXT NOT NULL CHECK (state IN ('held', 'queued', 'released')),
         since REAL NOT NULL,
         told INTEGER NOT NULL,
-        opened INTEGER NOT NULL DEFAULT 0,
         UNIQUE (resource, issue)
     )""",
     "CREATE UNIQUE INDEX IF NOT EXISTS one_custody_holder ON custody (resource) WHERE state = 'held'",
@@ -57,21 +56,43 @@ CUSTODY_SCHEMA = (
     """CREATE TRIGGER IF NOT EXISTS forget_closed_custody_handoff AFTER DELETE ON leases
     WHEN OLD.role = 'coder'
     BEGIN DELETE FROM custody_handoffs WHERE dispatch = OLD.dispatch; END""",
-    """CREATE TABLE IF NOT EXISTS custody_warnings (
-        resource TEXT NOT NULL,
-        issue INTEGER NOT NULL,
-        since REAL NOT NULL,
-        PRIMARY KEY (resource, issue, since)
+    """CREATE TABLE IF NOT EXISTS custody_grants (
+        seq INTEGER PRIMARY KEY
     )""",
+    """CREATE TABLE IF NOT EXISTS custody_warnings (
+        seq INTEGER PRIMARY KEY
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS retire_custody_notice AFTER UPDATE OF state ON custody
+    WHEN OLD.state = 'held' AND NEW.state != 'held'
+    BEGIN
+        DELETE FROM custody_warnings WHERE seq = OLD.seq;
+        DELETE FROM custody_grants WHERE seq = OLD.seq;
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS retire_deleted_custody_notice AFTER DELETE ON custody
+    BEGIN
+        DELETE FROM custody_warnings WHERE seq = OLD.seq;
+        DELETE FROM custody_grants WHERE seq = OLD.seq;
+    END""",
 )
 
 
 def migrate_custody(connection):
     columns = {row["name"] for row in connection.execute("PRAGMA table_info(custody)")}
-    if not columns or "opened" in columns:
+    if "opened" in columns:
+        connection.execute(
+            "INSERT OR IGNORE INTO custody_grants (seq) SELECT seq FROM custody WHERE opened != 0")
+        connection.execute("ALTER TABLE custody DROP COLUMN opened")
+    warning_columns = {row["name"] for row in connection.execute("PRAGMA table_info(custody_warnings)")}
+    if "since" not in warning_columns:
         return
-    connection.execute("ALTER TABLE custody ADD COLUMN opened INTEGER NOT NULL DEFAULT 0")
-    connection.execute("UPDATE custody SET opened = 1 WHERE state = 'held'")
+    connection.execute("ALTER TABLE custody_warnings RENAME TO custody_warnings_v1")
+    connection.execute("CREATE TABLE custody_warnings (seq INTEGER PRIMARY KEY)")
+    connection.execute(
+        """INSERT OR IGNORE INTO custody_warnings (seq)
+           SELECT custody.seq FROM custody_warnings_v1 AS previous
+           JOIN custody ON custody.resource = previous.resource AND custody.issue = previous.issue
+               AND custody.since = previous.since AND custody.state = 'held'""")
+    connection.execute("DROP TABLE custody_warnings_v1")
 
 
 DEFAULT_MINUTES = 60
@@ -84,7 +105,8 @@ class NotHolder(Exception):
 def take(store, resource, issue, *, dispatch, terminal, acquire=True, budget=None):
     with store.owned_lease(issue, "coder", dispatch=dispatch, terminal=terminal):
         db = store._connection
-        row = db.execute("SELECT state, opened FROM custody WHERE resource = ? AND issue = ?",
+        now = store._clock()
+        row = db.execute("SELECT seq, state FROM custody WHERE resource = ? AND issue = ?",
                          (resource, issue)).fetchone()
         state = row["state"] if row else None
         if not acquire and state != "held":
@@ -95,21 +117,25 @@ def take(store, resource, issue, *, dispatch, terminal, acquire=True, budget=Non
             db.execute("DELETE FROM custody WHERE resource = ? AND issue = ?", (resource, issue))
             fresh = not busy
             held = 0 if busy else 1
-            db.execute("INSERT INTO custody (resource, issue, dispatch, state, since, told, opened) "
-                       "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                       (resource, issue, dispatch, "queued" if busy else "held", store._clock(), held, held))
+            cursor = db.execute(
+                "INSERT INTO custody (resource, issue, dispatch, state, since, told) VALUES (?, ?, ?, ?, ?, ?)",
+                (resource, issue, dispatch, "queued" if busy else "held", now, held))
+            if held:
+                db.execute("INSERT INTO custody_grants (seq) VALUES (?)", (cursor.lastrowid,))
         else:
-            fresh = state == "held" and not row["opened"]
-            db.execute("UPDATE custody SET dispatch = ?, told = (state = 'held'), "
-                       "opened = CASE WHEN state = 'held' THEN 1 ELSE opened END "
-                       "WHERE resource = ? AND issue = ?", (dispatch, resource, issue))
+            fresh = state == "held" and db.execute(
+                "SELECT 1 FROM custody_grants WHERE seq = ?", (row["seq"],)).fetchone() is None
+            db.execute("UPDATE custody SET dispatch = ?, told = (state = 'held') WHERE resource = ? AND issue = ?",
+                       (dispatch, resource, issue))
+            if fresh:
+                db.execute("INSERT INTO custody_grants (seq) VALUES (?)", (row["seq"],))
         holder, queue = _line(db, resource)
         waiting = [row["issue"] for row in queue]
         result = {"granted": holder["issue"] == issue, "holder": holder["issue"],
                   "position": waiting.index(issue) + 1 if issue in waiting else 0}
         if result["granted"] and budget is not None and holder is not None and holder["issue"] == issue:
             result["fresh"] = fresh
-            result |= figures(holder["since"], store._clock(), budget)
+            result |= figures(holder["since"], now, budget)
         return result
 
 
@@ -141,7 +167,7 @@ def reorder(store, resource, issues):
         named = [issue for issue in dict.fromkeys(issues) if issue in queued]
         db.execute("DELETE FROM custody WHERE resource = ? AND state = 'queued'", (resource,))
         db.executemany(
-            "INSERT INTO custody (resource, issue, dispatch, state, since, told, opened) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO custody (resource, issue, dispatch, state, since, told) VALUES (?, ?, ?, ?, ?, ?)",
             [tuple(rows[issue])[1:] for issue in dict.fromkeys(named + queued)])
         return listing(store, resource)
 
@@ -176,21 +202,17 @@ def budget_minutes(entry):
 
 
 def figures(since, now, budget):
-    age = max(0.0, now - since)
-    elapsed = int(age // 60)
-    if age >= budget * 60:
-        left = 0
-        shown = elapsed - budget
-        over = shown if shown > 0 else age / 60 - budget
+    elapsed = max(0.0, now - since) / 60
+    if elapsed >= budget:
+        left, over = 0, elapsed - budget
     else:
-        left = budget - elapsed
-        over = 0
+        left, over = budget - elapsed, 0
     return {"budget": budget, "elapsed": elapsed, "left": left, "over": over}
 
 
 def holds(store):
     return [dict(row) for row in store._connection.execute(
-        "SELECT resource, issue, dispatch, since FROM custody WHERE state = 'held' ORDER BY resource")]
+        "SELECT seq, resource, issue, dispatch, since FROM custody WHERE state = 'held' ORDER BY resource")]
 
 
 def listing(store, resource):
@@ -239,25 +261,19 @@ def told(store, seq, issue, session):
             (store._clock(), issue))
 
 
-def warning_open(store, resource, issue, since):
+def warning_open(store, seq):
     db = store._connection
-    held = db.execute(
-        "SELECT 1 FROM custody WHERE resource = ? AND issue = ? AND state = 'held' AND since = ?",
-        (resource, issue, since)).fetchone()
+    held = db.execute("SELECT 1 FROM custody WHERE seq = ? AND state = 'held'", (seq,)).fetchone()
     if held is None:
         return False
-    return db.execute(
-        "SELECT 1 FROM custody_warnings WHERE resource = ? AND issue = ? AND since = ?",
-        (resource, issue, since)).fetchone() is None
+    return db.execute("SELECT 1 FROM custody_warnings WHERE seq = ?", (seq,)).fetchone() is None
 
 
-def mark_warned(store, resource, issue, since):
+def mark_warned(store, seq):
     with store._transaction(immediate=True):
-        if not warning_open(store, resource, issue, since):
+        if not warning_open(store, seq):
             return False
-        store._connection.execute(
-            "INSERT INTO custody_warnings (resource, issue, since) VALUES (?, ?, ?)",
-            (resource, issue, since))
+        store._connection.execute("INSERT INTO custody_warnings (seq) VALUES (?)", (seq,))
         return True
 
 

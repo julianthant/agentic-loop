@@ -60,7 +60,7 @@ class CustodyBudgetCommandTest(TestCase):
         self.root = root
         self.database = root / "roadmap" / "project.sqlite3"
         poller = CustodyPoller()
-        poller.issues = {7: {"number": 7, "state": "open", "type": {"name": "Task"}}}
+        poller.issues = {issue: {"number": issue, "state": "open", "type": {"name": "Task"}} for issue in (7, 8)}
         self.enterContext(patch("fleet.config.machine.config_dir", return_value=root))
         tracking = Tracking({"team/project": Project(self.database)}, poller,
                             accounts_database=root / "accounts.sqlite3")
@@ -83,44 +83,51 @@ class CustodyBudgetCommandTest(TestCase):
             code = main(["custody", "take", "window"])
         return code, output.getvalue(), error.getvalue()
 
-    def age(self, seconds):
-        with open_project(self.database) as store, store._transaction():
+    def pin(self, seconds, issue=7):
+        moment = 1_700_000_000.0
+        real = open_project
+
+        def opened(path, *, clock=None, accounts=None):
+            return real(path, clock=lambda: moment, accounts=accounts)
+
+        self.enterContext(patch("fleet.tracking.api.custody.open_project", opened))
+        with real(self.database) as store, store._transaction():
             store._connection.execute(
-                "UPDATE custody SET since = ? WHERE resource = 'window' AND issue = 7 AND state = 'held'",
-                (store._clock() - seconds,))
+                "UPDATE custody SET since = ? WHERE resource = 'window' AND issue = ? AND state = 'held'",
+                (moment - seconds, issue))
 
     def test_grant_and_repeat_take_show_the_shared_budget_and_the_clock(self):
         code, out, error = self.take()
         self.assertEqual((code, error), (0, ""))
         self.assertIn("60 minutes", out)
-        self.age(2 * 60 + 30)
+        self.pin(2 * 60 + 30)
         code, out, error = self.take()
         self.assertEqual((code, error), (0, ""))
-        self.assertIn("2 minutes elapsed", out)
-        self.assertIn("58 minutes left", out)
+        self.assertIn("2.5 minutes elapsed", out)
+        self.assertIn("57.5 minutes left", out)
         path = self.root / "fleet.toml"
         path.write_text(path.read_text() + "max_minutes = 15\n")
-        self.age(0)
+        self.pin(0)
         code, out, error = self.take()
         self.assertEqual((code, error), (0, ""))
         self.assertIn("15 minutes", out)
-        self.age(18 * 60 + 30)
+        self.pin(18 * 60 + 30)
         code, out, error = self.take()
         self.assertEqual((code, error), (0, ""))
-        self.assertIn("18 minutes elapsed", out)
-        self.assertIn("3 minutes over", out)
+        self.assertIn("18.5 minutes elapsed", out)
+        self.assertIn("3.5 minutes over", out)
 
     def test_a_repeat_before_a_full_minute_prints_the_clock_and_past_the_budget_prints_over(self):
         code, out, error = self.take()
         self.assertEqual((code, error), (0, ""))
         self.assertIn("granted for 60 minutes", out)
-        self.age(30)
+        self.pin(30)
         code, out, error = self.take()
         self.assertEqual((code, error), (0, ""))
         self.assertNotIn("granted for", out)
-        self.assertIn("0 minutes elapsed", out)
-        self.assertIn("60 minutes left", out)
-        self.age(60 * 60 + 30)
+        self.assertIn("0.5 minutes elapsed", out)
+        self.assertIn("59.5 minutes left", out)
+        self.pin(60 * 60 + 30)
         code, out, error = self.take()
         self.assertEqual((code, error), (0, ""))
         self.assertIn("minutes over", out)
@@ -132,12 +139,37 @@ class CustodyBudgetCommandTest(TestCase):
         code, out, error = self.take()
         self.assertEqual((code, error), (0, ""))
         self.assertIn("granted for 0.5 minutes", out)
-        self.age(30)
+        self.pin(29)
+        code, out, error = self.take()
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("minutes elapsed", out)
+        self.assertIn("minutes left", out)
+        self.assertNotIn("0 minutes elapsed", out)
+        self.assertNotIn("0.5 minutes left", out)
+        self.pin(30)
         code, out, error = self.take()
         self.assertEqual((code, error), (0, ""))
         self.assertIn("minutes over", out)
         self.assertNotIn("minutes left", out)
         self.assertNotIn("granted for", out)
+
+    def test_an_aged_promotion_confirms_the_grant_and_shows_the_clock(self):
+        owner = {"dispatch": "ctx_8", "terminal": "pane-8"}
+        session = LeaseSession(**owner, host="mac", account="", route="agent/model/effort", tier="normal")
+        with open_project(self.database) as store:
+            store.open_lease(8, "coder", repository="team/project", stage="Coding", session=session)
+            custody.take(store, "window", 8, **owner)
+            custody.release(store, "window", 7, dispatch="ctx_7", terminal="pane-7")
+        self.pin(20, issue=8)
+        output, error = io.StringIO(), io.StringIO()
+        env = {**self.env, "FLEET_ISSUE": "8", "FLEET_DISPATCH_ID": "ctx_8", "ORCA_TERMINAL_HANDLE": "pane-8"}
+        with patch.dict(os.environ, env, clear=True), redirect_stdout(output), redirect_stderr(error):
+            code = main(["custody", "take", "window"])
+        self.assertEqual((code, error.getvalue()), (0, ""))
+        text = output.getvalue()
+        self.assertIn("granted for 60 minutes", text)
+        self.assertIn("minutes elapsed", text)
+        self.assertNotIn("0 minutes elapsed", text)
 
 
 class CustodyControlTest(ControlsCase):

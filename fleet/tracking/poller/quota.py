@@ -5,7 +5,6 @@ from threading import Lock
 
 DEFAULT_LIMITS = {"rest": 4000, "graphql": 4000}
 RESERVES = {"rest": 1, "graphql": 10}
-CARD_SCAN_DIVISOR = 4
 
 
 class PollUnavailable(RuntimeError):
@@ -28,7 +27,6 @@ class Quota:
         self._counts = {name: Counter() for name in RESERVES}
         self._sources = {name: Counter() for name in RESERVES}
         self._in_flight = dict.fromkeys(RESERVES, 0)
-        self._card_scan_in_flight = 0
         self._remote = {name: (None, None) for name in RESERVES}
         self._retry_at = 0
         self._lock = Lock()
@@ -72,18 +70,11 @@ class Quota:
 
     def request(self, name, source, read):
         reserve = RESERVES[name]
-        card_scan = name == "graphql" and source == "card_scan"
         with self._lock:
             now = self._clock()
             budget = self._budget(name, now)
             if budget["retry_at"] is not None or budget["available"] < reserve:
                 raise PollUnavailable(f"GitHub {name} polling budget reached")
-            if card_scan:
-                spent = self._sources[name][source] + self._card_scan_in_flight
-                if (spent + reserve > self._limits[name] // CARD_SCAN_DIVISOR
-                        or budget["available"] < self._floor + reserve):
-                    raise PollUnavailable("GitHub GraphQL card scan budget reached")
-                self._card_scan_in_flight += reserve
             self._in_flight[name] += reserve
         result = None
         try:
@@ -92,8 +83,6 @@ class Quota:
         finally:
             with self._lock:
                 self._in_flight[name] -= reserve
-                if card_scan:
-                    self._card_scan_in_flight -= reserve
                 now = self._clock()
                 cost = self._record(name, result, now) if result is not None else reserve
                 self._calls[name].append((now, cost, source))

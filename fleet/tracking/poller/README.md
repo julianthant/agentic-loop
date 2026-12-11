@@ -37,6 +37,9 @@ project for conditional validation. Each issue's comment read is limited to ten 
 local card write requests a targeted detail refresh on the next poll, including when the issue's
 REST record stayed the same.
 
-Cards added, edited or removed outside Fleet leave the issue unchanged, so every 30 seconds the poller reads the Project's items (one GraphQL call per 100 cards, at most ten pages) and requests a targeted detail refresh for each issue whose card timestamp changed. The first scan only records a baseline.
-Card scans share up to one quarter of the rolling hourly GraphQL limit across projects. Each scan
-request also leaves the configured GraphQL floor available for issue details and on-demand reads.
+Cards added, edited or removed outside Fleet can leave the issue unchanged. Every 30 seconds
+the card scan conditionally reads the Project Items REST endpoint (up to ten pages of 100 cards).
+The first complete scan records a baseline. Later scans reuse pages that return 304 and request
+a targeted detail refresh for each issue whose card changed. The scan spends zero GraphQL points,
+and Fleet counts its REST 304s as zero points. The credential needs access to the Project Items
+REST endpoint.

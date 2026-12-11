@@ -2,7 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.loop.run import parking
-from fleet.loop.run.gates import gate_pending
+from fleet.loop.run.gates import gate_pending, queued_gate
 from fleet.orca import OrcaError
 from fleet.store import open_project
 from fleet.store.landing import GATE_DONE, GATE_ROUND
@@ -13,7 +13,7 @@ from .test_rounds import BRANCH, run
 
 
 class LandingGateTest(LandingCase):
-    def gated_round(self):
+    def gated_round(self, *, passes=4):
         row = self.tracking.rows[0]
         row["body"] += "\nGate: `copy proof`\n"
         row["comments"] = []
@@ -24,7 +24,7 @@ class LandingGateTest(LandingCase):
         self.runs(run(head, conclusion="success", number=102))
         result = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
         with patch("fleet.github.landing.gh", return_value=result):
-            for _ in range(4):
+            for _ in range(passes):
                 self.check()
         return row, head
 
@@ -212,18 +212,7 @@ class LandingGateTest(LandingCase):
         self.assertIn('"run": [102, 1]', self.ticket().failure)
 
     def test_a_waiting_gate_wake_delivers_the_renamed_brief_on_the_same_head(self):
-        row, head = self.gated_round()
-        [lease] = self.leases()
-        session = lease.session
-        owner = {"issue": 1, **{field: getattr(session, field)
-                                for field in ("dispatch", "terminal", "host", "account", "route", "tier")}}
-        with open_project(self.project.database) as store, store._transaction(immediate=True):
-            store.park_coder(owner, self.clock.now, 1)
-            store.delete_lease(1, "coder")
-            store._connection.execute("UPDATE tickets SET state = 'landing_retry', source = NULL WHERE issue = 1")
-            queued = store.ticket_round(REPO, 1)
-            self.assertTrue(store.begin_parked_wake(queued, store.parked_coder(1), "gate-wake", managed=False))
-            parked = store.parked_coder(1)
+        row, head, session, parked = self.waking_gate()
         row["body"] = row["body"].replace("copy proof", "storage proof")
         self.assertEqual(parking.deliver(self.loop, self.project, parked), "woke after 0 seconds parked")
         [brief] = [call["body"] for method, call in self.orcas[session.host].calls
@@ -335,18 +324,25 @@ class LandingGateTest(LandingCase):
         return [item["reason"] for item in result["decisions"]]
 
     def exhaust_gate(self):
-        row, head = self.unleased_queue()
+        parked = self.make_parkable()
+        row, head = self.gated_round(passes=1)
+        self.assertEqual((self.ticket().state, self.leases()), ("landing_retry", []))
         with open_project(self.project.database) as store, store._transaction(immediate=True):
             store._connection.execute("UPDATE tickets SET ci_rounds = 3 WHERE issue = 1")
         self.assertEqual(self.ticket().ci_rounds, 3)
         started = len(self.coders())
         opened = self.check()
-        self.assertEqual(len(self.coders()), started + 1)
+        self.assertEqual([(lease.session, lease.stage) for lease in self.leases()], [(parked, "Waking")])
+        self.assertEqual(len(self.coders()), started)
         self.assertNotIn("stuck: 3 CI or landing rounds", self.decision_reasons(opened))
-        self.cancel_gate_coder()
-        self.check()
-        self.assertEqual(len(self.coders()), started + 2)
-        self.cancel_gate_coder()
+        with patch.object(self.orcas[parked.host], "send_mail",
+                          side_effect=OrcaError("terminal gone", code="terminal_not_found")):
+            self.check()
+        self.assertEqual((self.ticket().state, self.leases()), ("landing_retry", []))
+        for count in (1, 2):
+            self.check()
+            self.assertEqual(len(self.coders()), started + count)
+            self.cancel_gate_coder()
         capped = self.check()
         self.assertEqual(len(self.coders()), started + 2)
         self.assertIn("stuck: 3 gate rounds", self.decision_reasons(capped))
@@ -370,6 +366,18 @@ class LandingGateTest(LandingCase):
         self.assertEqual(self.ticket().state, "landing_retry")
         self.assertIn("stuck: 3 gate rounds", self.decision_reasons(again))
         self.assertNotIn("stuck: 3 CI or landing rounds", self.decision_reasons(again))
+
+    def test_a_replacement_proof_can_start_after_the_previous_gate_is_exhausted(self):
+        row, head = self.exhaust_gate()
+        coders = len(self.coders())
+        row["body"] = row["body"].replace("copy proof", "storage proof")
+        self.check()
+        self.assertEqual((self.ticket().state, self.leases()), ("landing_retry", []))
+        self.check()
+        self.assertEqual((self.ticket().state, self.ticket().head_sha), ("coding", head))
+        self.assertEqual(len(self.coders()), coders + 1)
+        self.assertIn(f"run the storage proof gate once on head {head}", self.coders()[-1]["brief"])
+        self.assertEqual(queued_gate(self.ticket()), {"gate": "storage proof", "run": [102, 1], "attempts": 1})
 
     def test_an_exhausted_gate_returns_to_landing_when_the_gate_is_removed(self):
         row, _head = self.exhaust_gate()

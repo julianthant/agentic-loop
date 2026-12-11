@@ -12,7 +12,7 @@ from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import round_brief
 from fleet.loop.run.conflicts import conflict_notes, conflict_round
 from fleet.loop.run.custody import GONE
-from fleet.loop.run.gates import is_gate_round, queued_gate
+from fleet.loop.run.gates import gate_round_notes, is_gate_round, queued_gate
 from fleet.loop.run.harness import account_key
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.settlement import fresh_head
@@ -20,7 +20,6 @@ from fleet.orca import OrcaError
 from fleet.orca.failure import TERMINAL_GONE
 from fleet.orca.harness import read_harness
 from fleet.store import open_project
-from fleet.store.landing import GATE_ROUND
 from fleet.store.parked import HANDOFF_TOKENS, seat_while
 from fleet.store.tickets import moved
 
@@ -126,7 +125,7 @@ def admit(loop, project, store, state, parked, request, *, managed):
         loop.accounts, key, account_key(session), session.route, now=now, slot=slot,
         accounts=loop.machine["accounts"], lifetime=LEASE_DEAD_AGE,
         decide=lambda usage, occupied: seat_blocker(usage, session.route, occupied, loop.machine["limits"], now),
-        bind=lambda: store.begin_parked_wake(state, parked, key, managed=managed),
+        bind=partial(bind_round, store, state, partial(store.begin_parked_wake, state, parked, key, managed=managed)),
     )
 
 
@@ -186,7 +185,7 @@ def deliver(loop, project, parked):
                     orca.close_terminal(session.terminal)
                     store.finish_parked_wake(parked, cancelled=True)
                     return "wake cancelled: the gate round is no longer needed"
-                if (state := gate_round.rebuild(store, state, info.gate)) is None:
+                if (state := replace_gate(store, state, info.gate, count=1)) is None:
                     return
         if conflict_round(state):
             if (issued := issued_wake(orca, parked)) != "absent":
@@ -215,14 +214,32 @@ def attempts(state):
     return count if type(count) is int and count >= 0 else 0
 
 
-def note_gate_attempt(store, state):
-    if state.state != "landing_retry" or not str(state.notes).startswith(GATE_ROUND):
-        return state
-    record = dict(queued_gate(state))
-    if "gate" not in record:
-        return state
-    record["attempts"] = attempts(state) + 1
-    return store.refresh_gate_round(state, state.notes, json.dumps(record)) or state
+def bind_round(store, state, bind):
+    record = queued_gate(state) if state.state == "landing_retry" and is_gate_round(state) else {}
+    if not record:
+        return bind()
+    with store._transaction(immediate=True):
+        new_admission = store.match_unleased_round(state)
+        bound = bind()
+        if bound and new_admission:
+            current = store.ticket_round(*state.key)
+            record["attempts"] = attempts(state) + 1
+            store.refresh_gate_round(current, current.notes, json.dumps(record))
+        return bound
+
+
+def replace_gate(store, state, gate, *, count):
+    record = queued_gate(state) | {"gate": gate, "attempts": count}
+    return store.refresh_gate_round(state, gate_round_notes(state, gate), json.dumps(record))
+
+
+def prepare_dispatch(loop, store, state, gate, row):
+    if not gate_round.renamed(state, gate):
+        return gate_round.prepare_dispatch(loop, store, state, gate, row)
+    if gate_round.ready(loop, state, gate, row):
+        return replace_gate(store, state, gate, count=0)
+    store.settle_landing(state, "landing")
+    return None
 
 
 def retry_action(state):
@@ -256,4 +273,4 @@ def revalidate_exhausted_gate(loop, project, state):
     with open_project(project.database) as store:
         if not store.match_unleased_round(state) or not rounds.current_head(store, state):
             return
-        gate_round.prepare_dispatch(loop, store, state, info.gate, row)
+        prepare_dispatch(loop, store, state, info.gate, row)

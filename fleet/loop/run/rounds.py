@@ -5,7 +5,7 @@ from pathlib import Path
 from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
-from fleet.loop.run import actions, gate_round, gates, landing, parking, settlement
+from fleet.loop.run import actions, gates, landing, parking, settlement
 from fleet.loop.run._dependency_wait import blockers, stale_wait
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
@@ -316,7 +316,7 @@ def start(loop, project, info, seat, action, state, parked=None):
         return
     with open_project(project.database) as store:
         if (not store.match_unleased_round(state) or not current_head(store, state) or
-                (state := gate_round.prepare_dispatch(loop, store, state, current_info.gate, row)) is None):
+                (state := parking.prepare_dispatch(loop, store, state, current_info.gate, row)) is None):
             return
         if action.kind == RESUME:
             refs = blockers(state)
@@ -355,8 +355,8 @@ def start(loop, project, info, seat, action, state, parked=None):
                                          tracking_url=None if seat.host == loop.local_host else loop.tracking.url)
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
-            owned = current_head(store, state) and store.open_round_lease(
-                parking.note_gate_attempt(store, state), session, base=base, managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES))
+            owned = current_head(store, state) and parking.bind_round(store, state, partial(
+                store.open_round_lease, state, session, base=base, managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES)))
             if owned and parked is not None:
                 store.forget_parked_coder(parked)
     if not owned:

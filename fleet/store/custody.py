@@ -15,6 +15,7 @@ CUSTODY_SCHEMA = (
         state TEXT NOT NULL CHECK (state IN ('held', 'queued', 'released')),
         since REAL NOT NULL,
         told INTEGER NOT NULL,
+        opened INTEGER NOT NULL DEFAULT 0,
         UNIQUE (resource, issue)
     )""",
     "CREATE UNIQUE INDEX IF NOT EXISTS one_custody_holder ON custody (resource) WHERE state = 'held'",
@@ -65,6 +66,14 @@ CUSTODY_SCHEMA = (
 )
 
 
+def migrate_custody(connection):
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(custody)")}
+    if not columns or "opened" in columns:
+        return
+    connection.execute("ALTER TABLE custody ADD COLUMN opened INTEGER NOT NULL DEFAULT 0")
+    connection.execute("UPDATE custody SET opened = 1 WHERE state = 'held'")
+
+
 DEFAULT_MINUTES = 60
 
 
@@ -75,7 +84,9 @@ class NotHolder(Exception):
 def take(store, resource, issue, *, dispatch, terminal, acquire=True, budget=None):
     with store.owned_lease(issue, "coder", dispatch=dispatch, terminal=terminal):
         db = store._connection
-        state = _state(db, resource, issue)
+        row = db.execute("SELECT state, opened FROM custody WHERE resource = ? AND issue = ?",
+                         (resource, issue)).fetchone()
+        state = row["state"] if row else None
         if not acquire and state != "held":
             raise NotHolder(f"{resource} is no longer configured; issue {issue} cannot acquire it.")
         fresh = False
@@ -83,11 +94,15 @@ def take(store, resource, issue, *, dispatch, terminal, acquire=True, budget=Non
             busy = db.execute("SELECT 1 FROM custody WHERE resource = ? AND state = 'held'", (resource,)).fetchone()
             db.execute("DELETE FROM custody WHERE resource = ? AND issue = ?", (resource, issue))
             fresh = not busy
-            db.execute("INSERT INTO custody (resource, issue, dispatch, state, since, told) VALUES (?, ?, ?, ?, ?, ?)",
-                       (resource, issue, dispatch, "queued" if busy else "held", store._clock(), 0 if busy else 1))
+            held = 0 if busy else 1
+            db.execute("INSERT INTO custody (resource, issue, dispatch, state, since, told, opened) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (resource, issue, dispatch, "queued" if busy else "held", store._clock(), held, held))
         else:
-            db.execute("UPDATE custody SET dispatch = ?, told = (state = 'held') WHERE resource = ? AND issue = ?",
-                       (dispatch, resource, issue))
+            fresh = state == "held" and not row["opened"]
+            db.execute("UPDATE custody SET dispatch = ?, told = (state = 'held'), "
+                       "opened = CASE WHEN state = 'held' THEN 1 ELSE opened END "
+                       "WHERE resource = ? AND issue = ?", (dispatch, resource, issue))
         holder, queue = _line(db, resource)
         waiting = [row["issue"] for row in queue]
         result = {"granted": holder["issue"] == issue, "holder": holder["issue"],
@@ -126,7 +141,7 @@ def reorder(store, resource, issues):
         named = [issue for issue in dict.fromkeys(issues) if issue in queued]
         db.execute("DELETE FROM custody WHERE resource = ? AND state = 'queued'", (resource,))
         db.executemany(
-            "INSERT INTO custody (resource, issue, dispatch, state, since, told) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO custody (resource, issue, dispatch, state, since, told, opened) VALUES (?, ?, ?, ?, ?, ?, ?)",
             [tuple(rows[issue])[1:] for issue in dict.fromkeys(named + queued)])
         return listing(store, resource)
 

@@ -19,7 +19,7 @@ from .authors import (
     valid_route as valid_route,
     write_head_author as write_head_author,
 )
-from .custody import CUSTODY_SCHEMA
+from .custody import CUSTODY_SCHEMA, migrate_custody
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
 from .diagnoses import DIAGNOSES_SCHEMA
 from .events import LEASE_SCHEMA as EVENT_LEASE_SCHEMA, SCHEMA as EVENTS_SCHEMA
@@ -201,6 +201,7 @@ def open_project(path, *, clock=time, accounts=None):
                                   *RELEASES_SCHEMA, *OWNED_SCHEMA, *CUSTODY_SCHEMA,
                                   *DIAGNOSES_SCHEMA):
                     connection.execute(statement)
+                migrate_custody(connection)
                 unconfirmed = connection.execute(
                     """SELECT issue, account, route FROM leases WHERE role = 'coder' AND account != ''
                        AND issue NOT IN (SELECT issue FROM confirmed_coder_routes)""").fetchall()

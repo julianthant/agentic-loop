@@ -89,6 +89,25 @@ class CustodyStoreTest(TestCase):
                 events.confirm_exit(self.database, old, 2)
                 self.assertEqual(self.line(), (1, [2]))
 
+    def test_a_promoted_waiter_is_fresh_after_the_grant_mail_and_a_retold_holder_keeps_the_clock(self):
+        self.take(1)
+        self.take(2)
+        self.release(1)
+        with self.store._transaction():
+            self.store._connection.execute(
+                "UPDATE custody SET told = 1 WHERE resource = 'window' AND issue = 2 AND state = 'held'")
+        granted = custody.take(self.store, "window", 2, budget=60, **self.owners[2])
+        self.assertTrue(granted["fresh"])
+        self.assertEqual((granted["elapsed"], granted["left"], granted["over"]), (0, 60, 0))
+        with self.store._transaction():
+            self.store._connection.execute(
+                "UPDATE custody SET since = ? WHERE resource = 'window' AND issue = 2 AND state = 'held'",
+                (self.store._clock() - 90,))
+        self.restart(2)
+        retold = custody.take(self.store, "window", 2, budget=60, **self.owners[2])
+        self.assertFalse(retold["fresh"])
+        self.assertEqual((retold["holder"], retold["elapsed"], retold["left"], retold["over"]), (2, 1, 59, 0))
+
     def test_project_upgrade_replaces_the_liveness_inferring_transfer(self):
         self.take(1)
         with self.store._connection as db:

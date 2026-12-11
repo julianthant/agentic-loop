@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import type { Milestone, Ref, Round, Row } from './model.ts'
-import { build, harnessText, projectTotals, kindOf, statusOf, tally, trackOf, whoParts } from './roadmap.ts'
+import { isOpen, type Milestone, type Ref, type Round, type Row } from './model.ts'
+import { build, harnessText, projectTotals, kindOf, statusOf, tally, trackOf, waitOf, whoParts } from './roadmap.ts'
 
 const REPO = 'o/p'
 const ref = (number: number, state = 'OPEN', repo = REPO): Ref => ({ number, state, repository: { nameWithOwner: repo } })
@@ -87,22 +87,23 @@ const examples = [
   blockedBy(2523, 'Waiting on: issue:2530. Merge after the ruling.', { waits_on: on(2530), needs_person: true }),
   blockedBy(2554, 'Waiting on: operator (Duo approval)', { needs_person: true }),
 ]
+const waiting = (m: ReturnType<typeof build>) => [...m.by.values()].filter((t) => isOpen(t) && kindOf(t) === 'wait').sort((a, b) => a.number - b.number)
 const queued = T(4, { round: round('coding') })
 const custody = [{ resource: 'test copy', host: null, retired: false, holder: null, queue: [{ issue: 4, since: 1 }] }]
 const idle = build([...examples, T(2530, { leases: [lease('Coding')] }), queued], [M(1, 'A')], REPO, custody)
-assert.deepEqual(idle.waiting.map((t) => t.number), [4, 2446, 2523, 2554])
+assert.deepEqual(waiting(idle).map((t) => t.number), [4, 2446, 2523, 2554])
 assert.deepEqual(idle.now.map((t) => t.number), [2530])
 assert.deepEqual([idle.blocked, idle.overall.blk, idle.overall.wait], [[], 0, 4])
-for (const row of idle.waiting) {
+for (const row of waiting(idle)) {
   assert.equal(kindOf(row), 'wait')
   assert.deepEqual([statusOf(row).label, statusOf(row).blocked], ['Waiting', null])
   assert.ok(!trackOf(row)!.includes('failed') && !trackOf(row)!.includes('active'))
 }
-assert.equal(idle.waiting[0].parked, 'Queued for test copy, #1')
-assert.equal(idle.waiting[1].parked, 'Waiting on: issue:2554')
+assert.equal(waiting(idle)[0].parked, 'Queued for test copy, #1')
+assert.equal(waiting(idle)[1].parked, 'Waiting on: issue:2554')
 
 const parkedIn = (row: Row, others: Row[] = [], projects: Record<string, Row[]> = {}) =>
-  build([row, ...others], [], REPO, [], projects).waiting.map((t) => t.number)
+  waiting(build([row, ...others], [], REPO, [], projects)).map((t) => t.number)
 const dependent = blockedBy(1, 'Waiting on: issue:2', { waits_on: on(2) })
 assert.deepEqual(parkedIn(dependent, [T(2)]), [1])
 assert.deepEqual(parkedIn(dependent, [T(2, { state: 'closed' })]), [])
@@ -195,7 +196,7 @@ assert.deepEqual(tally(busy.now), { total: 3, done: 0, remaining: 3, you: 1, run
 const gateQueue = [{ resource: 'timing-window', host: null, retired: false, holder: { issue: 1, since: 1 }, queue: [{ issue: 8, since: 1 }, { issue: 9, since: 2 }, { issue: 10, since: 3 }] }]
 const gate = (n: number, row: Partial<Row> = {}) => blockedBy(n, 'gate pending: copy proof', {}, row)
 const gated = build([gate(9, { leases: [lease('Coding', 1)] }), gate(11, { leases: [lease('Coding', 1)] }), gate(10), gate(12)], [M(1, 'A')], REPO, gateQueue)
-const byNum = (n: number) => [...gated.waiting, ...gated.blocked, ...gated.now].find((t) => t.number === n)!
+const byNum = (n: number) => gated.by.get(n)!
 assert.equal(kindOf(byNum(9)), 'wait')
 assert.equal(byNum(9).parked, 'Queued for timing-window, #2')
 assert.deepEqual([statusOf(byNum(9)).label, statusOf(byNum(9)).blocked], ['Waiting', null])
@@ -205,6 +206,11 @@ assert.equal(statusOf(byNum(11)).label, 'Blocked')
 assert.equal(kindOf(byNum(12)), 'blk')
 assert.deepEqual(whoParts(lease('Coding', 1), 100000, lease('Coding', 1), byNum(9).parked).items, ['queued for timing-window, #2'])
 assert.equal(whoParts(lease('Coding', 1), 100000, lease('Coding', 1), byNum(9).parked).stale, false)
+for (const [state, text] of [['ci_pending', 'Waiting on task CI'], ['ci_retry', 'Waiting on task CI'], ['ci_green', 'Waiting on review'], ['reviewing', 'Waiting on review'], ['coding', null], ['landing', null]] as const)
+  assert.equal(waitOf(T(1, { round: round(state) })), text, state)
+assert.equal(waitOf(T(1, { round: round('ci_pending'), leases: [lease('Coding')] })), null, 'a lease shows its own route')
+assert.equal(waitOf(T(1, { round: round('ci_pending'), state: 'closed' })), null)
+assert.equal(waitOf(T(1)), null)
 console.log('roadmap ok')
 
 const session = { route: 'claude/claude-sonnet-5-5/medium', account: 'claude-acct-a', host: 'mac' }

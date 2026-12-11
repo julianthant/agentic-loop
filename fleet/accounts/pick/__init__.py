@@ -96,8 +96,6 @@ def pick_seat(
     loads = coder_split(routes, live, now, split)
     load = dict(loads)
     choice = next((option for option in eligible if option[3]), None)
-    if choice is None and tier == "hard":
-        choice = next((option for option in eligible if option[0] == "claude"), eligible[0])
     agent, effective, seat, pace = choice or min(eligible, key=lambda option: load[option[0]])
     return SeatPick(effective, seat, split=loads, fill=f"{agent} {pace}" if pace else None)
 

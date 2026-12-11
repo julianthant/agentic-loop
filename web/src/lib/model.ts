@@ -1,5 +1,5 @@
 import type { RunnerReport } from './health.ts'
-import { mergeEvents, type AccountsState, type CustodyResource, type LoopState, type Run, type SessionEvent, type Status } from './panels.ts'
+import type { AccountsState, CustodyResource, LoopState, Run, Status } from './panels.ts'
 export type Ref = { number: number; state: string; repository?: { nameWithOwner: string } }
 export type Session = { host?: string | null; route?: string | null; account?: string | null }
 export type Harness = {
@@ -20,12 +20,12 @@ export type Row = {
 export type Milestone = { number: number; title: string; open_issues: number; closed_issues: number; tickets?: { open: number; closed: number } }
 export type Store = {
   issues: Record<string, Row[]>; milestones: Record<string, Milestone[]>; runs: Record<string, Run[]>
-  events: Record<string, SessionEvent[]>; custody: Record<string, CustodyResource[]>; runner: Record<string, RunnerReport>
+  custody: Record<string, CustodyResource[]>; runner: Record<string, RunnerReport>
   loop: LoopState | null; accounts: AccountsState | null; status: Status | null
 }
 export type Ticket = { row: Row; stage: string; step: string | null; lease: { role: string; age: number; restarts: number } | null }
 
-export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, events: {}, custody: {}, runner: {}, loop: null, accounts: null, status: null }
+export const emptyStore: Store = { issues: {}, milestones: {}, runs: {}, custody: {}, runner: {}, loop: null, accounts: null, status: null }
 const byNumber = (a: { number: number }, b: { number: number }) => a.number - b.number
 const toList = (data: unknown): Milestone[] => Object.values((data ?? {}) as Record<string, Milestone>).sort(byNumber)
 
@@ -35,10 +35,6 @@ export function apply(store: Store, name: string, repo: string | null, data: unk
   if ((name === 'loop' || name === 'loop_check') && data) return { ...store, loop: data as LoopState }
   if (name === 'accounts' && data) return { ...store, accounts: data as AccountsState }
   if (name === 'runs' && repo && data) return { ...store, runs: { ...store.runs, [repo]: Object.values(data as Record<string, Run>) } }
-  if ((name === 'events' || name === 'event') && repo && data) {
-    const incoming = (Array.isArray(data) ? data : [data]) as SessionEvent[]
-    return { ...store, events: { ...store.events, [repo]: mergeEvents(store.events[repo] ?? [], incoming) } }
-  }
   if (name === 'custody' && repo && data) {
     const resources = (data as { resources?: unknown }).resources
     if (Array.isArray(resources)) return { ...store, custody: { ...store.custody, [repo]: resources as CustodyResource[] } }

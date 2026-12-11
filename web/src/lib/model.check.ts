@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { custodyLines, HOLD_LIMIT, eventLine, mergeEvents, loopMeta, loopNotes, ago, byAgent, thresholds, loopHealth, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
+import { custodyLines, HOLD_LIMIT, loopNotes, ago, byAgent, thresholds, loopHealth, redRuns, resetOf, span, until, type Run, type Usage } from './panels.ts'
 import { apply, emptyStore, remaining, stageOf, ticketOf, type Row } from './model.ts'
 import './roadmap.check.ts'
 import './health.check.ts'
@@ -76,15 +76,6 @@ assert.deepEqual(byAgent([Acct('codex', 'a', true, 20), Acct('claude', 'b', fals
 const loopRes = { checked_at: 100, next_check_at: 160, actions: [], hosts_down: ['wsl'], over_threshold: [{ agent: 'codex', account: 'a1', reason: 'x' }] }
 assert.deepEqual(loopNotes(loopRes), ['Hosts down: wsl'])
 assert.deepEqual(loopNotes({ ...loopRes, hosts_down: [] }), [])
-const ev = (id: number, kind: string, repository = 'team/project') => ({ id, at: id, repository, issue: 9, role: 'coder', kind, route: 'codex / sol', account: null })
-assert.deepEqual(mergeEvents([ev(1, 'started')], [ev(2, 'ended'), ev(1, 'started')]).map((e) => e.id), [2, 1], 'newest first, no repeats')
-assert.deepEqual(mergeEvents([], [ev(3, 'prompt'), ev(4, 'interrupt'), ev(5, 'restarted')]).map((e) => e.id), [5], 'prompts and interrupts never show')
-assert.equal(mergeEvents([], Array.from({ length: 150 }, (_, i) => ev(i + 1, 'started'))).length, 100)
-assert.deepEqual(eventLine(ev(7, 'handed_off'), 'team/project'), { key: 7, at: 7, href: 'https://github.com/team/project/issues/9', label: '#9', kind: 'handed off', detail: 'coder · codex / sol' })
-assert.equal(eventLine(ev(7, 'started', 'other/repo'), 'team/project').label, 'other/repo#9')
-assert.equal(loopMeta({ request_id: 1, pending: false, result: loopRes }, 160), 'Running · checked 60s ago')
-assert.equal(loopMeta({ request_id: 1, pending: false, result: { ...loopRes, paused: true } }, 130), 'Paused · checked 30s ago')
-assert.equal(loopMeta(null, 1), undefined)
 
 const custody = { resources: [
   { resource: 'window', host: 'mac', retired: false, holder: { issue: 1, since: 100 }, queue: [{ issue: 2, since: 150 }, { issue: 9, since: 160 }] },

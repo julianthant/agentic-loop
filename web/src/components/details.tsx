@@ -1,7 +1,7 @@
 import { ArrowUpRight, Check, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { isMerged, isOpen, type Row } from '../lib/model.ts'
-import { KIND_LABEL, STAGES, isFeature, kindOf, newestLease, statusOf, trackOf, whoParts, type FeatureState, type Model } from '../lib/roadmap.ts'
+import { KIND_LABEL, STAGES, isFeature, kindOf, newestLease, statusOf, trackOf, waitOf, whoParts, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Mark, Pop, Section, StatusBadge, cn, rowButton } from './ui.tsx'
 
 const ext = { target: '_blank', rel: 'noopener noreferrer' }
@@ -57,7 +57,7 @@ export function RoundNotes({ status }: { status: ReturnType<typeof statusOf> }) 
 
 export function Who({ row }: { row: Row }) {
   const lease = newestLease(row)
-  if (!lease) return <span className="text-xs text-muted-foreground">No lease</span>
+  if (!lease) return <span className="text-xs text-muted-foreground">{waitOf(row) ?? 'No lease'}</span>
   const w = whoParts(lease, nowSeconds(), row.leases.find((l) => l.role === 'coder'), row.parked)
   return (
     <span className="block min-w-44 text-xs leading-snug" title={w.route}>

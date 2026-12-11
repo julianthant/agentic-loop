@@ -2,7 +2,7 @@ import json
 import re
 from threading import Lock
 
-from fleet.loop.mail.registration import forget, log_waiting, registration
+from fleet.loop.mail.registration import log_waiting, registration
 from fleet.orca import OrcaError
 from fleet.orca.failure import TERMINAL_GONE
 from fleet.store import StoreError, open_project
@@ -219,9 +219,7 @@ def _reconcile(orca, store, clock, view, key):
 
 
 def _send(orca, store, log, decision, clock, key):
-    accounts = AccountsStore(store.path)
-    record = registration(accounts)
-    registered = record.get("terminal")
+    registered = registration(AccountsStore(store.path)).get("terminal")
     terminal = store.forward_target(decision.message_id, registered)
     if registered and terminal and terminal != registered:
         status = orca.mail_receipt(_request(decision, terminal))
@@ -244,14 +242,11 @@ def _send(orca, store, log, decision, clock, key):
                 to=terminal, kind="question", subject=f"Question from {decision.sender}: {decision.subject}",
                 body=decision.body, request=_request(decision, terminal))
         except OrcaError as error:
-            if error.code not in TERMINAL_GONE:
-                raise
-            store.release_forward(decision.message_id, terminal)
-            if record.get("terminal") == terminal:
-                forget(accounts, record)
-        else:
-            store.commit_stop_send(decision.message_id, forward_id, _marker(key), decision.sender, clock())
-            return
+            if error.code in TERMINAL_GONE:
+                store.release_forward(decision.message_id, terminal)
+            raise
+        store.commit_stop_send(decision.message_id, forward_id, _marker(key), decision.sender, clock())
+        return
     log_waiting(store, decision, log)
 
 

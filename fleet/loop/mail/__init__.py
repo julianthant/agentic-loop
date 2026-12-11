@@ -3,7 +3,7 @@ from functools import partial
 from time import time
 from uuid import uuid4
 
-from fleet.loop.mail.registration import forget, log_waiting, registration
+from fleet.loop.mail.registration import log_waiting, registration
 from fleet.loop.mail.settle import settle
 from fleet.loop.mail.stops import HANDED_BACK, adopt_unleased, deliver_stop, handed_back, stop_message, unleased_pending
 from fleet.orca import OrcaError
@@ -288,9 +288,7 @@ def _forward_request(decision, terminal):
 
 
 def _forward(orca, store, log, decision):
-    accounts = AccountsStore(store.path)
-    record = registration(accounts)
-    registered = record.get("terminal")
+    registered = registration(AccountsStore(store.path)).get("terminal")
     terminal = store.forward_target(decision.message_id, registered)
     if registered and terminal and terminal != registered:
         status = orca.mail_receipt(_forward_request(decision, terminal))
@@ -310,14 +308,11 @@ def _forward(orca, store, log, decision):
                 subject=f"{decision.kind.capitalize()} from {decision.sender}: {decision.subject}",
                 body=decision.body, request=_forward_request(decision, terminal))
         except OrcaError as error:
-            if error.code not in TERMINAL_GONE:
-                raise
-            store.release_forward(decision.message_id, terminal)
-            if record.get("terminal") == terminal:
-                forget(accounts, record)
-        else:
-            store.mark_forwarded(decision.message_id, forward_id)
-            return
+            if error.code in TERMINAL_GONE:
+                store.release_forward(decision.message_id, terminal)
+            raise
+        store.mark_forwarded(decision.message_id, forward_id)
+        return
     log_waiting(store, decision, log)
 
 

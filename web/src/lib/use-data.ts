@@ -58,7 +58,6 @@ export function useFeed(): Feed {
           for (const name of ['issues', 'milestones', 'runs']) jobs.push(read(name, `${name}?repo=${q}`, name, repo, true))
           jobs.push(read('custody', `custody?repo=${q}`, 'custody', repo, false))
           jobs.push(runner(repo))
-          jobs.push(read('events', `events?repo=${q}&limit=100`, 'events', repo, false))
         }
         await Promise.all(jobs)
       } catch (e) {
@@ -71,7 +70,7 @@ export function useFeed(): Feed {
     }), 30_000)
     const stopStream = openStream({
       create: () => new EventSource('/api/events') as unknown as Source,
-      names: ['issues', 'milestones', 'card', 'runs', 'loop', 'accounts', 'loop_check', 'status', 'event'],
+      names: ['issues', 'milestones', 'card', 'runs', 'loop', 'accounts', 'loop_check', 'status'],
       onLive: (live) => setFeed((last) => ({ ...last, live })),
       onReset: () => void load(),
       onReopen: () => void load(),

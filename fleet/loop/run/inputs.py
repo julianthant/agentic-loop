@@ -91,7 +91,6 @@ class TrackingClient:
         return rows
 
     def write_card(self, repo, number, field, value):
-        # An operator hold creates a hold operation in addition to setting the field.
         hold = field == "stage" and isinstance(value, str) and value.casefold() == HOLD_STATE.casefold()
         return self._send("POST", "cards", {"repo": repo, "number": number}, {"field": field, "value": value},
                           retry_write=not hold)

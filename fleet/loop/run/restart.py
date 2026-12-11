@@ -5,13 +5,15 @@ from fleet.loop.run.actions import AccountHeld, MANAGED_LEASE_ROUTES, SignInRefu
 from fleet.loop.run.custody import (fence, recover_replacement, replacement_lock, restart_request_key, stop_confirmed,
                                     stop_reserved_worker)
 from fleet.loop.run.harness import account_key, screen_stop
+from fleet.loop.run.inputs import fresh_coder_info
 from fleet.loop.run.questions import cancel_replacement
 from fleet.store import lease_activity, open_project, record_session_base
 from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
 
 
-def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now=time, tracking_url=None,
-            log="restarted", committed=lambda session: None, cleanup_failed=lambda reason: None, require_idle=False):
+def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, tracking, run, machine, now=time,
+            tracking_url=None, log="restarted", committed=lambda session: None, cleanup_failed=lambda reason: None,
+            require_idle=False):
     with replacement_lock(project.database, lease.issue, lease.role):
         if old_orca is not None:
             recover_replacement(old_orca, accounts, project.database, lease)
@@ -25,6 +27,7 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run
             if ((current.harness or {}).get("turn") != (lease.harness or {}).get("turn")
                     or lease_activity(current.harness, now()) != "idle"):
                 return "skipped: worker is live or its exit is unconfirmed"
+        info = fresh_coder_info(tracking, project, info)
         return _restart(orca, old_orca, accounts, project, info, seat, action, lease, run=run, machine=machine,
                         now=now, tracking_url=tracking_url, log=log, committed=committed, cleanup_failed=cleanup_failed)
 

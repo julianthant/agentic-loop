@@ -46,7 +46,10 @@ def is_gate_round(state):
 
 
 def gate_record(gate, run):
-    return json.dumps({"gate": gate, "run": [run["id"], run.get("run_attempt")]})
+    record = {"gate": gate}
+    if run is not None:
+        record["run"] = [run["id"], run.get("run_attempt")]
+    return json.dumps(record)
 
 
 def queued_gate(state):

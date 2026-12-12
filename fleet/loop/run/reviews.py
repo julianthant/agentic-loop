@@ -1,7 +1,7 @@
 from functools import partial
 
 from fleet.accounts.pick import pick_seat
-from fleet.config.machine import orca_account
+from fleet.config.machine import ci_gate, orca_account
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import trusted
 from fleet.loop.run import actions, rounds, settlement
@@ -34,7 +34,8 @@ def author_models(state):
 def pick(loop, info, state, seats, accounts, now):
     free = [account for account in seatable(accounts, loop.machine) if account.key.host == state.host]
     chosen = pick_seat(state.tier, info.kind, "reviewer", loop.machine["tiers"], free, seats, now=now,
-                       limits=loop.machine["limits"], host=state.host, author_models=author_models(state))
+                       limits=loop.machine["limits"], host=state.host, author_models=author_models(state),
+                       review_ui=not ci_gate(loop.machine, state.repository))
     if chosen.route is None:
         return "waiting: " + "; ".join(chosen.wait_reasons)
     return actions.Seat(chosen.account.host, chosen.account.account, chosen.route, state.tier,
@@ -58,8 +59,9 @@ def start(loop, project, info, seat, action, state, dead=None):
         return f"waiting: {START_IN_PROGRESS}"
 
 
-def reviewable(store, state, dead, ticket, info):
-    return (ticket.open and not ticket.open_blockers and info.kind.casefold() != "ui"
+def reviewable(loop, store, state, dead, ticket, info):
+    return (ticket.open and not ticket.open_blockers
+            and (info.kind.casefold() != "ui" or not ci_gate(loop.machine, state.repository))
             and info.branch == state.branch
             and (not held_or_nonwork(ticket) or dead and store.recoverable_hold(state.issue)
                  and not held_or_nonwork(ticket, frozenset({state.issue}))))
@@ -82,7 +84,7 @@ def start_review(loop, project, seat, state, dead, occupant, *, recovering=False
         attempt = store.review_attempt(issue)
         if not recovering and attempt and attempt.phase == "starting":
             return f"waiting: {START_IN_PROGRESS}"
-        if not reviewable(store, state, dead, *ticket):
+        if not reviewable(loop, store, state, dead, *ticket):
             return
         if not (store.match_dead_review(state, dead.session) if dead else store.match_unleased_round(state)):
             return
@@ -131,7 +133,7 @@ def bind_review(loop, project, state, session, dead, request, run, *, recovering
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
             fallback = session.route.split("/")[1] in author_models(state)
             intent = saved_intent(loop.accounts, request)
-            ready = (intent and same_seat(loop, project, state, intent) and reviewable(store, state, dead, *ticket)
+            ready = (intent and same_seat(loop, project, state, intent) and reviewable(loop, store, state, dead, *ticket)
                      and rounds.current_head(store, state)
                      and not (recovering and exited(orca, session.dispatch, session.terminal)))
             owned = ready and (
@@ -232,7 +234,7 @@ def reconcile_attempt(loop, project, issue, occupant):
         fresh = loop.tracking.fresh_issue(project.repository, issue)
         ticket = read_ticket(fresh, loop.machine["tiers"])
         with open_project(project.database) as store:
-            eligible = (not has_verdict(store, state, fresh) and reviewable(store, state, dead, *ticket)
+            eligible = (not has_verdict(store, state, fresh) and reviewable(loop, store, state, dead, *ticket)
                         and rounds.current_head(store, state))
     quiet = dead is None and host in quiet_hosts(loop, loop.clock())
     if eligible and not quiet:

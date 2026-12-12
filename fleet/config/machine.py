@@ -103,15 +103,23 @@ def _warn_retired_test_slots(path):
     logging.getLogger(__name__).warning("Ignoring hosts.wsl.test_slots in %s. WSL runs only the full-suite runner.", path)
 
 
+def ci_gate(machine, repo):
+    return machine.get("repos", {}).get(repo, {}).get("ci_gate", True)
+
+
 def load_machine(environ=os.environ):
     path = config_dir(environ) / "config.toml"
     try:
         config = read_toml(path)
     except FileNotFoundError:
         config = {}
-    for key in ("tiers", "roles", "accounts", "limits", "loop", "hosts", "seats", "split"):
+    for key in ("tiers", "roles", "accounts", "limits", "loop", "hosts", "seats", "split", "repos"):
         if not isinstance(config.get(key, {}), dict):
             raise ConfigError(f"{path}: '{key}' must be a table")
+    repos = config.get("repos", {})
+    for repo, policy in repos.items():
+        if not isinstance(policy, dict) or type(policy.get("ci_gate", True)) is not bool:
+            raise ConfigError(f"{path}: 'repos.{repo}.ci_gate' must be a boolean")
     tiers = {**DEFAULT_TIERS, **config.get("tiers", {})}
     roles = {**DEFAULT_ROLES, **config.get("roles", {})}
     for name, routes in tiers.items():
@@ -219,6 +227,7 @@ def load_machine(environ=os.environ):
             else:
                 del accounts[name]
     return {
+        "repos": repos,
         "tiers": tiers,
         "roles": roles,
         "accounts": accounts,

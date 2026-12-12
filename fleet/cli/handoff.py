@@ -9,6 +9,7 @@ from fleet.accounts.usage import check_accounts
 from fleet.cli import review
 from fleet.cli.lease import _issue_number, _role
 from fleet.cli.start import Refused, Waiting, add_common, find_ticket
+from fleet.config.machine import ci_gate
 from fleet.loop.mail.registration import register
 from fleet.loop.run.actions import AccountHeld, Seat, launch_with_base, saved_seat, seat_full, worktree_head
 from fleet.loop.run.binding import require_run
@@ -137,6 +138,7 @@ def successor_seat(c, lease, kind, excluded_models, *, departing=True):
     free = [account for account in seatable(c.accounts.list_accounts(now=now), c.machine) if account.key.host == c.host]
     tier = lease.session.tier
     seat = pick_seat(tier, kind, lease.role, c.machine["tiers"], free, seats, now=now,
+                     review_ui=not ci_gate(c.machine, lease.repository),
                      limits=c.machine["limits"], author_models=excluded_models, split=c.machine.get("split"))
     if seat.route is None:
         reasons = "; ".join(seat.wait_reasons) or "no route"

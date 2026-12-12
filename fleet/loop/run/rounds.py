@@ -2,6 +2,7 @@ import json
 from functools import partial
 from pathlib import Path
 
+from fleet.config.machine import ci_gate
 from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
@@ -188,12 +189,9 @@ def reset_fix_rounds(loop, project, state):
 def latest_run(runs, state, workflow):
     if not workflow:
         return None
-    return max(
-        (run for run in runs if run.get("head_sha") == state.head_sha and run.get("head_branch") == state.branch
-         and Path(run.get("path") or "").name == workflow),
-        key=lambda run: (run.get("run_number") or 0, run.get("run_attempt") or 0, timestamp(run.get("created_at"))),
-        default=None,
-    )
+    matches = (run for run in runs if run.get("head_sha") == state.head_sha and run.get("head_branch") == state.branch
+               and Path(run.get("path") or "").name == workflow)
+    return max(matches, default=None, key=lambda r: (r.get("run_number") or 0, r.get("run_attempt") or 0, timestamp(r.get("created_at"))))
 
 
 def failure_record(state, base, pulls, **evidence):
@@ -229,6 +227,8 @@ def check_ci(loop, project, state):
         if not parking.owns_round(store, state) and not stop_confirmed(
                 loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal):
             raise OrcaError("waiting for the coder that handed off CI to stop")
+        if not ci_gate(loop.machine, state.repository):
+            return store.ticket_round(*state.key) if store.settle_round_ci(state, "ci_green") else None
     repo, sha = state.repository, state.head_sha
     workflow = loop.tracking.task_workflow(repo)
     run = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)

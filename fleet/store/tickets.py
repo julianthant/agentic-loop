@@ -106,7 +106,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             "SELECT * FROM tickets WHERE repository = ?", (repo,))}
 
     def complete_round(self, repo, issue, *, dispatch, terminal, branch, worktree, pushed=None, blocked=None,
-                       recheck=None, same_head=None):
+                       recheck=None, same_head=None, ci_gate=True):
         with self._transaction(immediate=True):
             previous = self.ticket_round(repo, issue)
             owner = self._connection.execute(
@@ -138,6 +138,8 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             same_tier = previous and previous.tier == owner["tier"]
             landing = previous and previous.source in ("landing", "gate")
             next_state = ("landing_check" if landing else "ci_pending") if pushed else "coding"
+            if next_state == "ci_pending" and not ci_gate:
+                next_state = "ci_green"
             if reuse:
                 next_state = same_head[1]
             elif gate:

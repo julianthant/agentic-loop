@@ -277,6 +277,8 @@ class ReviewAttemptTest(ReviewCase):
 
         def replay(**fields):
             self.assertEqual(fields["operation"], original["operation"])
+            if launches.call_count == 1:
+                raise OrcaError("lost replay response", "runtime_timeout")
             return adapter.start_worker(**fields)
 
         def commands(*args, **options):
@@ -294,14 +296,16 @@ class ReviewAttemptTest(ReviewCase):
         with (patch.object(orca, "start_worker", side_effect=replay) as launches,
               patch.object(adapter, "call", side_effect=commands),
               patch("fleet.orca.adapter.require_codex_wrapper")):
-            self.clock.now += 61
-            self.check()
-            self.assertEqual(self.attempt(), attempt)
-            self.assertEqual(worker_request(self.accounts, attempt.request), original["request"])
+            for count in (1, 2):
+                self.clock.now += 61
+                self.check()
+                self.assertEqual(launches.call_count, count)
+                self.assertEqual(self.attempt(), attempt)
+                self.assertEqual(worker_request(self.accounts, attempt.request), original["request"])
             listing["terminals"].clear()
             self.clock.now += 61
             self.check()
-            self.assertEqual(launches.call_count, 2)
+            self.assertEqual(launches.call_count, 3)
         self.assertIsNone(self.attempt())
         self.assertNotEqual(worker_request(self.accounts, attempt.request), original["request"])
         self.assertEqual(self.leases(), [])

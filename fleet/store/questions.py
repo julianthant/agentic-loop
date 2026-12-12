@@ -10,9 +10,7 @@ QUESTIONS_SCHEMA = (
     "DROP TABLE IF EXISTS answers",
     """CREATE TABLE IF NOT EXISTS questions (
         id TEXT PRIMARY KEY,
-        issue INTEGER NOT NULL,
-        role TEXT NOT NULL,
-        dispatch TEXT NOT NULL,
+        issue INTEGER NOT NULL, role TEXT NOT NULL, dispatch TEXT NOT NULL,
         answer TEXT,
         launch TEXT,
         asked_at REAL NOT NULL
@@ -30,6 +28,14 @@ QUESTIONS_SCHEMA = (
         request TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL
     )""",
     "CREATE TABLE IF NOT EXISTS question_replacements (dispatch TEXT PRIMARY KEY, request TEXT NOT NULL)",
+    """DELETE FROM question_launches WHERE launch IN
+        (SELECT request FROM question_replacements WHERE dispatch NOT IN (SELECT dispatch FROM leases))""",
+    "DELETE FROM question_replacements WHERE dispatch NOT IN (SELECT dispatch FROM leases)",
+    """CREATE TRIGGER IF NOT EXISTS release_question_replacement AFTER DELETE ON leases
+    BEGIN
+        DELETE FROM question_launches WHERE launch IN (SELECT request FROM question_replacements WHERE dispatch = OLD.dispatch);
+        DELETE FROM question_replacements WHERE dispatch = OLD.dispatch;
+    END""",
     """CREATE TABLE IF NOT EXISTS question_seats (
         issue INTEGER NOT NULL, role TEXT NOT NULL, dispatch TEXT NOT NULL, terminal TEXT NOT NULL,
         PRIMARY KEY (issue, role, dispatch)
@@ -38,18 +44,12 @@ QUESTIONS_SCHEMA = (
     WHEN OLD.dispatch != NEW.dispatch
     BEGIN INSERT OR IGNORE INTO question_seats VALUES (OLD.issue, OLD.role, OLD.dispatch, OLD.terminal); END""",
     """CREATE TABLE IF NOT EXISTS release_fences (
-        issue INTEGER NOT NULL,
-        role TEXT NOT NULL,
-        dispatch TEXT NOT NULL,
-        terminal TEXT NOT NULL,
-        pid INTEGER NOT NULL,
+        issue INTEGER NOT NULL, role TEXT NOT NULL, dispatch TEXT NOT NULL, terminal TEXT NOT NULL, pid INTEGER NOT NULL,
         PRIMARY KEY (issue, role)
     )""",
     """CREATE TABLE IF NOT EXISTS question_receipts (id TEXT PRIMARY KEY, terminal TEXT NOT NULL)""",
     """CREATE TRIGGER IF NOT EXISTS cancel_release_fences AFTER DELETE ON leases
-    BEGIN
-        DELETE FROM release_fences WHERE issue = OLD.issue AND role = OLD.role;
-    END""",
+    BEGIN DELETE FROM release_fences WHERE issue = OLD.issue AND role = OLD.role; END""",
     "DROP TRIGGER IF EXISTS cancel_question_holds",
     "DROP TRIGGER IF EXISTS cancel_lease_questions",
     """CREATE TRIGGER IF NOT EXISTS retire_lease_questions AFTER DELETE ON leases BEGIN

@@ -254,8 +254,17 @@ def recover_replacement(orca, accounts, database, lease):
         if request is None:
             return
         issued = worker_request(accounts, request)
-        intent = accounts.check_state(worker_start_key(issued))["result"]
+        key = worker_start_key(issued)
+        intent = accounts.check_state(key)["result"]
         if intent is not None and intent.get("prepare_base") is not True:
+            worker = accounts.reservations(seats.replacement_worker, key)
+            if not worker:
+                return
+            dispatch = worker["dispatch"]
+            if worker["exited_at"] is None and (worker["host"] != old.host or not gone(orca, dispatch, worker)):
+                return
+            if note_worker_refusal(accounts, request, issued, dispatch=dispatch):
+                store.cancel_replacement(request)
             return
         known = accounts.reservations(seats.custody, old.dispatch) | {"terminal": old.terminal}
         if gone(orca, old.dispatch, known) and (intent is None or note_worker_refusal(accounts, request, issued)):

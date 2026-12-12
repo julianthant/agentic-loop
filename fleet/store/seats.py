@@ -133,6 +133,14 @@ def unresolved(connection):
         "WHERE settled_at IS NULL AND dispatch IS NOT NULL")}
 
 
+def replacement_worker(connection, request):
+    row = connection.execute(
+        f"""SELECT dispatch, {', '.join(CUSTODY)}, exited_at FROM seat_reservations
+            LEFT JOIN exited_dispatches USING (dispatch) WHERE request = ? AND dispatch IS NOT NULL""",
+        (request,)).fetchone()
+    return dict(row) if row else None
+
+
 def dispatched(connection, request, dispatch):
     return connection.execute("SELECT 1 FROM seat_reservations WHERE request = ? AND dispatch = ?",
                               (request, dispatch)).fetchone() is not None

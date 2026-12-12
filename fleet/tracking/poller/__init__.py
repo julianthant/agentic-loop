@@ -172,9 +172,9 @@ class Poller:
     def issue_snapshot(self, repository, number):
         return self._projects[repository].snapshot(self._clock(), number)
 
-    def issue(self, repository, number):
+    def issue(self, repository, number, *, caller="issues"):
         project = self._projects[repository]
-        row = project.demand.issue(number)
+        row = project.demand.issue(number, caller=caller)
         return (row, project.details.read(row, project.demand)) if row is not None else None
 
     def lookup_issue(self, repository, field, value):

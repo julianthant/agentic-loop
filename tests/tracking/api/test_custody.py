@@ -15,7 +15,7 @@ EXAMPLE = (Path(__file__).resolve().parents[3] / "docs" / "config" / "fleet.toml
 
 
 class CustodyPoller(FakePoller):
-    def issue(self, repository, number):
+    def issue(self, repository, number, *, caller="issues"):
         return self.issues[number], {"cards": [{"id": f"card-{number}", "stage": {"name": self.stage}}]}
 
 

@@ -142,7 +142,7 @@ class Tracking:
             use_poll = use_poll and caller == "loop" and not sample["error"] and sample["age_seconds"] < INTERVAL
         if not use_poll:
             def fetch():
-                issue = self.poller.issue(repo, number)
+                issue = self.poller.issue(repo, number, caller=caller)
                 if issue is None:
                     return None
                 return (*issue, self.poller.comments(repo, number) if comments and not fresh else None)
@@ -210,7 +210,7 @@ class Tracking:
         if self.card_writer is None:
             raise APIError(503, "Card writer unavailable")
         with self.cards.lock_for(repo, number):
-            card = self.issue(repo, number, comments=False)["data"]["card"]
+            card = self.issue(repo, number, comments=False, caller="card")["data"]["card"]
             if card is None:
                 raise APIError(404, "Issue has no active project card")
             undo = before(card) if before is not None else None
@@ -252,7 +252,7 @@ class Tracking:
         if route == "leases":
             if number is None:
                 return self.leases(repo)
-            return self.issue(repo, number, comments=False)["data"]["leases"]
+            return self.issue(repo, number, comments=False, caller="leases")["data"]["leases"]
         if route == "issues" and number is not None:
             return self.issue(repo, number)
         self.project(repo)

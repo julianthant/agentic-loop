@@ -287,7 +287,7 @@ class QuestionHoldTest(TestCase):
 
     def test_a_fresh_issue_read_is_only_for_one_issue(self):
         sources = self.poller.snapshot("team/project")
-        self.poller.issue = lambda repo, number: (sources["issues"]["data"][7], sources["issue_details"]["data"][7])
+        self.poller.issue = lambda repo, number, *, caller: (sources["issues"]["data"][7], sources["issue_details"]["data"][7])
         self.assertEqual(self.request("/api/issues?repo=team/project&number=7&fresh=1")[0], 200)
         for query in ("number=7&fresh=0", "fresh=1"):
             with self.subTest(query=query):

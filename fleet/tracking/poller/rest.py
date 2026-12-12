@@ -28,14 +28,14 @@ class RepositoryReads:
             project[key] for key in ("staging_branch", "production_branch") if project.get(key)
         ))
 
-    def _page(self, path, *, source, demand=False, allow_missing=False, deadline=UNBOUNDED):
+    def _page(self, path, *, source, demand=False, allow_missing=False, deadline=UNBOUNDED, issue=None):
         pages = self._demand_pages if demand else self._pages
         with self._pages_lock:
             entry = pages.get(path)
             if demand and entry is not None:
                 pages.move_to_end(path)
         tag, cached = entry if entry is not None else (None, None)
-        reply = self._quota.request("rest", source, lambda: self._transport.rest(path, tag, deadline))
+        reply = self._quota.request("rest", source, lambda: self._transport.rest(path, tag, deadline), issue=issue)
         if reply.status == 304 and tag:
             return cached
         missing = allow_missing and reply.status == 404
@@ -76,8 +76,9 @@ class RepositoryReads:
     def issue_history(self):
         return self._rows("issues", source="issue_history", state="all", sort="created", direction="asc")
 
-    def issue(self, number):
-        row = self._page(f"{self._root}/issues/{number}", source="issue_on_demand", demand=True, allow_missing=True)
+    def issue(self, number, *, caller="lookup"):
+        row = self._page(f"{self._root}/issues/{number}", source="issue_on_demand", demand=True,
+                         allow_missing=True, issue=(caller, f"{self._repository}#{number}"))
         if row is None:
             return None
         if not isinstance(row, dict) or row.get("number") != number or not row.get("node_id"):

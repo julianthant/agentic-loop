@@ -38,7 +38,7 @@ class FakePoller:
     def status(self):
         return {"next_poll_at": {"team/project": 103}, "rest": {"available": 10}}
 
-    def issue(self, repository, number):
+    def issue(self, repository, number, *, caller="issues"):
         return None
 
     def comments(self, repository, number):

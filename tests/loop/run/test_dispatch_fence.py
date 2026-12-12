@@ -3,6 +3,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from fleet.cli import main
+from fleet.cli.verdict import deliver
 from fleet.orca.worker_environment import lease_environment, write_environment
 from fleet.store import LeaseNotFound, custody, open_project
 from fleet.tracking.api.leases import apply_lease
@@ -30,6 +31,15 @@ class DispatchFenceTest(LoopCase):
         for command in (custody.take, custody.started, custody.release):
             with self.subTest(command=command), self.assertRaisesRegex(LeaseNotFound, "lease"):
                 command(self.store, "device", 1, **self.owner)
+
+    def test_stale_advisor_snapshot_cannot_publish_a_diagnosis(self):
+        issue = {"leases": [{"role": "advisor", "session": self.owner, "stage": "Advising"}],
+                 "comments": [{"author_association": "OWNER", "body": "Escalation 1: stuck"}]}
+        with (patch.dict(os.environ, {"FLEET_DB": str(self.project.database)}),
+              patch("fleet.cli.verdict.decision_issue", return_value=issue),
+              patch("fleet.cli.verdict.GitHub") as github, self.assertRaises(LeaseNotFound)):
+            deliver(REPO, 1, "DIAGNOSIS", "cause", self.owner, round_no=1)
+        github.assert_not_called()
 
     def test_expired_binding_cannot_be_shown_or_exported(self):
         values = lease_environment(REPO, 1, "coder", self.project.database)

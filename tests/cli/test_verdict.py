@@ -1,5 +1,4 @@
 import tempfile
-import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -83,8 +82,8 @@ class VerdictCommandTest(CommandCase):
         self.assertEqual(self.orca.sent, [("pane-coder", f"REVIEW VERDICT: FIX {SHA} for #14: https://github.test/c/1")])
         self.assertIsNone(self.tracking.lease("reviewer"))
         code, output = self.deliver()
-        self.assertEqual(code, 0, output)
-        self.assertIn("already delivered", output)
+        self.assertEqual(code, 1, output)
+        self.assertIn("lease", output)
         self.assertEqual((len(self.github.posted), len(self.orca.sent)), (1, 1))
 
     @property
@@ -102,7 +101,7 @@ class VerdictCommandTest(CommandCase):
 
     def replace_coder(self, **session):
         with open_project(self.database) as store:
-            [coder] = store.list_leases()
+            [coder] = [row for row in store.list_leases() if row.role == "coder"]
             store.restart_session(coder, replace(coder.session, dispatch="ctx_next", terminal="pane-next", **session))
 
     def relay(self, orcas):
@@ -123,7 +122,10 @@ class VerdictCommandTest(CommandCase):
         return output
 
     def advisor(self):
-        self.tracking.leases.append(lease_row("advisor", REVIEWER | {"tier": "top"}, commit=SHA) | {"stage": "Advising"})
+        advisor = REVIEWER | {"tier": "top"}
+        self.tracking.leases.append(lease_row("advisor", advisor, commit=SHA) | {"stage": "Advising"})
+        with open_project(self.database) as store:
+            store.open_lease(14, "advisor", repository=REPO, stage="Advising", session=LeaseSession(**advisor))
 
     def ask(self, *reasons):
         self.tracking.comments += [comment(f"Escalation {i}: {reason}") for i, reason in enumerate(reasons, 1)]
@@ -337,7 +339,7 @@ class VerdictCommandTest(CommandCase):
             [before] = store.list_leases()
         self.diagnose(RecordingOrca())
         with open_project(self.database) as store:
-            [after] = store.list_leases()
+            [after] = [row for row in store.list_leases() if row.role == "coder"]
         self.assertEqual((after.updated_at, after.prompted_at), (before.updated_at, before.prompted_at))
 
     def test_two_outstanding_requests_keep_their_rounds_even_if_the_older_answer_retries(self):
@@ -360,6 +362,7 @@ class VerdictCommandTest(CommandCase):
 
     def test_a_diagnosis_needs_an_advisor_lease_and_an_escalation(self):
         code, output = self.deliver("DIAGNOSIS", round_no=1)
+        self.assertEqual(code, 1, output)
         self.assertIn("no advisor lease", output)
         self.advisor()
         self.assertEqual(self.deliver("DIAGNOSIS", round_no=1)[0], 1)
@@ -394,7 +397,3 @@ class VerdictCommandTest(CommandCase):
         self.assertIn("reviewer lease", output)
         self.assertEqual((self.github.posted, self.orca.sent), ([], []))
         self.assertIsNotNone(self.tracking.lease("reviewer"))
-
-
-if __name__ == "__main__":
-    unittest.main()

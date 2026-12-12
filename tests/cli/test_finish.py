@@ -328,12 +328,13 @@ class FinishCommandTest(unittest.TestCase):
         tracking, orca = FakeTracking(pull()), FakeOrcaCli(checkout())
 
         def refuse(request, timeout):
-            if "/api/leases" in request.full_url:
+            if "/api/leases" in request.full_url and request.data is not None:
                 raise HTTPError(request.full_url, 409, "Conflict", Message(), io.BytesIO(b'{"error": "not yours"}'))
             return tracking(request, timeout)
         code, _, err = self.finish(refuse, orca)
         self.assertEqual(code, 1)
         self.assertIn("not yours", err)
+        self.assertEqual(tracking.writes, [])
         self.assertEqual(tracking.card["status"], "In Progress")
         self.assertNotIn("orchestration send", orca.verbs())
 

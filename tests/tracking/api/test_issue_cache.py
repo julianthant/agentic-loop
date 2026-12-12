@@ -81,6 +81,62 @@ class IssueCacheTest(TestCase):
                 demand.assert_not_called()
                 self.assertEqual(self.request(self.url_path + "9")[0], 503)
 
+    def test_pending_card_revision_rejects_both_caches_until_recovery(self):
+        repo = "team/project"
+        poller = self.tracking.poller
+        rest = self.github.rest
+
+        def rows(path, etag, deadline=None):
+            if "/issues?" in path:
+                return Response(200, {}, [{"number": 7, "node_id": "issue"}, {"number": 9, "node_id": "old"}])
+            return rest(path, etag, deadline)
+
+        self.github.rest = rows
+        poller.poll(repo)
+        path = self.url_path + "7"
+        self.assertEqual(self.request(path + "&fresh=1")[1]["data"]["card"]["stage"]["name"], "Todo")
+        self.github.stage = "Coding"
+        poller.invalidate_card(repo, 7)
+        self.now += 4
+        with patch.object(self.github, "graphql", return_value=Response(503, {}, {})) as graph:
+            poller.poll(repo)
+            self.assertEqual(graph.call_count, 1)
+            self.assertEqual(self.request(self.url_path + "9")[0], 200)
+            self.assertEqual(graph.call_count, 1)
+            self.assertEqual(self.request(path)[0], 503)
+            self.assertEqual(graph.call_count, 2)
+        self.now += 15
+        poller.poll(repo)
+        with patch.object(self.github, "graphql", return_value=Response(503, {}, {})) as graph:
+            self.assertEqual(self.request(path)[1]["data"]["card"]["stage"]["name"], "Coding")
+            graph.assert_not_called()
+
+    def test_a_late_on_demand_read_cannot_supersede_a_newer_poll(self):
+        path = self.url_path + "7"
+        started, release = Event(), Event()
+        graphql = self.github.graphql
+
+        def blocked(query, variables):
+            if not started.is_set():
+                started.set()
+                if not release.wait(4):
+                    raise TimeoutError("poll did not finish")
+            return graphql(query, variables)
+
+        self.github.graphql = blocked
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            old = pool.submit(self.request, path)
+            try:
+                self.assertTrue(started.wait(1))
+                self.now += 1
+                self.tracking.poller.poll("team/project")
+                self.now += 1
+            finally:
+                release.set()
+            self.assertEqual(old.result(timeout=2)[1]["data"]["body"], "Updated")
+        self.assertEqual(self.request(path)[1]["data"]["body"], "Open issue")
+        self.assertEqual(len(self.github.graph_calls), 2)
+
     def test_concurrent_misses_outside_the_poll_share_one_read(self):
         ready = Event()
         joined = Barrier(4, action=ready.set, timeout=4)

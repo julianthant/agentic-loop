@@ -351,6 +351,25 @@ class BackstopTest(LoopCase):
         self.assertEqual(len(requests), 3)
         self.assertNotIn(requests[-1], first_requests)
 
+    def test_a_new_red_head_keeps_the_after_advice_warning_on_the_first_refresh(self):
+        self.start("hard")
+        self.comment("Escalation 1: tests keep failing")
+        self.comment("Diagnosis: round 1\nTier: top\n\nCause.")
+        self.fix("b", "hard")
+        self.fix("c", "hard")
+        self.assertEqual(self.flags(), ["stuck after advice: 2 rounds"])
+        head = "d" * 40
+        self.tracking.branch_heads["task/a"] = head
+        at = datetime.fromtimestamp(self.clock(), timezone.utc).isoformat()
+        self.tracking.workflow_runs = {1: {"path": ".github/workflows/ci.yml", "head_branch": "task/a",
+                                          "head_sha": head, "created_at": at, "status": "completed",
+                                          "conclusion": "failure"}}
+        self.check()
+        with open_project(self.project.database) as store:
+            state = store.backstop(1, "hard")
+        self.assertEqual(state["head"], head)
+        self.assertEqual(state["flags"]["after-advice"]["reason"], "stuck after advice: 3 rounds")
+
     def test_a_green_branch_head_clears_earlier_red_ci_for_the_hard_backstop(self):
         self.start("hard")
         self.comment("Escalation 1: tests keep failing")

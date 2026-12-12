@@ -2,6 +2,7 @@
 
 import logging
 from contextlib import contextmanager
+from typing import NamedTuple
 from uuid import NAMESPACE_URL, uuid5
 
 from fleet.orca.failure import TERMINAL_GONE, OrcaError
@@ -72,11 +73,33 @@ def worker_terminal(orca, worktree, started):
         raise WorkerTerminalGone(str(error), error.code) from error
 
 
-def verify_terminal(orca, worktree, started):
-    with worker_terminal(orca, worktree, started) as terminal:
-        result = orca.show_terminal(terminal, timeout=5)
-        if (result.get("terminal") or {}).get("connected") is False:
-            raise OrcaError("worker terminal disconnected", "terminal_not_found")
+class Replay(NamedTuple):
+    status: str
+    worker: dict | None = None
+    error: OrcaError | None = None
+
+
+def replay_worker(orca, retire, *, worktree, receipt=None, unissued=False, verification=None, **launch):
+    """Replay an operation or inspect a saved receipt without issuing a start on a quiet host."""
+    if unissued:
+        return Replay("gone" if retire() else "uncertain")
+    try:
+        worker = orca.start_worker(worktree=worktree, **launch) if launch else receipt
+        if not worker:
+            return Replay("uncertain", error=OrcaError("worker start has no confirmed receipt"))
+        # Admission can resolve the worktree during start_worker.
+        verify, path = verification() if verification else (True, worktree)
+        if verify:
+            with worker_terminal(orca, path, worker) as terminal:
+                result = orca.show_terminal(terminal, timeout=5)
+                if (result.get("terminal") or {}).get("connected") is False:
+                    raise OrcaError("worker terminal disconnected", "terminal_not_found")
+        return Replay("live", worker)
+    except WorkerTerminalGone as error:
+        error.refused = retire()
+        return Replay("gone" if error.refused else "uncertain", error=error)
+    except OrcaError as error:
+        return Replay("uncertain", error=error)
 
 
 def listed_host(orca, worktree, handle):

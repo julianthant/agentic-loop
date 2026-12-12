@@ -1,6 +1,6 @@
+from functools import partial
 from pathlib import Path
 from time import time
-from uuid import UUID
 
 from fleet.config.project import ConfigError, load_project
 from fleet.loop.decide import held_or_nonwork
@@ -9,7 +9,7 @@ from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.custody import host_lock
 from fleet.orca.failure import discovery_retry, opened_terminals, settled_worker_start
 from fleet.orca.harness import read_harness
-from fleet.orca.launch import absent, launched, stopped
+from fleet.orca.launch import absent, launched, replay_worker, stopped
 from fleet.orca.profile import claude_account
 from fleet.orca.worker_environment import lease_environment, publish_environment, read_published
 from fleet.store import LeaseSession, StoreError, custody, displaced_workers, events, open_project, seats
@@ -91,32 +91,16 @@ def start_status(orca, request):
     return status
 
 
-def recover_start(orca, issued, saved, worktree, title):
-    agent, model, effort = saved["route"].split("/")
-    if operation := saved.get("operation"):
-        if not worktree:
-            return None
-        return orca.start_worker(worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
-                                 account=saved["orca_account"], run=saved["run"], brief=saved["brief"],
-                                 title=f"{title} · {model}", request=issued, goal_first=True, operation=operation,
-                                 launch_host=saved.get("execution_host"))
-    request = retry_id(issued)
-    status = start_status(orca, request)
-    receipt = status.get("receipt") or {}
-    if agent == "codex" and (receipt.get("state"), receipt.get("turnStart")) == ("outcome_unknown", "unobserved"):
-        retry = start_status(orca, discovery_retry(UUID(request)))
-        if retry.get("state") != "absent":
-            status, receipt = retry, retry.get("receipt") or {}
-    if (status.get("state"), status.get("method")) != ("completed", "orchestration.workerStart"):
-        return None
-    dispatch = receipt.get("dispatchId")
-    terminals = [effect["id"] for effect in receipt.get("effects") or []
-                 if effect.get("kind") == "terminal" and effect.get("role") == "agent" and effect.get("id")]
-    if dispatch and len(terminals) == 1:
-        return {"dispatch": dispatch, "terminal": terminals[0]}
-    if not dispatch and (receipt.get("state") or receipt.get("status")) == "failed" and not opened_terminals(receipt):
-        return {}
-    return None
+def recover_start(orca, accounts, request, issued, saved, worktree, title, *, quiet):
+    retire = partial(note_worker_refusal, accounts, request, issued)
+    if saved.get("operation") and not quiet and worktree:
+        agent, model, effort = saved["route"].split("/")
+        return replay_worker(
+            orca, retire, worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
+            account=saved["orca_account"], run=saved["run"], brief=saved["brief"], title=f"{title} · {model}",
+            request=issued, goal_first=True, operation=saved["operation"], launch_host=saved.get("execution_host"))
+    kind, found = read_record(orca, issued, saved)
+    return replay_worker(orca, retire, worktree=worktree, receipt=found, unissued=kind == "unissued")
 
 
 def conflict_launch(loop, project, state, request):
@@ -128,7 +112,11 @@ def conflict_launch(loop, project, state, request):
     orca = loop.orcas[host]
     kind, found = read_record(orca, issued, saved)
     if kind == "accepted" and saved:
-        return recovered_session(loop, project, state, orca, request, issued, saved, found)
+        result = replay_worker(orca, partial(note_worker_refusal, loop.accounts, request, issued),
+                               worktree=state.worktree, receipt=found)
+        if result.status == "live":
+            return recovered_session(loop, project, state, orca, request, issued, saved, result.worker)
+        return ("clear" if result.status == "gone" else "unresolved"), None
     if kind == "unissued" and saved:
         return "unissued", None
     if saved or kind == "unresolved":

@@ -8,13 +8,13 @@ from fleet.loop.issue import decision_issue
 from fleet.loop.run import actions, rounds, settlement
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import reviewer_brief
-from fleet.loop.run.custody import (exited, note_brief, note_worker_refusal, quiet_hosts, read_record,
+from fleet.loop.run.custody import (exited, note_brief, quiet_hosts,
                                     recover_start, recovered_account, replacement_lock, saved_intent, stop_confirmed,
                                     stop_reserved_worker, worker_request, worker_start_key)
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
-from fleet.orca.launch import WorkerTerminalGone, launched, verify_terminal
+from fleet.orca.launch import launched
 from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseSession, open_project, seats
 from fleet.store.tickets import PUBLISHING
@@ -241,22 +241,14 @@ def reconcile_attempt(loop, project, issue, occupant):
             seat = actions.saved_seat(loop.accounts, request)
             start_review(loop, project, seat, state, dead, occupant, recovering=True)
         return
-    if quiet:
-        kind, recovered = read_record(orca, issued, saved)
-        if kind != "accepted":
-            return
-        try:
-            verify_terminal(orca, state and state.worktree, recovered)
-        except WorkerTerminalGone:
-            recovered = {}
-    else:
-        recovered = recover_start(orca, issued, saved, state and state.worktree, f"#{issue} reviewer")
-    if recovered is None:
+    result = recover_start(orca, loop.accounts, request, issued, saved, state and state.worktree,
+                           f"#{issue} reviewer", quiet=quiet)
+    if result.status == "uncertain":
         return
-    if not recovered:
-        if note_worker_refusal(loop.accounts, request, issued):
-            release(project, issue, request, settled=True)
+    if result.status == "gone":
+        release(project, issue, request, settled=True)
         return
+    recovered = result.worker
     dispatch, terminal = recovered["dispatch"], recovered["terminal"]
     if eligible:
         if leases:

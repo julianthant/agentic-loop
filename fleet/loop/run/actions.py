@@ -22,7 +22,7 @@ from fleet.loop.run.harness import MANAGED_LEASE_ROUTES, account_key, switch_rea
 from fleet.loop.run.inputs import fresh_coder_info
 from fleet.loop.run.questions import cancel_replacement
 from fleet.orca.adapter import OrcaError
-from fleet.orca.launch import WorkerTerminalGone, launch_operation, launched, verify_terminal
+from fleet.orca.launch import launch_operation, launched, replay_worker
 from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED
@@ -248,24 +248,23 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         prior = accounts.check_state(key)["result"]
         accounts.record_check(key, prior | {"execution_host": host, "checked_at": max(time(), prior["checked_at"]) + 1})
 
-    try:
-        started = orca.start_worker(
-            worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
-            account=account, run=run, brief=prompt, title=f"{title} · {model}", request=issued, before_start=reserve,
-            reselect=attempt > 0, goal_first=goal_first, operation=operation,
-            launch_host=(saved or {}).get("execution_host"), note_host=note_host,
-            before_retry=(lambda retry: admit_issue(safe_to_retire=fresh, retry=retry))
-            if before_reserve is not None and prepare is not None else None,
-        )
-        if not fresh or attempt or (occupant and occupant[2] == "reviewer"):
-            verify_terminal(orca, worktree, started)
-    except OrcaError as error:
+    result = replay_worker(
+        orca, partial(note_worker_refusal, accounts, request, issued),
+        verification=lambda: (not fresh or attempt or (occupant and occupant[2] == "reviewer"), worktree),
+        worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
+        account=account, run=run, brief=prompt, title=f"{title} · {model}", request=issued, before_start=reserve,
+        reselect=attempt > 0, goal_first=goal_first, operation=operation,
+        launch_host=(saved or {}).get("execution_host"), note_host=note_host,
+        before_retry=(lambda retry: admit_issue(safe_to_retire=fresh, retry=retry))
+        if before_reserve is not None and prepare is not None else None,
+    )
+    if error := result.error:
         error.fleet_issued = issued
-        gone = isinstance(error, WorkerTerminalGone)
+        gone = result.status == "gone"
         collision = restart and error.code == "request_mismatch"
         if collision:
             error.refused = retire_restart_collision(orca, accounts, request, issued, fresh=fresh)
-        elif gone or error.refused:
+        elif error.refused and not gone:
             error.refused = note_worker_refusal(accounts, request, issued, unissued=not reserved_here)
         if error.refused:
             if not attempt and (gone or collision):
@@ -275,7 +274,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
             accounts.record_sign_in_hold(account_key(seat), at=found[1], until=time() + SIGN_IN_COOLDOWN)
         elif found:
             accounts.record_unreachable(account_key(seat), at=found[1], kind=found[0])
-        raise
+        raise error
+    started = result.worker
     if occupant and Path(occupant[0]).is_file():
         with open_project(occupant[0]) as store:
             store.record_owned(occupant[1], "terminal", seat.host, started["terminal"], started["dispatch"])

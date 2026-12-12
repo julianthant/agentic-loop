@@ -306,7 +306,7 @@ def exited(orca, dispatch, terminal):
     return matches_worker(info, dispatch, terminal) and observed_exit(info)
 
 
-def stop_confirmed(orca, accounts, dispatch, terminal, *, owner="recorded", host=None, handoff=None):
+def stop_confirmed(orca, accounts, dispatch, terminal, *, owner="recorded", host=None, handoff=None, report_refusal=False):
     from fleet.loop.run.blocked import resolve_close, resume_blocked
     from fleet.loop.run.ownership import guarded_close
     known = (accounts.reservations(seats.handoff_worker, *handoff) if handoff else
@@ -329,7 +329,9 @@ def stop_confirmed(orca, accounts, dispatch, terminal, *, owner="recorded", host
                 if error.code not in GONE:
                     raise
             proven = exited(orca, dispatch, terminal)
-    except OrcaError:
+    except OrcaError as error:
+        if report_refusal and error.refused:
+            raise
         return False
     if proven:
         accounts.reservations(seats.record_exit, dispatch, time(), host=host or known.get("host"), terminal=terminal)

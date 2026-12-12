@@ -121,7 +121,8 @@ class Release:
                 with open_project(database) as store:
                     released = store.acknowledge_close(lease, by_hand("released"))
             else:
-                released = release(self.c.orca(lease.session.host), self.c.project, lease, log=by_hand("released"))
+                released = release(self.c.orca(lease.session.host), self.c.project, lease,
+                                   check_store=self.c.accounts, log=by_hand("released"), wake=False)
             if not released and self._current(target) is not None:
                 raise Refused(f"#{self.number}: the {target['role']} session is still open; run fleet release again")
         self._done(target["role"])

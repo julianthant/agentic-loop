@@ -106,7 +106,8 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
         pull = merged_receipt(tracking, repo, row.get("pull_request") or {}, registered)
         if merged(pull):
             try:
-                finish_closed(project, row, pull, tracking, orcas, down(), hosts, log, owned=owned, owned_worktrees=owned_worktrees)
+                finish_closed(project, row, pull, tracking, orcas, down(), hosts, log, check_store=check_store,
+                              owned=owned, owned_worktrees=owned_worktrees)
             except TrackingError as error:
                 log(f"fleet loop: {repo}#{number}: {error}")
                 raise
@@ -132,7 +133,7 @@ def needs_finish(row):
     return card is not None and merged(row.get("pull_request") or {}) and any(finish_card_changes(card))
 
 
-def finish_closed(project, row, pull, tracking, orcas, down, hosts, log, *, owned=False, owned_worktrees=False):
+def finish_closed(project, row, pull, tracking, orcas, down, hosts, log, *, check_store, owned=False, owned_worktrees=False):
     repo, number = project.repository, row["number"]
     if (card := row.get("card")) is not None:
         finish_card(partial(tracking.write_card, repo, number), card)
@@ -141,7 +142,7 @@ def finish_closed(project, row, pull, tracking, orcas, down, hosts, log, *, owne
         hosts.clear()
     if owned and hosts:
         selected = tracking.pulls(repo).get(str(pull["number"]), pull)
-        results = clean_owned(project, number, selected, orcas, down, act=True)
+        results = clean_owned(project, number, selected, orcas, down, act=True, accounts=check_store)
         for message, _ in results:
             log(f"fleet loop: {repo}#{number}: {message}")
         if any(failed for _, failed in results):

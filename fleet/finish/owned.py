@@ -15,7 +15,7 @@ HOSTLESS = {"pr", "remote_branch", "advisor"}
 ORDER = {"terminal": 0, "advisor": 1, "worktree": 2, "local_branch": 3, "remote_branch": 4, "pr": 5}
 
 
-def clean_owned(project, issue, pull, orcas, down, *, act):
+def clean_owned(project, issue, pull, orcas, down, *, act, accounts=None):
     repo = project.repository
     head = pull.get("head") or {}
     branch, sha = head.get("ref"), head.get("sha")
@@ -24,7 +24,7 @@ def clean_owned(project, issue, pull, orcas, down, *, act):
             or branch == project.base_branch
             or (pull.get("base") or {}).get("ref", project.base_branch) != project.base_branch):
         return [("keep owned resources: the merged pull has no matching task head", True)]
-    return remove_rows(project, issue, lambda row: (branch, sha), orcas, down, act=act)
+    return remove_rows(project, issue, lambda row: (branch, sha), orcas, down, act=act, accounts=accounts)
 
 
 def clean_abandoned(project, issue, heads, orcas, down, *, act):
@@ -35,7 +35,7 @@ def clean_abandoned(project, issue, heads, orcas, down, *, act):
     return remove_rows(project, issue, published, orcas, down, act=act, keep={"remote_branch", "pr"})
 
 
-def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset()):
+def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset(), accounts=None):
     with open_project(project.database) as store:
         rows = sorted((row for row in store.owned(issue) if row.kind not in keep),
                       key=lambda resource: ORDER[resource.kind])
@@ -51,7 +51,7 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset()):
                 continue
             try:
                 if act:
-                    remove_one(project, orcas.get(row.host), row, *proof(row))
+                    remove_one(project, orcas.get(row.host), row, *proof(row), accounts=accounts)
                     store.forget_owned(row)
                 results.append((f"{'removed' if act else 'would remove'} {label}", False))
             except (GitHubError, OrcaError, OSError) as error:
@@ -61,11 +61,11 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset()):
         return results
 
 
-def remove_one(project, orca, row, branch, sha):
+def remove_one(project, orca, row, branch, sha, *, accounts):
     from fleet.loop.run.ownership import guarded_close
 
     if row.kind == "terminal":
-        guarded_close(orca, row.identity, dispatch=row.detail, database=project.database, host=row.host)
+        guarded_close(orca, row.identity, dispatch=row.detail, database=project.database, host=row.host, accounts=accounts)
     elif row.kind == "worktree":
         remove_worktree(orca, project.repository, row, branch, sha)
     elif row.kind == "local_branch":

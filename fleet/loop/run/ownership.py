@@ -67,6 +67,12 @@ def resolve_receipt(orca, accounts, worker):
         found = accepted_launch(issued, operation)
     else:
         kind, found = read_record(orca, issued, saved)
+        if kind == "absent" and worker["incumbent"]:
+            database, issue, role = json.loads(worker["slot"])
+            with open_project(database) as store:
+                if any((lease.issue, lease.role, lease.session.dispatch) == (issue, role, worker["incumbent"])
+                       for lease in store.list_leases()):
+                    return worker
         if kind != "accepted":
             return None
     if not found or not all(isinstance(found[field], str) and found[field].strip()
@@ -177,6 +183,8 @@ def retire_orphan(orca, accounts, configured, key, *, predecessor=False, misrout
         worker = resolve_receipt(orca, accounts, worker)
         if not worker:
             accounts.reservations(seats.flag_replacement, key, "unresolved launch dispatch")
+            return
+        if not worker["dispatch"]:
             return
     dispatch, terminal, host = worker["dispatch"], worker["terminal"], worker["host"]
     try:

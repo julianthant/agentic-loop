@@ -201,7 +201,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         try:
             prior, held = accounts.admit(
                 key, record, account_key(seat), seat.route, now=now, base=request, issued=issued, slot=occupant,
-                replacement=request if incumbent else None,
+                replacement=request if incumbent else None, incumbent=incumbent if restart else None,
                 occupancy=partial(read_seat_occupancy, occupant, now, machine["accounts"], LEASE_DEAD_AGE),
                 decide=lambda usage, occupied: seat_blocker(usage, seat.route, occupied, machine["limits"], now),
             )

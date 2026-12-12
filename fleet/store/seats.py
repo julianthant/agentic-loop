@@ -55,12 +55,12 @@ def create(connection):
     connection.execute("CREATE TABLE IF NOT EXISTS served_projects (database TEXT PRIMARY KEY)")
     connection.execute("CREATE TABLE IF NOT EXISTS exited_dispatches (dispatch TEXT PRIMARY KEY, exited_at REAL NOT NULL)")
     columns = {row[1] for row in connection.execute("PRAGMA table_info(seat_reservations)")}
-    for column in (*CUSTODY, "replacement", "uncertain"):
+    for column in (*CUSTODY, "replacement", "uncertain", "incumbent"):
         if column not in columns:
             connection.execute(f"ALTER TABLE seat_reservations ADD COLUMN {column} TEXT")
 
 
-def admit(connection, request, key, route, usage, *, occupancy, decide, now, slot=None, replacement=None):
+def admit(connection, request, key, route, usage, *, occupancy, decide, now, slot=None, replacement=None, incumbent=None):
     create(connection)
     databases = served(connection)
     if not databases:
@@ -81,9 +81,9 @@ def admit(connection, request, key, route, usage, *, occupancy, decide, now, slo
     reason = "account has no usage reading" if usage is None else decide(usage, live + held)
     if not reason:
         connection.execute(
-            "INSERT INTO seat_reservations (request, agent, account, route, slot, reserved_at, replacement, host) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (request, key.agent, key.account, route, json.dumps(slot), now, replacement, key.host if replacement else None))
+            "INSERT INTO seat_reservations (request, agent, account, route, slot, reserved_at, replacement, host, incumbent) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (request, key.agent, key.account, route, json.dumps(slot), now, replacement, key.host if replacement else None, incumbent))
     return reason
 
 
@@ -232,7 +232,7 @@ def predecessor(connection, database, lease, request, now):
 
 def replacements(connection, key=None):
     return [dict(row) for row in connection.execute("""
-        SELECT request, replacement, slot, host, terminal, dispatch, exited_at, worktree, pane, execution_host, uncertain
+        SELECT request, replacement, slot, host, terminal, dispatch, exited_at, worktree, pane, execution_host, uncertain, incumbent
         FROM seat_reservations LEFT JOIN exited_dispatches USING (dispatch)
         WHERE replacement IS NOT NULL AND (dispatch IS NOT NULL OR settled_at IS NULL)
         AND (? IS NULL OR request = ?)""", (key, key))]

@@ -284,3 +284,17 @@ class OperatorCustodyTest(ControlsCase):
                 self.assertEqual(self.fleet("custody", "take", "window", "--operator", "--reason", "x")[0], 1)
         with open_project(self.database) as store:
             self.assertIsNone(custody.listing(store, "window")["holder"])
+
+    def test_operator_waits_for_a_live_coder_and_confirms_promotion(self):
+        session = LeaseSession(dispatch="ctx_7", terminal="pane", host="mac", account="",
+                               route="agent/model/effort", tier="normal")
+        with open_project(self.database) as store:
+            store.open_lease(7, "coder", repository=REPO, stage="Coding", session=session)
+            custody.take(store, "window", 7, dispatch="ctx_7", terminal="pane")
+        command = ("custody", "take", "window", "--operator", "--reason", "profile")
+        code, _, error = self.fleet(*command)
+        self.assertEqual(code, 75)
+        self.assertIn(f"{REPO}#7", error)
+        self.assertIn("number 1", error)
+        self.assertEqual(self.fleet("custody", "release", "window", "--issue", "7")[0], 0)
+        self.assertEqual(self.fleet(*command)[0], 0)

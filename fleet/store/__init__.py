@@ -20,6 +20,7 @@ from .authors import (
     write_head_author as write_head_author,
 )
 from .custody import CUSTODY_SCHEMA, migrate_custody
+from .database import connect
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
 from .diagnoses import DIAGNOSES_SCHEMA
 from .events import LEASE_SCHEMA as EVENT_LEASE_SCHEMA, SCHEMA as EVENTS_SCHEMA
@@ -166,20 +167,62 @@ def served_seats(databases, configured):
         if not Path(database).is_file():
             raise StoreError("a served project's lease database is unavailable")
         try:
-            with open_project(database, accounts=configured) as store:
-                leases = store.list_leases()
-            origins, moved = displaced(database)
+            leases, origins, moved = _seat_snapshot(database, configured)
         except (StoreError, sqlite3.Error) as error:
             raise StoreError("a served project's lease database is unreadable") from error
         yield database, leases, origins, moved
 
 
+def _seat_snapshot(database, configured):
+    with closing(connect(database, read_only=True)) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute("BEGIN")
+        if (connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+                and connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"):
+            try:
+                project = ProjectStore(connection, time, accounts=configured)
+                return project.list_leases(), *displaced(connection)
+            except sqlite3.OperationalError as error:
+                if not str(error).startswith(("no such table:", "no such column:")):
+                    raise
+    with open_project(database, accounts=configured) as project:
+        return project.list_leases(), *displaced(project._connection)
+
+
+_initialized = {}
+
+
+def _project_file(path):
+    try:
+        info = Path(path).stat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+def _ready(connection, identity):
+    if identity is None or identity not in _initialized:
+        return False
+    if connection.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        return False
+    if connection.execute("PRAGMA schema_version").fetchone()[0] != _initialized[identity]:
+        return False
+    return connection.execute(
+        """SELECT 1 FROM leases WHERE role = 'coder' AND account != ''
+           AND issue NOT IN (SELECT issue FROM confirmed_coder_routes) LIMIT 1"""
+    ).fetchone() is None
+
+
 @contextmanager
 def open_project(path, *, clock=time, accounts=None):
     try:
-        with closing(sqlite3.connect(path)) as connection:
+        with closing(connect(path)) as connection:
             connection.row_factory = sqlite3.Row
             store = ProjectStore(connection, clock, accounts=accounts)
+            identity = _project_file(path)
+            if _ready(connection, identity):
+                yield store
+                return
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
@@ -226,6 +269,9 @@ def open_project(path, *, clock=time, accounts=None):
                     connection.execute("ALTER TABLE leases ADD COLUMN same_model_fallback INTEGER NOT NULL DEFAULT 0")
                 if version < SCHEMA_VERSION:
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                schema = connection.execute("PRAGMA schema_version").fetchone()[0]
+            if identity is not None:
+                _initialized[identity] = schema
             yield store
     except sqlite3.Error as error:
         raise StoreError(f"Project database error: {error}") from error

@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 
 from . import seats
 from .accounts import AccountsStoreError
+from .database import connect
 from .columns import known
 
 
@@ -27,7 +28,7 @@ class DecisionsStore:
     @contextmanager
     def _connect(self, *, write=True):
         try:
-            with closing(sqlite3.connect(self.path)) as connection, connection:
+            with closing(connect(self.path)) as connection, connection:
                 connection.row_factory = sqlite3.Row
                 if write:
                     connection.execute("BEGIN IMMEDIATE")

@@ -60,13 +60,20 @@ def unguarded_orca(path, tree):
                 ("agent", "launch"), ("agent", "retry-launch"),
                 *((kind, verb) for kind in ("terminal", "pane") for verb in ("close", "kill"))}
 
+    guarded_starts = set()
+
     def visit(node, function=None):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             function = node.name
         if function not in allowed.get(path.as_posix(), ()):
             if isinstance(node, ast.Attribute) and node.attr in methods:
                 return True
-            if isinstance(node, ast.Attribute) and node.attr == "start_worker":
+            if (path.as_posix() == "fleet/orca/launch.py" and function == "replay_worker"
+                    and isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "guarded_close"
+                    and any(k.arg == "action" and isinstance(k.value, ast.Constant) and k.value.value == "start"
+                            for k in node.keywords)):
+                guarded_starts.update(k.value for k in node.keywords if k.arg == "start")
+            if isinstance(node, ast.Attribute) and node.attr == "start_worker" and node not in guarded_starts:
                 if not isinstance(node.value, ast.Name) or node.value.id != "actions":
                     return True
             if isinstance(node, ast.Compare):

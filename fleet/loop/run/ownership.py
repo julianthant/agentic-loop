@@ -277,8 +277,6 @@ def action_guard(accounts, key, dispatch, terminal, host, owner, database, actio
             database = str(Path(database).resolve())
             databases.add(database)
         with ExitStack() as locks:
-            if not databases:
-                locks.enter_context(cleanup_lock(accounts.path, dispatch, host, terminal))
             for path in sorted(databases):
                 if not Path(path).is_file():
                     raise OrcaError(seats.BLOCKED_SCAN)
@@ -299,13 +297,13 @@ def action_guard(accounts, key, dispatch, terminal, host, owner, database, actio
 
 
 def guarded_close(orca, terminal=None, *, dispatch=None, action="terminal", accounts=None, host=None,
-                  owner=None, database=None, command=None, timeout=None, launch=None, operation=None):
+                  owner=None, database=None, command=None, timeout=None, launch=None, operation=None, start=None):
     if action == "start":
         request = launch["request"]
         with host_lock(f"launch-{retry_id(request)}"):
             token = _launch.set((accounts, worker_start_key(request)))
             try:
-                return orca.start_worker(**launch)
+                return start(**launch)
             finally:
                 _launch.reset(token)
     active, key = _launch.get()

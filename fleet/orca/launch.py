@@ -127,7 +127,7 @@ def replay_worker(orca, retire, *, worktree, receipt=None, unissued=False, verif
     if unissued:
         return Replay("gone" if retire() else "uncertain")
     try:
-        worker = guarded_close(orca, action="start", accounts=accounts,
+        worker = guarded_close(orca, action="start", accounts=accounts, start=orca.start_worker,
                                launch=dict(worktree=worktree, **launch)) if launch else receipt
         if not worker:
             return Replay("uncertain", error=OrcaError("worker start has no confirmed receipt", "pane_unconfirmed"))

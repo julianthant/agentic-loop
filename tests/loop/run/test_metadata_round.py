@@ -37,10 +37,10 @@ class MetadataRoundTest(MetadataCase):
         original = self.pr["body"]
         self.pr["body"] = "Concurrent edit."
         self.refused(head, owner)
-        self.pr["body"] = original
         self.required.append(check("checks"))
         self.refused(head, owner)
         self.required.pop()
+        self.pr["body"] = original
         self.push(head, owner=owner)
         self.assert_waiting("landing")
         self.assertEqual(self.patches(), [{"title": "Updated task", "body": "Closes #1\n\nDocs impact explained."}])
@@ -212,3 +212,17 @@ class MetadataRoundTest(MetadataCase):
         self.check()
         self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
         self.assertEqual(self.patches(), [{"title": "Updated task", "body": "Closes #1\n\nCorrection."}])
+
+    def test_late_required_failure_preserves_correction_and_routes_ordinary_recovery(self):
+        head, owner = self.failed_metadata()
+        self.required.append(check("checks"))
+        self.body.write_text("Title: Updated task\n\nCorrection.\n", encoding="utf-8")
+        self.push(head, owner=owner)
+        self.polls(6)
+        self.assertEqual(self.patches(), [{"title": "Updated task", "body": "Closes #1\n\nCorrection."}])
+        self.assertEqual((self.remote_sha(), self.ticket().ci_rounds, self.merges()), (head, 2, []))
+        first, recovery = self.coders()
+        self.assertIn("do not commit or push", first["brief"])
+        self.assertIn("Required checks failed", recovery["brief"])
+        self.assertIn("checks https://github.test/", recovery["brief"])
+        self.assertNotIn("do not commit or push", recovery["brief"])

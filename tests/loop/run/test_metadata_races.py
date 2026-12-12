@@ -1,3 +1,6 @@
+from unittest.mock import patch
+
+from .support import row
 from .test_metadata_recheck import REWRITTEN_AT, check, landing
 from .test_metadata_round import CorrectionCase
 
@@ -40,7 +43,35 @@ class MetadataRaceTest(CorrectionCase):
             self.pr["userContentEdits"] = None
             return result
 
-        from unittest.mock import patch
         with patch("fleet.github.client.GitHub.rest", side_effect=without_history):
             self.assertEqual(self.invoke("--prepare-metadata", owner=owner)[0], 1)
         self.assertEqual(self.owner(), owner)
+
+    def resume(self, owner):
+        before = self.ticket()
+        code, output = self.invoke("--blocked", "Waiting on: issue:2", owner=owner)
+        self.assertEqual(code, 0, output)
+        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.polls(4)
+        resumed = self.ticket()
+        self.assertEqual((resumed.source, resumed.head_sha, resumed.failure, resumed.notes),
+                         ("landing", before.head_sha, before.failure, before.notes))
+        self.assertIn("--prepare-metadata", self.coders()[-1]["brief"])
+        self.assertIn(before.notes, self.coders()[-1]["brief"])
+        return self.owner()
+
+    def test_dependency_resume_still_requires_preparation(self):
+        _, owner = self.failed_metadata()
+        resumed = self.resume(owner)
+        code, output = self.invoke("--pushed", self.empty_commit(), owner=resumed)
+        self.assertEqual(code, 1, output)
+        self.assertIn("--prepare-metadata", output)
+
+    def test_dependency_resume_keeps_confirmed_preparation(self):
+        _, owner = self.failed_metadata()
+        self.body.write_text("Title: Task\n\nCorrection.")
+        self.prepare(owner)
+        resumed = self.resume(owner)
+        head = self.empty_commit()
+        self.push(head, owner=resumed)
+        self.assertEqual((len(self.patches()), self.ticket().state), (1, "landing_check"))

@@ -1,0 +1,117 @@
+from dataclasses import replace
+from unittest.mock import patch
+
+from fleet.loop.decide import Action
+from fleet.loop.run import actions
+from fleet.loop.run.custody import reconcile
+from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.restart import restart
+from fleet.orca.worker_environment import lease_environment, publish_environment
+from fleet.store import open_project, seats
+
+from .support import MACHINE, REPO, ROUTE, LoopCase, row
+from .test_custody import EXITED, LIVE
+
+
+class LaunchOwnershipTest(LoopCase):
+    def setUp(self):
+        super().setUp()
+        self.tracking.rows = [row(status="In Progress")]
+        self.open_lease(age=10)
+        [self.owner] = self.leases()
+        self.orca = self.orcas["mac"]
+        self.db = self.project.database
+        self.seat = actions.Seat("mac", "acct-mac", ROUTE, "normal")
+        self.values = lease_environment(REPO, 1, "coder", self.db)
+
+    def revoke(self, session, *, reclaim=False):
+        with open_project(self.db) as other:
+            self.assertTrue(other.delete_lease(1, "coder", session=session))
+            if reclaim:
+                other.open_lease(1, "coder", repository=REPO, stage="Coding",
+                                 session=replace(session, dispatch="ctx_new", terminal="term_new"))
+
+    def launch(self):
+        with open_project(self.db) as store:
+            store.freeze_brief(self.owner, "replace")
+        return actions.launch_worker(
+            self.orca, self.accounts, MACHINE, self.seat, run="run_fleet", worktree="/w", brief="frozen",
+            title="coder", request="replace", occupant=(str(self.db), 1, "coder"), environment=self.values,
+            frozen_dispatch=self.owner.session.dispatch, restart=True)
+
+    def assert_cleaned(self, session):
+        self.assertEqual(self.accounts.read_worker_environment(session.terminal)["values"]["FLEET_DISPATCH_ID"],
+                         session.dispatch)
+        self.orca.harness[session.dispatch] = LIVE
+        stop = self.orca.stop_worker
+
+        def confirm(dispatch, **kwargs):
+            stop(dispatch, **kwargs)
+            self.orca.harness[dispatch] = EXITED
+
+        with patch.object(self.orca, "stop_worker", confirm):
+            self.check()
+            self.check()
+        self.assertEqual(self.orca.workers[0]["state"], "stopped")
+        self.assertIsNone(self.accounts.read_worker_environment(session.terminal))
+        self.assertEqual([fields["dispatch"] for name, fields in self.orca.calls
+                          if name == "stop_worker" and fields["dispatch"] == session.dispatch], [session.dispatch])
+
+    def test_deleted_at_reservation_even_if_an_older_launcher_continues(self):
+        admit = self.accounts.admit
+
+        def reserve(*args, **kwargs):
+            result = admit(*args, **kwargs)
+            self.revoke(self.owner.session)
+            return result
+
+        with patch.object(self.accounts, "admit", reserve), patch.object(actions, "verify_replacement"):
+            session = self.launch()
+        self.assert_cleaned(session)
+
+    def test_reclaimed_during_submission_by_a_connection_without_the_submission_guard(self):
+        start = self.orca.start_worker
+
+        def submit(**kwargs):
+            kwargs.pop("before_start")()
+            with patch("fleet.store.guard_submissions"):
+                self.revoke(self.owner.session, reclaim=True)
+            return start(**kwargs)
+
+        with patch.object(self.orca, "start_worker", submit):
+            session = self.launch()
+        self.assert_cleaned(session)
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_new")
+
+    def test_deleted_between_receipt_and_publication(self):
+        def publish(*args, **kwargs):
+            self.revoke(self.owner.session)
+            publish_environment(*args, **kwargs)
+
+        with patch.object(actions, "publish_environment", publish):
+            session = self.launch()
+        self.assert_cleaned(session)
+
+    def test_transferred_worker_is_still_found_after_seat_settlement(self):
+        _, info = read_ticket(self.tracking.rows[0], MACHINE["tiers"])
+
+        def committed(session):
+            self.accounts.reservations(seats.settle, actions.worker_start_key(next(iter(self.orca.starts))), 1)
+            self.revoke(session, reclaim=True)
+
+        session = restart(self.orca, self.orca, self.accounts, self.project, info, self.seat,
+                          Action("restart", 1, "coder", 1, "normal"), self.owner, tracking=self.tracking,
+                          run="run_fleet", machine=MACHINE, committed=committed)
+        self.assertNotIn(session.dispatch, self.accounts.reservations(seats.unresolved))
+        self.assert_cleaned(session)
+
+    def test_custody_then_lease_protect_the_worker_and_its_environment(self):
+        session = self.launch()
+        self.orca.harness[session.dispatch] = LIVE
+        for leased in (False, True):
+            if leased:
+                with open_project(self.db) as store:
+                    self.assertTrue(store.restart_session(self.owner, session, request="replace"))
+            reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+            self.assertEqual(self.orca.workers[0]["state"], "ready")
+            self.assertIsNotNone(self.accounts.read_worker_environment(session.terminal))

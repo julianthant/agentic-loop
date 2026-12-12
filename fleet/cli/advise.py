@@ -122,12 +122,6 @@ def advise(args, owner):
     if closing:
         release(Orca(timeout=10), old, args.db, where)
         old = None
-    elif old and not (pending and pending.get("session")):
-        stop_advisor(Orca(timeout=10), old["session"]["dispatch"], old["session"]["terminal"],
-                     owner=(args.db, number, "advisor"))
-        if not (pending and saved_intent(AccountsStore(config_dir() / "accounts.sqlite3"), pending["key"])):
-            remove_checkout(checkout)
-
     pending = read_pending(pending_file)
     if pending and (pending["commit"], pending["reason"]) != (args.commit, args.reason):
         return fail(f"rerun the pending Escalation {pending['round']} with its original head and reason first")
@@ -148,7 +142,13 @@ def advise(args, owner):
         if not pending:
             pending = {"key": advisor_key(repo, number), "round": round_no,
                        "reason": args.reason, "commit": args.commit}
-            save_pending(pending_file, pending)
+        if old and pending.get("retired") != old["session"]:
+            stop_advisor(Orca(timeout=10), old["session"]["dispatch"], old["session"]["terminal"],
+                         owner=(args.db, number, "advisor"))
+            pending["retired"] = old["session"]
+        save_pending(pending_file, pending)
+        if old and not saved_intent(store, pending["key"]):
+            remove_checkout(checkout)
         if "url" not in pending:
             pending["url"] = escalate(repo, number, comments, pending["round"], args.reason, args.commit)
             save_pending(pending_file, pending)

@@ -1,6 +1,7 @@
 """Names for sessions started with agent launch, which Orca runs outside any Run and gives no Dispatch."""
 
 import logging
+from contextlib import contextmanager
 from uuid import NAMESPACE_URL, uuid5
 
 from fleet.orca.failure import TERMINAL_GONE, OrcaError
@@ -53,28 +54,29 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
             "effects": [{"kind": "terminal", "role": "agent", "id": handle}] if handle else []}
 
 
-def verify_terminal(orca, worktree, started):
+class WorkerTerminalGone(OrcaError):
+    """The agent terminal named in a successful start receipt is gone."""
+
+
+@contextmanager
+def worker_terminal(orca, worktree, started):
     try:
-        result = orca.show_terminal(started["terminal"], timeout=5)
+        yield started["terminal"]
+    except OrcaError as error:
+        if error.code not in TERMINAL_GONE:
+            raise
+        if launched(started["dispatch"]) and not absent(
+                orca, worktree, started["terminal"], started.get("pane"), started.get("execution_host")):
+            raise OrcaError("worker handle is gone but its pane may still be live") from error
+        logging.getLogger(__name__).warning("Worker start failed because its terminal is gone (%s)", error.code)
+        raise WorkerTerminalGone(str(error), error.code) from error
+
+
+def verify_terminal(orca, worktree, started):
+    with worker_terminal(orca, worktree, started) as terminal:
+        result = orca.show_terminal(terminal, timeout=5)
         if (result.get("terminal") or {}).get("connected") is False:
             raise OrcaError("worker terminal disconnected", "terminal_not_found")
-    except OrcaError as error:
-        check_stale_pane(orca, worktree, started, error)
-        raise
-
-
-def check_stale_pane(orca, worktree, started, error):
-    if error.code in TERMINAL_GONE and launched(started["dispatch"]):
-        if not absent(orca, worktree, started["terminal"], started.get("pane"), started.get("execution_host")):
-            raise OrcaError("worker handle is gone but its pane may still be live") from error
-        error.refused = True
-
-
-def terminal_gone(error, *, goal_first=False):
-    if error.code not in TERMINAL_GONE or (goal_first and not error.refused):
-        return False
-    logging.getLogger(__name__).warning("Worker start failed because its terminal is gone (%s)", error.code)
-    return True
 
 
 def listed_host(orca, worktree, handle):

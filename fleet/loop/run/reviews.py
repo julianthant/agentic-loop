@@ -14,7 +14,7 @@ from fleet.loop.run.custody import (exited, note_brief, note_worker_refusal, qui
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
-from fleet.orca.launch import launched, terminal_gone, verify_terminal
+from fleet.orca.launch import WorkerTerminalGone, launched, verify_terminal
 from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseSession, open_project, seats
 from fleet.store.tickets import PUBLISHING
@@ -247,9 +247,7 @@ def reconcile_attempt(loop, project, issue, occupant):
             return
         try:
             verify_terminal(orca, state and state.worktree, recovered)
-        except OrcaError as error:
-            if not terminal_gone(error):
-                raise
+        except WorkerTerminalGone:
             recovered = {}
     else:
         recovered = recover_start(orca, issued, saved, state and state.worktree, f"#{issue} reviewer")

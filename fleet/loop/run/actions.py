@@ -22,7 +22,7 @@ from fleet.loop.run.harness import MANAGED_LEASE_ROUTES, account_key, switch_rea
 from fleet.loop.run.inputs import fresh_coder_info
 from fleet.loop.run.questions import cancel_replacement
 from fleet.orca.adapter import OrcaError
-from fleet.orca.launch import launch_operation, launched, terminal_gone, verify_terminal
+from fleet.orca.launch import WorkerTerminalGone, launch_operation, launched, verify_terminal
 from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED
@@ -197,7 +197,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
               **({"receipt": seat.receipt} if seat.receipt else {})}
 
     admit_issue = partial(admit_coder_issue, before_reserve, orca, accounts, request, issued)
-    reserved_here, fresh, base = False, None, None
+    reserved_here, fresh, base = False, False, None
 
     def reserve():
         nonlocal reserved_here, fresh, base, worktree
@@ -261,7 +261,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
             verify_terminal(orca, worktree, started)
     except OrcaError as error:
         error.fleet_issued = issued
-        gone = fresh is not None and terminal_gone(error, goal_first=goal_first)
+        gone = isinstance(error, WorkerTerminalGone)
         collision = restart and error.code == "request_mismatch"
         if collision:
             error.refused = retire_restart_collision(orca, accounts, request, issued, fresh=fresh)

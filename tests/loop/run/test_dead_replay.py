@@ -2,6 +2,7 @@ import json
 from unittest.mock import patch
 
 from fleet.orca import OrcaError
+from fleet.orca.launch import WorkerTerminalGone
 from fleet.store import open_project
 from tests.cli.controls_support import ControlsCase
 
@@ -52,7 +53,7 @@ class ReviewerReplayTest(ReviewCase):
             receipt = start(**fields)
             orca.close_terminal(receipt["terminal"])
             orca.titles.pop(receipt["terminal"], None)
-            raise OrcaError("terminal rename failed", "terminal_handle_stale")
+            raise WorkerTerminalGone("terminal rename failed", "terminal_handle_stale")
 
         with patch.object(orca, "start_worker", side_effect=gone):
             self.green()
@@ -85,7 +86,7 @@ class CoderRoundReplayTest(ReviewCase):
             orca.titles.pop(receipt["terminal"], None)
             if len(requests) == 1:
                 raise OrcaError("reply lost")
-            raise OrcaError("terminal rename failed", "terminal_handle_stale")
+            raise WorkerTerminalGone("terminal rename failed", "terminal_handle_stale")
 
         def states():
             return [row["state"] for row in records if row["kind"] == "fix_round"]

@@ -1,6 +1,7 @@
 import re
 from pathlib import Path
 
+from fleet.config.machine import ci_gate
 from fleet.finish import merged
 from fleet.github.landing import LandingGit, LandingPulls
 from fleet.loop.decide import held_or_nonwork
@@ -134,13 +135,14 @@ def advance_landing(loop, project, state):
             head, paths = prepare_push(git, state.head_sha, base)
             if paths:
                 notes = "\n".join((f"Merge base {base} into the task branch and resolve:", *paths))
-                store.enter_landing(state, "landing_retry", base=base, notes=notes)
+                store.enter_landing(state, "landing_retry", base=base, notes=notes, count_retry=ci_gate(loop.machine, repo))
             else:
                 store.enter_landing(state, "landing", head=head, base=base)
         elif state.state == "landing_check":
             allowed = configuration(project).get("landing_allow_paths", [])
             carried = git.equivalent(state.reviewed_sha, state.landing_base, state.head_sha, allowed)
-            store.settle_landing(state, "landing" if carried else "ci_pending")
+            review = "ci_pending" if ci_gate(loop.machine, repo) else "ci_green"
+            store.settle_landing(state, "landing" if carried else review)
         else:
             check_landing(loop, project, state, store, git, pulls, observed, row, info)
 
@@ -237,6 +239,53 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     if needs_receipt or observed != state.head_sha:
         return
     number = pull["number"]
+    gated = ci_gate(loop.machine, repo)
+    sample = None
+    if gated:
+        evidence = landing_ci(loop, project, state, store, pulls, pull)
+        if not evidence:
+            return
+        workflow, runs, sample = evidence
+    if base_head(project) != state.landing_base and not gate_held(loop, state):
+        pulls.draft(pull)
+        store.settle_landing(state, "push")
+        return
+    pending, checks = pulls.required_checks(pull) if gated else (False, [])
+    current = pulls.find()
+    if (not current or (current["number"], current["headRefOid"]) != (number, state.head_sha)
+            or (current["title"], current["body"], metadata.revision_at(current))
+            != (title, body, metadata.revision_at(pull))):
+        return
+    red = [row for row in checks if row["bucket"] in ("fail", "cancel")]
+    if any(row["name"] != rounds.METADATA_CHECK for row in red):
+        pulls.draft(current)
+        admitted = rounds.admitted_failure(state)
+        retry_required_checks(store, state, project.base_branch, number,
+                              [row for row in red if not rounds.stale_check(admitted, row)])
+        return
+    gate_wait = bool(state.blocked and state.blocked.startswith(GATE_PENDING))
+    if (gated and metadata_pending(loop, state, pulls, current, runs, checks)) or pending or (state.blocked and not gate_wait):
+        return
+    if gated and sample != latest_landing_run(loop.tracking, state, workflow):
+        return
+    if gate_wait:
+        if handed_back_at(state) is None:
+            fresh = fresh_issue(loop.tracking, repo, issue)
+            ticket, info = read_ticket(fresh, loop.machine["tiers"])
+            if (ticket.open and not held_or_nonwork(ticket) and not ticket.open_blockers and info.branch == state.branch
+                    and gate_pending(info.gate, fresh.get("comments") or [], state.head_sha)):
+                store.settle_landing(state, "landing_retry", notes=gate_round_notes(state, info.gate),
+                                     failure=gate_record(info.gate, sample))
+        return
+    fresh = fresh_issue(loop.tracking, repo, issue)
+    ticket, info = read_ticket(fresh, loop.machine["tiers"])
+    if (ticket.open and not held_or_nonwork(ticket) and not ticket.open_blockers and info.branch == state.branch
+            and not update_gate(store, state, fresh, info.gate).blocked):
+        pulls.enable(current, state.head_sha, auto=gated)
+
+
+def landing_ci(loop, project, state, store, pulls, pull):
+    repo, number = state.repository, pull["number"]
     workflow = loop.tracking.task_workflow(repo)
     runs = loop.tracking.commit_runs(repo, state.head_sha).values()
     sample = rounds.latest_run(runs, state, workflow)
@@ -282,42 +331,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         pulls.draft(pull)
         store.settle_landing(state, "landing", blocked=f"Landing CI ended with {conclusion or 'no conclusion'}.")
         return
-    if base_head(project) != state.landing_base and not gate_held(loop, state):
-        pulls.draft(pull)
-        store.settle_landing(state, "push")
-        return
-    pending, checks = pulls.required_checks(pull)
-    current = pulls.find()
-    if (not current or (current["number"], current["headRefOid"]) != (number, state.head_sha)
-            or (current["title"], current["body"], metadata.revision_at(current))
-            != (title, body, metadata.revision_at(pull))):
-        return
-    red = [row for row in checks if row["bucket"] in ("fail", "cancel")]
-    if any(row["name"] != rounds.METADATA_CHECK for row in red):
-        pulls.draft(current)
-        admitted = rounds.admitted_failure(state)
-        retry_required_checks(store, state, project.base_branch, number,
-                              [row for row in red if not rounds.stale_check(admitted, row)])
-        return
-    gate_wait = bool(state.blocked and state.blocked.startswith(GATE_PENDING))
-    if metadata_pending(loop, state, pulls, current, runs, checks) or pending or (state.blocked and not gate_wait):
-        return
-    if sample != latest_landing_run(loop.tracking, state, workflow):
-        return
-    if gate_wait:
-        if handed_back_at(state) is None:
-            fresh = fresh_issue(loop.tracking, repo, issue)
-            ticket, info = read_ticket(fresh, loop.machine["tiers"])
-            if (ticket.open and not held_or_nonwork(ticket) and not ticket.open_blockers and info.branch == state.branch
-                    and gate_pending(info.gate, fresh.get("comments") or [], state.head_sha)):
-                store.settle_landing(state, "landing_retry", notes=gate_round_notes(state, info.gate),
-                                     failure=gate_record(info.gate, sample))
-        return
-    fresh = fresh_issue(loop.tracking, repo, issue)
-    ticket, info = read_ticket(fresh, loop.machine["tiers"])
-    if (ticket.open and not held_or_nonwork(ticket) and not ticket.open_blockers and info.branch == state.branch
-            and not update_gate(store, state, fresh, info.gate).blocked):
-        pulls.enable(current, state.head_sha)
+    return workflow, runs, sample
 
 
 def metadata_pending(loop, state, pulls, pull, runs, checks=(), *, required=False):

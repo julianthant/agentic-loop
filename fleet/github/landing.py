@@ -179,7 +179,7 @@ class LandingPulls:
             raise GitHubError(f"could not read required checks: {stderr or error}") from error
         return any(row["bucket"] == "pending" for row in rows), rows
 
-    def enable(self, pull, head):
+    def enable(self, pull, head, *, auto=True):
         if pull["headRefOid"] != head:
             raise GitHubError("pull request head changed before enabling landing")
         number = pull["number"]
@@ -187,7 +187,8 @@ class LandingPulls:
             return
         if pull["isDraft"]:
             self.cli("ready", number)
-        self.cli("merge", number, "--auto", "--merge", "--match-head-commit", head)
+        options = ["--auto"] if auto else []
+        self.cli("merge", number, *options, "--merge", "--match-head-commit", head)
 
     def rewrite(self, number, title, body):
         return self.github.rest("PATCH", f"repos/{self.repo}/pulls/{number}", {"title": title, "body": body})

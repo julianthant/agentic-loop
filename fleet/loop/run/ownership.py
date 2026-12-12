@@ -4,12 +4,13 @@ from contextvars import ContextVar
 from pathlib import Path
 from time import time
 
-from fleet.loop.run.custody import GONE, exited, gone, observed_exit, replacement_lock, worker_request, worker_start_key
+from fleet.loop.run.custody import GONE, exited, gone, replacement_lock, worker_request, worker_start_key
 from fleet.loop.run.start_receipts import read_record
 from fleet.orca import OrcaError
 from fleet.orca.custody import host_lock
 from fleet.orca.adapter import retry_id
 from fleet.orca.failure import TERMINAL_GONE
+from fleet.orca.harness import matches_worker, observed_exit
 from fleet.orca.launch import accepted_launch, launched
 from fleet.orca.worker_environment import local_store, withdraw_environment
 from fleet.store import StoreError, displaced_workers, open_project, seats
@@ -103,13 +104,10 @@ def observe(orca, worker, *, incumbent=False):
             return "stale or ambiguous terminal handle"
         return "live"
     info = orca.worker_state(dispatch, terminal=terminal)
-    resource, current = info.get("terminalResource") or {}, info.get("worker") or {}
-    handles = {resource.get("terminalHandle"), current.get("agentTerminalHandle")} - {None}
-    if (info.get("dispatchId", dispatch) != dispatch or current.get("dispatchId", dispatch) != dispatch
-            or handles and handles != {terminal}):
+    if not matches_worker(info, dispatch, terminal):
+        if incumbent and matches_worker(info, dispatch, terminal, allow_missing=True) and observed_exit(info):
+            return "gone"
         return "stale or ambiguous worker handle"
-    if not handles:
-        return "gone" if incumbent and observed_exit(info) else "stale or ambiguous worker handle"
     return "exited" if observed_exit(info) else "live"
 
 
@@ -278,9 +276,7 @@ def action_guard(accounts, key, dispatch, terminal, host, owner, database, actio
                 database = database or target["slot"][0]
                 if owner == "recorded":
                     owner = target["slot"]
-            retry_stop = (action == "stop" and target["uncertain"] == "worker close unconfirmed"
-                          and target["request"] == target["replacement"])
-            if target["uncertain"] and not owner and not retry_stop:
+            if target["uncertain"]:
                 raise OrcaError("worker action awaits operator release", "pane_unconfirmed" if action == "agent" else None)
         if owner == "recorded":
             owner = None
@@ -302,7 +298,7 @@ def action_guard(accounts, key, dispatch, terminal, host, owner, database, actio
             admitted = True
             yield
     except OrcaError as error:
-        if admitted and action == "exact" and error.code in TERMINAL_GONE:
+        if admitted and (error.refused or action == "exact" and error.code in TERMINAL_GONE):
             raise
         if not admitted or action not in ("launch", "agent", "transport"):
             hold_action(accounts, target, owner, dispatch, terminal,
@@ -337,14 +333,7 @@ def guarded_close(orca, terminal=None, *, dispatch=None, action="terminal", acco
                 raise OrcaError("missing worker handle")
             if not launched(dispatch):
                 info = orca.stop_target(dispatch, terminal=terminal)
-                worker = info.get("worker", {}) if isinstance(info, dict) else None
-                resource = info.get("terminalResource", {}) if isinstance(info, dict) else None
-                if not isinstance(worker, dict) or not isinstance(resource, dict):
-                    raise OrcaError("invalid worker handle evidence", "handle_mismatch")
-                handles = [value for value in (worker.get("agentTerminalHandle"), resource.get("terminalHandle"))
-                           if value is not None]
-                if (info.get("dispatchId", dispatch) != dispatch or worker.get("dispatchId", dispatch) != dispatch
-                        or not handles or any(value != terminal for value in handles)):
+                if not matches_worker(info, dispatch, terminal):
                     raise OrcaError("worker handle changed or unavailable", "handle_mismatch")
             try:
                 return orca.stop_worker(dispatch, terminal=terminal)

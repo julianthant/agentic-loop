@@ -9,7 +9,7 @@ from fleet.loop.run.start_receipts import read_record
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.custody import host_lock
 from fleet.orca.failure import settled_worker_start
-from fleet.orca.harness import read_harness
+from fleet.orca.harness import matches_worker, observed_exit
 from fleet.orca.launch import Replay, absent, launched, replay_worker, stopped
 from fleet.orca.profile import claude_account
 from fleet.orca.worker_environment import lease_environment, publish_environment, read_published
@@ -303,22 +303,20 @@ def exited(orca, dispatch, terminal):
         if error.code in GONE:
             return True
         raise
-    return observed_exit(info)
+    return matches_worker(info, dispatch, terminal) and observed_exit(info)
 
 
-def observed_exit(info):
-    worker, resource, harness = info.get("worker") or {}, info.get("terminalResource") or {}, read_harness(info, 0)
-    return (worker.get("state") in {"stopped", "lost"} or resource.get("releaseState") == "released"
-            or harness["liveness"] in ("exited", "dead") or harness["terminal_state"] in ("exited", "released")
-            or harness["connected"] is False)
-
-
-def stop_confirmed(orca, accounts, dispatch, terminal, *, owner="recorded", host=None):
-    from fleet.loop.run.blocked import resume_blocked
+def stop_confirmed(orca, accounts, dispatch, terminal, *, owner="recorded", host=None, handoff=None):
+    from fleet.loop.run.blocked import resolve_close, resume_blocked
     from fleet.loop.run.ownership import guarded_close
-    known = accounts.reservations(seats.stop_evidence, dispatch)
-    if host and known:
-        return resume_blocked(orca, accounts, known, host, terminal)
+    known = (accounts.reservations(seats.handoff_worker, *handoff) if handoff else
+             accounts.reservations(seats.stop_evidence, dispatch, host, terminal))
+    if host and accounts.reservations(seats.verified_exit, dispatch, host, terminal):
+        return True
+    if host:
+        return bool(known) and resume_blocked(orca, accounts, known, host, terminal)
+    if known.get("uncertain"):
+        return resolve_close(orca, accounts, known)
     try:
         if launched(dispatch):
             proven = bool(known.get("worktree") and known.get("pane")) and stopped(

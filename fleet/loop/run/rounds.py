@@ -231,7 +231,8 @@ def check_ci(loop, project, state):
         if not store.match_unleased_round(state):
             return
         if not parking.owns_round(store, state) and not stop_confirmed(
-                loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal):
+                loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal,
+                host=state.host, handoff=(project.database, state)):
             raise OrcaError("waiting for the coder that handed off CI to stop")
     repo, sha = state.repository, state.head_sha
     workflow = loop.tracking.task_workflow(repo)

@@ -2,6 +2,7 @@ import json
 from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
+from uuid import NAMESPACE_URL, uuid5
 
 from .database import connect
 
@@ -121,12 +122,28 @@ def verified_exit(connection, dispatch, host, terminal):
                               (dispatch, host, terminal)).fetchone() is not None
 
 
-def stop_evidence(connection, dispatch):
+def stop_evidence(connection, dispatch, host=None, terminal=None):
     row = connection.execute(
         f"""SELECT request, slot, dispatch, uncertain, replacement, {', '.join(CUSTODY)}, exited_at FROM seat_reservations
             LEFT JOIN worker_exits USING (dispatch, host, terminal)
-            WHERE dispatch = ? ORDER BY reserved_at DESC, seat_reservations.rowid DESC LIMIT 1""", (dispatch,)).fetchone()
+            WHERE dispatch = ? AND (? IS NULL OR host = ?) AND (? IS NULL OR terminal = ?)
+            ORDER BY uncertain IS NOT NULL DESC, reserved_at DESC, seat_reservations.rowid DESC LIMIT 1""",
+        (dispatch, host, host, terminal, terminal)).fetchone()
     return dict(row) if row else {}
+
+
+def handoff_worker(connection, database, state):
+    identity = state.dispatch, state.host, state.terminal
+    if worker := stop_evidence(connection, *identity):
+        return worker
+    slot = json.dumps((str(Path(database).resolve()), state.issue, "coder"))
+    key = "handoff:" + uuid5(NAMESPACE_URL, json.dumps((slot, *identity))).hex
+    route = state.coder_route or ""
+    connection.execute("""INSERT OR IGNORE INTO seat_reservations
+        (request, agent, account, route, slot, dispatch, host, terminal, reserved_at, settled_at)
+        VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?)""",
+        (key, route.split("/")[0], route, slot, *identity, state.updated_at, state.updated_at))
+    return stop_evidence(connection, *identity)
 
 
 def custody(connection, dispatch):
@@ -293,9 +310,9 @@ def flag_replacement(connection, key, reason):
 
 
 def blocked_attempt(connection, key, dispatch, host, terminal, previous, reason):
-    return connection.execute("""UPDATE seat_reservations SET uncertain = ?
-        WHERE request = ? AND dispatch = ? AND host = ? AND terminal = ? AND uncertain IS ?
-        AND replacement IS NOT NULL""", (reason, key, dispatch, host, terminal, previous)).rowcount == 1
+    return connection.execute("""UPDATE seat_reservations SET uncertain = ?, replacement = COALESCE(replacement, request)
+        WHERE request = ? AND dispatch = ? AND host = ? AND terminal = ? AND uncertain IS ?""",
+        (reason, key, dispatch, host, terminal, previous)).rowcount == 1
 
 
 def confirm_replacement(connection, key, dispatch, host, terminal, now):
@@ -333,7 +350,7 @@ def withdraw_environment(connection, terminal, dispatch):
 def action_target(connection, dispatch, terminal, key=None):
     row = connection.execute("""
         SELECT request, slot, host, dispatch, terminal, uncertain, replacement FROM seat_reservations
-        WHERE request = ? OR (? IS NULL AND dispatch = ? AND terminal = ?) ORDER BY reserved_at DESC LIMIT 1""",
+        WHERE request = ? OR (? IS NULL AND dispatch = ? AND terminal = ?) ORDER BY uncertain IS NOT NULL DESC, reserved_at DESC LIMIT 1""",
         (key, key, dispatch, terminal)).fetchone()
     if row:
         return dict(row) | {"slot": json.loads(row["slot"] or "null")}

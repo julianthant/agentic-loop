@@ -52,18 +52,30 @@ def resume_blocked(orca, accounts, worker, host, terminal):
     try:
         with cleanup_admission(accounts, None, slot[0], None, dispatch, host, terminal) as allowed:
             if not allowed:
+                accounts.reservations(seats.hold_action, key, "worker identity has a competing claim")
                 return False
             reason = worker["uncertain"]
             if reason in (None, seats.CLOSE_REFUSED):
                 return attempt(orca, accounts, key, dispatch, host, terminal, reason, "dispatch")
-            if reason != seats.BLOCKED_CLOSE:
+            return resolve_close(orca, accounts, worker)
+    except (OrcaError, OSError, StoreError, AccountsStoreError):
+        accounts.reservations(seats.hold_action, key, seats.BLOCKED_SCAN)
+        return False
+
+
+def resolve_close(orca, accounts, worker):
+    if worker["uncertain"] not in (seats.BLOCKED_CLOSE, "worker close unconfirmed"):
+        return False
+    dispatch, host, terminal = worker["dispatch"], worker["host"], worker["terminal"]
+    if not host or not terminal:
+        return False
+    try:
+        if launched(dispatch):
+            if not (worker["worktree"] and worker["pane"] and worker["execution_host"] and absent(
+                    orca, worker["worktree"], terminal, worker["pane"], worker["execution_host"])):
                 return False
-            if launched(dispatch):
-                if not (worker["worktree"] and worker["pane"] and worker["execution_host"] and absent(
-                        orca, worker["worktree"], terminal, worker["pane"], worker["execution_host"])):
-                    return False
-            elif observe(orca, worker) != "exited":
-                return False
-            return accounts.reservations(seats.confirm_replacement, key, dispatch, host, terminal, time())
+        elif observe(orca, worker) != "exited":
+            return False
+        return accounts.reservations(seats.confirm_replacement, worker["request"], dispatch, host, terminal, time())
     except (OrcaError, OSError, StoreError, AccountsStoreError, AttributeError, TypeError):
         return False

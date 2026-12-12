@@ -1,16 +1,19 @@
 import json
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from time import time
 
 from fleet.loop.run.custody import GONE, exited, gone, observed_exit, replacement_lock, worker_request, worker_start_key
 from fleet.loop.run.start_receipts import read_record
 from fleet.orca import OrcaError
+from fleet.orca.custody import host_lock
+from fleet.orca.adapter import retry_id
 from fleet.orca.launch import accepted_launch, launched
-from fleet.orca.worker_environment import withdraw_environment
+from fleet.orca.worker_environment import local_store, withdraw_environment
 from fleet.store import StoreError, displaced_workers, open_project, seats
 from fleet.store.accounts import AccountsStoreError
-from fleet.store.submissions import cleanup_lock, launch_owned
+from fleet.store.submissions import cleanup_lock, competing_claim, launch_owned
 
 
 def settle_displaced(orcas, accounts, configured, databases, proven, down):
@@ -139,9 +142,9 @@ def fence(orca, accounts, configured, database, lease, request):
 def close_exact(orca, dispatch, terminal, *, predecessor=True):
     try:
         if launched(dispatch):
-            orca.call("terminal", "close", "--terminal", terminal)
+            guarded_close(orca, terminal, dispatch=dispatch, action="exact")
             return True
-        orca.stop_worker(dispatch, terminal=terminal if predecessor else None)
+        guarded_close(orca, terminal, dispatch=dispatch, action="stop" if predecessor else "dispatch")
         return exited(orca, dispatch, terminal)
     except (OSError, OrcaError):
         return False
@@ -215,4 +218,117 @@ def cleanup_admission(accounts, configured, database, request, dispatch, host, t
             if owned:
                 yield False
                 return
-        yield True
+        token = _admitted.set((dispatch, terminal))
+        try:
+            yield True
+        finally:
+            _admitted.reset(token)
+
+
+_admitted = ContextVar("cleanup_identity", default=None)
+_launch = ContextVar("worker_launch", default=(None, None))
+
+
+def hold_action(accounts, target, owner, dispatch, terminal, reason):
+    if target:
+        accounts.reservations(seats.hold_action, target["request"], reason)
+    elif owner and owner != "recorded" and owner[0] and Path(owner[0]).is_file():
+        database, issue, role = owner
+        with open_project(database) as store:
+            lease = next((row for row in store.list_leases()
+                          if (row.issue, row.role, row.session.dispatch, row.session.terminal)
+                          == (issue, role, dispatch, terminal)), None)
+        if lease:
+            request = retry_id(f"guard:{database}:{issue}:{role}:{dispatch}:{terminal}")
+            key = accounts.reservations(seats.predecessor, database, lease, request, time())
+            accounts.reservations(seats.flag_replacement, key, reason)
+
+
+@contextmanager
+def action_guard(accounts, key, dispatch, terminal, host, owner, database, action):
+    if _admitted.get() == (dispatch, terminal):
+        yield
+        return
+    accounts = accounts or local_store()
+    target, admitted = None, False
+    try:
+        databases = set()
+        if Path(accounts.path).is_file():
+            databases.update(accounts.reservations(seats.served))
+            target = accounts.reservations(seats.action_target, dispatch, terminal, key)
+        if target:
+            if key and target["dispatch"]:
+                if (terminal and target["terminal"] != terminal
+                        or action != "launch" and dispatch != target["dispatch"]):
+                    raise OrcaError("worker action conflicts with the recorded identity")
+                dispatch, terminal = target["dispatch"], target["terminal"]
+            host = host or target["host"]
+            if target["slot"]:
+                database = database or target["slot"][0]
+                if owner == "recorded":
+                    owner = target["slot"]
+            if target["uncertain"] and not owner:
+                raise OrcaError("worker action awaits operator release")
+        if owner == "recorded":
+            owner = None
+        if owner and owner[0] and Path(owner[0]).is_file():
+            database = owner[0]
+        if database:
+            database = str(Path(database).resolve())
+            databases.add(database)
+        with ExitStack() as locks:
+            if not databases:
+                locks.enter_context(cleanup_lock(accounts.path, dispatch, host, terminal))
+            for path in sorted(databases):
+                if not Path(path).is_file():
+                    raise OrcaError(seats.BLOCKED_SCAN)
+                with open_project(path) as store, store.question_admission():
+                    if competing_claim(store, dispatch, host, terminal, owner[1:] if owner and path == database else None):
+                        raise OrcaError("worker identity has a competing claim")
+                    locks.enter_context(cleanup_lock(path, dispatch, host, terminal))
+            admitted = True
+            yield
+    except OrcaError as error:
+        if not admitted:
+            hold_action(accounts, target, owner, dispatch, terminal, str(error))
+        raise
+    except (StoreError, AccountsStoreError, OSError) as error:
+        if not admitted:
+            hold_action(accounts, target, owner, dispatch, terminal, seats.BLOCKED_SCAN)
+        raise OrcaError(seats.BLOCKED_SCAN) from error
+
+
+def guarded_close(orca, terminal=None, *, dispatch=None, action="terminal", accounts=None, host=None,
+                  owner=None, database=None, command=None, timeout=None, launch=None, operation=None):
+    if action == "start":
+        request = launch["request"]
+        with host_lock(f"launch-{retry_id(request)}"):
+            token = _launch.set((accounts, worker_start_key(request)))
+            try:
+                return orca.start_worker(**launch)
+            finally:
+                _launch.reset(token)
+    active, key = _launch.get()
+    accounts = accounts or active
+    if action == "transport":
+        key = None
+    if not (dispatch or terminal or action == "launch" and key):
+        raise OrcaError("missing worker identity")
+    with action_guard(accounts, key, dispatch, terminal, host, owner, database, action):
+        if action == "stop":
+            return orca.stop_worker(dispatch, terminal=terminal)
+        if action == "dispatch":
+            return orca.stop_worker(dispatch)
+        if action == "terminal":
+            return orca.close_terminal(terminal)
+        if action == "tab":
+            return orca.call("terminal", "close", "--terminal", terminal, "--tab")
+        if action in ("exact", "transport"):
+            return orca.call("terminal", "close", "--terminal", terminal, **({"timeout": timeout} if timeout else {}))
+        if action == "discovery":
+            return orca.call("orchestration", "worker-stop", "--dispatch", dispatch, "--retry-request", command, "--full")
+        if action == "agent":
+            return orca.call("agent", "launch", *command, "--retry-launch", operation)
+        if action == "launch" and command[:2] == ("orchestration", "worker-start"):
+            return orca.call(*command, timeout=timeout)
+        raise OrcaError("unknown worker action")

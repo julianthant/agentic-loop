@@ -30,6 +30,8 @@ class ProvenCloses(FakeOrca):
 
     def call(self, *args, **_):
         self.record("call", argv=args)
+        if args[:2] == ("terminal", "close"):
+            self.close_terminal(args[3])
         return {}
 
 

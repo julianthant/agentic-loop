@@ -295,3 +295,17 @@ def withdraw_environment(connection, terminal, dispatch):
     connection.execute("""DELETE FROM fleet_checks WHERE kind = ?
                           AND json_extract(result, '$.values.FLEET_DISPATCH_ID') = ?""",
                        (f"worker_environment:{terminal}", dispatch))
+
+
+def action_target(connection, dispatch, terminal, key=None):
+    row = connection.execute("""
+        SELECT request, slot, host, dispatch, terminal, uncertain FROM seat_reservations
+        WHERE request = ? OR (? IS NULL AND dispatch = ? AND terminal = ?) ORDER BY reserved_at DESC LIMIT 1""",
+        (key, key, dispatch, terminal)).fetchone()
+    if row:
+        return dict(row) | {"slot": json.loads(row["slot"] or "null")}
+
+
+def hold_action(connection, key, reason):
+    connection.execute("""UPDATE seat_reservations SET replacement = COALESCE(replacement, request),
+                          uncertain = COALESCE(uncertain, ?) WHERE request = ? AND slot != 'null'""", (reason, key))

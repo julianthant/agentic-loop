@@ -159,7 +159,8 @@ class Orca:
                     return receipt
                 sleep(min(0.2, remaining()))
         finally:
-            self.call("terminal", "close", "--terminal", handle, timeout=min(timeout, 5))
+            from fleet.loop.run.ownership import guarded_close
+            guarded_close(self, handle, action="transport", timeout=min(timeout, 5))
 
     def create_run(self, terminal, *, request):
         receipt = self.call("orchestration", "run-create", "--objective", "Fleet loop", "--from", terminal,

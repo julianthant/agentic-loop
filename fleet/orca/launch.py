@@ -52,10 +52,11 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
 
     host is the launch's execution host saved by an earlier attempt; note_host saves one found before a close.
     """
+    from fleet.loop.run.ownership import guarded_close
     try:
-        result = orca.call("agent", "launch", "--agent", agent, "--worktree", f"path:{worktree}",
-                           "--model", model, *(("--effort", effort) if effort else ()), "--surface", "terminal",
-                           "--prompt", brief, "--retry-launch", operation)
+        result = guarded_close(orca, dispatch=launch_dispatch(request), action="agent", operation=operation,
+                               command=("--agent", agent, "--worktree", f"path:{worktree}", "--model", model,
+                                        *(("--effort", effort) if effort else ()), "--surface", "terminal", "--prompt", brief))
     except OrcaError as error:
         error.refused = error.code not in UNKNOWN_LAUNCH | TERMINAL_GONE and error.request is None
         raise
@@ -71,7 +72,7 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
         if host and note_host is not None:
             note_host(host)
         try:
-            confirmed = stopped(orca, worktree, handle, outcome.get("paneKey"), host)
+            confirmed = stopped(orca, worktree, handle, outcome.get("paneKey"), host, dispatch=launch_dispatch(request))
         except OrcaError as error:
             raise OrcaError(f"{problem}; cannot verify stop: {error}", "pane_unconfirmed") from error
         if not confirmed:
@@ -120,12 +121,14 @@ class Replay(NamedTuple):
                 and self.error.code in TERMINAL_GONE | {"pane_unconfirmed"})
 
 
-def replay_worker(orca, retire, *, worktree, receipt=None, unissued=False, verification=None, **launch):
+def replay_worker(orca, retire, *, worktree, receipt=None, unissued=False, verification=None, accounts=None, **launch):
     """Replay an operation or inspect a saved receipt without issuing a start on a quiet host."""
+    from fleet.loop.run.ownership import guarded_close
     if unissued:
         return Replay("gone" if retire() else "uncertain")
     try:
-        worker = orca.start_worker(worktree=worktree, **launch) if launch else receipt
+        worker = guarded_close(orca, action="start", accounts=accounts,
+                               launch=dict(worktree=worktree, **launch)) if launch else receipt
         if not worker:
             return Replay("uncertain", error=OrcaError("worker start has no confirmed receipt", "pane_unconfirmed"))
         verify, path = verification() if verification else (True, worktree)
@@ -156,15 +159,11 @@ def listed_host(orca, worktree, handle):
     return hosts.pop() if len(hosts) == 1 else None
 
 
-def stopped(orca, worktree, handle, pane, host):
-    """Close the terminal; it is stopped once a close confirms its process, or Orca's list proves it gone.
-
-    A close can report a process it could not confirm stopped, and a handle can go stale while its pane lives on
-    under another, so a gone handle alone proves nothing. Absence counts only for a known pane on a host the list
-    covers; a pane listed under a new handle must be closed through that one.
-    """
+def stopped(orca, worktree, handle, pane, host, *, accounts=None, dispatch=None, owner=None):
+    """Only a successful exact close or covered absence proves exit."""
+    from fleet.loop.run.ownership import guarded_close
     try:
-        orca.call("terminal", "close", "--terminal", handle)
+        guarded_close(orca, handle, action="exact", accounts=accounts, dispatch=dispatch, owner=owner)
         return True
     except OrcaError as error:
         if error.code not in TERMINAL_GONE:
@@ -175,7 +174,7 @@ def stopped(orca, worktree, handle, pane, host):
     rows = [row for row in listing.get("terminals") or []
             if row.get("recordedPaneKey") == pane or row.get("handle") == handle]
     if rows:
-        return all(row.get("handle") != handle and stopped(orca, worktree, row["handle"], None, None) for row in rows)
+        return False
     return covered(listing, host)
 
 

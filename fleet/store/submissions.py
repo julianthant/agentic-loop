@@ -47,7 +47,9 @@ def cleanup_lock(database, dispatch, host, terminal):
     from fleet.orca.custody import host_lock
 
     with ExitStack() as locks:
-        for key in (("dispatch", dispatch), ("terminal", host, terminal)):
+        for key in (("dispatch", dispatch), ("terminal", terminal)):
+            if not key[1]:
+                continue
             identity = uuid5(NAMESPACE_URL, f"{Path(database).resolve()}:{key!r}")
             locks.enter_context(host_lock(f"cleanup-{identity}", blocking=False))
         yield
@@ -98,3 +100,23 @@ def launch_owned(store, dispatch, request, host, terminal, *, incumbent=None):
             AND NOT (issue IS :issue AND :role IS 'coder' AND EXISTS (
                 SELECT 1 FROM custody_handoffs WHERE (dispatch, host, terminal) = (:dispatch, :host, :terminal)))
         LIMIT 1""", dict(dispatch=dispatch, request=request, host=host, terminal=terminal, issue=issue, role=role)).fetchone() is not None
+
+
+def competing_claim(store, dispatch, host, terminal, owner):
+    issue, role = owner or (None, None)
+    db = store._connection
+    rows = db.execute("""
+        SELECT issue, role, dispatch, host, terminal FROM leases
+        UNION ALL SELECT issue, 'coder', dispatch, host, terminal FROM parked_coders WHERE closed = 0""")
+    authorized = False
+    for number, kind, current, location, handle in rows:
+        if current != dispatch and (terminal != handle or host and location != host):
+            continue
+        if (number, kind, current, handle) != (issue, role, dispatch, terminal) or host and location != host:
+            return True
+        authorized = True
+    return db.execute("""
+        SELECT 1 FROM question_replacements WHERE dispatch = ? AND NOT ?
+        UNION ALL SELECT 1 FROM custody WHERE dispatch = ? AND state != 'released'
+            AND NOT (? AND issue = ? AND ? = 'coder')""",
+        (dispatch, authorized, dispatch, authorized, issue, role)).fetchone() is not None

@@ -248,7 +248,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
 
     with ExitStack() as submission:
         result = replay_worker(
-            orca, partial(note_worker_refusal, accounts, request, issued),
+            orca, partial(note_worker_refusal, accounts, request, issued), accounts=accounts,
             verification=lambda: (not fresh or attempt or (occupant and occupant[2] == "reviewer"), worktree),
             worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
             account=account, run=run, brief=prompt, title=f"{title} · {model}", request=issued, before_start=reserve,

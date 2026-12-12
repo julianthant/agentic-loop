@@ -91,7 +91,7 @@ def recover_start(orca, accounts, request, issued, saved, worktree, title, *, qu
     if saved.get("operation") and not quiet and worktree:
         agent, model, effort = saved["route"].split("/")
         return replay_worker(
-            orca, retire, worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
+            orca, retire, worktree=worktree, accounts=accounts, agent=agent, model=model, effort=None if effort == "-" else effort,
             account=saved["orca_account"], run=saved["run"], brief=saved["brief"], title=f"{title} · {model}",
             request=issued, goal_first=True, operation=saved["operation"], launch_host=saved.get("execution_host"))
     kind, found = read_record(orca, issued, saved)
@@ -313,19 +313,18 @@ def observed_exit(info):
             or harness["connected"] is False)
 
 
-def stop_confirmed(orca, accounts, dispatch, terminal):
+def stop_confirmed(orca, accounts, dispatch, terminal, *, owner="recorded"):
+    from fleet.loop.run.ownership import guarded_close
+
     known = accounts.reservations(seats.custody, dispatch)
     try:
         if launched(dispatch):
-            try:
-                orca.stop_worker(dispatch, terminal=terminal)
-            except OrcaError:
-                pass
             proven = bool(known.get("worktree") and known.get("pane")) and stopped(
-                orca, known["worktree"], terminal, known.get("pane"), known.get("execution_host"))
+                orca, known["worktree"], terminal, known.get("pane"), known.get("execution_host"),
+                accounts=accounts, dispatch=dispatch, owner=owner)
         else:
             try:
-                orca.stop_worker(dispatch, terminal=terminal)
+                guarded_close(orca, terminal, dispatch=dispatch, accounts=accounts, action="stop", owner=owner)
             except OrcaError as error:
                 if error.code not in GONE:
                     raise
@@ -338,7 +337,7 @@ def stop_confirmed(orca, accounts, dispatch, terminal):
 
 
 def stop_reserved_worker(orca, accounts, request, dispatch, terminal):
-    if not stop_confirmed(orca, accounts, dispatch, terminal):
+    if not stop_confirmed(orca, accounts, dispatch, terminal, owner=None):
         return False
     note_worker_refusal(accounts, request, worker_request(accounts, request), dispatch=dispatch)
     return True

@@ -31,6 +31,10 @@ class MetadataRoundTest(MetadataCase):
         self.polls(4)
         owner = self.owner()
         self.body.write_text("Title: Updated task\n\nDocs impact explained.\n", encoding="utf-8")
+        original = self.pr["body"]
+        self.pr["body"] = "Concurrent edit."
+        self.refused(head, owner)
+        self.pr["body"] = original
         self.required.append(check("checks"))
         self.refused(head, owner)
         self.required.pop()

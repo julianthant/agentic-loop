@@ -40,16 +40,15 @@ class IssueCacheTest(TestCase):
         before = self.tracking.poller.status()["rest"]["counted_last_hour"]
         for _ in range(2):
             self.assertEqual(self.request(path)[1]["data"]["body"], "Open issue")
-        self.assertEqual(self.tracking.poller.status()["rest"]["counted_last_hour"], before + 1)
-        self.assertEqual(len(self.github.rest_calls), 2)
-        self.assertTrue(all("/comments?" in path for path, _ in self.github.rest_calls))
+        self.assertEqual(self.tracking.poller.status()["rest"]["counted_last_hour"], before)
+        self.assertEqual(self.github.rest_calls, [])
         self.assertEqual(self.github.graph_calls, [])
         self.assertEqual(self.request(path + "&fresh=1")[1]["data"]["body"], "Updated")
         calls = len(self.github.rest_calls)
         self.now += 1
         sample = self.request(path)[1]
         self.assertEqual((sample["data"]["body"], sample["age_seconds"]), ("Open issue", 1))
-        self.assertEqual(len(self.github.rest_calls), calls + 1)
+        self.assertEqual(len(self.github.rest_calls), calls)
         self.now += STALE_AFTER
         self.assertEqual(self.request(path)[1]["data"]["body"], "Updated")
         self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}] * 2)

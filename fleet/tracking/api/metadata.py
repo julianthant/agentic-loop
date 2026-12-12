@@ -3,7 +3,7 @@ import json
 from fleet.github.client import GitHubError
 from fleet.github.landing import LandingPulls
 from fleet.loop.escalation import timestamp
-from fleet.loop.run.metadata import parse_body, receipt, revision, revision_at
+from fleet.loop.run.metadata import confirmed_revision, edit_history, parse_body, receipt, revision, revision_at
 
 from .state import APIError
 
@@ -43,7 +43,7 @@ def prepare_metadata(store, repo, number, body, owner):
             raise APIError(409, "Prepare metadata before pushing the new head.")
         pull = current_pull(pulls, failure, current.head_sha)
         live = revision(pull["title"], pull["body"])
-        if live == proposed == failure.get("prepared_revision"):
+        if proposed == failure.get("prepared_revision") and confirmed_revision(pull, failure):
             return
         if live == proposed == failure.get("pending_revision"):
             at = revision_at(pull)
@@ -60,9 +60,12 @@ def prepare_metadata(store, repo, number, body, owner):
             raise APIError(409, "GitHub did not confirm the corrected PR metadata.")
     except GitHubError as error:
         raise APIError(503, "Could not prepare the landing PR.") from error
+    history = edit_history(pull)
+    if not history:
+        raise APIError(409, "GitHub did not confirm the PR edit history.")
     saved = receipt(pull["number"], at, current.head_sha, *desired)
     failure.pop("pending_revision", None)
-    save_preparation(store, current, owner, failure | {"prepared_revision": proposed}, saved)
+    save_preparation(store, current, owner, failure | {"prepared_revision": proposed, "edit_history": history}, saved)
 
 
 def confirmed_metadata(current, body):
@@ -77,6 +80,6 @@ def confirmed_metadata(current, body):
         pull = current_pull(pulls, failure, body["pushed"])
     except GitHubError as error:
         raise APIError(503, "Could not confirm the landing PR.") from error
-    if revision(pull["title"], pull["body"]) != proposed:
+    if not confirmed_revision(pull, failure):
         raise APIError(409, "The PR changed after metadata preparation.")
     return current.failure

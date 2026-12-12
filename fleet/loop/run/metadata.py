@@ -55,6 +55,22 @@ def revision_at(pull):
                timestamp((title_edit or {}).get("createdAt")))
 
 
+def edit_history(pull):
+    edits = pull.get("userContentEdits") or {}
+    count = edits.get("totalCount")
+    body = next(iter(edits.get("nodes") or []), None)
+    titles = (pull.get("titleEdits") or {}).get("nodes")
+    if (not body or not body.get("id") or not count or not timestamp(pull.get("lastEditedAt"))
+            or titles is None or titles and not (titles[0] or {}).get("id")):
+        return None
+    return [count, body["id"], pull["lastEditedAt"], titles[0]["id"] if titles else None]
+
+
+def confirmed_revision(pull, saved):
+    return (bool(saved.get("edit_history")) and edit_history(pull) == saved["edit_history"]
+            and revision(pull["title"], pull["body"]) == saved["prepared_revision"])
+
+
 def written_at(saved, pull):
     saved = recorded(saved, pull)
     edited = revision_at(pull)
@@ -117,7 +133,7 @@ def correction_matches(state, pull, observed, desired):
                          and pull["headRefOid"] == observed and pull["headRefName"] == state.branch
                          and (observed == state.head_sha or (observed == state.reviewed_sha
                               and state.head_sha != saved.get("empty_head")))
-                         and (pull["title"], pull["body"]) == desired and revision(*desired) == saved["prepared_revision"])
+                         and (pull["title"], pull["body"]) == desired and confirmed_revision(pull, saved))
 
 
 def check_correction(store, state, git):

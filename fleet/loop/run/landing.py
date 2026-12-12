@@ -295,6 +295,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     pending, checks = pulls.required_checks(pull)
     current = pulls.find()
     if (not current or (current["number"], current["headRefOid"]) != (number, state.head_sha)
+            or not metadata.correction_matches(state, current, observed, (title, body))
             or (current["title"], current["body"], metadata.revision_at(current))
             != (title, body, metadata.revision_at(pull))):
         return
@@ -327,6 +328,9 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     ticket, info = read_ticket(fresh, loop.machine["tiers"])
     if (ticket.open and not held_or_nonwork(ticket) and not ticket.open_blockers and info.branch == state.branch
             and not update_gate(store, state, fresh, info.gate).blocked):
+        if metadata.correction(state) and not metadata.correction_matches(state, pulls.find(), observed, (title, body)):
+            store.hold_round(state, "The PR changed before enabling landing.", replace=state.blocked)
+            return
         pulls.enable(current, state.head_sha)
 
 

@@ -10,8 +10,9 @@ from fleet.store.authors import COMMIT
 
 PULL_FIELDS = """
     id number state isDraft title body createdAt lastEditedAt headRefOid headRefName baseRefName
+    userContentEdits(first: 1) { totalCount nodes { id } }
     titleEdits: timelineItems(last: 1, itemTypes: [RENAMED_TITLE_EVENT]) {
-      nodes { ... on RenamedTitleEvent { createdAt } }
+      nodes { ... on RenamedTitleEvent { id createdAt } }
     }
     autoMergeRequest { enabledAt }
     headRepository { nameWithOwner }

@@ -1,7 +1,7 @@
 from functools import partial
 from hashlib import sha256
 
-from fleet.loop.run.ownership import guarded_close
+from fleet.loop.run.custody import stop_confirmed
 from fleet.github.client import GitHub
 from fleet.github.tickets import link_blockers
 from fleet.loop.decide import PROMPT_AGE, held_or_nonwork
@@ -31,7 +31,7 @@ def publish_backstop(accounts, repository, flags):
 
 
 def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, orcas, progress_window, admit,
-                   snapshots, fresh_blocker):
+                   snapshots, fresh_blocker, accounts):
     active = [row for row in leases if row.role == "coder" and (ticket := tickets.get(row.issue)) and ticket.open
               and not held_or_nonwork(ticket)]
     if active:
@@ -42,7 +42,7 @@ def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, or
     with open_project(project.database) as store:
         if orcas:
             _publish_waits(project, tracking, jobs, tickets, leases, orcas, store.ticket_rounds(project.repository),
-                           snapshots, fresh_blocker)
+                           snapshots, fresh_blocker, accounts)
         return [
             {"repository": project.repository, "issue": row.issue, "tier": row.session.tier,
              "condition": condition, **flag}
@@ -54,7 +54,7 @@ def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, or
         ]
 
 
-def _publish_waits(project, tracking, jobs, tickets, leases, orcas, states, snapshots, fresh_blocker):
+def _publish_waits(project, tracking, jobs, tickets, leases, orcas, states, snapshots, fresh_blocker, accounts):
     leased = {lease.issue for lease in leases}
     for issue, state in states.items():
         ticket = tickets.get(issue)
@@ -63,10 +63,10 @@ def _publish_waits(project, tracking, jobs, tickets, leases, orcas, states, snap
         refs = blockers(state)
         if refs and (state.repository.casefold(), issue) not in refs and any(snapshots.get(ref) != "closed" for ref in refs):
             jobs.submit((state.repository, "declared wait", issue), partial(
-                _publish_wait, project, tracking, orcas.get(state.host), state, refs, fresh_blocker))
+                _publish_wait, project, tracking, orcas.get(state.host), state, refs, fresh_blocker, accounts))
 
 
-def _publish_wait(project, tracking, orca, state, refs, fresh_blocker):
+def _publish_wait(project, tracking, orca, state, refs, fresh_blocker, accounts):
     repo, issue = state.key
     with advisor_lock(repo, issue):
         with open_project(project.database) as store:
@@ -95,7 +95,8 @@ def _publish_wait(project, tracking, orca, state, refs, fresh_blocker):
         if ticket.agent_state != "Waiting":
             tracking.write_card(repo, issue, "stage", "Waiting")
         if orca is not None and orca.terminal_alive(state.terminal):
-            guarded_close(orca, state.terminal, dispatch=state.dispatch, host=state.host, database=project.database)
+            stop_confirmed(orca, accounts, state.dispatch, state.terminal, host=state.host,
+                           handoff=(project.database, state))
 
 
 def _prompt_later(jobs, admit, tracking, project, lease, orca, generation, now, log):

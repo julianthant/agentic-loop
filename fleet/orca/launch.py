@@ -1,12 +1,16 @@
 """Names for sessions started with agent launch, which Orca runs outside any Run and gives no Dispatch."""
 
 import logging
+import os
 import re
+import sys
 from contextlib import contextmanager
+from pathlib import Path
 from typing import NamedTuple
 from uuid import NAMESPACE_URL, uuid5
 
 from fleet.orca.failure import TERMINAL_GONE, OrcaError
+from fleet.store.launch_receipts import launch_receipt
 
 LAUNCH_PREFIX = "launch-"
 UNKNOWN_LAUNCH = {None, "agent_session_operation_unknown", "agent_session_operation_conflict", "runtime_timeout"}
@@ -24,6 +28,22 @@ def launched(dispatch):
 def launch_operation(request, now_ms):
     """Orca's agent launch operation id: the first attempt's epoch milliseconds, then 32 hex digits from the key."""
     return f"{now_ms:013d}-{uuid5(NAMESPACE_URL, request).hex}"
+
+
+def accepted_launch(request, operation):
+    support = (Path.home() / "Library/Application Support" if sys.platform == "darwin"
+               else Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")))
+    root = Path(os.environ.get("ORCA_USER_DATA_PATH") or support / "orca")
+    row = launch_receipt(root / "agent-session-domain.db", operation)
+    match row:
+        case {"status": "succeeded", "launch": {"worktreeId": str(workspace),
+              "prompt": {"outcome": "handed-to-terminal"},
+              "outcome": {"kind": "terminal", "handle": str(terminal), "paneKey": str(pane)} as outcome}}:
+            worktree = workspace.partition("::")[2]
+            if terminal.strip() and pane.strip() and Path(worktree).is_absolute():
+                return {"dispatch": launch_dispatch(request), "terminal": terminal, "pane": pane,
+                        "execution_host": outcome.get("executionHostId"), "worktree": worktree}
+    return None
 
 
 def launch_agent(orca, worktree, agent, model, effort, brief, request, operation, host=None, note_host=None):

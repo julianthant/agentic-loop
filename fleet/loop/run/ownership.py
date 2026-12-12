@@ -6,6 +6,7 @@ from time import time
 from fleet.loop.run.custody import gone, replacement_lock, stop_confirmed, worker_request, worker_start_key
 from fleet.loop.run.start_receipts import read_record
 from fleet.orca import OrcaError
+from fleet.orca.launch import accepted_launch
 from fleet.orca.worker_environment import withdraw_environment
 from fleet.store import StoreError, displaced_workers, open_project, seats
 from fleet.store.accounts import AccountsStoreError
@@ -56,12 +57,18 @@ def resolve_receipt(orca, accounts, worker):
     saved = accounts.check_state(key)["result"]
     if worker_start_key(issued) != key or not saved or saved.get("prepare_base"):
         return None
-    kind, found = read_record(orca, issued, saved)
-    if kind != "accepted" or not all(isinstance(found[field], str) and found[field].strip()
-                                     for field in ("dispatch", "terminal")):
+    if operation := saved.get("operation"):
+        found = accepted_launch(issued, operation)
+    else:
+        kind, found = read_record(orca, issued, saved)
+        if kind != "accepted":
+            return None
+    if not found or not all(isinstance(found[field], str) and found[field].strip()
+                            for field in ("dispatch", "terminal")):
         return None
     accounts.reservations(seats.note_dispatch, key, found["dispatch"], terminal=found["terminal"],
-                          host=worker["host"], pane=found.get("pane"), execution_host=found.get("execution_host"))
+                          host=worker["host"], worktree=found.get("worktree"), pane=found.get("pane"),
+                          execution_host=found.get("execution_host") or saved.get("execution_host"))
     return worker | accounts.reservations(seats.replacement_worker, key)
 
 

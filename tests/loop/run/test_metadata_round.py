@@ -22,34 +22,64 @@ class MetadataRoundTest(MetadataCase):
         self.assertNotIn("wrong job", brief)
         self.assertNotIn("old failure", brief)
         self.assertIn("roadmap/tickets/1/pr-body.md", brief)
-        self.assertIn("do not commit or push", brief)
-        self.assertIn(f"fleet done --pushed {head}", brief)
+        self.assertIn("names:check --closing-line", brief)
+        self.assertIn("fleet done --prepare-metadata", brief)
+        self.assertIn("one empty commit", brief)
+        self.assertIn("fleet done --pushed <new sha>", brief)
         self.assertEqual((self.ticket().source, self.ticket().ci_rounds, self.merges()), ("landing", 1, []))
 
-    def test_file_edit_rechecks_the_same_head_and_waits_for_the_new_run(self):
-        self.approve()
+    def prepare(self, owner):
+        code, output = self.invoke("--prepare-metadata", owner=owner)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.owner(), owner)
+
+    def empty_commit(self):
+        self.command("commit", "--allow-empty", "-m", "Retry metadata")
+        self.command("push", "origin", BRANCH)
         head = self.remote_sha()
-        self.runs(landing(head, FAILED_AT))
-        self.required = [check()]
-        self.polls(4)
-        owner = self.owner()
-        self.body.write_text("Title: Updated task\n\nDocs impact explained.\n", encoding="utf-8")
-        original = self.pr["body"]
-        self.pr["body"] = "Concurrent edit."
-        self.refused(head, owner)
-        self.required.append(check("checks"))
-        self.refused(head, owner)
-        self.required.pop()
-        self.pr["body"] = original
+        self.progress.write_text(f"Pushed {head}.\n")
+        return head
+
+    def correct(self, owner):
+        self.prepare(owner)
+        head = self.empty_commit()
         self.push(head, owner=owner)
-        self.assert_waiting("landing")
+        return head
+
+    def test_preparation_requires_owner_and_original_pr_then_confirms_before_push(self):
+        head, owner = self.failed_metadata()
+        self.body.write_text("Title: Updated task\n\nDocs impact explained.\n")
+        original = self.pr.copy()
+        for change in ({"body": "Concurrent edit"}, {"number": 17}, {"baseRefName": "other"},
+                       {"headRefOid": self.reviewed}):
+            self.pr = original | change
+            self.assertEqual(self.invoke("--prepare-metadata", owner=owner)[0], 1)
+        self.pr = original
+        self.assertEqual(self.invoke("--prepare-metadata", owner=("wrong", "session"))[0], 1)
+        self.assertEqual(self.patches(), [])
+        self.prepare(owner)
+        self.prepare(owner)
+        self.assertEqual(self.remote_sha(), head)
         self.assertEqual(self.patches(), [{"title": "Updated task", "body": "Closes #1\n\nDocs impact explained."}])
-        self.required = [check(bucket="pass", at=PASSED_AT, run=103)]
-        self.runs(landing(head, number=103))
-        self.check()
-        [merge] = self.merges()
-        self.assertEqual(merge[-2:], ["--match-head-commit", head])
-        self.assertEqual((self.remote_sha(), len(self.reviewers()), len(self.coders())), (head, 1, 1))
+        self.refused(head, owner)
+
+    def test_new_head_without_preparation_is_refused(self):
+        _, owner = self.failed_metadata()
+        self.body.write_text("Title: Task\n\nCorrection.")
+        head = self.empty_commit()
+        code, output = self.invoke("--pushed", head, owner=owner)
+        self.assertEqual(code, 1)
+        self.assertIn("--prepare-metadata", output)
+        self.assertEqual((self.owner(), self.patches()), (owner, []))
+
+    def test_edit_between_preparation_and_push_is_not_overwritten(self):
+        _, owner = self.failed_metadata()
+        self.body.write_text("Title: Task\n\nCorrection.")
+        self.prepare(owner)
+        self.edit("Another edit")
+        head = self.empty_commit()
+        self.assertEqual(self.invoke("--pushed", head, owner=owner)[0], 1)
+        self.assertEqual((self.owner(), self.pr["body"], len(self.patches())), (owner, "Another edit", 1))
 
     def test_repeated_metadata_failures_stop_at_the_landing_limit(self):
         self.approve()
@@ -62,7 +92,7 @@ class MetadataRoundTest(MetadataCase):
             self.assertEqual(self.ticket().ci_rounds, attempt)
             if attempt < 3:
                 self.body.write_text(f"Title: Task\n\nCorrection {attempt}.\n", encoding="utf-8")
-                self.push(head, owner=self.owner())
+                head = self.correct(self.owner())
                 self.runs()
                 self.polls(2)
         self.assertEqual(self.reasons(), ["stuck: 3 CI or landing rounds"])
@@ -81,7 +111,7 @@ class MetadataRoundTest(MetadataCase):
         for contents in (self.body.read_text(), "  Title: Reviewed task evidence  \n\n Reviewed task evidence. \n",
                          "Title: Reviewed task evidence\n\nCloses #1\n\nReviewed task evidence.\n"):
             self.body.write_text(contents, encoding="utf-8")
-            code, output = self.invoke("--pushed", head, owner=owner)
+            code, output = self.invoke("--prepare-metadata", owner=owner)
             self.assertEqual(code, 1, output)
             self.assertIn("pr-body.md", output)
             self.polls()
@@ -91,22 +121,22 @@ class MetadataRoundTest(MetadataCase):
     def test_edit_after_handback_holds_landing_without_overwriting_the_pr(self):
         head, owner = self.failed_metadata()
         self.body.write_text("Title: Updated task\n\nCorrection.\n", encoding="utf-8")
-        self.push(head, owner=owner)
+        self.correct(owner)
         self.edit("Other author's edit")
         self.polls(4)
         self.assertIn("changed", self.ticket().blocked)
         self.assertEqual(self.pr["body"], "Other author's edit")
-        self.assertEqual((self.patches(), self.merges(), self.ticket().ci_rounds), ([], [], 1))
+        self.assertEqual((len(self.patches()), self.merges(), self.ticket().ci_rounds), (1, [], 1))
 
     def test_changed_file_after_handback_cannot_republish_the_failed_body(self):
         head, owner = self.failed_metadata()
         original = self.body.read_text()
         self.body.write_text("Title: Updated task\n\nCorrection.\n", encoding="utf-8")
-        self.push(head, owner=owner)
+        self.correct(owner)
         self.body.write_text(original, encoding="utf-8")
         self.polls(4)
         self.assertIn("changed", self.ticket().blocked)
-        self.assertEqual((self.patches(), self.merges(), self.ticket().ci_rounds), ([], [], 1))
+        self.assertEqual((len(self.patches()), self.merges(), self.ticket().ci_rounds), (1, [], 1))
 
     def test_red_metadata_waits_for_task_ci_and_routes_a_mixed_failure_normally(self):
         self.approve()
@@ -123,7 +153,7 @@ class MetadataRoundTest(MetadataCase):
         self.polls(4)
         [coder] = self.coders()
         self.assertIn("Landing CI failed", coder["brief"])
-        self.assertNotIn("do not commit or push", coder["brief"])
+        self.assertNotIn("--prepare-metadata", coder["brief"])
         self.assertEqual(self.ticket().ci_rounds, 1)
 
     def test_red_metadata_waits_for_other_required_checks(self):
@@ -135,7 +165,7 @@ class MetadataRoundTest(MetadataCase):
         self.polls(4)
         [coder] = self.coders()
         self.assertIn("Required checks failed", coder["brief"])
-        self.assertNotIn("do not commit or push", coder["brief"])
+        self.assertNotIn("--prepare-metadata", coder["brief"])
 
     def test_unavailable_logs_do_not_block_a_definitive_failure(self):
         self.approve()
@@ -163,40 +193,56 @@ class MetadataRoundTest(MetadataCase):
         self.assertIn("Missing docs impact", coder["brief"])
         self.assertIn("error lines unavailable", coder["brief"])
 
-    def test_failed_run_cannot_count_again_when_edit_shares_its_timestamp(self):
+    def tied_runs(self):
         self.approve()
-        head = self.remote_sha()
-        self.runs(landing(head, REWRITTEN_AT))
-        self.required = [check(at=REWRITTEN_AT)]
-        self.polls(4)
-        self.body.write_text("Title: Updated task\n\nCorrection.\n", encoding="utf-8")
-        self.push(head, owner=self.owner())
-        self.assert_waiting("landing")
-        self.assertEqual(len(self.coders()), 1)
-
-    def test_older_tied_pass_and_failure_cannot_settle_a_correction(self):
-        self.approve()
-        head = self.remote_sha()
-        older = landing(head, REWRITTEN_AT, number=101)
-        failed = landing(head, REWRITTEN_AT)
+        old = self.remote_sha()
+        older = landing(old, REWRITTEN_AT, number=101)
+        failed = landing(old, REWRITTEN_AT)
         self.runs(older, failed)
         self.required = [check(at=REWRITTEN_AT), check(bucket="pass", at=REWRITTEN_AT, run=101)]
         self.polls(4)
-        self.body.write_text("Title: Updated task\n\nCorrection.\n", encoding="utf-8")
-        self.push(head, owner=self.owner())
+        self.body.write_text("Title: Updated task\n\nCorrection.\n")
+        head = self.correct(self.owner())
+        self.assertNotEqual(old, head)
+        self.assertEqual(self.command("rev-parse", old + "^{tree}"), self.command("rev-parse", head + "^{tree}"))
         self.assert_waiting("landing")
         self.required = [check(at=REWRITTEN_AT), check(at=REWRITTEN_AT, run=101)]
         self.assert_waiting("landing")
         self.assertEqual(len(self.coders()), 1)
-        self.runs(older, failed, landing(head, number=103))
-        self.required = [check(bucket="pass", at=PASSED_AT, run=103)]
+        self.runs(older, failed, landing(head, REWRITTEN_AT, number=103, path=".github/workflows/pr.yml"))
+        return head
+
+    def test_tied_new_pass_lands_on_equal_tree_without_another_task_run(self):
+        head = self.tied_runs()
+        self.required = [check(bucket="pass", at=REWRITTEN_AT, run=103)]
         self.check()
         self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
+        self.assertEqual((len(self.reviewers()), len(self.coders())), (1, 1))
+
+    def test_tied_new_failure_counts_once(self):
+        self.tied_runs()
+        self.required = [check(at=REWRITTEN_AT, run=103)]
+        self.polls(5)
+        self.assertEqual((self.ticket().ci_rounds, len(self.coders()), self.merges()), (2, 2, []))
+
+    def test_changed_tree_waits_for_fresh_task_ci(self):
+        _, owner = self.failed_metadata()
+        self.body.write_text("Title: Updated task\n\nCorrection.\n")
+        self.prepare(owner)
+        head = self.commit_file("task.txt", "unreviewed change\n")
+        self.command("push", "origin", BRANCH)
+        self.push(head, owner=owner)
+        self.required = [check(bucket="pass", run=103)]
+        self.runs(landing(head, number=103, path=".github/workflows/pr.yml"))
+        self.assert_waiting("ci_pending")
+        self.runs(landing(head, number=104))
+        self.check()
+        self.assertEqual(self.ticket().state, "ci_green")
 
     def test_corrected_pr_follows_two_consecutive_base_advances(self):
         head, owner = self.failed_metadata()
         self.body.write_text("Title: Updated task\n\nCorrection.\n", encoding="utf-8")
-        self.push(head, owner=owner)
+        head = self.correct(owner)
         for number in (103, 104):
             self.command("switch", "main")
             self.commit_file("later.txt", f"Base advance {number}\n")
@@ -217,21 +263,22 @@ class MetadataRoundTest(MetadataCase):
         head, owner = self.failed_metadata()
         self.required.append(check("checks"))
         self.body.write_text("Title: Updated task\n\nCorrection.\n", encoding="utf-8")
-        self.push(head, owner=owner)
+        head = self.correct(owner)
+        self.runs(landing(head, number=103))
         self.polls(6)
         self.assertEqual(self.patches(), [{"title": "Updated task", "body": "Closes #1\n\nCorrection."}])
         self.assertEqual((self.remote_sha(), self.ticket().ci_rounds, self.merges()), (head, 2, []))
         first, recovery = self.coders()
-        self.assertIn("do not commit or push", first["brief"])
+        self.assertIn("--prepare-metadata", first["brief"])
         self.assertIn("Required checks failed", recovery["brief"])
         self.assertIn("checks https://github.test/", recovery["brief"])
-        self.assertNotIn("do not commit or push", recovery["brief"])
+        self.assertNotIn("--prepare-metadata", recovery["brief"])
 
     def test_remote_multiline_crlf_correction_matches_the_handback_digest(self):
         head, owner = self.failed_metadata()
         correction = "Title: Updated task\r\n\r\nFirst line.\r\nSecond line.\r\n"
         self.body.write_bytes(correction.encode())
-        self.push(head, owner=owner)
+        head = self.correct(owner)
         self.check()
         self.loop.local_host = "other"
         remote = self.orcas["mac"]

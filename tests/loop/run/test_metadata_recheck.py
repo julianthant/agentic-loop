@@ -110,25 +110,6 @@ class MetadataCase(LandingCase):
 
 
 class MetadataRecheckTest(MetadataCase):
-    def test_required_check_recheck_waits_for_the_edit_run_and_keeps_the_github_body(self):
-        head, owner = self.old_loop_landing_failure(check())
-        self.edit()
-        self.pr["title"] = "GitHub title"
-        self.body.write_text("Title: File title\n\n# File title\n\nFile evidence only.\n", encoding="utf-8")
-        self.push(head, owner=owner)
-        self.assert_waiting("landing")
-        self.assertEqual(self.pr["title"], "GitHub title")
-        self.assertEqual(self.pr["body"], "Closes #1\n\nCorrected on GitHub only.")
-        self.assertNotIn("File evidence only.", self.pr["body"])
-        self.required = [check(bucket="pass", at=EDITED_AT)]
-        self.assert_waiting("landing")
-        self.required = [check(bucket="pass", at=PASSED_AT)]
-        self.runs(landing(head))
-        self.check()
-        [merge] = self.merges()
-        self.assertEqual(merge[-2:], ["--match-head-commit", head])
-        self.assertEqual((self.remote_sha(), len(self.reviewers())), (head, 1))
-
     def test_landing_corrects_the_draft_body_before_pushing_and_waits_for_the_edit_run(self):
         self.draft("CLEAN")
         self.pr["body"] = "Refs #1"
@@ -155,16 +136,6 @@ class MetadataRecheckTest(MetadataCase):
         self.runs(landing(head))
         self.check()
         self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
-
-    def test_a_fresh_failure_after_a_github_recheck_opens_another_round(self):
-        head, owner = self.old_loop_landing_failure(check())
-        self.edit()
-        self.push(head, owner=owner)
-        self.required = [check(at=PASSED_AT)]
-        self.runs(landing(head))
-        self.polls(4)
-        self.assertEqual((self.ticket().state, self.ticket().ci_rounds, len(self.leases())), ("coding", 2, 1))
-        self.assertEqual(self.merges(), [])
 
     def stale_gate(self, *rows):
         self.approve()
@@ -315,25 +286,13 @@ class MetadataRecheckTest(MetadataCase):
         self.polls(4)
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds, self.coders()), ("landing", 0, []))
 
-    def test_red_landing_run_is_ignored_until_a_fresh_run_appears(self):
-        head, owner = self.old_loop_landing_failure(conclusion="failure")
-        self.edit("Closes #1\n\nFixed.")
-        self.push(head, owner=owner)
-        self.required = [check()]
-        self.assert_waiting("landing")
-        self.runs(run(head, conclusion="success", number=103))
-        self.assert_waiting("landing")
-        self.required = [check(bucket="pass", at=PASSED_AT, run=103)]
-        self.runs(landing(head, PASSED_AT, number=103))
-        self.check()
-        self.assertEqual(len(self.merges()), 1)
-
-    def test_handback_is_refused_unless_the_opening_failure_is_metadata_with_a_later_edit(self):
+    def test_landing_handback_requires_a_new_head_even_after_a_direct_edit(self):
         head, owner = self.old_loop_landing_failure(check())
         self.refused(head, owner)
         self.edit(at=BEFORE_AT)
         self.refused(head, owner)
         self.edit()
+        self.refused(head, owner)
         self.pr["baseRefName"] = "release"
         self.refused(head, owner)
         self.pr.update(baseRefName="main", number=17)

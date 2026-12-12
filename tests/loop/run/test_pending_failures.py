@@ -6,6 +6,7 @@ from fleet.loop.run import landing, rounds
 from fleet.loop.run.inputs import TrackingError
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.log import LoopLog
+from fleet.store.accounts import AccountsStoreError
 from fleet.store.tickets import TicketRound
 from fleet.tracking.api import Tracking
 
@@ -17,7 +18,8 @@ class PendingFailureTest(LoopCase):
         super().setUp()
         self.tracking.rows = []
         self.api = Tracking({}, None, accounts_database=self.accounts.path)
-        self.loop.log_actions = LoopLog(self.dir).actions
+        self.loop.log = LoopLog(self.dir)
+        self.loop.log_actions = self.loop.log.actions
         self.pending = TicketRound(REPO, 7, "ci_failed", "1" * 40, "task/a", "/worktree", 3,
                                    "normal", self.clock.now, "mac", "dispatch", "terminal", None, None)
 
@@ -27,7 +29,6 @@ class PendingFailureTest(LoopCase):
         self.check()
 
     def check_again(self):
-        # The store only replaces a loop result with a strictly newer check.
         self.clock.now += 0.25
         self.check()
 
@@ -38,6 +39,26 @@ class PendingFailureTest(LoopCase):
 
     def pending_actions(self):
         return [item for item in self.loop_response()["result"]["actions"] if item["issue"] == 7]
+
+    def test_worker_logs_once_even_when_snapshot_fails_and_private_details_change(self):
+        def failures():
+            lines = [line for path in (self.dir / "loop-logs").glob("*.log") for line in path.read_text().splitlines()]
+            return [line for line in lines if "#7 round ci_failed loop: failed: TrackingError: message omitted" in line]
+
+        errors = [TrackingError("first private detail"), TrackingError("second private detail")]
+        with patch.object(self.tracking, "issue", side_effect=errors) as read:
+            rounds.watch_pending(self.loop, self.project, [self.pending])
+            self.jobs.wait(5)
+            self.assertEqual(len(failures()), 1)
+            with patch.object(self.accounts, "record_check", side_effect=AccountsStoreError("snapshot failed")), \
+                    self.assertRaisesRegex(AccountsStoreError, "snapshot failed"):
+                self.check()
+            self.check_again()
+            self.assertEqual(len(failures()), 1)
+            self.clock.now += 60
+            self.watch(self.pending)
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(len(failures()), 1)
 
     def test_distinct_failures_survive_retries_and_recovery_before_first_check(self):
         errors = [TrackingError("tracking GET issues: timed out"), ValueError("private diagnostic"), {}]

@@ -185,6 +185,11 @@ def recovered_account(orca, agent, expected, found):
         return None
 
 
+def note_launch_host(accounts, key, host):
+    prior = accounts.check_state(key)["result"]
+    accounts.record_check(key, prior | {"execution_host": host, "checked_at": max(time(), prior["checked_at"]) + 1})
+
+
 def note_worker_refusal(accounts, request, issued, **proof):
     return accounts.retire_start(request, issued, worker_start_key(issued), time(), **proof)
 

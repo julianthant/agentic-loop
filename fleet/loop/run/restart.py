@@ -55,7 +55,7 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
                             or round_state.branch != info.branch):
             round_state = None
     launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,
-                     tracking_url=tracking_url, round_state=round_state, replacement_locked=True)
+                     tracking_url=tracking_url, round_state=round_state, frozen_dispatch=old.dispatch)
     try:
         session, base = launch(answers=answers, fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
         stopped_first = False

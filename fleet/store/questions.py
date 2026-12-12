@@ -38,8 +38,7 @@ QUESTIONS_SCHEMA = (
     END""",
     """CREATE TABLE IF NOT EXISTS question_seats (
         issue INTEGER NOT NULL, role TEXT NOT NULL, dispatch TEXT NOT NULL, terminal TEXT NOT NULL,
-        PRIMARY KEY (issue, role, dispatch)
-    )""",
+        PRIMARY KEY (issue, role, dispatch))""",
     """CREATE TRIGGER IF NOT EXISTS remember_question_seat AFTER UPDATE OF dispatch ON leases
     WHEN OLD.dispatch != NEW.dispatch
     BEGIN INSERT OR IGNORE INTO question_seats VALUES (OLD.issue, OLD.role, OLD.dispatch, OLD.terminal); END""",
@@ -276,12 +275,15 @@ class QuestionLeases(Releases):
         if self.replacement_request(dispatch) != request:
             raise StoreError("a different worker replacement still holds question custody")
 
-    def reserve_replacement(self, issue, role, request):
+    def reserve_replacement(self, issue, role, request, *, frozen_dispatch=None):
         with self.question_admission():
-            if current := self._connection.execute("SELECT dispatch FROM leases WHERE issue = ? AND role = ?",
-                                                   (issue, role)).fetchone():
-                self._reserve_replacement(issue, role, current["dispatch"], request)
-                return current["dispatch"]
+            current = self._session(issue, role)
+            if frozen_dispatch is not None and (not current or current.dispatch != frozen_dispatch
+                                                or self.replacement_request(frozen_dispatch) != request):
+                raise StoreError("the frozen brief lost question custody before reservation")
+            if current:
+                self._reserve_replacement(issue, role, current.dispatch, request)
+                return current.dispatch
 
     def replacement_request(self, dispatch):
         row = self._connection.execute("SELECT request FROM question_replacements WHERE dispatch = ?", (dispatch,)).fetchone()
@@ -295,10 +297,8 @@ class QuestionLeases(Releases):
 
     def freeze_brief(self, lease, launch):
         with self.question_admission():
-            current = self._connection.execute(
-                "SELECT dispatch, terminal FROM leases WHERE issue = ? AND role = ?", (lease.issue, lease.role)
-            ).fetchone()
-            if current is None or tuple(current) != (lease.session.dispatch, lease.session.terminal):
+            current = self._session(lease.issue, lease.role)
+            if not current or (current.dispatch, current.terminal) != (lease.session.dispatch, lease.session.terminal):
                 raise StoreError("the lease changed before the launch could claim question custody")
             self._reserve_replacement(lease.issue, lease.role, lease.session.dispatch, launch)
             if self._connection.execute("INSERT OR IGNORE INTO question_launches (launch) VALUES (?)",

@@ -145,23 +145,87 @@ class ReplacementAdmissionTest(LoopCase):
         with open_project(self.project.database) as store:
             self.assertEqual(store.replacement_request("ctx_old_1"), "other-request")
 
-    def test_discovery_retry_rechecks_custody_before_sending_the_brief_again(self):
-        requests, retried = [], []
+    def test_submission_excludes_revocation_through_start_and_discovery_retry(self):
+        for reclaim in (False, True):
+            with self.subTest(reclaim=reclaim):
+                self.setUp()
+                self.race_submission(reclaim)
 
-        def discovery_timeout(**launch):
-            launch["before_start"]()
-            with open_project(self.project.database) as store:
-                requests.append(store.replacement_request("ctx_old_1"))
-                store.delete_lease(1, "coder")
+    def race_submission(self, reclaim):
+        [lease] = self.leases()
+        start = self.orca.start_worker
+        blocked, published = [], []
+
+        def revoke(stage):
+            try:
+                with open_project(self.project.database) as store:
+                    store.delete_lease(1, "coder", session=lease.session)
+                    if reclaim:
+                        successor = replace(lease.session, dispatch="ctx_new", terminal="term_new")
+                        store.open_lease(1, "coder", repository=REPO, stage="Coding", session=successor)
+            except StoreError as error:
+                blocked.append((stage, str(error)))
+
+        def submit(**launch):
+            launch.pop("before_start")()
+            revoke("start")
             launch["before_retry"]("retry")
-            retried.append(launch["brief"])
+            revoke("retry")
+            result = start(**launch)
+            revoke("receipt")
+            return result
 
-        with patch.object(self.orca, "start_worker", discovery_timeout):
+        def publish(orca, accounts, session, values, **kwargs):
+            published.append((session, self.leases()[0].session))
+
+        with patch.object(self.orca, "start_worker", submit), patch.object(actions, "publish_environment", publish):
             self.check()
-        [request] = requests
-        self.assertTrue(request)
-        self.assertIsNone(saved_intent(self.accounts, request))
-        self.assertEqual(retried, [])
+        self.assertEqual([stage for stage, error in blocked if "submission" in error], ["start", "retry", "receipt"])
+        [worker] = self.orca.workers
+        [current] = self.leases()
+        self.assertEqual(current.session.dispatch, worker["dispatchId"])
+        self.assertEqual(published, [(current.session, current.session)])
+
+    def test_receipt_cannot_publish_after_deletion_reclaim_or_custody_change(self):
+        for change in ("delete", "reclaim", "cancel"):
+            with self.subTest(change=change):
+                self.setUp()
+                self.revoke_before_transfer(change)
+
+    def revoke_before_transfer(self, change):
+        [lease] = self.leases()
+        successor = replace(lease.session, dispatch="ctx_new", terminal="term_new")
+        transfer = ProjectStore.restart_session
+        changed = []
+
+        def revoke(store, *args, **kwargs):
+            with open_project(self.project.database) as other:
+                if change == "cancel":
+                    other.cancel_replacement(other.replacement_request(lease.session.dispatch))
+                else:
+                    other.delete_lease(1, "coder", session=lease.session)
+                    if change == "reclaim":
+                        other.open_lease(1, "coder", repository=REPO, stage="Coding", session=successor)
+                changed.append(change)
+            return transfer(store, *args, **kwargs)
+
+        with (patch.object(ProjectStore, "restart_session", revoke),
+              patch.object(actions, "publish_environment") as publish):
+            self.check()
+        self.assertEqual(changed, [change])
+        publish.assert_not_called()
+        [worker] = self.orca.workers
+        self.assertEqual(worker["state"], "stopped")
+        expected = {"delete": [], "reclaim": [successor], "cancel": [lease.session]}
+        self.assertEqual([row.session for row in self.leases()], expected[change])
+
+    def test_publication_failure_leaves_the_committed_successor_as_owner(self):
+        with patch.object(actions, "publish_environment", side_effect=OrcaError("publication interrupted")) as publish:
+            self.check()
+        publish.assert_called_once()
+        [worker] = self.orca.workers
+        self.assertEqual(self.leases()[0].session.dispatch, worker["dispatchId"])
+        self.assertEqual(worker["state"], "ready")
 
     def test_observation_leaves_an_in_progress_restart_alone(self):
         [lease] = self.leases()

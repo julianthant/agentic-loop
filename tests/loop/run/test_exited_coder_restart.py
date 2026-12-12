@@ -3,7 +3,7 @@ from unittest.mock import DEFAULT, patch
 from fleet.loop.mail import intake_mail
 from fleet.loop.run.custody import worker_start_key
 from fleet.orca import OrcaError
-from fleet.store import DecisionsStore, events, open_project, seats
+from fleet.store import DecisionsStore, ProjectStore, events, open_project, seats
 from fleet.store.accounts import AccountsStoreError
 
 from .support import LoopCase, row
@@ -38,9 +38,9 @@ class ExitedCoderRestartTest(LoopCase):
         self.assertNotEqual(new.session.dispatch, old.session.dispatch)
         self.assertEqual(new.restarts, 1)
 
-    def test_a_live_replacement_blocks_the_same_automatic_restart_after_publication_fails(self):
+    def test_a_live_replacement_blocks_the_same_automatic_restart_after_transfer_fails(self):
         self.open_lease(age=16 * 60)
-        with patch("fleet.loop.run.actions.publish_environment", side_effect=OrcaError("publication interrupted")):
+        with patch.object(ProjectStore, "restart_session", side_effect=OrcaError("transfer interrupted")):
             self.check()
         [worker] = self.orca.workers
         self.orca.harness[worker["dispatchId"]] = {"worker": {"state": "ready"}}
@@ -70,11 +70,11 @@ class ExitedCoderRestartTest(LoopCase):
         [worker] = self.orca.workers
         self.assertEqual(self.leases()[0].session.dispatch, worker["dispatchId"])
 
-    def test_full_seat_retry_keeps_custody_if_publication_fails_after_admission(self):
+    def test_full_seat_retry_keeps_custody_if_transfer_fails_after_admission(self):
         self.open_lease(age=16 * 60)
         with (patch.object(self.accounts, "admit", wraps=self.accounts.admit,
                            side_effect=[(None, "no free sessions"), DEFAULT]) as admit,
-              patch("fleet.loop.run.actions.publish_environment", side_effect=OSError("publication failed"))):
+              patch.object(ProjectStore, "restart_session", side_effect=OSError("transfer failed"))):
             self.check()
         self.assertEqual(admit.call_count, 2)
         [request] = self.orca.starts

@@ -14,7 +14,13 @@ def main(argv=None):
         command = list(sys.argv[1:] if argv is None else argv)
         if command[:1] not in (["start"], ["release"]) and command[:2] not in (
                 ["lease", "bind"], ["lease", "unbind"], ["lease", "show"]):
-            export_environment(lease.require_claim)
+            retry = command[:2] in (["verdict", "PUSH"], ["verdict", "FIX"])
+            if binding := export_environment(lease.require_claim, receipt=retry):
+                from fleet.cli.verdict import published_receipt
+
+                return published_receipt(binding["FLEET_REPO"], int(binding["FLEET_ISSUE"]),
+                                         {"dispatch": binding["FLEET_DISPATCH_ID"],
+                                          "terminal": os.environ["ORCA_TERMINAL_HANDLE"]})
     except AccountsStoreError as error:
         print(f"fleet: {error}", file=sys.stderr)
         return 1

@@ -90,12 +90,19 @@ def tell_coder(db, repo, number, round_no):
         print(f"The coder was not reached ({reason}). The diagnosis is kept and the loop sends it to the ticket's coder.")
 
 
+def published_receipt(repo, number, owner):
+    try:
+        receipt = api("leases", {"action": "verdict_receipt", "role": "reviewer", **owner}, repo=repo, number=number)
+    except TrackingError as error:
+        return fail(str(error))
+    print(receipt["url"])
+    return 0
+
+
 def deliver_review(repo, number, verdict, findings, owner, leases, comments):
     mine = leases.get("reviewer")
     if not mine:
-        receipt = api("leases", {"action": "verdict_receipt", "role": "reviewer", **owner}, repo=repo, number=number)
-        print(receipt["url"])
-        return 0
+        return published_receipt(repo, number, owner)
     if {key: mine["session"][key] for key in owner} != owner:
         return fail(f"this session does not hold the reviewer lease for #{number}")
     if not mine["commit"]:

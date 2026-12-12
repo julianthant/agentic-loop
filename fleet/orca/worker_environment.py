@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from fleet.config.machine import config_dir
 from fleet.orca.failure import OrcaError
 from fleet.store import seats
-from fleet.store.accounts import AccountsStore
+from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 REQUIRED = {"FLEET_REPO", "FLEET_ISSUE", "FLEET_ROLE", "FLEET_PROJECT", "FLEET_DISPATCH_ID", "FLEET_DB"}
 OPTIONAL = {"FLEET_API_URL", "FLEET_RUN"}
@@ -70,7 +70,7 @@ def local_store():
     return AccountsStore(config_dir() / "accounts.sqlite3")
 
 
-def export_environment(require_claim):
+def export_environment(require_claim, *, receipt=False):
     terminal = environ.get("ORCA_TERMINAL_HANDLE")
     if not terminal:
         return
@@ -82,5 +82,10 @@ def export_environment(require_claim):
         values = record["values"]
         if "FLEET_API_URL" in values:
             environ.setdefault("FLEET_API_URL", values["FLEET_API_URL"])
-        require_claim(terminal, values)
+        try:
+            require_claim(terminal, values)
+        except AccountsStoreError:
+            if receipt and values["FLEET_ROLE"] == "reviewer":
+                return values
+            raise
         environ.update({key: value for key, value in values.items() if key != "FLEET_API_URL"})

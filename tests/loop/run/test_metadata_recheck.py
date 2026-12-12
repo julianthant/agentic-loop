@@ -156,14 +156,14 @@ class MetadataRecheckTest(MetadataCase):
         self.check()
         self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
 
-    def test_a_failure_of_the_edit_run_waits_without_spending_a_retry(self):
+    def test_a_fresh_failure_after_a_github_recheck_opens_another_round(self):
         head, owner = self.old_loop_landing_failure(check())
         self.edit()
         self.push(head, owner=owner)
         self.required = [check(at=PASSED_AT)]
         self.runs(landing(head))
         self.polls(4)
-        self.assertEqual((self.ticket().state, self.ticket().ci_rounds, len(self.leases())), ("landing", 1, 0))
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds, len(self.leases())), ("coding", 2, 1))
         self.assertEqual(self.merges(), [])
 
     def stale_gate(self, *rows):
@@ -260,7 +260,7 @@ class MetadataRecheckTest(MetadataCase):
         self.assertIn("within 10 minutes", reason)
         self.assertEqual((self.ticket().ci_rounds, self.coders()), (0, []))
 
-    def test_an_edit_run_that_finds_the_body_red_stays_in_landing(self):
+    def test_an_edit_run_with_a_failed_metadata_job_opens_one_landing_round(self):
         self.approve()
         head = self.remote_sha()
         self.runs(landing(head, PASSED_AT, conclusion="failure", action="reopened"))
@@ -268,7 +268,7 @@ class MetadataRecheckTest(MetadataCase):
             {"id": 8, "name": "PR metadata", "status": "completed", "conclusion": "failure"}]
         self.edit()
         self.polls(4)
-        self.assertEqual((self.ticket().state, self.ticket().ci_rounds, self.coders()), ("landing", 0, []))
+        self.assertEqual((self.ticket().source, self.ticket().ci_rounds, len(self.coders())), ("landing", 1, 1))
 
     def test_a_new_pr_can_land_with_metadata_from_its_landing_head(self):
         self.approve()

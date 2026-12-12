@@ -259,7 +259,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
     )
     if error := result.error:
         error.fleet_issued = issued
-        if workspace and error.code == "pane_unconfirmed":
+        if workspace and reserved_here and result.terminal_unconfirmed:
             previous = accounts.check_state(f"pane:{issued}")["result"] or {}
             accounts.record_check(f"pane:{issued}", {"checked_at": time(), "count": previous.get("count", 0) + 1})
         gone = result.status == "gone"

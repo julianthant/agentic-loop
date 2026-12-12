@@ -84,6 +84,11 @@ class Replay(NamedTuple):
     worker: dict | None = None
     error: OrcaError | None = None
 
+    @property
+    def terminal_unconfirmed(self):
+        return (self.status == "uncertain" and self.error is not None and not self.error.refused
+                and self.error.code in TERMINAL_GONE | {"pane_unconfirmed"})
+
 
 def replay_worker(orca, retire, *, worktree, receipt=None, unissued=False, verification=None, **launch):
     """Replay an operation or inspect a saved receipt without issuing a start on a quiet host."""
@@ -92,7 +97,7 @@ def replay_worker(orca, retire, *, worktree, receipt=None, unissued=False, verif
     try:
         worker = orca.start_worker(worktree=worktree, **launch) if launch else receipt
         if not worker:
-            return Replay("uncertain", error=OrcaError("worker start has no confirmed receipt"))
+            return Replay("uncertain", error=OrcaError("worker start has no confirmed receipt", "pane_unconfirmed"))
         verify, path = verification() if verification else (True, worktree)
         if verify:
             with worker_terminal(orca, path, worker) as terminal:
@@ -102,7 +107,7 @@ def replay_worker(orca, retire, *, worktree, receipt=None, unissued=False, verif
                 if connected is False:
                     raise OrcaError("worker terminal disconnected", "terminal_not_found")
                 if connected is not True:
-                    raise OrcaError("worker terminal connection is unconfirmed")
+                    raise OrcaError("worker terminal connection is unconfirmed", "pane_unconfirmed")
         return Replay("live", worker)
     except WorkerTerminalGone as error:
         error.refused = retire()
@@ -167,7 +172,8 @@ def absent(orca, worktree, handle, pane, host, *, dispatch=None):
             return False
         if legacy:
             identity = row.get("dispatchId")
-            if not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", identity) or identity == dispatch:
+            if (not isinstance(identity, str) or identity == dispatch
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", identity)):
                 return False
     return True
 

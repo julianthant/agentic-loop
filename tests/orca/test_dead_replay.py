@@ -51,3 +51,20 @@ class ReplayTest(unittest.TestCase):
                 result = replay_worker(Orca(runner), self.fail, worktree="/w", receipt=receipt)
                 self.assertEqual(result.status, "uncertain")
                 self.assertFalse(result.error.refused)
+
+    def test_malformed_dispatch_cannot_rule_out_a_moved_legacy_worker(self):
+        receipt = {"dispatch": "launch-old", "terminal": "agent"}
+        for identity in (True, 1, {"id": "ctx_other"}, ["ctx_other"], "", " ", " launch-old", "ctx other"):
+            with self.subTest(identity=identity):
+                listing = {"hostScope": {"hostIds": ["h"]}, "terminals": [{"handle": "new", "dispatchId": identity}]}
+                runner = Runner(fail("terminal_handle_stale"), ok(listing))
+                result = replay_worker(Orca(runner), self.fail, worktree="/w", receipt=receipt)
+                self.assertEqual(result.status, "uncertain")
+                self.assertFalse(result.error.refused)
+
+    def test_distinct_dispatch_rules_out_a_moved_legacy_worker(self):
+        receipt = {"dispatch": "launch-old", "terminal": "agent"}
+        listing = {"hostScope": {"hostIds": ["h"]}, "terminals": [{"handle": "new", "dispatchId": "ctx_other"}]}
+        runner = Runner(fail("terminal_handle_stale"), ok(listing))
+        result = replay_worker(Orca(runner), lambda: True, worktree="/w", receipt=receipt)
+        self.assertEqual(result.status, "gone")

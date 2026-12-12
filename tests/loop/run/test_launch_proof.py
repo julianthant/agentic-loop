@@ -11,7 +11,7 @@ from fleet.loop.run.actions import Seat, launch_worker
 from fleet.loop.run.custody import reconcile
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.restart import restart
-from fleet.orca import OrcaError
+from fleet.orca import Orca, OrcaError
 from fleet.store import open_project, seats
 from fleet.store.database import connect
 
@@ -54,6 +54,26 @@ class LaunchProofTest(LaunchCase):
             call.assert_not_called()
         self.assertEqual([name for name, _ in self.orca.calls if name == "start_worker"], ["start_worker"])
         self.assertEqual(self.orca.workers[0]["state"], "ready")
+
+    def test_undelivered_replacement_prompt_never_closes_or_follows_a_stale_handle(self):
+        adapter = Orca()
+        receipt = {"outcome": {"kind": "terminal", "handle": "old", "paneKey": "p", "executionHostId": "host-a"},
+                   "prompt": {"outcome": "not-delivered"}}
+        moved = {"terminals": [{"handle": "claimed", "recordedPaneKey": "p", "executionHostId": "host-a"}]}
+
+        def start(lock, agent, account, reselect, reserve, launch):
+            return launch(reserve())
+
+        replies = [receipt, OrcaError("stale", "terminal_handle_stale"), moved, {}]
+        with (patch.object(self.orca, "start_worker", adapter.start_worker),
+              patch("fleet.orca.adapter.require_codex_wrapper"),
+              patch.object(adapter, "_start_on_account", start),
+              patch.object(adapter, "call", side_effect=replies) as call):
+            for _ in range(2):
+                with self.assertRaises(OrcaError):
+                    self.launch(MACHINE | {"goal_first": ["codex"]})
+            self.assertEqual([entry.args[:2] for entry in call.call_args_list], [("agent", "launch")])
+        self.assertIn("prompt", self.reported()["reason"])
 
     def test_hostless_receipt_is_shown_without_closing(self):
         self.receipt(self.lost())

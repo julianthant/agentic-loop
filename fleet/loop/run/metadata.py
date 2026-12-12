@@ -48,15 +48,6 @@ def correction(state):
     return failure if failure.get("prepared") else {}
 
 
-def correction_matches(state, pull, observed, desired):
-    saved = correction(state)
-    return not saved or (pull and pull["number"] in saved["pulls"] and pull["baseRefName"] == saved["base"]
-                         and pull["headRefOid"] == observed and pull["headRefName"] == state.branch
-                         and (observed == state.head_sha or (observed == state.reviewed_sha
-                              and state.head_sha != saved.get("empty_head")))
-                         and (pull["title"], pull["body"]) == desired)
-
-
 def check_correction(store, state, git):
     saved = correction(state)
     if not saved:

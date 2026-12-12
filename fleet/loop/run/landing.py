@@ -214,16 +214,21 @@ def base_head(project):
 def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     repo, issue = state.key
     pull = pulls.find()
-    title, body = landing_metadata(loop, project, state, pull)
-    if not metadata.correction_matches(state, pull, observed, (title, body)):
-        store.hold_round(state, "The PR or pr-body.md changed after metadata handback.", replace=state.blocked)
-        return
+    if prepared := metadata.correction(state):
+        if (not pull or pull["number"] not in prepared["pulls"] or pull["baseRefName"] != prepared["base"]
+                or pull["headRefName"] != state.branch):
+            raise LandingWait("The prepared landing PR is unavailable.")
+        if observed != state.head_sha and state.head_sha == prepared.get("empty_head"):
+            raise LandingWait("The prepared metadata head is no longer on the task branch.")
+        changed = False
+    else:
+        title, body = landing_metadata(loop, project, state, pull)
+        changed = pull is None or (pull["title"], pull["body"]) != (title, body)
     if pull:
         store.record_owned(issue, "pr", "", str(pull["number"]))
         if pull["headRefOid"] != observed or pull["autoMergeRequest"]:
             return
     state = update_gate(store, state, row, info.gate)
-    changed = pull is None or (pull["title"], pull["body"]) != (title, body)
     if pull and (changed or state.blocked or observed != state.head_sha):
         pulls.draft(pull)
         pull = {**pull, "isDraft": True}
@@ -281,8 +286,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         return
     pending, checks = pulls.required_checks(pull)
     current = pulls.find()
-    if (not current or (current["number"], current["headRefOid"]) != (number, state.head_sha)
-            or (current["title"], current["body"]) != (title, body)):
+    if not current or (current["number"], current["headRefOid"]) != (number, state.head_sha):
         return
     red = [row for row in checks if row["bucket"] in ("fail", "cancel")]
     if any(row["name"] != rounds.METADATA_CHECK for row in red):

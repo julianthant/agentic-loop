@@ -1,0 +1,77 @@
+from dataclasses import replace
+from unittest.mock import patch
+
+from fleet.loop.decide import Action
+from fleet.loop.run.actions import Seat
+from fleet.loop.run.custody import reconcile
+from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.restart import restart
+from fleet.orca import Orca, OrcaError
+from fleet.orca.failure import CODEX_DISCOVERY_TIMEOUT
+from fleet.orca.worker_environment import publish_environment
+from fleet.store import open_project, seats
+
+from .launch_case import LaunchCase
+from .support import MACHINE, REPO, ROUTE
+
+
+class GuardedCloseTest(LaunchCase):
+    hosts = ("mac", "pc")
+
+    def competing_failure(self, state):
+        adapter = Orca()
+        receipt = {"state": state, "dispatchId": "ctx_failed", "turnStart": "unobserved",
+                   "effects": [{"kind": "terminal", "action": "created", "role": "agent", "id": "pane-failed"}]}
+        other = self.dir / "second.db"
+        with open_project(other):
+            self.accounts.reservations(seats.serve, [self.db, other])
+
+        def call(*args, **kwargs):
+            if args[:2] == ("terminal", "read"):
+                return {"terminal": {"tail": [CODEX_DISCOVERY_TIMEOUT]}}
+            self.assertEqual(args[:2], ("orchestration", "worker-start"))
+            with open_project(other) as store:
+                store.open_lease(2, "coder", repository=REPO, stage="Coding",
+                                 session=replace(self.owner.session, dispatch="ctx_other", terminal="pane-failed"))
+            error = OrcaError("launch failed")
+            error.receipt, error.refused = receipt, state == "failed"
+            raise error
+
+        def start(lock, agent, account, reselect, reserve, launch):
+            return launch(reserve())
+
+        with (patch.object(self.orca, "start_worker", adapter.start_worker),
+              patch("fleet.orca.adapter.require_codex_wrapper"),
+              patch.object(adapter, "_start_on_account", start),
+              patch.object(adapter, "call", side_effect=call) as calls):
+            with self.assertRaises(OrcaError):
+                self.launch()
+            self.assertEqual(sum(c.args[:2] == ("orchestration", "worker-start") for c in calls.call_args_list), 1)
+        self.assertIn("launch", self.reported()["reason"])
+
+    def test_supervised_starting_dispatch_is_held_when_its_terminal_is_claimed(self):
+        self.competing_failure("starting")
+
+    def test_created_terminal_on_refusal_is_held_when_claimed(self):
+        self.competing_failure("failed")
+
+    def test_discovery_timeout_is_held_without_a_stop_or_retry_when_claimed(self):
+        self.competing_failure("outcome_unknown")
+
+    def test_interruption_immediately_after_cross_host_transfer_preserves_cleanup(self):
+        old = self.owner.session
+        publish_environment(self.orca, self.accounts, old, self.values)
+        _, info = read_ticket(self.tracking.rows[0], MACHINE["tiers"])
+
+        def interrupt(session):
+            self.assertEqual(self.leases()[0].session, session)
+            raise RuntimeError("interrupted")
+
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            restart(self.orcas["pc"], self.orca, self.accounts, self.project, info,
+                    Seat("pc", "acct-pc", ROUTE, "normal"), Action("restart", 1, "coder", 1, "normal"),
+                    self.owner, tracking=self.tracking, run="run_fleet", machine=MACHINE,
+                    tracking_url=self.tracking.url, committed=interrupt)
+        reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+        self.assertEqual([fields["dispatch"] for name, fields in self.orca.calls if name == "stop_worker"], [old.dispatch])
+        self.assertIsNone(self.accounts.read_worker_environment(old.terminal))

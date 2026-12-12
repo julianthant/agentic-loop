@@ -24,21 +24,35 @@ class AskCommandTest(unittest.TestCase):
             code = main(["ask", *args])
         return code, out.getvalue(), err.getvalue()
 
+    def test_a_terminal_without_a_binding_cannot_send(self):
+        for args in (["Merge?"], ["--issue", "13", "Merge?"]):
+            runner = Runner()
+            code, _, error = self.invoke(runner, *args)
+            self.assertEqual((code, runner.calls), (1, []))
+            self.assertIn("lease", error)
+
+    def managed(self):
+        database = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "project.sqlite3")
+        session = LeaseSession("ctx_one", "pane-one", "mac", "", "codex/gpt/medium", "normal")
+        with open_project(database) as store:
+            store.open_lease(13, "coder", repository="example/project", stage="Fixing", session=session)
+        return {"FLEET_DB": database, "FLEET_ISSUE": "13", "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": "ctx_one"}
+
     def test_sends_the_question_to_the_orchestrator(self):
         runner = Runner(ok({"messageId": "msg_1"}))
-        code, out, err = self.invoke(runner, "Merge", "the", "base?", FLEET_ISSUE="13")
+        code, out, err = self.invoke(runner, "Merge", "the", "base?", **self.managed())
         self.assertEqual((code, err, json.loads(out)), (0, "", {"messageId": "msg_1", "next": WAIT}))
         self.assertEqual(runner.calls, [["orca", "orchestration", "ask", "--from", "pane-one",
                                          "--question", "#13: Merge the base?", "--json"]])
 
     def test_a_launched_session_asks_the_loop_run(self):
         runner = Runner(ok({"messageId": "msg_1"}))
-        self.assertEqual(self.invoke(runner, "Merge?", FLEET_RUN="run_fleet")[0], 0)
+        self.assertEqual(self.invoke(runner, "Merge?", FLEET_RUN="run_fleet", **self.managed())[0], 0)
         self.assertEqual(runner.calls[0][1:5], ["orchestration", "send", "--to", "run:run_fleet"])
 
     def test_an_orca_failure_is_reported(self):
         runner = Runner((1, json.dumps({"ok": False, "error": "no run"})))
-        code, _, err = self.invoke(runner, "Anything?")
+        code, _, err = self.invoke(runner, "Anything?", **self.managed())
         self.assertEqual(code, 1)
         self.assertIn("no run", err)
 

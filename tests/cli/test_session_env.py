@@ -66,6 +66,20 @@ class SessionEnvironmentTest(unittest.TestCase):
         brief = worker_brief(Project(REPO, ROOT, DB, "main", {}), info, restarted=False)
         self.assertIn("Its first line is `Title: <Area>: <what the operator gets>`", brief)
 
+    def test_a_released_reviewer_can_only_read_its_receipt_without_exporting_the_binding(self):
+        self.bind("reviewer")
+        with open_project(self.db) as store:
+            [lease] = store.list_leases()
+            store.delete_lease(7, "reviewer", session=lease.session)
+        env = {"ORCA_TERMINAL_HANDLE": "pane-reviewer", "FLEET_CONFIG_DIR": self.directory}
+        with (patch.dict(os.environ, env, clear=True),
+              patch("fleet.cli.verdict.api", return_value={"url": "https://github.test/c/1"}) as api):
+            self.assertEqual(main(["verdict", "PUSH", "--body-file", "unused.md"]), 0)
+            api.assert_called_once_with("leases", {"action": "verdict_receipt", "role": "reviewer",
+                                                   "dispatch": "ctx_reviewer", "terminal": "pane-reviewer"},
+                                        repo=REPO, number=7)
+            self.assertNotIn("FLEET_DISPATCH_ID", os.environ)
+
     def test_a_reviewer_gets_its_own_role_and_the_same_project(self):
         self.bind("coder")
         self.bind("reviewer")

@@ -1,4 +1,6 @@
+import json
 import os
+from contextlib import closing
 from dataclasses import replace
 from unittest.mock import patch
 
@@ -12,6 +14,7 @@ from fleet.orca.adapter import retry_id
 from fleet.orca.worker_environment import lease_environment, publish_environment, write_environment
 from fleet.store import ProjectStore, StoreError, custody, open_project, seats
 from fleet.store.accounts import AccountsStore
+from fleet.store.database import connect
 
 from .support import MACHINE, REPO, ROUTE, LoopCase, row
 from .test_custody import EXITED, LIVE
@@ -35,11 +38,11 @@ class LaunchOwnershipTest(LoopCase):
                 other.open_lease(1, "coder", repository=REPO, stage="Coding",
                                  session=replace(session, dispatch="ctx_new", terminal="term_new"))
 
-    def launch(self):
+    def launch(self, machine=MACHINE):
         with open_project(self.db) as store:
             store.freeze_brief(self.owner, "replace")
         return actions.launch_worker(
-            self.orca, self.accounts, MACHINE, self.seat, run="run_fleet", worktree="/w", brief="frozen",
+            self.orca, self.accounts, machine, self.seat, run="run_fleet", worktree="/w", brief="frozen",
             title="coder", request="replace", occupant=(str(self.db), 1, "coder"), environment=self.values,
             frozen_dispatch=self.owner.session.dispatch, restart=True)
 
@@ -189,6 +192,37 @@ class LaunchOwnershipTest(LoopCase):
         self.assertEqual(self.leases()[0].session, session)
         self.assertEqual(self.orca.workers[0]["state"], "ready")
         self.assertIsNotNone(self.accounts.read_worker_environment(session.terminal))
+
+    def test_lost_agent_launch_reply_uses_only_the_admitted_operation_receipt(self):
+        start = self.orca.start_worker
+
+        def lost(**kwargs):
+            start(**kwargs)
+            raise OSError("reply lost")
+
+        with patch.object(self.orca, "start_worker", lost), self.assertRaisesRegex(OSError, "reply lost"):
+            self.launch(MACHINE | {"goal_first": ["codex"]})
+        self.revoke(self.owner.session, reclaim=True)
+        [worker] = self.orca.workers
+        [operation] = [fields["operation"] for name, fields in self.orca.calls if name == "start_worker"]
+        launch = {"worktreeId": "repo::/w", "prompt": {"outcome": "handed-to-terminal"},
+                  "outcome": {"kind": "terminal", "handle": worker["terminal"], "paneKey": "pane_goal"}}
+        row = json.dumps({"operationId": operation, "outcome": {"status": "succeeded", "launch": launch}})
+        with (patch.dict(os.environ, {"ORCA_USER_DATA_PATH": str(self.dir)}),
+              closing(connect(self.dir / "agent-session-domain.db")) as ledger,
+              patch.object(self.orca, "call", return_value={}) as call):
+            ledger.execute("CREATE TABLE agent_session_operations (operation_id TEXT, row_json TEXT)")
+            ledger.execute("INSERT INTO agent_session_operations VALUES ('another', ?)", (row,))
+            ledger.commit()
+            reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+            self.assertEqual(worker["state"], "ready")
+            ledger.execute("UPDATE agent_session_operations SET operation_id = ?", (operation,))
+            ledger.commit()
+            reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+            self.assertEqual(worker["state"], "stopped")
+            self.assertIn(worker["dispatchId"], self.accounts.reservations(seats.exits))
+            self.assertFalse(any(args[:2] == ("agent", "launch") for args, _ in call.call_args_list))
+        self.assertEqual([name for name, _ in self.orca.calls if name == "start_worker"], ["start_worker"])
 
     def test_lost_reply_waits_for_a_completed_receipt_without_relaunching(self):
         start = self.orca.start_worker

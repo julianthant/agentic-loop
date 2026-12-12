@@ -19,6 +19,20 @@ def run_id(row):
     return int(found[1]) if found else None
 
 
+def parse_body(issue, contents):
+    first, _, rest = contents.strip().partition("\n")
+    title = first.removeprefix("Title: ").strip()
+    if first.startswith("Title: ") and title:
+        return with_closing(issue, title, rest.strip())
+
+
+def with_closing(issue, title, body):
+    closing = f"Closes #{issue}"
+    if not re.search(rf"(?m)^{closing}[ \t]*\r?$", body):
+        body = f"{closing}\n\n{body}".rstrip()
+    return title, body
+
+
 def revision(title, body):
     return hashlib.sha256(json.dumps([title, body]).encode()).hexdigest()
 

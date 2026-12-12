@@ -14,6 +14,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import git
 from fleet.github.tickets import task_branch_problem
 from fleet.loop.issue import decision_issue
+from fleet.loop.run import metadata
 from fleet.orca import Orca, OrcaError
 from fleet.store.authors import COMMIT
 
@@ -56,6 +57,13 @@ def run(args):
             if any(problems):
                 return fail("; ".join(problem for problem in problems if problem))
         outcome = {"pushed": args.pushed} if args.pushed else {"blocked": args.blocked}
+        if args.pushed:
+            try:
+                contents = (ticket / "pr-body.md").read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                contents = ""
+            if parsed := metadata.parse_body(args.issue, contents):
+                outcome["pr_revision"] = metadata.revision(*parsed)
         api("leases", {"action": "done", "role": "coder", "branch": branch,
                        "worktree": str(worktree), **owner, **outcome}, repo=args.repo, number=args.issue, timeout=75)
         print(f"fleet done: handed #{args.issue} to the loop", flush=True)

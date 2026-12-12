@@ -353,17 +353,12 @@ def latest_landing_run(tracking, state, workflow):
 
 def landing_metadata(loop, project, state, pull):
     if pull and rounds.admitted_failure(state):
-        title, body = pull["title"], pull["body"].strip()
-    else:
-        path = progress_path(project.root, state.issue).with_name("pr-body.md")
-        first, _, rest = pull_body(loop, project, state, path).strip().partition("\n")
-        title, body = first.removeprefix("Title: ").strip(), rest.strip()
-        if not first.startswith("Title: ") or not title:
-            raise LandingWait("the landing pr-body.md has no Title: first line")
-    closing = f"Closes #{state.issue}"
-    if not re.search(rf"(?m)^{closing}[ \t]*\r?$", body):
-        body = f"{closing}\n\n{body}".rstrip()
-    return title, body
+        return metadata.with_closing(state.issue, pull["title"], pull["body"].strip())
+    path = progress_path(project.root, state.issue).with_name("pr-body.md")
+    parsed = metadata.parse_body(state.issue, pull_body(loop, project, state, path))
+    if not parsed:
+        raise LandingWait("the landing pr-body.md has no Title: first line")
+    return parsed
 
 
 def pull_body(loop, project, state, path):

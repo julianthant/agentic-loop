@@ -1,4 +1,5 @@
 import json
+import re
 from dataclasses import asdict, fields
 from pathlib import PurePosixPath
 
@@ -50,6 +51,8 @@ def lease_arguments(body):
     optional = {"commit"} if action in {"open", "stage"} else {"event"} if action == "update" else set()
     if action == "done":
         optional = {"pushed", "blocked"}
+        if "pushed" in body:
+            optional.add("pr_revision")
     if role == "reviewer" and action in {"open", "stage"}:
         optional.add("author_route")
     if role == "reviewer" and action == "replace":
@@ -76,7 +79,8 @@ def lease_arguments(body):
     if action == "done":
         for key in body.keys() - {"action", "role"}:
             require_text(body[key], key)
-        if (role != "coder" or len(body.keys() & optional) != 1 or task_branch_problem(body["branch"])
+        if (role != "coder" or len(body.keys() & {"pushed", "blocked"}) != 1 or task_branch_problem(body["branch"])
+                or "pr_revision" in body and not re.fullmatch(r"[0-9a-f]{64}", body["pr_revision"])
                 or not PurePosixPath(body["worktree"]).is_absolute()
                 or "pushed" in body and not COMMIT.fullmatch(body["pushed"])):
             raise APIError(400, "Expected a coder task branch, worktree and either a full pushed SHA or blocker")
@@ -225,7 +229,7 @@ def completion_evidence(tracking, repo, number, body):
         if current.source == "review" or (verdict and verdict.verdict == "FIX"):
             return None, None
     if current.source == "landing":
-        return metadata_recheck(tracking, current), None
+        return metadata_recheck(tracking, current, body.get("pr_revision")), None
     if verdict:
         return None, None
     run = None
@@ -249,7 +253,7 @@ def completion_evidence(tracking, repo, number, body):
     return None, None
 
 
-def metadata_recheck(tracking, current):
+def metadata_recheck(tracking, current, proposed=None):
     if not current.failure or current.source not in ("ci", "landing"):
         return None
     repo, sha, branch = current.repository, current.head_sha, current.branch
@@ -273,7 +277,9 @@ def metadata_recheck(tracking, current):
         if recorded:
             if revision(pull["title"], pull["body"]) != recorded:
                 return None
-            recheck = current.failure
+            if not proposed or proposed == recorded:
+                raise APIError(409, "Correct pr-body.md before handing back the same head. The PR must change.")
+            recheck = json.dumps(failure | {"proposed_revision": proposed})
         else:
             if timestamp(pull.get("lastEditedAt")) <= failed_at:
                 return None

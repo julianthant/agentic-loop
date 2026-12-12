@@ -88,3 +88,29 @@ class GuardedCloseTest(LaunchCase):
         self.assertEqual(self.leases()[0].session, self.owner.session)
         self.assertFalse(any(name in ("stop_worker", "close_terminal") for name, _ in self.orca.calls))
         self.assertIn("competing claim", self.reported()["reason"])
+
+    def test_cleared_supervised_request_can_resume_after_reconciliation_with_its_incumbent(self):
+        start = self.orca.start_worker
+
+        def lost(**fields):
+            start(**fields)
+            raise OrcaError("lost response")
+
+        with patch.object(self.orca, "start_worker", lost), self.assertRaisesRegex(OrcaError, "lost response"):
+            self.launch()
+        with open_project(self.db) as store:
+            store.cancel_replacement("replace")
+        reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+        session = self.launch()
+        self.assertEqual(session.dispatch, self.orca.starts["replace"]["dispatch"])
+        self.assertEqual(len(self.orca.workers), 1)
+
+    def test_cleared_request_with_a_different_incumbent_still_reports_missing_receipt(self):
+        def lost(**fields):
+            fields["before_start"]()
+            raise OrcaError("lost response")
+
+        with patch.object(self.orca, "start_worker", lost), self.assertRaisesRegex(OrcaError, "lost response"):
+            self.launch()
+        self.revoke(self.owner.session, reclaim=True)
+        self.assertIn("dispatch", self.reported()["reason"])

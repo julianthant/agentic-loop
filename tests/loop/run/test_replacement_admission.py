@@ -46,7 +46,8 @@ class ReplacementAdmissionTest(LoopCase):
             return result
 
         def once(*args, **kwargs):
-            if getattr(active, "frozen", False) and not failed:
+            if (getattr(active, "frozen", False) and not failed
+                    and (step != "check_state" or args[0].startswith("worker_start:"))):
                 fail()
             return original(*args, **kwargs)
 

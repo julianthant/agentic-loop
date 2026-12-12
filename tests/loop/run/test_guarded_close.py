@@ -185,3 +185,27 @@ class GuardedCloseTest(LaunchCase):
         for _ in range(2):
             self.assertFalse(stop_reserved_worker(self.orca, self.accounts, request, session.dispatch, session.terminal))
         self.assertEqual(sum(name == "stop_worker" for name, _ in self.orca.calls), 1)
+
+    def test_competing_close_cannot_replace_a_lost_reply_with_a_transient_scan_hold(self):
+        from fleet.loop.run.ownership import guarded_close
+
+        session = self.launch()
+        close = self.orca.close_terminal
+
+        def attempt():
+            guarded_close(self.orca, session.terminal, dispatch=session.dispatch, accounts=self.accounts)
+
+        def lost(terminal):
+            close(terminal)
+            with self.assertRaises(OrcaError):
+                attempt()
+            raise OrcaError("reply lost")
+
+        with patch.object(self.orca, "close_terminal", side_effect=lost) as sent:
+            with self.assertRaisesRegex(OrcaError, "reply lost"):
+                attempt()
+            self.accounts.reservations(seats.blocked_scan, False)
+            self.assertIn("unconfirmed", self.reported()["reason"])
+            with self.assertRaisesRegex(OrcaError, "operator release"):
+                attempt()
+            sent.assert_called_once_with(session.terminal)

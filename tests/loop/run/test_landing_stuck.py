@@ -2,6 +2,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from fleet.cli.release import release_ticket
 from fleet.github.client import GitHubError
 from fleet.loop.run import parking, rounds
 from fleet.loop.run.conflicts import conflict_notes
@@ -244,6 +245,19 @@ class StuckRoundTest(LandingCase):
             close.assert_called_once_with(original.terminal)
         self.assertEqual(self.ticket().state, "coding")
         self.assertEqual([lease.session for lease in self.leases()], [original])
+
+        orca = self.orcas["mac"]
+        context = SimpleNamespace(project=self.project, accounts=self.accounts, machine=self.loop.machine,
+                                  tracking=self.tracking, orca=lambda host: self.orcas[host])
+        with (patch("fleet.cli.release.write_card", return_value=False), patch("fleet.cli.release.GitHub"),
+              patch.object(orca, "stop_worker") as stop, patch.object(orca, "close_terminal") as retry):
+            self.assertEqual(release_ticket(context, 1, "acknowledged", "release-held")["released"], ["coder"])
+            retry.assert_not_called()
+            stop.assert_not_called()
+        self.assertEqual(self.leases(), [])
+        self.assertEqual(self.accounts.uncertain_launches(self.project.database), [])
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.release_receipt("release-held")["finished"])
 
     def test_a_delivered_wake_is_not_cancelled_when_the_pull_request_changes(self):
         original, parked = self.wake_parked_conflict()

@@ -200,3 +200,26 @@ class BlockedCloseTest(RoundCase):
             rounds.check_ci(self.loop, self.project, state)
             sent.assert_called_once()
         self.assertEqual(self.accounts.uncertain_launches(self.project.database), [])
+
+    def test_backstop_remembers_a_lost_close_without_a_launch_reservation(self):
+        from fleet.loop.run.backstop import _publish_wait
+
+        session = self.leases()[0].session
+        with open_project(self.project.database) as store:
+            store.complete_round(REPO, 1, dispatch=session.dispatch, terminal=session.terminal,
+                                 branch="task/a", worktree=str(self.worktree), blocked="Waiting on: issue:2")
+        state = self.ticket()
+        self.assertFalse(self.accounts.reservations(seats.stop_evidence, state.dispatch))
+        self.tracking.rows[0]["blocked_by"] = [{"number": 2, "state": "OPEN"}]
+        orca = self.orcas[state.host]
+        worker = {"state": "ready", "agentTerminalHandle": session.terminal, "dispatchId": session.dispatch}
+        with (patch.object(orca, "terminal_alive", return_value=True),
+              patch.object(orca, "worker_state", return_value={"worker": worker}),
+              patch.object(orca, "stop_worker", side_effect=OrcaError("reply lost")) as stop,
+              patch.object(orca, "close_terminal") as close):
+            for _ in range(2):
+                _publish_wait(self.project, self.tracking, orca, state, {(REPO.casefold(), 2)}, None, self.accounts)
+            stop.assert_called_once_with(session.dispatch, terminal=session.terminal)
+            close.assert_not_called()
+            [entry] = self.accounts.uncertain_launches(self.project.database)
+            self.assertEqual((entry["issue"], entry["host"], entry["reason"]), (1, session.host, seats.BLOCKED_CLOSE))

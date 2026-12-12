@@ -6,6 +6,7 @@ from time import time
 
 from fleet.accounts.pick import SeatPick, extra_sessions, pick_seat
 from fleet.accounts.usage import check_accounts, configured_usage
+from fleet.config.machine import ci_gate
 from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, decide, held_or_nonwork, waiting_on
@@ -346,6 +347,7 @@ class Loop:
         else:
             free_accounts = [account for account in seatable(accounts, self.machine) if account.key.host == host]
             pick = pick_seat(lease.session.tier, info.kind, lease.role, self.machine["tiers"], free_accounts, others,
+                             review_ui=not ci_gate(self.machine, lease.repository),
                              now=now, limits=self.machine["limits"], author_models=excluded or () if lease.role == "reviewer" else (),
                              excluded_models=excluded or () if lease.role != "reviewer" else (), split=self.machine.get("split"))
         free = pick.route is not None

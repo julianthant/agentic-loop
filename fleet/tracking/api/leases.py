@@ -2,6 +2,8 @@ import json
 from dataclasses import asdict, fields
 from pathlib import PurePosixPath
 
+from fleet.config.machine import ci_gate, load_machine
+from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.landing import LandingPulls
 from fleet.github.tickets import task_branch_problem
@@ -155,13 +157,19 @@ def write_lease(tracking, repo, number, body):
     if action == "open":
         tracking.issue(repo, number, comments=False)
     recheck = same_head = None
+    gated = True
     if action == "done":
         validate_round_head(tracking, repo, number, body)
-        recheck, same_head = completion_evidence(tracking, repo, number, body)
+        if body.get("pushed"):
+            try:
+                gated = ci_gate(load_machine(), repo)
+            except ConfigError as error:
+                raise APIError(503, "Machine configuration unavailable") from error
+            recheck, same_head = completion_evidence(tracking, repo, number, body, gated)
     with tracking.lease_locks[repo]:
         with open_project(project.database) as store:
             try:
-                result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
+                result = apply_lease(store, repo, number, role, action, body, recheck, same_head, gated)
             except LeaseNotFound as error:
                 if action != "delete":
                     raise APIError(404, "Unknown lease") from error
@@ -204,7 +212,7 @@ def validate_round_head(tracking, repo, number, body):
             raise APIError(409, "The pushed SHA is not the remote task branch head")
 
 
-def completion_evidence(tracking, repo, number, body):
+def completion_evidence(tracking, repo, number, body, gated):
     project = tracking.project(repo)
     sha = body.get("pushed")
     if not sha:
@@ -223,6 +231,8 @@ def completion_evidence(tracking, repo, number, body):
         verdict = store.canonical_verdict(repo, number, sha)
         if current.source == "review" or (verdict and verdict.verdict == "FIX"):
             return None, None
+    if not gated:
+        return None, (current, "ci_green")
     if current.source == "landing":
         return metadata_recheck(tracking, current), None
     if verdict:
@@ -288,7 +298,7 @@ def readable(sample):
     return sample["data"]
 
 
-def apply_lease(store, repo, number, role, action, body, recheck=None, same_head=None):
+def apply_lease(store, repo, number, role, action, body, recheck=None, same_head=None, gated=True):
     author = body.get("author_route", body.get("legacy_base"))
     fallback = body.get("same_model_fallback", False)
     if action == "open":
@@ -309,7 +319,7 @@ def apply_lease(store, repo, number, role, action, body, recheck=None, same_head
         try:
             return store.complete_round(repo, number, branch=body["branch"], worktree=body["worktree"],
                                         pushed=body.get("pushed"), blocked=body.get("blocked"),
-                                        recheck=recheck, same_head=same_head,
+                                        recheck=recheck, same_head=same_head, ci_gate=gated,
                                         **owner)
         except RoundConflict as error:
             raise APIError(409, str(error)) from error

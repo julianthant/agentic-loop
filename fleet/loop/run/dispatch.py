@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
+from fleet.config.machine import ci_gate
 from fleet.loop.decide import Action
 from fleet.loop.run import actions, gate_round, reviews, rounds, tells
 from fleet.loop.run.custody import note_worker_refusal, quiet_hosts, start_status
@@ -113,7 +114,7 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
         return loop._submit(key, partial(loop._admit, project, lease, lambda current: tells.unless_parked(
             loop.tracking, project, current,
             lambda _: interrupt(loop.orcas[host], project, lease, loop.clock, loop.machine["accounts"]))))
-    if action.kind == "review" and info.kind.casefold() == "ui":
+    if action.kind == "review" and info.kind.casefold() == "ui" and ci_gate(loop.machine, project.repository):
         return loop._submit(key, partial(reviews.clear_ui, loop, project, round_state))
     dead = lease if action.kind == "review" else None
     request = rounds.request_key(round_state, dead and dead.session.dispatch) if round_state else None

@@ -318,8 +318,7 @@ class LoadedRouteLaunchTest(unittest.TestCase):
         self.replay_launch(replace=True)
 
     def replay_launch(self, *, rows=(), hosts=("local",), pane="pane", stale=None, replace=False):
-        machine = self.machine()
-        workers, operations = {}, []
+        machine, workers, operations = self.machine(), {}, []
 
         def runner(argv, timeout):
             command = tuple(argv[1:3])
@@ -337,16 +336,17 @@ class LoadedRouteLaunchTest(unittest.TestCase):
             if command == ("account", "select"):
                 return _ok({})
             if command == ("terminal", "list"):
+                self.assertEqual(argv[argv.index("--worktree") + 1], "path:/w")
                 return _ok({"hostScope": {"hostIds": hosts}, "terminals": rows})
             if command in (("terminal", "show"), ("terminal", "rename")):
                 if len(operations) == 2 and stale == argv[2]:
                     return fail("terminal_handle_stale")
                 return _ok({"terminal": {"connected": len(operations) != 2}})
             raise AssertionError(argv)
-
         def start():
             return launch_worker(Orca(runner), self.accounts, machine, Seat("mac", "acct", ROUTE, "normal"),
-                                 run="run_fleet", worktree="/w", brief=self.brief, title="coder", request="same")
+                                 worktree=None, workspace=SimpleNamespace(created=None, resolve=lambda: "/w"),
+                                 run="run_fleet", brief=self.brief, title="coder", request="same")
 
         first = start()
         if replace:

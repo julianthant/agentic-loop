@@ -29,17 +29,23 @@ def dispatch_seat(store, machine, project, action, info, claim, accounts, seats,
         return "needs a decision: the claimed account is no longer configured or allows no sessions"
     loads = coder_split(machine["tiers"].get(action.tier, ()), seats, now, machine.get("split"))
     if seat is not None:
-        if saved := saved_seat(store, request_key(project, action, claim=seat.claim)):
-            return replace(seat, receipt=saved.receipt or (loads, None))
-        if off_loop_host(seat.host, seat.route.split("/")[0], machine):
+        saved = saved_seat(store, request_key(project, action, claim=seat.claim))
+        if not saved and off_loop_host(seat.host, seat.route.split("/")[0], machine):
             return f"needs a decision: the claim is on {seat.host}, off the loop host, where a goal-first agent cannot start"
         claimed = [account for account in accounts if (account.key.host, account.key.agent, account.key.account)
                    == (seat.host, seat.route.split("/")[0], seat.account)]
         pick = pick_seat(action.tier, info.kind, "coder", machine["tiers"], claimed, seats, now=now,
                          limits=machine["limits"], override=seat.route)
-        if pick.route is None:
-            return "waiting: the claimed seat: " + "; ".join(pick.wait_reasons)
-        return replace(seat, receipt=(loads, pick.fill))
+        wait = "; ".join(pick.wait_reasons)
+        reason = wait.removeprefix(f"{seat.route}: ")
+        quota = reason in {"quota hold", "quota exhausted"} or reason.startswith(f"{seat.account}: one session at ")
+        if saved and not quota:
+            return replace(seat, receipt=saved.receipt or (loads, None))
+        if pick.route is not None:
+            return replace(seat, receipt=(loads, pick.fill))
+        if not quota or saved or lease is not None or action.kind != "start":
+            return "waiting: the claimed seat: " + wait
+        host = None
     override = None
     if action.kind == "restart" and lease is not None:
         if saved := saved_seat(store, restart_request_key(store, project, action, lease)):

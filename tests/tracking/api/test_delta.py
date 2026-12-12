@@ -1,6 +1,9 @@
+from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Event
 from unittest import TestCase
+from unittest.mock import patch
 
-from fleet.tracking.poller import Response
+from fleet.tracking.poller import STALE_AFTER, Response
 
 from . import test_issue_cache
 
@@ -67,3 +70,38 @@ class DiscussionTest(TestCase):
             poller.poll("team/project")
             self.assertEqual([c["body"] for c in self.request(path)[1]["data"]["comments"]], expected)
         self.assertEqual(attempts, [attempts[0]] * 2)
+
+    def test_unlisted_issue_revalidates_comments_when_cache_expires_during_a_live_read(self):
+        self.tracking.poller.poll("team/project")
+        self.now += STALE_AFTER - 1
+        path = test_issue_cache.IssueCacheTest.url_path + "9"
+        started, release = Event(), Event()
+        rest = self.github.rest
+
+        class JoinedRead(Future):
+            def result(self, timeout=None):
+                release.set()
+                return super().result(timeout)
+
+        def read(path, etag, deadline=None):
+            if path.endswith("/issues/9") and not started.is_set():
+                started.set()
+                if not release.wait(4):
+                    raise TimeoutError("second caller never joined or revalidated")
+            if "/issues/9/comments?" in path:
+                release.set()
+                return Response(200, {}, [{"body": "Revalidated"}])
+            return rest(path, etag, deadline)
+
+        self.github.rest = read
+        with patch("fleet.tracking.poller.Future", JoinedRead), ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(self.request, path)
+            try:
+                self.assertTrue(started.wait(1))
+                self.now += 1
+                status, sample = self.request(path)
+                self.assertEqual(status, 200)
+                self.assertEqual(sample["data"]["comments"], [{"body": "Revalidated"}])
+            finally:
+                release.set()
+            self.assertEqual(first.result(timeout=2)[1]["data"]["comments"], [])

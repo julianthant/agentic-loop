@@ -1,6 +1,7 @@
 from fleet.loop.run.inputs import TrackingError
 
 from .test_metadata_recheck import FAILED_AT, PASSED_AT, REWRITTEN_AT, MetadataCase, check, landing
+from .test_rounds import BRANCH
 
 
 class MetadataRoundTest(MetadataCase):
@@ -191,3 +192,23 @@ class MetadataRoundTest(MetadataCase):
         self.required = [check(bucket="pass", at=PASSED_AT, run=103)]
         self.check()
         self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
+
+    def test_corrected_pr_follows_two_consecutive_base_advances(self):
+        head, owner = self.failed_metadata()
+        self.body.write_text("Title: Updated task\n\nCorrection.\n", encoding="utf-8")
+        self.push(head, owner=owner)
+        for number in (103, 104):
+            self.command("switch", "main")
+            self.commit_file("later.txt", f"Base advance {number}\n")
+            self.command("push", "origin", "main")
+            self.command("switch", BRANCH)
+            self.polls(2 if number == 103 else 3)
+            self.assertIsNone(self.ticket().blocked)
+            self.assertNotEqual(self.remote_sha(), head)
+            self.assertEqual(self.ticket().reviewed_sha, head)
+            head = self.remote_sha()
+            self.runs(landing(head, number=number))
+            self.required = [check(bucket="pass", at=PASSED_AT, run=number)]
+        self.check()
+        self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
+        self.assertEqual(self.patches(), [{"title": "Updated task", "body": "Closes #1\n\nCorrection."}])

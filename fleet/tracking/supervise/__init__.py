@@ -192,7 +192,7 @@ class Supervisor:
             return
         try:
             from fleet.loop.run.ownership import guarded_close
-            guarded_close(self.orca, previous)
+            guarded_close(self.orca, previous, accounts=self.checks)
         except Exception as error:
             print(f"fleet serve: watch_loop: {error}", file=sys.stderr)
 

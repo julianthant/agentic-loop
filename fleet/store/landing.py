@@ -5,6 +5,14 @@ GATE_DONE = "Gate round handed back."
 
 
 class LandingRounds:
+    def record_metadata_preparation(self, current, failure, receipt):
+        with self._transaction(immediate=True):
+            if self.ticket_round(*current.key) != current:
+                return False
+            self._connection.execute("UPDATE tickets SET failure = ?, landing_write = ? WHERE repository = ? AND issue = ?",
+                                     (failure, receipt, *current.key))
+            return True
+
     def record_landing_write(self, current, receipt):
         with self._transaction(immediate=True):
             if not self.match_unleased_round(current):

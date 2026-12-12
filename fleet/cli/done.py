@@ -23,6 +23,7 @@ def add_parser(verbs):
     parser = verbs.add_parser("done", help="end a coder round and hand CI or a blocker to the loop")
     choices = parser.add_mutually_exclusive_group(required=True)
     choices.add_argument("--pushed", type=full_sha)
+    choices.add_argument("--prepare-metadata", action="store_true")
     choices.add_argument("--blocked", type=_text)
     session_arguments(parser)
     parser.set_defaults(run_done=run)
@@ -44,11 +45,12 @@ def run(args):
         branch = ref.removeprefix("refs/heads/")
         if code or task_branch_problem(branch):
             return fail("run from the ticket's task branch")
-        if args.pushed:
+        if args.pushed or args.prepare_metadata:
             project = os.environ.get("FLEET_PROJECT")
             if not project:
                 return fail("the coder session has no project path")
             ticket = Path(project) / "roadmap" / "tickets" / str(args.issue)
+        if args.pushed:
             if not re.search(rf"\b{args.pushed}\b", (ticket / "progress.md").read_text(encoding="utf-8")):
                 return fail(f"progress.md must name pushed commit {args.pushed}")
             issue = decision_issue(track, args.repo, args.issue)
@@ -57,7 +59,9 @@ def run(args):
             if any(problems):
                 return fail("; ".join(problem for problem in problems if problem))
         outcome = {"pushed": args.pushed} if args.pushed else {"blocked": args.blocked}
-        if args.pushed:
+        if args.prepare_metadata:
+            outcome = {"prepare_metadata": (ticket / "pr-body.md").read_text(encoding="utf-8")}
+        elif args.pushed:
             try:
                 contents = (ticket / "pr-body.md").read_text(encoding="utf-8")
             except (OSError, UnicodeError):
@@ -66,6 +70,9 @@ def run(args):
                 outcome["pr_revision"] = metadata.revision(*parsed)
         api("leases", {"action": "done", "role": "coder", "branch": branch,
                        "worktree": str(worktree), **owner, **outcome}, repo=args.repo, number=args.issue, timeout=75)
+        if args.prepare_metadata:
+            print(f"fleet done: confirmed metadata for #{args.issue}. Push one empty commit and hand back its SHA.")
+            return 0
         print(f"fleet done: handed #{args.issue} to the loop", flush=True)
         if args.pushed:
             print("Your terminal is parked. End your turn and leave it open for the next round.", flush=True)

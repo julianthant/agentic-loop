@@ -8,7 +8,6 @@ from fleet.github.landing import LandingPulls
 from fleet.github.tickets import task_branch_problem
 from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run.inputs import read_ticket
-from fleet.loop.run.metadata import revision
 from fleet.loop.run.rounds import METADATA_CHECK, latest_run, metadata_failed_at
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
                          valid_route, validate_lease_event, write_head_author)
@@ -18,6 +17,7 @@ from fleet.store.tickets import RoundConflict
 from fleet.tracking.poller.deadline import Deadline
 
 from .ci_errors import PASSED
+from .metadata import confirmed_metadata, prepare_metadata
 from .state import APIError, stable_lease
 
 SESSION_FIELDS = {field.name for field in fields(LeaseSession)}
@@ -50,7 +50,7 @@ def lease_arguments(body):
     required = {"action", "role"} | OPERATIONS[action]
     optional = {"commit"} if action in {"open", "stage"} else {"event"} if action == "update" else set()
     if action == "done":
-        optional = {"pushed", "blocked"}
+        optional = {"pushed", "blocked", "prepare_metadata"}
         if "pushed" in body:
             optional.add("pr_revision")
     if role == "reviewer" and action in {"open", "stage"}:
@@ -78,8 +78,12 @@ def lease_arguments(body):
         raise APIError(400, "Expected a reviewer PUSH or FIX verdict with a full commit SHA and findings")
     if action == "done":
         for key in body.keys() - {"action", "role"}:
-            require_text(body[key], key)
-        if (role != "coder" or len(body.keys() & {"pushed", "blocked"}) != 1 or task_branch_problem(body["branch"])
+            if key == "prepare_metadata":
+                if not isinstance(body[key], str) or len(body[key]) > 65536 or "\x00" in body[key]:
+                    raise APIError(400, "Expected pr-body.md text")
+            else:
+                require_text(body[key], key)
+        if (role != "coder" or len(body.keys() & {"pushed", "blocked", "prepare_metadata"}) != 1 or task_branch_problem(body["branch"])
                 or "pr_revision" in body and not re.fullmatch(r"[0-9a-f]{64}", body["pr_revision"])
                 or not PurePosixPath(body["worktree"]).is_absolute()
                 or "pushed" in body and not COMMIT.fullmatch(body["pushed"])):
@@ -166,6 +170,9 @@ def write_lease(tracking, repo, number, body):
     with tracking.lease_locks[repo]:
         with open_project(project.database) as store:
             try:
+                if action == "done" and "prepare_metadata" in body:
+                    prepare_metadata(store, repo, number, body, {key: body[key] for key in OWNER_FIELDS})
+                    return {"prepared": True}
                 result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
             except LeaseNotFound as error:
                 if action != "delete":
@@ -216,6 +223,9 @@ def completion_evidence(tracking, repo, number, body):
         return None, None
     with open_project(project.database) as store:
         current = store.ticket_round(repo, number)
+        if (current and current.state == "coding" and current.source == "landing" and current.head_sha != sha
+                and "metadata_revision" in json.loads(current.failure or "{}")):
+            return confirmed_metadata(current, body), None
         if not (current and current.state in ("coding", "ci_pending", "ci_green")
                 and (current.head_sha, current.branch) == (sha, body["branch"])):
             return None, None
@@ -223,13 +233,11 @@ def completion_evidence(tracking, repo, number, body):
                    and (lease.session.dispatch, lease.session.terminal) == (body["dispatch"], body["terminal"])
                    for lease in store.list_leases()):
             return None, None
-        if current.source == "gate":
+        if current.source in ("gate", "landing"):
             return None, None
         verdict = store.canonical_verdict(repo, number, sha)
         if current.source == "review" or (verdict and verdict.verdict == "FIX"):
             return None, None
-    if current.source == "landing":
-        return metadata_recheck(tracking, current, body.get("pr_revision")), None
     if verdict:
         return None, None
     run = None
@@ -253,19 +261,17 @@ def completion_evidence(tracking, repo, number, body):
     return None, None
 
 
-def metadata_recheck(tracking, current, proposed=None):
-    if not current.failure or current.source not in ("ci", "landing"):
+def metadata_recheck(tracking, current):
+    if not current.failure or current.source != "ci":
         return None
     repo, sha, branch = current.repository, current.head_sha, current.branch
     failure = json.loads(current.failure)
     if failure["head"] != sha or not failure["pulls"]:
         return None
-    recorded = failure.get("metadata_revision") if current.source == "landing" else None
-    if not recorded:
-        failed_at = metadata_failed_at(failure["checks"] if "checks" in failure
-                                       else failed_jobs(tracking, repo, *failure["run"]))
-        if failed_at is None:
-            return None
+    failed_at = metadata_failed_at(failure["checks"] if "checks" in failure
+                                   else failed_jobs(tracking, repo, *failure["run"]))
+    if failed_at is None:
+        return None
     pulls = LandingPulls(repo, branch, failure["base"])
     try:
         matching = [pull for pull in pulls.listed()
@@ -274,12 +280,6 @@ def metadata_recheck(tracking, current, proposed=None):
         if len(matching) != 1:
             return None
         [pull] = matching
-        if recorded:
-            if revision(pull["title"], pull["body"]) != recorded:
-                return None
-            if not proposed or proposed == recorded:
-                raise APIError(409, "Correct pr-body.md before handing back the same head. The PR must change.")
-            return json.dumps(failure | {"proposed_revision": proposed})
         if timestamp(pull.get("lastEditedAt")) <= failed_at:
             return None
         if any(

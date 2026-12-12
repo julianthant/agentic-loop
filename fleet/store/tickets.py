@@ -127,10 +127,13 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             repeated = previous and pushed and previous.head_sha == pushed
             reuse = repeated and same_head and same_head[0] == previous and previous.source != "landing"
             gate = bool(previous and previous.source == "gate" and repeated)
+            metadata = previous and previous.source == "landing" and "metadata_revision" in json.loads(previous.failure or "{}")
+            if metadata and pushed and not repeated and recheck != previous.failure:
+                raise RoundConflict("Confirm this round with fleet done --prepare-metadata before pushing.")
             if repeated and not gate:
                 verdict = self.canonical_verdict(repo, issue, pushed)
                 if (previous.source == "review" or (verdict and (verdict.verdict == "FIX" or reuse))
-                        or not (reuse or (recheck and previous.source in ("ci", "landing")))):
+                        or not (reuse or (recheck and previous.source == "ci"))):
                     raise RoundConflict("A new coding round must push a new head before handing off CI.")
             if self._connection.execute("SELECT 1 FROM leases WHERE issue = ? AND role != 'coder' UNION ALL "
                                         "SELECT 1 FROM review_attempts WHERE issue = ?", (issue, issue)).fetchone():
@@ -142,8 +145,6 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                 next_state = same_head[1]
             elif gate:
                 next_state = "landing"
-            elif repeated and landing:
-                next_state = "push"
             self._connection.execute(
                 "INSERT OR REPLACE INTO tickets (repository, issue, state, head_sha, branch, worktree, ci_rounds, tier, "
                 "updated_at, host, dispatch, terminal, blocked, fix_rounds, coder_route, reviewed_sha, landing_base, "
@@ -152,7 +153,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                  previous.ci_rounds if same_tier else 0, owner["tier"], self._clock(), owner["host"], dispatch,
                  terminal, blocked, previous.fix_rounds if same_tier else 0, previous.coder_route if reuse else owner["route"],
                  previous.reviewed_sha if landing else None, previous.landing_base if landing and (gate or not repeated) else None,
-                 None if gate else recheck if repeated else None,
+                 None if gate else recheck if repeated or metadata else None,
                  previous.resume_rounds if same_tier and blocked else 0,
                  previous.landing_write if previous else None, f"{GATE_DONE} {self._clock()}" if gate else None),
             )

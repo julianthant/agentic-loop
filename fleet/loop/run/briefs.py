@@ -53,7 +53,7 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
     progress = progress_path(root, info.issue)
     target = f"{project.repository}#{info.issue}"
     goal = f"Implement {target} and hand off the pushed head with fleet done."
-    same_head = round_head and round_head[1] in ("gate", "metadata")
+    same_head = round_head and round_head[1] == "gate"
     if round_head:
         work = {"metadata": "Correct the PR body for", "review": "Address the review findings for", "landing": "Resolve landing for",
                 "ci": "Fix task CI for", "gate": "Prove the landing gate for"}[round_head[1]]
@@ -79,6 +79,9 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         "and holds landing without it.",
         ("The head is already pushed: do not commit or push. Record its full SHA in progress.md, then run "
          "fleet done --pushed <sha> with that same SHA.") if same_head else
+        ("Correct pr-body.md, verify it with names:check --closing-line, then run fleet done --prepare-metadata. "
+         "After confirmation, push one empty commit with no tree changes, record its full SHA in progress.md "
+         "and run fleet done --pushed <new sha>.") if round_head and round_head[1] == "metadata" else
         "After pushing, record the full SHA in progress.md. If task CI only runs for pull requests, make sure "
         "there is a draft PR targeting the configured base without closing keywords. Then run fleet done --pushed <sha>.",
         "The loop owns CI, review, landing and cleanup after that handoff.",

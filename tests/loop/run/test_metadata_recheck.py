@@ -110,25 +110,6 @@ class MetadataCase(LandingCase):
 
 
 class MetadataRecheckTest(MetadataCase):
-    def test_required_check_recheck_waits_for_the_edit_run_and_keeps_the_github_body(self):
-        head, owner = self.old_loop_landing_failure(check())
-        self.edit()
-        self.pr["title"] = "GitHub title"
-        self.body.write_text("Title: File title\n\n# File title\n\nFile evidence only.\n", encoding="utf-8")
-        self.push(head, owner=owner)
-        self.assert_waiting("landing")
-        self.assertEqual(self.pr["title"], "GitHub title")
-        self.assertEqual(self.pr["body"], "Closes #1\n\nCorrected on GitHub only.")
-        self.assertNotIn("File evidence only.", self.pr["body"])
-        self.required = [check(bucket="pass", at=EDITED_AT)]
-        self.assert_waiting("landing")
-        self.required = [check(bucket="pass", at=PASSED_AT)]
-        self.runs(landing(head))
-        self.check()
-        [merge] = self.merges()
-        self.assertEqual(merge[-2:], ["--match-head-commit", head])
-        self.assertEqual((self.remote_sha(), len(self.reviewers())), (head, 1))
-
     def test_landing_corrects_the_draft_body_before_pushing_and_waits_for_the_edit_run(self):
         self.draft("CLEAN")
         self.pr["body"] = "Refs #1"
@@ -148,7 +129,7 @@ class MetadataRecheckTest(MetadataCase):
         head = self.remote_sha()
         self.assertNotEqual(head, self.reviewed)
         self.runs(run(head, conclusion="success", number=102))
-        self.required = [check()]
+        self.required = [check(bucket="pending")]
         self.polls(4)
         self.assertEqual((self.ticket().ci_rounds, self.coders(), self.merges(), len(self.patches())), (0, [], [], 1))
         self.required = [check(bucket="pass", at=PASSED_AT)]
@@ -156,17 +137,7 @@ class MetadataRecheckTest(MetadataCase):
         self.check()
         self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
 
-    def test_a_failure_of_the_edit_run_waits_without_spending_a_retry(self):
-        head, owner = self.old_loop_landing_failure(check())
-        self.edit()
-        self.push(head, owner=owner)
-        self.required = [check(at=PASSED_AT)]
-        self.runs(landing(head))
-        self.polls(4)
-        self.assertEqual((self.ticket().state, self.ticket().ci_rounds, len(self.leases())), ("landing", 1, 0))
-        self.assertEqual(self.merges(), [])
-
-    def stale_gate(self, *rows):
+    def waiting_gate(self, *rows):
         self.approve()
         head = self.remote_sha()
         self.runs(landing(head, FAILED_AT))
@@ -176,44 +147,8 @@ class MetadataRecheckTest(MetadataCase):
         self.assertEqual((self.merges(), self.ticket().ci_rounds, self.coders()), ([], 0, []))
         return head
 
-    def test_stale_required_metadata_red_waits_for_the_edit_run_without_a_rerun_or_a_second_edit(self):
-        head = self.stale_gate(check())
-        self.assertEqual((len(self.patches()), self.reruns.call_count), (1, 0))
-        self.required = [check(bucket="pass", at=PASSED_AT)]
-        self.runs(landing(head))
-        self.check()
-        self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
-        self.assertEqual((self.remote_sha(), self.ticket().ci_rounds, self.coders()), (head, 0, []))
-
-    def test_a_delayed_matching_run_wins_over_a_later_unrelated_run(self):
-        unrelated = run("", number=104, created_at=PASSED_AT, event="push", path=".github/workflows/other.yml",
-                        conclusion="success")
-        head = self.stale_gate(check(bucket="pass", run=104))
-        self.runs(landing(head, FAILED_AT), unrelated | {"head_sha": head})
-        self.polls(4)
-        self.assertEqual(self.merges(), [])
-        matching = landing(head, PASSED_AT, number=103, path=".github/workflows/pr.yml", action="labeled")
-        self.runs(landing(head, FAILED_AT), unrelated | {"head_sha": head}, matching)
-        self.required = [check(bucket="pass", at=PASSED_AT, run=103)]
-        self.check()
-        self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
-
-    def test_a_run_for_another_pull_request_or_head_is_not_the_edit_run(self):
-        head = self.stale_gate(check(bucket="pass", at=PASSED_AT))
-        for fields in ({"pull_requests": [{"number": 99}]}, {"event": "workflow_dispatch"}, {"event": "push"}):
-            with self.subTest(fields=fields):
-                self.runs(landing(head) | fields)
-                self.polls(3)
-                self.assertEqual(self.merges(), [])
-
-    def test_a_replay_of_the_old_event_is_not_the_edit_run(self):
-        head = self.stale_gate(check(bucket="pass", at=PASSED_AT))
-        self.runs(landing(head, FAILED_AT, run_attempt=2, run_started_at=PASSED_AT))
-        self.polls(3)
-        self.assertEqual((self.merges(), self.reruns.call_count), ([], 0))
-
     def test_a_pending_old_run_still_waits_for_the_edit_run(self):
-        head = self.stale_gate(check(bucket="pending"))
+        head = self.waiting_gate(check(bucket="pending"))
         self.assertEqual(self.reasons(), [])
         self.required = [check(bucket="pass", at=PASSED_AT)]
         self.runs(landing(head))
@@ -224,23 +159,17 @@ class MetadataRecheckTest(MetadataCase):
         self.assertEqual(self.reasons(), [])
         self.clock.now += 700
         self.assertEqual(self.reasons(), [
-            "no PR metadata run for the edited title and body appeared on the landing head within 10 minutes"])
+            "no required PR metadata check appeared on the landing head within 10 minutes"])
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds, self.coders(), self.merges()),
                          ("landing", 0, [], []))
         self.assertTrue(self.pr["isDraft"])
 
-    def test_an_absent_edit_run_behind_a_stale_red_surfaces_a_decision_after_ten_minutes(self):
-        self.stale_gate(check())
-        self.assert_decision_after_ten_minutes()
-
-    def test_an_absent_edit_run_behind_a_stale_green_surfaces_a_decision_after_ten_minutes(self):
-        self.stale_gate(check(bucket="pass", at=PASSED_AT))
-        self.assert_decision_after_ten_minutes()
-
     def test_an_edit_run_that_appears_before_the_deadline_clears_the_wait(self):
-        head = self.stale_gate(check(bucket="pass", at=PASSED_AT))
+        head = self.waiting_gate()
+        self.required = [check(bucket="pending")]
         self.clock.now += 200
         self.assertEqual(self.reasons(), [])
+        self.required = [check(bucket="pass")]
         self.runs(landing(head, stamp(self.clock.now - BASE - 5)))
         self.check()
         self.assertEqual(len(self.merges()), 1)
@@ -260,15 +189,16 @@ class MetadataRecheckTest(MetadataCase):
         self.assertIn("within 10 minutes", reason)
         self.assertEqual((self.ticket().ci_rounds, self.coders()), (0, []))
 
-    def test_an_edit_run_that_finds_the_body_red_stays_in_landing(self):
+    def test_an_edit_run_with_a_failed_metadata_job_opens_one_landing_round(self):
         self.approve()
         head = self.remote_sha()
+        self.required = [check()]
         self.runs(landing(head, PASSED_AT, conclusion="failure", action="reopened"))
         self.tracking.jobs = lambda repo, run_id: [
             {"id": 8, "name": "PR metadata", "status": "completed", "conclusion": "failure"}]
         self.edit()
         self.polls(4)
-        self.assertEqual((self.ticket().state, self.ticket().ci_rounds, self.coders()), ("landing", 0, []))
+        self.assertEqual((self.ticket().source, self.ticket().ci_rounds, len(self.coders())), ("landing", 1, 1))
 
     def test_a_new_pr_can_land_with_metadata_from_its_landing_head(self):
         self.approve()
@@ -278,19 +208,19 @@ class MetadataRecheckTest(MetadataCase):
         self.assertTrue(self.merges())
 
     def test_empty_required_checks_still_wait_for_the_edit_run(self):
-        self.stale_gate()
+        self.waiting_gate()
         self.assert_decision_after_ten_minutes()
 
     def test_metadata_deadline_is_independent_of_absent_or_pending_task_ci(self):
-        head = self.stale_gate(check())
+        head = self.waiting_gate()
         self.runs()
         self.assert_decision_after_ten_minutes()
         self.runs(run(head, status="in_progress", conclusion=None))
         self.assertIn("within 10 minutes", self.reasons()[0])
 
     def test_stale_required_metadata_cancellation_stays_in_landing(self):
-        self.stale_gate(check(bucket="cancel"))
-        self.assert_decision_after_ten_minutes()
+        self.waiting_gate(check(bucket="cancel"))
+        self.assert_waiting("landing", rounds=0)
 
     def test_workflow_failure_with_cancelled_metadata_waits_for_an_edit_run_without_a_check_row(self):
         self.approve()
@@ -315,25 +245,13 @@ class MetadataRecheckTest(MetadataCase):
         self.polls(4)
         self.assertEqual((self.ticket().state, self.ticket().ci_rounds, self.coders()), ("landing", 0, []))
 
-    def test_red_landing_run_is_ignored_until_a_fresh_run_appears(self):
-        head, owner = self.old_loop_landing_failure(conclusion="failure")
-        self.edit("Closes #1\n\nFixed.")
-        self.push(head, owner=owner)
-        self.required = [check()]
-        self.assert_waiting("landing")
-        self.runs(run(head, conclusion="success", number=103))
-        self.assert_waiting("landing")
-        self.required = [check(bucket="pass", at=PASSED_AT, run=103)]
-        self.runs(landing(head, PASSED_AT, number=103))
-        self.check()
-        self.assertEqual(len(self.merges()), 1)
-
-    def test_handback_is_refused_unless_the_opening_failure_is_metadata_with_a_later_edit(self):
+    def test_landing_handback_requires_a_new_head_even_after_a_direct_edit(self):
         head, owner = self.old_loop_landing_failure(check())
         self.refused(head, owner)
         self.edit(at=BEFORE_AT)
         self.refused(head, owner)
         self.edit()
+        self.refused(head, owner)
         self.pr["baseRefName"] = "release"
         self.refused(head, owner)
         self.pr.update(baseRefName="main", number=17)

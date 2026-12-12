@@ -32,7 +32,7 @@ TICKETS_SCHEMA = """CREATE TABLE IF NOT EXISTS tickets (
     source TEXT,
     reviewed_sha TEXT,
     landing_base TEXT,
-    failure TEXT, landing_write TEXT,
+    failure TEXT,
     resume_rounds INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (repository, issue)
 )"""
@@ -49,7 +49,7 @@ def migrate_tickets(connection):
             "ORDER BY started_at DESC LIMIT 1) WHERE coder_route IS NULL")
     connection.execute(TICKETS_SCHEMA)
     columns = {row["name"] for row in connection.execute("PRAGMA table_info(tickets)")}
-    for name, kind in (("failure", "TEXT"), ("landing_write", "TEXT"), ("resume_rounds", "INTEGER NOT NULL DEFAULT 0")):
+    for name, kind in (("failure", "TEXT"), ("resume_rounds", "INTEGER NOT NULL DEFAULT 0")):
         if name not in columns:
             connection.execute(f"ALTER TABLE tickets ADD COLUMN {name} {kind}")
     connection.execute(PARKED_SCHEMA)
@@ -81,7 +81,6 @@ class TicketRound:
     landing_base: str | None = None
     failure: str | None = None
     resume_rounds: int = 0
-    landing_write: str | None = None
 
     @property
     def key(self):
@@ -105,32 +104,42 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
         return {row["issue"]: TicketRound(**known(TicketRound, row)) for row in self._connection.execute(
             "SELECT * FROM tickets WHERE repository = ?", (repo,))}
 
+    def handoff_owner(self, repo, issue, *, dispatch, terminal):
+        owner = self._connection.execute(
+            "SELECT * FROM leases WHERE repository = ? AND issue = ? AND role = 'coder'", (repo, issue)).fetchone()
+        if owner is None:
+            return None
+        if (owner["dispatch"], owner["terminal"]) != (dispatch, terminal) or owner["stage"] == "Releasing":
+            raise SessionMismatch(f"This session cannot end the coder round for issue {issue}.")
+        for target in (self.release_operation(issue) or {}).get("targets", ()):
+            session = target["session"]
+            if (target["role"], session["dispatch"], session["terminal"]) == ("coder", dispatch, terminal):
+                raise RoundConflict("This coder round is being released.")
+        return owner
+
     def complete_round(self, repo, issue, *, dispatch, terminal, branch, worktree, pushed=None, blocked=None,
                        recheck=None, same_head=None):
         with self._transaction(immediate=True):
             previous = self.ticket_round(repo, issue)
-            owner = self._connection.execute(
-                "SELECT * FROM leases WHERE repository = ? AND issue = ? AND role = 'coder'", (repo, issue)).fetchone()
+            owner = self.handoff_owner(repo, issue, dispatch=dispatch, terminal=terminal)
             if (owner is None and previous and (previous.dispatch, previous.terminal, previous.branch, previous.worktree,
                                                 previous.blocked) == (dispatch, terminal, branch, worktree, blocked)
                     and (blocked is not None or previous.head_sha == pushed)):
                 return
             if owner is None:
                 raise LeaseNotFound(f"No coder lease for issue {issue}.")
-            if (owner["dispatch"], owner["terminal"]) != (dispatch, terminal) or owner["stage"] == "Releasing":
-                raise SessionMismatch(f"This session cannot end the coder round for issue {issue}.")
-            if (release := self.release_operation(issue)) and any(
-                target["role"] == "coder" and (target["session"]["dispatch"], target["session"]["terminal"])
-                == (dispatch, terminal) for target in release["targets"]
-            ):
-                raise RoundConflict("This coder round is being released.")
             repeated = previous and pushed and previous.head_sha == pushed
             reuse = repeated and same_head and same_head[0] == previous and previous.source != "landing"
             gate = bool(previous and previous.source == "gate" and repeated)
+            failure = json.loads(previous.failure or "{}") if previous else {}
+            metadata = previous and previous.source == "landing" and failure.get("metadata")
+            if metadata and pushed and not repeated and (not failure.get("prepared")
+                    or (previous.branch, previous.worktree, previous.head_sha) != (branch, worktree, failure["head"])):
+                raise RoundConflict("Confirm this round with fleet done --prepare-metadata before pushing.")
             if repeated and not gate:
                 verdict = self.canonical_verdict(repo, issue, pushed)
                 if (previous.source == "review" or (verdict and (verdict.verdict == "FIX" or reuse))
-                        or not (reuse or (recheck and previous.source in ("ci", "landing")))):
+                        or not (reuse or (recheck and previous.source == "ci"))):
                     raise RoundConflict("A new coding round must push a new head before handing off CI.")
             if self._connection.execute("SELECT 1 FROM leases WHERE issue = ? AND role != 'coder' UNION ALL "
                                         "SELECT 1 FROM review_attempts WHERE issue = ?", (issue, issue)).fetchone():
@@ -142,22 +151,21 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                 next_state = same_head[1]
             elif gate:
                 next_state = "landing"
-            elif repeated and landing:
-                next_state = "push"
+                if failure.get("prepared"):
+                    recheck = previous.failure
             self._connection.execute(
                 "INSERT OR REPLACE INTO tickets (repository, issue, state, head_sha, branch, worktree, ci_rounds, tier, "
                 "updated_at, host, dispatch, terminal, blocked, fix_rounds, coder_route, reviewed_sha, landing_base, "
-                "failure, resume_rounds, landing_write, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "failure, resume_rounds, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (repo, issue, next_state, pushed, branch, worktree,
                  previous.ci_rounds if same_tier else 0, owner["tier"], self._clock(), owner["host"], dispatch,
                  terminal, blocked, previous.fix_rounds if same_tier else 0, previous.coder_route if reuse else owner["route"],
                  previous.reviewed_sha if landing else None, previous.landing_base if landing and (gate or not repeated) else None,
-                 None if gate else recheck if repeated else None,
-                 previous.resume_rounds if same_tier and blocked else 0,
-                 previous.landing_write if previous else None, f"{GATE_DONE} {self._clock()}" if gate else None),
+                 previous.failure if metadata else recheck if repeated else None,
+                 previous.resume_rounds if same_tier and blocked else 0, f"{GATE_DONE} {self._clock()}" if gate else None),
             )
-            if blocked and previous and previous.source == "gate":
-                self.keep_gate_round(previous)
+            if blocked and previous and (metadata or previous.source == "gate"):
+                self.keep_landing_round(previous)
             self.own_worktree(issue, owner["host"], worktree, branch)
             if pushed:
                 self.record_owned(issue, "remote_branch", "", branch)

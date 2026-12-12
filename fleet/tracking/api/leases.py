@@ -1,11 +1,14 @@
 import json
 from dataclasses import asdict, fields
 from pathlib import PurePosixPath
+from threading import Lock
 
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.landing import LandingPulls
 from fleet.github.tickets import task_branch_problem
 from fleet.loop.escalation import RED, timestamp
+from fleet.loop.run.advisor import advisor_lock
+from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.rounds import METADATA_CHECK, latest_run, metadata_failed_at
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
@@ -16,6 +19,7 @@ from fleet.store.tickets import RoundConflict
 from fleet.tracking.poller.deadline import Deadline
 
 from .ci_errors import PASSED
+from .metadata import prepare_metadata
 from .state import APIError, stable_lease
 
 SESSION_FIELDS = {field.name for field in fields(LeaseSession)}
@@ -48,7 +52,7 @@ def lease_arguments(body):
     required = {"action", "role"} | OPERATIONS[action]
     optional = {"commit"} if action in {"open", "stage"} else {"event"} if action == "update" else set()
     if action == "done":
-        optional = {"pushed", "blocked"}
+        optional = {"pushed", "blocked", "prepare_metadata"}
     if role == "reviewer" and action in {"open", "stage"}:
         optional.add("author_route")
     if role == "reviewer" and action == "replace":
@@ -74,8 +78,12 @@ def lease_arguments(body):
         raise APIError(400, "Expected a reviewer PUSH or FIX verdict with a full commit SHA and findings")
     if action == "done":
         for key in body.keys() - {"action", "role"}:
-            require_text(body[key], key)
-        if (role != "coder" or len(body.keys() & optional) != 1 or task_branch_problem(body["branch"])
+            if key == "prepare_metadata":
+                if not isinstance(body[key], str) or len(body[key]) > 65536 or "\x00" in body[key]:
+                    raise APIError(400, "Expected pr-body.md text")
+            else:
+                require_text(body[key], key)
+        if (role != "coder" or len(body.keys() & {"pushed", "blocked", "prepare_metadata"}) != 1 or task_branch_problem(body["branch"])
                 or not PurePosixPath(body["worktree"]).is_absolute()
                 or "pushed" in body and not COMMIT.fullmatch(body["pushed"])):
             raise APIError(400, "Expected a coder task branch, worktree and either a full pushed SHA or blocker")
@@ -157,8 +165,28 @@ def write_lease(tracking, repo, number, body):
     recheck = same_head = None
     if action == "done":
         validate_round_head(tracking, repo, number, body)
+        if "prepare_metadata" in body:
+            lock = tracking.lease_locks[repo]
+            with lock:
+                ticket_lock = tracking.metadata_locks.setdefault((repo, number), Lock())
+            try:
+                with (ticket_lock, advisor_lock(repo, number, blocking=False),
+                      replacement_lock(project.database, number, role, blocking=False),
+                      open_project(project.database) as store):
+                    prepare_metadata(store, repo, number, body, {key: body[key] for key in OWNER_FIELDS}, lock)
+            except BlockingIOError as error:
+                raise APIError(409, "The ticket is busy with a release or session change. Retry preparation.") from error
+            except LeaseNotFound as error:
+                raise APIError(404, "Unknown lease") from error
+            except (SessionMismatch, RoundConflict) as error:
+                raise APIError(409, str(error)) from error
+            return {"prepared": True}
         recheck, same_head = completion_evidence(tracking, repo, number, body)
     with tracking.lease_locks[repo]:
+        if role == "coder" and action in {"done", "delete", "replace", "promote", "stage"}:
+            preparing = tracking.metadata_locks.get((repo, number))
+            if preparing and preparing.locked():
+                raise APIError(409, "Retry the coder lease change after metadata preparation.")
         with open_project(project.database) as store:
             try:
                 result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
@@ -218,13 +246,11 @@ def completion_evidence(tracking, repo, number, body):
                    and (lease.session.dispatch, lease.session.terminal) == (body["dispatch"], body["terminal"])
                    for lease in store.list_leases()):
             return None, None
-        if current.source == "gate":
+        if current.source in ("gate", "landing"):
             return None, None
         verdict = store.canonical_verdict(repo, number, sha)
         if current.source == "review" or (verdict and verdict.verdict == "FIX"):
             return None, None
-    if current.source == "landing":
-        return metadata_recheck(tracking, current), None
     if verdict:
         return None, None
     run = None
@@ -249,7 +275,7 @@ def completion_evidence(tracking, repo, number, body):
 
 
 def metadata_recheck(tracking, current):
-    if not current.failure or current.source not in ("ci", "landing"):
+    if not current.failure or current.source != "ci":
         return None
     repo, sha, branch = current.repository, current.head_sha, current.branch
     failure = json.loads(current.failure)
@@ -261,13 +287,17 @@ def metadata_recheck(tracking, current):
         return None
     pulls = LandingPulls(repo, branch, failure["base"])
     try:
-        edited = [pull for pull in pulls.listed()
-                  if pull["number"] in failure["pulls"]
-                  and (pull["headRefOid"], pull["baseRefName"]) == (sha, failure["base"])
-                  and timestamp(pull.get("lastEditedAt")) > failed_at]
-        if len(edited) != 1 or any(
+        matching = [pull for pull in pulls.listed()
+                    if pull["number"] in failure["pulls"]
+                    and (pull["headRefOid"], pull["baseRefName"]) == (sha, failure["base"])]
+        if len(matching) != 1:
+            return None
+        [pull] = matching
+        if timestamp(pull.get("lastEditedAt")) <= failed_at:
+            return None
+        if any(
                 row["bucket"] in ("fail", "cancel") and (row["name"], row["bucket"]) != (METADATA_CHECK, "fail")
-                for row in pulls.required_checks(edited[0])[1]):
+                for row in pulls.required_checks(pull)[1]):
             return None
     except GitHubError as error:
         raise APIError(503, "Pull request unavailable") from error

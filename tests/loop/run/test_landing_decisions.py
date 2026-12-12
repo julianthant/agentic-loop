@@ -108,10 +108,10 @@ class LandingDecisionTest(LandingCase):
         self.reviewed = self.remote_sha()
         self.runs(run(self.reviewed, conclusion="success", number=102))
         self.metadata_required.return_value = True
-        reason = "the PR metadata changed after Fleet recorded it"
+        reason = "no required PR metadata check appeared on the landing head within 10 minutes"
+        self.clock.now += 700
         checks = SimpleNamespace(returncode=0, stdout=b"[]", stderr=b"")
-        with patch("fleet.github.landing.gh", return_value=checks), \
-                patch("fleet.loop.run.landing.metadata.gate", return_value=reason):
+        with patch("fleet.github.landing.gh", return_value=checks):
             self.assert_wait(reason, "landing")
 
     def test_a_push_that_stops_advancing_without_an_error_shows_how_long(self):

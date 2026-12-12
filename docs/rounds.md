@@ -216,29 +216,29 @@ The coder fixes and pushes the branch, then hands it back with `fleet done`.
 The loop compares the two ranges and the resulting tree outside the project's
 `landing_allow_paths` list. Other changes need task CI and a fresh review.
 
-The loop opens or reuses a draft PR for landing CI. Red landing CI starts a
-landing coder with the failed checks. Once the landing head is green, the loop
-adds the saved PR body and closing keyword, marks the PR ready and requests
-auto-merge for that exact head.
+The loop opens or updates the draft PR with the saved body and closing keyword before pushing
+the landing head. Red landing CI starts a landing coder with the failed checks.
+The loop requests auto-merge for the exact head and GitHub enforces required checks.
 
 ### Same-head PR metadata recheck
 
-A coder can hand back the same head when the failure that opened the CI or
-landing round consists only of `PR metadata` failures with completion times, and
-the body of the same PR, against the same base and head, was edited afterwards.
-Fleet also refuses the handback while another required check is red. A merge
-conflict, a cancelled check or any other failed job needs a new head.
+In a task CI round only, a coder can hand back the same head after editing the same PR on the same base
+if only `PR metadata` failed, all failures have completion times before the edit, and no other required check is red.
+Fleet waits for a fresh PR `edited` run and keeps the GitHub body, adding a missing closing keyword.
 
-Fleet ignores the acknowledged result while GitHub still reports it and waits for
-a fresh one. It dispatches no rerun, so the repository's metadata workflow must
-run on the PR `edited` event. Landing keeps the PR body from GitHub instead of
-`pr-body.md`. It adds a missing closing keyword first and requests auto-merge only
-after `PR metadata` passes later than the last body edit.
+### Failed metadata during landing
 
-When the PR already has the intended title and body, Fleet records that
-revision without rewriting the PR. A passing metadata run for the same PR and
-landing head can count if it was created at or after that revision. A real
-write still uses GitHub's write timestamp as the earliest eligible run time.
+A failed required `PR metadata` check on the landing head opens a counted landing round with
+the run link and available errors. Fleet waits while a metadata run on that SHA is queued or in progress.
+GitHub decides whether the check passes, including after partial reruns.
+
+Correct `roadmap/tickets/<n>/pr-body.md`, verify it with `names:check --closing-line`, then run
+`fleet done --prepare-metadata`. Fleet refuses an unchanged title and body. Preparation publishes the file
+over any hand edits and confirms it on GitHub. Retry after a readback failure to confirm an existing write.
+After confirmation, push one empty commit, record its SHA in `progress.md` and run `fleet done --pushed <new sha>`.
+Handback requires successful preparation for this round. The workflow must run on PR synchronization.
+Fleet carries green task CI and approval across the empty commit only when tree SHAs match.
+A changed tree needs fresh task CI and review.
 
 After a merge, the loop completes the card and removes the ticket's recorded
 terminals, advisor checkout, Orca worktrees and branches. Failed removals stay

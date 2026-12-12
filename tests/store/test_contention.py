@@ -101,3 +101,18 @@ class StoreContentionTest(unittest.TestCase):
             self.assertEqual(project.parked_coder(1).session, owner)
             self.assertEqual(project.ticket_round(REPO, 1).head_sha, winner)
         self.assertEqual(len(ProjectEvents(self.path, REPO).page()), 1)
+
+    def test_reopening_a_ready_project_reads_only_committed_leases_during_a_write(self):
+        session = LeaseSession("first", "pane", "host", "", "agent/model/medium", "normal")
+        with open_project(self.path) as writer, ThreadPoolExecutor(1) as pool:
+            writer.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
+
+            def stage():
+                with open_project(self.path) as reader:
+                    lease, = reader.list_leases()
+                    return lease.stage
+
+            with writer.owned_lease(1, "coder", dispatch="first", terminal="pane"):
+                writer.set_stage(1, "coder", "Releasing", None)
+                self.assertEqual(pool.submit(stage).result(timeout=5), "Coding")
+            self.assertEqual(stage(), "Releasing")

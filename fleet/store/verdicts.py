@@ -132,14 +132,14 @@ class Verdicts:
 
     def record_verdict(self, repo, issue, verdict, commit, findings, *, dispatch, terminal, log):
         with self._transaction(immediate=True):
-            if replay := self.replay_verdict(repo, issue, commit, dispatch=dispatch, terminal=terminal):
-                return replay
             lease = self._connection.execute("SELECT * FROM leases WHERE issue = ? AND role = 'reviewer'",
                                              (issue,)).fetchone()
             if lease is None:
                 raise LeaseNotFound(f"No reviewer lease for issue {issue}.")
             if (lease["dispatch"], lease["terminal"]) != (dispatch, terminal):
                 raise SessionMismatch(f"Current session does not own the reviewer lease for issue {issue}.")
+            if replay := self.replay_verdict(repo, issue, commit, dispatch=dispatch, terminal=terminal):
+                return replay
             attempt = self.review_attempt(issue)
             if not attempt or (attempt.phase, attempt.dispatch, attempt.sha) != ("bound", dispatch, lease["commit"]):
                 current = self.ticket_round(repo, issue)

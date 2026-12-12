@@ -36,7 +36,7 @@ def run(args):
     db, dispatch, role = (os.environ.get(name) or None for name in ("FLEET_DB", "FLEET_DISPATCH_ID", "FLEET_ROLE"))
     pending = f"ask:{uuid4()}"
     try:
-        wait = _local(db, dispatch, pending) if db and dispatch else _remote(args, role, dispatch, pending)
+        wait = _local(db, args, role, dispatch, pending) if db and dispatch else _remote(args, role, dispatch, pending)
     except TrackingError as error:
         print(f"fleet ask: {error}", file=sys.stderr)
         return 1
@@ -82,19 +82,20 @@ class _Wait:
             print(f"fleet ask: {error}", file=sys.stderr)
 
 
-def _local(db, dispatch, pending):
+def _local(db, args, role, dispatch, pending):
+    terminal = os.environ.get("ORCA_TERMINAL_HANDLE")
+    if not args.issue or not role or not terminal or args.sender != terminal:
+        raise TrackingError("a managed local ask needs the current lease and terminal")
+
     def admit():
         with open_project(db) as store:
-            return store.open_question(pending, dispatch)
+            return store.open_owned_question(pending, args.issue, role, dispatch=dispatch, terminal=terminal)
 
     def finish(sent):
         with open_project(db) as store:
-            if sent:
-                store.rename_question(pending, sent)
-            else:
-                store.drop_question(pending)
+            store.finish_owned_question(pending, args.issue, role, dispatch, terminal, sent)
 
-    return _Wait(admit, finish)
+    return _Wait(admit, finish, required=True)
 
 
 def _remote(args, role, dispatch, pending):

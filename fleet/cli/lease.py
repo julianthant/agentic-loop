@@ -86,10 +86,29 @@ def bind_environment(args):
     return 0
 
 
+def require_claim(terminal, values):
+    from fleet.cli.track import TrackingError, api
+
+    owner = {"dispatch": values["FLEET_DISPATCH_ID"], "terminal": terminal}
+    issue, role = int(values["FLEET_ISSUE"]), values["FLEET_ROLE"]
+    try:
+        if database := values["FLEET_DB"]:
+            if not Path(database).is_file():
+                raise AccountsStoreError("No lease database for this session")
+            with open_project(database) as store:
+                store.require_environment(issue, role, **owner)
+        else:
+            api("leases", {"action": "environment", "role": role, **owner}, repo=values["FLEET_REPO"], number=issue)
+    except (TrackingError, StoreError) as error:
+        raise AccountsStoreError(str(error)) from error
+
+
 def show_environment(args):
     try:
         store = local_store()
         record = store.read_worker_environment(args.terminal) if store.path.is_file() else None
+        if record is not None:
+            require_claim(args.terminal, record["values"])
     except (AccountsStoreError, OSError) as error:
         print(f"fleet lease show: {error}", file=sys.stderr)
         return 1

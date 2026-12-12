@@ -70,7 +70,7 @@ def local_store():
     return AccountsStore(config_dir() / "accounts.sqlite3")
 
 
-def export_environment():
+def export_environment(require_claim):
     terminal = environ.get("ORCA_TERMINAL_HANDLE")
     if not terminal:
         return
@@ -82,4 +82,5 @@ def export_environment():
         values = record["values"]
         if "FLEET_API_URL" in values:
             environ.setdefault("FLEET_API_URL", values["FLEET_API_URL"])
+        require_claim(terminal, values)
         environ.update({key: value for key, value in values.items() if key != "FLEET_API_URL"})

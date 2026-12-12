@@ -2,6 +2,7 @@ from contextlib import contextmanager
 from os import getpid, kill
 
 from .errors import StoreError
+from .lease_rows import LeaseNotFound
 from .releases import Releases
 
 QUESTIONS_SCHEMA = (
@@ -343,9 +344,11 @@ class QuestionLeases(Releases):
 
     def open_owned_question(self, question, issue, role, *, dispatch, terminal):
         with self.question_admission():
-            if not self._connection.execute(
-                    "SELECT 1 FROM leases WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?",
-                    (issue, role, dispatch, terminal)).fetchone():
+            owner = self._connection.execute("SELECT dispatch, terminal FROM leases WHERE issue = ? AND role = ?",
+                                             (issue, role)).fetchone()
+            if owner is None:
+                raise LeaseNotFound(f"No lease for issue {issue} ({role}).")
+            if tuple(owner) != (dispatch, terminal):
                 return False
             existing = self._receipt(question)
             if existing is not None:
@@ -361,7 +364,9 @@ class QuestionLeases(Releases):
 
     def finish_owned_question(self, question, issue, role, dispatch, terminal, sent):
         with self.question_admission():
-            if self._receipt(question) != (issue, role, dispatch, terminal):
+            if self._receipt(question) != (issue, role, dispatch, terminal) or not self._connection.execute(
+                    "SELECT 1 FROM leases WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?",
+                    (issue, role, dispatch, terminal)).fetchone():
                 return False
             if sent:
                 self._rename(question, sent)

@@ -23,6 +23,7 @@ OWNER_FIELDS = {"dispatch", "terminal"}
 OPERATIONS = {
     "open": {"stage", "session"},
     "update": OWNER_FIELDS,
+    "environment": OWNER_FIELDS,
     "prompted": OWNER_FIELDS,
     "stage": OWNER_FIELDS | {"stage"},
     "replace": OWNER_FIELDS | {"session"},
@@ -305,6 +306,8 @@ def apply_lease(store, repo, number, role, action, body, recheck=None, same_head
                 raise
         return
     owner = {key: body[key] for key in OWNER_FIELDS}
+    if action == "environment":
+        return store.require_environment(number, role, **owner)
     if action == "done":
         try:
             return store.complete_round(repo, number, branch=body["branch"], worktree=body["worktree"],
@@ -324,7 +327,7 @@ def apply_lease(store, repo, number, role, action, body, recheck=None, same_head
     if action == "ask":
         admitted = store.open_owned_question(body["question"], number, role, **owner)
         if admitted is False:
-            raise SessionMismatch(f"This session cannot register question {body['question']} on issue {number} ({role}).")
+            raise SessionMismatch(f"This session cannot register a question on the lease for issue {number} ({role}).")
         return admitted
     if action == "update":
         return store.update_lease(number, role, **owner, event=body.get("event"))

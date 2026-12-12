@@ -11,7 +11,10 @@ from fleet.store.accounts import AccountsStoreError
 
 def main(argv=None):
     try:
-        export_environment()
+        command = list(sys.argv[1:] if argv is None else argv)
+        if command[:1] not in (["start"], ["release"]) and command[:2] not in (
+                ["lease", "bind"], ["lease", "unbind"], ["lease", "show"]):
+            export_environment(lease.require_claim)
     except AccountsStoreError as error:
         print(f"fleet: {error}", file=sys.stderr)
         return 1

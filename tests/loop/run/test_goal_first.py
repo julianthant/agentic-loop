@@ -285,7 +285,7 @@ class LoadedRouteLaunchTest(unittest.TestCase):
 
         runner = Runner(account, receipt("old"), _ok({}),
                         account, receipt("old"), fail("terminal_handle_stale"),
-                        account, _ok({}), account, receipt("new"), _ok({}))
+                        account, _ok({}), account, receipt("new"), _ok({}), _ok({"terminal": {"connected": True}}))
         machine = self.machine('orca_route = ["codex"]\n')
 
         def start():

@@ -68,3 +68,19 @@ class ReplayTest(unittest.TestCase):
         runner = Runner(fail("terminal_handle_stale"), ok(listing))
         result = replay_worker(Orca(runner), lambda: True, worktree="/w", receipt=receipt)
         self.assertEqual(result.status, "gone")
+
+    def test_only_terminal_uncertainty_counts_toward_the_replay_bound(self):
+        cases = (
+            ((TimeoutError("account list"),), False, False),
+            ((active(), fail("invalid_argument")), True, False),
+            ((active(), launch("unconfirmed", host="h"), ok({})), True, False),
+            ((active(), launch(), TimeoutError("rename")), False, True),
+        )
+        for replies, refused, uncertain in cases:
+            with self.subTest(replies=replies):
+                result = replay_worker(
+                    Orca(Runner(*replies)), self.fail, worktree="/w", agent="grok", model="grok-4.7",
+                    effort=None, brief="task", title="t", request="k", run="run_1", account="system",
+                    goal_first=True, operation=launch_operation("k", 1765000000000))
+                self.assertEqual(result.error.refused, refused)
+                self.assertEqual(result.terminal_unconfirmed, uncertain)

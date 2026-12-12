@@ -25,7 +25,8 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
     for worker in accounts.reservations(seats.replacements):
         dispatch, host = worker["dispatch"], worker["host"]
         pending.pop(dispatch, None)
-        moved.pop(dispatch, None)
+        if not worker["uncertain"] or launched(dispatch):
+            moved.pop(dispatch, None)
         if dispatch in held or worker["uncertain"]:
             continue
         try:
@@ -99,13 +100,23 @@ def observe(orca, worker):
     return "exited" if observed_exit(info) else "live"
 
 
-def retire_orphan(orca, accounts, configured, key):
+def retire_predecessor(orca, accounts, configured, database, lease, request):
+    key = accounts.reservations(seats.predecessor, database, lease, request, time())
+    try:
+        retire_orphan(orca, accounts, configured, key, predecessor=True)
+    except (OSError, OrcaError, StoreError, AccountsStoreError):
+        accounts.reservations(seats.flag_replacement, key, seats.BLOCKED_SCAN)
+        return False
+    return lease.session.dispatch in accounts.reservations(seats.exits)
+
+
+def retire_orphan(orca, accounts, configured, key, *, predecessor=False, misrouted=False):
     worker = next(iter(accounts.reservations(seats.replacements, key)), None)
     if not worker or worker["uncertain"]:
         return
     database, _, _ = json.loads(worker["slot"])
     request = worker["replacement"]
-    if worker_start_key(worker_request(accounts, request)) != key:
+    if misrouted or predecessor or worker_start_key(worker_request(accounts, request)) != key:
         request = None
     with open_project(database, accounts=configured) as store:
         if launch_owned(store, worker["dispatch"], request, worker["host"], worker["terminal"]):
@@ -130,7 +141,7 @@ def retire_orphan(orca, accounts, configured, key):
                 if launched(dispatch):
                     orca.call("terminal", "close", "--terminal", terminal)
                 else:
-                    orca.stop_worker(dispatch)
+                    orca.stop_worker(dispatch, terminal=terminal if predecessor else None)
                     if not exited(orca, dispatch, terminal):
                         return
             except (OSError, OrcaError):

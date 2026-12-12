@@ -49,8 +49,7 @@ class Loop:
         self.accounts = accounts
         self.machine = machine
         self.run_id = run
-        self._pause_flag = paused
-        self.paused = paused or machine.get("paused", False)
+        self._pause_flag, self.paused = paused, paused or machine.get("paused", False)
         self.clock = clock
         self.launch_holds = {}
         self.progress_window = max(1, int(environ.get("FLEET_PROGRESS_WINDOW_SECONDS", STUCK_SECONDS)))
@@ -131,11 +130,12 @@ class Loop:
         project_leases, move_requests, uncertain = {}, set(), []
         for project in self.projects:
             try:
+                uncertain.extend(dict(repository=project.repository, **row) for row in self.accounts.uncertain_launches(project.database))
                 with open_project(project.database, accounts=self.machine["accounts"]) as store:
                     store.expire_test_slots(now - DEAD_AGE)
                     leases = project_leases[project.repository] = store.list_leases()
                     restart.queue_publications(self, project, store, leases)
-                    uncertain.extend(uncertain_replacements(store, self.accounts, leases, project))
+                    uncertain.extend(uncertain_replacements(store, self.accounts, leases))
                     move_requests.update(store.move_requests())
                     self._answered[project.repository] = {issue for issue, role in store.answered_leases() if role == "coder"}
                     reviewers = {issue for issue, role in store.answered_leases() if role == "reviewer"}

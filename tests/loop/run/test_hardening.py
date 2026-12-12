@@ -171,6 +171,7 @@ class RemoteTest(LoopCase):
 
     def test_a_dead_remote_coder_restarts_on_the_same_host(self):
         self.open_lease(host="pc", age=16 * 60)
+        self.orcas["pc"].terminal_replies.append((0, ""))
         self.check()
         [restart] = [action for action in self.check()["actions"] if action["kind"] == "restart"]
         self.assertEqual(restart["state"], "started; coders codex 0")

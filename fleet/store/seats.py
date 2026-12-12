@@ -212,6 +212,24 @@ def retire(connection, request, issued, key, now, *, read_check, write_check, di
     return True
 
 
+def predecessor(connection, database, lease, request, now):
+    old = lease.session
+    slot = json.dumps((str(Path(database).resolve()), lease.issue, lease.role))
+    row = connection.execute("""SELECT request FROM seat_reservations WHERE slot = ? AND dispatch = ?
+                                AND host = ? AND terminal = ? ORDER BY reserved_at DESC LIMIT 1""",
+                             (slot, old.dispatch, old.host, old.terminal)).fetchone()
+    if row:
+        connection.execute("UPDATE seat_reservations SET replacement = COALESCE(replacement, ?) WHERE request = ?",
+                           (request, row[0]))
+        return row[0]
+    key = "predecessor:" + request
+    connection.execute("""INSERT OR IGNORE INTO seat_reservations
+        (request, agent, account, route, slot, dispatch, reserved_at, settled_at, host, terminal, replacement)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (key, old.route.split("/")[0], old.account, old.route, slot, old.dispatch, now, now, old.host, old.terminal, request))
+    return key
+
+
 def replacements(connection, key=None):
     return [dict(row) for row in connection.execute("""
         SELECT request, replacement, slot, host, terminal, dispatch, exited_at, worktree, pane, execution_host, uncertain

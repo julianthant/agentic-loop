@@ -139,7 +139,7 @@ def recovered_session(loop, project, state, orca, request, issued, saved, found)
     if account is None:
         if not ran_on:
             return "unresolved", None
-        reject_account(orca, loop.accounts, request, found["dispatch"], found["terminal"], saved, ran_on)
+        reject_account(orca, loop.accounts, request, found, saved, ran_on)
         return "clear", None
     session = LeaseSession(found["dispatch"], found["terminal"], saved["host"], account, saved["route"], saved["tier"])
     remote = session.host != loop.local_host
@@ -220,9 +220,7 @@ def recover_idle_replacement(orca, accounts, database, lease):
         pass
 
 
-def uncertain_replacements(store, accounts, leases, project):
-    for launch in accounts.uncertain_launches(project.database):
-        yield {"repository": project.repository, **launch}
+def uncertain_replacements(store, accounts, leases):
     for lease in leases:
         request = store.replacement_request(lease.session.dispatch)
         if request is None:
@@ -342,8 +340,17 @@ def stop_reserved_worker(orca, accounts, request, dispatch, terminal):
     return True
 
 
-def reject_account(orca, accounts, request, dispatch, terminal, intent, ran_on):
-    if not stop_reserved_worker(orca, accounts, request, dispatch, terminal):
+def reject_account(orca, accounts, request, worker, intent, ran_on, configured=None):
+    dispatch = worker["dispatch"]
+    if configured is None:
+        stopped = stop_reserved_worker(orca, accounts, request, dispatch, worker["terminal"])
+    else:
+        from fleet.loop.run.ownership import retire_orphan
+
+        issued = worker_request(accounts, request)
+        stopped = retire_orphan(orca, accounts, configured, worker_start_key(issued), misrouted=True) == dispatch
+        stopped = stopped and note_worker_refusal(accounts, request, issued, dispatch=dispatch)
+    if not stopped:
         raise OrcaError(f"Orca has not confirmed the misrouted worker {dispatch} stopped; its seat stays held")
     accounts.record_check(f"account_mismatch:{dispatch}", intent | {"ran_on": ran_on, "checked_at": time()})
 

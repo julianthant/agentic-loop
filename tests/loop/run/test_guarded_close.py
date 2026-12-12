@@ -5,6 +5,7 @@ from fleet.loop.decide import Action
 from fleet.loop.run.actions import Seat
 from fleet.loop.run.custody import reconcile
 from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.release import release
 from fleet.loop.run.restart import restart
 from fleet.orca import Orca, OrcaError
 from fleet.orca.failure import CODEX_DISCOVERY_TIMEOUT
@@ -75,3 +76,15 @@ class GuardedCloseTest(LaunchCase):
         reconcile(self.orcas, self.accounts, MACHINE["accounts"])
         self.assertEqual([fields["dispatch"] for name, fields in self.orca.calls if name == "stop_worker"], [old.dispatch])
         self.assertIsNone(self.accounts.read_worker_environment(old.terminal))
+
+    def test_release_rechecks_the_terminal_against_other_served_projects(self):
+        other = self.dir / "second.db"
+        with open_project(other) as store:
+            store.open_lease(2, "coder", repository=REPO, stage="Coding",
+                             session=replace(self.owner.session, dispatch="ctx_other"))
+        self.accounts.reservations(seats.serve, [self.db, other])
+        with self.assertRaisesRegex(OrcaError, "competing claim"):
+            release(self.orca, self.project, self.owner, check_store=self.accounts)
+        self.assertEqual(self.leases()[0].session, self.owner.session)
+        self.assertFalse(any(name in ("stop_worker", "close_terminal") for name, _ in self.orca.calls))
+        self.assertIn("competing claim", self.reported()["reason"])

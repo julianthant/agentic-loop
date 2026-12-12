@@ -66,10 +66,14 @@ def worker_terminal(orca, worktree, started):
     except OrcaError as error:
         if error.code not in TERMINAL_GONE:
             raise
-        if launched(started["dispatch"]) and not absent(
-                orca, worktree, started["terminal"], started.get("pane"), started.get("execution_host"),
-                dispatch=started["dispatch"]):
-            raise OrcaError("worker handle is gone but its pane may still be live") from error
+        if launched(started["dispatch"]):
+            try:
+                gone = absent(orca, worktree, started["terminal"], started.get("pane"), started.get("execution_host"),
+                              dispatch=started["dispatch"])
+            except OrcaError as listing_error:
+                raise OrcaError(f"cannot check worker pane: {listing_error}", "pane_unconfirmed") from listing_error
+            if not gone:
+                raise OrcaError("worker handle is gone but its pane may still be live", "pane_unconfirmed") from error
         logging.getLogger(__name__).warning("Worker start failed because its terminal is gone (%s)", error.code)
         raise WorkerTerminalGone(str(error), error.code) from error
 
@@ -144,17 +148,21 @@ def absent(orca, worktree, handle, pane, host, *, dispatch=None):
     if legacy and not dispatch:
         return False
     listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
+    if not isinstance(listing, dict):
+        return False
     rows = listing.get("terminals")
-    scope = listing.get("hostScope") or {}
+    scope = listing.get("hostScope")
+    hosts = scope.get("hostIds") if isinstance(scope, dict) else None
+    if not isinstance(hosts, list) or not hosts or not all(isinstance(h, str) and h for h in hosts):
+        return False
     if not isinstance(rows, list) or listing.get("truncated"):
         return False
-    if host:
-        if not covered(listing, host):
-            return False
-    elif not scope.get("hostIds") or scope.get("omittedHostIds") or scope.get("omittedHostSelectors"):
+    if host and host not in hosts:
+        return False
+    if not host and (scope.get("omittedHostIds") or scope.get("omittedHostSelectors")):
         return False
     for row in rows:
-        if row.get("handle") == handle or (pane and row.get("recordedPaneKey") == pane):
+        if not isinstance(row, dict) or row.get("handle") == handle or (pane and row.get("recordedPaneKey") == pane):
             return False
         # Agent launches have no Orca dispatch ID, so an unidentified row may be the missing worker.
         if legacy and (not row.get("dispatchId") or row["dispatchId"] == dispatch):

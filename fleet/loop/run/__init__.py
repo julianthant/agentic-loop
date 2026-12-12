@@ -15,7 +15,7 @@ from fleet.loop.run.actions import Project
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
-from fleet.loop.run.custody import prune_launch_holds, reconcile
+from fleet.loop.run.custody import prune_launch_holds, reconcile, worker_request
 from fleet.loop.run.dispatch import conflict_dispatches, dispatch_action
 from fleet.loop.run.harness import observations, ping_host
 from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
@@ -236,6 +236,19 @@ class Loop:
         prune_launch_holds(self, project.repository, states, tickets, leases)
         round_flags += landing.flags(self, project, pending) + self.custody_flags.get(project.repository, []) + [
             flag for flag in self.launch_holds.values() if flag["repository"] == project.repository]
+        planned = decide(tickets.values(), leases, now, self._waiting, answered,
+                         linked=self._linked.get(project.repository, frozenset()))
+        held_starts = set()
+        for action in planned:
+            if action.kind == "start" and (claim := actions.read_claim(infos[action.issue].agent)):
+                request = actions.request_key(project, action, claim=claim[0])
+                issued = worker_request(self.accounts, request)
+                pane = self.accounts.check_state(f"pane:{issued}")["result"]
+                if pane and pane["count"] >= 3:
+                    round_flags.append({"repository": project.repository, "issue": action.issue, "tier": action.tier,
+                                        "condition": "unprovable-pane", "at": pane["checked_at"],
+                                        "reason": f"worker pane may still be live for request {issued}"})
+                    held_starts.add(action.issue)
         try:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
                                    self.orcas if not self.paused else {}, self.progress_window, self._admit,
@@ -271,8 +284,6 @@ class Loop:
                 records.append(self._move(project, lease, info, reason, seats, accounts, now))
             if info and (reason := last_calls.get(lease.session.dispatch)):
                 records.append(self._last_call(project, lease, reason))
-        planned = decide(tickets.values(), leases, now, self._waiting, answered,
-                         linked=self._linked.get(project.repository, frozenset()))
         planned = [action for action in planned if action.issue not in parked_issues or action.kind in ("start", "release")
                    or action.kind == "restart" and action.issue in answered]
         planned = [action for action in planned if action.issue not in states or action.kind == "release"
@@ -284,6 +295,8 @@ class Loop:
         records += outcomes
         for action in planned:
             if action.issue in switching or action.issue in closed:
+                continue
+            if action.kind == "start" and action.issue in held_starts:
                 continue
             lease = leases_by_key.get((action.issue, action.role))
             if (action.kind == "prompt" and action.role == "coder" and lease.session.dispatch in last_calls

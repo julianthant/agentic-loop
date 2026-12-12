@@ -128,6 +128,16 @@ class PredecessorProofTest(LoopCase):
         bound = self.accounts.read_worker_environment(lease.session.terminal)["values"]
         self.assertEqual(bound["FLEET_DISPATCH_ID"], lease.session.dispatch)
 
+    def test_a_full_seat_can_be_reused_after_an_exact_agent_close(self):
+        session = self.previous()
+        self.loop.machine["limits"] = {"acct-mac": {"sessions": 1}}
+        listing = {"terminals": [{"handle": session.terminal, "recordedPaneKey": "pane-old", "executionHostId": "host-a"}]}
+        with patch.object(self.orcas["mac"], "call", side_effect=[listing, {}]) as call:
+            self.check()
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(call.call_args.args, ("terminal", "close", "--terminal", session.terminal))
+        self.assertEqual(self.leases()[0].restarts, 1)
+
     def test_a_stale_predecessor_handle_is_reported_without_following_the_pane(self):
         self.previous()
         listing = {"terminals": [{"handle": "other", "recordedPaneKey": "pane-old", "executionHostId": "host-a"}]}

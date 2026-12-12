@@ -44,6 +44,14 @@ class LaunchOwnershipTest(LaunchCase):
                              session=replace(self.owner.session, terminal=terminal, dispatch="ctx_other"))
         self.accounts.reservations(seats.serve, [self.db, second])
 
+    def test_a_claim_before_same_host_restart_protects_the_incumbent_at_both_stops(self):
+        self.claim_elsewhere(self.owner.session.terminal)
+        _, info = read_ticket(self.tracking.rows[0], MACHINE["tiers"])
+        restart(self.orca, self.orca, self.accounts, self.project, info, self.seat,
+                Action("restart", 1, "coder", 1, "normal"), self.owner, tracking=self.tracking,
+                run="run_fleet", machine=MACHINE)
+        self.assertFalse(any(name == "stop_worker" for name, _ in self.orca.calls))
+
     def test_another_project_claims_the_predecessor_terminal_during_publication(self):
         _, info = read_ticket(self.tracking.rows[0], MACHINE["tiers"])
         old = self.owner.session

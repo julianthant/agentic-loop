@@ -175,12 +175,42 @@ def served_seats(databases, configured):
         yield database, leases, origins, moved
 
 
+# A user_version alone cannot identify newer tables and triggers added within a version.
+_initialized = {}
+
+
+def _project_file(path):
+    try:
+        info = Path(path).stat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+def _ready(connection, identity):
+    if identity is None or identity not in _initialized:
+        return False
+    if connection.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        return False
+    if connection.execute("PRAGMA schema_version").fetchone()[0] != _initialized[identity]:
+        return False
+    # Legacy accounts can become confirmable after a machine configuration change.
+    return connection.execute(
+        """SELECT 1 FROM leases WHERE role = 'coder' AND account != ''
+           AND issue NOT IN (SELECT issue FROM confirmed_coder_routes) LIMIT 1"""
+    ).fetchone() is None
+
+
 @contextmanager
 def open_project(path, *, clock=time, accounts=None):
     try:
         with closing(connect(path)) as connection:
             connection.row_factory = sqlite3.Row
             store = ProjectStore(connection, clock, accounts=accounts)
+            identity = _project_file(path)
+            if _ready(connection, identity):
+                yield store
+                return
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
@@ -227,6 +257,9 @@ def open_project(path, *, clock=time, accounts=None):
                     connection.execute("ALTER TABLE leases ADD COLUMN same_model_fallback INTEGER NOT NULL DEFAULT 0")
                 if version < SCHEMA_VERSION:
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                schema = connection.execute("PRAGMA schema_version").fetchone()[0]
+            if identity is not None:
+                _initialized[identity] = schema
             yield store
     except sqlite3.Error as error:
         raise StoreError(f"Project database error: {error}") from error

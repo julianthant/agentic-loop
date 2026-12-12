@@ -172,3 +172,16 @@ class GuardedCloseTest(LaunchCase):
                     guarded_close(self.orca, session.terminal, dispatch=session.dispatch, accounts=self.accounts,
                                   action="stop", owner=owner)
             stop.assert_not_called()
+
+    def test_timeout_on_an_ordinary_reserved_worker_does_not_permit_a_second_stop(self):
+        from fleet.loop.run import actions
+        from fleet.loop.run.custody import stop_reserved_worker
+
+        request = "misrouted"
+        session = actions.launch_worker(
+            self.orca, self.accounts, MACHINE, self.seat, run="run_fleet", worktree="/w", brief="b",
+            title="coder", request=request, occupant=(str(self.db), 2, "coder"))
+        self.orca.fail_next("stop_worker", code="runtime_timeout")
+        for _ in range(2):
+            self.assertFalse(stop_reserved_worker(self.orca, self.accounts, request, session.dispatch, session.terminal))
+        self.assertEqual(sum(name == "stop_worker" for name, _ in self.orca.calls), 1)

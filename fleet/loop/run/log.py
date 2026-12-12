@@ -88,6 +88,16 @@ def segment_reasons(segment, kind):
     return [reason] if (reason := safe_reason(segment)) else []
 
 
+def safe_job_message(message):
+    if message in SAFE_JOB_MESSAGES:
+        return message
+    if message == "tracking has no fresh runs" or message.startswith("tracking has no fresh runs for "):
+        return "tracking has no fresh runs"
+    if failure := re.match(r"(git (?:fetch|push|merge|status|rev-parse|symbolic-ref) failed):", message):
+        return failure[1]
+    return "message omitted"
+
+
 def action_state(state, *, error_class=None):
     if state in SAFE_STATES or re.fullmatch(r"(?:woke|started cold) after [0-9]+ seconds parked", state):
         return state
@@ -100,7 +110,7 @@ def action_state(state, *, error_class=None):
     kind, _, details = state.partition(": ")
     if kind == "failed" and error_class:
         message = details.removeprefix(f"{error_class}: ")
-        return f"failed: {error_class}: {message if message in SAFE_JOB_MESSAGES else 'message omitted'}"
+        return f"failed: {error_class}: {safe_job_message(message)}"
     if kind == "failed" and f"skipped: {details}" in SAFE_STATES:
         return state
     if kind in SWITCH_LABELS or kind in {"handoff due", "moving", "resting"}:
@@ -124,6 +134,11 @@ def action_state(state, *, error_class=None):
     return label if label in STATE_LABELS else "state details omitted"
 
 
+def action_line(row):
+    state = action_state(row["state"], error_class=row.get("error_class"))
+    return f"{row['repository']}#{row['issue']} {row['kind']} {row['role']}: {state}"
+
+
 def record_check(accounts, result, log_actions):
     accounts.record_check("loop", result)
     if log_actions is not None:
@@ -142,9 +157,7 @@ class LoopLog:
 
     def actions(self, records):
         lines = [f"fleet loop: check with {len(records)} actions"]
-        for row in records:
-            state = action_state(row["state"], error_class=row.get("error_class"))
-            lines.append(f"{row['repository']}#{row['issue']} {row['kind']} {row['role']}: {state}")
+        lines.extend(action_line(row) for row in records if "retry_at" not in row)
         self.append("\n".join(lines))
 
     def append(self, message):

@@ -160,7 +160,8 @@ def watch_pending(loop, project, pending):
             key, work = landing.job_key(state), landing.advance
         else:
             continue
-        loop.jobs.submit(key, partial(work, loop, project, state))
+        report = {"repository": state.repository, "kind": key[1], "issue": state.issue, "role": "loop"}
+        loop.jobs.submit(key, partial(work, loop, project, state), backoff=report, log=loop.log)
 
 
 def reset_ci_rounds(loop, project, state):

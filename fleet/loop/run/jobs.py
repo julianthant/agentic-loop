@@ -1,5 +1,7 @@
 from threading import Lock, Thread
-from time import monotonic
+from time import monotonic, time
+
+from fleet.loop.run.log import action_line, safe_job_message
 
 RETRY_DELAYS = (60, 120, 240, 480)
 RETRY_EVERY = 15 * 60
@@ -10,20 +12,26 @@ def retry_delay(failures):
 
 
 class Jobs:
-    def __init__(self, clock=monotonic):
+    def __init__(self, clock=monotonic, *, wall_clock=time):
+        self._wall_clock = wall_clock
         self._clock = clock
         self._lock = Lock()
         self._jobs = {}
         self._threads = []
         self._results = []
+        self._backoffs = {}
 
-    def submit(self, key, work, *, report=None, retry=False):
+    def submit(self, key, work, *, report=None, retry=False, backoff=None, log=print):
         with self._lock:
             job = self._jobs.setdefault(key, {"running": False, "failures": 0, "retry_at": 0, "error": None})
-            if job["running"] or self._clock() < job["retry_at"]:
+            if job["running"]:
+                return False
+            if self._clock() < job["retry_at"]:
+                if backoff is not None:
+                    self._backoffs[key] = job["backoff"]
                 return False
             job["running"] = True
-            thread = Thread(target=self._run, args=(key, work, report, retry), daemon=True)
+            thread = Thread(target=self._run, args=(key, work, report, retry, backoff, log), daemon=True)
             job["thread"] = thread
             self._threads = [alive for alive in self._threads if alive.is_alive()] + [thread]
         thread.start()
@@ -36,6 +44,9 @@ class Jobs:
     def take_results(self):
         with self._lock:
             results, self._results = self._results, []
+            results.extend(row for key, row in self._backoffs.items()
+                           if key in self._jobs and self._clock() < self._jobs[key]["retry_at"])
+            self._backoffs.clear()
             return results
 
     def state(self, key):
@@ -64,23 +75,37 @@ class Jobs:
         if thread is not None:
             thread.join(timeout)
 
-    def _run(self, key, work, report, retry):
+    def _run(self, key, work, report, retry, backoff, log):
         try:
             result = work()
         except Exception as error:
             error_class = type(error).__name__
-            reason = f"{error_class}: {error}"
+            message = str(error)
+            reason = f"{error_class}: {message}"
             if report is not None:
                 report = {**report, "error_class": error_class}
             if report is None or retry:
+                failure = None
                 with self._lock:
                     job = self._jobs[key]
                     job["failures"] += 1
-                    job["retry_at"] = self._clock() + retry_delay(job["failures"])
+                    delay = retry_delay(job["failures"])
+                    job["retry_at"] = self._clock() + delay
                     job["error"] = reason
                     job["running"] = False
-                    if report is not None:
+                    if backoff is not None:
+                        diagnostic = f"{error_class}: {safe_job_message(message)}"
+                        row = {**backoff, "error_class": error_class}
+                        job["backoff"] = {**row, "state": f"waiting: {diagnostic}", "retry_at": self._wall_clock() + delay}
+                        self._backoffs[key] = job["backoff"]
+                        logged = job.setdefault("logged", set())
+                        if diagnostic not in logged:
+                            logged.add(diagnostic)
+                            failure = {**row, "state": f"failed: {reason}"}
+                    elif report is not None:
                         self._results.append({**report, "state": f"failed: {reason}"})
+                if failure is not None:
+                    log(action_line(failure))
                 return
             result = f"failed: {reason}"
         with self._lock:

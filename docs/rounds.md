@@ -233,9 +233,11 @@ the run link and available errors. Fleet waits while a metadata run on that SHA 
 GitHub decides whether the check passes, including after partial reruns.
 
 Correct `roadmap/tickets/<n>/pr-body.md`, verify it with `names:check --closing-line`, then run
-`fleet done --prepare-metadata`. Fleet refuses an unchanged body and confirms publication on GitHub.
+`fleet done --prepare-metadata`. Fleet refuses the failed body even on retries.
+If readback fails, repeat preparation to confirm the published change.
 After confirmation, push one empty commit, record its SHA in `progress.md` and run `fleet done --pushed <new sha>`.
-The metadata workflow must run on PR synchronization. Fleet carries green task CI and approval
+Handback keeps the lease if the live PR differs from the file. The workflow must run on PR synchronization.
+Fleet carries green task CI and approval
 across the empty commit only when tree SHAs match. A changed tree needs fresh task CI and review.
 
 After a merge, the loop completes the card and removes the ticket's recorded

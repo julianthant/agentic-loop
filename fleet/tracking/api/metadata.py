@@ -63,3 +63,20 @@ def save_preparation(store, current, owner, lock, failure, *, prepared):
         if not updated:
             raise APIError(409, "The metadata round changed during preparation.")
         return updated
+
+
+def confirm_handback(current, body):
+    failure = json.loads(current.failure)
+    if not failure.get("prepared"):
+        raise APIError(409, "Confirm this round with fleet done --prepare-metadata before pushing.")
+    desired = parse_body(current.issue, body.get("pr_body", ""))
+    if not desired or desired[1] == failure.get("failed_body"):
+        raise APIError(409, "Hand back the corrected pr-body.md.")
+    pulls = LandingPulls(current.repository, current.branch, failure["base"])
+    try:
+        pull = current_pull(pulls, failure, body["pushed"])
+    except GitHubError as error:
+        raise APIError(503, "Could not confirm the landing PR.") from error
+    if (pull["title"], pull["body"]) != desired:
+        raise APIError(409, "The live PR does not match pr-body.md.")
+    return current.failure

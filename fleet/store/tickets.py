@@ -133,8 +133,8 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             gate = bool(previous and previous.source == "gate" and repeated)
             failure = json.loads(previous.failure or "{}") if previous else {}
             metadata = previous and previous.source == "landing" and failure.get("metadata")
-            if metadata and pushed and not repeated and (not failure.get("prepared") or previous.branch != branch
-                                                         or previous.worktree != worktree or failure["head"] != previous.head_sha):
+            if metadata and pushed and not repeated and (not failure.get("prepared") or recheck != previous.failure
+                    or (previous.branch, previous.worktree, previous.head_sha) != (branch, worktree, failure["head"])):
                 raise RoundConflict("Confirm this round with fleet done --prepare-metadata before pushing.")
             if repeated and not gate:
                 verdict = self.canonical_verdict(repo, issue, pushed)

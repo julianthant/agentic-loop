@@ -19,7 +19,7 @@ from fleet.store.tickets import RoundConflict
 from fleet.tracking.poller.deadline import Deadline
 
 from .ci_errors import PASSED
-from .metadata import prepare_metadata
+from .metadata import confirm_handback, prepare_metadata
 from .state import APIError, stable_lease
 
 SESSION_FIELDS = {field.name for field in fields(LeaseSession)}
@@ -53,6 +53,8 @@ def lease_arguments(body):
     optional = {"commit"} if action in {"open", "stage"} else {"event"} if action == "update" else set()
     if action == "done":
         optional = {"pushed", "blocked", "prepare_metadata"}
+        if "pushed" in body:
+            optional.add("pr_body")
     if role == "reviewer" and action in {"open", "stage"}:
         optional.add("author_route")
     if role == "reviewer" and action == "replace":
@@ -78,7 +80,7 @@ def lease_arguments(body):
         raise APIError(400, "Expected a reviewer PUSH or FIX verdict with a full commit SHA and findings")
     if action == "done":
         for key in body.keys() - {"action", "role"}:
-            if key == "prepare_metadata":
+            if key in ("prepare_metadata", "pr_body"):
                 if not isinstance(body[key], str) or len(body[key]) > 65536 or "\x00" in body[key]:
                     raise APIError(400, "Expected pr-body.md text")
             else:
@@ -239,6 +241,9 @@ def completion_evidence(tracking, repo, number, body):
         return None, None
     with open_project(project.database) as store:
         current = store.ticket_round(repo, number)
+        if (current and current.state == "coding" and current.source == "landing" and current.head_sha != sha
+                and json.loads(current.failure or "{}").get("metadata")):
+            return confirm_handback(current, body), None
         if not (current and current.state in ("coding", "ci_pending", "ci_green")
                 and (current.head_sha, current.branch) == (sha, body["branch"])):
             return None, None

@@ -60,6 +60,8 @@ def run(args):
         outcome = {"pushed": args.pushed} if args.pushed else {"blocked": args.blocked}
         if args.prepare_metadata:
             outcome = {"prepare_metadata": (ticket / "pr-body.md").read_text(encoding="utf-8")}
+        elif args.pushed and (ticket / "pr-body.md").is_file():
+            outcome["pr_body"] = (ticket / "pr-body.md").read_text(encoding="utf-8")
         api("leases", {"action": "done", "role": "coder", "branch": branch,
                        "worktree": str(worktree), **owner, **outcome}, repo=args.repo, number=args.issue, timeout=75)
         if args.prepare_metadata:

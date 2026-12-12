@@ -1,4 +1,4 @@
-from .test_metadata_recheck import FAILED_AT, MetadataCase, check, landing
+from .test_metadata_recheck import FAILED_AT, PASSED_AT, MetadataCase, check, landing
 
 
 class MetadataRoundTest(MetadataCase):
@@ -22,3 +22,41 @@ class MetadataRoundTest(MetadataCase):
         self.assertIn("do not commit or push", brief)
         self.assertIn(f"fleet done --pushed {head}", brief)
         self.assertEqual((self.ticket().source, self.ticket().ci_rounds, self.merges()), ("landing", 1, []))
+
+    def test_file_edit_rechecks_the_same_head_and_waits_for_the_new_run(self):
+        self.approve()
+        head = self.remote_sha()
+        self.runs(landing(head, FAILED_AT))
+        self.required = [check()]
+        self.polls(4)
+        owner = self.owner()
+        self.body.write_text("Title: Updated task\n\nDocs impact explained.\n", encoding="utf-8")
+        self.required.append(check("checks"))
+        self.refused(head, owner)
+        self.required.pop()
+        self.push(head, owner=owner)
+        self.assert_waiting("landing")
+        self.assertEqual(self.patches(), [{"title": "Updated task", "body": "Closes #1\n\nDocs impact explained."}])
+        self.required = [check(bucket="pass", at=PASSED_AT, run=103)]
+        self.runs(landing(head, number=103))
+        self.check()
+        [merge] = self.merges()
+        self.assertEqual(merge[-2:], ["--match-head-commit", head])
+        self.assertEqual((self.remote_sha(), len(self.reviewers()), len(self.coders())), (head, 1, 1))
+
+    def test_repeated_metadata_failures_stop_at_the_landing_limit(self):
+        self.approve()
+        head = self.remote_sha()
+        for attempt in range(1, 4):
+            number = 101 + attempt
+            self.required = [check(at=PASSED_AT, run=number)]
+            self.runs(landing(head, number=number))
+            self.polls(4)
+            self.assertEqual(self.ticket().ci_rounds, attempt)
+            if attempt < 3:
+                self.body.write_text(f"Title: Task\n\nCorrection {attempt}.\n", encoding="utf-8")
+                self.push(head, owner=self.owner())
+                self.runs()
+                self.polls(2)
+        self.assertEqual(self.reasons(), ["stuck: 3 CI or landing rounds"])
+        self.assertEqual((len(self.coders()), self.leases(), self.merges()), (2, [], []))

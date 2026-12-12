@@ -51,6 +51,14 @@ class DispatchFenceTest(LoopCase):
             self.assertEqual(main(["lease", "update"]), 1)
             self.assertNotIn("FLEET_DISPATCH_ID", os.environ)
 
+    def test_empty_remote_response_does_not_authorize_environment_access(self):
+        values = lease_environment(REPO, 1, "coder", self.project.database, remote_worktree="/w")
+        write_environment(self.accounts, self.session.terminal, values | {"FLEET_DISPATCH_ID": self.session.dispatch})
+        with (patch("fleet.cli.lease.local_store", return_value=self.accounts),
+              patch("fleet.cli.track.api", return_value={}), patch("builtins.print") as output):
+            self.assertEqual(main(["lease", "show", self.session.terminal]), 1)
+            self.assertNotIn(self.session.dispatch, str(output.call_args_list))
+
     def test_start_can_reserve_without_a_prior_dispatch(self):
         self.store.open_lease(1, "coder", repository=REPO, session=self.session, stage="Coding")
         self.assertEqual(self.leases()[0].session, self.session)

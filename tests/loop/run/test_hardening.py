@@ -135,7 +135,7 @@ class RemoteTest(LoopCase):
                 requests.append((self.path, self.headers.get("Authorization"), payload))
                 self.send_response(200)
                 self.end_headers()
-                self.wfile.write(b"{}")
+                self.wfile.write(b'{"owned":true}' if payload["action"] == "environment" else b"{}")
 
         server = self.enterContext(HTTPServer(("127.0.0.1", 0), Handler))
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})

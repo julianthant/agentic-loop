@@ -71,7 +71,7 @@ class SessionEnvironmentTest(unittest.TestCase):
         self.bind("reviewer")
         self.assertIn("Run `fleet` commands directly", review.brief(REPO, 7, SHA, str(DB)))
         lease = self.parsed("reviewer", ["lease", "update"], "lease", "update")
-        self.assertEqual((lease.db, lease.issue, lease.role), (DB, 7, "reviewer"))
+        self.assertEqual((lease.db, lease.issue, lease.role), (self.db, 7, "reviewer"))
         verdict = self.parsed("reviewer", ["verdict"], "verdict", "run", "PUSH", "--body-file", "f.md")
         self.assertEqual((verdict.repo, verdict.issue), (REPO, 7))
         handoff = self.parsed("reviewer", ["handoff"], "start", "guarded", "--file", "h.md")

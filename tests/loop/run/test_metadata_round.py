@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 from fleet.loop.run.inputs import TrackingError
 
 from .test_metadata_recheck import FAILED_AT, PASSED_AT, REWRITTEN_AT, MetadataCase, check, landing
@@ -63,6 +65,19 @@ class MetadataRoundTest(MetadataCase):
         self.assertEqual(self.patches(), [{"title": "Updated task", "body": "Closes #1\n\nDocs impact explained."}])
         self.refused(head, owner)
 
+    def test_unconfirmed_write_cannot_authorize_a_push(self):
+        _, owner = self.failed_metadata()
+        self.body.write_text("Title: Task\n\nCorrection.")
+        with patch("fleet.github.client.GitHub.rest", return_value={"updated_at": REWRITTEN_AT}):
+            code, output = self.invoke("--prepare-metadata", owner=owner)
+        self.assertEqual(code, 1, output)
+        self.assertIn("did not confirm", output)
+        self.edit("Closes #1\n\nCorrection.")
+        self.pr["title"] = "Task"
+        head = self.empty_commit()
+        self.assertEqual(self.invoke("--pushed", head, owner=owner)[0], 1)
+        self.assertEqual(self.owner(), owner)
+
     def test_new_head_without_preparation_is_refused(self):
         _, owner = self.failed_metadata()
         self.body.write_text("Title: Task\n\nCorrection.")
@@ -108,7 +123,7 @@ class MetadataRoundTest(MetadataCase):
 
     def test_unchanged_or_effectively_identical_file_keeps_the_original_round(self):
         head, owner = self.failed_metadata()
-        for contents in (self.body.read_text(), "  Title: Reviewed task evidence  \n\n Reviewed task evidence. \n",
+        for contents in (self.body.read_text(), "Title: Title only\n\nReviewed task evidence.", "  Title: Reviewed task evidence  \n\n Reviewed task evidence. \n",
                          "Title: Reviewed task evidence\n\nCloses #1\n\nReviewed task evidence.\n"):
             self.body.write_text(contents, encoding="utf-8")
             code, output = self.invoke("--prepare-metadata", owner=owner)
@@ -225,6 +240,23 @@ class MetadataRoundTest(MetadataCase):
         self.polls(5)
         self.assertEqual((self.ticket().ci_rounds, len(self.coders()), self.merges()), (2, 2, []))
 
+    def test_failed_task_workflow_cannot_supply_green_ci_for_an_empty_commit(self):
+        self.approve()
+        self.runs(landing(self.remote_sha(), FAILED_AT, conclusion="failure"))
+        self.tracking.jobs = lambda repo, run_id: [
+            {"name": "PR metadata", "status": "completed", "conclusion": "failure"}]
+        self.required = [check()]
+        self.polls(4)
+        self.body.write_text("Title: Task\n\nCorrection.")
+        head = self.correct(self.owner())
+        self.required = [check(bucket="pass", run=103)]
+        self.runs(landing(head, number=103, path=".github/workflows/pr.yml"))
+        self.assert_waiting("landing")
+        self.runs(landing(head, number=104))
+        self.required = [check(bucket="pass", run=104)]
+        self.check()
+        self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
+
     def test_changed_tree_waits_for_fresh_task_ci(self):
         _, owner = self.failed_metadata()
         self.body.write_text("Title: Updated task\n\nCorrection.\n")
@@ -248,7 +280,7 @@ class MetadataRoundTest(MetadataCase):
             self.commit_file("later.txt", f"Base advance {number}\n")
             self.command("push", "origin", "main")
             self.command("switch", BRANCH)
-            self.polls(2 if number == 103 else 3)
+            self.polls(4 if number == 103 else 3)
             self.assertIsNone(self.ticket().blocked)
             self.assertNotEqual(self.remote_sha(), head)
             self.assertEqual(self.ticket().reviewed_sha, head)

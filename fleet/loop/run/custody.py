@@ -314,11 +314,11 @@ def observed_exit(info):
 
 
 def stop_confirmed(orca, accounts, dispatch, terminal, *, owner="recorded", host=None):
+    from fleet.loop.run.blocked import resume_blocked
     from fleet.loop.run.ownership import guarded_close
-
     known = accounts.reservations(seats.stop_evidence, dispatch)
-    if host and known.get("exited_at") is not None:
-        return (known.get("host"), known.get("terminal")) == (host, terminal)
+    if host and known:
+        return resume_blocked(orca, accounts, known, host, terminal)
     try:
         if launched(dispatch):
             proven = bool(known.get("worktree") and known.get("pane")) and stopped(
@@ -334,7 +334,7 @@ def stop_confirmed(orca, accounts, dispatch, terminal, *, owner="recorded", host
     except OrcaError:
         return False
     if proven:
-        accounts.reservations(seats.record_exit, dispatch, time())
+        accounts.reservations(seats.record_exit, dispatch, time(), host=host or known.get("host"), terminal=terminal)
     return proven
 
 
@@ -392,7 +392,7 @@ def watch_exits(orcas, accounts, database, proven, down):
         dispatch, host = known["dispatch"], known["host"]
         terminal = known["terminal"]
         reservation = accounts.reservations(seats.custody, dispatch)
-        proved = dispatch in proven and (reservation.get("host"), reservation.get("terminal")) == (host, terminal)
+        proved = dispatch in proven and accounts.reservations(seats.verified_exit, dispatch, host, terminal)
         if proved or (host in orcas and host not in down and gone(orcas[host], dispatch, reservation | known)):
             confirmed |= events.confirm_exit(database, dispatch, now, terminal=terminal, host=host)
     events.forget_confirmed_exits(database)

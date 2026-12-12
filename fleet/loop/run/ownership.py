@@ -4,11 +4,9 @@ from contextvars import ContextVar
 from pathlib import Path
 from time import time
 
-from fleet.config.machine import load_machine, orca_target
-from fleet.config.project import ConfigError
 from fleet.loop.run.custody import GONE, exited, gone, observed_exit, replacement_lock, worker_request, worker_start_key
 from fleet.loop.run.start_receipts import read_record
-from fleet.orca import Orca, OrcaError
+from fleet.orca import OrcaError
 from fleet.orca.custody import host_lock
 from fleet.orca.adapter import retry_id
 from fleet.orca.failure import TERMINAL_GONE
@@ -55,7 +53,7 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
     for dispatch, known in pending.items():
         orca = orcas.get(known.get("host"))
         if orca is not None and known.get("host") not in down and gone(orca, dispatch, known):
-            accounts.reservations(seats.record_exit, dispatch, time())
+            accounts.reservations(seats.record_exit, dispatch, time(), host=known["host"], terminal=known["terminal"])
             settled.append(dispatch)
     return settled
 
@@ -107,7 +105,8 @@ def observe(orca, worker, *, incumbent=False):
     info = orca.worker_state(dispatch, terminal=terminal)
     resource, current = info.get("terminalResource") or {}, info.get("worker") or {}
     handles = {resource.get("terminalHandle"), current.get("agentTerminalHandle")} - {None}
-    if current.get("dispatchId", dispatch) != dispatch or (handles and handles != {terminal}):
+    if (info.get("dispatchId", dispatch) != dispatch or current.get("dispatchId", dispatch) != dispatch
+            or handles and handles != {terminal}):
         return "stale or ambiguous worker handle"
     if not handles:
         return "gone" if incumbent and observed_exit(info) else "stale or ambiguous worker handle"
@@ -144,7 +143,7 @@ def fence(orca, accounts, configured, database, lease, request):
                 return False
             if not close_exact(orca, old.dispatch, old.terminal):
                 return False
-        accounts.reservations(seats.confirm_replacement, key, old.dispatch, time())
+        accounts.reservations(seats.confirm_replacement, key, old.dispatch, old.host, old.terminal, time())
         return True
 
 
@@ -166,7 +165,7 @@ def retire_predecessor(orca, accounts, configured, database, lease, request):
     except (OSError, OrcaError, StoreError, AccountsStoreError):
         accounts.reservations(seats.flag_replacement, key, seats.BLOCKED_SCAN)
         return False
-    return lease.session.dispatch in accounts.reservations(seats.exits)
+    return accounts.reservations(seats.verified_exit, lease.session.dispatch, lease.session.host, lease.session.terminal)
 
 
 def retire_orphan(orca, accounts, configured, key, *, predecessor=False, misrouted=None):
@@ -205,7 +204,8 @@ def retire_orphan(orca, accounts, configured, key, *, predecessor=False, misrout
         elif status != "exited":
             accounts.reservations(seats.flag_replacement, key, status)
             return
-        accounts.reservations(seats.confirm_replacement, key, dispatch, time())
+        if not accounts.reservations(seats.confirm_replacement, key, dispatch, host, terminal, time()):
+            return
         withdraw_environment(orca, accounts, terminal, dispatch, remote=host != configured.get("local_host", "local"))
         accounts.reservations(seats.finish_replacement, key, dispatch)
         if worker["exited_at"] is None:
@@ -238,25 +238,6 @@ def cleanup_admission(accounts, configured, database, request, dispatch, host, t
 
 _admitted = ContextVar("cleanup_identity", default=None)
 _launch = ContextVar("worker_launch", default=(None, None))
-
-
-def close_blocked(accounts, database, lease, key):
-    session = lease.session
-    database = str(Path(database).resolve())
-    try:
-        machine = load_machine()
-        with cleanup_admission(accounts, machine["accounts"], database, None, session.dispatch,
-                               session.host, session.terminal) as allowed:
-            if not allowed:
-                accounts.reservations(seats.flag_replacement, key, "blocked worker has a competing claim")
-                return
-            if not accounts.reservations(seats.flag_replacement, key, "blocked worker close unconfirmed"):
-                return
-            orca = Orca(timeout=10, **orca_target(machine, session.host))
-            guarded_close(orca, session.terminal, dispatch=session.dispatch, action="exact")
-            accounts.reservations(seats.confirm_replacement, key, session.dispatch, time())
-    except (ConfigError, OrcaError, OSError, StoreError, AccountsStoreError):
-        accounts.reservations(seats.flag_replacement, key, "blocked worker close unconfirmed")
 
 
 def hold_action(accounts, target, owner, dispatch, terminal, reason):

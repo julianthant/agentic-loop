@@ -324,7 +324,7 @@ def finish(loop, project, lease):
         state = store.ticket_round(project.repository, lease.issue)
     if state is None:
         return
-    if session.dispatch not in loop.accounts.reservations(seats.exits):
+    if not loop.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal):
         orca = loop.orcas.get(session.host)
         if orca is None or session.host in loop._down():
             return "waiting: host down"

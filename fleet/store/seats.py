@@ -5,6 +5,8 @@ from pathlib import Path
 
 from .database import connect
 
+BLOCKED_CLOSE = "blocked worker close unconfirmed"
+CLOSE_REFUSED = "blocked worker close refused"
 BLOCKED_SCAN = "ownership verification unavailable"
 RETIRED = "worker start request was retired; retry the command"
 
@@ -54,6 +56,9 @@ def create(connection):
     """)
     connection.execute("CREATE TABLE IF NOT EXISTS served_projects (database TEXT PRIMARY KEY)")
     connection.execute("CREATE TABLE IF NOT EXISTS exited_dispatches (dispatch TEXT PRIMARY KEY, exited_at REAL NOT NULL)")
+    connection.execute("""CREATE TABLE IF NOT EXISTS worker_exits (
+        dispatch TEXT NOT NULL, host TEXT NOT NULL, terminal TEXT NOT NULL, exited_at REAL NOT NULL,
+        PRIMARY KEY (dispatch, host, terminal))""")
     columns = {row[1] for row in connection.execute("PRAGMA table_info(seat_reservations)")}
     for column in (*CUSTODY, "replacement", "uncertain", "incumbent"):
         if column not in columns:
@@ -94,27 +99,39 @@ def note_dispatch(connection, request, dispatch, **custody):
 
 
 def exits(connection):
-    return {row[0] for row in connection.execute("SELECT dispatch FROM exited_dispatches")}
+    return {row[0] for row in connection.execute("""
+        SELECT dispatch FROM exited_dispatches EXCEPT
+        SELECT dispatch FROM seat_reservations LEFT JOIN worker_exits USING (dispatch, host, terminal)
+        WHERE dispatch IS NOT NULL AND exited_at IS NULL""")}
 
 
-def record_exit(connection, dispatch, now):
+def record_exit(connection, dispatch, now, *, host=None, terminal=None):
+    if host is None and terminal is None:
+        known = custody(connection, dispatch)
+        host, terminal = known.get("host"), known.get("terminal")
     connection.execute("INSERT OR IGNORE INTO exited_dispatches VALUES (?, ?)", (dispatch, now))
-    connection.execute("UPDATE seat_reservations SET settled_at = ? WHERE dispatch = ? AND settled_at IS NULL",
-                       (now, dispatch))
+    if host and terminal:
+        connection.execute("INSERT OR IGNORE INTO worker_exits VALUES (?, ?, ?, ?)", (dispatch, host, terminal, now))
+    connection.execute("""UPDATE seat_reservations SET settled_at = ? WHERE dispatch = ? AND settled_at IS NULL
+                          AND host IS ? AND terminal IS ?""", (now, dispatch, host, terminal))
+
+
+def verified_exit(connection, dispatch, host, terminal):
+    return connection.execute("SELECT 1 FROM worker_exits WHERE dispatch = ? AND host = ? AND terminal = ?",
+                              (dispatch, host, terminal)).fetchone() is not None
 
 
 def stop_evidence(connection, dispatch):
     row = connection.execute(
-        f"""SELECT {', '.join(CUSTODY)}, exited_at FROM seat_reservations
-            LEFT JOIN exited_dispatches USING (dispatch)
-            WHERE dispatch = ? ORDER BY reserved_at DESC LIMIT 1""", (dispatch,)).fetchone()
+        f"""SELECT request, slot, dispatch, uncertain, replacement, {', '.join(CUSTODY)}, exited_at FROM seat_reservations
+            LEFT JOIN worker_exits USING (dispatch, host, terminal)
+            WHERE dispatch = ? ORDER BY reserved_at DESC, seat_reservations.rowid DESC LIMIT 1""", (dispatch,)).fetchone()
     return dict(row) if row else {}
 
 
 def custody(connection, dispatch):
     known = stop_evidence(connection, dispatch)
-    known.pop("exited_at", None)
-    return known
+    return {key: known[key] for key in CUSTODY} if known else {}
 
 
 def lease_free_aliases(connection):
@@ -147,7 +164,7 @@ def unresolved(connection):
 def replacement_worker(connection, request):
     row = connection.execute(
         f"""SELECT dispatch, {', '.join(CUSTODY)}, exited_at FROM seat_reservations
-            LEFT JOIN exited_dispatches USING (dispatch) WHERE request = ? AND dispatch IS NOT NULL""",
+            LEFT JOIN worker_exits USING (dispatch, host, terminal) WHERE request = ? AND dispatch IS NOT NULL""",
         (request,)).fetchone()
     return dict(row) if row else None
 
@@ -241,7 +258,7 @@ def predecessor(connection, database, lease, request, now):
 def replacements(connection, key=None):
     return [dict(row) for row in connection.execute("""
         SELECT request, replacement, slot, host, terminal, dispatch, exited_at, worktree, pane, execution_host, uncertain, incumbent
-        FROM seat_reservations LEFT JOIN exited_dispatches USING (dispatch)
+        FROM seat_reservations LEFT JOIN worker_exits USING (dispatch, host, terminal)
         WHERE replacement IS NOT NULL AND (dispatch IS NOT NULL OR settled_at IS NULL)
         AND (? IS NULL OR request = ?)""", (key, key))]
 
@@ -275,9 +292,17 @@ def flag_replacement(connection, key, reason):
         (reason, key)).rowcount == 1
 
 
-def confirm_replacement(connection, key, dispatch, now):
-    record_exit(connection, dispatch, now)
-    connection.execute("UPDATE seat_reservations SET uncertain = NULL WHERE request = ? AND dispatch = ?", (key, dispatch))
+def blocked_attempt(connection, key, dispatch, host, terminal, previous, reason):
+    return connection.execute("""UPDATE seat_reservations SET uncertain = ?
+        WHERE request = ? AND dispatch = ? AND host = ? AND terminal = ? AND uncertain IS ?
+        AND replacement IS NOT NULL""", (reason, key, dispatch, host, terminal, previous)).rowcount == 1
+
+
+def confirm_replacement(connection, key, dispatch, host, terminal, now):
+    record_exit(connection, dispatch, now, host=host, terminal=terminal)
+    return connection.execute("""UPDATE seat_reservations SET uncertain = NULL
+        WHERE request = ? AND dispatch = ? AND host = ? AND terminal = ?""",
+                              (key, dispatch, host, terminal)).rowcount == 1
 
 
 def release_targets(connection, database, issue):

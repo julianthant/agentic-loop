@@ -10,7 +10,7 @@ from fleet.github.tickets import task_branch_problem
 from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.inputs import read_ticket
-from fleet.loop.run.ownership import close_blocked
+from fleet.loop.run.blocked import close_blocked
 from fleet.loop.run.rounds import METADATA_CHECK, latest_run, metadata_failed_at
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
                          seats, valid_route, validate_lease_event, write_head_author)

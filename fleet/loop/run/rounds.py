@@ -322,7 +322,7 @@ def start(loop, project, seat, action, state, parked=None):
             if not (refs := blockers(state)) or any(fresh_blocker_state(loop, ref) != "closed" for ref in sorted(refs)):
                 return
             with replacement_lock(project.database, issue, "coder"):
-                if not stop_confirmed(loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal, host=state.host):
+                if not stop_confirmed(loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal, host=state.host, owner=None):
                     raise OrcaError("waiting for the coder that parked on a dependency to stop")
     request = request_key(state)
     if conflicted(state):

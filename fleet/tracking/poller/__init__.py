@@ -72,9 +72,11 @@ class IssueCache:
                     return sample.snapshot(now)
                 if polled:
                     return polled
-            pending = None if fresh else self.pending.get(key)
+            flights = self.pending.setdefault(key, [])
+            pending = None if fresh else next((read for read, forced in flights if not forced), None)
             if pending is None:
-                flight = self.pending[key] = Future()
+                flight = Future()
+                flights.append((flight, fresh))
         if pending is not None:
             return pending.result().snapshot(self.clock())
         sample = None
@@ -88,14 +90,20 @@ class IssueCache:
             return sample.snapshot(self.clock())
         finally:
             with self.lock:
-                if self.pending.get(key) is flight:
-                    del self.pending[key]
-                    if sample is not None:
+                flights = self.pending.get(key, [])
+                entry = (flight, fresh)
+                if entry in flights:
+                    if sample is None:
+                        flights.remove(entry)
+                    else:
+                        del flights[:flights.index(entry) + 1]
                         self.samples.pop(key, None)
                         if sample.data is not None:
                             self.samples[key] = sample
                         if len(self.samples) > 256:
                             self.samples.popitem(last=False)
+                    if not flights:
+                        del self.pending[key]
 
 
 class ProjectPoll:

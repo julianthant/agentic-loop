@@ -1,3 +1,4 @@
+from fleet.loop.issue import decision_issue, issue_state
 from fleet.loop.mail.stops import HELD, purposeful
 from fleet.store import StoreError, open_project
 from fleet.store.accounts import AccountsStoreError
@@ -25,7 +26,8 @@ def _issue_state(tracking, repository, issue, cache):
     key = (repository, issue)
     if key not in cache:
         try:
-            cache[key] = (tracking.issue(repository, issue) or {}).get("state") if tracking is not None else None
+            state = issue_state(tracking, *key) if tracking is not None else None
+            cache[key] = decision_issue(tracking, *key).get("state") if state == "closed" else state
         except Exception:
             cache[key] = None
     return cache[key]

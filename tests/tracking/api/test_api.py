@@ -10,29 +10,30 @@ from urllib.request import Request, urlopen
 from fleet.store import LeaseSession, open_project, review_author
 from fleet.tracking.api import Project, Tracking, make_server
 from fleet.tracking.api.leases import apply_lease
+from fleet.tracking.poller import IssueFlights
 
 
 class FakePoller:
-    stage = "Todo"
-    requested_revision = 0
-    seen_revision = 0
+    def __init__(self):
+        self.stage = "Todo"
+        self.requested_revision = self.seen_revision = 0
+        self.issue_flights = IssueFlights(lambda: 100)
 
     def invalidate_card(self, repository, number):
         self.requested_revision += 1
         return self.requested_revision
 
+    def issue_snapshot(self, repository, number):
+        return self.snapshot(repository), self.seen_revision, 0
+
     def snapshot(self, repository):
         issue = {"number": 7, "body": repository, "type": {"name": "Task"}}
         detail = {"cards": [{"id": "card", "stage": {"name": self.stage}}],
                   "card_revision": self.seen_revision}
-        return {
-            name: {"data": data, "last_good_at": 100, "age_seconds": 0, "stale": False,
-                   "error": None}
-            for name, data in {
-                "issues": {7: issue}, "issue_details": {7: detail},
-                "pulls": {}, "runs": {}, "milestones": {}, "heads": {},
-            }.items()
-        }
+        sources = {"issues": {7: issue}, "issue_details": {7: detail},
+                   "pulls": {}, "runs": {}, "milestones": {}, "heads": {}}
+        return {name: {"data": data, "last_good_at": 100, "age_seconds": 0, "stale": False, "error": None}
+                for name, data in sources.items()}
 
     def status(self):
         return {"next_poll_at": {"team/project": 103}, "rest": {"available": 10}}
@@ -46,15 +47,14 @@ class FakePoller:
 
 class TrackingHTTPTest(TestCase):
     def setUp(self):
-        directory = TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
+        directory = Path(self.enterContext(TemporaryDirectory()))
         self.poller = FakePoller()
         self.card_writes = []
         self.tracking = Tracking({
-            name: Project(Path(directory.name) / f"{index}.sqlite3")
+            name: Project(directory / f"{index}.sqlite3")
             for index, name in enumerate(("team/project", "team/other"))
         }, self.poller, card_writer=lambda *args: self.card_writes.append(args),
-            accounts_database=Path(directory.name) / "accounts.sqlite3")
+            accounts_database=directory / "accounts.sqlite3")
         server = make_server(("127.0.0.1", 0), self.tracking)
         self.addCleanup(server.server_close)
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})

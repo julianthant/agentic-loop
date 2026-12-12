@@ -1,6 +1,7 @@
 """Per-project scheduling and snapshots for GitHub reads."""
 
 from collections import OrderedDict
+from concurrent.futures import Future
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from http.client import HTTPException
@@ -48,6 +49,42 @@ class Sample:
         }
 
 
+class IssueFlights:
+    def __init__(self, clock):
+        self.clock = clock
+        self.lock = Lock()
+        self.pending = {}
+
+    def invalidate(self, repo, number):
+        with self.lock:
+            for key in list(self.pending):
+                if key[:2] == (repo, number):
+                    del self.pending[key]
+
+    def read(self, key, fetch, *, fresh):
+        if fresh:
+            return Sample(fetch(), self.clock()).snapshot(self.clock())
+        with self.lock:
+            flight = self.pending.get(key)
+            owner = flight is None or flight.done()
+            if owner:
+                flight = self.pending[key] = Future()
+        if not owner:
+            return flight.result().snapshot(self.clock())
+        try:
+            sample = Sample(fetch(), self.clock())
+        except BaseException as error:
+            flight.set_exception(error)
+            raise
+        else:
+            flight.set_result(sample)
+            return sample.snapshot(self.clock())
+        finally:
+            with self.lock:
+                if self.pending.get(key) is flight:
+                    del self.pending[key]
+
+
 class ProjectPoll:
     def __init__(self, project, transport, quota, clock):
         self.reads = RepositoryReads(project, transport, quota)
@@ -62,8 +99,9 @@ class ProjectPoll:
         self.commit_shas = OrderedDict()
         self.artifact_samples = OrderedDict()
         self.commit_samples = OrderedDict()
-        self.card_requests = {}
+        self.issue_observation = object()
         self.card_revision = 0
+        self.card_requests = {}
         self.details = IssueDetails(project, transport, quota)
         self.card_scan = CardScan(project, transport, quota)
         self.next_at = clock()
@@ -72,10 +110,15 @@ class ProjectPoll:
         self.poll_lock = Lock()
         self.state_lock = Lock()
 
-    def snapshot(self, now):
+    def snapshot(self, now, number=None):
         with self.state_lock:
             samples = self.samples.copy()
-        return {name: sample.snapshot(now) for name, sample in samples.items()}
+            observation = self.issue_observation
+            pending = self.card_requests.get(number, 0)
+        sources = {name: sample.snapshot(now) for name, sample in samples.items()}
+        if number is None:
+            return sources
+        return sources, observation, pending
 
     def publish(self, **samples):
         with self.state_lock:
@@ -101,6 +144,7 @@ class Poller:
 
     def __init__(self, projects, transport, *, clock=time, hourly_limits=None, floor=250):
         self._clock = clock
+        self.issue_flights = IssueFlights(clock)
         self._transport = transport
         self._quota = Quota(clock, hourly_limits, floor)
         self._projects = {
@@ -110,6 +154,9 @@ class Poller:
 
     def snapshot(self, repository):
         return self._projects[repository].snapshot(self._clock())
+
+    def issue_snapshot(self, repository, number):
+        return self._projects[repository].snapshot(self._clock(), number)
 
     def issue(self, repository, number):
         project = self._projects[repository]
@@ -265,27 +312,31 @@ class Poller:
             if start < project.scheduled_at():
                 return
             project.schedule(start + INTERVAL)
+            if start >= project.scan_at:
+                project.scan_at = start + CARD_SCAN_INTERVAL
+                for number in project.card_scan.changed():
+                    project.invalidate_card(number)
+            with project.state_lock:
+                requested = dict(project.card_requests)
             issues = self._read(project, "issues")
             for source in SOURCES[1:]:
                 project.publish(**{source: self._read(project, source)})
             detail_sample = project.samples["issue_details"]
+            if issues.error:
+                requested = {}
             if issues.last_good_at is not None:
-                if start >= project.scan_at:
-                    project.scan_at = start + CARD_SCAN_INTERVAL
-                    for number in project.card_scan.changed():
-                        project.invalidate_card(number)
-                with project.state_lock:
-                    requested = dict(project.card_requests)
                 data, error = project.details.refresh(issues.data, project.reads, requested)
-                with project.state_lock:
-                    for number, revision in requested.items():
-                        if (project.card_requests.get(number) == revision
-                                and (number not in issues.data
-                                     or data.get(number, {}).get("card_revision") == revision)):
-                            del project.card_requests[number]
                 at = detail_sample.last_good_at if error else issues.last_good_at
                 detail_sample = Sample(data, at, error or issues.error)
-            project.publish(issues=issues, issue_details=detail_sample)
+            with project.state_lock:
+                if not issues.error:
+                    project.issue_observation = object()
+                project.samples.update(issues=issues, issue_details=detail_sample)
+                for number, revision in requested.items():
+                    if (project.card_requests.get(number) == revision
+                            and (number not in issues.data
+                                 or detail_sample.data.get(number, {}).get("card_revision") == revision)):
+                        del project.card_requests[number]
             budgets = self._quota.status()
             slow = any(budget["available"] < budget["floor"] or budget["retry_at"] is not None
                        for budget in budgets.values())
@@ -303,5 +354,5 @@ class Poller:
         except READ_ERRORS as error:
             before = project.samples[source]
             message = str(error) if isinstance(error, PollUnavailable) else type(error).__name__
-            return Sample(before.data, before.last_good_at, message)
+            return replace(before, error=message)
         return Sample(data, self._clock())

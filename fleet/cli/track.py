@@ -80,6 +80,13 @@ def api(route, body=None, *, timeout=TIMEOUT, **query):
     return call(route, tracking_request(route, body, **query), json.load, timeout)
 
 
+def fresh_issue(repo, number):
+    sample = api("issues", repo=repo, number=number, fresh="1")
+    if not isinstance(sample, dict) or sample.get("stale") or not isinstance(sample.get("data"), dict):
+        raise TrackingError("tracking has no fresh issue data")
+    return sample["data"]
+
+
 def call(route, request, read, timeout=TIMEOUT):
     try:
         with urlopen(request, timeout=timeout) as response:

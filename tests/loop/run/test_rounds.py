@@ -145,10 +145,9 @@ class RoundCase(LoopCase):
         env = {"FLEET_REPO": REPO, "FLEET_ISSUE": "1", "FLEET_ROLE": "coder", "FLEET_API_URL": self.url,
                "FLEET_PROJECT": str(self.project.root), "FLEET_DISPATCH_ID": dispatch,
                "ORCA_TERMINAL_HANDLE": terminal, "FLEET_DB": ""}
-        output = io.StringIO()
         with (patch.dict(os.environ, env), patch("pathlib.Path.cwd", return_value=self.worktree),
               patch("fleet.orca.Orca.close_terminal", side_effect=self.orcas["mac"].close_terminal),
-              redirect_stdout(output), redirect_stderr(output)):
+              redirect_stdout(io.StringIO()) as output, redirect_stderr(output)):
             try:
                 code = main(["done", *args])
             except SystemExit as error:
@@ -342,6 +341,9 @@ class CodingRoundsTest(RoundCase):
         self.assertEqual(len(self.starts()), 2)
 
         issue["comments"].append(comment(reset, settled_at + 5))
+        with patch.object(self.tracking, "fresh_issue", return_value=issue | {"comments": []}):
+            self.check()
+            self.assertEqual(self.ticket().ci_rounds, 3)
         self.check()
         resumed = self.check()
         self.assertEqual([action["attempt"] for action in resumed["actions"] if action["kind"] == "ci_retry"], [0])

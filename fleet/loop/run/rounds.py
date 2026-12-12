@@ -5,6 +5,7 @@ from pathlib import Path
 from fleet.github.client import GitHubError
 from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
+from fleet.loop.issue import decision_issue
 from fleet.loop.run import actions, gates, landing, parking, settlement
 from fleet.loop.run._dependency_wait import blockers, stale_wait
 from fleet.loop.run.advisor import advisor_lock
@@ -50,7 +51,7 @@ def sample_blockers(loop, repository, refs):
 def fresh_blocker_state(loop, ref):
     repo, number = ref
     registered = next((project.repository for project in loop.projects if project.repository.casefold() == repo), repo)
-    return loop.tracking.fresh_issue(registered, number).get("state")
+    return decision_issue(loop.tracking, registered, number).get("state")
 
 
 def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=frozenset(), *, evidence=None):
@@ -164,7 +165,8 @@ def watch_pending(loop, project, pending):
 
 def reset_ci_rounds(loop, project, state):
     repo, issue = state.key
-    if not has_ci_reset(loop.tracking.issue(repo, issue).get("comments") or [], state.updated_at):
+    row = decision_issue(loop.tracking, repo, issue, screen=partial(has_ci_reset, since=state.updated_at))
+    if not has_ci_reset(row.get("comments") or [], state.updated_at):
         return
     notes = state.notes
     if state.state == "ci_failed" and notes is None:
@@ -180,7 +182,8 @@ def reset_fix_rounds(loop, project, state):
     with open_project(project.database) as store:
         verdict = store.canonical_verdict(*state.key, state.head_sha)
     since = verdict.recorded_at if verdict else state.updated_at
-    if has_fix_reset(loop.tracking.issue(*state.key).get("comments") or [], since):
+    row = decision_issue(loop.tracking, *state.key, screen=partial(has_fix_reset, since=since))
+    if has_fix_reset(row.get("comments") or [], since):
         with open_project(project.database) as store:
             store.reset_round_fix_count(state)
 
@@ -266,11 +269,7 @@ def reconcile_round(loop, project, state, watch_ci):
                     loop.log(f"fleet loop: #{state.issue} CI: {error}")
             if state is None or state.state not in PUBLISHING:
                 return "conflict" if state and conflicted(state) else None
-            fresh = loop.tracking.fresh_issue(*state.key)
-            ticket, _ = read_ticket(fresh, loop.machine["tiers"])
-            if ticket.open and not held_or_nonwork(ticket):
-                return settlement.reconcile(loop.tracking, project.database, state, loop.clock(),
-                                            comments=fresh.get("comments") or [])
+            return settlement.reconcile_unleased(loop, project, state)
     except BlockingIOError:
         return
     except (GitHubError, StoreError, TrackingError) as error:
@@ -311,7 +310,7 @@ def request_key(state, replacing=None):
 
 def start(loop, project, seat, action, state, parked=None):
     repo, issue = state.key
-    ticket, current_info = read_ticket(row := loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
+    ticket, current_info = read_ticket(row := decision_issue(loop.tracking, repo, issue), loop.machine["tiers"])
     if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or current_info.branch != state.branch:
         return
     with open_project(project.database) as store:
@@ -386,7 +385,7 @@ def card_updates(ticket, info, lease):
 def reconcile_card(tracking, project, issue, session):
     repo = project.repository
     with advisor_lock(repo, issue):
-        ticket, info = read_ticket(tracking.fresh_issue(repo, issue))
+        ticket, info = read_ticket(decision_issue(tracking, repo, issue))
         if not ticket.open or held_or_nonwork(ticket):
             return
         with open_project(project.database) as store:

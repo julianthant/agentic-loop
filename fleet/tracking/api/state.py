@@ -130,17 +130,27 @@ class Tracking:
 
     def issue(self, repo, number, *, comments=True, fresh=False):
         self.project(repo)
-        sources = self.poller.snapshot(repo)
+        sources, observation, pending = self.poller.issue_snapshot(repo, number)
         sample = sources["issues"]
         row = (sample["data"] or {}).get(number)
         details = (sources["issue_details"]["data"] or {}).get(number)
         tracked = row is not None
-        if fresh or not tracked or details is None:
-            found = self.poller.issue(repo, number)
-            if found is None:
+        flights = self.poller.issue_flights
+        if fresh or not tracked or details is None or pending or sample["stale"]:
+            def fetch():
+                issue = self.poller.issue(repo, number)
+                if issue is None:
+                    return None
+                return (*issue, self.poller.comments(repo, number) if comments else None)
+
+            sample = flights.read((repo, number, comments, observation, pending), fetch, fresh=fresh)
+            if sample["data"] is None:
                 raise APIError(404, "Unknown issue")
-            row, details = found
-            sample = {"last_good_at": time(), "age_seconds": 0, "stale": False, "error": None}
+            row, details, discussion = sample["data"]
+        elif comments:
+            discussion = flights.read(
+                (repo, number, "comments", observation), lambda: self.poller.comments(repo, number), fresh=False
+            )["data"]
         leases = [lease for lease in self.leases(repo) if lease["issue"] == number]
         data = self.issue_row(repo, number, row, details, leases, sources["pulls"]["data"] or {},
                               round_state=self.rounds(repo).get(number), waiting=self.waiting(repo).get(number),
@@ -148,7 +158,7 @@ class Tracking:
         with open_project(self.project(repo).database) as store:
             data["coder_sessions"] = coder_sessions(store, number)
         if comments:
-            data["comments"] = self.poller.comments(repo, number)
+            data["comments"] = discussion
         return sample | {"data": data}
 
     def lookup_issue(self, repo, field, value):
@@ -212,6 +222,7 @@ class Tracking:
                 after()
             value = written if isinstance(written, str) else value
             projected = None if value is None else {CARD_FIELDS[field][1]: value}
+            self.poller.issue_flights.invalidate(repo, number)
             tracked = number in (self.poller.snapshot(repo)["issues"]["data"] or {})
             if tracked:
                 revision = self.poller.invalidate_card(repo, number)

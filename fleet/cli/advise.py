@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from fleet.accounts.pick import LEASE_DEAD_AGE, pick_seat
 from fleet.accounts.usage import check_accounts
-from fleet.cli import promote
+from fleet.cli import promote, track
 from fleet.cli.lease import _issue_number
 from fleet.cli.review import SHA, lease, worktree
 from fleet.cli.track import TrackingError, api, session_arguments
@@ -14,6 +14,7 @@ from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
 from fleet.loop.escalation import NEXT_TIER, escalations, trusted
+from fleet.loop.issue import decision_issue
 from fleet.loop.mail import send_leased_mail
 from fleet.loop.run.actions import (Seat, launch_worker, saved_intent, stop_reserved_worker, worker_request,
                                     worker_start_key)
@@ -65,7 +66,7 @@ def run(args):
 def advise(args, owner):
     repo, number = args.repo, args.issue
     where = {"repo": repo, "number": number}
-    issue = {"leases": api("leases", **where)} if args.done else api("issues", **where)["data"]
+    issue = {"leases": api("leases", **where)} if args.done else decision_issue(track, repo, number)
     leases = {row["role"]: row for row in issue.get("leases") or []}
     coder = leases.get("coder")
     if not coder or {key: coder["session"][key] for key in owner} != owner:

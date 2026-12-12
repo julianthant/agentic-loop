@@ -43,8 +43,7 @@ class FakeTracking:
         self.leases = [lease_row("coder", CODER) | {"coder_routes": [CODER["route"], CODER["route"]]}]
         self.coder_sessions = [{"dispatch": CODER["dispatch"], "route": CODER["route"], "started_at": 1.0, "base": BASE}]
         self.authors, self.ancestry, self.legacy = {}, {}, False
-        self.comments, self.cached_comments = [], []
-        self.body = "Kind: backend\nTier: normal"
+        self.comments, self.cached_comments, self.body = [], [], "Kind: backend\nTier: normal"
         self.heads = {"task/14": SHA}
         self.runs = {1: {"head_sha": SHA, "path": ".github/workflows/ci.yml", "run_number": 1,
                          "status": "completed", "conclusion": "success", "html_url": "https://github.test/r/1"}}
@@ -127,8 +126,7 @@ class FakeOrca:
     def __init__(self, fail_send=False):
         self.starts, self.sent, self.calls, self.stopped, self.closed = [], [], [], [], []
         self.close_terminal = self.closed.append
-        self.mail = {}
-        self.fail_send = fail_send
+        self.mail, self.fail_send = {}, fail_send
 
     def __call__(self, **_):
         return self
@@ -138,6 +136,9 @@ class FakeOrca:
         self.starts.append(start)
         number = len({entry["request"] for entry in self.starts})
         return {"dispatch": f"ctx_reviewer{number}", "terminal": f"pane-reviewer{number}", "account": start["account"]}
+
+    def show_terminal(self, terminal, *, timeout):
+        return {"terminal": {"connected": terminal not in self.closed}}
 
     def stop_worker(self, dispatch, *, terminal=None):
         self.stopped.append(dispatch)

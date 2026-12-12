@@ -134,14 +134,18 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
     def receipt(state):
         return state + coders(action, state, seat)
 
+    def submit(work):
+        return "starting" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key)
+
+    def coder_round():
+        result = defer_for_custody(partial(rounds.start, loop, project, seat, action, round_state, parked))
+        return receipt(result) if result else result
+
     if isinstance(seat, str):
         if round_state and gate_round.renamed(round_state, info.gate):
-            loop.jobs.submit(key, partial(rounds.start, loop, project, seat, action, round_state, parked))
-            return seat
+            return submit(coder_round)
         if parked is not None and not parked.closed and round_state and action.role == "coder":
-            return receipt("started" if loop.jobs.submit(
-                key, partial(rounds.start, loop, project, seat, action, round_state, parked),
-                report=record, retry=True) else loop.jobs.state(key))
+            return submit(coder_round)
         return seat
     if seat.host in down:
         return "waiting: host down"
@@ -152,19 +156,15 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
     loop._in_flight[key] = held
     if round_state:
         if action.kind == "review":
-            return loop._submit(key, partial(reviews.start, loop, project, info, seat, action, round_state, dead))
-        work = partial(defer_for_custody, partial(rounds.start, loop, project, seat, action, round_state, parked))
-        if parked is not None:
-            return receipt("started" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key))
-        return receipt(loop._submit(key, work))
+            return submit(partial(reviews.start, loop, project, info, seat, action, round_state, dead))
+        return submit(coder_round)
     orca = loop.orcas[seat.host]
     if action.kind == "start":
         work = partial(logged_refusal, loop, project, action, partial(
             actions.start, loop.tracking, orca, loop.accounts, project, info, seat, action,
             run=loop.run_id, machine=loop.machine,
             before_reserve=partial(actions.admit_coder_start, loop, seat.host)), partial(receipt, "started"))
-        queued = loop.jobs.submit(key, partial(defer_for_custody, work), report=record, retry=True)
-        return receipt("starting" if queued else loop.jobs.state(key))
+        return submit(partial(defer_for_custody, work))
     work = partial(restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action,
                    tracking=loop.tracking, run=loop.run_id, machine=loop.machine,
                    tracking_url=loop.tracking.url if host != loop.local_host else None)

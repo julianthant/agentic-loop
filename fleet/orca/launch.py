@@ -1,5 +1,8 @@
 """Names for sessions started with agent launch, which Orca runs outside any Run and gives no Dispatch."""
 
+import logging
+from contextlib import contextmanager
+from typing import NamedTuple
 from uuid import NAMESPACE_URL, uuid5
 
 from fleet.orca.failure import TERMINAL_GONE, OrcaError
@@ -32,7 +35,7 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
                            "--model", model, *(("--effort", effort) if effort else ()), "--surface", "terminal",
                            "--prompt", brief, "--retry-launch", operation)
     except OrcaError as error:
-        error.refused = error.code not in UNKNOWN_LAUNCH and error.request is None
+        error.refused = error.code not in UNKNOWN_LAUNCH | TERMINAL_GONE and error.request is None
         raise
     outcome = result.get("outcome") or {}
     handle = outcome.get("handle") if outcome.get("kind") == "terminal" else None
@@ -50,6 +53,56 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
     return {"dispatchId": launch_dispatch(request), "accountId": result.get("accountId"),
             "paneKey": outcome.get("paneKey"), "executionHostId": outcome.get("executionHostId") or host,
             "effects": [{"kind": "terminal", "role": "agent", "id": handle}] if handle else []}
+
+
+class WorkerTerminalGone(OrcaError):
+    """The agent terminal named in a successful start receipt is gone."""
+
+
+@contextmanager
+def worker_terminal(orca, worktree, started):
+    try:
+        yield started["terminal"]
+    except OrcaError as error:
+        if error.code not in TERMINAL_GONE:
+            raise
+        if launched(started["dispatch"]) and not absent(
+                orca, worktree, started["terminal"], started.get("pane"), started.get("execution_host")):
+            raise OrcaError("worker handle is gone but its pane may still be live") from error
+        logging.getLogger(__name__).warning("Worker start failed because its terminal is gone (%s)", error.code)
+        raise WorkerTerminalGone(str(error), error.code) from error
+
+
+class Replay(NamedTuple):
+    status: str
+    worker: dict | None = None
+    error: OrcaError | None = None
+
+
+def replay_worker(orca, retire, *, worktree, receipt=None, unissued=False, verification=None, **launch):
+    """Replay an operation or inspect a saved receipt without issuing a start on a quiet host."""
+    if unissued:
+        return Replay("gone" if retire() else "uncertain")
+    try:
+        worker = orca.start_worker(worktree=worktree, **launch) if launch else receipt
+        if not worker:
+            return Replay("uncertain", error=OrcaError("worker start has no confirmed receipt"))
+        verify, path = verification() if verification else (True, worktree)
+        if verify:
+            with worker_terminal(orca, path, worker) as terminal:
+                result = orca.show_terminal(terminal, timeout=5)
+                shown = result.get("terminal") if isinstance(result, dict) else None
+                connected = shown.get("connected") if isinstance(shown, dict) else None
+                if connected is False:
+                    raise OrcaError("worker terminal disconnected", "terminal_not_found")
+                if connected is not True:
+                    raise OrcaError("worker terminal connection is unconfirmed")
+        return Replay("live", worker)
+    except WorkerTerminalGone as error:
+        error.refused = retire()
+        return Replay("gone" if error.refused else "uncertain", error=error)
+    except OrcaError as error:
+        return Replay("uncertain", error=error)
 
 
 def listed_host(orca, worktree, handle):

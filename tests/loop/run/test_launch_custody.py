@@ -117,7 +117,6 @@ class RecoveredLaunchTest(LandingCase):
     def test_a_lost_paired_host_acceptance_recovers_one_lease_when_the_pull_request_changes_base(self):
         self.queue_conflict()
         started = len(self.starts())
-
         def plant(request, _operation):
             self.orcas["mac"].environment = "paired"
             self.store_worker_receipt(retry_id(request), "ctx_recovered", "term_recovered", host="paired")
@@ -157,7 +156,6 @@ class RecoveredLaunchTest(LandingCase):
     def test_a_lost_local_acceptance_stores_the_binding_before_the_brief(self):
         self.queue_conflict()
         started = len(self.starts())
-
         def plant(request, _operation):
             self.store_worker_receipt(retry_id(request), "ctx_local", "term_local")
 
@@ -199,14 +197,16 @@ class RecoveredLaunchTest(LandingCase):
                          (reserved, "ctx_receipt", "term_receipt"))
 
     def store_worker_receipt(self, request, dispatch, terminal, *, account="acct-mac", host=None, **outcome):
-        self.orcas["mac"].request_receipts[(host, request)] = {
+        orca = self.orcas["mac"]
+        orca.request_receipts[(host, request)] = {
             "state": "completed", "method": "orchestration.workerStart",
             "receipt": {"dispatchId": dispatch, "accountId": account, **outcome,
                         "effects": [{"kind": "terminal", "action": "created", "role": "agent", "id": terminal}]},
         }
         if (outcome.get("state") not in {"starting", "outcome_unknown", "failed"}
                 and outcome.get("turnStart") != "unobserved"):
-            self.orcas["mac"].workers.append({"dispatchId": dispatch, "terminal": terminal, "state": "ready"})
+            orca.titles[terminal] = "coder"
+            orca.workers.append({"dispatchId": dispatch, "terminal": terminal, "state": "ready"})
 
     def test_a_lost_discovery_retry_acceptance_leases_the_retry_when_the_pull_request_closes(self):
         self.queue_conflict()

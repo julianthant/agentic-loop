@@ -84,3 +84,23 @@ class MetadataRoundTest(MetadataCase):
             self.polls()
             self.assertEqual((self.ticket().ci_rounds, len(self.coders()), self.patches()), (1, 1, []))
             self.assertEqual(self.owner(), owner)
+
+    def test_edit_after_handback_holds_landing_without_overwriting_the_pr(self):
+        head, owner = self.failed_metadata()
+        self.body.write_text("Title: Updated task\n\nCorrection.\n", encoding="utf-8")
+        self.push(head, owner=owner)
+        self.edit("Other author's edit")
+        self.polls(4)
+        self.assertIn("changed", self.ticket().blocked)
+        self.assertEqual(self.pr["body"], "Other author's edit")
+        self.assertEqual((self.patches(), self.merges(), self.ticket().ci_rounds), ([], [], 1))
+
+    def test_changed_file_after_handback_cannot_republish_the_failed_body(self):
+        head, owner = self.failed_metadata()
+        original = self.body.read_text()
+        self.body.write_text("Title: Updated task\n\nCorrection.\n", encoding="utf-8")
+        self.push(head, owner=owner)
+        self.body.write_text(original, encoding="utf-8")
+        self.polls(4)
+        self.assertIn("changed", self.ticket().blocked)
+        self.assertEqual((self.patches(), self.merges(), self.ticket().ci_rounds), ([], [], 1))

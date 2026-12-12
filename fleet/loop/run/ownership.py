@@ -155,9 +155,11 @@ def retire_predecessor(orca, accounts, configured, database, lease, request):
     return lease.session.dispatch in accounts.reservations(seats.exits)
 
 
-def retire_orphan(orca, accounts, configured, key, *, predecessor=False, misrouted=False):
+def retire_orphan(orca, accounts, configured, key, *, predecessor=False, misrouted=None):
     worker = next(iter(accounts.reservations(seats.replacements, key)), None)
     if not worker or worker["uncertain"]:
+        return
+    if misrouted and any(worker[field] != misrouted[field] for field in ("dispatch", "terminal")):
         return
     database, _, _ = json.loads(worker["slot"])
     request = worker["replacement"]

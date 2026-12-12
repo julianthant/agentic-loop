@@ -288,7 +288,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
     if (ran_on := started["account"]) == account:
         return LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route,
                             seat.tier), seat, base
-    reject_account(orca, accounts, request, started, intent, ran_on, machine["accounts"] if incumbent else None)
+    reject_account(orca, accounts, request, started, intent, ran_on, (machine["accounts"], issued) if incumbent else None)
     return None, seat, None
 
 

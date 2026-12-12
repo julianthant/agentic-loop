@@ -340,15 +340,15 @@ def stop_reserved_worker(orca, accounts, request, dispatch, terminal):
     return True
 
 
-def reject_account(orca, accounts, request, worker, intent, ran_on, configured=None):
+def reject_account(orca, accounts, request, worker, intent, ran_on, replacement=None):
     dispatch = worker["dispatch"]
-    if configured is None:
+    if replacement is None:
         stopped = stop_reserved_worker(orca, accounts, request, dispatch, worker["terminal"])
     else:
         from fleet.loop.run.ownership import retire_orphan
 
-        issued = worker_request(accounts, request)
-        stopped = retire_orphan(orca, accounts, configured, worker_start_key(issued), misrouted=True) == dispatch
+        configured, issued = replacement
+        stopped = retire_orphan(orca, accounts, configured, worker_start_key(issued), misrouted=worker) == dispatch
         stopped = stopped and note_worker_refusal(accounts, request, issued, dispatch=dispatch)
     if not stopped:
         raise OrcaError(f"Orca has not confirmed the misrouted worker {dispatch} stopped; its seat stays held")

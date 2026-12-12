@@ -1,3 +1,5 @@
+from fleet.loop.run.inputs import TrackingError
+
 from .test_metadata_recheck import FAILED_AT, PASSED_AT, MetadataCase, check, landing
 
 
@@ -133,3 +135,29 @@ class MetadataRoundTest(MetadataCase):
         [coder] = self.coders()
         self.assertIn("Required checks failed", coder["brief"])
         self.assertNotIn("do not commit or push", coder["brief"])
+
+    def test_unavailable_logs_do_not_block_a_definitive_failure(self):
+        self.approve()
+        url = "https://github.test/actions/runs/102"
+        self.runs(landing(self.remote_sha(), FAILED_AT, html_url=url))
+        self.required = [check()]
+        self.tracking.ci_errors = lambda repo, sha, cursor: {"jobs": [
+            {"run_id": 102, "name": "PR metadata", "errors": [], "error": "log unavailable"}]}
+        self.polls(5)
+        [coder] = self.coders()
+        self.assertIn(url, coder["brief"])
+        self.assertIn("error lines unavailable", coder["brief"])
+        self.assertEqual(self.ticket().ci_rounds, 1)
+
+    def test_tracking_failure_keeps_the_metadata_errors_already_read(self):
+        def errors(repo, sha, cursor):
+            if cursor:
+                raise TrackingError("tracking unavailable")
+            return {"next": "more", "jobs": [
+                {"run_id": 102, "name": "PR metadata", "errors": ["Missing docs impact"]}]}
+
+        self.tracking.ci_errors = errors
+        self.failed_metadata()
+        [coder] = self.coders()
+        self.assertIn("Missing docs impact", coder["brief"])
+        self.assertIn("error lines unavailable", coder["brief"])

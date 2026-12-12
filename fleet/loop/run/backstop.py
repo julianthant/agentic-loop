@@ -195,7 +195,14 @@ def _wake(tracking, fresh_blocker, project, orca, wait, lease):
             store.save_backstop(lease, state | {"wait": wait | {"notified": True}})
 
 
-def _needs_comments(previous, lease, head, runs, branch, workflow, comments):
+def _reset(previous, lease, head, ruling, now):
+    since = lease.tier_started_at or lease.started_at
+    changed = bool(previous) and head is not None and head != previous.get("head")
+    head_at = now if changed else previous.get("head_at", since)
+    return max(ruling, lease.escalated_at or 0, head_at, since), head_at
+
+
+def _needs_comments(previous, lease, head, runs, branch, workflow, now, comments):
     comments = trusted(comments)
     wait = previous.get("wait")
     if wait and not wait["notified"] and RULING_WAIT.match(wait["reason"]) and _ruling(comments, wait["since"]):
@@ -206,9 +213,11 @@ def _needs_comments(previous, lease, head, runs, branch, workflow, comments):
         branch=branch, head=head, workflow=workflow,
     )
     flags = previous.get("flags", {})
+    reset, _ = _reset(previous, lease, head, ruling, now)
     return (ruling > previous.get("reset", 0) or fix_ruling != previous.get("fix_ruling", 0)
             or len(fixes) >= FIX_LIMIT and not flags.get("fix")
-            or tier == "hard" and len(failed) >= AFTER_ADVICE and not flags.get("after-advice"))
+            or tier == "hard" and len(failed) >= AFTER_ADVICE
+            and (not flags.get("after-advice") or reset > previous.get("reset", 0)))
 
 
 def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, prompt, wake, snapshots):
@@ -219,7 +228,7 @@ def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, 
         try:
             with open_project(project.database) as store:
                 saved = store.backstop(lease.issue, lease.session.tier)
-            screen = partial(_needs_comments, saved, lease, heads.get(branch), runs.values(), branch, workflow)
+            screen = partial(_needs_comments, saved, lease, heads.get(branch), runs.values(), branch, workflow, now)
             issue = decision_issue(tracking, repo, lease.issue, screen=screen)
             comments = trusted(issue["comments"]) if issue.get("comments") is not None else None
             card_stage = ((issue.get("card") or {}).get("stage") or {}).get("name") or lease.stage
@@ -266,10 +275,7 @@ def decide_backstop(previous, lease, head, comments, runs, branch, workflow, now
             comments, runs, tier=tier, since=since, branch=branch, head=head, workflow=workflow,
         )
     prior_head = previous.get("head")
-    head_changed = bool(previous) and head is not None and head != prior_head
-    head_at = now if head_changed else previous.get("head_at", since)
-    escalation = lease.escalated_at or 0
-    reset = max(ruling, escalation, head_at, since)
+    reset, head_at = _reset(previous, lease, head, ruling, now)
     flags = {condition: flag for condition, flag in previous.get("flags", {}).items() if flag}
     if reset > previous.get("reset", 0):
         flags.pop("after-advice", None)

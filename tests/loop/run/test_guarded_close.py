@@ -259,3 +259,15 @@ class GuardedCloseTest(LaunchCase):
             self.assertIsNone(target["uncertain"])
             attempt()
             self.assertEqual(stop.call_count, 2)
+
+    def test_transport_timeout_keeps_the_stop_intent(self):
+        from fleet.loop.run.ownership import guarded_close
+
+        session = self.owner.session
+        owner = self.db, self.owner.issue, self.owner.role
+        with patch.object(self.orca, "stop_worker", side_effect=TimeoutError("lost reply")) as stop:
+            for _ in range(2):
+                with self.assertRaises(OrcaError):
+                    guarded_close(self.orca, session.terminal, dispatch=session.dispatch, owner=owner, action="stop",
+                                  accounts=self.accounts)
+            stop.assert_called_once_with(session.dispatch, terminal=session.terminal)

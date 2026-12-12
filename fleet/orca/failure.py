@@ -52,8 +52,7 @@ def clean_failed_start(orca, error, *, codex):
         if codex and receipt.get("state") == "starting" and (dispatch := receipt.get("dispatchId")):
             terminals = opened_terminals(receipt)
             if len(terminals) != 1:
-                error.refused = False
-                return
+                raise OrcaError("missing or ambiguous terminal in start receipt")
             guarded_close(orca, terminals[0], dispatch=dispatch, action="dispatch")
             error.refused = True
         elif error.refused:

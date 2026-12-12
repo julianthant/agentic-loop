@@ -53,10 +53,10 @@ class LandingRounds:
             )
             return True
 
-    def keep_gate_round(self, previous):
-        self._connection.execute("UPDATE tickets SET head_sha = ?, source = 'gate', notes = ?, failure = ? "
+    def keep_landing_round(self, previous):
+        self._connection.execute("UPDATE tickets SET head_sha = ?, source = ?, notes = ?, failure = ? "
                                  "WHERE repository = ? AND issue = ?",
-                                 (previous.head_sha, previous.notes, previous.failure, *previous.key))
+                                 (previous.head_sha, previous.source, previous.notes, previous.failure, *previous.key))
 
     def refresh_gate_round(self, current, notes, failure):
         with self._transaction(immediate=True):

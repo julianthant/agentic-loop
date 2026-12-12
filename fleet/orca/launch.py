@@ -46,8 +46,12 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
         host = outcome.get("executionHostId") or host or listed_host(orca, worktree, handle)
         if host and note_host is not None:
             note_host(host)
-        if not stopped(orca, worktree, handle, outcome.get("paneKey"), host):
-            raise OrcaError(f"{problem}; Orca has not confirmed it stopped, so a retry replays it")
+        try:
+            confirmed = stopped(orca, worktree, handle, outcome.get("paneKey"), host)
+        except OrcaError as error:
+            raise OrcaError(f"{problem}; cannot verify stop: {error}", "pane_unconfirmed") from error
+        if not confirmed:
+            raise OrcaError(f"{problem}; Orca has not confirmed it stopped, so a retry replays it", "pane_unconfirmed")
         failure = OrcaError(f"{problem}; it is stopped")
         failure.refused = True
         raise failure
@@ -65,8 +69,10 @@ def worker_terminal(orca, worktree, started):
     try:
         yield started["terminal"]
     except OrcaError as error:
-        if error.code not in TERMINAL_GONE:
+        if error.refused or error.code == "pane_unconfirmed":
             raise
+        if error.code not in TERMINAL_GONE:
+            raise OrcaError(str(error), "pane_unconfirmed") from error
         if launched(started["dispatch"]):
             try:
                 gone = absent(orca, worktree, started["terminal"], started.get("pane"), started.get("execution_host"),

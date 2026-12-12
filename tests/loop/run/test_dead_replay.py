@@ -2,6 +2,7 @@ import json
 from unittest.mock import patch
 
 from fleet.orca import OrcaError
+from fleet.store import open_project
 from tests.cli.controls_support import ControlsCase
 
 from .test_review_rounds import ReviewCase
@@ -69,6 +70,8 @@ class ReviewerReplayTest(ReviewCase):
 class CoderRoundReplayTest(ReviewCase):
     def test_fix_reports_success_only_after_a_live_coder_binds(self):
         self.green()
+        with open_project(self.project.database) as store:
+            store.forget_parked_coder(store.parked_coder(1))
         self.assertTrue(self.verdict("FIX")["accepted"])
         orca = self.orcas["mac"]
         launch = orca.start_worker

@@ -172,6 +172,7 @@ class ReviewRoundsTest(ReviewCase):
         self.assertEqual([entry["reason"] for entry in result["decisions"]], ["stuck: 3 FIX rounds"])
 
         with open_project(self.project.database) as store:
+            parked_at = store.parked_coder(1).parked_at
             reviewed_at = int(store.canonical_verdict(REPO, 1, SHA).recorded_at)
         settled_at = int(self.ticket().updated_at)
         ruling = "Ruling: address the findings"
@@ -202,8 +203,10 @@ class ReviewRoundsTest(ReviewCase):
             self.check()
             self.assertEqual(self.ticket().fix_rounds, 3)
         results = [self.check() for _ in range(4)]
-        self.assertEqual([action["attempt"] for result in results for action in result["actions"]
-                          if action["kind"] == "fix_round" and action["state"] == "started"], [0])
+        seconds = int(self.clock.now - parked_at)
+        self.assertEqual([(action["attempt"], action["state"]) for result in results for action in result["actions"]
+                          if action["kind"] == "fix_round" and action["state"].startswith("started")],
+                         [(0, f"started cold after {seconds} seconds parked")])
         self.assertEqual(results[-1]["decisions"], [])
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("coding", 0))
         [started] = self.coders()

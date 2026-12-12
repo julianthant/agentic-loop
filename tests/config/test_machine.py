@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from fleet.config import ConfigError, load_machine
-from fleet.config.machine import DEFAULT_ROLES, DEFAULT_SESSIONS, DEFAULT_TIERS
+from fleet.config.machine import DEFAULT_ROLES, DEFAULT_SESSIONS, DEFAULT_TIERS, ci_gate
 
 EXAMPLE = (Path(__file__).resolve().parents[2] / "docs" / "config" / "config.toml").read_text()
 
@@ -14,6 +14,14 @@ class MachineConfigTest(unittest.TestCase):
             if text is not None:
                 (Path(folder) / "config.toml").write_text(text)
             return load_machine({"FLEET_CONFIG_DIR": folder})
+
+    def test_ci_gate_defaults_on_and_is_scoped_to_one_repository(self):
+        self.assertTrue(ci_gate(self.load(), "org/app"))
+        config = self.load('[repos."org/app"]\nci_gate = false\n')
+        self.assertFalse(ci_gate(config, "org/app"))
+        self.assertTrue(ci_gate(config, "org/other"))
+        with self.assertRaisesRegex(ConfigError, "ci_gate"):
+            self.load('[repos."org/app"]\nci_gate = 0\n')
 
     def test_defaults_match_the_spec_tier_table(self):
         config = self.load()

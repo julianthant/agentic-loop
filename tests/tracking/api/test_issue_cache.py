@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from fleet.cli.release import Release
 from fleet.loop.run.inputs import TrackingClient
-from fleet.tracking.poller import STALE_AFTER, Poller, Response
+from fleet.tracking.poller import STALE_AFTER, IssueCache, Poller, Response
 
 from . import test_api
 from .test_github import FakeGitHub
@@ -122,3 +122,63 @@ class IssueCacheTest(TestCase):
 
         self.github.rest = after_post
         self.assertTrue(operation._commented())
+
+
+class OverlappingReadsTest(TestCase):
+    def test_a_failed_forced_read_cannot_displace_an_inflight_success(self):
+        for key, first_forced in [(("repo", 9), False), (("repo", 9, "comments"), True)]:
+            with self.subTest(key=key):
+                cache = IssueCache(lambda: 100)
+                first, second = Event(), Event()
+                release = Event()
+
+                def success():
+                    first.set()
+                    self.assertTrue(second.wait(4))
+                    return "good"
+
+                def failure():
+                    second.set()
+                    self.assertTrue(release.wait(4))
+                    raise TimeoutError("failed refresh")
+
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    initial = pool.submit(cache.read, key, success, fresh=first_forced)
+                    self.assertTrue(first.wait(4))
+                    forced = pool.submit(cache.read, key, failure, fresh=True)
+                    try:
+                        warm = initial.result(timeout=4)
+                        self.assertEqual(warm["data"], "good")
+                        reader = pool.submit(cache.read, key, self.fail, fresh=False)
+                        self.assertEqual(reader.result(timeout=2), warm)
+                    finally:
+                        release.set()
+                    with self.assertRaisesRegex(TimeoutError, "failed refresh"):
+                        forced.result(timeout=4)
+                self.assertEqual(cache.read(key, self.fail, fresh=False), warm)
+
+    def test_a_late_success_cannot_replace_a_newer_read_or_undo_invalidation(self):
+        key = ("repo", 9)
+        for invalidate in (False, True):
+            with self.subTest(invalidate=invalidate):
+                cache = IssueCache(lambda: 100)
+                started, release = Event(), Event()
+
+                def slow():
+                    started.set()
+                    self.assertTrue(release.wait(4))
+                    return "old"
+
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    old = pool.submit(cache.read, key, slow, fresh=True)
+                    try:
+                        self.assertTrue(started.wait(4))
+                        if invalidate:
+                            cache.invalidate(*key)
+                        else:
+                            cache.read(key, lambda: "new", fresh=True)
+                    finally:
+                        release.set()
+                    self.assertEqual(old.result(timeout=4)["data"], "old")
+                sample = cache.read(key, lambda: "reloaded", fresh=False)
+                self.assertEqual(sample["data"], "reloaded" if invalidate else "new")

@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 from fleet.cli import main
 from fleet.cli.track import api
+from fleet.loop.run.rounds import reconcile_round
 from fleet.store import LeaseSession, open_project
 
 from .support import MACHINE, REPO, ROUTE
@@ -152,6 +153,12 @@ class ReviewRoundsTest(ReviewCase):
         self.check()
         self.assertEqual(len(self.reviewers()), 1)
 
+    def test_pending_ci_without_a_verdict_uses_the_cached_issue(self):
+        self.push()
+        with patch.object(self.tracking, "fresh_issue") as fresh:
+            reconcile_round(self.loop, self.project, self.ticket(), False)
+        fresh.assert_not_called()
+
     def test_third_fix_round_holds_until_a_later_trusted_fix_count_ruling(self):
         self.green()
         with open_project(self.project.database) as store:
@@ -190,6 +197,10 @@ class ReviewRoundsTest(ReviewCase):
         self.assertEqual(self.coders(), [])
 
         comments.append(comment(reset, settled_at + 6, "COLLABORATOR"))
+        withdrawn = self.tracking.rows[0] | {"comments": comments[:-1]}
+        with patch.object(self.tracking, "fresh_issue", return_value=withdrawn):
+            self.check()
+            self.assertEqual(self.ticket().fix_rounds, 3)
         results = [self.check() for _ in range(4)]
         self.assertEqual([action["attempt"] for result in results for action in result["actions"]
                           if action["kind"] == "fix_round" and action["state"] == "started"], [0])

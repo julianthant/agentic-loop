@@ -12,7 +12,7 @@ from fleet.cli.track import api
 from fleet.github.checkout import git
 from fleet.loop.decide import Ticket
 from fleet.loop.run.inputs import TrackingClient, TrackingError
-from fleet.loop.run.rounds import plan, reconcile_round
+from fleet.loop.run.rounds import plan
 from fleet.orca import OrcaError
 from fleet.orca.lease_hook import lifecycle_event
 from fleet.store import open_project
@@ -172,12 +172,6 @@ class RoundCase(LoopCase):
 
 
 class CodingRoundsTest(RoundCase):
-    def test_pending_ci_without_a_verdict_uses_the_cached_issue(self):
-        self.push()
-        with patch.object(self.tracking, "fresh_issue") as fresh:
-            reconcile_round(self.loop, self.project, self.ticket(), False)
-        fresh.assert_not_called()
-
     def test_pushed_red_starts_one_round_in_the_same_worktree_with_failed_job_errors(self):
         self.push()
         self.assertEqual((self.ticket().state, self.leases()), ("ci_pending", []))
@@ -347,6 +341,9 @@ class CodingRoundsTest(RoundCase):
         self.assertEqual(len(self.starts()), 2)
 
         issue["comments"].append(comment(reset, settled_at + 5))
+        with patch.object(self.tracking, "fresh_issue", return_value=issue | {"comments": []}):
+            self.check()
+            self.assertEqual(self.ticket().ci_rounds, 3)
         self.check()
         resumed = self.check()
         self.assertEqual([action["attempt"] for action in resumed["actions"] if action["kind"] == "ci_retry"], [0])

@@ -61,6 +61,10 @@ class ParkedQuietTest(LoopCase):
 
         self.clock.now += 1
         self.ruling("MEMBER", self.clock.now)
+        withdrawn = self.tracking.rows[3] | {"comments": []}
+        with patch.object(self.tracking, "fresh_issue", side_effect=lambda repo, n: withdrawn if n == 4 else fresh_issue(repo, n)):
+            self.check_repeatedly()
+            self.assertEqual(len(self.wakes()), 2)
         self.check_repeatedly()
         self.assertEqual(self.wakes()[2:], [("send_mail", "term_old_4")])
 

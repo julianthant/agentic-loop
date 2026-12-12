@@ -81,6 +81,72 @@ class IssueCacheTest(TestCase):
                 demand.assert_not_called()
                 self.assertEqual(self.request(self.url_path + "9")[0], 503)
 
+    def test_a_new_rest_row_rejects_a_warm_read_even_when_its_details_fail(self):
+        repo = "team/project"
+        path = self.url_path + "7"
+        poller = self.tracking.poller
+        poller.poll(repo)
+        self.assertEqual(self.request(path + "&fresh=1")[0], 200)
+        rest = self.github.rest
+
+        def edited(path, etag, deadline=None):
+            if "/issues?" in path:
+                return Response(200, {}, [{"number": 7, "node_id": "issue", "body": "Edited"}])
+            return rest(path, etag, deadline)
+
+        self.now += 4
+        with (patch.object(self.github, "rest", edited),
+              patch.object(self.github, "graphql", return_value=Response(503, {}, {}))):
+            poller.poll(repo)
+            sources = poller.snapshot(repo)
+            self.assertEqual(sources["issues"]["data"][7]["body"], "Edited")
+            self.assertNotIn(7, sources["issue_details"]["data"])
+            self.assertEqual(self.request(path)[0], 503)
+
+    def test_a_pending_card_change_does_not_hide_a_newer_poll_from_shared_reads(self):
+        repo = "team/project"
+        path = self.url_path + "7"
+        poller = self.tracking.poller
+        poller.poll(repo)
+        poller.invalidate_card(repo, 7)
+        started, release = Event(), Event()
+        graphql = self.github.graphql
+
+        def blocked(query, variables):
+            if started.is_set():
+                return Response(503, {}, {})
+            started.set()
+            if not release.wait(4):
+                raise TimeoutError("poll did not finish")
+            return graphql(query, variables)
+
+        self.github.graphql = blocked
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            old = pool.submit(self.request, path)
+            try:
+                self.assertTrue(started.wait(1))
+                self.now += 4
+                poller.poll(repo)
+                self.assertEqual(self.request(path)[0], 503)
+            finally:
+                release.set()
+            self.assertEqual(old.result(timeout=2)[0], 200)
+        self.assertEqual(self.request(path)[0], 503)
+
+    def test_a_forced_missing_issue_supersedes_the_poll_until_a_new_observation(self):
+        repo = "team/project"
+        path = self.url_path + "7"
+        poller = self.tracking.poller
+        poller.poll(repo)
+        self.assertEqual(self.request(path)[0], 200)
+        with patch.object(self.github, "rest", return_value=Response(404, {}, {})) as rest:
+            self.assertEqual(self.request(path + "&fresh=1")[0], 404)
+            self.assertEqual(self.request(path)[0], 404)
+            rest.assert_called_once()
+        self.now += 4
+        poller.poll(repo)
+        self.assertEqual(self.request(path)[1]["data"]["body"], "Open issue")
+
     def test_pending_card_revision_rejects_both_caches_until_recovery(self):
         repo = "team/project"
         poller = self.tracking.poller

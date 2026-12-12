@@ -2,7 +2,7 @@ import sqlite3
 from pathlib import Path
 from time import monotonic, sleep
 
-BUSY_SECONDS = 30
+BUSY_SECONDS = 4
 
 
 def connect(path, *, read_only=False):

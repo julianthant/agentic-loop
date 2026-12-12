@@ -61,21 +61,37 @@ class WriterProbe(unittest.TestCase):
             db.account = path == accounts.path
             return db
 
+        def writer_scan(path, configured):
+            with open_project(path, accounts=configured) as project:
+                leases = project.list_leases()
+            db = store.connect(path, read_only=True)
+            try:
+                return leases, *seats.displaced(db)
+            finally:
+                db.close()
+
         with patch.object(store.sqlite3, "connect", timed), patch.object(store, "_initialized", {}):
-            for i in range(6):
-                phase = "seat cold" if not i else "seat warm"
+            for i in range(7):
+                phase = ["seat writer scan", "seat snapshot cold"][i] if i < 2 else "seat snapshot warm"
                 request = f"request-{i}"
-                accounts.admit(request, {"checked_at": 1}, key, "agent/model/medium", now=1, base=request, issued=request,
+                with patch.object(store, "_seat_snapshot", store._seat_snapshot if i else writer_scan):
+                    accounts.admit(request, {"checked_at": 1}, key, "agent/model/medium", now=1, base=request, issued=request,
                                occupancy=partial(read_seat_occupancy, None, 1, {}, 600), decide=lambda *_: None)
 
             phase = "report"
             for i in range(1, 6):
-                record = run(i)
+                record = run(i) | {"sha": f"{i:040x}"}
+                phase = "reserve"
                 reserve_run(paths[0], {k: record[k] for k in ("id", "sha", "started_at")} | {"deadline": 100})
                 data = json.dumps({"passed": [f"tests/file-{j}" for j in range(5000)], "red": []}).encode()
                 record_page(paths[0], record["id"], 1, data)
+                phase = "report"
                 self.assertEqual(record_report(paths[0], record, pages=1, confirm_deadline=100,
                                                confirmation=False)[0], "recorded")
+
+            phase = "reopen"
+            with open_project(paths[0]):
+                pass
 
             def write(i):
                 with open_project(paths[0]) as project:

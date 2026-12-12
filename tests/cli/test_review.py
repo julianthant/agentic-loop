@@ -43,7 +43,7 @@ class FakeTracking:
         self.leases = [lease_row("coder", CODER) | {"coder_routes": [CODER["route"], CODER["route"]]}]
         self.coder_sessions = [{"dispatch": CODER["dispatch"], "route": CODER["route"], "started_at": 1.0, "base": BASE}]
         self.authors, self.ancestry, self.legacy = {}, {}, False
-        self.comments = []
+        self.comments, self.cached_comments = [], []
         self.body = "Kind: backend\nTier: normal"
         self.heads = {"task/14": SHA}
         self.runs = {1: {"head_sha": SHA, "path": ".github/workflows/ci.yml", "run_number": 1,
@@ -65,6 +65,10 @@ class FakeTracking:
                                 io.BytesIO(json.dumps({"error": str(error)}).encode())) from None
         else:
             reply = self.read(route)
+            if route == "issues":
+                if "fresh=1" in request.full_url:
+                    self.cached_comments = self.comments.copy()
+                reply["data"]["comments"] = self.cached_comments
         return io.BytesIO(json.dumps(reply).encode())
 
     def read(self, route):
@@ -162,9 +166,7 @@ class FakeOrca:
 class CommandCase(unittest.TestCase):
     def setUp(self):
         self.tracking, self.orca = FakeTracking(), FakeOrca()
-        config = tempfile.TemporaryDirectory()
-        self.addCleanup(config.cleanup)
-        self.config = config.name
+        self.config = self.enterContext(tempfile.TemporaryDirectory())
         Path(self.config, "config.toml").write_text('orca_route = ["codex", "claude", "antigravity", "grok"]\n', encoding="utf-8")
         Tracking({REPO: Project(Path(self.config) / "project.sqlite3")}, None,
                  accounts_database=Path(self.config) / "accounts.sqlite3").register_projects()

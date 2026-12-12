@@ -52,6 +52,8 @@ class RerunTest(unittest.TestCase):
             "issues": {"stale": False, "data": self.issue},
             "jobs": self.jobs,
         }[route]
+        if route == "issues":
+            self.assertEqual(parse_qs(urlsplit(request.full_url).query).get("fresh"), ["1"])
         if route == "jobs":
             self.assertEqual(parse_qs(urlsplit(request.full_url).query), {"repo": [REPO], "number": ["31"]})
             self.branch_sha = self.head_during_job_read

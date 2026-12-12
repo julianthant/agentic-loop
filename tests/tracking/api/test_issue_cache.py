@@ -1,7 +1,11 @@
-from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Barrier, Event
+from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
 
+from fleet.cli.release import Release
+from fleet.loop.run.inputs import TrackingClient
 from fleet.tracking.poller import STALE_AFTER, Poller, Response
 
 from . import test_api
@@ -48,14 +52,23 @@ class IssueCacheTest(TestCase):
         self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}] * 2)
 
     def test_concurrent_misses_outside_the_poll_share_one_read(self):
-        start = Barrier(4, timeout=4)
+        ready = Event()
+        joined = Barrier(4, action=ready.set, timeout=4)
+        graphql = self.github.graphql
 
-        def read():
-            start.wait()
-            return self.request(self.url_path + "9")
+        class SharedRead(Future):
+            def result(self, timeout=None):
+                if not ready.is_set():
+                    joined.wait()
+                return super().result(timeout)
 
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            readers = [pool.submit(read) for _ in range(4)]
+        def blocked(query, variables):
+            joined.wait()
+            return graphql(query, variables)
+
+        self.github.graphql = blocked
+        with patch("fleet.tracking.poller.Future", SharedRead), ThreadPoolExecutor(max_workers=4) as pool:
+            readers = [pool.submit(self.request, self.url_path + "9") for _ in range(4)]
             for reader in readers:
                 status, sample = reader.result(timeout=4)
                 self.assertEqual((status, sample["data"]["body"]), (200, "Old issue"))
@@ -71,3 +84,41 @@ class IssueCacheTest(TestCase):
         self.assertEqual(self.request(path)[0], 200)
         self.assertEqual(self.request(path.replace("team/project", "team/other"))[0], 200)
         self.assertEqual(self.github.graph_calls, [{"ids": ["old"]}] * 2)
+
+    def test_a_warm_issue_remains_available_during_and_after_a_failed_forced_read(self):
+        path = self.url_path + "9"
+        warm = self.request(path)
+        self.assertEqual(warm[0], 200)
+        started, release = Event(), Event()
+
+        def blocked(query, variables):
+            started.set()
+            if not release.wait(4):
+                raise TimeoutError("refresh was not released")
+            return Response(503, {}, {})
+
+        self.github.graphql = blocked
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            refresh = pool.submit(self.request, path + "&fresh=1")
+            try:
+                self.assertTrue(started.wait(1))
+                self.assertEqual(pool.submit(self.request, path).result(timeout=1), warm)
+            finally:
+                release.set()
+            self.assertEqual(refresh.result(timeout=2)[0], 503)
+        self.assertEqual(self.request(path), warm)
+
+    def test_release_retry_sees_a_posted_marker_with_a_warm_comment_cache(self):
+        client = TrackingClient(self.url)
+        controls = SimpleNamespace(tracking=client, project=SimpleNamespace(repository="team/project"))
+        operation = Release(controls, 9, {"id": "retry"})
+        self.assertEqual(client.issue("team/project", 9)["comments"], [])
+        rest = self.github.rest
+
+        def after_post(path, etag, deadline=None):
+            if "/comments?" in path:
+                return Response(200, {}, [{"body": operation.marker}])
+            return rest(path, etag, deadline)
+
+        self.github.rest = after_post
+        self.assertTrue(operation._commented())

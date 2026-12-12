@@ -351,8 +351,7 @@ def _release(store, resource, issue):
     if row["state"] == "released":
         return
     now = store._clock()
-    if issue != OPERATOR:
-        custody_expiry.release(store, row["seq"], resource, issue, row["since"], now)
+    custody_expiry.release(store, row["seq"], resource, issue, row["since"], now)
     with _promotion_at(store._connection, now):
         store._connection.execute("UPDATE custody SET state = 'released' WHERE seq = ?", (row["seq"],))
 

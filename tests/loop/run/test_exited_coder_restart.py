@@ -1,8 +1,10 @@
 from unittest.mock import patch
 
 from fleet.loop.mail import intake_mail
+from fleet.loop.run.custody import worker_start_key
 from fleet.orca import OrcaError
-from fleet.store import DecisionsStore, events, open_project
+from fleet.store import DecisionsStore, events, open_project, seats
+from fleet.store.accounts import AccountsStoreError
 
 from .support import LoopCase, row
 from .test_harness import shown
@@ -51,6 +53,49 @@ class ExitedCoderRestartTest(LoopCase):
         self.assertEqual(hold["request"], request)
         self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
         self.assertEqual(worker["state"], "ready")
+
+    def test_worktree_failure_after_stopping_a_full_seat_allows_the_next_restart(self):
+        self.open_lease(age=16 * 60)
+        with (patch.object(self.accounts, "admit", return_value=(None, "no free sessions")) as admit,
+              patch.object(self.orca, "ensure_worktree", side_effect=["/worktree", OrcaError("setup failed")]) as ensure):
+            self.check()
+        admit.assert_called_once()
+        self.assertEqual(ensure.call_count, 2)
+        self.assertEqual(self.orca.harness["ctx_old_1"]["worker"]["state"], "stopped")
+        self.assertEqual(self.orca.workers, [])
+        with open_project(self.project.database) as store:
+            self.assertIsNone(store.replacement_request("ctx_old_1"))
+
+        states = self.restarts(self.check())
+        self.assertTrue(any("setup failed" in state for state in states), states)
+        [worker] = self.orca.workers
+        self.assertEqual(self.leases()[0].session.dispatch, worker["dispatchId"])
+
+    def test_custody_lookup_failures_keep_holds_visible_and_allow_another_restart(self):
+        self.tracking.rows = [row(issue, status="In Progress") for issue in (1, 2, 3)]
+        for issue in (1, 2, 3):
+            self.open_lease(issue=issue, age=16 * 60 if issue == 3 else 60)
+        with open_project(self.project.database) as store:
+            for issue in (1, 2):
+                store.reserve_replacement(issue, "coder", f"held-{issue}")
+        read = self.accounts.check_state
+
+        def unavailable(kind):
+            if kind in (seats.refusal_kind("held-1"), worker_start_key("held-2")):
+                raise AccountsStoreError("private accounts error")
+            return read(kind)
+
+        with patch.object(self.accounts, "check_state", unavailable):
+            result = self.check()
+        self.assertEqual(read("loop")["result"], result)
+        self.assertEqual([(hold["issue"], hold["request"], hold["host"], hold["reason"])
+                          for hold in result["uncertain_replacements"]],
+                         [(issue, f"held-{issue}", "mac", "replacement accounts lookup failed") for issue in (1, 2)])
+        with open_project(self.project.database) as store:
+            for issue in (1, 2):
+                self.assertEqual(store.replacement_request(f"ctx_old_{issue}"), f"held-{issue}")
+        [worker] = self.orca.workers
+        self.assertEqual(self.leases()[2].session.dispatch, worker["dispatchId"])
 
     def test_failed_restart_reports_its_error_and_retries_next_check(self):
         self.open_lease(age=16 * 60)

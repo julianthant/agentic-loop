@@ -75,7 +75,7 @@ def resolve_receipt(orca, accounts, worker):
     return worker | accounts.reservations(seats.replacement_worker, key)
 
 
-def observe(orca, worker):
+def observe(orca, worker, *, incumbent=False):
     dispatch, terminal = worker["dispatch"], worker["terminal"]
     if not terminal:
         return "missing terminal handle"
@@ -95,8 +95,10 @@ def observe(orca, worker):
     info = orca.worker_state(dispatch, terminal=terminal)
     resource, current = info.get("terminalResource") or {}, info.get("worker") or {}
     handles = {resource.get("terminalHandle"), current.get("agentTerminalHandle")} - {None}
-    if handles != {terminal} or current.get("dispatchId", dispatch) != dispatch:
+    if current.get("dispatchId", dispatch) != dispatch or (handles and handles != {terminal}):
         return "stale or ambiguous worker handle"
+    if not handles:
+        return "gone" if incumbent and observed_exit(info) else "stale or ambiguous worker handle"
     return "exited" if observed_exit(info) else "live"
 
 
@@ -112,7 +114,7 @@ def fence(orca, accounts, configured, database, lease, request):
     if worker["exited_at"] is not None:
         return True
     try:
-        status = observe(orca, worker)
+        status = observe(orca, worker, incumbent=True)
     except OrcaError as error:
         status = "gone" if error.code in GONE and not launched(old.dispatch) else "cannot verify current terminal handle"
     except (OSError, AttributeError, TypeError):

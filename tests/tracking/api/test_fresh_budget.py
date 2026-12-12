@@ -64,6 +64,20 @@ class FreshBudgetTest(TestCase):
         self.assertEqual(decision_issue(client, self.repo, 7)["body"], "Updated")
         self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}])
 
+    def test_loop_sees_board_only_hold_after_unchanged_issue_poll(self):
+        client = TrackingClient(self.url)
+        self.tracking.poller.poll(self.repo)
+        self.assertEqual(decision_issue(client, self.repo, 7)["card"]["stage"]["name"], "Todo")
+        self.github.graph_calls.clear()
+        self.github.stage = "Needs you"
+        self.now += INTERVAL
+        self.tracking.poller.poll(self.repo)
+        self.assertEqual(self.tracking.poller.snapshot(self.repo)["issues"]["age_seconds"], 0)
+        self.assertEqual(self.github.graph_calls, [])
+        for _ in range(2):
+            self.assertEqual(decision_issue(client, self.repo, 7)["card"]["stage"]["name"], "Needs you")
+        self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}])
+
     def test_new_poll_or_card_revision_separates_fresh_reads(self):
         self.assertEqual(self.request(self.path)[0], 200)
         self.tracking.poller.poll(self.repo)

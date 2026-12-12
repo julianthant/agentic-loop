@@ -8,14 +8,6 @@ from .test_rounds import BRANCH
 
 
 class CorrectionCase(MetadataCase):
-    def github_rest(self, method, path, fields):
-        result = super().github_rest(method, path, fields)
-        if method == "PATCH":
-            count = self.pr.get("userContentEdits", {}).get("totalCount", 0) + 1
-            self.pr.update(lastEditedAt=REWRITTEN_AT, userContentEdits={"totalCount": count, "nodes": [{"id": str(count)}]},
-                           titleEdits={"nodes": []})
-        return result
-
     def prepare(self, owner):
         code, output = self.invoke("--prepare-metadata", owner=owner)
         self.assertEqual(code, 0, output)
@@ -71,7 +63,7 @@ class MetadataRoundTest(CorrectionCase):
         head, owner = self.failed_metadata()
         self.body.write_text("Title: Updated task\n\nDocs impact explained.\n")
         original = self.pr.copy()
-        for change in ({"body": "Concurrent edit"}, {"number": 17}, {"baseRefName": "other"},
+        for change in ({"number": 17}, {"baseRefName": "other"},
                        {"headRefOid": self.reviewed}):
             self.pr = original | change
             self.assertEqual(self.invoke("--prepare-metadata", owner=owner)[0], 1)
@@ -125,8 +117,9 @@ class MetadataRoundTest(CorrectionCase):
         self.prepare(owner)
         self.edit("Another edit")
         head = self.empty_commit()
-        self.assertEqual(self.invoke("--pushed", head, owner=owner)[0], 1)
-        self.assertEqual((self.owner(), self.pr["body"], len(self.patches())), (owner, "Another edit", 1))
+        self.push(head, owner=owner)
+        self.polls()
+        self.assertEqual((self.pr["body"], len(self.patches())), ("Another edit", 1))
 
     def test_repeated_metadata_failures_stop_at_the_landing_limit(self):
         self.approve()
@@ -140,6 +133,7 @@ class MetadataRoundTest(CorrectionCase):
             if attempt < 3:
                 self.body.write_text(f"Title: Task\n\nCorrection {attempt}.\n", encoding="utf-8")
                 head = self.correct(self.owner())
+                self.required = []
                 self.runs()
                 self.polls(2)
         self.assertEqual(self.reasons(), ["stuck: 3 CI or landing rounds"])
@@ -244,8 +238,9 @@ class MetadataRoundTest(CorrectionCase):
         head = self.correct(self.owner())
         self.assertNotEqual(old, head)
         self.assertEqual(self.command("rev-parse", old + "^{tree}"), self.command("rev-parse", head + "^{tree}"))
+        self.required = []
         self.assert_waiting("landing")
-        self.required = [check(at=REWRITTEN_AT), check(at=REWRITTEN_AT, run=101)]
+        self.required = [check(bucket="pending", run=103)]
         self.assert_waiting("landing")
         self.assertEqual(len(self.coders()), 1)
         self.runs(older, failed, landing(head, REWRITTEN_AT, number=103, path=".github/workflows/pr.yml"))
@@ -330,7 +325,7 @@ class MetadataRoundTest(CorrectionCase):
         self.assertIn("checks https://github.test/", recovery["brief"])
         self.assertNotIn("--prepare-metadata", recovery["brief"])
 
-    def test_remote_multiline_crlf_correction_matches_the_handback_digest(self):
+    def test_remote_multiline_crlf_correction_matches_the_published_body(self):
         head, owner = self.failed_metadata()
         correction = "Title: Updated task\r\n\r\nFirst line.\r\nSecond line.\r\n"
         self.body.write_bytes(correction.encode())

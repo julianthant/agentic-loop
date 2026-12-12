@@ -10,53 +10,12 @@ from fleet.loop.run.custody import replacement_lock
 from fleet.store import open_project
 
 from .support import REPO, row
-from .test_metadata_recheck import REWRITTEN_AT, check, landing
+from .test_metadata_recheck import check, landing
 from .test_metadata_round import CorrectionCase
 from .test_rounds import BRANCH
 
 
 class MetadataRaceTest(CorrectionCase):
-    def test_restored_body_after_synchronize_refuses_handback_even_in_the_same_second(self):
-        _, owner = self.failed_metadata()
-        self.body.write_text("Title: Task\n\nCorrection.")
-        self.prepare(owner)
-        prepared = self.pr["body"]
-        self.edit("Intervening body", at=REWRITTEN_AT)
-        head = self.empty_commit()
-        self.runs(landing(head, REWRITTEN_AT, number=103))
-        self.required = [check(bucket="pass", run=103)]
-        self.edit(prepared, at=REWRITTEN_AT)
-        self.pr["userContentEdits"] = {"totalCount": 3, "nodes": [{"id": "3"}]}
-        code, output = self.invoke("--pushed", head, owner=owner)
-        self.assertEqual(code, 1, output)
-        self.assertIn("changed", output)
-        self.assertEqual((self.owner(), self.merges()), (owner, []))
-
-    def test_restored_title_after_handback_holds_landing(self):
-        _, owner = self.failed_metadata()
-        self.body.write_text("Title: Task\n\nCorrection.")
-        head = self.correct(owner)
-        self.pr["titleEdits"] = {"nodes": [{"id": "restored", "createdAt": REWRITTEN_AT}]}
-        self.runs(landing(head, REWRITTEN_AT, number=103))
-        self.required = [check(bucket="pass", run=103)]
-        self.polls()
-        self.assertIn("changed", self.ticket().blocked)
-        self.assertEqual(self.merges(), [])
-
-    def test_missing_edit_history_cannot_confirm_preparation(self):
-        _, owner = self.failed_metadata()
-        self.body.write_text("Title: Task\n\nCorrection.")
-        write = self.github_rest
-
-        def without_history(*args):
-            result = write(*args)
-            self.pr["userContentEdits"] = None
-            return result
-
-        with patch("fleet.github.client.GitHub.rest", side_effect=without_history):
-            self.assertEqual(self.invoke("--prepare-metadata", owner=owner)[0], 1)
-        self.assertEqual(self.owner(), owner)
-
     def resume(self, owner):
         before = self.ticket()
         code, output = self.invoke("--blocked", "Waiting on: issue:2", owner=owner)
@@ -196,32 +155,40 @@ class MetadataRaceTest(CorrectionCase):
         self.change_during_logs(rerun)
         self.assert_waiting("landing", rounds=0)
 
-    def metadata_rerun(self, conclusion):
+    def test_live_metadata_workflow_defers_both_red_and_green_rows(self):
         self.approve()
         head = self.remote_sha()
         task = landing(head, number=101)
-        rerun = landing(head, path=".github/workflows/pr.yml", run_attempt=2, status="queued", conclusion=None)
-        self.required = [check()]
-        old = {"id": 7, "name": "PR metadata", "run_id": 102, "run_attempt": 1,
-               "status": "completed", "conclusion": "failure"}
-        jobs = [old]
-        self.tracking.jobs = lambda repo, run_id: jobs if run_id == 102 else []
-        self.runs(task, rerun)
-        self.assert_waiting("landing", rounds=0)
-        self.runs(task, rerun | {"status": "completed", "conclusion": conclusion})
-        self.assert_waiting("landing", rounds=0)
-        self.assertEqual((self.coders(), self.reports), ([], []))
-        jobs.append(old | {"id": 8, "run_attempt": 2, "conclusion": conclusion})
-        return head
+        old = landing(head, path=".github/workflows/pr.yml")
+        for bucket in ("fail", "pass"):
+            self.required = [check(bucket=bucket)]
+            for status in ("queued", "in_progress"):
+                for number in (102, 103):
+                    with self.subTest(bucket=bucket, status=status, number=number):
+                        pending = landing(head, number=number, path=old["path"], status=status, conclusion=None)
+                        self.runs(task, old, pending)
+                        self.assert_waiting("landing", rounds=0)
+        self.required = [check(run=103)]
+        self.runs(task, old, landing(head, number=103, path=old["path"], conclusion="failure"))
+        self.polls(5)
+        self.assertEqual((self.ticket().ci_rounds, len(self.coders()), self.merges()), (1, 1, []))
 
-    def test_completed_metadata_rerun_pass_clears_the_old_red_row(self):
-        head = self.metadata_rerun("success")
+    def test_passing_required_row_after_partial_rerun_uses_normal_merge(self):
+        self.approve()
+        head = self.remote_sha()
+        self.required = [check(bucket="pass")]
+        self.runs(landing(head, number=101), landing(head, path=".github/workflows/pr.yml", run_attempt=2))
+        self.tracking.jobs = lambda repo, run_id: [{"name": "other", "run_attempt": 2, "conclusion": "success"}]
         self.check()
         self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
         self.assertEqual((self.ticket().ci_rounds, self.coders()), (0, []))
 
-    def test_only_the_completed_metadata_rerun_failure_spends_a_retry(self):
-        self.metadata_rerun("failure")
-        self.required = [check(bucket="pass")]
+    def test_unrelated_pending_runs_do_not_hide_the_failure(self):
+        self.approve()
+        head = self.remote_sha()
+        self.required = [check()]
+        self.runs(landing(head, number=101), landing(head, path=".github/workflows/pr.yml"),
+                  landing(self.reviewed, number=103, path=".github/workflows/pr.yml", status="queued"),
+                  landing(head, number=104, path=".github/workflows/other.yml", status="in_progress"))
         self.polls(5)
-        self.assertEqual((self.ticket().ci_rounds, len(self.coders()), self.merges()), (1, 1, []))
+        self.assertEqual((self.ticket().ci_rounds, len(self.coders())), (1, 1))

@@ -8,6 +8,8 @@ from fleet.github.client import GitHub, GitHubError
 from fleet.github.landing import LandingPulls
 from fleet.github.tickets import task_branch_problem
 from fleet.loop.escalation import RED, timestamp
+from fleet.loop.run.advisor import advisor_lock
+from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.rounds import METADATA_CHECK, latest_run, metadata_failed_at
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
@@ -171,16 +173,24 @@ def write_lease(tracking, repo, number, body):
             lock = tracking.lease_locks[repo]
             with lock:
                 ticket_lock = tracking.metadata_locks.setdefault((repo, number), Lock())
-            with ticket_lock, open_project(project.database) as store:
-                try:
+            try:
+                with (ticket_lock, advisor_lock(repo, number, blocking=False),
+                      replacement_lock(project.database, number, role, blocking=False),
+                      open_project(project.database) as store):
                     prepare_metadata(store, repo, number, body, {key: body[key] for key in OWNER_FIELDS}, lock)
-                except LeaseNotFound as error:
-                    raise APIError(404, "Unknown lease") from error
-                except SessionMismatch as error:
-                    raise APIError(409, str(error)) from error
+            except BlockingIOError as error:
+                raise APIError(409, "The ticket is busy with a release or session change. Retry preparation.") from error
+            except LeaseNotFound as error:
+                raise APIError(404, "Unknown lease") from error
+            except (SessionMismatch, RoundConflict) as error:
+                raise APIError(409, str(error)) from error
             return {"prepared": True}
         recheck, same_head = completion_evidence(tracking, repo, number, body)
     with tracking.lease_locks[repo]:
+        if role == "coder" and action in {"done", "delete", "replace", "promote", "stage"}:
+            preparing = tracking.metadata_locks.get((repo, number))
+            if preparing and preparing.locked():
+                raise APIError(409, "Retry the coder lease change after metadata preparation.")
         with open_project(project.database) as store:
             try:
                 result = apply_lease(store, repo, number, role, action, body, recheck, same_head)

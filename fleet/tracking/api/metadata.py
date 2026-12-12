@@ -4,6 +4,7 @@ from fleet.github.client import GitHubError
 from fleet.github.landing import LandingPulls
 from fleet.loop.escalation import timestamp
 from fleet.loop.run.metadata import confirmed_revision, edit_history, parse_body, receipt, revision, revision_at
+from fleet.store import LeaseNotFound
 
 from .state import APIError
 
@@ -17,7 +18,9 @@ def current_pull(pulls, failure, head):
 
 
 def save_preparation(store, current, owner, lock, failure, saved=None):
-    with lock, store.owned_lease(current.issue, "coder", **owner):
+    with lock, store._transaction(immediate=True):
+        if not store.handoff_owner(*current.key, **owner):
+            raise LeaseNotFound("The coder lease ended during preparation.")
         updated = store.record_metadata_preparation(current, json.dumps(failure), saved)
         if not updated:
             raise APIError(409, "The metadata round changed during preparation.")
@@ -25,7 +28,9 @@ def save_preparation(store, current, owner, lock, failure, saved=None):
 
 
 def prepare_metadata(store, repo, number, body, owner, lock):
-    with lock, store.owned_lease(number, "coder", **owner):
+    with lock, store._transaction(immediate=True):
+        if not store.handoff_owner(repo, number, **owner):
+            raise LeaseNotFound("Expected a current coder lease.")
         current = store.ticket_round(repo, number)
         if (not current or current.source != "landing" or current.state != "coding"
                 or current.branch != body["branch"] or current.worktree != body["worktree"]):
@@ -44,6 +49,7 @@ def prepare_metadata(store, repo, number, body, owner, lock):
         pull = current_pull(pulls, failure, current.head_sha)
         live = revision(pull["title"], pull["body"])
         if proposed == failure.get("prepared_revision") and confirmed_revision(pull, failure):
+            save_preparation(store, current, owner, lock, failure)
             return
         if live == proposed == failure.get("pending_revision"):
             at = revision_at(pull)

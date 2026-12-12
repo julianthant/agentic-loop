@@ -105,30 +105,34 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
         return {row["issue"]: TicketRound(**known(TicketRound, row)) for row in self._connection.execute(
             "SELECT * FROM tickets WHERE repository = ?", (repo,))}
 
+    def handoff_owner(self, repo, issue, *, dispatch, terminal):
+        owner = self._connection.execute(
+            "SELECT * FROM leases WHERE repository = ? AND issue = ? AND role = 'coder'", (repo, issue)).fetchone()
+        if owner is None:
+            return None
+        if (owner["dispatch"], owner["terminal"]) != (dispatch, terminal) or owner["stage"] == "Releasing":
+            raise SessionMismatch(f"This session cannot end the coder round for issue {issue}.")
+        for target in (self.release_operation(issue) or {}).get("targets", ()):
+            session = target["session"]
+            if (target["role"], session["dispatch"], session["terminal"]) == ("coder", dispatch, terminal):
+                raise RoundConflict("This coder round is being released.")
+        return owner
+
     def complete_round(self, repo, issue, *, dispatch, terminal, branch, worktree, pushed=None, blocked=None,
                        recheck=None, same_head=None):
         with self._transaction(immediate=True):
             previous = self.ticket_round(repo, issue)
-            owner = self._connection.execute(
-                "SELECT * FROM leases WHERE repository = ? AND issue = ? AND role = 'coder'", (repo, issue)).fetchone()
+            owner = self.handoff_owner(repo, issue, dispatch=dispatch, terminal=terminal)
             if (owner is None and previous and (previous.dispatch, previous.terminal, previous.branch, previous.worktree,
                                                 previous.blocked) == (dispatch, terminal, branch, worktree, blocked)
                     and (blocked is not None or previous.head_sha == pushed)):
                 return
             if owner is None:
                 raise LeaseNotFound(f"No coder lease for issue {issue}.")
-            if (owner["dispatch"], owner["terminal"]) != (dispatch, terminal) or owner["stage"] == "Releasing":
-                raise SessionMismatch(f"This session cannot end the coder round for issue {issue}.")
-            if (release := self.release_operation(issue)) and any(
-                target["role"] == "coder" and (target["session"]["dispatch"], target["session"]["terminal"])
-                == (dispatch, terminal) for target in release["targets"]
-            ):
-                raise RoundConflict("This coder round is being released.")
             repeated = previous and pushed and previous.head_sha == pushed
             reuse = repeated and same_head and same_head[0] == previous and previous.source != "landing"
             gate = bool(previous and previous.source == "gate" and repeated)
-            metadata = (previous and previous.source == "landing"
-                        and "metadata_revision" in json.loads(previous.failure or "{}"))
+            metadata = previous and previous.source == "landing" and "metadata_revision" in json.loads(previous.failure or "{}")
             if metadata and pushed and not repeated and recheck != previous.failure:
                 raise RoundConflict("Confirm this round with fleet done --prepare-metadata before pushing.")
             if repeated and not gate:

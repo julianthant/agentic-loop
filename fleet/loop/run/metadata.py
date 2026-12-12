@@ -21,6 +21,7 @@ def run_id(row):
 
 
 def parse_body(issue, contents):
+    contents = contents.replace("\r\n", "\n").replace("\r", "\n")
     first, _, rest = contents.strip().partition("\n")
     title = first.removeprefix("Title: ").strip()
     if first.startswith("Title: ") and title:

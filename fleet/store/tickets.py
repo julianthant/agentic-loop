@@ -162,8 +162,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                  terminal, blocked, previous.fix_rounds if same_tier else 0, previous.coder_route if reuse else owner["route"],
                  previous.reviewed_sha if landing else None, previous.landing_base if landing and (gate or not repeated) else None,
                  previous.failure if metadata else recheck if repeated else None,
-                 previous.resume_rounds if same_tier and blocked else 0,
-                 f"{GATE_DONE} {self._clock()}" if gate else None),
+                 previous.resume_rounds if same_tier and blocked else 0, f"{GATE_DONE} {self._clock()}" if gate else None),
             )
             if blocked and previous and (metadata or previous.source == "gate"):
                 self.keep_landing_round(previous)

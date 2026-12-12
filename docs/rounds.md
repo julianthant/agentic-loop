@@ -216,29 +216,27 @@ The coder fixes and pushes the branch, then hands it back with `fleet done`.
 The loop compares the two ranges and the resulting tree outside the project's
 `landing_allow_paths` list. Other changes need task CI and a fresh review.
 
-The loop opens or reuses a draft PR for landing CI. Red landing CI starts a
-landing coder with the failed checks. Once the landing head is green, the loop
-adds the saved PR body and closing keyword, marks the PR ready and requests
-auto-merge for that exact head.
+The loop opens or updates the draft PR with the saved body and closing keyword before pushing
+the landing head. Red landing CI starts a landing coder with the failed checks.
+The loop requests auto-merge for the exact head and GitHub enforces required checks.
 
 ### Same-head PR metadata recheck
 
 In a task CI round only, a coder can hand back the same head after editing the same PR on the same base
 if only `PR metadata` failed, all failures have completion times before the edit, and no other required check is red.
 Fleet waits for a fresh PR `edited` run and keeps the GitHub body, adding a missing closing keyword.
-For ordinary landing writes, the run must be for that PR and head and start at or after GitHub's write timestamp
-or the latest title or body revision when no write was needed.
 
 ### Failed metadata during landing
 
-A failed `PR metadata` check opens a counted landing round with the run link and available errors.
+A failed required `PR metadata` check on the landing head opens a counted landing round with
+the run link and available errors. Fleet waits while a metadata run on that SHA is queued or in progress.
+GitHub decides whether the check passes, including after partial reruns.
+
 Correct `roadmap/tickets/<n>/pr-body.md`, verify it with `names:check --closing-line`, then run
-`fleet done --prepare-metadata`. Fleet publishes and confirms the edit while you keep the lease.
-An unchanged body or conflicting edit stops preparation. After confirmation, push one empty commit,
-record its SHA in `progress.md` and run `fleet done --pushed <new sha>`. The live PR and file must still match.
-The metadata workflow must run on PR synchronization. Only a result for the new SHA can clear metadata.
-Fleet carries green task CI and approval across the empty commit after comparing tree SHAs.
-A changed tree goes through task CI and review again.
+`fleet done --prepare-metadata`. Fleet refuses an unchanged body and confirms publication on GitHub.
+After confirmation, push one empty commit, record its SHA in `progress.md` and run `fleet done --pushed <new sha>`.
+The metadata workflow must run on PR synchronization. Fleet carries green task CI and approval
+across the empty commit only when tree SHAs match. A changed tree needs fresh task CI and review.
 
 After a merge, the loop completes the card and removes the ticket's recorded
 terminals, advisor checkout, Orca worktrees and branches. Failed removals stay

@@ -9,7 +9,7 @@ from fleet.loop.run.inputs import fresh_coder_info
 from fleet.loop.run.ownership import fence, retire_orphan, retire_predecessor
 from fleet.loop.run.questions import cancel_replacement
 from fleet.orca.launch import launched
-from fleet.store import lease_activity, open_project, record_session_base
+from fleet.store import lease_activity, open_project, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
 from fleet.store.submissions import pending_publication, pending_workers, published
 
@@ -90,6 +90,8 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
             round_state = None
 
     def transfer(session, base, values, bound_run):
+        if old.dispatch != session.dispatch:
+            accounts.reservations(seats.predecessor, project.database, lease, request, now())
         with open_project(project.database, accounts=machine["accounts"]) as store:
             transferred = store.restart_session(lease, session, request=request, log=log,
                                                 publication=(values, bound_run),

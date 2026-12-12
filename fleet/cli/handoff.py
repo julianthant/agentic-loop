@@ -17,7 +17,7 @@ from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.ownership import fence, retire_predecessor
 from fleet.loop.run.seating import seatable
 from fleet.orca.worker_environment import lease_environment
-from fleet.store import custody, open_project, record_session_base
+from fleet.store import custody, open_project, record_session_base, seats
 from fleet.store.authors import reviewer_exclusions
 from fleet.store.events import by_hand
 
@@ -121,6 +121,8 @@ def transfer(c, info, number, role, dispatch, handoff):
                     store.cancel_replacement(request)
                     raise
                 session, base = successor(lambda: True)
+            if old.dispatch != session.dispatch:
+                c.accounts.reservations(seats.predecessor, c.project.database, lease, request, time())
             store.replace_session(number, role, session, previously=old, spawned_by=spawned_by,
                                   same_model_fallback=role == "reviewer" and session.route.split("/")[1] in excluded_models,
                                   log=by_hand("handed_off", f"from {old.route} on {old.account}"))

@@ -59,7 +59,7 @@ def clean_failed_start(orca, error, *, codex):
         raise failure from error
 
 
-def worker_start_receipt(orca, agent, command, *, before_retry=None):
+def worker_start_receipt(orca, agent, command, *, before_retry=None, hold_replacement=None):
     codex = agent == "codex"
     timeout = orca.timeout
     if codex:
@@ -72,6 +72,10 @@ def worker_start_receipt(orca, agent, command, *, before_retry=None):
             try:
                 return orca.call(*command, timeout=timeout)
             except OrcaError as error:
+                if hold_replacement and (error.receipt.get("dispatchId") or opened_terminals(error.receipt)):
+                    hold_replacement("supervised replacement launch failed with unresolved resources")
+                    error.refused = False
+                    raise
                 if not (codex and stop_discovery_timeout(orca, error, UUID(command[request_index]), evidence)):
                     clean_failed_start(orca, error, codex=codex)
                     raise

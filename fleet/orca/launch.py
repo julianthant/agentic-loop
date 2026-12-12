@@ -47,7 +47,7 @@ def accepted_launch(request, operation):
 
 
 def launch_agent(orca, worktree, agent, model, effort, brief, request, operation, host=None, note_host=None,
-                 on_prompt_failure=None):
+                 hold_replacement=None):
     """Start agent with agent launch and shape the receipt like worker-start's; operation replays a launch made.
 
     host is the launch's execution host saved by an earlier attempt; note_host saves one found before a close.
@@ -64,8 +64,8 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
     delivered = (result.get("prompt") or {}).get("outcome")
     if handle and delivered != "handed-to-terminal":
         problem = f"agent launch opened {handle} but its prompt was {delivered or 'not reported'}"
-        if on_prompt_failure is not None:
-            on_prompt_failure("replacement prompt delivery unconfirmed")
+        if hold_replacement is not None:
+            hold_replacement("replacement prompt delivery unconfirmed")
             raise OrcaError(f"{problem}; replacement held for release", "pane_unconfirmed")
         host = outcome.get("executionHostId") or host or listed_host(orca, worktree, handle)
         if host and note_host is not None:

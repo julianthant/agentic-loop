@@ -41,7 +41,7 @@ class FakeOrca:
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
                      run=None, account=None, before_start=None, reselect=False,
                      goal_first=False, operation=None, launch_host=None, note_host=None, before_retry=None,
-                     on_prompt_failure=None):
+                     hold_replacement=None):
         self.record("start_worker", worktree=worktree, agent=agent, model=model, effort=effort,
                     brief=brief, title=title, request=request, run=run, account=account, goal_first=goal_first,
                     operation=operation, launch_host=launch_host,

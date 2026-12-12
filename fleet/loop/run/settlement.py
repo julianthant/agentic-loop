@@ -2,7 +2,9 @@ import re
 from functools import partial
 
 from fleet.github.client import GitHub, GitHubError, gh
+from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import trusted
+from fleet.loop.run.inputs import read_ticket
 from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
 from fleet.store import open_project
@@ -81,6 +83,17 @@ def hold(database, repo, issue, sha, reason):
         state = store.ticket_round(repo, issue)
         if state and state.state in ("ci_pending", "ci_green", "reviewing") and state.head_sha == sha:
             store.hold_round(state, reason)
+
+
+def reconcile_unleased(loop, project, state):
+    if state.state == "ci_pending" and not state.blocked:
+        comments = loop.tracking.issue(*state.key).get("comments") or []
+        if not legacy_verdicts(trusted(comments), state.head_sha):
+            return
+    fresh = loop.tracking.fresh_issue(*state.key)
+    ticket, _ = read_ticket(fresh, loop.machine["tiers"])
+    if ticket.open and not held_or_nonwork(ticket):
+        return reconcile(loop.tracking, project.database, state, loop.clock(), comments=fresh.get("comments") or [])
 
 
 def reconcile(tracking, database, state, now, *, session=None, sha=None, comments=None):

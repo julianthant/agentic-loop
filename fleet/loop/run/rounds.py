@@ -266,11 +266,7 @@ def reconcile_round(loop, project, state, watch_ci):
                     loop.log(f"fleet loop: #{state.issue} CI: {error}")
             if state is None or state.state not in PUBLISHING:
                 return "conflict" if state and conflicted(state) else None
-            fresh = loop.tracking.fresh_issue(*state.key)
-            ticket, _ = read_ticket(fresh, loop.machine["tiers"])
-            if ticket.open and not held_or_nonwork(ticket):
-                return settlement.reconcile(loop.tracking, project.database, state, loop.clock(),
-                                            comments=fresh.get("comments") or [])
+            return settlement.reconcile_unleased(loop, project, state)
     except BlockingIOError:
         return
     except (GitHubError, StoreError, TrackingError) as error:

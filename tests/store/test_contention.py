@@ -128,3 +128,12 @@ class StoreContentionTest(unittest.TestCase):
                 result = pool.submit(store.read_seat_occupancy, None, 1, {}, 600, [self.path], set())
                 self.assertEqual(result.result(timeout=5), ([("agent", "seat", session.route)], set()))
             self.assertEqual(store.read_seat_occupancy(None, 1, {}, 600, [self.path], set()), ([], set()))
+
+    def test_cold_seat_scan_initializes_missing_seat_tables_before_counting(self):
+        session = LeaseSession("first", "pane", "host", "seat", "agent/model/medium", "normal")
+        with open_project(self.path, accounts={}) as writer:
+            writer.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
+            with writer._connection as connection:
+                connection.execute("DROP TABLE lease_seat_origins")
+        self.assertEqual(store.read_seat_occupancy(None, 1, {}, 600, [self.path], set()),
+                         ([("agent", "seat", session.route)], set()))

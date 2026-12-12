@@ -1,12 +1,23 @@
 import unittest
 
 from fleet.orca import Orca, OrcaError
-from fleet.orca.launch import launch_operation
+from fleet.orca.launch import launch_operation, replay_worker
 from tests.orca.support import Runner, ok
 from tests.orca.test_worker_start import active, fail, launch
 
 
 class ReplayTest(unittest.TestCase):
+    def test_invalid_connection_evidence_is_uncertain_without_retiring_the_request(self):
+        receipt = {"dispatch": "worker", "terminal": "agent"}
+        for reply in ({}, {"terminal": {}}, {"terminal": "agent"}, {"terminal": {"connected": "false"}},
+                      {"terminal": {"connected": None}}, {"terminal": {"connected": 0}}):
+            with self.subTest(reply=reply):
+                result = replay_worker(Orca(Runner(ok(reply))), self.fail, worktree="/w", receipt=receipt)
+                self.assertEqual(result.status, "uncertain")
+                self.assertIsInstance(result.error, OrcaError)
+                self.assertFalse(result.error.refused)
+                self.assertIsNone(result.worker)
+
     def test_stale_rename_cannot_replace_a_live_pane_under_a_new_handle(self):
         listing = {"hostScope": {"hostIds": ["h"]},
                    "terminals": [{"handle": "t2", "recordedPaneKey": "p1"}]}

@@ -102,6 +102,30 @@ class ReviewAttemptTest(ReviewCase):
         self.check()
         self.assertEqual(self.reviewer().commit, SHA)
 
+    def test_incomplete_terminal_show_keeps_the_reviewer_until_connection_is_confirmed(self):
+        orca = self.orcas["mac"]
+        records = []
+        self.loop.log_actions = records.extend
+        with patch.object(orca, "show_terminal", return_value={}) as show:
+            self.green()
+            attempt = self.attempt()
+            self.assertEqual(attempt.phase, "starting")
+            [worker] = orca.workers
+            show.return_value = {"terminal": {"connected": 1}}
+            self.clock.now += 61
+            self.check()
+            self.assertEqual(self.attempt(), attempt)
+            self.assertEqual(self.leases(), [])
+            self.assertFalse(any(row["state"].startswith("started") for row in records if row["kind"] == "review"))
+            self.assertEqual(worker_request(self.accounts, attempt.request), attempt.request)
+            show.return_value = {"terminal": {"connected": True}}
+            self.clock.now += 121
+            self.check()
+        self.assertEqual(self.reviewer().session.dispatch, worker["dispatchId"])
+        self.assertEqual((self.attempt().request, self.attempt().phase), (attempt.request, "bound"))
+        self.assertEqual([start["request"] for start in self.reviewers()], [attempt.request] * 3)
+        self.assertEqual(len(orca.workers), 1)
+
     def test_a_lost_launch_reply_holds_the_attempt_and_the_next_tick_binds_that_worker(self):
         with self.lose_first_reply():
             self.green()

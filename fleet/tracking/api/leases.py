@@ -1,12 +1,14 @@
 import json
 from dataclasses import asdict, fields
 from pathlib import PurePosixPath
+from time import time
 
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.landing import LandingPulls
 from fleet.github.tickets import task_branch_problem
 from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.ownership import close_blocked
 from fleet.loop.run.rounds import METADATA_CHECK, latest_run, metadata_failed_at
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
                          seats, valid_route, validate_lease_event, write_head_author)
@@ -185,7 +187,15 @@ def write_lease(tracking, repo, number, body):
                     raise APIError(404, "No published verdict for this reviewer lease")
                 return {"url": url}
             try:
-                result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
+                if action == "done" and body.get("blocked") and tracking.accounts is not None:
+                    with store._transaction(immediate=True):
+                        departing = next((row for row in store.list_leases() if row.issue == number and row.role == role), None)
+                        result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
+                        if departing:
+                            key = tracking.accounts.reservations(seats.predecessor, project.database, departing,
+                                                                 "blocked:" + departing.session.dispatch, time())
+                else:
+                    result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
             except LeaseNotFound as error:
                 if action == "ask":
                     raise APIError(409, str(error)) from error
@@ -208,6 +218,8 @@ def write_lease(tracking, repo, number, body):
         return result
     if action == "done":
         if tracking.accounts is not None:
+            if body.get("blocked") and departing:
+                close_blocked(tracking.accounts, project.database, departing, key)
             tracking.accounts.request_check("loop", follow_up=True)
         return {"completed": True}
     if action == "delete" and role == "coder" and result and tracking.accounts is not None:

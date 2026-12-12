@@ -185,6 +185,8 @@ def stop_discovery_timeout(orca, error, request, evidence):
         if CODEX_DISCOVERY_TIMEOUT not in "\n".join(tail):
             return False
         evidence.append((CODEX_DISCOVERY_TIMEOUT, seen))
-        stop = guarded_close(orca, terminal, dispatch=dispatch, action="discovery", command=stop_key)
+        stop = guarded_close(orca, terminal, dispatch=dispatch, action="discovery")
+        if "state" not in stop:
+            return True
     return (stop.get("dispatchId") == dispatch and stop.get("state") == "stopped"
             and stop.get("processAction") == "closed_agent_terminal")

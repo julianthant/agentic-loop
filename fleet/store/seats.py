@@ -299,7 +299,7 @@ def withdraw_environment(connection, terminal, dispatch):
 
 def action_target(connection, dispatch, terminal, key=None):
     row = connection.execute("""
-        SELECT request, slot, host, dispatch, terminal, uncertain FROM seat_reservations
+        SELECT request, slot, host, dispatch, terminal, uncertain, replacement FROM seat_reservations
         WHERE request = ? OR (? IS NULL AND dispatch = ? AND terminal = ?) ORDER BY reserved_at DESC LIMIT 1""",
         (key, key, dispatch, terminal)).fetchone()
     if row:

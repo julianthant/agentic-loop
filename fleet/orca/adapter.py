@@ -298,14 +298,13 @@ class Orca:
             if not cursor:
                 return workers
 
+    def stop_target(self, dispatch, *, terminal):
+        return self.worker_state(dispatch, terminal=terminal)
+
     def stop_worker(self, dispatch, *, terminal=None):
-        if launched(dispatch):
-            self.close_terminal(terminal)
-            return {}
-        result = self.call("orchestration", "worker-stop", "--dispatch", dispatch)
-        if terminal and result.get("processAction") != "closed_agent_terminal":
-            self.close_terminal(terminal)
-        return result
+        if terminal:
+            return self.call("terminal", "close", "--terminal", terminal)
+        return self.call("orchestration", "worker-stop", "--dispatch", dispatch)
 
     def close_terminal(self, terminal):
         try:

@@ -4,11 +4,14 @@ from contextvars import ContextVar
 from pathlib import Path
 from time import time
 
+from fleet.config.machine import load_machine, orca_target
+from fleet.config.project import ConfigError
 from fleet.loop.run.custody import GONE, exited, gone, observed_exit, replacement_lock, worker_request, worker_start_key
 from fleet.loop.run.start_receipts import read_record
-from fleet.orca import OrcaError
+from fleet.orca import Orca, OrcaError
 from fleet.orca.custody import host_lock
 from fleet.orca.adapter import retry_id
+from fleet.orca.failure import TERMINAL_GONE
 from fleet.orca.launch import accepted_launch, launched
 from fleet.orca.worker_environment import local_store, withdraw_environment
 from fleet.store import StoreError, displaced_workers, open_project, seats
@@ -237,6 +240,25 @@ _admitted = ContextVar("cleanup_identity", default=None)
 _launch = ContextVar("worker_launch", default=(None, None))
 
 
+def close_blocked(accounts, database, lease, key):
+    session = lease.session
+    database = str(Path(database).resolve())
+    try:
+        machine = load_machine()
+        with cleanup_admission(accounts, machine["accounts"], database, None, session.dispatch,
+                               session.host, session.terminal) as allowed:
+            if not allowed:
+                accounts.reservations(seats.flag_replacement, key, "blocked worker has a competing claim")
+                return
+            if not accounts.reservations(seats.flag_replacement, key, "blocked worker close unconfirmed"):
+                return
+            orca = Orca(timeout=10, **orca_target(machine, session.host))
+            guarded_close(orca, session.terminal, dispatch=session.dispatch, action="exact")
+            accounts.reservations(seats.confirm_replacement, key, session.dispatch, time())
+    except (ConfigError, OrcaError, OSError, StoreError, AccountsStoreError):
+        accounts.reservations(seats.flag_replacement, key, "blocked worker close unconfirmed")
+
+
 def hold_action(accounts, target, owner, dispatch, terminal, reason):
     if target:
         accounts.reservations(seats.hold_action, target["request"], reason)
@@ -275,7 +297,9 @@ def action_guard(accounts, key, dispatch, terminal, host, owner, database, actio
                 database = database or target["slot"][0]
                 if owner == "recorded":
                     owner = target["slot"]
-            if target["uncertain"] and not owner:
+            retry_stop = (action == "stop" and target["uncertain"] == "worker close unconfirmed"
+                          and target["request"] == target["replacement"])
+            if target["uncertain"] and not owner and not retry_stop:
                 raise OrcaError("worker action awaits operator release")
         if owner == "recorded":
             owner = None
@@ -284,6 +308,8 @@ def action_guard(accounts, key, dispatch, terminal, host, owner, database, actio
         if database:
             database = str(Path(database).resolve())
             databases.add(database)
+        if not databases and action not in ("launch", "agent", "transport"):
+            raise OrcaError(seats.BLOCKED_SCAN)
         with ExitStack() as locks:
             for path in sorted(databases):
                 if not Path(path).is_file():
@@ -295,12 +321,16 @@ def action_guard(accounts, key, dispatch, terminal, host, owner, database, actio
             admitted = True
             yield
     except OrcaError as error:
-        if not admitted:
-            hold_action(accounts, target, owner, dispatch, terminal, str(error))
+        if admitted and action == "exact" and error.code in TERMINAL_GONE:
+            raise
+        if not admitted or action not in ("launch", "agent", "transport"):
+            hold_action(accounts, target, owner, dispatch, terminal,
+                        "worker close unconfirmed" if admitted and error.code != "handle_mismatch" else str(error))
         raise
     except (StoreError, AccountsStoreError, OSError) as error:
-        if not admitted:
-            hold_action(accounts, target, owner, dispatch, terminal, seats.BLOCKED_SCAN)
+        if not admitted or action not in ("launch", "agent", "transport"):
+            hold_action(accounts, target, owner, dispatch, terminal,
+                        "worker close unconfirmed" if admitted else seats.BLOCKED_SCAN)
         raise OrcaError(seats.BLOCKED_SCAN) from error
 
 
@@ -321,18 +351,32 @@ def guarded_close(orca, terminal=None, *, dispatch=None, action="terminal", acco
     if not (dispatch or terminal or action == "launch" and key):
         raise OrcaError("missing worker identity")
     with action_guard(accounts, key, dispatch, terminal, host, owner, database, action):
-        if action == "stop":
-            return orca.stop_worker(dispatch, terminal=terminal)
-        if action == "dispatch":
-            return orca.stop_worker(dispatch)
+        if action in ("stop", "dispatch", "discovery"):
+            if not terminal or not dispatch:
+                raise OrcaError("missing worker handle")
+            if not launched(dispatch):
+                info = orca.stop_target(dispatch, terminal=terminal)
+                worker = info.get("worker", {}) if isinstance(info, dict) else None
+                resource = info.get("terminalResource", {}) if isinstance(info, dict) else None
+                if not isinstance(worker, dict) or not isinstance(resource, dict):
+                    raise OrcaError("invalid worker handle evidence", "handle_mismatch")
+                handles = [value for value in (worker.get("agentTerminalHandle"), resource.get("terminalHandle"))
+                           if value is not None]
+                if (info.get("dispatchId", dispatch) != dispatch or worker.get("dispatchId", dispatch) != dispatch
+                        or not handles or any(value != terminal for value in handles)):
+                    raise OrcaError("worker handle changed or unavailable", "handle_mismatch")
+            try:
+                return orca.stop_worker(dispatch, terminal=terminal)
+            except OrcaError as error:
+                if action != "stop" or error.code not in GONE:
+                    raise
+                return orca.close_terminal(terminal)
         if action == "terminal":
             return orca.close_terminal(terminal)
         if action == "tab":
             return orca.call("terminal", "close", "--terminal", terminal, "--tab")
         if action in ("exact", "transport"):
             return orca.call("terminal", "close", "--terminal", terminal, **({"timeout": timeout} if timeout else {}))
-        if action == "discovery":
-            return orca.call("orchestration", "worker-stop", "--dispatch", dispatch, "--retry-request", command, "--full")
         if action == "agent":
             return orca.call("agent", "launch", *command, "--retry-launch", operation)
         if action == "launch" and command[:2] == ("orchestration", "worker-start"):

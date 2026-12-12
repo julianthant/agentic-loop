@@ -89,6 +89,16 @@ class FakeOrca:
         self.record("list_workers", run=run)
         return [dict(worker) for worker in self.workers if worker["run"] == run]
 
+    def stop_target(self, dispatch, *, terminal):
+        try:
+            info = self.worker_state(dispatch, terminal=terminal)
+        except OrcaError as error:
+            if error.code != "dispatch_not_found":
+                raise
+            info = {}
+        handle = next((w["terminal"] for w in self.workers if w["dispatchId"] == dispatch), terminal)
+        return {"terminalResource": {"terminalHandle": handle}} | info
+
     def stop_worker(self, dispatch, *, terminal=None):
         self.record("stop_worker", dispatch=dispatch, **({"terminal": terminal} if terminal else {}))
         for worker in self.workers:

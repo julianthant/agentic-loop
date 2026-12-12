@@ -2,7 +2,7 @@ import json
 from os import environ
 from pathlib import Path
 
-from fleet.orca.failure import TERMINAL_GONE, OrcaError
+from fleet.orca.failure import OrcaError
 from fleet.store import open_project
 
 ADVISOR_MARKER = ".fleet-advisor"
@@ -36,12 +36,7 @@ def prepare_checkout(coder, path, commit):
 def stop_advisor(orca, dispatch, terminal, *, owner=None, accounts=None):
     from fleet.loop.run.ownership import guarded_close
 
-    try:
-        guarded_close(orca, terminal, dispatch=dispatch, action="stop", owner=owner, accounts=accounts)
-    except OrcaError as error:
-        if error.code not in TERMINAL_GONE | {"dispatch_not_found", "dispatch_inactive"}:
-            raise
-        guarded_close(orca, terminal, dispatch=dispatch, owner=owner, accounts=accounts)
+    guarded_close(orca, terminal, dispatch=dispatch, action="stop", owner=owner, accounts=accounts)
 
 
 def remove_checkout(path):

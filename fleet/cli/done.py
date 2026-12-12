@@ -6,7 +6,6 @@ import sys
 from argparse import ArgumentTypeError
 from pathlib import Path
 
-from fleet.loop.run.ownership import guarded_close
 from fleet.cli import track
 from fleet.cli.done_evidence import evidence_problem
 from fleet.cli.done_scope import scope_problem
@@ -15,7 +14,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import git
 from fleet.github.tickets import task_branch_problem
 from fleet.loop.issue import decision_issue
-from fleet.orca import Orca, OrcaError
+from fleet.orca import OrcaError
 from fleet.store.authors import COMMIT
 
 
@@ -62,8 +61,6 @@ def run(args):
         print(f"fleet done: handed #{args.issue} to the loop", flush=True)
         if args.pushed:
             print("Your terminal is parked. End your turn and leave it open for the next round.", flush=True)
-        else:
-            guarded_close(Orca(timeout=10), **owner)
     except (OSError, UnicodeError, ConfigError, TrackingError, OrcaError) as error:
         return fail(str(error))
     return 0

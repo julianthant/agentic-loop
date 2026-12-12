@@ -75,7 +75,6 @@ class IssueCache:
             pending = None if fresh else self.pending.get(key)
             if pending is None:
                 flight = self.pending[key] = Future()
-                self.samples.pop(key, None)
         if pending is not None:
             return pending.result().snapshot(self.clock())
         sample = None
@@ -89,11 +88,12 @@ class IssueCache:
             return sample.snapshot(self.clock())
         finally:
             with self.lock:
-                # A forced read or card write can supersede this request while GitHub responds.
                 if self.pending.get(key) is flight:
                     del self.pending[key]
-                    if sample is not None and sample.data is not None:
-                        self.samples[key] = sample
+                    if sample is not None:
+                        self.samples.pop(key, None)
+                        if sample.data is not None:
+                            self.samples[key] = sample
                         if len(self.samples) > 256:
                             self.samples.popitem(last=False)
 

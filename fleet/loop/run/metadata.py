@@ -73,9 +73,10 @@ def gate(loop, state, pull, runs, checks, name):
     if not edited:
         return "the PR metadata changed after Fleet recorded it"
     rows = {run_id(row): row["bucket"] for row in checks if row["name"] == name}
+    failure = json.loads(state.failure) if state.failure else {}
     waiting = False
     for run in sorted(runs, key=lambda run: (timestamp(run.get("created_at")), run["id"]), reverse=True):
-        if not edit_run(run, pull["number"], state.head_sha, edited):
+        if run["id"] == failure.get("metadata_run") or not edit_run(run, pull["number"], state.head_sha, edited):
             continue
         if bucket := rows.get(run["id"]):
             if bucket == "pass":

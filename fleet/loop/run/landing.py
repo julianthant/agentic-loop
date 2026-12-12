@@ -337,7 +337,7 @@ def metadata_pending(loop, store, state, pulls, pull, runs, checks=None, *, requ
             if checks is None or any(row["bucket"] == "pending" for row in checks):
                 return True
             errors = metadata.failure_details(loop.tracking, state, wait, name)
-            failure = rounds.failure_record(state, pulls.base, [pull["number"]],
+            failure = rounds.failure_record(state, pulls.base, [pull["number"]], metadata_run=wait["id"],
                                             metadata_revision=metadata.revision(pull["title"], pull["body"]))
             notes = (f"{name} failed on {state.head_sha}. Fix the PR body in "
                      f"roadmap/tickets/{state.issue}/pr-body.md and run fleet done --pushed {state.head_sha}.\n{errors}")

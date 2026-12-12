@@ -3,11 +3,11 @@ import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import astuple, dataclass, field, replace
 from math import inf
-from pathlib import Path
 from time import time
 
 from fleet.store import seats
 from fleet.store.account_idle import confirm_idle
+from fleet.store.database import connect
 
 USAGE_MAX_AGE = 15 * 60
 SIGN_IN_REQUIRED = "sign-in required"
@@ -98,7 +98,7 @@ class AccountsStore:
     @contextmanager
     def _connect(self):
         try:
-            with closing(sqlite3.connect(self.path)) as connection, connection:
+            with closing(connect(self.path)) as connection, connection:
                 connection.row_factory = sqlite3.Row
                 connection.execute("""
                     CREATE TABLE IF NOT EXISTS accounts (
@@ -140,9 +140,8 @@ class AccountsStore:
             return self._check_row(connection, kind)
 
     def read_worker_environment(self, terminal):
-        path = Path(self.path).absolute().as_uri() + "?mode=ro"
         try:
-            with closing(sqlite3.connect(path, uri=True)) as connection:
+            with closing(connect(self.path, read_only=True)) as connection:
                 key = f"worker_environment:{terminal}"
                 table = connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'fleet_checks'").fetchone()
                 row = connection.execute("SELECT result FROM fleet_checks WHERE kind = ?", (key,)).fetchone() if table else None

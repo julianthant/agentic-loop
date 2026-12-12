@@ -1,8 +1,9 @@
 import json
-import sqlite3
 from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
+
+from .database import connect
 
 RETIRED = "worker start request was retired; retry the command"
 
@@ -153,16 +154,17 @@ def served(connection):
     return [row[0] for row in connection.execute("SELECT database FROM served_projects ORDER BY database")]
 
 
-def displaced(database):
-    with closing(sqlite3.connect(Path(database).as_uri() + "?mode=ro", uri=True)) as project:
-        origins = dict(project.execute("SELECT dispatch, account || char(0) || route FROM lease_seat_origins"))
-        moved = project.execute("SELECT dispatch, terminal, host, account, route FROM displaced_seats").fetchall()
-    return {dispatch: tuple(value.split("\0")) for dispatch, value in origins.items()}, moved
+def displaced(project):
+    origins = project.execute(
+        "SELECT dispatch, account, route FROM lease_seat_origins WHERE dispatch IN (SELECT dispatch FROM leases)"
+    )
+    moved = project.execute("SELECT dispatch, terminal, host, account, route FROM displaced_seats").fetchall()
+    return {dispatch: (account, route) for dispatch, account, route in origins}, moved
 
 
 def prior_matches(database, candidates):
     if candidates:
-        with closing(sqlite3.connect(Path(database).as_uri() + "?mode=ro", uri=True)) as project:
+        with closing(connect(database, read_only=True)) as project:
             return {(slot, dispatch) for slot, dispatch in candidates if project.execute(
                 "SELECT 1 FROM prior_lease_seats WHERE (issue, role, dispatch) = (?, ?, ?)", (*slot[1:], dispatch)
             ).fetchone()}

@@ -114,6 +114,7 @@ class ProjectPoll:
         self.commit_shas = OrderedDict()
         self.artifact_samples = OrderedDict()
         self.commit_samples = OrderedDict()
+        self.discussions = Sample()
         self.issue_observation = object()
         self.card_revision = 0
         self.card_requests = {}
@@ -130,9 +131,12 @@ class ProjectPoll:
             samples = self.samples.copy()
             observation = self.issue_observation
             pending = self.card_requests.get(number, 0)
+            discussions = self.discussions
         sources = {name: sample.snapshot(now) for name, sample in samples.items()}
         if number is None:
             return sources
+        if discussions.data is not None and not discussions.error:
+            sources["comments"] = replace(discussions, data=discussions.data.get(number, [])).snapshot(now)
         return sources, observation, pending
 
     def publish(self, **samples):
@@ -334,6 +338,10 @@ class Poller:
             with project.state_lock:
                 requested = dict(project.card_requests)
             issues = self._read(project, "issues")
+            try:
+                discussions = Sample(project.reads.repository_comments(start), self._clock())
+            except READ_ERRORS as error:
+                discussions = Sample(error=read_error(error))
             for source in SOURCES[1:]:
                 project.publish(**{source: self._read(project, source)})
             detail_sample = project.samples["issue_details"]
@@ -346,6 +354,7 @@ class Poller:
             with project.state_lock:
                 if not issues.error:
                     project.issue_observation = object()
+                project.discussions = discussions
                 project.samples.update(issues=issues, issue_details=detail_sample)
                 for number, revision in requested.items():
                     if (project.card_requests.get(number) == revision

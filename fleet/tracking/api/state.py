@@ -154,7 +154,10 @@ class Tracking:
             if sample["data"] is None:
                 raise APIError(404, "Unknown issue")
             row, details, discussion = sample["data"]
-        if comments and (use_poll or fresh):
+        discussion_sample = sources.get("comments")
+        if comments and use_poll and not fresh and discussion_sample and not discussion_sample["stale"]:
+            discussion = discussion_sample["data"]
+        elif comments and (use_poll or fresh):
             discussion = flights.read(
                 (repo, number, "comments", observation), lambda: self.poller.comments(repo, number), fresh=fresh
             )["data"]

@@ -53,10 +53,11 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
     progress = progress_path(root, info.issue)
     target = f"{project.repository}#{info.issue}"
     goal = f"Implement {target} and hand off the pushed head with fleet done."
+    same_head = round_head and round_head[1] in ("gate", "metadata")
     if round_head:
         work = {"metadata": "Correct the PR body for", "review": "Address the review findings for", "landing": "Resolve landing for",
                 "ci": "Fix task CI for", "gate": "Prove the landing gate for"}[round_head[1]]
-        goal = (f"{work} {target} on its pushed head and hand back with fleet done." if round_head[1] in ("gate", "metadata")
+        goal = (f"{work} {target} on its pushed head and hand back with fleet done." if same_head
                 else f"{work} {target} and hand off the pushed fix with fleet done.")
     lines = [
         goal,
@@ -72,7 +73,6 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         handoff = handoff_path(root, info.issue, "coder")
         lines.append(f"A session before you stopped: read {handoff} if it exists, then {progress}, "
                      "and continue from its next step.")
-    same_head = round_head and round_head[1] in ("gate", "metadata")
     lines.extend((
         f"Keep the pull request body in {progress.with_name('pr-body.md')}. "
         "Its first line is `Title: <Area>: <what the operator gets>`; the loop sets the PR title from it "

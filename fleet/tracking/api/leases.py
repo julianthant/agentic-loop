@@ -7,6 +7,7 @@ from fleet.github.landing import LandingPulls
 from fleet.github.tickets import task_branch_problem
 from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.metadata import revision
 from fleet.loop.run.rounds import METADATA_CHECK, latest_run, metadata_failed_at
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
                          valid_route, validate_lease_event, write_head_author)
@@ -255,23 +256,35 @@ def metadata_recheck(tracking, current):
     failure = json.loads(current.failure)
     if failure["head"] != sha or not failure["pulls"]:
         return None
-    failed_at = metadata_failed_at(failure["checks"] if "checks" in failure
-                                   else failed_jobs(tracking, repo, *failure["run"]))
-    if failed_at is None:
-        return None
+    recorded = failure.get("metadata_revision") if current.source == "landing" else None
+    if not recorded:
+        failed_at = metadata_failed_at(failure["checks"] if "checks" in failure
+                                       else failed_jobs(tracking, repo, *failure["run"]))
+        if failed_at is None:
+            return None
     pulls = LandingPulls(repo, branch, failure["base"])
     try:
-        edited = [pull for pull in pulls.listed()
-                  if pull["number"] in failure["pulls"]
-                  and (pull["headRefOid"], pull["baseRefName"]) == (sha, failure["base"])
-                  and timestamp(pull.get("lastEditedAt")) > failed_at]
-        if len(edited) != 1 or any(
+        matching = [pull for pull in pulls.listed()
+                    if pull["number"] in failure["pulls"]
+                    and (pull["headRefOid"], pull["baseRefName"]) == (sha, failure["base"])]
+        if len(matching) != 1:
+            return None
+        [pull] = matching
+        if recorded:
+            if revision(pull["title"], pull["body"]) != recorded:
+                return None
+            recheck = current.failure
+        else:
+            if timestamp(pull.get("lastEditedAt")) <= failed_at:
+                return None
+            recheck = json.dumps(failure | {"admitted": True, "at": failed_at})
+        if any(
                 row["bucket"] in ("fail", "cancel") and (row["name"], row["bucket"]) != (METADATA_CHECK, "fail")
-                for row in pulls.required_checks(edited[0])[1]):
+                for row in pulls.required_checks(pull)[1]):
             return None
     except GitHubError as error:
         raise APIError(503, "Pull request unavailable") from error
-    return json.dumps(failure | {"admitted": True, "at": failed_at})
+    return recheck
 
 
 def failed_jobs(tracking, repo, run_id, attempt):

@@ -223,13 +223,27 @@ class StuckRoundTest(LandingCase):
     def test_an_interrupted_cancellation_keeps_the_wake_and_then_retires_the_conflict(self):
         _, parked = self.wake_parked_conflict()
         self.pr = None
-        with patch.object(self.orcas["mac"], "close_terminal", side_effect=OrcaError("interrupted")):
+        refusal = OrcaError("interrupted before close")
+        refusal.refused = True
+        with patch.object(self.orcas["mac"], "close_terminal", side_effect=refusal):
             with self.assertRaises(OrcaError):
                 parking.deliver(self.loop, self.project, parked)
         self.assertEqual(self.ticket().state, "coding")
         self.assertEqual(len(self.leases()), 1)
         self.assertIn("cancelled", parking.deliver(self.loop, self.project, parked))
         self.assertEqual((self.leases(), self.ticket().state, self.ticket().notes), ([], "ci_pending", None))
+
+    def test_a_lost_cancellation_reply_keeps_the_wake_without_another_close(self):
+        original, parked = self.wake_parked_conflict()
+        self.pr = None
+        with patch.object(self.orcas["mac"], "close_terminal", side_effect=OrcaError("reply lost")) as close:
+            with self.assertRaisesRegex(OrcaError, "reply lost"):
+                parking.deliver(self.loop, self.project, parked)
+            with self.assertRaisesRegex(OrcaError, "operator release"):
+                parking.deliver(self.loop, self.project, parked)
+            close.assert_called_once_with(original.terminal)
+        self.assertEqual(self.ticket().state, "coding")
+        self.assertEqual([lease.session for lease in self.leases()], [original])
 
     def test_a_delivered_wake_is_not_cancelled_when_the_pull_request_changes(self):
         original, parked = self.wake_parked_conflict()

@@ -42,7 +42,8 @@ class StuckCase(LoopCase):
         session = LeaseSession("ctx_old_1", "term_old_1", "mac", account, route, "normal")
         with open_project(self.project.database, clock=lambda: self.clock.now - 60) as store:
             store.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
-        self.orcas["mac"].screens["term_old_1"] = list(screen)
+        self.orcas["mac"].lease_terminals = {session.dispatch: session.terminal}
+        self.orcas["mac"].screens[session.terminal] = list(screen)
         self.check()
 
     def blocked(self):

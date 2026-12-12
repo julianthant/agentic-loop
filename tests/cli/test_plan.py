@@ -17,7 +17,8 @@ class StandaloneSeatsTest(ControlsCase):
                 self.assertEqual((code, error), (0, ""))
                 role = json.loads(output)
                 self.assertEqual(role["account"], "acct-claude")
-                self.orca.harness[role["dispatch"]] = {"worker": {"state": "ready"}}
+                self.orca.harness[role["dispatch"]] = {
+                    "worker": {"state": "ready", "agentTerminalHandle": role["terminal"]}}
                 self.assertEqual(reconcile(orcas, self.accounts, configured), [])
 
                 code, output, error = self.fleet("start", "7", "--route", OPUS)
@@ -26,7 +27,8 @@ class StandaloneSeatsTest(ControlsCase):
                 self.assertEqual(self.tracking.cards, [])
                 self.assertEqual(self.leases(), [])
 
-                self.orca.harness[role["dispatch"]] = {"worker": {"state": "stopped"}}
+                self.orca.harness[role["dispatch"]] = {
+                    "worker": {"state": "stopped", "agentTerminalHandle": role["terminal"]}}
                 self.assertEqual(reconcile(orcas, self.accounts, configured), [role["dispatch"]])
 
         code, output, error = self.fleet("start", "7", "--route", OPUS)

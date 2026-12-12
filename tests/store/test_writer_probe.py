@@ -65,7 +65,7 @@ class WriterProbe(unittest.TestCase):
             for i in range(6):
                 phase = "seat cold" if not i else "seat warm"
                 request = f"request-{i}"
-                accounts.admit(request, {}, key, "agent/model/medium", now=1, base=request, issued=request,
+                accounts.admit(request, {"checked_at": 1}, key, "agent/model/medium", now=1, base=request, issued=request,
                                occupancy=partial(read_seat_occupancy, None, 1, {}, 600), decide=lambda *_: None)
 
             phase = "report"

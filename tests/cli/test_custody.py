@@ -258,6 +258,51 @@ class OperatorCustodyTest(ControlsCase):
         with (self.root / "fleet.toml").open("a") as config:
             config.write('\n[custody.window]\nhost = "mac"\n')
 
+        tracking = Tracking({REPO: Project(self.database)}, None, accounts_database=self.accounts.path)
+        server = self.enterContext(make_server(("127.0.0.1", 0), tracking))
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.enterContext(patch.dict(os.environ, {"FLEET_API_URL": f"http://127.0.0.1:{server.server_port}"}))
+
+    def test_operator_in_another_checkout_queues_on_the_served_database(self):
+        session = LeaseSession(dispatch="ctx_7", terminal="pane", host="mac", account="",
+                               route="agent/model/effort", tier="normal")
+        with open_project(self.database) as store:
+            store.open_lease(7, "coder", repository=REPO, stage="Coding", session=session)
+            custody.take(store, "window", 7, dispatch="ctx_7", terminal="pane")
+        other = self.root.parent / "other"
+        other.mkdir()
+        for name in ("fleet.toml", ".gitignore"):
+            (other / name).write_text((self.root / name).read_text())
+        with patch.object(self, "root", other):
+            self.assertEqual(self.fleet("custody", "take", "window", "--operator", "--reason", "profile")[0], 75)
+            self.assertEqual(self.fleet("custody", "release", "window", "--operator")[0], 1)
+            with open_project(self.database) as store:
+                line = custody.listing(store, "window")
+                self.assertEqual(line["holder"]["issue"], 7)
+                self.assertEqual(line["queue"][0]["owner"], "operator")
+                custody.release(store, "window", 7, dispatch="ctx_7", terminal="pane")
+            self.assertEqual(self.fleet("custody", "release", "window", "--operator")[0], 0)
+            with open_project(self.database) as store:
+                self.assertIsNone(custody.listing(store, "window")["holder"])
+
+    def test_operator_started_ends_quiet_start_and_keeps_the_grant(self):
+        with (self.root / "fleet.toml").open("a") as config:
+            config.write("quiet_start = true\n")
+        started = ("custody", "started", "window", "--operator")
+        self.assertEqual(self.fleet(*started)[0], 1)
+        code, out, _ = self.fleet("custody", "take", "window", "--operator", "--reason", "profile")
+        self.assertEqual(code, 0)
+        self.assertIn("started window --operator", out)
+        with open_project(self.database) as store:
+            self.assertEqual(custody.unstarted(store, 0), {"window"})
+            self.assertEqual(self.fleet(*started)[0], 0)
+            self.assertEqual(self.fleet(*started)[0], 0)
+            self.assertEqual(custody.unstarted(store, 0), set())
+            self.assertEqual(custody.listing(store, "window")["holder"]["owner"], "operator")
+
     def test_operator_takes_without_a_lease_and_releases_to_the_waiting_coder(self):
         self.assertEqual(self.leases(), [])
         code, out, error = self.fleet("custody", "take", "window", "--operator", "--reason", "profile")

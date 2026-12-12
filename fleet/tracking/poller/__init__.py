@@ -1,6 +1,7 @@
 """Per-project scheduling and snapshots for GitHub reads."""
 
 from collections import OrderedDict
+from concurrent.futures import Future
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from http.client import HTTPException
@@ -46,6 +47,55 @@ class Sample:
             "stale": age is None or age >= STALE_AFTER,
             "error": self.error,
         }
+
+
+class IssueCache:
+    def __init__(self, clock):
+        self.clock = clock
+        self.lock = Lock()
+        self.samples = OrderedDict()
+        self.pending = {}
+
+    def invalidate(self, repo, number):
+        with self.lock:
+            self.samples.pop((repo, number), None)
+            self.pending.pop((repo, number), None)
+
+    def read(self, key, fetch, *, fresh, polled=None):
+        with self.lock:
+            now = self.clock()
+            if not fresh:
+                sample = self.samples.get(key)
+                if sample and now - sample.last_good_at < STALE_AFTER and (
+                        not polled or sample.last_good_at >= polled["last_good_at"]):
+                    self.samples.move_to_end(key)
+                    return sample.snapshot(now)
+                if polled:
+                    return polled
+            pending = None if fresh else self.pending.get(key)
+            if pending is None:
+                flight = self.pending[key] = Future()
+                self.samples.pop(key, None)
+        if pending is not None:
+            return pending.result().snapshot(self.clock())
+        sample = None
+        try:
+            sample = Sample(fetch(), self.clock())
+        except BaseException as error:
+            flight.set_exception(error)
+            raise
+        else:
+            flight.set_result(sample)
+            return sample.snapshot(self.clock())
+        finally:
+            with self.lock:
+                # A forced read or card write can supersede this request while GitHub responds.
+                if self.pending.get(key) is flight:
+                    del self.pending[key]
+                    if sample is not None and sample.data is not None:
+                        self.samples[key] = sample
+                        if len(self.samples) > 256:
+                            self.samples.popitem(last=False)
 
 
 class ProjectPoll:
@@ -101,6 +151,7 @@ class Poller:
 
     def __init__(self, projects, transport, *, clock=time, hourly_limits=None, floor=250):
         self._clock = clock
+        self.issue_cache = IssueCache(clock)
         self._transport = transport
         self._quota = Quota(clock, hourly_limits, floor)
         self._projects = {

@@ -135,12 +135,14 @@ class Tracking:
         row = (sample["data"] or {}).get(number)
         details = (sources["issue_details"]["data"] or {}).get(number)
         tracked = row is not None
-        if fresh or not tracked or details is None:
-            found = self.poller.issue(repo, number)
-            if found is None:
-                raise APIError(404, "Unknown issue")
-            row, details = found
-            sample = {"last_good_at": time(), "age_seconds": 0, "stale": False, "error": None}
+        polled = None
+        if tracked and details is not None and not sample["stale"] and not sources["issue_details"]["stale"]:
+            polled = sample | {"data": (row, details)}
+        cache = self.poller.issue_cache
+        sample = cache.read((repo, number), lambda: self.poller.issue(repo, number), fresh=fresh, polled=polled)
+        if sample["data"] is None:
+            raise APIError(404, "Unknown issue")
+        row, details = sample["data"]
         leases = [lease for lease in self.leases(repo) if lease["issue"] == number]
         data = self.issue_row(repo, number, row, details, leases, sources["pulls"]["data"] or {},
                               round_state=self.rounds(repo).get(number), waiting=self.waiting(repo).get(number),
@@ -148,7 +150,9 @@ class Tracking:
         with open_project(self.project(repo).database) as store:
             data["coder_sessions"] = coder_sessions(store, number)
         if comments:
-            data["comments"] = self.poller.comments(repo, number)
+            data["comments"] = cache.read(
+                (repo, number, "comments"), lambda: self.poller.comments(repo, number), fresh=fresh
+            )["data"]
         return sample | {"data": data}
 
     def lookup_issue(self, repo, field, value):
@@ -212,6 +216,7 @@ class Tracking:
                 after()
             value = written if isinstance(written, str) else value
             projected = None if value is None else {CARD_FIELDS[field][1]: value}
+            self.poller.issue_cache.invalidate(repo, number)
             tracked = number in (self.poller.snapshot(repo)["issues"]["data"] or {})
             if tracked:
                 revision = self.poller.invalidate_card(repo, number)

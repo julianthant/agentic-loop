@@ -93,7 +93,8 @@ class RoundCase(LoopCase):
         no_pulls = {"repository": {"pullRequests": {"nodes": []}}}
         self.enterContext(patch("fleet.github.client.GitHub.graphql", return_value=no_pulls))
         self.poller = RoundPoller()
-        server = make_server(("127.0.0.1", 0), Tracking({REPO: TrackedProject(self.project.database)}, self.poller))
+        api_state = Tracking({REPO: TrackedProject(self.project.database)}, self.poller, accounts_database=self.accounts.path)
+        server = make_server(("127.0.0.1", 0), api_state)
         self.addCleanup(server.server_close)
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
@@ -146,6 +147,7 @@ class RoundCase(LoopCase):
                "FLEET_PROJECT": str(self.project.root), "FLEET_DISPATCH_ID": dispatch,
                "ORCA_TERMINAL_HANDLE": terminal, "FLEET_DB": ""}
         with (patch.dict(os.environ, env), patch("pathlib.Path.cwd", return_value=self.worktree),
+              patch("fleet.loop.run.ownership.load_machine", return_value=self.loop.machine),
               patch("fleet.orca.Orca.close_terminal", side_effect=self.orcas["mac"].close_terminal),
               redirect_stdout(io.StringIO()) as output, redirect_stderr(output)):
             try:

@@ -116,15 +116,16 @@ class PendingFailureTest(LoopCase):
         replacement = replace(push, head_sha="2" * 40)
         error = TrackingError("tracking GET issues: timed out")
         with patch.object(self.tracking, "issue", side_effect=error), \
-                patch.object(landing, "advance", side_effect=[error, None, None]) as advance:
+                patch.object(landing, "advance", side_effect=[error, None, None, None]) as advance:
             rounds.watch_pending(self.loop, self.project, [self.pending, push])
             self.jobs.wait(5)
             with patch.object(rounds, "plan", return_value=([replacement], [], [])):
+                self.check_again()
+                self.assertEqual(advance.call_args_list[1].args[-1], replacement)
                 for _ in range(2):
                     self.check_again()
                     actions = self.loop_response()["result"]["actions"]
                     self.assertFalse([item for item in actions if item["issue"] in (7, 8)])
-            self.assertEqual(advance.call_args_list[1].args[-1], replacement)
         lines = [line for path in (self.dir / "loop-logs").glob("*.log") for line in path.read_text().splitlines()]
         for job in ("#7 round ci_failed", "#8 round push"):
             self.assertEqual(sum(job in line and "TrackingError" in line for line in lines), 1)

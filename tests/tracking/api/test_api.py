@@ -23,17 +23,17 @@ class FakePoller:
         self.requested_revision += 1
         return self.requested_revision
 
+    def issue_snapshot(self, repository, number):
+        return self.snapshot(repository), 0, 0
+
     def snapshot(self, repository):
         issue = {"number": 7, "body": repository, "type": {"name": "Task"}}
         detail = {"cards": [{"id": "card", "stage": {"name": self.stage}}],
                   "card_revision": self.seen_revision}
-        return {
-            name: {"data": data, "last_good_at": 100, "age_seconds": 0, "stale": False, "error": None}
-            for name, data in {
-                "issues": {7: issue}, "issue_details": {7: detail},
-                "pulls": {}, "runs": {}, "milestones": {}, "heads": {},
-            }.items()
-        }
+        sources = {"issues": {7: issue}, "issue_details": {7: detail},
+                   "pulls": {}, "runs": {}, "milestones": {}, "heads": {}}
+        return {name: {"data": data, "last_good_at": 100, "age_seconds": 0, "stale": False, "error": None}
+                for name, data in sources.items()}
 
     def status(self):
         return {"next_poll_at": {"team/project": 103}, "rest": {"available": 10}}

@@ -12,7 +12,7 @@ from fleet.store.accounts import AccountsStoreError
 def main(argv=None):
     try:
         command = list(sys.argv[1:] if argv is None else argv)
-        if command[:1] not in (["start"], ["release"]) and command[:2] not in (
+        if command[:1] not in (["start"], ["restart"], ["release"]) and command[:2] not in (
                 ["lease", "bind"], ["lease", "unbind"], ["lease", "show"]):
             retry = command[:2] in (["verdict", "PUSH"], ["verdict", "FIX"])
             if binding := export_environment(lease.require_claim, receipt=retry):
@@ -22,8 +22,9 @@ def main(argv=None):
                                          {"dispatch": binding["FLEET_DISPATCH_ID"],
                                           "terminal": os.environ["ORCA_TERMINAL_HANDLE"]}, binding.get("FLEET_API_URL"))
     except AccountsStoreError as error:
-        print(f"fleet: {error}", file=sys.stderr)
-        return 1
+        if command[:1] != ["review"] and not (command[:1] == ["handoff"] and "--dispatch" in command):
+            print(f"fleet: {error}", file=sys.stderr)
+            return 1
     version_file = Path(__file__).resolve().parents[2] / "VERSION"
     version = f"fleet {version_file.read_text(encoding='utf-8').strip()}"
 

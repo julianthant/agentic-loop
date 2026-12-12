@@ -137,6 +137,17 @@ class DiscoveryEvidenceTest(unittest.TestCase):
         self.assertIn("could not close the failed launch shell", str(error))
         self.assertIsNone(launch_evidence(error))
 
+    def test_cleanup_requires_a_terminal_and_preserves_the_provider_failure_on_timeout(self):
+        receipt = {"state": "starting", "dispatchId": "d", "lastError": "token revoked"}
+        missing = self.start(active(), (1, json.dumps({"ok": True, "result": receipt})))
+        self.assertIn("missing or ambiguous terminal", str(missing))
+        self.assertFalse(missing.refused)
+        receipt["effects"] = [{"kind": "terminal", "role": "agent", "action": "created", "id": "failed-pane"}]
+        error = self.start(active(), (1, json.dumps({"ok": True, "result": receipt})), refusal("internal", "worker-stop timed out"))
+        self.assertIn("worker-stop timed out", str(error))
+        self.assertIn("token revoked", str(error))
+        self.assertIsNone(launch_evidence(error))
+
     def test_the_tail_is_timestamped_when_it_is_read(self):
         self.clock = Clock(100)
         screen = [DISCOVERY_SCREEN]

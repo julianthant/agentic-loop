@@ -45,7 +45,7 @@ def run(args):
 
 
 def deliver(repo, number, verdict, findings, owner, *, round_no=None):
-    issue = api("issues", repo=repo, number=number)["data"]
+    issue = api("issues", repo=repo, number=number, fresh="1")["data"]
     leases = {row["role"]: row for row in issue.get("leases") or []}
     if verdict != "DIAGNOSIS":
         return deliver_review(repo, number, verdict, findings, owner, leases, issue.get("comments") or [])

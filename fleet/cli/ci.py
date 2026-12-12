@@ -66,7 +66,7 @@ def rerun(args, owner, github):
     project = next((row for row in api("projects") if row["repository"] == repo), None)
     if project is None or project.get("allow_ci_rerun") is not True:
         raise TrackingError(f"CI reruns are disabled or unavailable for {repo}")
-    sample = api("issues", repo=repo, number=number)
+    sample = api("issues", repo=repo, number=number, fresh="1")
     if sample.get("stale") or not isinstance(sample.get("data"), dict):
         raise TrackingError("tracking has no fresh issue data")
     issue = sample["data"]

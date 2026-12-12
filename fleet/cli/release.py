@@ -104,7 +104,7 @@ class Release:
             store.finish_release(self.operation["id"])
 
     def _commented(self):
-        comments = self.c.tracking.issue(self.repo, self.number).get("comments") or []
+        comments = self.c.tracking.fresh_issue(self.repo, self.number).get("comments") or []
         return any(self.marker in (comment.get("body") or "") for comment in comments)
 
     def _close(self, target):

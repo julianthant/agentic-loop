@@ -65,7 +65,7 @@ def run(args):
 def advise(args, owner):
     repo, number = args.repo, args.issue
     where = {"repo": repo, "number": number}
-    issue = {"leases": api("leases", **where)} if args.done else api("issues", **where)["data"]
+    issue = {"leases": api("leases", **where)} if args.done else api("issues", fresh="1", **where)["data"]
     leases = {row["role"]: row for row in issue.get("leases") or []}
     coder = leases.get("coder")
     if not coder or {key: coder["session"][key] for key in owner} != owner:

@@ -64,7 +64,7 @@ def run(args):
 
 def review(args, owner):
     repo, number, commit = args.repo, args.issue, args.commit
-    issue = api("issues", repo=repo, number=number)["data"]
+    issue = api("issues", repo=repo, number=number, fresh="1")["data"]
     leases = {row["role"]: row for row in issue.get("leases") or []}
     coder = leases.get("coder")
     if not coder or {key: coder["session"][key] for key in owner} != owner:

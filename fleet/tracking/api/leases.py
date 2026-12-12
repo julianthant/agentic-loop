@@ -169,6 +169,8 @@ def write_lease(tracking, repo, number, body):
                 result = False
             except (SessionMismatch, LeaseExists, AuthorMismatch) as error:
                 raise APIError(409, str(error)) from error
+            if action == "environment":
+                return {"owned": True}
             rows = [asdict(lease) for lease in store.list_leases()]
         tracking.events.publish(
             "leases", {"repository": repo, "data": [stable_lease(row) for row in rows]}, immediate=True

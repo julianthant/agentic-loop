@@ -98,7 +98,10 @@ def require_claim(terminal, values):
             with open_project(database) as store:
                 store.require_environment(issue, role, **owner)
         else:
-            api("leases", {"action": "environment", "role": role, **owner}, repo=values["FLEET_REPO"], number=issue)
+            result = api("leases", {"action": "environment", "role": role, **owner},
+                         repo=values["FLEET_REPO"], number=issue)
+            if not isinstance(result, dict) or result.get("owned") is not True:
+                raise AccountsStoreError("No confirmed lease or custody for this session")
     except (TrackingError, StoreError) as error:
         raise AccountsStoreError(str(error)) from error
 

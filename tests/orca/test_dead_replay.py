@@ -18,3 +18,11 @@ class ReplayTest(unittest.TestCase):
                 operation=launch_operation("k", 1765000000000))
         self.assertFalse(caught.exception.refused)
         self.assertEqual([argv[2] for argv in runner.calls], ["list", "launch", "rename", "list"])
+
+    def test_terminal_error_without_a_worker_receipt_does_not_confirm_a_refusal(self):
+        for code in ("terminal_handle_stale", "terminal_not_found"):
+            with self.subTest(code=code), self.assertRaises(OrcaError) as caught:
+                Orca(Runner(active(), fail(code))).start_worker(
+                    worktree="/w", agent="grok", model="grok-4.7", effort=None, brief="task", title="t",
+                    request="k", run="run_1", account="system")
+            self.assertFalse(caught.exception.refused)

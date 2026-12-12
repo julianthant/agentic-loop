@@ -18,7 +18,7 @@ from fleet.orca.launch import launch_operation
 from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
 from fleet.tracking.api import Project as TrackedProject, Tracking
-from tests.orca.support import Runner
+from tests.orca.support import PairedRunner, Runner
 from tests.orca.test_worker_start import fail
 
 from .support import MACHINE, REPO, ROUTE, LoopCase
@@ -361,3 +361,40 @@ class LoadedRouteLaunchTest(unittest.TestCase):
             self.assertEqual(start(), first)
             self.assertEqual(len(workers), 1)
         self.assertEqual(operations[0], operations[1])
+
+    def test_stale_transport_close_during_restore_replays_the_live_worker(self):
+        paired = PairedRunner()
+        requests, workers, failed = [], {}, []
+        selected = "previous"
+
+        def command(argv, timeout):
+            nonlocal selected
+            if argv[1:3] == ["account", "select"]:
+                selected = argv[argv.index("--account") + 1]
+            if argv[1:3] == ["account", "list"]:
+                return _ok({"codex": {"activeAccountId": selected}})
+            if argv[1:3] == ["orchestration", "worker-start"]:
+                requests.append(argv[argv.index("--retry-request") + 1])
+                handle = workers.setdefault(requests[-1], f"worker-{len(workers)}")
+                return _ok({"dispatchId": handle, "accountId": selected,
+                            "effects": [{"kind": "terminal", "role": "agent", "id": handle}]})
+            return _ok({"terminal": {"connected": True}})
+
+        def runner(argv, timeout):
+            if argv[1:3] == ["terminal", "close"] and requests and selected == "previous" and not failed:
+                failed.append(argv[4])
+                return fail("terminal_handle_stale")
+            return paired(argv, timeout)
+
+        paired.runner = command
+        machine = self.machine('orca_route = ["codex"]\n')
+
+        def start():
+            return launch_worker(Orca(runner, environment="pc"), self.accounts, machine, Seat("pc", "acct", ROUTE, "normal"),
+                                 run="run_fleet", worktree="/w", brief=self.brief, title="coder", request="same")
+
+        with self.assertRaisesRegex(OrcaError, "terminal_handle_stale"):
+            start()
+        self.assertEqual((failed, start().terminal), (["scratch"], "worker-0"))
+        self.assertEqual((len(workers), len(requests)), (1, 2))
+        self.assertEqual(requests[0], requests[1])

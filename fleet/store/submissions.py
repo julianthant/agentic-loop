@@ -95,4 +95,6 @@ def launch_owned(store, dispatch, request, host, terminal, *, incumbent=None):
         UNION ALL SELECT 1 FROM question_replacements WHERE (dispatch = :dispatch OR request = :request)
             AND (:issue IS NULL OR dispatch != :dispatch)
         UNION ALL SELECT 1 FROM custody WHERE dispatch = :dispatch AND state != 'released'
+            AND NOT (issue IS :issue AND :role IS 'coder' AND EXISTS (
+                SELECT 1 FROM custody_handoffs WHERE (dispatch, host, terminal) = (:dispatch, :host, :terminal)))
         LIMIT 1""", dict(dispatch=dispatch, request=request, host=host, terminal=terminal, issue=issue, role=role)).fetchone() is not None

@@ -13,7 +13,8 @@ from fleet.loop.mail.registration import register
 from fleet.loop.run.actions import AccountHeld, Seat, launch_with_base, saved_seat, seat_full, worktree_head
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
-from fleet.loop.run.custody import fence, replacement_lock, stop_confirmed
+from fleet.loop.run.custody import replacement_lock
+from fleet.loop.run.ownership import fence, retire_predecessor
 from fleet.loop.run.seating import seatable
 from fleet.orca.worker_environment import lease_environment
 from fleet.store import custody, open_project, record_session_base
@@ -105,14 +106,19 @@ def transfer(c, info, number, role, dispatch, handoff):
                                 prepare=lambda: worktree_head(orca, worktree) if fenced() else None)
 
     same_host = fenceable and seat.host == old.host
+
+    def stop_old():
+        return same_host and fence(orca, c.accounts, c.machine["accounts"], c.project.database, lease, request)
+
     with open_project(c.project.database) as store:
         with custody.preserve_handoff(store, number, old) if role == "coder" else nullcontext():
             try:
-                session, base = successor(lambda: same_host and fence(orca, c.accounts, old))
-                stopped_first = False
+                session, base = successor(stop_old)
             except AccountHeld as error:
-                stopped_first = same_host and seat.account == old.account and seat_full(error) and fence(orca, c.accounts, old)
-                if not stopped_first:
+                if not same_host or seat.account != old.account or not seat_full(error):
+                    raise
+                if store.reserve_replacement(number, role, request) != old.dispatch or not stop_old():
+                    store.cancel_replacement(request)
                     raise
                 session, base = successor(lambda: True)
             store.replace_session(number, role, session, previously=old, spawned_by=spawned_by,
@@ -122,8 +128,8 @@ def transfer(c, info, number, role, dispatch, handoff):
             record_session_base(store, number, session.dispatch, base)
     if role == "coder":
         c.tracking.write_card(c.project.repository, number, "agent", session.route)
-    if old.dispatch != session.dispatch and not stopped_first:
-        stop_confirmed(c.orca(old.host), c.accounts, old.dispatch, old.terminal)
+    if old.dispatch != session.dispatch:
+        retire_predecessor(c.orca(old.host), c.accounts, c.machine["accounts"], c.project.database, lease, request)
     return {"issue": number, "role": role, "route": session.route, "account": session.account,
             "dispatch": session.dispatch, "terminal": session.terminal, "handoff": str(path)}
 

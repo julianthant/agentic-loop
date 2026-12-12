@@ -355,10 +355,6 @@ def reject_account(orca, accounts, request, worker, intent, ran_on, replacement=
     accounts.record_check(f"account_mismatch:{dispatch}", intent | {"ran_on": ran_on, "checked_at": time()})
 
 
-def fence(orca, accounts, session):
-    return orca is not None and stop_confirmed(orca, accounts, session.dispatch, session.terminal)
-
-
 def gone(orca, dispatch, known):
     try:
         if launched(dispatch):

@@ -1,6 +1,6 @@
 from fleet.loop.run.inputs import TrackingError
 
-from .test_metadata_recheck import FAILED_AT, PASSED_AT, MetadataCase, check, landing
+from .test_metadata_recheck import FAILED_AT, PASSED_AT, REWRITTEN_AT, MetadataCase, check, landing
 
 
 class MetadataRoundTest(MetadataCase):
@@ -161,3 +161,14 @@ class MetadataRoundTest(MetadataCase):
         [coder] = self.coders()
         self.assertIn("Missing docs impact", coder["brief"])
         self.assertIn("error lines unavailable", coder["brief"])
+
+    def test_failed_run_cannot_count_again_when_edit_shares_its_timestamp(self):
+        self.approve()
+        head = self.remote_sha()
+        self.runs(landing(head, REWRITTEN_AT))
+        self.required = [check(at=REWRITTEN_AT)]
+        self.polls(4)
+        self.body.write_text("Title: Updated task\n\nCorrection.\n", encoding="utf-8")
+        self.push(head, owner=self.owner())
+        self.assert_waiting("landing")
+        self.assertEqual(len(self.coders()), 1)

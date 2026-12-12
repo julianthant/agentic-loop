@@ -17,6 +17,15 @@ def disable_ci_gate(case):
 
 
 class ReviewOnPushTest(ReviewCase):
+    def test_disabling_gate_releases_a_pending_head_without_waiting_for_a_run(self):
+        self.push()
+        self.assertEqual(self.ticket().state, "ci_pending")
+        disable_ci_gate(self)
+        for _ in range(3):
+            self.check()
+        self.assertEqual(self.reviewer().commit, SHA)
+        self.assertEqual(self.ticket().ci_rounds, 0)
+
     def test_done_admits_exact_head_and_red_ci_does_not_replace_ui_review(self):
         disable_ci_gate(self)
         self.tracking.rows[0]["body"] = "Tier: normal\nKind: ui\nBranch: `task/a`"

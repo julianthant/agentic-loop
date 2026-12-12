@@ -1,8 +1,14 @@
+import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import patch
 
-from .support import row
+from fleet.cli.track import api
+
+from .support import REPO, row
 from .test_metadata_recheck import REWRITTEN_AT, check, landing
 from .test_metadata_round import CorrectionCase
+from .test_rounds import BRANCH
 
 
 class MetadataRaceTest(CorrectionCase):
@@ -75,3 +81,33 @@ class MetadataRaceTest(CorrectionCase):
         head = self.empty_commit()
         self.push(head, owner=resumed)
         self.assertEqual((len(self.patches()), self.ticket().state), (1, "landing_check"))
+
+    def test_delayed_write_allows_another_lease_to_renew_and_serializes_preparations(self):
+        _, (dispatch, terminal) = self.failed_metadata()
+        self.open_lease(issue=2, age=60)
+        other = next(lease for lease in self.leases() if lease.issue == 2)
+        prepare = {"action": "done", "role": "coder", "branch": BRANCH, "worktree": str(self.worktree),
+                   "dispatch": dispatch, "terminal": terminal, "prepare_metadata": "Title: Task\n\nCorrection."}
+        update = {"action": "update", "role": "coder", "dispatch": other.session.dispatch,
+                  "terminal": other.session.terminal}
+        entered, release = Event(), Event()
+
+        def slow_write(*args):
+            entered.set()
+            if not release.wait(5):
+                raise RuntimeError("lease renewal stalled")
+            return self.github_rest(*args)
+
+        with (patch.dict(os.environ, {"FLEET_API_URL": self.url}),
+              patch("fleet.github.client.GitHub.rest", side_effect=slow_write), ThreadPoolExecutor(2) as pool):
+            first = pool.submit(api, "leases", prepare, repo=REPO, number=1)
+            try:
+                self.assertTrue(entered.wait(5))
+                second = pool.submit(api, "leases", prepare, repo=REPO, number=1)
+                renewed = api("leases", update, repo=REPO, number=2, timeout=2)
+                self.assertEqual(renewed["issue"], 2)
+            finally:
+                release.set()
+            self.assertEqual(first.result(), {"prepared": True})
+            self.assertEqual(second.result(), {"prepared": True})
+        self.assertEqual(len(self.patches()), 1)

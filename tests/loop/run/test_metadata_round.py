@@ -226,3 +226,18 @@ class MetadataRoundTest(MetadataCase):
         self.assertIn("Required checks failed", recovery["brief"])
         self.assertIn("checks https://github.test/", recovery["brief"])
         self.assertNotIn("do not commit or push", recovery["brief"])
+
+    def test_remote_multiline_crlf_correction_matches_the_handback_digest(self):
+        head, owner = self.failed_metadata()
+        correction = "Title: Updated task\r\n\r\nFirst line.\r\nSecond line.\r\n"
+        self.body.write_bytes(correction.encode())
+        self.push(head, owner=owner)
+        self.check()
+        self.loop.local_host = "other"
+        remote = self.orcas["mac"]
+        remote.terminal_replies.append((0, correction))
+        self.check()
+        self.assertEqual(remote.terminal_replies, [])
+        self.assertIsNone(self.ticket().blocked)
+        self.assertEqual(self.patches(), [{"title": "Updated task", "body": "Closes #1\n\nFirst line.\nSecond line."}])
+        self.assertEqual(self.remote_sha(), head)

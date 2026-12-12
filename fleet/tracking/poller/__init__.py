@@ -337,7 +337,7 @@ class Poller:
                     project.invalidate_card(number)
             with project.state_lock:
                 requested = dict(project.card_requests)
-            issues = self._read(project, "issues")
+            issues = self._read(project, "issues", start)
             try:
                 discussions = Sample(project.reads.repository_comments(start), self._clock())
             except READ_ERRORS as error:
@@ -372,9 +372,9 @@ class Poller:
         finally:
             project.poll_lock.release()
 
-    def _read(self, project, source):
+    def _read(self, project, source, *args):
         try:
-            data = getattr(project.reads, source)()
+            data = getattr(project.reads, source)(*args)
         except READ_ERRORS as error:
             before = project.samples[source]
             message = str(error) if isinstance(error, PollUnavailable) else type(error).__name__

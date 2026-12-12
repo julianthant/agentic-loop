@@ -25,6 +25,7 @@ class RepositoryReads:
         self._pages_lock = Lock()
         self._tickets = {}
         self._comments = Feed()
+        self._issues = Feed()
         self._release_workflow = project.get("release_workflow")
         self._release_branches = tuple(dict.fromkeys(
             project[key] for key in ("staging_branch", "production_branch") if project.get(key)
@@ -70,7 +71,14 @@ class RepositoryReads:
                 return rows
             page += 1
 
-    def issues(self):
+    def issues(self, start):
+        return self._issues.refresh(
+            start, self._full_issues,
+            lambda since: self._rows("issues", state="all", since=since, demand=True),
+            lambda before, rows: before | {row["number"]: row for row in rows if "pull_request" not in row},
+        )
+
+    def _full_issues(self):
         recent = self._rows("issues", latest=True, state="all", sort="updated", direction="desc")
         opened = self._rows("issues", state="open", sort="created", direction="asc")
         return {row["number"]: row for row in opened + recent if "pull_request" not in row}

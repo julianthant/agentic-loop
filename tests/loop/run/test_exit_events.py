@@ -141,3 +141,18 @@ class ExitEventTest(CustodyCase):
         self.reconcile()
         self.reconcile()
         self.assertEqual(self.exits(), [session.dispatch])
+
+    def test_displaced_worker_and_project_watcher_require_the_reported_identity(self):
+        session = self.launch(11)
+        with open_project(self.project.database) as store:
+            store.open_lease(11, "coder", repository=self.project.repository, stage="Coding", session=session)
+            store.delete_lease(11, "coder")
+        worker = {"state": "stopped", "dispatchId": session.dispatch, "agentTerminalHandle": session.terminal}
+        for change in ({"agentTerminalHandle": "different"}, {"dispatchId": "different"}, {"agentTerminalHandle": None}):
+            with self.subTest(change=change), patch.object(self.orca, "worker_state", return_value={"worker": worker | change}):
+                self.reconcile()
+                self.assertEqual(self.exits(), [])
+                self.assertNotIn(session.dispatch, self.accounts.reservations(seats.exits))
+        self.orca.harness[session.dispatch] = {"worker": worker}
+        self.reconcile()
+        self.assertEqual(self.exits(), [session.dispatch])

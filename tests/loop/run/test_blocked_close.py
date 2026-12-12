@@ -169,3 +169,34 @@ class BlockedCloseTest(RoundCase):
         self.assertTrue(all(item["exited_at"] is None for item in self.accounts.reservations(seats.replacements)))
         self.assertNotIn(old.dispatch, self.accounts.reservations(seats.exits))
         self.assertTrue(self.accounts.reservations(seats.verified_exit, old.dispatch, old.host, old.terminal))
+        self.assertTrue(stop_confirmed(orca, self.accounts, old.dispatch, old.terminal, host=old.host))
+
+    def test_ci_and_landing_polls_never_reissue_a_close_after_a_lost_reply(self):
+        from fleet.loop.run import landing, rounds
+
+        self.push()
+        state = self.ticket()
+        orca = self.orcas[state.host]
+        with open_project(self.project.database) as store:
+            if parked := store.parked_coder(1):
+                store.forget_parked_coder(parked)
+        worker = {"dispatchId": state.dispatch, "agentTerminalHandle": state.terminal, "state": "ready"}
+        close = orca.stop_worker
+
+        def lost(dispatch, *, terminal):
+            close(dispatch, terminal=terminal)
+            raise OrcaError("close reply lost", "runtime_timeout")
+
+        with (patch.object(orca, "worker_state", return_value={"worker": worker}),
+              patch.object(orca, "stop_worker", side_effect=lost) as sent):
+            for _ in range(2):
+                with self.assertRaisesRegex(OrcaError, "handed off CI"):
+                    rounds.check_ci(self.loop, self.project, state)
+                with self.assertRaisesRegex(landing.LandingWait, "outgoing worker"):
+                    landing.advance_landing(self.loop, self.project, state)
+            sent.assert_called_once_with(state.dispatch, terminal=state.terminal)
+            self.assertEqual(len(self.accounts.uncertain_launches(self.project.database)), 1)
+            worker["state"] = "stopped"
+            rounds.check_ci(self.loop, self.project, state)
+            sent.assert_called_once()
+        self.assertEqual(self.accounts.uncertain_launches(self.project.database), [])

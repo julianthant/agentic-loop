@@ -159,3 +159,16 @@ class GuardedCloseTest(LaunchCase):
                         adapter, "call", return_value=projection) as call, self.assertRaisesRegex(OrcaError, "handle"):
                     guarded_close(adapter, "recorded", dispatch="failed", action=action, accounts=self.accounts)
                 self.assertEqual([c.args[:2] for c in call.call_args_list], [("orchestration", "worker-show")])
+
+    def test_recorded_owner_and_replacement_retry_cannot_override_a_close_hold(self):
+        from fleet.loop.run.ownership import guarded_close
+
+        session = self.launch()
+        target = self.accounts.reservations(seats.action_target, session.dispatch, session.terminal)
+        self.accounts.reservations(seats.hold_action, target["request"], "worker close unconfirmed")
+        with patch.object(self.orca, "stop_worker") as stop:
+            for owner in ("recorded", None, (self.db, 1, "coder")):
+                with self.assertRaisesRegex(OrcaError, "release"):
+                    guarded_close(self.orca, session.terminal, dispatch=session.dispatch, accounts=self.accounts,
+                                  action="stop", owner=owner)
+            stop.assert_not_called()

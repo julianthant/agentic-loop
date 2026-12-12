@@ -206,18 +206,24 @@ def uncertain_replacements(store, accounts, leases):
         request = store.replacement_request(lease.session.dispatch)
         if request is None:
             continue
-        issued = worker_request(accounts, request)
-        intent = accounts.check_state(worker_start_key(issued))["result"] or {}
-        if not intent and issued != request:
-            continue
-        if not intent:
-            reason = "no start record for the current attempt"
-        elif intent.get("operation"):
-            reason = "goal-first terminal and pane exit unconfirmed"
+        issued, host = request, lease.session.host
+        try:
+            issued = worker_request(accounts, request)
+            intent = accounts.check_state(worker_start_key(issued))["result"] or {}
+        except AccountsStoreError:
+            reason = "replacement accounts lookup failed"
         else:
-            reason = "replacement dispatch exit unconfirmed"
+            if not intent and issued != request:
+                continue
+            host = intent.get("host") or host
+            if not intent:
+                reason = "no start record for the current attempt"
+            elif intent.get("operation"):
+                reason = "goal-first terminal and pane exit unconfirmed"
+            else:
+                reason = "replacement dispatch exit unconfirmed"
         yield {"repository": lease.repository, "issue": lease.issue, "role": lease.role, "request": issued,
-               "host": intent.get("host") or lease.session.host, "reason": reason}
+               "host": host, "reason": reason}
 
 
 def recover_replacement(orca, accounts, database, lease, *, orcas=None):

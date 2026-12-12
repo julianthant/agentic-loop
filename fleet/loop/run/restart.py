@@ -58,18 +58,19 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
     launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,
                      tracking_url=tracking_url, round_state=round_state, replacement_locked=True)
     try:
-        session, base = launch(answers=answers, fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
-        stopped_first = False
-    except AccountHeld as error:
-        if account_key(seat) != account_key(old) or not seat_full(error):
-            raise
-        with open_project(project.database, accounts=machine["accounts"]) as store:
-            answers = [answer for _, answer in store.freeze_brief(lease, request)]
-        stopped_first = fence(old_orca, accounts, old)
-        if not stopped_first:
-            cancel_replacement(project.database, request, machine["accounts"])
-            raise
-        session, base = launch(answers=answers, fenced=lambda: old.host == seat.host)
+        try:
+            session, base = launch(answers=answers, fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
+            stopped_first = False
+        except AccountHeld as error:
+            if account_key(seat) != account_key(old) or not seat_full(error):
+                raise
+            with open_project(project.database, accounts=machine["accounts"]) as store:
+                answers = [answer for _, answer in store.freeze_brief(lease, request)]
+            stopped_first = fence(old_orca, accounts, old)
+            if not stopped_first:
+                cancel_replacement(project.database, request, machine["accounts"])
+                raise
+            session, base = launch(answers=answers, fenced=lambda: old.host == seat.host)
     except (OrcaError, OSError):
         if automatic and saved_intent(accounts, request) is None:
             cancel_replacement(project.database, request, machine["accounts"])

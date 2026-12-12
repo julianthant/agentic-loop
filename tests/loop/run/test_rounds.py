@@ -12,7 +12,7 @@ from fleet.cli.track import api
 from fleet.github.checkout import git
 from fleet.loop.decide import Ticket
 from fleet.loop.run.inputs import TrackingClient, TrackingError
-from fleet.loop.run.rounds import plan
+from fleet.loop.run.rounds import plan, reconcile_round
 from fleet.orca import OrcaError
 from fleet.orca.lease_hook import lifecycle_event
 from fleet.store import open_project
@@ -145,10 +145,9 @@ class RoundCase(LoopCase):
         env = {"FLEET_REPO": REPO, "FLEET_ISSUE": "1", "FLEET_ROLE": "coder", "FLEET_API_URL": self.url,
                "FLEET_PROJECT": str(self.project.root), "FLEET_DISPATCH_ID": dispatch,
                "ORCA_TERMINAL_HANDLE": terminal, "FLEET_DB": ""}
-        output = io.StringIO()
         with (patch.dict(os.environ, env), patch("pathlib.Path.cwd", return_value=self.worktree),
               patch("fleet.orca.Orca.close_terminal", side_effect=self.orcas["mac"].close_terminal),
-              redirect_stdout(output), redirect_stderr(output)):
+              redirect_stdout(io.StringIO()) as output, redirect_stderr(output)):
             try:
                 code = main(["done", *args])
             except SystemExit as error:
@@ -173,6 +172,12 @@ class RoundCase(LoopCase):
 
 
 class CodingRoundsTest(RoundCase):
+    def test_pending_ci_without_a_verdict_uses_the_cached_issue(self):
+        self.push()
+        with patch.object(self.tracking, "fresh_issue") as fresh:
+            reconcile_round(self.loop, self.project, self.ticket(), False)
+        fresh.assert_not_called()
+
     def test_pushed_red_starts_one_round_in_the_same_worktree_with_failed_job_errors(self):
         self.push()
         self.assertEqual((self.ticket().state, self.leases()), ("ci_pending", []))

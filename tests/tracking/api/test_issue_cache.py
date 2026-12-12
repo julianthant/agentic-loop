@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from unittest import TestCase
 
-from fleet.tracking.poller import Poller, Response, STALE_AFTER
+from fleet.tracking.poller import STALE_AFTER, Poller, Response
 
 from . import test_api
 from .test_github import FakeGitHub
@@ -25,11 +25,11 @@ class IssueCacheTest(TestCase):
             return rest(path, etag, deadline)
 
         self.github.rest = read
-        self.tracking.poller = Poller([{"repository": "team/project", "board": 1}],
-                                      self.github, clock=lambda: self.now)
+        projects = [{"repository": repo, "board": 1} for repo in self.tracking.projects]
+        self.tracking.poller = Poller(projects, self.github, clock=lambda: self.now)
 
     def test_poll_hit_expiry_and_explicit_refresh(self):
-        self.tracking.poller.poll()
+        self.tracking.poller.poll("team/project")
         self.github.rest_calls.clear()
         self.github.graph_calls.clear()
         path = self.url_path + "7"
@@ -61,3 +61,13 @@ class IssueCacheTest(TestCase):
                 self.assertEqual((status, sample["data"]["body"]), (200, "Old issue"))
         self.assertEqual(self.github.graph_calls, [{"ids": ["old"]}])
         self.assertEqual(len(self.github.rest_calls), 4)
+
+    def test_failed_refresh_does_not_poison_the_next_read(self):
+        path = self.url_path + "9"
+        graphql = self.github.graphql
+        self.github.graphql = lambda *_: Response(503, {}, {})
+        self.assertEqual(self.request(path)[0], 503)
+        self.github.graphql = graphql
+        self.assertEqual(self.request(path)[0], 200)
+        self.assertEqual(self.request(path.replace("team/project", "team/other"))[0], 200)
+        self.assertEqual(self.github.graph_calls, [{"ids": ["old"]}] * 2)

@@ -224,7 +224,7 @@ class IssueCacheTest(TestCase):
         path = self.url_path + "7"
         poller = self.tracking.poller
         poller.poll(repo)
-        self.now += STALE_AFTER
+        self.now += 3600 if removed else STALE_AFTER
         started, release = Event(), Event()
         rest, graphql = self.github.rest, self.github.graphql
         edited = {"number": 7, "node_id": "issue", "body": "Edited"}

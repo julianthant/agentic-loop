@@ -51,6 +51,12 @@ class ProvableOrca(FakeOrca):
     def start_worker(self, **fields):
         return super().start_worker(**fields) | {"pane": "pane-1", "execution_host": "host-a"}
 
+    def worker_state(self, dispatch, timeout=20, *, terminal=None):
+        for worker in self.workers:
+            if worker["dispatchId"] == dispatch and worker["state"] == "ready" and dispatch not in self.harness:
+                return {"worker": {"agentTerminalHandle": worker["terminal"], "state": "ready"}}
+        return super().worker_state(dispatch, timeout, terminal=terminal)
+
     def call(self, *args, **_):
         if args[:2] == ("orchestration", "request-show"):
             return super().call(*args, **_)

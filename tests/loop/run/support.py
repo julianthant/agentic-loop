@@ -97,6 +97,8 @@ class LoopOrca(FakeOrca):
         else:
             self.record("worker_state", dispatch=dispatch)
             result = {}
+        if getattr(self, "lease_terminals", {}).get(dispatch) == terminal and terminal:
+            return {"terminalResource": {"terminalHandle": terminal}} | result
         for worker in self.workers:
             if worker.get("dispatchId") == dispatch and terminal == worker.get("terminal"):
                 return {"terminalResource": {"terminalHandle": terminal}} | result
@@ -162,6 +164,8 @@ class LoopCase(unittest.TestCase):
 
     def open_lease(self, *, host="mac", age, issue=1, account=None):
         session = LeaseSession(f"ctx_old_{issue}", f"term_old_{issue}", host, account or f"acct-{host}", ROUTE, "normal")
+        if isinstance(orca := self.orcas.get(host), LoopOrca):
+            orca.lease_terminals = getattr(orca, "lease_terminals", {}) | {session.dispatch: session.terminal}
         with open_project(self.project.database, clock=lambda: self.clock.now - age) as store:
             store.open_lease(issue, "coder", repository=REPO, stage="Coding", session=session)
 

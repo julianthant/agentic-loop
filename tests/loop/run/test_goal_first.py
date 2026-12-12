@@ -15,7 +15,7 @@ from fleet.orca import Orca
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.fake import FakeOrca
 from fleet.orca.launch import launch_operation
-from fleet.store import LeaseSession, open_project
+from fleet.store import open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
 from fleet.tracking.api import Project as TrackedProject, Tracking
 from tests.orca.support import PairedRunner, Runner
@@ -151,19 +151,6 @@ class GoalFirstTest(LoopCase):
         accounts = [SimpleNamespace(key=AccountKey(host, agent, "a")) for host in ("mac", "pc") for agent in ("grok", "codex")]
         self.assertEqual([(a.key.host, a.key.agent) for a in seatable(accounts, machine)],
                          [("mac", "grok"), ("mac", "codex"), ("pc", "codex")])
-
-    def test_a_dead_launched_coder_restarts_launched_and_its_terminal_is_closed(self):
-        session = LeaseSession("launch-old", "term_old", "mac", "acct-mac", ROUTE, "normal")
-        with open_project(self.project.database, clock=lambda: self.clock.now - 16 * 60) as store:
-            store.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
-        self.check()
-        self.assertIn(("stop_worker", {"dispatch": "launch-old", "terminal": "term_old"}), self.orcas["mac"].calls)
-        [start] = self.starts()
-        self.assertTrue(start["goal_first"] and start["brief"].startswith("Implement "))
-        [lease] = self.leases()
-        self.assertEqual(lease.restarts, 1)
-        bound = self.accounts.read_worker_environment(lease.session.terminal)["values"]
-        self.assertEqual(bound["FLEET_DISPATCH_ID"], lease.session.dispatch)
 
     def test_other_agents_keep_the_supervised_worker_start(self):
         self.loop.machine = MACHINE

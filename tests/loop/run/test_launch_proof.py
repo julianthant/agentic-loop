@@ -6,13 +6,14 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.cli.release import release_ticket
+from fleet.loop.run.actions import Seat, launch_worker
 from fleet.loop.run.custody import reconcile
 from fleet.orca import OrcaError
 from fleet.store import open_project, seats
 from fleet.store.database import connect
 
 from .launch_case import LaunchCase
-from .support import MACHINE, REPO
+from .support import MACHINE, REPO, ROUTE, LoopCase
 
 
 class LaunchProofTest(LaunchCase):
@@ -94,3 +95,44 @@ class LaunchProofTest(LaunchCase):
         self.assertEqual(self.check()["uncertain_replacements"], [])
         self.assertEqual(self.accounts.reservations(seats.replacements), [])
         self.assertEqual(self.orca.workers[0]["state"], "ready")
+
+class PredecessorProofTest(LoopCase):
+    def previous(self):
+        self.loop.machine = MACHINE | {"goal_first": ["codex"]}
+        orca = self.orcas["mac"]
+        start = orca.start_worker
+
+        def launch(**fields):
+            return start(**fields) | {"execution_host": "host-a", "pane": "pane-old"}
+
+        with patch.object(orca, "start_worker", launch):
+            session = launch_worker(orca, self.accounts, self.loop.machine, Seat("mac", "acct-mac", ROUTE, "normal"),
+                                    run="run_fleet", worktree="/w", brief="old", title="coder", request="prior",
+                                    occupant=(str(self.project.database), 1, "coder"))
+        with open_project(self.project.database, clock=lambda: self.clock.now - 16 * 60) as store:
+            store.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
+        return session
+
+    def test_a_dead_launched_coder_restarts_launched_and_its_terminal_is_closed(self):
+        session = self.previous()
+        listing = {"terminals": [{"handle": session.terminal, "recordedPaneKey": "pane-old", "executionHostId": "host-a"}]}
+        with patch.object(self.orcas["mac"], "call", side_effect=[listing, {}]) as call:
+            self.check()
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(call.call_args.args, ("terminal", "close", "--terminal", session.terminal))
+        [_, start] = [fields for name, fields in self.orcas["mac"].calls if name == "start_worker"]
+        self.assertTrue(start["goal_first"] and start["brief"].startswith("Implement "))
+        [lease] = self.leases()
+        self.assertEqual(lease.restarts, 1)
+        bound = self.accounts.read_worker_environment(lease.session.terminal)["values"]
+        self.assertEqual(bound["FLEET_DISPATCH_ID"], lease.session.dispatch)
+
+    def test_a_stale_predecessor_handle_is_reported_without_following_the_pane(self):
+        self.previous()
+        listing = {"terminals": [{"handle": "other", "recordedPaneKey": "pane-old", "executionHostId": "host-a"}]}
+        with patch.object(self.orcas["mac"], "call", return_value=listing) as call:
+            self.check()
+            call.assert_called_once_with("terminal", "list", "--worktree", "path:/w", "--limit", "1000")
+        self.assertFalse(any(name == "stop_worker" for name, _ in self.orcas["mac"].calls))
+        [entry] = self.accounts.uncertain_launches(self.project.database)
+        self.assertIn("handle", entry["reason"])

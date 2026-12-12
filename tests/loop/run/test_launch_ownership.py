@@ -8,7 +8,7 @@ from fleet.loop.run import actions
 from fleet.loop.run.custody import reconcile
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.restart import restart
-from fleet.orca.adapter import retry_id
+from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.worker_environment import lease_environment, publish_environment, write_environment
 from fleet.store import ProjectStore, StoreError, custody, open_project, seats
 from fleet.store.accounts import AccountsStore
@@ -36,6 +36,44 @@ class LaunchOwnershipTest(LaunchCase):
         self.assertIsNone(self.accounts.read_worker_environment(session.terminal))
         self.assertEqual([fields["dispatch"] for name, fields in self.orca.calls
                           if name == "stop_worker" and fields["dispatch"] == session.dispatch], [session.dispatch])
+
+    def claim_elsewhere(self, terminal):
+        second = self.dir / "second.sqlite3"
+        with open_project(second) as other:
+            other.open_lease(2, "coder", repository=REPO, stage="Coding",
+                             session=replace(self.owner.session, terminal=terminal, dispatch="ctx_other"))
+        self.accounts.reservations(seats.serve, [self.db, second])
+
+    def test_another_project_claims_the_predecessor_terminal_during_publication(self):
+        _, info = read_ticket(self.tracking.rows[0], MACHINE["tiers"])
+        old = self.owner.session
+        publish_environment(self.orca, self.accounts, old, self.values)
+
+        def publish(*args, **kwargs):
+            publish_environment(*args, **kwargs)
+            self.claim_elsewhere(old.terminal)
+
+        with patch.object(actions, "publish_environment", publish):
+            restart(self.orca, self.orca, self.accounts, self.project, info, self.seat,
+                    Action("restart", 1, "coder", 1, "normal"), self.owner, tracking=self.tracking,
+                    run="run_fleet", machine=MACHINE)
+        reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+        self.assertFalse(any(name == "stop_worker" for name, _ in self.orca.calls))
+        self.assertIsNotNone(self.accounts.read_worker_environment(old.terminal))
+
+    def test_another_project_claims_a_misrouted_replacement_before_compensation(self):
+        self.orca.ran_on = ["wrong"]
+        start = self.orca.start_worker
+
+        def claim(**kwargs):
+            result = start(**kwargs)
+            self.claim_elsewhere(result["terminal"])
+            return result
+
+        with patch.object(self.orca, "start_worker", claim), self.assertRaisesRegex(OrcaError, "misrouted"):
+            self.launch()
+        self.assertFalse(any(name == "stop_worker" for name, _ in self.orca.calls))
+        self.assertEqual([worker["state"] for worker in self.orca.workers], ["ready"])
 
     def test_deleted_at_reservation_even_if_an_older_launcher_continues(self):
         admit = self.accounts.admit

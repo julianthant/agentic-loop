@@ -67,7 +67,8 @@ def worker_terminal(orca, worktree, started):
         if error.code not in TERMINAL_GONE:
             raise
         if launched(started["dispatch"]) and not absent(
-                orca, worktree, started["terminal"], started.get("pane"), started.get("execution_host")):
+                orca, worktree, started["terminal"], started.get("pane"), started.get("execution_host"),
+                dispatch=started["dispatch"]):
             raise OrcaError("worker handle is gone but its pane may still be live") from error
         logging.getLogger(__name__).warning("Worker start failed because its terminal is gone (%s)", error.code)
         raise WorkerTerminalGone(str(error), error.code) from error
@@ -138,12 +139,27 @@ def stopped(orca, worktree, handle, pane, host):
     return covered(listing, host)
 
 
-def absent(orca, worktree, handle, pane, host):
-    if not pane:
+def absent(orca, worktree, handle, pane, host, *, dispatch=None):
+    legacy = not pane or not host
+    if legacy and not dispatch:
         return False
     listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
-    return covered(listing, host) and not any(
-        row.get("recordedPaneKey") == pane or row.get("handle") == handle for row in listing.get("terminals") or [])
+    rows = listing.get("terminals")
+    scope = listing.get("hostScope") or {}
+    if not isinstance(rows, list) or listing.get("truncated"):
+        return False
+    if host:
+        if not covered(listing, host):
+            return False
+    elif not scope.get("hostIds") or scope.get("omittedHostIds") or scope.get("omittedHostSelectors"):
+        return False
+    for row in rows:
+        if row.get("handle") == handle or (pane and row.get("recordedPaneKey") == pane):
+            return False
+        # Agent launches have no Orca dispatch ID, so an unidentified row may be the missing worker.
+        if legacy and (not row.get("dispatchId") or row["dispatchId"] == dispatch):
+            return False
+    return True
 
 
 def covered(listing, host):

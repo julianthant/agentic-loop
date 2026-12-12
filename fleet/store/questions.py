@@ -281,6 +281,7 @@ class QuestionLeases(Releases):
             if current := self._connection.execute("SELECT dispatch FROM leases WHERE issue = ? AND role = ?",
                                                    (issue, role)).fetchone():
                 self._reserve_replacement(issue, role, current["dispatch"], request)
+                return current["dispatch"]
 
     def replacement_request(self, dispatch):
         row = self._connection.execute("SELECT request FROM question_replacements WHERE dispatch = ?", (dispatch,)).fetchone()

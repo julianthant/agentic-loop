@@ -17,10 +17,10 @@ from fleet.loop.run.binding import coordinator
 from fleet.loop.run.briefs import launch_prompt, round_brief, worker_brief
 from fleet.loop.run.custody import (note_brief, note_worker_refusal, quiet_hosts, reject_account, replacement_lock,
                                     retire_restart_collision, saved_intent, stop_reserved_worker, worker_request,
-                                    worker_start_key)
+                                    verify_replacement, worker_start_key)
 from fleet.loop.run.harness import MANAGED_LEASE_ROUTES, account_key, switch_reason as switch_reason
 from fleet.loop.run.inputs import fresh_coder_info
-from fleet.loop.run.questions import cancel_replacement
+from fleet.loop.run.questions import cancel_replacement, reserve_replacement
 from fleet.orca.adapter import OrcaError
 from fleet.orca.launch import launch_operation, launched, replay_worker
 from fleet.orca.worker_environment import lease_environment, publish_environment
@@ -139,14 +139,12 @@ def launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, tit
 
 def _launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, title, request, excluded_models,
                       environment, prepare, occupant, restart, workspace, before_reserve):
-    if occupant and Path(occupant[0]).is_file():
-        with open_project(occupant[0], accounts=machine["accounts"]) as store:
-            store.reserve_replacement(*occupant[1:], request)
+    incumbent = reserve_replacement(occupant, request, machine["accounts"])
     if current := getattr(orca, "coordinator", None):
         orca.coordinator = coordinator(accounts) or current
     for attempt in range(2):
         session, seat, base = launch_attempt(orca, accounts, machine, seat, run=run, worktree=worktree, brief=brief,
-                                             title=title, request=request, attempt=attempt,
+                                             title=title, request=request, attempt=attempt, incumbent=incumbent,
                                              excluded_models=excluded_models, prepare=prepare, occupant=occupant,
                                              restart=restart, workspace=workspace, before_reserve=before_reserve)
         if session is not None:
@@ -161,7 +159,7 @@ def _launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, ti
     raise failure
 
 
-def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title, request, attempt, excluded_models,
+def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title, request, attempt, incumbent, excluded_models,
                    prepare=None, occupant=None, restart=False, workspace=None, before_reserve=None):
     from fleet.loop.run.dispatch import admit_coder_issue
 
@@ -222,6 +220,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
                                   if name not in ("checked_at", "execution_host", "base", "prepare_base",
                                                   "created_worktree")} != intent:
             raise OrcaError("this worker request already reserved a different seat or way of starting; retry it")
+        if incumbent is not None:
+            verify_replacement(occupant[0], incumbent, accounts, request, issued, fresh=prior is None)
         record = prior or record
         reserved_here, base = True, record.get("base")
         if workspace:

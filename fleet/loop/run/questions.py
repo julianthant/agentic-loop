@@ -24,6 +24,12 @@ _ACTIVE = set()
 _SLOW_RELAYS, _SKIPS = {}, {}
 
 
+def reserve_replacement(occupant, request, accounts):
+    if occupant and Path(occupant[0]).is_file():
+        with open_project(occupant[0], accounts=accounts) as store:
+            return store.reserve_replacement(*occupant[1:], request)
+
+
 def cancel_replacement(database, request, accounts):
     if database and Path(database).is_file():
         with open_project(database, accounts=accounts) as store:

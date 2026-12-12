@@ -2,12 +2,11 @@ from functools import partial
 from time import time
 
 from fleet.loop.run.actions import AccountHeld, MANAGED_LEASE_ROUTES, SignInRefused, seat_full, start_worker
-from fleet.loop.run.custody import (fence, recover_replacement, replacement_lock, restart_request_key, saved_intent,
-                                    stop_confirmed, stop_reserved_worker)
+from fleet.loop.run.custody import (fence, recover_replacement, replacement_lock, restart_request_key, stop_confirmed,
+                                    stop_reserved_worker)
 from fleet.loop.run.harness import account_key, screen_stop
 from fleet.loop.run.inputs import fresh_coder_info
 from fleet.loop.run.questions import cancel_replacement
-from fleet.orca import OrcaError
 from fleet.store import lease_activity, open_project, record_session_base
 from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
 
@@ -58,23 +57,18 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
     launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,
                      tracking_url=tracking_url, round_state=round_state, replacement_locked=True)
     try:
-        try:
-            session, base = launch(answers=answers, fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
-            stopped_first = False
-        except AccountHeld as error:
-            if account_key(seat) != account_key(old) or not seat_full(error):
-                raise
-            with open_project(project.database, accounts=machine["accounts"]) as store:
-                answers = [answer for _, answer in store.freeze_brief(lease, request)]
-            stopped_first = fence(old_orca, accounts, old)
-            if not stopped_first:
-                cancel_replacement(project.database, request, machine["accounts"])
-                raise
-            session, base = launch(answers=answers, fenced=lambda: old.host == seat.host)
-    except (OrcaError, OSError):
-        if automatic and saved_intent(accounts, request) is None:
+        session, base = launch(answers=answers, fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
+        stopped_first = False
+    except AccountHeld as error:
+        if account_key(seat) != account_key(old) or not seat_full(error):
+            raise
+        with open_project(project.database, accounts=machine["accounts"]) as store:
+            answers = [answer for _, answer in store.freeze_brief(lease, request)]
+        stopped_first = fence(old_orca, accounts, old)
+        if not stopped_first:
             cancel_replacement(project.database, request, machine["accounts"])
-        raise
+            raise
+        session, base = launch(answers=answers, fenced=lambda: old.host == seat.host)
     with open_project(project.database, accounts=machine["accounts"]) as store:
         store.bind_launch(request, session.dispatch)
         transferred = store.restart_session(lease, session, managed=session.route.startswith(MANAGED_LEASE_ROUTES),

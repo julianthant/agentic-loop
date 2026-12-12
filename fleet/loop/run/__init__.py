@@ -146,7 +146,7 @@ class Loop:
                 self.log(f"fleet loop: {project.repository}: {error}")
             for key, work in observations(project, (row for row in project_leases.get(project.repository, ())
                                                          if row.stage != WAKING_STAGE), self.orcas,
-                                          self._down(), self.accounts, self.clock):
+                                          self._down(), self.accounts, self.clock, self.jobs):
                 self.jobs.submit(key, work)
         self.jobs.submit(("seats",), partial(reconcile, self.orcas, self.accounts, self.machine["accounts"], self._down()))
         self._live = tuple(lease for leases in project_leases.values() for lease in leases)

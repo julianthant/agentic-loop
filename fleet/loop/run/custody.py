@@ -189,6 +189,15 @@ def note_worker_refusal(accounts, request, issued, **proof):
     return accounts.retire_start(request, issued, worker_start_key(issued), time(), **proof)
 
 
+def verify_replacement(database, dispatch, accounts, request, issued, *, fresh):
+    with open_project(database) as store:
+        if store.replacement_request(dispatch) == request:
+            return
+    if fresh:
+        note_worker_refusal(accounts, request, issued)
+    raise OrcaError("replacement lost question custody before launch")
+
+
 def replacement_lock(database, issue, role, *, blocking=True):
     return host_lock(f"replacement-{retry_id(f'{Path(database).resolve()}:{issue}:{role}')}", blocking=blocking)
 
@@ -213,12 +222,10 @@ def uncertain_replacements(store, accounts, leases):
         except AccountsStoreError:
             reason = "replacement accounts lookup failed"
         else:
-            if not intent and issued != request:
+            if not intent:
                 continue
             host = intent.get("host") or host
-            if not intent:
-                reason = "no start record for the current attempt"
-            elif intent.get("operation"):
+            if intent.get("operation"):
                 reason = "goal-first terminal and pane exit unconfirmed"
             else:
                 reason = "replacement dispatch exit unconfirmed"
@@ -236,8 +243,7 @@ def recover_replacement(orca, accounts, database, lease, *, orcas=None):
         key = worker_start_key(issued)
         intent = accounts.check_state(key)["result"]
         if intent is None:
-            if issued != request:
-                store.cancel_replacement(request)
+            store.cancel_replacement(request)
             return
         if intent.get("prepare_base") is True:
             if intent.get("operation"):

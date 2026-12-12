@@ -42,7 +42,7 @@ HUNG_PROMPT = ("The loop interrupted your last tool call after its declared dead
                "timeout, or run a long command through fleet watch -- <command> and end your turn.")
 
 
-def observations(project, leases, orcas, down, accounts, clock):
+def observations(project, leases, orcas, down, accounts, clock, jobs):
     for lease in leases:
         if lease.role == "coder" and lease.exited:
             yield (("exited lease", project.repository, lease.issue, lease.session.dispatch),
@@ -50,7 +50,7 @@ def observations(project, leases, orcas, down, accounts, clock):
         host = lease.session.host
         if host in orcas and host not in down:
             yield (("harness", project.repository, lease.issue, lease.role, lease.session.dispatch),
-                   partial(observe, orcas[host], project, lease, accounts, clock))
+                   partial(observe, orcas[host], project, lease, accounts, clock, jobs=jobs))
 
 
 def settle_exited(project, lease):
@@ -62,8 +62,9 @@ def settle_exited(project, lease):
                                log=("ended", "exited after its round was handed off"))
 
 
-def observe(orca, project, lease, accounts, clock):
-    if lease.role == "coder":
+def observe(orca, project, lease, accounts, clock, *, jobs=None):
+    key = (project.repository, "restart", lease.issue, lease.role, lease.restarts + 1)
+    if lease.role == "coder" and (jobs is None or jobs.state(key) != "running"):
         recover_idle_replacement(orca, accounts, project.database, lease)
     try:
         result = orca.worker_state(lease.session.dispatch, terminal=lease.session.terminal)

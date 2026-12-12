@@ -12,7 +12,7 @@ from fleet.loop.run.outcomes import settle_closes
 from fleet.loop.run.release import release
 from fleet.orca import OrcaError
 from fleet.store import forget_coder_sessions, open_project, session_issues
-from fleet.store.questions import release_fence
+from fleet.store.releases import release_fence
 
 
 def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pending, log, *, accounts, rounds,

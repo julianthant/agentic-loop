@@ -31,7 +31,7 @@ from fleet.store import StoreError, lease_activity, open_project
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.authors import reviewer_exclusions
 from fleet.store.parked import WAKING_STAGE
-from fleet.store.questions import release_fence
+from fleet.store.releases import release_fence
 
 INTERVAL = 60
 POLL = 1

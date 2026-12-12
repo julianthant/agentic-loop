@@ -381,6 +381,8 @@ class QuestionLeases(Releases):
                JOIN question_receipts AS receipt ON receipt.id = questions.id
                WHERE questions.id = ? AND questions.answer IS NULL""", (question,)).fetchone()
         return None if row is None else tuple(row)
+
+
 def _alive(pid):
     try:
         kill(pid, 0)
@@ -389,17 +391,3 @@ def _alive(pid):
     except PermissionError:
         pass
     return True
-
-
-@contextmanager
-def release_fence(database, lease, reason):
-    from . import open_project
-
-    with open_project(database) as store:
-        admitted = store.fence_release(lease, reason)
-    try:
-        yield admitted
-    finally:
-        if admitted:
-            with open_project(database) as store:
-                store.unfence_release(lease)

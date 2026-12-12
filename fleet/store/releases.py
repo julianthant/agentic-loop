@@ -1,4 +1,5 @@
 import json
+from contextlib import contextmanager
 
 RELEASES_SCHEMA = (
     "DROP TABLE IF EXISTS question_holds",
@@ -212,3 +213,17 @@ class Releases(Holds):
             "WHERE repository = ? AND issue = ? AND head_sha = ? AND state IN ('ci_green', 'reviewing')",
             ("fix" if fix else "push", stored.findings if fix else None, self._clock(), repo, issue, sha),
         ).rowcount == 1
+
+
+@contextmanager
+def release_fence(database, lease, reason):
+    from . import open_project
+
+    with open_project(database) as store:
+        admitted = store.fence_release(lease, reason)
+    try:
+        yield admitted
+    finally:
+        if admitted:
+            with open_project(database) as store:
+                store.unfence_release(lease)

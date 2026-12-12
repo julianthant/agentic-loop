@@ -127,7 +127,8 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             repeated = previous and pushed and previous.head_sha == pushed
             reuse = repeated and same_head and same_head[0] == previous and previous.source != "landing"
             gate = bool(previous and previous.source == "gate" and repeated)
-            metadata = previous and previous.source == "landing" and "metadata_revision" in json.loads(previous.failure or "{}")
+            metadata = (previous and previous.source == "landing"
+                        and "metadata_revision" in json.loads(previous.failure or "{}"))
             if metadata and pushed and not repeated and recheck != previous.failure:
                 raise RoundConflict("Confirm this round with fleet done --prepare-metadata before pushing.")
             if repeated and not gate:
@@ -145,6 +146,8 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                 next_state = same_head[1]
             elif gate:
                 next_state = "landing"
+                if "prepared_revision" in json.loads(previous.failure or "{}"):
+                    recheck = previous.failure
             self._connection.execute(
                 "INSERT OR REPLACE INTO tickets (repository, issue, state, head_sha, branch, worktree, ci_rounds, tier, "
                 "updated_at, host, dispatch, terminal, blocked, fix_rounds, coder_route, reviewed_sha, landing_base, "
@@ -153,7 +156,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                  previous.ci_rounds if same_tier else 0, owner["tier"], self._clock(), owner["host"], dispatch,
                  terminal, blocked, previous.fix_rounds if same_tier else 0, previous.coder_route if reuse else owner["route"],
                  previous.reviewed_sha if landing else None, previous.landing_base if landing and (gate or not repeated) else None,
-                 None if gate else recheck if repeated or metadata else None,
+                 recheck if repeated or metadata else None,
                  previous.resume_rounds if same_tier and blocked else 0,
                  previous.landing_write if previous else None, f"{GATE_DONE} {self._clock()}" if gate else None),
             )

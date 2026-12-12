@@ -66,21 +66,18 @@ def written_at(saved, pull):
 def edit_run(run, number, head, edited):
     return (run.get("event") in EVENTS and run.get("head_sha") == head
             and any(item.get("number") == number for item in run.get("pull_requests") or [])
-            and timestamp(run.get("created_at")) >= edited)
+            and (edited is None or timestamp(run.get("created_at")) >= edited))
 
 
 def gate(loop, state, pull, runs, checks, name):
-    edited = written_at(state.landing_write, pull)
-    if not edited:
+    corrected = correction(state)
+    edited = None if corrected else written_at(state.landing_write, pull)
+    if not corrected and not edited:
         return "the PR metadata changed after Fleet recorded it"
     rows = {run_id(row): row["bucket"] for row in checks if row["name"] == name}
-    failure = json.loads(state.failure) if state.failure else {}
-    corrected_head = failure.get("proposed_revision") and failure["head"] == state.head_sha
     waiting = False
     for run in sorted(runs, key=lambda run: (timestamp(run.get("created_at")), run["id"]), reverse=True):
         if not edit_run(run, pull["number"], state.head_sha, edited):
-            continue
-        if corrected_head and (timestamp(run.get("created_at")) == edited or run["id"] == failure.get("metadata_run")):
             continue
         if bucket := rows.get(run["id"]):
             if bucket == "pass":
@@ -104,24 +101,42 @@ def gate(loop, state, pull, runs, checks, name):
                 return run
             return "PR metadata ended unsuccessfully on the landing head after the PR edit"
         waiting |= not jobs
-    if not waiting and loop.clock() - max(edited, state.updated_at) >= EDIT_RUN_DEADLINE_SECONDS:
+    if not waiting and loop.clock() - max(edited or 0, state.updated_at) >= EDIT_RUN_DEADLINE_SECONDS:
         return MISSING_EDIT_RUN
     return ""
 
 
+def correction(state):
+    failure = json.loads(state.failure or "{}")
+    return failure if failure.get("prepared_revision") else {}
+
+
 def correction_matches(state, pull, observed, desired):
-    failure = json.loads(state.failure) if state.failure else {}
-    proposed = failure.get("proposed_revision")
-    if not proposed:
-        return True
-    if (not pull or pull["number"] not in failure["pulls"] or pull["baseRefName"] != failure["base"]
-            or pull["headRefOid"] != observed or revision(*desired) != proposed):
+    saved = correction(state)
+    return not saved or (pull and pull["number"] in saved["pulls"] and pull["baseRefName"] == saved["base"]
+                         and pull["headRefOid"] == observed and pull["headRefName"] == state.branch
+                         and (observed == state.head_sha or (observed == state.reviewed_sha
+                              and state.head_sha != saved.get("empty_head")))
+                         and (pull["title"], pull["body"]) == desired and revision(*desired) == saved["prepared_revision"])
+
+
+def check_correction(store, state, git):
+    saved = correction(state)
+    if not saved:
         return False
-    live = revision(pull["title"], pull["body"])
-    if live == proposed:
-        return observed in (state.reviewed_sha, state.head_sha)
-    return (observed == failure["head"] and live == failure["metadata_revision"]
-            and recorded(state.landing_write, pull).get("revision") != proposed)
+    head, parent = state.head_sha, saved["head"]
+    if (git.worktree_head() != head or git.checked("show", "-s", "--format=%P", head) != parent
+            or git.checked("rev-parse", f"{head}^{{tree}}") != git.checked("rev-parse", f"{parent}^{{tree}}")):
+        store.settle_landing(state, "ci_pending")
+    else:
+        store.settle_landing(state, "landing", failure=json.dumps(saved | {"empty_head": head}))
+    return True
+
+
+def carried_run(state):
+    saved = correction(state)
+    if saved.get("empty_head") == state.head_sha:
+        return saved.get("green_run")
 
 
 def failure_details(tracking, state, run, name):

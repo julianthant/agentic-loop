@@ -3,7 +3,7 @@ import json
 from fleet.github.client import GitHubError
 from fleet.github.landing import LandingPulls
 from fleet.loop.escalation import timestamp
-from fleet.loop.run.metadata import parse_body, receipt, revision, revision_at
+from fleet.loop.run.metadata import parse_body, receipt, revision
 
 from .state import APIError
 
@@ -26,15 +26,15 @@ def prepare_metadata(store, repo, number, body, owner):
         if not failure.get("metadata_revision") or failure["head"] != current.head_sha:
             raise APIError(409, "Expected a failed metadata check on this head.")
     desired = parse_body(number, body["prepare_metadata"])
-    if not desired or revision(*desired) == failure["metadata_revision"]:
+    proposed = revision(*desired) if desired else None
+    if not proposed or proposed == failure["metadata_revision"]:
         raise APIError(409, "Correct pr-body.md before preparing metadata.")
-    proposed = revision(*desired)
     pulls = LandingPulls(repo, current.branch, failure["base"])
     try:
         pull = current_pull(pulls, failure, current.head_sha)
         live = revision(pull["title"], pull["body"])
-        if live == proposed:
-            at = revision_at(pull)
+        if live == proposed == failure.get("prepared_revision"):
+            return
         elif live == failure["metadata_revision"] and not failure.get("prepared_revision"):
             if pull["body"] == desired[1]:
                 raise APIError(409, "Correct the body in pr-body.md before preparing metadata.")
@@ -56,6 +56,8 @@ def prepare_metadata(store, repo, number, body, owner):
 def confirmed_metadata(current, body):
     failure = json.loads(current.failure)
     proposed = failure.get("prepared_revision")
+    if current.branch != body["branch"] or current.worktree != body["worktree"] or failure["head"] != current.head_sha:
+        raise APIError(409, "The metadata round changed before handback.")
     if not proposed or proposed != body.get("pr_revision"):
         raise APIError(409, "Run fleet done --prepare-metadata with the corrected pr-body.md before pushing.")
     pulls = LandingPulls(current.repository, current.branch, failure["base"])

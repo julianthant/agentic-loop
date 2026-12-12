@@ -298,3 +298,66 @@ class LoadedRouteLaunchTest(unittest.TestCase):
                                 if argv[2] == "worker-start"]
         self.assertEqual(first, replay)
         self.assertNotEqual(first, fresh)
+
+    def test_disconnected_launch_with_a_surviving_pane_keeps_its_request(self):
+        self.replay_launch(rows=[{"recordedPaneKey": "pane", "handle": "moved"}])
+
+    def test_stale_launch_without_a_receipt_keeps_the_request(self):
+        self.replay_launch(stale="launch")
+
+    def test_missing_pane_keeps_the_request_on_stale_rename(self):
+        self.replay_launch(pane=None, stale="rename")
+
+    def test_missing_pane_keeps_the_request_on_stale_show(self):
+        self.replay_launch(pane=None, stale="show")
+
+    def test_uncovered_host_keeps_the_disconnected_launch(self):
+        self.replay_launch(hosts=["other"])
+
+    def test_confirmed_absence_replaces_the_disconnected_launch_once(self):
+        self.replay_launch(replace=True)
+
+    def replay_launch(self, *, rows=(), hosts=("local",), pane="pane", stale=None, replace=False):
+        machine = self.machine()
+        workers, operations = {}, []
+
+        def runner(argv, timeout):
+            command = tuple(argv[1:3])
+            if command == ("agent", "launch"):
+                operation = argv[argv.index("--retry-launch") + 1]
+                operations.append(operation)
+                if len(operations) == 2 and stale == "launch":
+                    return fail("terminal_handle_stale")
+                handle = workers.setdefault(operation, f"worker-{len(workers)}")
+                return _ok({"outcome": {"kind": "terminal", "handle": handle, "paneKey": pane,
+                                        "executionHostId": "local"},
+                            "accountId": "acct", "prompt": {"outcome": "handed-to-terminal"}})
+            if command == ("account", "list"):
+                return _ok({"codex": {"activeAccountId": "acct"}})
+            if command == ("account", "select"):
+                return _ok({})
+            if command == ("terminal", "list"):
+                return _ok({"hostScope": {"hostIds": hosts}, "terminals": rows})
+            if command in (("terminal", "show"), ("terminal", "rename")):
+                if len(operations) == 2 and stale == argv[2]:
+                    return fail("terminal_handle_stale")
+                return _ok({"terminal": {"connected": len(operations) != 2}})
+            raise AssertionError(argv)
+
+        def start():
+            return launch_worker(Orca(runner), self.accounts, machine, Seat("mac", "acct", ROUTE, "normal"),
+                                 run="run_fleet", worktree="/w", brief=self.brief, title="coder", request="same")
+
+        first = start()
+        if replace:
+            second = start()
+            self.assertNotEqual(first.terminal, second.terminal)
+            self.assertEqual(start(), second)
+            self.assertEqual(len(workers), 2)
+            self.assertEqual(operations[2], operations[3])
+        else:
+            with self.assertRaises(OrcaError):
+                start()
+            self.assertEqual(start(), first)
+            self.assertEqual(len(workers), 1)
+        self.assertEqual(operations[0], operations[1])

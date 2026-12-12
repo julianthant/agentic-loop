@@ -288,8 +288,10 @@ class ParkedRoundsTest(RoundCase):
         self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(self.clock.now, ())},
                                   now=self.clock.now)
         self.runs(run())
-        for _ in range(4):
-            self.check()
+        states = [row["state"] for _ in range(4) for row in self.check()["actions"] if row["kind"] == "ci_retry"]
+        self.assertIn("starting", states)
+        self.assertNotIn("started", states)
+        self.assertTrue(any(state.startswith("started cold after ") for state in states))
         self.assertTrue(self.closed())
         self.assertEqual(len(self.starts()), 1)
         self.assertEqual(self.mails(), [])

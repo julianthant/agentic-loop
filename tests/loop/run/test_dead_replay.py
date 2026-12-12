@@ -64,3 +64,46 @@ class ReviewerReplayTest(ReviewCase):
         self.clock.now += 61
         self.check()
         self.assertIn(self.reviewer().session.terminal, orca.titles)
+
+
+class CoderRoundReplayTest(ReviewCase):
+    def test_fix_reports_success_only_after_a_live_coder_binds(self):
+        self.green()
+        self.assertTrue(self.verdict("FIX")["accepted"])
+        orca = self.orcas["mac"]
+        launch = orca.start_worker
+        requests, records = [], []
+        self.loop.log_actions = records.extend
+
+        def gone(**fields):
+            receipt = launch(**fields)
+            requests.append(fields["request"])
+            orca.close_terminal(receipt["terminal"])
+            orca.titles.pop(receipt["terminal"], None)
+            if len(requests) == 1:
+                raise OrcaError("reply lost")
+            raise OrcaError("terminal rename failed", "terminal_handle_stale")
+
+        def states():
+            return [row["state"] for row in records if row["kind"] == "fix_round"]
+
+        with patch.object(orca, "start_worker", side_effect=gone):
+            for _ in range(4):
+                self.check()
+            self.clock.now += 61
+            self.check()
+            self.check()
+        original, replay, retry = requests
+        self.assertEqual(original, replay)
+        self.assertNotEqual(replay, retry)
+        self.assertIn("starting", states())
+        self.assertFalse(any(state.startswith("started") for state in states()))
+        self.assertTrue(any(state.startswith("failed") and "terminal rename failed" in state for state in states()))
+        self.assertEqual(self.leases(), [])
+
+        self.clock.now += 121
+        self.check()
+        [lease] = self.leases()
+        self.assertIn(lease.session.terminal, orca.titles)
+        self.check()
+        self.assertEqual(states().count("started"), 1)

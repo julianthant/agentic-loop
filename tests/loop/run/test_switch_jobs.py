@@ -1,13 +1,14 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest.mock import patch
 
 from fleet.loop.run import actions
 from fleet.loop.run.custody import note_worker_refusal, recover_idle_replacement, replacement_lock
-from fleet.orca.adapter import OrcaError, retry_id
-from fleet.tracking.api import Tracking
+from fleet.orca.adapter import Orca, OrcaError, retry_id
 from fleet.store import open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
+from fleet.tracking.api import Tracking
 
 from .support import MACHINE, REPO, ROUTE, LoopCase, row
 
@@ -91,6 +92,16 @@ class RemoteReplacementTest(SwitchCase):
 
 
 class SwitchJobsTest(SwitchCase):
+    def test_a_missing_start_record_stays_uncertain_after_the_predecessor_exits(self):
+        with open_project(self.project.database) as store:
+            store.reserve_replacement(1, "coder", "fleet:prior-handoff")
+        self.orca.harness["ctx_old_1"] = {"worker": {"state": "stopped"}}
+        self.check()
+        self.assert_uncertain("mac", "no start record")
+        self.assertEqual(self.orca.workers, [])
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.replacement_request("ctx_old_1"), "fleet:prior-handoff")
+
     def uncertain_goal_first(self, *, accepted):
         start = self.orca.start_worker
 
@@ -132,10 +143,15 @@ class SwitchJobsTest(SwitchCase):
         def launch(**fields):
             return start(**fields) | {"pane": "pane-1", "execution_host": "local"}
 
+        def listing(argv, timeout):
+            self.assertEqual(argv[1:3], ["terminal", "list"])
+            self.assertIn(f"path:{self.dir}", argv)
+            result = {"hostScope": {"hostIds": hosts}, "terminals": rows}
+            return 0, json.dumps({"ok": True, "result": result})
+
         def inspect(*args, **kwargs):
-            if args[:2] == ("terminal", "list"):
-                self.assertIn(f"path:{self.dir}", args)
-                return {"hostScope": {"hostIds": hosts}, "terminals": rows}
+            if args[0] in ("terminal", "agent"):
+                return Orca(listing).call(*args, **kwargs)
             return call(*args, **kwargs)
 
         with patch.object(self.orca, "start_worker", launch):

@@ -1,13 +1,16 @@
+import os
 from dataclasses import replace
 from unittest.mock import patch
 
+from fleet.cli import main
 from fleet.loop.decide import Action
 from fleet.loop.run import actions
 from fleet.loop.run.custody import reconcile
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.restart import restart
-from fleet.orca.worker_environment import lease_environment, publish_environment
+from fleet.orca.worker_environment import lease_environment, publish_environment, write_environment
 from fleet.store import open_project, seats
+from fleet.store.accounts import AccountsStore
 
 from .support import MACHINE, REPO, ROUTE, LoopCase, row
 from .test_custody import EXITED, LIVE
@@ -115,3 +118,56 @@ class LaunchOwnershipTest(LoopCase):
             reconcile(self.orcas, self.accounts, MACHINE["accounts"])
             self.assertEqual(self.orca.workers[0]["state"], "ready")
             self.assertIsNotNone(self.accounts.read_worker_environment(session.terminal))
+
+    def test_parked_successor_retains_its_terminal_and_environment(self):
+        session = self.launch()
+        self.orca.harness[session.dispatch] = LIVE
+        with open_project(self.db) as store:
+            self.assertTrue(store.restart_session(self.owner, session, request="replace"))
+            store.complete_round(REPO, 1, dispatch=session.dispatch, terminal=session.terminal,
+                                 branch="task/1", worktree="/w", pushed="1" * 40)
+        reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+        self.assertEqual(self.orca.workers[0]["state"], "ready")
+        self.assertIsNotNone(self.accounts.read_worker_environment(session.terminal))
+
+    def test_failed_stop_retries_without_deleting_a_new_binding(self):
+        session = self.launch()
+        self.revoke(self.owner.session)
+        self.orca.harness[session.dispatch] = LIVE
+        self.orca.fail_next("stop_worker", code="runtime_timeout")
+        reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+        self.assertIsNone(self.accounts.read_worker_environment(session.terminal))
+        self.assertNotIn(session.dispatch, self.accounts.reservations(seats.exits))
+        publish_environment(self.orca, self.accounts, replace(session, dispatch="ctx_other"), self.values)
+        reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+        self.assertEqual(self.orca.workers[0]["state"], "stopped")
+        self.assertEqual(self.accounts.read_worker_environment(session.terminal)["values"]["FLEET_DISPATCH_ID"],
+                         "ctx_other")
+
+    def test_paired_withdrawal_retries_after_exit_and_compares_the_dispatch_on_the_host(self):
+        remote = AccountsStore(self.dir / "remote.sqlite3")
+        self.values = lease_environment(REPO, 1, "coder", self.db, remote_worktree="/w")
+        with patch.object(self.orca, "bind_worker_environment") as bind:
+            session = self.launch()
+        terminal, values = bind.call_args.args
+        self.revoke(self.owner.session)
+        self.orca.harness[session.dispatch] = EXITED
+        configured = MACHINE["accounts"] | {"local_host": "elsewhere"}
+        self.orca.terminal_replies.append((1, "unavailable"))
+        reconcile(self.orcas, self.accounts, configured)
+        self.assertIn(session.dispatch, self.accounts.reservations(seats.exits))
+
+        def run(argv, timeout):
+            self.assertEqual(argv, ["fleet", "lease", "unbind", terminal, session.dispatch])
+            return main(argv[1:]), ""
+
+        with (patch.dict(os.environ, {}, clear=True), patch("fleet.cli.lease.local_store", return_value=remote),
+              patch.object(self.orca, "terminal_output", side_effect=run) as command):
+            write_environment(remote, terminal, values)
+            reconcile(self.orcas, self.accounts, configured)
+            self.assertIsNone(remote.read_worker_environment(terminal))
+            write_environment(remote, terminal, values | {"FLEET_DISPATCH_ID": "ctx_other"})
+            self.assertEqual(main(["lease", "unbind", terminal, session.dispatch]), 0)
+            self.assertIsNotNone(remote.read_worker_environment(terminal))
+            reconcile(self.orcas, self.accounts, configured)
+            command.assert_called_once()

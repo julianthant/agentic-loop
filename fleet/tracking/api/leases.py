@@ -279,18 +279,16 @@ def metadata_recheck(tracking, current, proposed=None):
                 return None
             if not proposed or proposed == recorded:
                 raise APIError(409, "Correct pr-body.md before handing back the same head. The PR must change.")
-            recheck = json.dumps(failure | {"proposed_revision": proposed})
-        else:
-            if timestamp(pull.get("lastEditedAt")) <= failed_at:
-                return None
-            recheck = json.dumps(failure | {"admitted": True, "at": failed_at})
+            return json.dumps(failure | {"proposed_revision": proposed})
+        if timestamp(pull.get("lastEditedAt")) <= failed_at:
+            return None
         if any(
                 row["bucket"] in ("fail", "cancel") and (row["name"], row["bucket"]) != (METADATA_CHECK, "fail")
                 for row in pulls.required_checks(pull)[1]):
             return None
     except GitHubError as error:
         raise APIError(503, "Pull request unavailable") from error
-    return recheck
+    return json.dumps(failure | {"admitted": True, "at": failed_at})
 
 
 def failed_jobs(tracking, repo, run_id, attempt):

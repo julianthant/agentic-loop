@@ -92,6 +92,12 @@ host = "mac"
 quiet_start = true
 ```
 
+From the project checkout or with `--project`, run `fleet custody take <resource> --operator --reason "Measure startup"`
+outside a worker session. No ticket or lease is needed. A busy resource queues the operator in arrival order and returns 75.
+Repeat the command until granted. There is no coder mail. Retries preserve the original reason and grant time.
+`GET /api/custody` shows `owner: "operator"`, a null issue and the reason. Use a reason safe to share.
+The budget leaves custody held. Run `fleet custody release <resource> --operator` to grant the next waiter.
+
 A coder runs `fleet custody take <resource>`. A free resource is granted at once.
 Otherwise the coder joins the queue in arrival order, the command prints the holder
 and the position and exits 75, and the coder ends its turn. The loop sends a queued

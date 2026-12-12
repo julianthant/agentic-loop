@@ -7,7 +7,6 @@ BUSY_SECONDS = 30
 
 def connect(path, *, read_only=False):
     if read_only:
-        # Read-only connections inherit the journal mode and must never create a database.
         return sqlite3.connect(Path(path).absolute().as_uri() + "?mode=ro", uri=True, timeout=BUSY_SECONDS)
     connection = sqlite3.connect(path, timeout=BUSY_SECONDS)
     try:
@@ -19,7 +18,6 @@ def connect(path, *, read_only=False):
                     raise sqlite3.OperationalError("Could not enable WAL")
                 break
             except sqlite3.OperationalError as error:
-                # Concurrent first opens can bypass the busy handler on lock upgrade.
                 if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY or monotonic() >= deadline:
                     raise
                 sleep(0.01)

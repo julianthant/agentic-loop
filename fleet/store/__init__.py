@@ -167,15 +167,28 @@ def served_seats(databases, configured):
         if not Path(database).is_file():
             raise StoreError("a served project's lease database is unavailable")
         try:
-            with open_project(database, accounts=configured) as store:
-                leases = store.list_leases()
-            origins, moved = displaced(database)
+            leases, origins, moved = _seat_snapshot(database, configured)
         except (StoreError, sqlite3.Error) as error:
             raise StoreError("a served project's lease database is unreadable") from error
         yield database, leases, origins, moved
 
 
-# A user_version alone cannot identify newer tables and triggers added within a version.
+def _seat_snapshot(database, configured):
+    with closing(connect(database, read_only=True)) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute("BEGIN")
+        if (connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+                and connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"):
+            try:
+                project = ProjectStore(connection, time, accounts=configured)
+                return project.list_leases(), *displaced(connection)
+            except sqlite3.OperationalError as error:
+                if not str(error).startswith(("no such table:", "no such column:")):
+                    raise
+    with open_project(database, accounts=configured) as project:
+        return project.list_leases(), *displaced(project._connection)
+
+
 _initialized = {}
 
 
@@ -194,7 +207,6 @@ def _ready(connection, identity):
         return False
     if connection.execute("PRAGMA schema_version").fetchone()[0] != _initialized[identity]:
         return False
-    # Legacy accounts can become confirmable after a machine configuration change.
     return connection.execute(
         """SELECT 1 FROM leases WHERE role = 'coder' AND account != ''
            AND issue NOT IN (SELECT issue FROM confirmed_coder_routes) LIMIT 1"""

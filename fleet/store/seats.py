@@ -154,11 +154,12 @@ def served(connection):
     return [row[0] for row in connection.execute("SELECT database FROM served_projects ORDER BY database")]
 
 
-def displaced(database):
-    with closing(connect(database, read_only=True)) as project:
-        origins = dict(project.execute("SELECT dispatch, account || char(0) || route FROM lease_seat_origins"))
-        moved = project.execute("SELECT dispatch, terminal, host, account, route FROM displaced_seats").fetchall()
-    return {dispatch: tuple(value.split("\0")) for dispatch, value in origins.items()}, moved
+def displaced(project):
+    origins = project.execute(
+        "SELECT dispatch, account, route FROM lease_seat_origins WHERE dispatch IN (SELECT dispatch FROM leases)"
+    )
+    moved = project.execute("SELECT dispatch, terminal, host, account, route FROM displaced_seats").fetchall()
+    return {dispatch: (account, route) for dispatch, account, route in origins}, moved
 
 
 def prior_matches(database, candidates):

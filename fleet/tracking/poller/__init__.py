@@ -99,6 +99,7 @@ class ProjectPoll:
         self.commit_shas = OrderedDict()
         self.artifact_samples = OrderedDict()
         self.commit_samples = OrderedDict()
+        self.issue_observation = object()
         self.card_revision = 0
         self.card_requests = {}
         self.details = IssueDetails(project, transport, quota)
@@ -112,11 +113,12 @@ class ProjectPoll:
     def snapshot(self, now, number=None):
         with self.state_lock:
             samples = self.samples.copy()
+            observation = self.issue_observation
             pending = self.card_requests.get(number, 0)
         sources = {name: sample.snapshot(now) for name, sample in samples.items()}
         if number is None:
             return sources
-        return sources, pending
+        return sources, observation, pending
 
     def publish(self, **samples):
         with self.state_lock:
@@ -327,6 +329,8 @@ class Poller:
                 at = detail_sample.last_good_at if error else issues.last_good_at
                 detail_sample = Sample(data, at, error or issues.error)
             with project.state_lock:
+                if not issues.error:
+                    project.issue_observation = object()
                 project.samples.update(issues=issues, issue_details=detail_sample)
                 for number, revision in requested.items():
                     if (project.card_requests.get(number) == revision

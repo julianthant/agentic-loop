@@ -24,7 +24,7 @@ class FakePoller:
         return self.requested_revision
 
     def issue_snapshot(self, repository, number):
-        return self.snapshot(repository), 0
+        return self.snapshot(repository), self.seen_revision, 0
 
     def snapshot(self, repository):
         issue = {"number": 7, "body": repository, "type": {"name": "Task"}}

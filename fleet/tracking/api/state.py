@@ -130,7 +130,7 @@ class Tracking:
 
     def issue(self, repo, number, *, comments=True, fresh=False):
         self.project(repo)
-        sources, pending = self.poller.issue_snapshot(repo, number)
+        sources, observation, pending = self.poller.issue_snapshot(repo, number)
         sample = sources["issues"]
         row = (sample["data"] or {}).get(number)
         details = (sources["issue_details"]["data"] or {}).get(number)
@@ -143,13 +143,13 @@ class Tracking:
                     return None
                 return (*issue, self.poller.comments(repo, number) if comments else None)
 
-            sample = flights.read((repo, number, comments, pending), fetch, fresh=fresh)
+            sample = flights.read((repo, number, comments, observation, pending), fetch, fresh=fresh)
             if sample["data"] is None:
                 raise APIError(404, "Unknown issue")
             row, details, discussion = sample["data"]
         elif comments:
             discussion = flights.read(
-                (repo, number, "comments"), lambda: self.poller.comments(repo, number), fresh=False
+                (repo, number, "comments", observation), lambda: self.poller.comments(repo, number), fresh=False
             )["data"]
         leases = [lease for lease in self.leases(repo) if lease["issue"] == number]
         data = self.issue_row(repo, number, row, details, leases, sources["pulls"]["data"] or {},

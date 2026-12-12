@@ -50,7 +50,7 @@ class StoreContentionTest(unittest.TestCase):
             AccountsStore(accounts).read_worker_environment("pane")
             DecisionsStore(accounts).list_decisions()
 
-        self.assertEqual(opened, [("wal", 30000)] * 10)
+        self.assertEqual(opened, [("wal", 4000)] * 10)
 
     def test_many_simultaneous_first_opens_preserve_every_handoff(self):
         writers = 24

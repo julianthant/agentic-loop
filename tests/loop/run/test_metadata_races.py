@@ -111,3 +111,45 @@ class MetadataRaceTest(CorrectionCase):
             self.assertEqual(first.result(), {"prepared": True})
             self.assertEqual(second.result(), {"prepared": True})
         self.assertEqual(len(self.patches()), 1)
+
+    def change_during_logs(self, change):
+        self.approve()
+        head = self.remote_sha()
+        self.runs(landing(head, number=101), landing(head, path=".github/workflows/pr.yml"))
+        self.required = [check()]
+        reads = []
+
+        def errors(repo, sha, cursor):
+            reads.append(sha)
+            change(head)
+            return {"jobs": [{"run_id": 102, "name": "PR metadata", "errors": ["old failure"]}]}
+
+        self.tracking.ci_errors = errors
+        self.check()
+        self.assertEqual(reads, [head])
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds, self.coders()), ("landing", 0, []))
+        return head
+
+    def test_metadata_pass_during_log_fetch_does_not_spend_a_retry(self):
+        def passed(head):
+            self.required = [check(bucket="pass", run=103)]
+            self.runs(landing(head, number=101), landing(head, number=103, path=".github/workflows/pr.yml"))
+
+        head = self.change_during_logs(passed)
+        self.check()
+        self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
+
+    def test_mixed_required_failure_during_log_fetch_routes_to_ordinary_recovery(self):
+        self.change_during_logs(lambda head: self.required.append(check("checks")))
+        self.polls(4)
+        [coder] = self.coders()
+        self.assertIn("Required checks failed", coder["brief"])
+        self.assertNotIn("--prepare-metadata", coder["brief"])
+
+    def test_pending_task_rerun_during_log_fetch_defers_metadata_recovery(self):
+        def rerun(head):
+            self.runs(landing(head, number=101, run_attempt=2, status="queued", conclusion=None),
+                      landing(head, path=".github/workflows/pr.yml"))
+
+        self.change_during_logs(rerun)
+        self.assert_waiting("landing", rounds=0)

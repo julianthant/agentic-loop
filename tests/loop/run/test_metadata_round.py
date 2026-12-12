@@ -104,3 +104,32 @@ class MetadataRoundTest(MetadataCase):
         self.polls(4)
         self.assertIn("changed", self.ticket().blocked)
         self.assertEqual((self.patches(), self.merges(), self.ticket().ci_rounds), ([], [], 1))
+
+    def test_red_metadata_waits_for_task_ci_and_routes_a_mixed_failure_normally(self):
+        self.approve()
+        head = self.remote_sha()
+        metadata_run = landing(head, FAILED_AT, path=".github/workflows/pr.yml", conclusion="failure")
+        self.required = [check()]
+        self.tracking.jobs = lambda repo, run_id: [
+            {"name": "PR metadata" if run_id == 102 else "checks", "conclusion": "failure", "status": "completed"}]
+        self.runs(metadata_run)
+        self.assert_waiting("landing", rounds=0)
+        self.runs(metadata_run, landing(head, number=101, status="in_progress", conclusion=None))
+        self.assert_waiting("landing", rounds=0)
+        self.runs(metadata_run, landing(head, number=101, conclusion="failure"))
+        self.polls(4)
+        [coder] = self.coders()
+        self.assertIn("Landing CI failed", coder["brief"])
+        self.assertNotIn("do not commit or push", coder["brief"])
+        self.assertEqual(self.ticket().ci_rounds, 1)
+
+    def test_red_metadata_waits_for_other_required_checks(self):
+        self.approve()
+        self.runs(landing(self.remote_sha(), FAILED_AT))
+        self.required = [check(), check("checks", bucket="pending")]
+        self.assert_waiting("landing", rounds=0)
+        self.required = [check(), check("checks")]
+        self.polls(4)
+        [coder] = self.coders()
+        self.assertIn("Required checks failed", coder["brief"])
+        self.assertNotIn("do not commit or push", coder["brief"])

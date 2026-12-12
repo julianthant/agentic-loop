@@ -290,8 +290,11 @@ class LaunchOwnershipTest(LaunchCase):
         reconcile(self.orcas, self.accounts, MACHINE["accounts"])
         self.assertEqual(self.orca.workers[0]["state"], "ready")
         self.assertIsNotNone(self.accounts.read_worker_environment(session.terminal))
+        self.assertIn("ownership", self.reported()["reason"])
+        self.loop.paused = False
         self.accounts.reservations(seats.serve, [self.db])
         self.assert_cleaned(session)
+        self.assertEqual(self.accounts.uncertain_launches(self.db), [])
 
     def test_cleanup_excludes_claims_during_stop_and_already_exited_withdrawal(self):
         session = self.launch()

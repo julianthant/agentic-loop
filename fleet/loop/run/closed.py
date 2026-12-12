@@ -4,6 +4,7 @@ from fleet.finish import finish_card, finish_card_changes, merged
 from fleet.finish.cleanup import clean_worktrees, worktree_leftovers
 from fleet.finish.owned import clean_owned
 from fleet.loop.decide import decide, release_reason
+from fleet.loop.issue import decision_issue, issue_state
 from fleet.loop.run import parking, rounds as coding_rounds
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.inputs import TrackingError, read_ticket
@@ -49,12 +50,11 @@ def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pe
 def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, accounts, check_store):
     repo = project.repository
     key = (repo, number)
-    row = tracking.issue(repo, number)
-    if row.get("state") != "closed":
+    if issue_state(tracking, repo, number) != "closed":
         pending.pop(key, None)
         return
     with advisor_lock(repo, number):
-        row = tracking.fresh_issue(repo, number)
+        row = decision_issue(tracking, repo, number)
         if row.get("state") != "closed":
             pending.pop(key, None)
             return

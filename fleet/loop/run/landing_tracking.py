@@ -1,6 +1,7 @@
 import re
 from threading import Lock
 
+from fleet.loop.issue import decision_issue
 from fleet.loop.run.inputs import TrackingError
 
 _FRESH = frozenset({"", "0", "False", "None"})
@@ -10,7 +11,7 @@ _READS = {}
 
 def fresh_issue(tracking, repo, issue):
     with _READS.setdefault(repo, Lock()):
-        return tracking.fresh_issue(repo, issue)
+        return decision_issue(tracking, repo, issue)
 
 
 def _retryable(error, no_base):

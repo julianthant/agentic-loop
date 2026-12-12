@@ -7,6 +7,7 @@ from pathlib import Path
 from fleet.accounts.pick import LEASE_DEAD_AGE, account_route, seat_blocker
 from fleet.config.machine import DEFAULT_PARK_MINUTES
 from fleet.loop.decide import held_or_nonwork
+from fleet.loop.issue import decision_issue
 from fleet.loop.run import gate_round, rounds
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import round_brief
@@ -164,7 +165,7 @@ def deliver(loop, project, parked):
                 return "wake cancelled: parking window elapsed"
             return finish_issued_wake(loop, store, parked, issued)
         state = store.ticket_round(repo, issue)
-        row = loop.tracking.fresh_issue(repo, issue)
+        row = decision_issue(loop.tracking, repo, issue)
         ticket, info = read_ticket(row, loop.machine["tiers"])
         if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or state.branch != info.branch:
             return
@@ -266,7 +267,7 @@ def revalidate_exhausted_gate(loop, project, state):
     if not is_gate_round(state) or attempts(state) < rounds.ROUND_LIMIT:
         return
     repo, issue = state.key
-    row = loop.tracking.fresh_issue(repo, issue)
+    row = decision_issue(loop.tracking, repo, issue)
     ticket, info = read_ticket(row, loop.machine["tiers"])
     if not ticket.open or held_or_nonwork(ticket) or ticket.open_blockers or info.branch != state.branch:
         return

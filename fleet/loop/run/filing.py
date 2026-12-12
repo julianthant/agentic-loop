@@ -9,6 +9,7 @@ from fleet.github.client import GitHub, GitHubError
 from fleet.github.tickets import (
     TicketFailed, TicketRefused, create_ticket, filed_issues, issue_receipt, parse, was_unlabelled,
 )
+from fleet.loop.issue import decision_issue
 from fleet.loop.run import filing_text as text
 from fleet.loop.run.inputs import TrackingError
 from fleet.store.run_breaker import cap_reason, charge_create, defer_filing, settle_admission
@@ -80,7 +81,7 @@ def _sync(loop, project):
         row = rows.get(issue)
         if row is None or _gone(row, stage):
             try:
-                row = loop.tracking.fresh_issue(repo, issue)
+                row = decision_issue(loop.tracking, repo, issue)
             except TrackingError:
                 continue
         if _gone(row, stage):

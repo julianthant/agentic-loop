@@ -4,6 +4,7 @@ from fleet.accounts.pick import pick_seat
 from fleet.config.machine import orca_account
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import trusted
+from fleet.loop.issue import decision_issue
 from fleet.loop.run import actions, rounds, settlement
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import reviewer_brief
@@ -77,7 +78,7 @@ def same_seat(loop, project, state, intent):
 def start_review(loop, project, seat, state, dead, occupant, *, recovering=False):
     repo, issue = state.key
     run = loop.run_id
-    ticket = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
+    ticket = read_ticket(decision_issue(loop.tracking, repo, issue), loop.machine["tiers"])
     with open_project(project.database) as store:
         attempt = store.review_attempt(issue)
         if not recovering and attempt and attempt.phase == "starting":
@@ -126,7 +127,7 @@ def start_review(loop, project, seat, state, dead, occupant, *, recovering=False
 def bind_review(loop, project, state, session, dead, request, run, *, recovering):
     repo, issue = state.key
     orca = loop.orcas[session.host]
-    ticket = read_ticket(loop.tracking.fresh_issue(repo, issue), loop.machine["tiers"])
+    ticket = read_ticket(decision_issue(loop.tracking, repo, issue), loop.machine["tiers"])
     with advisor_lock(repo, issue):
         with open_project(project.database, accounts=loop.machine["accounts"]) as store:
             fallback = session.route.split("/")[1] in author_models(state)
@@ -176,7 +177,7 @@ def retry_publication(loop, project, lease):
 
 
 def observed(loop, state):
-    comments = loop.tracking.fresh_issue(*state.key).get("comments") or []
+    comments = decision_issue(loop.tracking, *state.key).get("comments") or []
     return legacy_verdicts(trusted(comments), state.head_sha)
 
 
@@ -229,7 +230,7 @@ def reconcile_attempt(loop, project, issue, occupant):
                 and state.head_sha == attempt.sha and request == rounds.request_key(state, attempt.expected)
                 and (not attempt.expected or dead) and same_seat(loop, project, state, saved))
     if eligible:
-        fresh = loop.tracking.fresh_issue(project.repository, issue)
+        fresh = decision_issue(loop.tracking, project.repository, issue)
         ticket = read_ticket(fresh, loop.machine["tiers"])
         with open_project(project.database) as store:
             eligible = (not has_verdict(store, state, fresh) and reviewable(store, state, dead, *ticket)

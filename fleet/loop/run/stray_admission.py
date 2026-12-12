@@ -5,6 +5,7 @@ from fleet.github.client import GitHub
 from fleet.github.tickets import (
     TicketRefused, add_existing_ticket, check_branch, milestone_number, resume_existing_ticket, ticket_lines, ticket_refs,
 )
+from fleet.loop.issue import decision_issue
 from fleet.loop.run.filing import ORIGIN
 from fleet.loop.run.inputs import TrackingError
 from fleet.store.runs import bug_tickets
@@ -64,7 +65,7 @@ def _admit(loop, project, rows, day):
                     save_attempt(None)
                     continue
             _check_body(row, repo)
-            fresh = loop.tracking.fresh_issue(repo, number)
+            fresh = decision_issue(loop.tracking, repo, number)
             if fresh.get("state") != "open" or fresh.get("card"):
                 continue
             title, refs = _check_body(fresh, repo)

@@ -3,6 +3,7 @@ import shlex
 import sys
 from pathlib import Path
 
+from fleet.cli import track
 from fleet.cli.advise import release
 from fleet.cli.cleanup import leftovers, sample
 from fleet.cli.close_spawned import close_spawned
@@ -11,6 +12,7 @@ from fleet.cli.watch import FLEET
 from fleet.config.project import ConfigError, load_project
 from fleet.finish import finish_card, merged, remove_material
 from fleet.github.client import GitHub, GitHubError
+from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock, advisor_paths
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import retry_id
@@ -30,7 +32,7 @@ def run(args):
     where = {"repo": args.repo, "number": args.issue}
     orca = Orca(timeout=60)
     try:
-        issue = api("issues", **where)["data"]
+        issue = decision_issue(track, args.repo, args.issue)
         pull = issue.get("pull_request") or {}
         if not merged(pull):
             return fail(f"#{args.issue} has no merged pull request; nothing changed")
@@ -77,7 +79,7 @@ def remove_work(repo, number):
     root = Path(os.environ.get("FLEET_PROJECT") or ".")
     work_dir = load_project(root).get("work_dir") if (root / "fleet.toml").is_file() else None
     if work_dir:
-        title = api("issues", repo=repo, number=number)["data"].get("title") or ""
+        title = decision_issue(track, repo, number).get("title") or ""
         sample = api("issues", repo=repo)
         if sample.get("stale") or not isinstance(sample.get("data"), list):
             raise TrackingError(f"tracking has no fresh issues for {repo}; rerun fleet finish")

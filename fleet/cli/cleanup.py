@@ -5,12 +5,14 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
+from fleet.cli import track
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import WSL_HOST, load_machine, orca_target
 from fleet.config.project import ConfigError, load_project
 from fleet.finish import merged
 from fleet.finish.cleanup import clean_worktrees, worktree_leftovers
 from fleet.finish.owned import clean_abandoned, clean_owned
+from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock
 from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import TERMINAL_GONE
@@ -110,7 +112,7 @@ def finish_abandoned(args, project, ledger, pulls, heads, orcas):
         try:
             for number in sorted({number for number, branch in owned if branch in branches}):
                 if number not in states:
-                    states[number] = sample("issues", args.repo, number=number).get("state")
+                    states[number] = decision_issue(track, args.repo, number).get("state")
                 if states[number] != "closed":
                     break
             else:

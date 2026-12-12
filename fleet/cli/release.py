@@ -9,6 +9,7 @@ from fleet.cli.lease import _issue_number
 from fleet.cli.start import Refused, add_common, find_ticket
 from fleet.cli.track import _text, call
 from fleet.github.client import GitHub
+from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.release import release
 from fleet.store import LeaseSession, open_project
@@ -104,7 +105,7 @@ class Release:
             store.finish_release(self.operation["id"])
 
     def _commented(self):
-        comments = self.c.tracking.fresh_issue(self.repo, self.number).get("comments") or []
+        comments = decision_issue(self.c.tracking, self.repo, self.number).get("comments") or []
         return any(self.marker in (comment.get("body") or "") for comment in comments)
 
     def _close(self, target):

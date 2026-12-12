@@ -4,6 +4,7 @@ from uuid import UUID
 
 from fleet.config.project import ConfigError, load_project
 from fleet.loop.decide import held_or_nonwork
+from fleet.loop.issue import decision_issue
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.custody import host_lock
 from fleet.orca.failure import discovery_retry, opened_terminals, settled_worker_start
@@ -209,7 +210,7 @@ def recovered_session(loop, project, state, orca, request, issued, saved, found)
                                     session.dispatch)
     if not held or outstanding:
         try:
-            _, info = read_ticket(loop.tracking.fresh_issue(project.repository, state.issue), loop.machine["tiers"])
+            _, info = read_ticket(decision_issue(loop.tracking, project.repository, state.issue), loop.machine["tiers"])
             brief = saved.get("brief") or round_brief(orca, project, info, state, remote=remote)
             note_brief(loop.accounts, session.terminal, session.dispatch, sent=False)
             if not held:

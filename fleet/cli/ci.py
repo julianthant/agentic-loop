@@ -4,12 +4,13 @@ import sys
 from argparse import ArgumentTypeError
 from urllib.parse import urlsplit
 
-from fleet.cli import ci_reads
+from fleet.cli import ci_reads, track
 from fleet.cli.review import SHA
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.tickets import task_branch_problem
 from fleet.loop.escalation import RED, trusted
+from fleet.loop.issue import decision_issue
 from fleet.loop.run.inputs import read_ticket
 from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
@@ -66,10 +67,7 @@ def rerun(args, owner, github):
     project = next((row for row in api("projects") if row["repository"] == repo), None)
     if project is None or project.get("allow_ci_rerun") is not True:
         raise TrackingError(f"CI reruns are disabled or unavailable for {repo}")
-    sample = api("issues", repo=repo, number=number, fresh="1")
-    if sample.get("stale") or not isinstance(sample.get("data"), dict):
-        raise TrackingError("tracking has no fresh issue data")
-    issue = sample["data"]
+    issue = decision_issue(track, repo, number)
     ticket, info = read_ticket(issue)
     leases = issue.get("leases") or []
     if not ticket.open or not any(row["role"] == "coder" and

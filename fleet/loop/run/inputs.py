@@ -9,6 +9,7 @@ from urllib.request import Request, urlopen
 from fleet.config.machine import DEFAULT_TIERS
 from fleet.github.tickets import branch_name
 from fleet.loop.decide import HOLD_STATE, Ticket, release_reason
+from fleet.loop.issue import decision_issue
 
 TIMEOUT = 5
 LOOKUP_TIMEOUT = 30
@@ -203,9 +204,9 @@ def issue_comments(row):
 
 
 def fresh_coder_info(tracking, project, info):
-    row = tracking.fresh_issue(project.repository, info.issue)
+    row = decision_issue(tracking, project.repository, info.issue)
     return replace(info, comments=issue_comments(row))
 
 
 def release_reason_now(tracking, repo, number, tiers):
-    return release_reason(read_ticket(tracking.fresh_issue(repo, number), tiers)[0])
+    return release_reason(read_ticket(decision_issue(tracking, repo, number), tiers)[0])

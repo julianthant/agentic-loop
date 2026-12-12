@@ -7,7 +7,7 @@ from time import time
 
 from fleet.accounts.pick import LEASE_DEAD_AGE, pick_seat
 from fleet.accounts.usage import check_accounts
-from fleet.cli import promote
+from fleet.cli import promote, track
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import config_dir, load_machine
 from fleet.config.project import ConfigError
@@ -15,6 +15,7 @@ from fleet.github.checkout import git
 from fleet.github.client import GitHubError
 from fleet.github.tickets import TASK_BRANCHES, task_branch_problem
 from fleet.loop.escalation import trusted
+from fleet.loop.issue import decision_issue
 from fleet.loop.run.actions import Seat, launch_worker, note_worker_refusal, saved_seat, worker_request, worker_start_key
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import session_lines
@@ -64,7 +65,7 @@ def run(args):
 
 def review(args, owner):
     repo, number, commit = args.repo, args.issue, args.commit
-    issue = api("issues", repo=repo, number=number, fresh="1")["data"]
+    issue = decision_issue(track, repo, number)
     leases = {row["role"]: row for row in issue.get("leases") or []}
     coder = leases.get("coder")
     if not coder or {key: coder["session"][key] for key in owner} != owner:

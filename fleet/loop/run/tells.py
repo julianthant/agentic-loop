@@ -1,3 +1,4 @@
+from fleet.loop.issue import decision_issue
 from fleet.loop.mail.stops import purposeful
 from fleet.loop.run._dependency_wait import DEPENDENCY_WAIT, PERSON_STEP
 from fleet.loop.run.briefs import handoff_path
@@ -17,7 +18,7 @@ def parked_reason(row, state):
 
 def unless_parked(tracking, project, lease, work, *, recovery=False):
     if lease.role == "coder":
-        row = tracking.issue(project.repository, lease.issue)
+        row = decision_issue(tracking, project.repository, lease.issue)
         with open_project(project.database) as store:
             state = store.ticket_round(project.repository, lease.issue)
             if parked_reason(row, state) and not (

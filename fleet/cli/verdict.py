@@ -2,12 +2,14 @@ import os
 import sys
 from pathlib import Path
 
+from fleet.cli import track
 from fleet.cli.lease import _issue_number
 from fleet.cli.track import TrackingError, api, session_arguments
 from fleet.config.machine import load_machine, orca_target
 from fleet.config.project import ConfigError
 from fleet.github.client import GitHub, GitHubError
 from fleet.loop.escalation import escalations, trusted
+from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock, relay_diagnosis
 from fleet.orca import Orca, OrcaError
 from fleet.store import StoreError, open_project
@@ -45,7 +47,7 @@ def run(args):
 
 
 def deliver(repo, number, verdict, findings, owner, *, round_no=None):
-    issue = api("issues", repo=repo, number=number, fresh="1")["data"]
+    issue = decision_issue(track, repo, number)
     leases = {row["role"]: row for row in issue.get("leases") or []}
     if verdict != "DIAGNOSIS":
         return deliver_review(repo, number, verdict, findings, owner, leases, issue.get("comments") or [])

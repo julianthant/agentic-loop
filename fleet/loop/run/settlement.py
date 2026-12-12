@@ -4,6 +4,7 @@ from functools import partial
 from fleet.github.client import GitHub, GitHubError, gh
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import trusted
+from fleet.loop.issue import decision_issue
 from fleet.loop.run.inputs import read_ticket
 from fleet.orca.adapter import retry_id
 from fleet.orca.custody import host_lock
@@ -57,7 +58,7 @@ def publish(tracking, database, verdict, now):
 def publish_pending(tracking, database, verdict, now):
     body = verdict_body(verdict)
     repo, issue, sha = verdict.repository, verdict.issue, verdict.sha
-    seen = tracking.fresh_issue(repo, issue).get("comments") or []
+    seen = decision_issue(tracking, repo, issue).get("comments") or []
     comments = trusted(seen)
     legacy = legacy_verdicts(comments, sha)
     if verdict.url or not agrees(verdict, legacy):
@@ -74,7 +75,7 @@ def publish_pending(tracking, database, verdict, now):
     with open_project(database) as store:
         store.publish_verdict(repo, issue, sha, url)
     if sent:
-        return tracking.fresh_issue(repo, issue).get("comments") or []
+        return decision_issue(tracking, repo, issue).get("comments") or []
     return seen
 
 
@@ -86,11 +87,13 @@ def hold(database, repo, issue, sha, reason):
 
 
 def reconcile_unleased(loop, project, state):
-    if state.state == "ci_pending" and not state.blocked:
-        comments = loop.tracking.issue(*state.key).get("comments") or []
-        if not legacy_verdicts(trusted(comments), state.head_sha):
-            return
-    fresh = loop.tracking.fresh_issue(*state.key)
+    def has_verdict(comments):
+        return legacy_verdicts(trusted(comments), state.head_sha)
+
+    pending = state.state == "ci_pending" and not state.blocked
+    fresh = decision_issue(loop.tracking, *state.key, screen=has_verdict if pending else None)
+    if pending and not has_verdict(fresh.get("comments") or []):
+        return
     ticket, _ = read_ticket(fresh, loop.machine["tiers"])
     if ticket.open and not held_or_nonwork(ticket):
         return reconcile(loop.tracking, project.database, state, loop.clock(), comments=fresh.get("comments") or [])
@@ -99,7 +102,7 @@ def reconcile_unleased(loop, project, state):
 def reconcile(tracking, database, state, now, *, session=None, sha=None, comments=None):
     sha = sha or state.head_sha
     if comments is None:
-        comments = tracking.fresh_issue(state.repository, state.issue).get("comments") or []
+        comments = decision_issue(tracking, state.repository, state.issue).get("comments") or []
     outcome = decide(database, state, None, comments, sha, session)
     if outcome == "publish":
         with open_project(database) as store:

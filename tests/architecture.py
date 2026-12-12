@@ -52,10 +52,42 @@ def is_process_name(name):
     return name == "subprocess" or name in PROCESS_NAMES or name.startswith(PROCESS_PREFIXES)
 
 
+def unguarded_orca(path, tree):
+    allowed = {"fleet/loop/run/ownership.py": {"guarded_close"},
+               "fleet/orca/adapter.py": {"stop_worker", "close_terminal", "call"}}
+    methods = {"stop_worker", "close_terminal", "kill_worker", "close_pane", "kill_terminal", "retry_launch"}
+    commands = {("orchestration", "worker-stop"), ("orchestration", "worker-kill"),
+                ("agent", "launch"), ("agent", "retry-launch"),
+                *((kind, verb) for kind in ("terminal", "pane") for verb in ("close", "kill"))}
+
+    def visit(node, function=None):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            function = node.name
+        if function not in allowed.get(path.as_posix(), ()):
+            if isinstance(node, ast.Attribute) and node.attr in methods:
+                return True
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "start_worker":
+                if not isinstance(node.func.value, ast.Name) or node.func.value.id != "actions":
+                    return True
+            if isinstance(node, (ast.Call, ast.List, ast.Tuple)):
+                args = node.args if isinstance(node, ast.Call) else node.elts
+                words = [arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None for arg in args]
+                if "--retry-launch" in words or any(pair in commands for pair in zip(words, words[1:])):
+                    return True
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr":
+                    if len(words) > 1 and words[1] in methods:
+                        return True
+        return any(visit(child, function) for child in ast.iter_child_nodes(node))
+
+    return visit(tree)
+
+
 def ownership_violations(path, source):
     parts = path.parts
     owner = parts[1] if len(parts) >= 3 and parts[0] == "fleet" else None
     tree = ast.parse(source, filename=str(path))
+    if parts[0] == "fleet" and unguarded_orca(path, tree):
+        yield "unguarded Orca action"
     imported = list(imports(tree))
     if owner != "store" and any(name.split(".")[0] in {"sqlite3", "_sqlite3"} for name, _, _ in imported):
         yield "sqlite owner"

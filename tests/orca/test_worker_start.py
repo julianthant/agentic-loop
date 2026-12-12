@@ -340,19 +340,21 @@ class GoalFirstLaunchTest(unittest.TestCase):
             self.start(runner)
         self.assertEqual(len(runner.calls), 4)  # with no pane to look for, it lists only for the host
 
-    def test_a_stop_is_proved_by_a_covered_absence_or_a_close_through_the_new_handle(self):
+    def test_a_stop_requires_covered_absence_and_never_follows_a_new_handle(self):
         covered = {"hostIds": ["local"], "omittedHostIds": []}
         absent = ok({"terminals": [{"handle": "t2", "recordedPaneKey": "other"}], "truncated": False,
                      "hostScope": covered})
         moved = ok({"terminals": [{"handle": "t9", "recordedPaneKey": "p1"}], "truncated": False, "hostScope": covered})
         for name, receipt, replies in (("verified absence", launch("unconfirmed", host="local"), (absent,)),
-                                       ("closed under its new handle", launch("unconfirmed", host="local"),
+                                       ("moved handle", launch("unconfirmed", host="local"),
                                         (moved, ok({})))):
             # The first close's reply was lost after Orca stopped the process; the replay finds the handle stale.
             runner = Runner(grok(), receipt, fail("terminal_handle_stale"), *replies)
-            with self.subTest(name), self.assertRaisesRegex(OrcaError, "it is stopped") as caught:
+            gone = name == "verified absence"
+            with self.subTest(name), self.assertRaisesRegex(OrcaError, "it is stopped" if gone else "not confirmed") as caught:
                 self.start(runner)
-            self.assertTrue(caught.exception.refused)
+            self.assertEqual(caught.exception.refused, gone)
+            self.assertEqual(len(runner.calls), 4)
             self.assertEqual(runner.calls[3][1:5], ["terminal", "list", "--worktree", "path:/w"])
 
     def test_a_hostless_launch_saves_its_host_before_the_close_so_a_replay_can_prove_the_stop(self):

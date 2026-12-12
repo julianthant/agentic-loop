@@ -33,9 +33,11 @@ class ReleasedVerdictTest(VerdictCase):
 
         with (patch.object(Controls, "orca", lambda _self, host=None: orca),
               patch("fleet.loop.run.ownership.local_store", side_effect=AssertionError("wrong accounts store")),
+              patch.object(self.accounts, "request_check") as wake,
               patch("fleet.cli.release.write_card", write_card),
               patch("fleet.cli.release.GitHub")):
             result = release_ticket(controls, 1, "requeue the round", "released-1")
+            wake.assert_not_called()
         with open_project(self.project.database) as store:
             record = store.release_receipt(result["operation"])
             self.assertIsNone(store.ticket_round(REPO, 1))

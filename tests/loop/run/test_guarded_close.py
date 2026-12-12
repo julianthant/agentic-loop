@@ -209,3 +209,14 @@ class GuardedCloseTest(LaunchCase):
             with self.assertRaisesRegex(OrcaError, "operator release"):
                 attempt()
             sent.assert_called_once_with(session.terminal)
+
+    def test_release_snapshot_cannot_acknowledge_a_retargeted_reservation(self):
+        lease = self.owner
+        key = self.accounts.reservations(seats.predecessor, self.db, lease, "held", self.clock.now)
+        self.accounts.reservations(seats.flag_replacement, key, "worker close unconfirmed")
+        snapshot = self.accounts.reservations(seats.release_targets, self.db, lease.issue)
+        self.assertTrue(self.accounts.reservations(seats.captured_close, snapshot, self.db, lease))
+        self.accounts.reservations(seats.note_dispatch, key, lease.session.dispatch, host="pc", terminal="new")
+        self.assertFalse(self.accounts.reservations(seats.captured_close, snapshot, self.db, lease))
+        self.accounts.reservations(seats.clear_uncertain, snapshot, self.clock.now)
+        self.assertTrue(self.accounts.reservations(seats.uncertain, key))

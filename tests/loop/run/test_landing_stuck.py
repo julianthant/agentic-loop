@@ -258,6 +258,7 @@ class StuckRoundTest(LandingCase):
         self.assertEqual(self.accounts.uncertain_launches(self.project.database), [])
         with open_project(self.project.database) as store:
             self.assertTrue(store.release_receipt("release-held")["finished"])
+            self.assertIsNone(store.parked_coder(1))
 
     def test_a_delivered_wake_is_not_cancelled_when_the_pull_request_changes(self):
         original, parked = self.wake_parked_conflict()

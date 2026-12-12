@@ -4,6 +4,7 @@ from threading import Lock
 from urllib.parse import quote, urlencode
 
 from .deadline import UNBOUNDED, DeadlineReached
+from .delta import Feed, discussions
 from .quota import PollUnavailable
 
 
@@ -23,6 +24,8 @@ class RepositoryReads:
         self._demand_pages = OrderedDict()
         self._pages_lock = Lock()
         self._tickets = {}
+        self._comments = Feed()
+        self._issues = Feed()
         self._release_workflow = project.get("release_workflow")
         self._release_branches = tuple(dict.fromkeys(
             project[key] for key in ("staging_branch", "production_branch") if project.get(key)
@@ -68,7 +71,14 @@ class RepositoryReads:
                 return rows
             page += 1
 
-    def issues(self):
+    def issues(self, start):
+        return self._issues.refresh(
+            start, self._full_issues,
+            lambda since: self._rows("issues", state="all", since=since, demand=True),
+            lambda before, rows: before | {row["number"]: row for row in rows if "pull_request" not in row},
+        )
+
+    def _full_issues(self):
         recent = self._rows("issues", latest=True, state="all", sort="updated", direction="desc")
         opened = self._rows("issues", state="open", sort="created", direction="asc")
         return {row["number"]: row for row in opened + recent if "pull_request" not in row}
@@ -84,6 +94,16 @@ class RepositoryReads:
         if not isinstance(row, dict) or row.get("number") != number or not row.get("node_id"):
             raise PollUnavailable("GitHub REST returned an invalid issue")
         return None if "pull_request" in row else row
+
+    def repository_comments(self, start):
+        def merge(before, rows):
+            return discussions(before, rows, self._repository)
+
+        return self._comments.refresh(
+            start, lambda: merge({}, self._rows("issues/comments", source="comments")),
+            lambda since: self._rows("issues/comments", source="comments", demand=True, since=since),
+            merge,
+        )
 
     def comments(self, number):
         return self._rows(f"issues/{number}/comments", source="comments", max_pages=10)

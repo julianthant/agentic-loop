@@ -10,7 +10,7 @@ from fleet.store import DecisionsStore, LeaseExists, LeaseNotFound, LeaseSession
 from fleet.store.accounts import AccountsStore
 from fleet.store.events import ProjectEvents, watched
 from fleet.store.runs import runner_state
-from fleet.store.seats import displaced, prior_matches
+from fleet.store.seats import prior_matches
 
 REPO = "example/project"
 
@@ -44,7 +44,7 @@ class StoreContentionTest(unittest.TestCase):
             events = ProjectEvents(self.path, REPO)
             events.page()
             events.prune(0)
-            displaced(self.path)
+            store.read_seat_occupancy(None, 1, {}, 600, [self.path], set())
             prior_matches(self.path, {((str(self.path), 1, "coder"), "first")})
             AccountsStore(accounts).last_checked_at()
             AccountsStore(accounts).read_worker_environment("pane")
@@ -116,3 +116,15 @@ class StoreContentionTest(unittest.TestCase):
                 writer.set_stage(1, "coder", "Releasing", None)
                 self.assertEqual(pool.submit(stage).result(timeout=5), "Coding")
             self.assertEqual(stage(), "Releasing")
+
+    def test_cold_seat_scan_needs_no_project_writer_and_sees_committed_owner(self):
+        session = LeaseSession("first", "pane", "host", "seat", "agent/model/medium", "normal")
+        with open_project(self.path, accounts={}) as writer, ThreadPoolExecutor(1) as pool:
+            writer.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
+            with patch.object(store, "_initialized", {}), writer.owned_lease(
+                1, "coder", dispatch="first", terminal="pane"
+            ):
+                writer.delete_lease(1, "coder")
+                result = pool.submit(store.read_seat_occupancy, None, 1, {}, 600, [self.path], set())
+                self.assertEqual(result.result(timeout=5), ([("agent", "seat", session.route)], set()))
+            self.assertEqual(store.read_seat_occupancy(None, 1, {}, 600, [self.path], set()), ([], set()))

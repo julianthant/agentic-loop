@@ -33,7 +33,7 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
                            "--model", model, *(("--effort", effort) if effort else ()), "--surface", "terminal",
                            "--prompt", brief, "--retry-launch", operation)
     except OrcaError as error:
-        error.refused = error.code not in UNKNOWN_LAUNCH and error.request is None
+        error.refused = error.code not in UNKNOWN_LAUNCH | TERMINAL_GONE and error.request is None
         raise
     outcome = result.get("outcome") or {}
     handle = outcome.get("handle") if outcome.get("kind") == "terminal" else None
@@ -56,21 +56,22 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
 def verify_terminal(orca, worktree, started):
     try:
         result = orca.show_terminal(started["terminal"], timeout=5)
+        if (result.get("terminal") or {}).get("connected") is False:
+            raise OrcaError("worker terminal disconnected", "terminal_not_found")
     except OrcaError as error:
         check_stale_pane(orca, worktree, started, error)
         raise
-    if (result.get("terminal") or {}).get("connected") is False:
-        raise OrcaError("worker terminal disconnected", "terminal_not_found")
 
 
 def check_stale_pane(orca, worktree, started, error):
-    if error.code in TERMINAL_GONE and launched(started["dispatch"]) and started.get("pane"):
-        if not absent(orca, worktree, started["terminal"], started["pane"], started.get("execution_host")):
+    if error.code in TERMINAL_GONE and launched(started["dispatch"]):
+        if not absent(orca, worktree, started["terminal"], started.get("pane"), started.get("execution_host")):
             raise OrcaError("worker handle is gone but its pane may still be live") from error
+        error.refused = True
 
 
-def terminal_gone(error):
-    if error.code not in TERMINAL_GONE:
+def terminal_gone(error, *, goal_first=False):
+    if error.code not in TERMINAL_GONE or (goal_first and not error.refused):
         return False
     logging.getLogger(__name__).warning("Worker start failed because its terminal is gone (%s)", error.code)
     return True

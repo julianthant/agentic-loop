@@ -261,7 +261,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
             verify_terminal(orca, worktree, started)
     except OrcaError as error:
         error.fleet_issued = issued
-        gone = fresh is not None and terminal_gone(error)
+        gone = fresh is not None and terminal_gone(error, goal_first=goal_first)
         collision = restart and error.code == "request_mismatch"
         if collision:
             error.refused = retire_restart_collision(orca, accounts, request, issued, fresh=fresh)

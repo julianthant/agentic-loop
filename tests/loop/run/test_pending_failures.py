@@ -1,6 +1,7 @@
 from dataclasses import replace
 from unittest.mock import patch
 
+from fleet.github.client import GitHubError
 from fleet.loop.run import landing, rounds
 from fleet.loop.run.inputs import TrackingError
 from fleet.loop.run.jobs import Jobs
@@ -57,6 +58,24 @@ class PendingFailureTest(LoopCase):
         self.assertTrue(all("TrackingError" in line for line in failures))
         self.assertNotIn("private diagnostic", "\n".join(lines))
         self.assertEqual(sum(f"{REPO}#8 round push " in line and "TrackingError" in line for line in lines), 1)
+
+    def test_private_landing_output_is_absent_from_loop_api_and_log(self):
+        push = replace(self.pending, state="push")
+        error = GitHubError("git fetch failed: private diagnostic\n/private/worktree")
+        api = Tracking({}, None, accounts_database=self.accounts.path)
+        with patch.object(rounds, "plan", return_value=([push], [], [])), \
+                patch.object(landing, "advance", side_effect=error):
+            self.check()
+            self.check()
+        response = api.read("loop", None, None)
+        [action] = [item for item in response["result"]["actions"] if item["issue"] == 7]
+        self.assertIn("GitHubError: git fetch failed", action["state"])
+        self.assertIn("retry_at", action)
+        log = "".join(path.read_text() for path in (self.dir / "loop-logs").glob("*.log"))
+        self.assertIn("#7 round push loop: failed: GitHubError", log)
+        for private in ("private diagnostic", "/private/worktree"):
+            self.assertNotIn(private, str(response))
+            self.assertNotIn(private, log)
 
     def test_loop_api_drops_removed_round_and_replaced_landing_head_but_logs_both_failures(self):
         push = replace(self.pending, state="push", issue=8)

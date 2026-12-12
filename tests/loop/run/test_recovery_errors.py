@@ -43,6 +43,7 @@ class RecoveryErrorTest(LandingCase):
         self.loop.local_host = "other"
         self.loop.machine = {**self.loop.machine, "accounts": {**self.loop.machine["accounts"], "local_host": "other"}}
         orca.terminal_replies.append((0, "progress"))
+
         def plant(request, operation):
             orca.environment = "paired"
             self.store_worker_receipt(retry_id(request), "ctx_paired", "term_paired", host="paired")
@@ -66,6 +67,10 @@ class RecoveryErrorTest(LandingCase):
             with (patch.dict(os.environ, {"FLEET_API_TOKEN": "test-token"}, clear=True),
                   patch("fleet.cli.lease.local_store", return_value=paired),
                   patch("fleet.cli.track.urlopen", request), redirect_stdout(output)):
+                with patch.dict(os.environ, {"FLEET_API_TOKEN": ""}):
+                    self.assertEqual(main(argv[1:]), 1)
+                self.assertEqual(main([*argv[1:-1], "wrong-dispatch"]), 1)
+                self.assertEqual(output.getvalue(), "")
                 code = main(argv[1:])
             self.assertNotIn("FLEET_PROJECT", output.getvalue())
             return code, output.getvalue()

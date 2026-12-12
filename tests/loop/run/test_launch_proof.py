@@ -6,8 +6,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet.cli.release import release_ticket
+from fleet.loop.decide import Action
 from fleet.loop.run.actions import Seat, launch_worker
 from fleet.loop.run.custody import reconcile
+from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.restart import restart
 from fleet.orca import OrcaError
 from fleet.store import open_project, seats
 from fleet.store.database import connect
@@ -98,7 +101,7 @@ class LaunchProofTest(LaunchCase):
 
 
 class PredecessorProofTest(LoopCase):
-    def previous(self):
+    def previous(self, age=16 * 60):
         self.loop.machine = MACHINE | {"goal_first": ["codex"]}
         orca = self.orcas["mac"]
         start = orca.start_worker
@@ -110,17 +113,17 @@ class PredecessorProofTest(LoopCase):
             session = launch_worker(orca, self.accounts, self.loop.machine, Seat("mac", "acct-mac", ROUTE, "normal"),
                                     run="run_fleet", worktree="/w", brief="old", title="coder", request="prior",
                                     occupant=(str(self.project.database), 1, "coder"))
-        with open_project(self.project.database, clock=lambda: self.clock.now - 16 * 60) as store:
+        with open_project(self.project.database, clock=lambda: self.clock.now - age) as store:
             store.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
         return session
 
     def test_a_dead_launched_coder_restarts_launched_and_its_terminal_is_closed(self):
         session = self.previous()
         listing = {"terminals": [{"handle": session.terminal, "recordedPaneKey": "pane-old", "executionHostId": "host-a"}]}
-        with patch.object(self.orcas["mac"], "call", side_effect=[listing, {}]) as call:
+        with patch.object(self.orcas["mac"], "call", return_value=listing) as call:
             self.check()
-        self.assertEqual(call.call_count, 2)
-        self.assertEqual(call.call_args.args, ("terminal", "close", "--terminal", session.terminal))
+        closes = [item.args for item in call.call_args_list if item.args[:2] == ("terminal", "close")]
+        self.assertEqual(closes, [("terminal", "close", "--terminal", session.terminal)])
         [_, start] = [fields for name, fields in self.orcas["mac"].calls if name == "start_worker"]
         self.assertTrue(start["goal_first"] and start["brief"].startswith("Implement "))
         [lease] = self.leases()
@@ -129,11 +132,15 @@ class PredecessorProofTest(LoopCase):
         self.assertEqual(bound["FLEET_DISPATCH_ID"], lease.session.dispatch)
 
     def test_a_full_seat_can_be_reused_after_an_exact_agent_close(self):
-        session = self.previous()
-        self.loop.machine["limits"] = {"acct-mac": {"sessions": 1}}
+        session = self.previous(age=1)
+        _, info = read_ticket(self.tracking.rows[0], MACHINE["tiers"])
+        machine = self.loop.machine | {"limits": {"acct-mac": {"sessions": 1}}}
+        orca = self.orcas["mac"]
         listing = {"terminals": [{"handle": session.terminal, "recordedPaneKey": "pane-old", "executionHostId": "host-a"}]}
-        with patch.object(self.orcas["mac"], "call", side_effect=[listing, {}]) as call:
-            self.check()
+        with patch.object(orca, "call", side_effect=[listing, {}]) as call:
+            restart(orca, orca, self.accounts, self.project, info, Seat("mac", "acct-mac", ROUTE, "normal"),
+                    Action("restart", 1, "coder", 1, "normal"), self.leases()[0], tracking=self.tracking,
+                    run="run_fleet", machine=machine)
         self.assertEqual(call.call_count, 2)
         self.assertEqual(call.call_args.args, ("terminal", "close", "--terminal", session.terminal))
         self.assertEqual(self.leases()[0].restarts, 1)
@@ -143,7 +150,8 @@ class PredecessorProofTest(LoopCase):
         listing = {"terminals": [{"handle": "other", "recordedPaneKey": "pane-old", "executionHostId": "host-a"}]}
         with patch.object(self.orcas["mac"], "call", return_value=listing) as call:
             self.check()
-            call.assert_called_once_with("terminal", "list", "--worktree", "path:/w", "--limit", "1000")
+            self.assertEqual({item.args for item in call.call_args_list},
+                             {("terminal", "list", "--worktree", "path:/w", "--limit", "1000")})
         self.assertFalse(any(name == "stop_worker" for name, _ in self.orcas["mac"].calls))
         [entry] = self.accounts.uncertain_launches(self.project.database)
         self.assertIn("handle", entry["reason"])

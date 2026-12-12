@@ -59,7 +59,7 @@ def create(connection):
             connection.execute(f"ALTER TABLE seat_reservations ADD COLUMN {column} TEXT")
 
 
-def admit(connection, request, key, route, usage, *, occupancy, decide, now, slot=None):
+def admit(connection, request, key, route, usage, *, occupancy, decide, now, slot=None, replacement=None):
     create(connection)
     databases = served(connection)
     if not databases:
@@ -80,15 +80,16 @@ def admit(connection, request, key, route, usage, *, occupancy, decide, now, slo
     reason = "account has no usage reading" if usage is None else decide(usage, live + held)
     if not reason:
         connection.execute(
-            "INSERT INTO seat_reservations (request, agent, account, route, slot, reserved_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)", (request, key.agent, key.account, route, json.dumps(slot), now))
+            "INSERT INTO seat_reservations (request, agent, account, route, slot, reserved_at, replacement, host) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (request, key.agent, key.account, route, json.dumps(slot), now, replacement, key.host if replacement else None))
     return reason
 
 
-def note_dispatch(connection, request, dispatch, *, replacement=None, **custody):
+def note_dispatch(connection, request, dispatch, **custody):
     fields = ", ".join(f"{name} = ?" for name in CUSTODY)
-    connection.execute(f"UPDATE seat_reservations SET dispatch = ?, replacement = ?, {fields} "
-                       "WHERE request = ?", (dispatch, replacement, *(custody.get(name) for name in CUSTODY), request))
+    connection.execute(f"UPDATE seat_reservations SET dispatch = ?, {fields} "
+                       "WHERE request = ?", (dispatch, *(custody.get(name) for name in CUSTODY), request))
 
 
 def exits(connection):
@@ -207,7 +208,7 @@ def replacements(connection):
     return [dict(row) for row in connection.execute("""
         SELECT request, replacement, slot, host, terminal, dispatch, exited_at
         FROM seat_reservations LEFT JOIN exited_dispatches USING (dispatch)
-        WHERE replacement IS NOT NULL AND dispatch IS NOT NULL""")]
+        WHERE replacement IS NOT NULL AND (dispatch IS NOT NULL OR settled_at IS NULL)""")]
 
 
 def finish_replacement(connection, request, dispatch):

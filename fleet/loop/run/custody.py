@@ -196,7 +196,6 @@ def note_worker_refusal(accounts, request, issued, **proof):
 
 
 def verify_replacement(database, dispatch, accounts, request, issued, *, fresh, submission=None):
-    # Acquire the submission lock while revocation is excluded, then release SQLite before Orca.
     with open_project(database) as store, store.question_admission():
         if store.replacement_request(dispatch) == request:
             if submission is not None:

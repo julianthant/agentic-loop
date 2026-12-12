@@ -201,6 +201,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         try:
             prior, held = accounts.admit(
                 key, record, account_key(seat), seat.route, now=now, base=request, issued=issued, slot=occupant,
+                replacement=request if incumbent else None,
                 occupancy=partial(read_seat_occupancy, occupant, now, machine["accounts"], LEASE_DEAD_AGE),
                 decide=lambda usage, occupied: seat_blocker(usage, seat.route, occupied, machine["limits"], now),
             )
@@ -277,7 +278,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         raise error
     started = result.worker
     accounts.reservations(seats.note_dispatch, key, started["dispatch"], terminal=started["terminal"], host=seat.host,
-                          replacement=request if incumbent else None, worktree=str(worktree), pane=started.get("pane"),
+                          worktree=str(worktree), pane=started.get("pane"),
                           execution_host=started.get("execution_host") or (saved or {}).get("execution_host"))
     if occupant and Path(occupant[0]).is_file():
         with open_project(occupant[0]) as store:

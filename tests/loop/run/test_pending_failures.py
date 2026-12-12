@@ -58,6 +58,25 @@ class PendingFailureTest(LoopCase):
         self.assertNotIn("private diagnostic", "\n".join(lines))
         self.assertEqual(sum(f"{REPO}#8 round push " in line and "TrackingError" in line for line in lines), 1)
 
+    def test_loop_api_drops_removed_round_and_replaced_landing_head_but_logs_both_failures(self):
+        push = replace(self.pending, state="push", issue=8)
+        replacement = replace(push, head_sha="2" * 40)
+        error = TrackingError("tracking GET issues: timed out")
+        with patch.object(self.tracking, "issue", side_effect=error), \
+                patch.object(landing, "advance", side_effect=[error, None, None]) as advance:
+            rounds.watch_pending(self.loop, self.project, [self.pending, push])
+            self.jobs.wait(5)
+            with patch.object(rounds, "plan", return_value=([replacement], [], [])):
+                self.check()
+                self.check()
+            self.assertEqual(advance.call_args_list[1].args[-1], replacement)
+        api = Tracking({}, None, accounts_database=self.accounts.path)
+        actions = api.read("loop", None, None)["result"]["actions"]
+        self.assertFalse([item for item in actions if item["issue"] in (7, 8)])
+        lines = [line for path in (self.dir / "loop-logs").glob("*.log") for line in path.read_text().splitlines()]
+        for job in ("#7 round ci_failed", "#8 round push"):
+            self.assertEqual(sum(job in line and "TrackingError" in line for line in lines), 1)
+
     def test_loop_api_shows_backoff_until_each_retry_and_clears_after_recovery(self):
         timer = Clock(100)
         self.jobs = self.loop.jobs = Jobs(clock=timer, wall_clock=self.clock)

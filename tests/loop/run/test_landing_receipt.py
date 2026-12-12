@@ -84,9 +84,9 @@ class LandingReceiptTest(MetadataCase):
         self.check()
         self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
 
-    def test_an_existing_ticket_table_gains_the_landing_evidence_columns(self):
+    def test_an_existing_ticket_table_gains_the_failure_column_and_keeps_legacy_data(self):
         with open_project(self.project.database) as store:
             store._connection.execute("ALTER TABLE tickets DROP COLUMN failure")
-            store._connection.execute("ALTER TABLE tickets DROP COLUMN landing_write")
+            store._connection.execute("ALTER TABLE tickets ADD COLUMN landing_write TEXT")
         with open_project(self.project.database) as store:
             self.assertIsNone(store.ticket_round(REPO, 1))

@@ -85,17 +85,20 @@ class MetadataRoundTest(CorrectionCase):
             raise GitHubError("response lost")
 
         with patch("fleet.github.client.GitHub.rest", side_effect=lost_response):
-            self.assertEqual(self.invoke("--prepare-metadata", owner=owner)[0], 1)
+            self.prepare(owner)
         self.prepare(owner)
         self.assertEqual(len(self.patches()), 1)
 
     def test_unconfirmed_write_cannot_authorize_a_push(self):
         _, owner = self.failed_metadata()
+        original = self.body.read_text()
         self.body.write_text("Title: Task\n\nCorrection.")
         with patch("fleet.github.client.GitHub.rest", return_value={"updated_at": REWRITTEN_AT}):
             code, output = self.invoke("--prepare-metadata", owner=owner)
         self.assertEqual(code, 1, output)
         self.assertIn("did not confirm", output)
+        self.body.write_text(original)
+        self.assertEqual(self.invoke("--prepare-metadata", owner=owner)[0], 1)
         self.edit("Closes #1\n\nCorrection.")
         self.pr["title"] = "Task"
         head = self.empty_commit()
@@ -238,7 +241,8 @@ class MetadataRoundTest(CorrectionCase):
         head = self.correct(self.owner())
         self.assertNotEqual(old, head)
         self.assertEqual(self.command("rev-parse", old + "^{tree}"), self.command("rev-parse", head + "^{tree}"))
-        self.required = []
+        self.assert_waiting("landing")
+        self.required = [check(at=REWRITTEN_AT), check(at=REWRITTEN_AT, run=101)]
         self.assert_waiting("landing")
         self.required = [check(bucket="pending", run=103)]
         self.assert_waiting("landing")

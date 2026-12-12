@@ -93,10 +93,10 @@ quiet_start = true
 ```
 
 From the project checkout or with `--project`, run `fleet custody take <resource> --operator --reason "Measure startup"`
-outside a worker session. No ticket or lease is needed. A busy resource queues the operator in arrival order and returns 75.
+outside a worker session. Tracking grants custody without a lease or queues the operator in arrival order (exit 75).
 Repeat the command until granted. There is no coder mail. Retries preserve the original reason and grant time.
 `GET /api/custody` shows `owner: "operator"`, a null issue and the reason. Use a reason safe to share.
-The budget leaves custody held. Run `fleet custody release <resource> --operator` to grant the next waiter.
+At the budget, Fleet raises a decision and keeps the hold. Run `fleet custody release <resource> --operator` to grant the next waiter.
 
 A coder runs `fleet custody take <resource>`. A free resource is granted at once.
 Otherwise the coder joins the queue in arrival order, the command prints the holder
@@ -113,7 +113,7 @@ a take or release is safe. A release by any other coder is refused.
 With `quiet_start = true`, a grant holds fresh automatic coder and reviewer
 starts on the resource's host across projects. Other hosts remain eligible.
 Running sessions, prompts, wakes and replacements for existing leases continue.
-When the measurement starts, the holder runs `fleet custody started <resource>`.
+When the measurement starts, run `fleet custody started <resource>` and append `--operator` for an operator grant.
 The command is safe to repeat during the grant. The hold ends at the first of
 that mark, release, or 20 minutes from the grant. Each promotion gets its own
 hold. The grant's time budget continues to run from the grant.

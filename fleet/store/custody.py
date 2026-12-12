@@ -16,7 +16,6 @@ PROMOTION_TRIGGERS = {
     WHEN OLD.state = 'held' BEGIN {PROMOTE.format(clock=EXIT_CLOCK)}; END""",
 }
 
-# Ticket numbers are positive. Reserve zero for the single operator per resource.
 OPERATOR = 0
 
 CUSTODY_SCHEMA = (
@@ -184,12 +183,22 @@ def _take(store, resource, issue, dispatch, acquire, budget):
 
 def started(store, resource, issue, *, dispatch, terminal):
     with store.owned_lease(issue, "coder", dispatch=dispatch, terminal=terminal):
-        db = store._connection
-        row = db.execute("SELECT seq FROM custody WHERE resource = ? AND issue = ? AND dispatch = ? AND state = 'held'",
-                         (resource, issue, dispatch)).fetchone()
-        if row is None:
-            raise NotHolder(f"Issue {issue} does not hold {resource} in this session.")
-        db.execute("INSERT OR IGNORE INTO custody_measurements (seq) VALUES (?)", (row["seq"],))
+        _started(store, resource, issue, dispatch)
+
+
+def operator_started(store, resource):
+    with store._transaction(immediate=True):
+        _started(store, resource, OPERATOR, "operator")
+
+
+def _started(store, resource, issue, dispatch):
+    db = store._connection
+    row = db.execute("SELECT seq FROM custody WHERE resource = ? AND issue = ? AND dispatch = ? AND state = 'held'",
+                     (resource, issue, dispatch)).fetchone()
+    if row is None:
+        owner = "Operator" if issue == OPERATOR else f"Issue {issue}"
+        raise NotHolder(f"{owner} does not hold {resource} in this session.")
+    db.execute("INSERT OR IGNORE INTO custody_measurements (seq) VALUES (?)", (row["seq"],))
 
 
 def release(store, resource, issue, *, dispatch, terminal):

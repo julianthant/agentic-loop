@@ -189,7 +189,7 @@ def make_server(address, tracking, *, token=None, host_names=(), page=None):
             if not repo:
                 raise APIError(400, "Expected repo")
             tracking.project(repo)
-            number = issue_number(raw_number)
+            number = None if route == "custody" and raw_number is None else issue_number(raw_number)
             body = self.body()
             if route == "leases":
                 return self.send_json(write_lease(tracking, repo, number, body))

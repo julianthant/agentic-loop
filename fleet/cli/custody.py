@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fleet.cli.lease import _issue_number
 from fleet.cli.start import controls
-from fleet.cli.track import SESSION, TrackingError, api, session_arguments
+from fleet.cli.track import SESSION, TrackingError, api
 from fleet.config.project import load_project
 from fleet.store import custody, open_project
 
@@ -15,10 +15,9 @@ def add_parser(verbs):
     actions = parser.add_subparsers(dest="action", required=True)
     take = actions.add_parser("take", help="take the resource or queue for it")
     started = actions.add_parser("started", help="mark the start of measurement on a held resource")
-    session_arguments(started, ("repo", "issue"))
     take.add_argument("--reason", help="why the operator needs the resource")
     release = actions.add_parser("release", help="free the resource")
-    for action in (take, release):
+    for action in (take, started, release):
         action.add_argument("--operator", action="store_true", help="use the project operator's custody")
         for name in ("repo", "issue"):
             action.add_argument(f"--{name}", type=SESSION[name], default=os.environ.get(f"FLEET_{name.upper()}") or None)
@@ -27,7 +26,7 @@ def add_parser(verbs):
         action.add_argument("resource")
         action.set_defaults(run_custody=run)
     order.add_argument("issues", nargs="+", type=_issue_number)
-    for action in (take, release, order):
+    for action in (take, started, release, order):
         action.add_argument("--project", type=Path, default=Path(os.environ.get("FLEET_PROJECT") or "."),
                             metavar="PROJECT_ROOT", help="project checkout (default: here)")
         action.set_defaults(tracking=os.environ.get("FLEET_API_URL", "http://127.0.0.1:8790"))
@@ -35,24 +34,29 @@ def add_parser(verbs):
 
 def run(args):
     role = os.environ.get("FLEET_ROLE")
-    if getattr(args, "operator", False):
-        if role or args.issue:
-            print("fleet custody: --operator requires a session without a worker role or issue", file=sys.stderr)
-            return 1
+    if args.action == "order" or (args.action == "release" and not args.operator and role != "coder" and args.issue):
         return _orchestrate(args, role)
-    if args.action == "take" and args.reason is not None:
-        print("fleet custody: --reason requires --operator", file=sys.stderr)
-        return 1
-    if args.action == "order" or args.action == "release" and role != "coder" and args.issue:
-        return _orchestrate(args, role)
-    owner = {"dispatch": os.environ.get("FLEET_DISPATCH_ID"), "terminal": os.environ.get("ORCA_TERMINAL_HANDLE")}
-    if role != "coder" or not all((*owner.values(), args.repo, args.issue)):
-        print("fleet custody: a coder session is required", file=sys.stderr)
-        return 1
+    body = {"action": args.action, "resource": args.resource}
     try:
-        result = api("custody", {"action": args.action, "resource": args.resource, **owner},
-                     repo=args.repo, number=args.issue)
-    except TrackingError as error:
+        if args.operator:
+            if role or args.issue:
+                raise ValueError("--operator requires a session without a worker role or issue")
+            repo = load_project(args.project)["repository"]
+            if args.repo and args.repo.casefold() != repo.casefold():
+                raise ValueError("--repo does not match the selected project repository")
+            body["owner"] = "operator"
+            if args.action == "take":
+                body["reason"] = args.reason
+            result = api("custody", body, repo=repo)
+        else:
+            if args.action == "take" and args.reason is not None:
+                raise ValueError("--reason requires --operator")
+            owner = {"dispatch": os.environ.get("FLEET_DISPATCH_ID"), "terminal": os.environ.get("ORCA_TERMINAL_HANDLE")}
+            if role != "coder" or not all((*owner.values(), args.repo, args.issue)):
+                raise ValueError("a coder session is required")
+            repo = args.repo
+            result = api("custody", body | owner, repo=repo, number=args.issue)
+    except (TrackingError, OSError, ValueError) as error:
         print(f"fleet custody: {error}", file=sys.stderr)
         return 1
     if args.action == "release":
@@ -61,10 +65,7 @@ def run(args):
     if args.action == "started":
         print(f"{args.resource} measurement started")
         return 0
-    return _report_take(args.resource, result, args.repo, operator=False)
-
-
-def _report_take(resource, result, repo, *, operator):
+    resource, operator = args.resource, args.operator
     if result["granted"]:
         print(_granted(resource, result, operator))
         return 0
@@ -87,7 +88,7 @@ def _granted(resource, result, operator):
     flag = " --operator" if operator else ""
     instructions = f"Run fleet custody release {resource}{flag} when done."
     if result.get("quiet_start") is True:
-        instructions = f"Run fleet custody started {resource} when measurement begins. {instructions}"
+        instructions = f"Run fleet custody started {resource}{flag} when measurement begins. {instructions}"
     if not {"budget", "elapsed", "left", "over"} <= result.keys():
         return f"{resource} granted. The time budget is unavailable from this tracking service. {instructions}"
     budget = result["budget"]
@@ -110,13 +111,6 @@ def _orchestrate(args, role):
         with open_project(c.project.database) as store:
             if args.action == "order":
                 result = custody.reorder(store, args.resource, args.issues)
-            elif args.action == "take":
-                entry = load_project(c.project.root).get("custody", {}).get(args.resource)
-                result = custody.operator_take(store, args.resource, args.reason or "", acquire=entry is not None,
-                                               budget=custody.budget_minutes(entry))
-            elif args.operator:
-                custody.operator_release(store, args.resource)
-                result = custody.listing(store, args.resource)
             else:
                 custody.force_release(store, args.resource, args.issue)
                 result = custody.listing(store, args.resource)
@@ -124,7 +118,5 @@ def _orchestrate(args, role):
     except (custody.NotHolder, RuntimeError, OSError, ValueError) as error:
         print(f"fleet custody: {error}", file=sys.stderr)
         return 1
-    if args.action == "take":
-        return _report_take(args.resource, result, c.project.repository, operator=True)
     print(json.dumps({"resource": args.resource, **result}))
     return 0

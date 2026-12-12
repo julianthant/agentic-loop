@@ -258,7 +258,7 @@ class OperatorCustodyTest(ControlsCase):
         with (self.root / "fleet.toml").open("a") as config:
             config.write('\n[custody.window]\nhost = "mac"\n')
 
-        tracking = Tracking({REPO: Project(self.database)}, None, accounts_database=self.accounts.path)
+        tracking = Tracking({REPO: Project(self.database)}, CustodyPoller(), accounts_database=self.accounts.path)
         server = self.enterContext(make_server(("127.0.0.1", 0), tracking))
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()

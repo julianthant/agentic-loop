@@ -17,13 +17,13 @@ class Jobs:
         self._threads = []
         self._results = []
 
-    def submit(self, key, work, *, report=None, retry=False):
+    def submit(self, key, work, *, report=None, retry=False, backoff=None):
         with self._lock:
             job = self._jobs.setdefault(key, {"running": False, "failures": 0, "retry_at": 0, "error": None})
             if job["running"] or self._clock() < job["retry_at"]:
                 return False
             job["running"] = True
-            thread = Thread(target=self._run, args=(key, work, report, retry), daemon=True)
+            thread = Thread(target=self._run, args=(key, work, report, retry, backoff), daemon=True)
             job["thread"] = thread
             self._threads = [alive for alive in self._threads if alive.is_alive()] + [thread]
         thread.start()
@@ -64,7 +64,7 @@ class Jobs:
         if thread is not None:
             thread.join(timeout)
 
-    def _run(self, key, work, report, retry):
+    def _run(self, key, work, report, retry, backoff):
         try:
             result = work()
         except Exception as error:
@@ -79,7 +79,12 @@ class Jobs:
                     job["retry_at"] = self._clock() + retry_delay(job["failures"])
                     job["error"] = reason
                     job["running"] = False
-                    if report is not None:
+                    if backoff is not None:
+                        reported = job.setdefault("reported", set())
+                        if reason not in reported:
+                            reported.add(reason)
+                            self._results.append({**backoff, "error_class": error_class, "state": f"failed: {reason}"})
+                    elif report is not None:
                         self._results.append({**report, "state": f"failed: {reason}"})
                 return
             result = f"failed: {reason}"

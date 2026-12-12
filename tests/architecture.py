@@ -69,6 +69,8 @@ def unguarded_orca(path, tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "start_worker":
                 if not isinstance(node.func.value, ast.Name) or node.func.value.id != "actions":
                     return True
+            if isinstance(node, ast.Compare):
+                return any(visit(child, function) for child in ast.walk(node) if isinstance(child, ast.Call))
             if isinstance(node, (ast.Call, ast.List, ast.Tuple)):
                 args = node.args if isinstance(node, ast.Call) else node.elts
                 words = [arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None for arg in args]

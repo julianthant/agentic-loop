@@ -328,7 +328,6 @@ class GoalFirstLaunchTest(unittest.TestCase):
                 self.start(Runner(grok(), launch("unconfirmed", host="local"), stale, *replies))
             self.assertFalse(caught.exception.refused)
         # Orca's launch receipt may name no execution host; when its terminal row names none either, a list covering
-        # local alone proves nothing.
         absent = ok({"terminals": [], "truncated": False, "hostScope": covered})
         hostless = ok({"terminals": [{"handle": "t1", "recordedPaneKey": "p1"}], "truncated": False, "hostScope": covered})
         with self.assertRaisesRegex(OrcaError, "not confirmed") as caught:
@@ -348,7 +347,6 @@ class GoalFirstLaunchTest(unittest.TestCase):
         for name, receipt, replies in (("verified absence", launch("unconfirmed", host="local"), (absent,)),
                                        ("moved handle", launch("unconfirmed", host="local"),
                                         (moved, ok({})))):
-            # The first close's reply was lost after Orca stopped the process; the replay finds the handle stale.
             runner = Runner(grok(), receipt, fail("terminal_handle_stale"), *replies)
             gone = name == "verified absence"
             with self.subTest(name), self.assertRaisesRegex(OrcaError, "it is stopped" if gone else "not confirmed") as caught:
@@ -358,7 +356,6 @@ class GoalFirstLaunchTest(unittest.TestCase):
             self.assertEqual(runner.calls[3][1:5], ["terminal", "list", "--worktree", "path:/w"])
 
     def test_a_hostless_launch_saves_its_host_before_the_close_so_a_replay_can_prove_the_stop(self):
-        # Orca 1.4.291's launch receipt names no execution host; the live terminal's row does.
         covered = {"hostIds": ["local"], "omittedHostIds": []}
         live = ok({"terminals": [{"handle": "t1", "recordedPaneKey": "p1", "executionHostId": "local"}],
                    "truncated": False, "hostScope": covered})

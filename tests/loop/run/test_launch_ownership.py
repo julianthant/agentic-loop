@@ -171,3 +171,20 @@ class LaunchOwnershipTest(LoopCase):
             self.assertIsNotNone(remote.read_worker_environment(terminal))
             reconcile(self.orcas, self.accounts, configured)
             command.assert_called_once()
+
+    def test_claim_during_orca_observation_prevents_stop_and_withdrawal(self):
+        session = self.launch()
+        self.revoke(self.owner.session)
+
+        def observe(dispatch, **kwargs):
+            if dispatch != session.dispatch or self.leases():
+                return LIVE
+            with open_project(self.db) as store:
+                store.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
+            return LIVE
+
+        with patch.object(self.orca, "worker_state", observe):
+            reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+        self.assertEqual(self.leases()[0].session, session)
+        self.assertEqual(self.orca.workers[0]["state"], "ready")
+        self.assertIsNotNone(self.accounts.read_worker_environment(session.terminal))

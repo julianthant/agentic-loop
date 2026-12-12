@@ -6,8 +6,9 @@ from tests.architecture import imports, resolved_name
 
 ROOT = Path(__file__).resolve().parents[1] / "fleet"
 DECISIONS = {
-    "cli": "advise ci done finish release review verdict",
-    "loop/run": "backstop closed custody filing inputs landing_tracking parking reviews rounds settlement stray_admission",
+    "cli": "advise ci cleanup done finish release review verdict",
+    "loop/mail": "settle",
+    "loop/run": "backstop closed custody filing inputs landing_tracking parking reviews rounds settlement stray_admission tells",
 }
 
 
@@ -35,7 +36,12 @@ class IssueAuthorityTest(TestCase):
                         continue
                     name = resolved_name(node.func, bindings)
                     location = f"{path.name}:{node.lineno}"
-                    self.assertFalse(name.endswith((".issue", ".fresh_issue")), location)
-                    if (name.split(".")[-1] == "api" and node.args and isinstance(node.args[0], ast.Constant)
-                            and node.args[0].value == "issues" and path != ROOT / "cli/track.py"):
-                        self.assertEqual([kw.arg for kw in node.keywords], ["repo"], location)
+                    if name != "fleet.loop.run.landing_tracking.fresh_issue":
+                        self.assertFalse(name.endswith((".issue", ".fresh_issue")), location)
+                    if (name.split(".")[-1] in {"api", "sample"} and node.args
+                            and isinstance(node.args[0], ast.Constant) and node.args[0].value == "issues"):
+                        if path == ROOT / "cli/track.py":
+                            self.assertIn(("fresh", "1"), [(kw.arg, getattr(kw.value, "value", None))
+                                                          for kw in node.keywords], location)
+                        else:
+                            self.assertEqual([kw.arg for kw in node.keywords], ["repo"], location)

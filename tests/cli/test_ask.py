@@ -97,12 +97,13 @@ class AskCommandTest(unittest.TestCase):
         with open_project(database) as store:
             self.assertEqual(store.waiting_dispatches(), {"ctx_one"})
 
-    def test_a_question_that_cannot_renew_the_lease_still_counts_as_sent(self):
+    def test_an_orphan_cannot_send_a_local_question(self):
         database = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "project.sqlite3")
         env = {"FLEET_DB": database, "FLEET_ISSUE": "13", "FLEET_ROLE": "coder", "FLEET_DISPATCH_ID": "ctx_one"}
-        code, out, err = self.invoke(Runner(ok({"messageId": "msg_1"})), "Merge?", **env)
-        self.assertEqual((code, json.loads(out)["messageId"]), (0, "msg_1"))
-        self.assertIn("No lease", err)
+        runner = Runner(ok({"messageId": "msg_1"}))
+        code, out, err = self.invoke(runner, "Merge?", **env)
+        self.assertEqual((code, out, runner.calls), (1, "", []))
+        self.assertIn("lease", err)
 
     def test_a_remote_question_renews_the_lease_through_the_tracking_api(self):
         env = {"FLEET_DB": "", "FLEET_REPO": "example/project", "FLEET_ISSUE": "13", "FLEET_ROLE": "coder",

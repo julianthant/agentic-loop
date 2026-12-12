@@ -9,6 +9,7 @@ from fleet.loop.run.actions import Project
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.inputs import TicketInfo
 from fleet.orca.worker_environment import lease_environment, write_environment
+from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountsStore
 
 REPO = "example-org/example-app"
@@ -20,10 +21,16 @@ SHA = "a" * 40
 class SessionEnvironmentTest(unittest.TestCase):
     def setUp(self):
         self.directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(self.directory)
+        self.db = self.root / "roadmap" / "project.sqlite3"
+        self.db.parent.mkdir()
         self.accounts = AccountsStore(Path(self.directory) / "accounts.sqlite3")
 
     def bind(self, role):
-        values = lease_environment(REPO, 7, role, DB) | {"FLEET_DISPATCH_ID": f"ctx_{role}"}
+        session = LeaseSession(f"ctx_{role}", "pane-" + role, "mac", "", "codex/gpt/medium", "normal")
+        with open_project(self.db) as store:
+            store.open_lease(7, role, repository=REPO, stage="Coding", session=session)
+        values = lease_environment(REPO, 7, role, self.db) | {"FLEET_DISPATCH_ID": f"ctx_{role}"}
         write_environment(self.accounts, "pane-" + role, values)
 
     def parsed(self, role, verb, module, function, *argv):
@@ -42,17 +49,17 @@ class SessionEnvironmentTest(unittest.TestCase):
         self.assertIn("Run task tests, typecheck and lint in GitHub task CI only.", brief)
         self.assertNotIn("<your Dispatch ID>", brief)
         lease = self.parsed("coder", ["lease", "update"], "lease", "update")
-        self.assertEqual((lease.db, lease.issue, lease.role), (DB, 7, "coder"))
+        self.assertEqual((lease.db, lease.issue, lease.role), (self.db, 7, "coder"))
         track = self.parsed("coder", ["track"], "track", "run", "--state", "Coding", "--step", "Writing")
         self.assertEqual((track.repo, track.issue, track.role), (REPO, 7, "coder"))
         self.assertEqual(self.parsed("coder", ["watch"], "watch", "run", "ci", SHA).repo, REPO)
         reviewing = self.parsed("coder", ["review"], "review", "run", SHA)
-        self.assertEqual((reviewing.repo, reviewing.issue, reviewing.db), (REPO, 7, str(DB)))
+        self.assertEqual((reviewing.repo, reviewing.issue, reviewing.db), (REPO, 7, str(self.db)))
         finish = self.parsed("coder", ["finish"], "finish", "run")
         self.assertEqual((finish.repo, finish.issue), (REPO, 7))
         self.assertEqual(self.parsed("coder", ["ask"], "ask", "run", "Which?").issue, 7)
         handoff = self.parsed("coder", ["handoff"], "start", "guarded", "--file", "h.md")
-        self.assertEqual((handoff.issue, handoff.role, handoff.dispatch, handoff.project), (7, "coder", "ctx_coder", ROOT))
+        self.assertEqual((handoff.issue, handoff.role, handoff.dispatch, handoff.project), (7, "coder", "ctx_coder", self.root))
 
     def test_the_coder_brief_starts_the_pr_body_with_the_title_line(self):
         info = TicketInfo(7, "Title", "backend", "task/7")
@@ -68,7 +75,7 @@ class SessionEnvironmentTest(unittest.TestCase):
         verdict = self.parsed("reviewer", ["verdict"], "verdict", "run", "PUSH", "--body-file", "f.md")
         self.assertEqual((verdict.repo, verdict.issue), (REPO, 7))
         handoff = self.parsed("reviewer", ["handoff"], "start", "guarded", "--file", "h.md")
-        self.assertEqual((handoff.role, handoff.dispatch, handoff.project), ("reviewer", "ctx_reviewer", ROOT))
+        self.assertEqual((handoff.role, handoff.dispatch, handoff.project), ("reviewer", "ctx_reviewer", self.root))
 
 
 if __name__ == "__main__":

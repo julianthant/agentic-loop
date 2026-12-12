@@ -161,6 +161,9 @@ class RemoteTest(LoopCase):
         self.assertEqual(code, 0, output)
         self.assertEqual(requests, [
             ("/api/leases?repo=example-org%2Fexample-app&number=1", "Bearer test-token",
+             {"action": "environment", "role": "coder", "dispatch": lease.session.dispatch,
+              "terminal": lease.session.terminal}),
+            ("/api/leases?repo=example-org%2Fexample-app&number=1", "Bearer test-token",
              {"action": "update", "role": "coder", "dispatch": lease.session.dispatch,
               "terminal": lease.session.terminal, "event": {"kind": "prompt"}}),
         ])

@@ -73,7 +73,7 @@ class RemoteReplacementTest(SwitchCase):
 
 
 class SwitchJobsTest(SwitchCase):
-    def lost_goal_first_reply(self, rows, hosts=("local",)):
+    def lost_goal_first_reply(self, rows, hosts=("local",), *, live=False):
         start, call = self.orca.start_worker, self.orca.call
         operations = []
 
@@ -82,7 +82,8 @@ class SwitchJobsTest(SwitchCase):
             if fields["goal_first"]:
                 operations.append(fields["operation"])
                 if len(operations) == 1:
-                    self.orca.titles.pop(worker["terminal"])
+                    if not live:
+                        self.orca.titles.pop(worker["terminal"])
                     raise OrcaError("lost launch reply")
                 return worker | {"pane": "pane-1", "execution_host": "local"}
             return worker
@@ -102,6 +103,11 @@ class SwitchJobsTest(SwitchCase):
     def test_a_lost_goal_first_reply_releases_custody_only_after_pane_exit(self):
         self.lost_goal_first_reply([])
         self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
+
+    def test_a_connected_goal_first_terminal_keeps_custody_after_a_lost_reply(self):
+        self.lost_goal_first_reply([], live=True)
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+        self.assertEqual(len(self.orca.workers), 1)
 
     def test_a_surviving_goal_first_pane_keeps_custody_after_a_lost_reply(self):
         self.lost_goal_first_reply([{"handle": "moved", "recordedPaneKey": "pane-1"}])

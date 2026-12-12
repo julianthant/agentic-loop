@@ -145,6 +145,24 @@ class ReplacementAdmissionTest(LoopCase):
         with open_project(self.project.database) as store:
             self.assertEqual(store.replacement_request("ctx_old_1"), "other-request")
 
+    def test_discovery_retry_rechecks_custody_before_sending_the_brief_again(self):
+        requests, retried = [], []
+
+        def discovery_timeout(**launch):
+            launch["before_start"]()
+            with open_project(self.project.database) as store:
+                requests.append(store.replacement_request("ctx_old_1"))
+                store.delete_lease(1, "coder")
+            launch["before_retry"]("retry")
+            retried.append(launch["brief"])
+
+        with patch.object(self.orca, "start_worker", discovery_timeout):
+            self.check()
+        [request] = requests
+        self.assertTrue(request)
+        self.assertIsNone(saved_intent(self.accounts, request))
+        self.assertEqual(retried, [])
+
     def test_observation_leaves_an_in_progress_restart_alone(self):
         [lease] = self.leases()
         request = restart_request_key(self.accounts, self.project, Action("restart", 1, "coder", 1, "normal"), lease)

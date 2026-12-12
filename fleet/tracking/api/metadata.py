@@ -35,10 +35,11 @@ def prepare_metadata(store, repo, number, body, owner, lock):
         if pulls.github.branch_head(repo, current.branch) != current.head_sha:
             raise APIError(409, "Prepare metadata before pushing the new head.")
         pull = current_pull(pulls, failure, current.head_sha)
-        if pull["body"] == desired[1]:
-            if "prepared" not in failure:
-                raise APIError(409, "Correct the body in pr-body.md before preparing metadata.")
-        else:
+        live = pull["title"], pull["body"]
+        already_published = "prepared" in failure and live == desired
+        if not already_published:
+            if failure.get("prepared") or live != (failure.get("failed_title"), failure.get("failed_body")):
+                raise APIError(409, "The PR title or body changed. Reconcile the live edit before preparing metadata.")
             current = save_preparation(store, current, owner, lock, failure, prepared=False)
             try:
                 pulls.rewrite(pull["number"], *desired)

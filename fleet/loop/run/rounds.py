@@ -149,7 +149,6 @@ def dead_reviewer(state, leases, now, answered=False):
 
 
 def watch_pending(loop, project, pending):
-    loop.jobs.begin_round_watch(project.repository)
     down = loop._down()
     for state in pending:
         key = (state.repository, "round " + state.state, state.issue)
@@ -162,7 +161,8 @@ def watch_pending(loop, project, pending):
         else:
             continue
         report = {"repository": state.repository, "kind": key[1], "issue": state.issue, "role": "loop"}
-        loop.jobs.submit(key, partial(work, loop, project, state), backoff=report)
+        loop.jobs.submit(key, partial(work, loop, project, state), backoff=report, log=loop.log)
+
 
 def reset_ci_rounds(loop, project, state):
     repo, issue = state.key

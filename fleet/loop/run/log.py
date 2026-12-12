@@ -134,13 +134,15 @@ def action_state(state, *, error_class=None):
     return label if label in STATE_LABELS else "state details omitted"
 
 
-def record_check(accounts, result, log_actions, round_reports):
-    waiting, failures = round_reports
-    actions = result["actions"]
-    result["actions"] = actions + waiting
+def action_line(row):
+    state = action_state(row["state"], error_class=row.get("error_class"))
+    return f"{row['repository']}#{row['issue']} {row['kind']} {row['role']}: {state}"
+
+
+def record_check(accounts, result, log_actions):
     accounts.record_check("loop", result)
     if log_actions is not None:
-        log_actions(actions + failures)
+        log_actions(result["actions"])
 
 
 class LoopLog:
@@ -155,9 +157,7 @@ class LoopLog:
 
     def actions(self, records):
         lines = [f"fleet loop: check with {len(records)} actions"]
-        for row in records:
-            state = action_state(row["state"], error_class=row.get("error_class"))
-            lines.append(f"{row['repository']}#{row['issue']} {row['kind']} {row['role']}: {state}")
+        lines.extend(action_line(row) for row in records if "retry_at" not in row)
         self.append("\n".join(lines))
 
     def append(self, message):

@@ -1,7 +1,7 @@
 from threading import Lock, Thread
 from time import monotonic, time
 
-from fleet.loop.run.log import safe_job_message
+from fleet.loop.run.log import action_line, safe_job_message
 
 RETRY_DELAYS = (60, 120, 240, 480)
 RETRY_EVERY = 15 * 60
@@ -19,18 +19,19 @@ class Jobs:
         self._jobs = {}
         self._threads = []
         self._results = []
-        self._round_failures = []
-        self._watched = set()
+        self._backoffs = {}
 
-    def submit(self, key, work, *, report=None, retry=False, backoff=None):
+    def submit(self, key, work, *, report=None, retry=False, backoff=None, log=print):
         with self._lock:
             job = self._jobs.setdefault(key, {"running": False, "failures": 0, "retry_at": 0, "error": None})
-            if backoff is not None:
-                self._watched.add(key)
-            if job["running"] or self._clock() < job["retry_at"]:
+            if job["running"]:
+                return False
+            if self._clock() < job["retry_at"]:
+                if backoff is not None:
+                    self._backoffs[key] = job["backoff"]
                 return False
             job["running"] = True
-            thread = Thread(target=self._run, args=(key, work, report, retry, backoff), daemon=True)
+            thread = Thread(target=self._run, args=(key, work, report, retry, backoff, log), daemon=True)
             job["thread"] = thread
             self._threads = [alive for alive in self._threads if alive.is_alive()] + [thread]
         thread.start()
@@ -43,18 +44,10 @@ class Jobs:
     def take_results(self):
         with self._lock:
             results, self._results = self._results, []
+            results.extend(row for key, row in self._backoffs.items()
+                           if key in self._jobs and self._clock() < self._jobs[key]["retry_at"])
+            self._backoffs.clear()
             return results
-
-    def begin_round_watch(self, repository):
-        with self._lock:
-            self._watched = {key for key in self._watched if key[0] != repository}
-
-    def take_round_reports(self):
-        with self._lock:
-            failures, self._round_failures = self._round_failures, []
-            waiting = [job["backoff"] for key in self._watched
-                       if (job := self._jobs.get(key)) and self._clock() < job["retry_at"]]
-            return waiting, failures
 
     def state(self, key):
         with self._lock:
@@ -82,7 +75,7 @@ class Jobs:
         if thread is not None:
             thread.join(timeout)
 
-    def _run(self, key, work, report, retry, backoff):
+    def _run(self, key, work, report, retry, backoff, log):
         try:
             result = work()
         except Exception as error:
@@ -92,6 +85,7 @@ class Jobs:
             if report is not None:
                 report = {**report, "error_class": error_class}
             if report is None or retry:
+                failure = None
                 with self._lock:
                     job = self._jobs[key]
                     job["failures"] += 1
@@ -100,16 +94,18 @@ class Jobs:
                     job["error"] = reason
                     job["running"] = False
                     if backoff is not None:
-                        reported = job.setdefault("reported", set())
-                        job["backoff"] = {**backoff, "error_class": error_class,
-                                          "state": f"waiting: {error_class}: {safe_job_message(message)}",
-                                          "retry_at": self._wall_clock() + delay}
-                        if reason not in reported:
-                            reported.add(reason)
-                            self._round_failures.append({**backoff, "error_class": error_class,
-                                                         "state": f"failed: {reason}"})
+                        diagnostic = f"{error_class}: {safe_job_message(message)}"
+                        row = {**backoff, "error_class": error_class}
+                        job["backoff"] = {**row, "state": f"waiting: {diagnostic}", "retry_at": self._wall_clock() + delay}
+                        self._backoffs[key] = job["backoff"]
+                        logged = job.setdefault("logged", set())
+                        if diagnostic not in logged:
+                            logged.add(diagnostic)
+                            failure = {**row, "state": f"failed: {reason}"}
                     elif report is not None:
                         self._results.append({**report, "state": f"failed: {reason}"})
+                if failure is not None:
+                    log(action_line(failure))
                 return
             result = f"failed: {reason}"
         with self._lock:

@@ -241,7 +241,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     runs = loop.tracking.commit_runs(repo, state.head_sha).values()
     sample = rounds.latest_run(runs, state, workflow)
     if not sample or sample.get("status") != "completed":
-        if not metadata_pending(loop, state, pulls, pull, runs):
+        if not metadata_pending(loop, store, state, pulls, pull, runs):
             pulls.draft(pull)
         return
     conclusion = sample.get("conclusion")
@@ -262,7 +262,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
             if other:
                 retry_required_checks(store, state, project.base_branch, number, other)
                 return
-            if metadata_pending(loop, state, pulls, pull, runs, checks, required=True):
+            if metadata_pending(loop, store, state, pulls, pull, runs, checks, required=True):
                 return
             conclusion = "success"
         elif conclusion == "cancelled":
@@ -300,7 +300,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
                               [row for row in red if not rounds.stale_check(admitted, row)])
         return
     gate_wait = bool(state.blocked and state.blocked.startswith(GATE_PENDING))
-    if metadata_pending(loop, state, pulls, current, runs, checks) or pending or (state.blocked and not gate_wait):
+    if metadata_pending(loop, store, state, pulls, current, runs, checks) or pending or (state.blocked and not gate_wait):
         return
     if sample != latest_landing_run(loop.tracking, state, workflow):
         return
@@ -320,14 +320,21 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         pulls.enable(current, state.head_sha)
 
 
-def metadata_pending(loop, state, pulls, pull, runs, checks=(), *, required=False):
+def metadata_pending(loop, store, state, pulls, pull, runs, checks=(), *, required=False):
     name = rounds.METADATA_CHECK
     if not (required or any(row["name"] == name for row in checks) or pulls.requires_check(name, pull)):
         return False
     wait = metadata.gate(loop, state, pull, runs, checks, name)
     if wait is not None:
         pulls.draft(pull)
-        if wait:
+        if isinstance(wait, dict):
+            errors = rounds.failed_jobs(loop.tracking, state.repository, state.head_sha, wait, name=name)
+            failure = rounds.failure_record(state, pulls.base, [pull["number"]],
+                                            metadata_revision=metadata.revision(pull["title"], pull["body"]))
+            notes = (f"{name} failed on {state.head_sha}. Fix the PR body in "
+                     f"roadmap/tickets/{state.issue}/pr-body.md and run fleet done --pushed {state.head_sha}.\n{errors}")
+            store.settle_landing(state, "landing_retry", notes=notes, failure=failure)
+        elif wait:
             raise LandingWait(wait)
     return wait is not None
 

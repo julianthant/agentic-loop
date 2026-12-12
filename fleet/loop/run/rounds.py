@@ -277,13 +277,13 @@ def reconcile_round(loop, project, state, watch_ci):
         loop.log(f"fleet loop: #{state.issue} verdict reconciliation: {error}")
 
 
-def failed_jobs(tracking, repo, sha, run):
+def failed_jobs(tracking, repo, sha, run, *, name=None):
     lines = [run.get("html_url") or f"Actions run {run['id']}"]
     seen, cursor = {None}, None
     while True:
         report = tracking.ci_errors(repo, sha, cursor)
         for job in report["jobs"]:
-            if job["run_id"] == run["id"]:
+            if job["run_id"] == run["id"] and (name is None or job["name"] == name):
                 if job.get("error") and not job["errors"]:
                     raise TrackingError(f"CI errors unavailable for {job['name']}")
                 lines.extend((f"{job['name']}:", *job["errors"]))

@@ -3,7 +3,7 @@ import json
 import re
 
 from fleet.config.project import load_project
-from fleet.loop.escalation import timestamp
+from fleet.loop.escalation import RED, timestamp
 
 EDIT_RUN_DEADLINE_SECONDS = 600
 EVENTS = ("pull_request", "pull_request_target")
@@ -65,7 +65,9 @@ def gate(loop, state, pull, runs, checks, name):
         if bucket := rows.get(run["id"]):
             if bucket == "pass":
                 return None
-            if bucket in ("fail", "cancel"):
+            if bucket == "fail":
+                return run
+            if bucket == "cancel":
                 return "PR metadata ended unsuccessfully on the landing head after the PR edit"
             return ""
         if run.get("status") != "completed":
@@ -78,6 +80,8 @@ def gate(loop, state, pull, runs, checks, name):
                 return ""
             if all(job.get("conclusion") == "success" for job in matching):
                 return None
+            if any(job.get("conclusion") in RED for job in matching):
+                return run
             return "PR metadata ended unsuccessfully on the landing head after the PR edit"
         waiting |= not jobs
     if not waiting and loop.clock() - max(edited, state.updated_at) >= EDIT_RUN_DEADLINE_SECONDS:

@@ -63,10 +63,9 @@ class ExitedCoderRestartTest(LoopCase):
         self.assertEqual(ensure.call_count, 2)
         self.assertEqual(self.orca.harness["ctx_old_1"]["worker"]["state"], "stopped")
         self.assertEqual(self.orca.workers, [])
+        states = self.restarts(self.check())
         with open_project(self.project.database) as store:
             self.assertIsNone(store.replacement_request("ctx_old_1"))
-
-        states = self.restarts(self.check())
         self.assertTrue(any("setup failed" in state for state in states), states)
         [worker] = self.orca.workers
         self.assertEqual(self.leases()[0].session.dispatch, worker["dispatchId"])
@@ -114,10 +113,9 @@ class ExitedCoderRestartTest(LoopCase):
         self.orca.fail_next("ensure_worktree")
         self.check()
         self.assertEqual(self.orca.workers, [])
+        states = self.restarts(self.check())
         with open_project(self.project.database) as store:
             self.assertIsNone(store.replacement_request("ctx_old_1"))
-
-        states = self.restarts(self.check())
 
         self.assertTrue(any(state.startswith("failed: ") and "ensure_worktree failed" in state
                             for state in states), states)

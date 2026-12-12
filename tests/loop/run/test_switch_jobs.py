@@ -92,15 +92,15 @@ class RemoteReplacementTest(SwitchCase):
 
 
 class SwitchJobsTest(SwitchCase):
-    def test_a_missing_start_record_stays_uncertain_after_the_predecessor_exits(self):
+    def test_a_different_switch_takes_an_idle_hold_without_a_start_record(self):
         with open_project(self.project.database) as store:
             store.reserve_replacement(1, "coder", "fleet:prior-handoff")
         self.orca.harness["ctx_old_1"] = {"worker": {"state": "stopped"}}
         self.check()
-        self.assert_uncertain("mac", "no start record")
-        self.assertEqual(self.orca.workers, [])
+        self.assertEqual(len(self.orca.workers), 1)
+        self.assertNotEqual(self.leases()[0].session.dispatch, "ctx_old_1")
         with open_project(self.project.database) as store:
-            self.assertEqual(store.replacement_request("ctx_old_1"), "fleet:prior-handoff")
+            self.assertIsNone(store.replacement_request("ctx_old_1"))
 
     def uncertain_goal_first(self, *, accepted):
         start = self.orca.start_worker

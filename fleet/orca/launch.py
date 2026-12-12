@@ -87,13 +87,16 @@ def replay_worker(orca, retire, *, worktree, receipt=None, unissued=False, verif
         worker = orca.start_worker(worktree=worktree, **launch) if launch else receipt
         if not worker:
             return Replay("uncertain", error=OrcaError("worker start has no confirmed receipt"))
-        # Admission can resolve the worktree during start_worker.
         verify, path = verification() if verification else (True, worktree)
         if verify:
             with worker_terminal(orca, path, worker) as terminal:
                 result = orca.show_terminal(terminal, timeout=5)
-                if (result.get("terminal") or {}).get("connected") is False:
+                shown = result.get("terminal") if isinstance(result, dict) else None
+                connected = shown.get("connected") if isinstance(shown, dict) else None
+                if connected is False:
                     raise OrcaError("worker terminal disconnected", "terminal_not_found")
+                if connected is not True:
+                    raise OrcaError("worker terminal connection is unconfirmed")
         return Replay("live", worker)
     except WorkerTerminalGone as error:
         error.refused = retire()

@@ -10,21 +10,21 @@ from urllib.request import Request, urlopen
 from fleet.store import LeaseSession, open_project, review_author
 from fleet.tracking.api import Project, Tracking, make_server
 from fleet.tracking.api.leases import apply_lease
-from fleet.tracking.poller import IssueCache
+from fleet.tracking.poller import IssueFlights
 
 
 class FakePoller:
     def __init__(self):
         self.stage = "Todo"
         self.requested_revision = self.seen_revision = 0
-        self.issue_cache = IssueCache(lambda: 100)
+        self.issue_flights = IssueFlights(lambda: 100)
 
     def invalidate_card(self, repository, number):
         self.requested_revision += 1
         return self.requested_revision
 
     def issue_snapshot(self, repository, number):
-        return self.snapshot(repository), 0, 0
+        return self.snapshot(repository), 0
 
     def snapshot(self, repository):
         issue = {"number": 7, "body": repository, "type": {"name": "Task"}}

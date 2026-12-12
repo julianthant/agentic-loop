@@ -84,3 +84,21 @@ class DispatchFenceTest(LoopCase):
         self.store.begin_release(1, "manual", "clear", [], None)
         self.store.finish_release("manual")
         self.assertTrue(self.store.release_receipt("manual")["finished"])
+
+    def test_legacy_receipt_is_bound_to_the_released_review_session(self):
+        from fleet.tracking.api import Project, Tracking
+        from fleet.tracking.api.leases import APIError, write_lease
+
+        tracking = Tracking({REPO: Project(self.project.database)}, None)
+        self.store.open_lease(1, "reviewer", repository=REPO, session=self.session, stage="Reviewing", commit="a" * 40)
+        receipt = {"action": "verdict_receipt", "role": "reviewer", **self.owner}
+        delete = receipt | {"action": "delete", "commit": "a" * 40, "verdict_url": "https://github.test/1"}
+        with self.assertRaises(APIError):
+            write_lease(tracking, REPO, 1, delete | {"commit": "b" * 40})
+        self.assertEqual(len(self.leases()), 1)
+        write_lease(tracking, REPO, 1, delete)
+        self.assertEqual(self.leases(), [])
+        self.assertEqual(write_lease(tracking, REPO, 1, receipt), {"url": delete["verdict_url"]})
+        for field in self.owner:
+            with self.assertRaises(APIError):
+                write_lease(tracking, REPO, 1, receipt | {field: "other"})

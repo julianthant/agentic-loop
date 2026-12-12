@@ -35,9 +35,13 @@ def record_verdicts(tracking, *, legacy=False):
     write, canonical = tracking.write, {}
 
     def recorded(body):
+        owner = (body.get("dispatch"), body.get("terminal"))
+        if body["action"] == "verdict_receipt" and owner in canonical:
+            return canonical[owner]
         if body["action"] != "verdict":
+            if "verdict_url" in body:
+                canonical[owner] = {"url": body["verdict_url"]}
             return write(body)
-        owner = (body["dispatch"], body["terminal"])
         if owner in canonical:
             return canonical[owner]
         row = tracking.lease("reviewer")
@@ -76,14 +80,12 @@ class VerdictCommandTest(CommandCase):
 
     def test_legacy_verdict_posts_the_result_reports_once_and_deletes_the_row(self):
         self.assertEqual(self.deliver(), (0, "https://github.test/c/1\n"))
-        self.assertEqual(self.github.posted, [
-            ("team/project", 14, f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n1. Rename the helper."),
-        ])
+        expected = f"REVIEW VERDICT: FIX {SHA}\nTier: normal\n\n1. Rename the helper."
+        self.assertEqual(self.github.posted, [("team/project", 14, expected)])
         self.assertEqual(self.orca.sent, [("pane-coder", f"REVIEW VERDICT: FIX {SHA} for #14: https://github.test/c/1")])
         self.assertIsNone(self.tracking.lease("reviewer"))
-        code, output = self.deliver()
-        self.assertEqual(code, 1, output)
-        self.assertIn("lease", output)
+        self.assertEqual(self.deliver(), (0, "https://github.test/c/1\n"))
+        self.assertEqual(self.deliver(terminal="wrong")[0], 1)
         self.assertEqual((len(self.github.posted), len(self.orca.sent)), (1, 1))
 
     @property

@@ -51,6 +51,36 @@ class IssueCacheTest(TestCase):
         self.assertEqual(self.request(path)[1]["data"]["body"], "Updated")
         self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}] * 2)
 
+    def test_partial_poll_failure_keeps_healthy_details_usable(self):
+        repo = "team/project"
+        poller = self.tracking.poller
+        poller.poll(repo)
+        rest, graph = self.github.rest, self.github.graphql
+
+        def rows(path, etag, deadline=None):
+            if "/issues?" in path:
+                return Response(200, {}, [{"number": 7, "node_id": "issue", "body": "Current"},
+                                          {"number": 9, "node_id": "broken"}])
+            return rest(path, etag, deadline)
+
+        def partial(query, variables):
+            reply = graph(query, variables)
+            if "broken" in variables["ids"]:
+                reply.data["data"]["nodes"][variables["ids"].index("broken")] = None
+            return reply
+
+        self.github.rest, self.github.graphql = rows, partial
+        for _ in range(2):
+            self.now += STALE_AFTER
+            poller.poll(repo)
+            self.assertTrue(poller.snapshot(repo)["issue_details"]["stale"])
+            with patch.object(self.github, "graphql", return_value=Response(503, {}, {})) as demand:
+                status, response = self.request(self.url_path + "7")
+                self.assertEqual(status, 200)
+                self.assertEqual(response["data"]["body"], "Current")
+                demand.assert_not_called()
+                self.assertEqual(self.request(self.url_path + "9")[0], 503)
+
     def test_concurrent_misses_outside_the_poll_share_one_read(self):
         ready = Event()
         joined = Barrier(4, action=ready.set, timeout=4)

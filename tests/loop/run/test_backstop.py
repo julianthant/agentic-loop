@@ -113,6 +113,25 @@ class BackstopTest(LoopCase):
             store.record_escalation(1, 1, "need advice")
         self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
 
+    def test_a_withdrawn_cached_ruling_cannot_extend_progress_or_clear_flags(self):
+        self.start()
+        for sha in "abc":
+            self.fix(sha, "normal")
+        self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
+        with open_project(self.project.database) as store:
+            before = store.backstop(1, "normal")
+        issue = self.tracking.rows[0]
+        withdrawn = issue | {"comments": list(issue["comments"])}
+        self.clock.now += 10
+        self.comment("Ruling: continue\nResets: FIX count")
+        with patch.object(self.tracking, "fresh_issue", return_value=withdrawn) as fresh:
+            self.assertEqual(self.flags(), ["stuck: 3 FIX rounds"])
+            fresh.assert_called_with(REPO, 1)
+        with open_project(self.project.database) as store:
+            after = store.backstop(1, "normal")
+        self.assertEqual(after["progress_at"], before["progress_at"])
+        self.assertEqual(after["flags"], before["flags"])
+
     def test_a_fix_ruling_clears_the_decision_and_the_next_three_fixes_raise_it_again(self):
         self.start()
         self.orcas["mac"].titles["operator-pane"] = "Operator session"

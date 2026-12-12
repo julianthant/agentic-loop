@@ -34,7 +34,7 @@ class LandingReceiptTest(MetadataCase):
         self.clock.now += 300
         self.assertEqual(self.reasons(), [])
         self.clock.now += 400
-        self.assertIn("no PR metadata run for the edited title and body appeared on the landing head within 10 minutes",
+        self.assertIn("no required PR metadata check appeared on the landing head within 10 minutes",
                       self.reasons())
 
     def test_the_deadline_starts_when_fleet_pushes_the_landing_head(self):
@@ -62,31 +62,31 @@ class LandingReceiptTest(MetadataCase):
         self.assertEqual(self.patches(), [])
         self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
 
-    def test_a_no_op_waits_for_a_run_created_after_the_latest_title_change(self):
-        head = self.matching_draft(titleEdits={"nodes": [{"createdAt": EDITED_AT}]})
+    def test_a_passing_check_needs_no_title_history(self):
+        head = self.matching_draft()
         self.required = [check(bucket="pass", at=PASSED_AT)]
         self.runs(landing(head, FAILED_AT))
-        self.assert_waiting("landing", rounds=0)
-        self.runs(landing(head))
         self.check()
+        self.assertEqual(len(self.merges()), 1)
         self.assertEqual(self.patches(), [])
         self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
 
-    def test_a_real_title_write_waits_even_if_the_old_run_passed_after_the_write(self):
+    def test_a_real_title_write_returns_before_enabling_merge(self):
         self.approve()
         head = self.remote_sha()
         self.pr["title"] = "Earlier title"
         self.required = [check(bucket="pass", at=PASSED_AT)]
         self.runs(landing(head, EDITED_AT))
-        self.assert_waiting("landing", rounds=0)
+        self.check()
+        self.assertEqual(self.merges(), [])
         self.assertEqual(len(self.patches()), 1)
         self.runs(landing(head))
         self.check()
         self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
 
-    def test_an_existing_ticket_table_gains_the_landing_evidence_columns(self):
+    def test_an_existing_ticket_table_gains_the_failure_column_and_keeps_legacy_data(self):
         with open_project(self.project.database) as store:
             store._connection.execute("ALTER TABLE tickets DROP COLUMN failure")
-            store._connection.execute("ALTER TABLE tickets DROP COLUMN landing_write")
+            store._connection.execute("ALTER TABLE tickets ADD COLUMN landing_write TEXT")
         with open_project(self.project.database) as store:
             self.assertIsNone(store.ticket_round(REPO, 1))

@@ -45,8 +45,8 @@ def is_gate_round(state):
     return state.source == "gate" or (state.state == "landing_retry" and str(state.notes).startswith(GATE_ROUND))
 
 
-def gate_record(gate, run):
-    return json.dumps({"gate": gate, "run": [run["id"], run.get("run_attempt")]})
+def gate_record(gate, run, correction):
+    return json.dumps(correction | {"gate": gate, "run": [run["id"], run.get("run_attempt")] if run else None})
 
 
 def queued_gate(state):

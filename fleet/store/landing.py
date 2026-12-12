@@ -5,12 +5,12 @@ GATE_DONE = "Gate round handed back."
 
 
 class LandingRounds:
-    def record_landing_write(self, current, receipt):
+    def record_metadata_preparation(self, current, failure):
         with self._transaction(immediate=True):
-            if not self.match_unleased_round(current):
+            if self.ticket_round(*current.key) != current:
                 return False
-            self._connection.execute("UPDATE tickets SET landing_write = ? WHERE repository = ? AND issue = ?",
-                                     (receipt, *current.key))
+            self._connection.execute("UPDATE tickets SET failure = ? WHERE repository = ? AND issue = ?",
+                                     (failure, *current.key))
             return True
 
     def record_landing_push(self, current):
@@ -40,15 +40,15 @@ class LandingRounds:
                 "WHERE repository = ? AND issue = ?",
                 (state, notes, blocked, self._clock(), None if state == "push" else current.landing_base,
                  int(state == "landing_retry" and not str(notes).startswith(GATE_ROUND)),
-                 failure if state == "landing_retry" else current.failure,
+                 failure if state == "landing_retry" or failure is not None else current.failure,
                  *current.key),
             )
             return True
 
-    def keep_gate_round(self, previous):
-        self._connection.execute("UPDATE tickets SET head_sha = ?, source = 'gate', notes = ?, failure = ? "
+    def keep_landing_round(self, previous):
+        self._connection.execute("UPDATE tickets SET head_sha = ?, source = ?, notes = ?, failure = ? "
                                  "WHERE repository = ? AND issue = ?",
-                                 (previous.head_sha, previous.notes, previous.failure, *previous.key))
+                                 (previous.head_sha, previous.source, previous.notes, previous.failure, *previous.key))
 
     def refresh_gate_round(self, current, notes, failure):
         with self._transaction(immediate=True):

@@ -9,7 +9,7 @@ class StaleMetadataJobTest(MetadataCase):
         old = run(head, number=102, created_at=FAILED_AT)
         self.runs(old)
         self.tracking.jobs = lambda repo, run_id: [job() | {"status": "completed"}]
-        self.required = [check()]
+        self.required = [check(bucket="pending")]
         self.edit()
         self.assert_waiting("landing", rounds=0)
         self.runs(old, landing(head, number=103, path=".github/workflows/pr.yml"))

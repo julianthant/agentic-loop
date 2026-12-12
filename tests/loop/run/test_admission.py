@@ -43,6 +43,65 @@ class ClaimAdmissionTest(LoopCase):
         self.tracking.rows.append(row(2, status="In Progress"))
         self.open_lease(age=60, issue=2)
 
+    def add_spare(self, used=0):
+        now = self.clock.now
+        self.accounts.record_pass({MAC: UsageReading(now, (UsageWindow("session", used, now + 600),)),
+                                   MAC_2: UsageReading(now, ())}, now=now)
+
+    def test_a_lost_replacement_claim_reply_retries_the_new_claim_once(self):
+        self.claim()
+        self.add_spare()
+        self.accounts.record_quota_hold(MAC, now=self.clock.now, resets_at=self.clock.now + 600)
+        write = self.tracking.write_card
+
+        def lose_reply(repo, issue, field, value):
+            write(repo, issue, field, value)
+            if field == "agent" and value.startswith("claim "):
+                raise TimeoutError("lost card reply")
+
+        with patch.object(self.tracking, "write_card", lose_reply):
+            self.check()
+        claim = self.tracking.rows[0]["card"]["agent"]["text"]
+        token = actions.read_claim(claim)[0]
+        self.assertNotEqual(token, "abc123")
+        self.assertEqual(claim, claim_text(Seat("mac", MAC_2.account, ROUTE, "normal", token)))
+        self.assertEqual(self.orcas["mac"].workers, [])
+        self.clock.now += 61
+        self.check()
+        self.check()
+        [worker] = self.orcas["mac"].workers
+        [lease] = self.leases()
+        self.assertEqual((lease.session.account, lease.session.dispatch), (MAC_2.account, worker["dispatchId"]))
+        self.assertEqual(list(self.orcas["mac"].starts), [f"fleet:{self.project.repository}#1:coder:claim-{token}"])
+
+    def test_a_one_session_threshold_requeues_the_unreserved_claim(self):
+        self.claim()
+        self.add_spare(95)
+        self.loop.machine = MACHINE | {"limits": {MAC.account: {"one_session": {"session": 85}}}}
+        self.tracking.rows.append(row(2, status="In Progress"))
+        self.open_lease(age=60, issue=2)
+        self.check()
+        [worker] = self.orcas["mac"].workers
+        self.assertEqual(worker["account"], MAC_2.account)
+
+    def test_an_unknown_launch_waits_out_quota_then_replays_the_same_worker(self):
+        self.claim()
+        self.add_spare()
+        orca = self.loop.orcas["mac"] = self.orcas["mac"] = CrashAfterStart()
+        self.check()
+        [worker] = orca.workers
+        self.accounts.record_quota_hold(MAC, now=self.clock.now, resets_at=self.clock.now + 120)
+        self.clock.now += 61
+        states = [action["state"] for action in self.check()["actions"]]
+        self.assertIn(f"waiting: the claimed seat: {ROUTE}: quota hold", states)
+        self.assertEqual(self.leases(), [])
+        self.assertEqual(orca.workers, [worker])
+        self.clock.now += 61
+        self.check()
+        [lease] = self.leases()
+        self.assertEqual(lease.session.dispatch, worker["dispatchId"])
+        self.assertEqual(orca.workers, [worker])
+
     def test_an_unreserved_claim_on_a_full_account_waits_instead_of_starting(self):
         self.claim()
         self.cap_at_one()
@@ -93,6 +152,21 @@ class ClaimAdmissionTest(LoopCase):
 
     def test_a_usage_failure_after_the_pick_starts_nothing(self):
         self.starts_nothing_after(lambda: self.accounts.record_pass({MAC: UsageFailure("network")}, now=time()))
+
+
+class CrossHostClaimTest(LoopCase):
+    hosts = ("mac", "pc")
+
+    def test_an_exhausted_claim_can_start_on_another_tier_host(self):
+        now = self.clock.now
+        self.accounts.record_pass({MAC: UsageReading(now, (UsageWindow("session", 100, now + 600),)),
+                                   AccountKey("pc", "codex", "acct-pc"): UsageReading(now, ())}, now=now)
+        seat = Seat("mac", MAC.account, ROUTE, "normal", "abc123")
+        self.tracking.rows[0]["card"]["agent"] = {"text": claim_text(seat)}
+        self.check()
+        [lease] = self.leases()
+        self.assertEqual((lease.session.host, lease.session.account), ("pc", "acct-pc"))
+        self.assertEqual(self.orcas["mac"].workers, [])
 
 
 class SeatRaceTest(LoopCase):

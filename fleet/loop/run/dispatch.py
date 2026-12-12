@@ -168,7 +168,7 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
         return submit(partial(defer_for_custody, work))
     work = partial(restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action,
                    tracking=loop.tracking, run=loop.run_id, machine=loop.machine,
-                   orcas={h: loop.orcas[h] for h in project.hosts if h in loop.orcas and h not in down},
+                   automatic=True, orcas={h: loop.orcas[h] for h in project.hosts if h in loop.orcas and h not in down},
                    tracking_url=loop.tracking.url if host != loop.local_host else None)
     started = receipt("started")
 

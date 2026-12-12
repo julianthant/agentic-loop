@@ -186,7 +186,7 @@ def _switch(loop, project, info, action, switch, record, now):
                        log=("switched_account", f"from {old.account}: {reason}"),
                        tracking_url=loop.tracking.url if seat.host != loop.local_host else None,
                        committed=committed, cleanup_failed=cleanup,
-                       orcas={h: loop.orcas[h] for h in project.hosts if h in loop.orcas and h not in down},
+                       automatic=True, orcas={h: loop.orcas[h] for h in project.hosts if h in loop.orcas and h not in down},
                        require_idle=switch.kind == "move" and not actions.saved_seat(loop.accounts, switch.request))
 
     if lease.stage == "Merging" and actions.pr_mid_merge(project.repository, info.branch):

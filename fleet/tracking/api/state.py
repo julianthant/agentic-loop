@@ -136,7 +136,7 @@ class Tracking:
         details = (sources["issue_details"]["data"] or {}).get(number)
         tracked = row is not None
         polled = None
-        if tracked and details is not None and not sample["stale"] and not sources["issue_details"]["stale"]:
+        if tracked and details is not None and not sample["stale"]:
             polled = sample | {"data": (row, details)}
         cache = self.poller.issue_cache
         sample = cache.read((repo, number), lambda: self.poller.issue(repo, number), fresh=fresh, polled=polled)

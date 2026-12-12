@@ -9,7 +9,7 @@ from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.rounds import METADATA_CHECK, latest_run, metadata_failed_at
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
-                         valid_route, validate_lease_event, write_head_author)
+                         seats, valid_route, validate_lease_event, write_head_author)
 from fleet.store.authors import COMMIT
 from fleet.store.events import checked
 from fleet.store.tickets import RoundConflict
@@ -24,6 +24,7 @@ OPERATIONS = {
     "open": {"stage", "session"},
     "update": OWNER_FIELDS,
     "environment": OWNER_FIELDS,
+    "publication": OWNER_FIELDS | {"request"},
     "prompted": OWNER_FIELDS,
     "stage": OWNER_FIELDS | {"stage"},
     "replace": OWNER_FIELDS | {"session"},
@@ -69,6 +70,10 @@ def lease_arguments(body):
         raise APIError(400, "Unexpected or missing lease fields")
     if "same_model_fallback" in body and type(body["same_model_fallback"]) is not bool:
         raise APIError(400, "Expected a boolean same_model_fallback")
+    if action == "publication":
+        require_text(body["request"], "request")
+        if role != "coder":
+            raise APIError(400, "Expected a coder launch")
     if action == "verdict_receipt" and role != "reviewer":
         raise APIError(400, "Expected a reviewer for a verdict receipt")
     if action == "verdict" and (role != "reviewer" or body["verdict"] not in ("PUSH", "FIX")
@@ -156,6 +161,11 @@ def require_text(value, field):
 def write_lease(tracking, repo, number, body):
     project = tracking.project(repo)
     action, role = lease_arguments(body)
+    if action == "publication":
+        if tracking.accounts is None or not tracking.accounts.reservations(
+                seats.publication_matches, project.database, number, role, body["request"], body["dispatch"], body["terminal"]):
+            raise APIError(409, "No matching launch reservation")
+        return {"published": True}
     if action == "open":
         tracking.issue(repo, number, comments=False, caller="leases")
     recheck = same_head = None

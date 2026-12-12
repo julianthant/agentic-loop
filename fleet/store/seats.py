@@ -143,6 +143,13 @@ def replacement_worker(connection, request):
     return dict(row) if row else None
 
 
+def publication_matches(connection, database, issue, role, request, dispatch, terminal):
+    return connection.execute("""
+        SELECT 1 FROM seat_reservations WHERE request = ? AND dispatch = ? AND terminal = ?
+        AND slot = ? AND settled_at IS NULL""",
+        (request, dispatch, terminal, json.dumps((str(Path(database).resolve()), issue, role)))).fetchone() is not None
+
+
 def dispatched(connection, request, dispatch):
     return connection.execute("SELECT 1 FROM seat_reservations WHERE request = ? AND dispatch = ?",
                               (request, dispatch)).fetchone() is not None

@@ -146,7 +146,9 @@ def recovered_session(loop, project, state, orca, request, issued, saved, found)
     if remote and not worktree:
         return "unresolved", None
     try:
-        held = holds_dispatch(read_published(orca, loop.accounts, session.terminal, remote=remote), session.dispatch)
+        binding = read_published(orca, loop.accounts, session.terminal, remote=remote,
+                                 key=worker_start_key(issued), dispatch=session.dispatch)
+        held = holds_dispatch(binding, session.dispatch)
     except (OrcaError, OSError, ValueError, AccountsStoreError):
         return "unresolved", None
     outstanding = brief_outstanding(loop.accounts.check_state(f"worker_brief:{session.terminal}")["result"],

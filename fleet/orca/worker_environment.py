@@ -43,19 +43,20 @@ def withdraw_environment(orca, accounts, terminal, dispatch, *, remote):
         raise OrcaError("the worker host did not withdraw the Fleet lease environment")
 
 
-def read_published(orca, accounts, terminal, *, remote):
+def read_published(orca, accounts, terminal, *, remote, key, dispatch):
     if not remote:
         return accounts.read_worker_environment(terminal)
-    code, output = orca.terminal_output(["fleet", "lease", "show", terminal], timeout=15)
+    command = ["fleet", "lease", "show", terminal, "--probe", key, dispatch]
+    code, output = orca.terminal_output(command, timeout=15)
     if code:
         raise OrcaError("the worker host did not show the Fleet lease environment")
     text = output.strip()
     if not text:
         return None
     record = json.loads(text)
-    if not isinstance(record, dict):
+    if record != {"dispatch": dispatch}:
         raise OrcaError("the worker host returned an unusable Fleet lease environment")
-    return record
+    return {"values": {"FLEET_DISPATCH_ID": dispatch}}
 
 
 def write_environment(accounts, terminal, values):

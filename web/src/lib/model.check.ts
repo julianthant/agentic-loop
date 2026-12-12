@@ -92,3 +92,12 @@ assert.equal(lines[1].holder, null)
 assert.equal(custodyLines(held.custody['o/p'], [], 100 + HOLD_LIMIT)[0].holder?.over, false)
 assert.equal(custodyLines(held.custody['o/p'], [], 101 + HOLD_LIMIT)[0].holder?.over, true)
 assert.deepEqual(custodyLines(undefined, [], 0), [])
+
+const operator = { issue: null, owner: 'operator', reason: 'Measure startup', since: 100 } as const
+const [reserved, queued] = custodyLines([
+  { ...custody.resources[0], holder: operator },
+  { ...custody.resources[1], queue: [operator] },
+], [], 160)
+const identity = { issue: null, owner: 'operator', reason: 'Measure startup' }
+assert.deepEqual(reserved.holder, { ...identity, held: '60s', over: false })
+assert.deepEqual(queued.queue, [identity])

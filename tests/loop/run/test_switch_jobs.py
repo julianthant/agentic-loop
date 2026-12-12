@@ -28,11 +28,11 @@ class SwitchCase(LoopCase):
             for name, rate in rates.items()
         }, now=now)
 
-    def assert_uncertain(self, host, reason):
+    def assert_uncertain(self, host, reason, request="fleet:prior-handoff"):
         api = Tracking({}, None, accounts_database=self.accounts.path)
         [hold] = api.read("loop", None, None)["result"]["uncertain_replacements"]
         self.assertEqual((hold["repository"], hold["issue"], hold["request"], hold["host"]),
-                         (REPO, 1, "fleet:prior-handoff", host))
+                         (REPO, 1, request, host))
         self.assertIn(reason, hold["reason"])
 
     def pending_replacement(self, state, *, host="mac", machine=MACHINE):
@@ -278,7 +278,34 @@ class SwitchJobsTest(SwitchCase):
 
         self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
 
-    def test_ambiguous_launch_replays_the_saved_seat_when_usage_changes(self):
+    def test_the_same_switch_cannot_replay_a_saved_goal_first_operation(self):
+        self.loop.machine = MACHINE | {"goal_first": ["codex"]}
+        requests = []
+
+        def interrupt(**fields):
+            fields["before_start"]()
+            requests.append(fields["request"])
+            raise OrcaError("interrupted before launch")
+
+        with patch.object(self.orca, "start_worker", interrupt):
+            self.check()
+        [request] = requests
+        self.clock.now += 61
+        with (patch.object(self.orca, "start_worker", wraps=self.orca.start_worker) as launch,
+              patch.object(self.orca, "stop_worker", wraps=self.orca.stop_worker) as stop,
+              patch.object(self.orca, "close_terminal", wraps=self.orca.close_terminal) as close):
+            result = self.check()
+            launch.assert_not_called()
+            stop.assert_not_called()
+            close.assert_not_called()
+        self.assertIn("queued", [r["state"] for r in result["actions"] if r["kind"] == "switch"])
+        self.assert_uncertain("mac", "goal-first", request)
+        self.assertEqual(self.orca.workers, [])
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.replacement_request("ctx_old_1"), request)
+
+    def test_ambiguous_launch_waits_for_clearance_before_reusing_the_saved_seat(self):
         progress = self.dir / "roadmap" / "tickets" / "1" / "progress.md"
         progress.parent.mkdir(parents=True)
         start = self.orca.start_worker
@@ -293,6 +320,15 @@ class SwitchJobsTest(SwitchCase):
         self.clock.now += 61
         self.usage({"acct-mac": 100, "acct-mac-2": 100, "acct-spare": 0})
         self.orca.start_worker = start
+        with patch.object(self.orca, "start_worker", wraps=start) as launch:
+            self.check()
+            launch.assert_not_called()
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+        [request] = self.orca.starts
+        self.assert_uncertain("mac", "dispatch", request)
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.replacement_request("ctx_old_1"), request)
+            store.cancel_replacement(request)
         self.check()
 
         self.assertEqual(len(self.orca.workers), 1)

@@ -148,7 +148,7 @@ class RoundCase(LoopCase):
                "ORCA_TERMINAL_HANDLE": terminal, "FLEET_DB": ""}
         with (patch.dict(os.environ, env), patch("pathlib.Path.cwd", return_value=self.worktree),
               patch("fleet.loop.run.ownership.load_machine", return_value=self.loop.machine),
-              patch("fleet.orca.Orca.close_terminal", side_effect=self.orcas["mac"].close_terminal),
+              patch("fleet.orca.Orca.call", side_effect=lambda *args: self.orcas["mac"].close_terminal(args[3])),
               redirect_stdout(io.StringIO()) as output, redirect_stderr(output)):
             try:
                 code = main(["done", *args])

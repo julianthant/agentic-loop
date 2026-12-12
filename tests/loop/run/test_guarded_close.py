@@ -150,7 +150,10 @@ class GuardedCloseTest(LaunchCase):
         from fleet.loop.run.ownership import guarded_close
 
         for action in ("dispatch", "discovery"):
-            for projection in ({}, {"worker": {"agentTerminalHandle": "moved"}}):
+            for projection in ({}, {"worker": {"agentTerminalHandle": "moved"}}, {"worker": ["bad"]},
+                               {"dispatchId": "other", "worker": {"agentTerminalHandle": "recorded"}},
+                               {"worker": {"agentTerminalHandle": "recorded"},
+                                "terminalResource": {"terminalHandle": ["bad"]}}):
                 adapter = Orca()
                 with self.subTest(action=action, projection=projection), patch.object(
                         adapter, "call", return_value=projection) as call, self.assertRaisesRegex(OrcaError, "handle"):

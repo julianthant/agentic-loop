@@ -25,7 +25,7 @@ class BlockedCloseTest(RoundCase):
         def complete(resource, body, **kwargs):
             return write_lease(tracking, REPO, 1, body)
 
-        with patch("fleet.cli.done.api", complete), patch("fleet.orca.Orca.call") as call:
+        with patch("fleet.cli.done.api", complete), patch("fleet.loop.run.ownership.Orca") as call:
             code, output = self.invoke("--blocked", "Waiting for a decision")
         self.assertEqual(code, 0, output)
         self.assertEqual(self.leases(), [])

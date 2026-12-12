@@ -16,16 +16,16 @@ def current_pull(pulls, failure, head):
     return pull
 
 
-def save_preparation(store, current, owner, failure, saved=None):
-    with store.owned_lease(current.issue, "coder", **owner):
+def save_preparation(store, current, owner, lock, failure, saved=None):
+    with lock, store.owned_lease(current.issue, "coder", **owner):
         updated = store.record_metadata_preparation(current, json.dumps(failure), saved)
         if not updated:
             raise APIError(409, "The metadata round changed during preparation.")
         return updated
 
 
-def prepare_metadata(store, repo, number, body, owner):
-    with store.owned_lease(number, "coder", **owner):
+def prepare_metadata(store, repo, number, body, owner, lock):
+    with lock, store.owned_lease(number, "coder", **owner):
         current = store.ticket_round(repo, number)
         if (not current or current.source != "landing" or current.state != "coding"
                 or current.branch != body["branch"] or current.worktree != body["worktree"]):
@@ -50,7 +50,7 @@ def prepare_metadata(store, repo, number, body, owner):
         elif live == failure["metadata_revision"] and not failure.get("prepared_revision"):
             if pull["body"] == desired[1]:
                 raise APIError(409, "Correct the body in pr-body.md before preparing metadata.")
-            current = save_preparation(store, current, owner, failure | {"pending_revision": proposed})
+            current = save_preparation(store, current, owner, lock, failure | {"pending_revision": proposed})
             response = pulls.rewrite(pull["number"], *desired)
             at = timestamp(response.get("updated_at"))
             pull = current_pull(pulls, failure, current.head_sha)
@@ -65,7 +65,7 @@ def prepare_metadata(store, repo, number, body, owner):
         raise APIError(409, "GitHub did not confirm the PR edit history.")
     saved = receipt(pull["number"], at, current.head_sha, *desired)
     failure.pop("pending_revision", None)
-    save_preparation(store, current, owner, failure | {"prepared_revision": proposed, "edit_history": history}, saved)
+    save_preparation(store, current, owner, lock, failure | {"prepared_revision": proposed, "edit_history": history}, saved)
 
 
 def confirmed_metadata(current, body):

@@ -2,6 +2,7 @@ import json
 import re
 from dataclasses import asdict, fields
 from pathlib import PurePosixPath
+from threading import Lock
 
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.landing import LandingPulls
@@ -166,13 +167,22 @@ def write_lease(tracking, repo, number, body):
     recheck = same_head = None
     if action == "done":
         validate_round_head(tracking, repo, number, body)
+        if "prepare_metadata" in body:
+            lock = tracking.lease_locks[repo]
+            with lock:
+                ticket_lock = tracking.metadata_locks.setdefault((repo, number), Lock())
+            with ticket_lock, open_project(project.database) as store:
+                try:
+                    prepare_metadata(store, repo, number, body, {key: body[key] for key in OWNER_FIELDS}, lock)
+                except LeaseNotFound as error:
+                    raise APIError(404, "Unknown lease") from error
+                except SessionMismatch as error:
+                    raise APIError(409, str(error)) from error
+            return {"prepared": True}
         recheck, same_head = completion_evidence(tracking, repo, number, body)
     with tracking.lease_locks[repo]:
         with open_project(project.database) as store:
             try:
-                if action == "done" and "prepare_metadata" in body:
-                    prepare_metadata(store, repo, number, body, {key: body[key] for key in OWNER_FIELDS})
-                    return {"prepared": True}
                 result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
             except LeaseNotFound as error:
                 if action != "delete":

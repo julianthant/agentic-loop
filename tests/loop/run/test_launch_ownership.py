@@ -214,6 +214,27 @@ class LaunchOwnershipTest(LoopCase):
         self.assertEqual([name for name, _ in self.orca.calls if name == "start_worker"], ["start_worker"])
         self.assertEqual(self.leases()[0].session.dispatch, "ctx_new")
 
+    def test_restart_transfer_loses_to_a_claim_for_the_exact_successor(self):
+        _, info = read_ticket(self.tracking.rows[0], MACHINE["tiers"])
+        transfer = ProjectStore.restart_session
+
+        def reclaim(store, lease, session, **kwargs):
+            self.revoke(lease.session)
+            with open_project(self.db) as other:
+                other.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
+            publish_environment(self.orca, self.accounts, session, self.values)
+            return transfer(store, lease, session, **kwargs)
+
+        with (patch.object(ProjectStore, "restart_session", reclaim),
+              self.assertRaisesRegex(RuntimeError, "lease changed before the restart")):
+            restart(self.orca, self.orca, self.accounts, self.project, info, self.seat,
+                    Action("restart", 1, "coder", 1, "normal"), self.owner, tracking=self.tracking,
+                    run="run_fleet", machine=MACHINE)
+        reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+        [successor] = self.leases()
+        self.assertEqual(self.orca.workers[0]["state"], "ready")
+        self.assertIsNotNone(self.accounts.read_worker_environment(successor.session.terminal))
+
     def test_restart_transfer_loses_lease_and_initial_stop_is_unconfirmed(self):
         _, info = read_ticket(self.tracking.rows[0], MACHINE["tiers"])
         transfer = ProjectStore.restart_session
@@ -232,8 +253,11 @@ class LaunchOwnershipTest(LoopCase):
                     Action("restart", 1, "coder", 1, "normal"), self.owner, tracking=self.tracking,
                     run="run_fleet", machine=MACHINE)
         [session] = receipts
-        self.assertEqual(self.orca.workers[0]["state"], "ready")
         self.assertIsNotNone(self.accounts.read_worker_environment(session.terminal))
+        self.orca.harness[session.dispatch] = LIVE
+        reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+        self.assertEqual(self.orca.workers[0]["state"], "ready")
+        self.assertIsNone(self.accounts.read_worker_environment(session.terminal))
         self.check()
         self.assertEqual(self.orca.workers[0]["state"], "stopped")
         self.assertIsNone(self.accounts.read_worker_environment(session.terminal))

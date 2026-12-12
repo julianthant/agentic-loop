@@ -63,7 +63,7 @@ class IssueFlights:
                     if key[:2] == (repo, number):
                         del reads[key]
 
-    def read(self, key, fetch, *, fresh=False, bounded=False):
+    def read(self, key, fetch, *, fresh, bounded=False):
         if fresh:
             return Sample(fetch(), self.clock()).snapshot(self.clock())
         with self.lock:
@@ -73,10 +73,11 @@ class IssueFlights:
                 if 0 <= started - sample.last_good_at < INTERVAL:
                     return sample.snapshot(started)
                 del self.recent[key]
-            flight = self.pending.get(key)
-            owner = flight is None or flight.done()
+            since, flight = self.pending.get(key, (started, None))
+            owner = flight is None or flight.done() or (bounded and not 0 <= started - since < INTERVAL)
             if owner:
-                flight = self.pending[key] = Future()
+                flight = Future()
+                self.pending[key] = started, flight
         if not owner:
             return flight.result().snapshot(self.clock())
         try:
@@ -87,7 +88,7 @@ class IssueFlights:
         else:
             if bounded and sample.data is not None:
                 with self.lock:
-                    if self.pending.get(key) is flight:
+                    if self.pending.get(key) == (started, flight):
                         self.recent[key] = sample
                         if len(self.recent) > 128:
                             self.recent.popitem(last=False)
@@ -95,7 +96,7 @@ class IssueFlights:
             return sample.snapshot(self.clock())
         finally:
             with self.lock:
-                if self.pending.get(key) is flight:
+                if self.pending.get(key) == (started, flight):
                     del self.pending[key]
 
 

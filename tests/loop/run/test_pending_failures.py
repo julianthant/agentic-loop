@@ -3,10 +3,12 @@ from unittest.mock import patch
 
 from fleet.loop.run import landing, rounds
 from fleet.loop.run.inputs import TrackingError
+from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.log import LoopLog
 from fleet.store.tickets import TicketRound
+from fleet.tracking.api import Tracking
 
-from .support import REPO, LoopCase
+from .support import REPO, Clock, LoopCase
 
 
 class PendingFailureTest(LoopCase):
@@ -39,3 +41,33 @@ class PendingFailureTest(LoopCase):
         self.assertTrue(all("TrackingError" in line for line in failures))
         self.assertNotIn("private diagnostic", "\n".join(lines))
         self.assertEqual(sum(f"{REPO}#8 round push " in line and "TrackingError" in line for line in lines), 1)
+
+    def test_loop_api_shows_backoff_until_each_retry_and_clears_after_recovery(self):
+        timer = Clock(100)
+        self.jobs = self.loop.jobs = Jobs(clock=timer, wall_clock=self.clock)
+        self.addCleanup(self.jobs.wait, 5)
+        api = Tracking({}, None, accounts_database=self.accounts.path)
+
+        def actions():
+            return [item for item in api.read("loop", None, None)["result"]["actions"] if item["issue"] == 7]
+
+        error = TrackingError("tracking has no fresh runs")
+        with patch.object(self.tracking, "issue", side_effect=[error] * 6 + [{}]) as read:
+            for attempt, delay in enumerate((60, 120, 240, 480, 900, 900), 1):
+                self.watch(self.pending)
+                deadline = self.clock.now + delay
+                [failure] = actions()
+                self.assertEqual(failure["retry_at"], deadline)
+                self.assertIn("TrackingError: tracking has no fresh runs", failure["state"])
+                timer.now += delay - 1
+                self.clock.now += delay - 1
+                self.watch(self.pending)
+                self.assertEqual(read.call_count, attempt)
+                [waiting] = actions()
+                self.assertEqual(waiting["retry_at"], deadline)
+                self.assertIn("TrackingError: tracking has no fresh runs", waiting["state"])
+                timer.now += 1
+                self.clock.now += 1
+            self.watch(self.pending)
+            self.assertEqual(read.call_count, 7)
+            self.assertEqual(actions(), [])

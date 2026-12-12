@@ -64,3 +64,23 @@ class MetadataRoundTest(MetadataCase):
                 self.polls(2)
         self.assertEqual(self.reasons(), ["stuck: 3 CI or landing rounds"])
         self.assertEqual((len(self.coders()), self.leases(), self.merges()), (2, [], []))
+
+    def failed_metadata(self):
+        self.approve()
+        head = self.remote_sha()
+        self.runs(landing(head, FAILED_AT))
+        self.required = [check()]
+        self.polls(4)
+        return head, self.owner()
+
+    def test_unchanged_or_effectively_identical_file_keeps_the_original_round(self):
+        head, owner = self.failed_metadata()
+        for contents in (self.body.read_text(), "  Title: Reviewed task evidence  \n\n Reviewed task evidence. \n",
+                         "Title: Reviewed task evidence\n\nCloses #1\n\nReviewed task evidence.\n"):
+            self.body.write_text(contents, encoding="utf-8")
+            code, output = self.invoke("--pushed", head, owner=owner)
+            self.assertEqual(code, 1, output)
+            self.assertIn("pr-body.md", output)
+            self.polls()
+            self.assertEqual((self.ticket().ci_rounds, len(self.coders()), self.patches()), (1, 1, []))
+            self.assertEqual(self.owner(), owner)

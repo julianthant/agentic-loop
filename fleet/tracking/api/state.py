@@ -142,20 +142,21 @@ class Tracking:
             started = (details or {}).get("detail_poll_start")
             use_poll = (use_poll and caller == "loop" and not sample["error"] and sample["age_seconds"] < INTERVAL
                         and started is not None and 0 <= flights.clock() - started < INTERVAL)
+        discussion_sample = sources.get("comments")
+        cached = comments and not fresh and discussion_sample and not discussion_sample["stale"]
         if not use_poll:
             def fetch():
                 issue = self.poller.issue(repo, number, caller=caller)
                 if issue is None:
                     return None
-                return (*issue, self.poller.comments(repo, number) if comments and not fresh else None)
+                return (*issue, self.poller.comments(repo, number) if comments and not fresh and not cached else None)
 
             key = (repo, number, "fresh" if fresh else comments, observation, pending)
             sample = flights.read(key, fetch, fresh=caller == "custody", bounded=fresh)
             if sample["data"] is None:
                 raise APIError(404, "Unknown issue")
             row, details, discussion = sample["data"]
-        discussion_sample = sources.get("comments")
-        if comments and use_poll and not fresh and discussion_sample and not discussion_sample["stale"]:
+        if cached:
             discussion = discussion_sample["data"]
         elif comments and (use_poll or fresh):
             discussion = flights.read(

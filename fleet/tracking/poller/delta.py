@@ -21,19 +21,20 @@ class Feed:
             data = merge(self.data, changes(self.since))
             if data == self.data:
                 return self.data
-        # Keep the URL stable on idle polls and overlap GitHub's second-resolution boundary.
         self.since = datetime.fromtimestamp(int(start) - 1, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.data = data
         return data
 
 
-def discussions(before, rows):
+def discussions(before, rows, repository):
+    prefix = f"https://api.github.com/repos/{repository}/issues/".casefold()
     updates = {}
     for row in rows:
         url = row.get("issue_url")
-        if not isinstance(url, str) or type(row.get("id")) is not int:
+        if (not isinstance(url, str) or not url.casefold().startswith(prefix)
+                or not url[len(prefix):].isdecimal() or type(row.get("id")) is not int):
             raise PollUnavailable("Invalid repository comment")
-        number = int(url.rsplit("/", 1)[-1])
+        number = int(url[len(prefix):])
         updates.setdefault(number, {})[row["id"]] = row
     result = before.copy()
     for number, edits in updates.items():

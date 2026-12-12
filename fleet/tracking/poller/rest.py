@@ -96,10 +96,13 @@ class RepositoryReads:
         return None if "pull_request" in row else row
 
     def repository_comments(self, start):
+        def merge(before, rows):
+            return discussions(before, rows, self._repository)
+
         return self._comments.refresh(
-            start, lambda: discussions({}, self._rows("issues/comments", source="comments")),
+            start, lambda: merge({}, self._rows("issues/comments", source="comments")),
             lambda since: self._rows("issues/comments", source="comments", demand=True, since=since),
-            discussions,
+            merge,
         )
 
     def comments(self, number):

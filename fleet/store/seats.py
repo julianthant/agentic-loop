@@ -54,7 +54,7 @@ def create(connection):
     connection.execute("CREATE TABLE IF NOT EXISTS served_projects (database TEXT PRIMARY KEY)")
     connection.execute("CREATE TABLE IF NOT EXISTS exited_dispatches (dispatch TEXT PRIMARY KEY, exited_at REAL NOT NULL)")
     columns = {row[1] for row in connection.execute("PRAGMA table_info(seat_reservations)")}
-    for column in CUSTODY:
+    for column in (*CUSTODY, "replacement"):
         if column not in columns:
             connection.execute(f"ALTER TABLE seat_reservations ADD COLUMN {column} TEXT")
 
@@ -85,9 +85,10 @@ def admit(connection, request, key, route, usage, *, occupancy, decide, now, slo
     return reason
 
 
-def note_dispatch(connection, request, dispatch, **custody):
-    connection.execute(f"UPDATE seat_reservations SET dispatch = ?, {', '.join(f'{name} = ?' for name in CUSTODY)} "
-                       "WHERE request = ?", (dispatch, *(custody.get(name) for name in CUSTODY), request))
+def note_dispatch(connection, request, dispatch, *, replacement=None, **custody):
+    fields = ", ".join(f"{name} = ?" for name in CUSTODY)
+    connection.execute(f"UPDATE seat_reservations SET dispatch = ?, replacement = ?, {fields} "
+                       "WHERE request = ?", (dispatch, replacement, *(custody.get(name) for name in CUSTODY), request))
 
 
 def exits(connection):
@@ -200,3 +201,21 @@ def retire(connection, request, issued, key, now, *, read_check, write_check, di
     write_check(connection, kind, {"checked_at": max(now, prior.get("checked_at", 0) + 1),
                                    "count": prior.get("count", 0) + 1})
     return True
+
+
+def replacements(connection):
+    return [dict(row) for row in connection.execute("""
+        SELECT request, replacement, slot, host, terminal, dispatch, exited_at
+        FROM seat_reservations LEFT JOIN exited_dispatches USING (dispatch)
+        WHERE replacement IS NOT NULL AND dispatch IS NOT NULL""")]
+
+
+def finish_replacement(connection, request, dispatch):
+    connection.execute("UPDATE seat_reservations SET replacement = NULL WHERE request = ? AND dispatch = ?",
+                       (request, dispatch))
+
+
+def withdraw_environment(connection, terminal, dispatch):
+    connection.execute("""DELETE FROM fleet_checks WHERE kind = ?
+                          AND json_extract(result, '$.values.FLEET_DISPATCH_ID') = ?""",
+                       (f"worker_environment:{terminal}", dispatch))

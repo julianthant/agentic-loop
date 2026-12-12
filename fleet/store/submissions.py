@@ -53,3 +53,13 @@ def guard_submissions(connection, database):
     connection.execute("""CREATE TEMP TRIGGER protect_submission BEFORE DELETE ON main.question_replacements
                           WHEN submitting(OLD.dispatch)
                           BEGIN SELECT RAISE(ABORT, 'replacement submission in progress'); END""")
+
+
+def launch_owned(store, dispatch, request, host, terminal):
+    return store._connection.execute("""
+        SELECT 1 FROM leases WHERE dispatch = :dispatch OR (host, terminal) = (:host, :terminal)
+        UNION ALL SELECT 1 FROM parked_coders
+            WHERE closed = 0 AND (dispatch = :dispatch OR (host, terminal) = (:host, :terminal))
+        UNION ALL SELECT 1 FROM question_replacements WHERE dispatch = :dispatch OR request = :request
+        UNION ALL SELECT 1 FROM custody WHERE dispatch = :dispatch
+        LIMIT 1""", dict(dispatch=dispatch, request=request, host=host, terminal=terminal)).fetchone() is not None

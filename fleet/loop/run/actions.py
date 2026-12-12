@@ -276,14 +276,14 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
             accounts.record_unreachable(account_key(seat), at=found[1], kind=found[0])
         raise error
     started = result.worker
+    accounts.reservations(seats.note_dispatch, key, started["dispatch"], terminal=started["terminal"], host=seat.host,
+                          replacement=request if incumbent else None, worktree=str(worktree), pane=started.get("pane"),
+                          execution_host=started.get("execution_host") or (saved or {}).get("execution_host"))
     if occupant and Path(occupant[0]).is_file():
         with open_project(occupant[0]) as store:
             store.record_owned(occupant[1], "terminal", seat.host, started["terminal"], started["dispatch"])
     if worker_request(accounts, request) != issued:
         raise OrcaError(seats.RETIRED)
-    accounts.reservations(seats.note_dispatch, key, started["dispatch"], terminal=started["terminal"], host=seat.host,
-                          worktree=str(worktree), pane=started.get("pane"),
-                          execution_host=started.get("execution_host") or (saved or {}).get("execution_host"))
     if (ran_on := started["account"]) == account:
         return LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route,
                             seat.tier), seat, base

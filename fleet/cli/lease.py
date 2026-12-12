@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fleet.orca.lease_hook import bounded_duration, lifecycle_event, run_bounded
 from fleet.orca.worker_environment import local_store, write_environment
-from fleet.store import StoreError, open_project, validate_lease_event
+from fleet.store import StoreError, open_project, seats, validate_lease_event
 from fleet.store.accounts import AccountsStoreError
 
 
@@ -27,6 +27,10 @@ def add_parser(verbs):
     bind.add_argument("terminal")
     bind.add_argument("values")
     bind.set_defaults(run_lease=bind_environment, role=role)
+    unbind = actions.add_parser("unbind", help="withdraw a matching worker environment on this host")
+    unbind.add_argument("terminal")
+    unbind.add_argument("dispatch")
+    unbind.set_defaults(run_lease=bind_environment, role=role)
     show = actions.add_parser("show", help="print a supervised worker's lease environment on this host")
     show.add_argument("terminal")
     show.set_defaults(run_lease=show_environment, role=role)
@@ -67,14 +71,17 @@ def run_hook(_args):
 
 def bind_environment(args):
     if os.environ.get("ORCA_AGENT_LAUNCH_TOKEN"):
-        print("fleet lease bind: a launch controller must bind the worker's environment", file=sys.stderr)
+        print(f"fleet lease {args.action}: a launch controller must {args.action} the worker's environment", file=sys.stderr)
         return 1
     try:
         accounts = local_store()
         accounts.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_environment(accounts, args.terminal, json.loads(args.values))
+        if args.action == "unbind":
+            accounts.reservations(seats.withdraw_environment, args.terminal, args.dispatch)
+        else:
+            write_environment(accounts, args.terminal, json.loads(args.values))
     except (AccountsStoreError, OSError, ValueError) as error:
-        print(f"fleet lease bind: {error}", file=sys.stderr)
+        print(f"fleet lease {args.action}: {error}", file=sys.stderr)
         return 1
     return 0
 

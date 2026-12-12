@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 from fleet.config.machine import config_dir
 from fleet.orca.failure import OrcaError
+from fleet.store import seats
 from fleet.store.accounts import AccountsStore
 
 REQUIRED = {"FLEET_REPO", "FLEET_ISSUE", "FLEET_ROLE", "FLEET_PROJECT", "FLEET_DISPATCH_ID", "FLEET_DB"}
@@ -31,6 +32,15 @@ def publish_environment(orca, accounts, session, values, *, run=None):
         write_environment(accounts, session.terminal, values)
         return
     orca.bind_worker_environment(session.terminal, values)
+
+
+def withdraw_environment(orca, accounts, terminal, dispatch, *, remote):
+    if not remote:
+        accounts.reservations(seats.withdraw_environment, terminal, dispatch)
+        return
+    code, _ = orca.terminal_output(["fleet", "lease", "unbind", terminal, dispatch], timeout=15)
+    if code:
+        raise OrcaError("the worker host did not withdraw the Fleet lease environment")
 
 
 def read_published(orca, accounts, terminal, *, remote):

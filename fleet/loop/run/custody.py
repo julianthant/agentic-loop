@@ -13,7 +13,7 @@ from fleet.orca.harness import read_harness
 from fleet.orca.launch import absent, launched, replay_worker, stopped
 from fleet.orca.profile import claude_account
 from fleet.orca.worker_environment import lease_environment, publish_environment, read_published
-from fleet.store import LeaseSession, StoreError, custody, displaced_workers, events, open_project, seats
+from fleet.store import LeaseSession, StoreError, custody, events, open_project, seats
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.conflicts import BASE_CONFLICT
 from fleet.store.submissions import submission_lock
@@ -356,6 +356,8 @@ def gone(orca, dispatch, known):
 
 
 def reconcile(orcas, accounts, configured, down=()):
+    from fleet.loop.run.ownership import settle_displaced
+
     databases = accounts.reservations(seats.served)
     proven = accounts.reservations(seats.exits)
     settled = settle_displaced(orcas, accounts, configured, databases, proven, down)
@@ -365,23 +367,6 @@ def reconcile(orcas, accounts, configured, down=()):
             watch_exits(orcas, accounts, database, proven, down)
         except StoreError:
             continue
-    return settled
-
-
-def settle_displaced(orcas, accounts, configured, databases, proven, down):
-    try:
-        moved, held = displaced_workers(databases, configured, proven)
-    except StoreError:
-        return []
-    pending = accounts.reservations(seats.unresolved)
-    pending = {dispatch: known for dispatch, known in pending.items() if dispatch not in held} | {
-        dispatch: {**accounts.reservations(seats.custody, dispatch), **known} for dispatch, known in moved.items()}
-    settled = []
-    for dispatch, known in pending.items():
-        orca = orcas.get(known.get("host"))
-        if orca is not None and known.get("host") not in down and gone(orca, dispatch, known):
-            accounts.reservations(seats.record_exit, dispatch, time())
-            settled.append(dispatch)
     return settled
 
 

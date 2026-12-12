@@ -18,6 +18,8 @@ from fleet.orca.launch import launch_operation
 from fleet.store import LeaseSession, open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
 from fleet.tracking.api import Project as TrackedProject, Tracking
+from tests.orca.support import Runner
+from tests.orca.test_worker_start import fail
 
 from .support import MACHINE, REPO, ROUTE, LoopCase
 
@@ -273,3 +275,26 @@ class LoadedRouteLaunchTest(unittest.TestCase):
         self.assertIn(("orchestration", "worker-start"), [tuple(argv[1:3]) for argv in runner.calls])
         self.assertNotIn(("agent", "launch"), [tuple(argv[1:3]) for argv in runner.calls])
         self.assertEqual(session.dispatch, "ctx_1")
+
+    def test_stale_rename_retires_the_replayed_orca_request_once(self):
+        account = _ok({"codex": {"activeAccountId": "acct"}})
+
+        def receipt(name):
+            return _ok({"dispatchId": name, "accountId": "acct",
+                        "effects": [{"kind": "terminal", "role": "agent", "id": name}]})
+
+        runner = Runner(account, receipt("old"), _ok({}),
+                        account, receipt("old"), fail("terminal_handle_stale"),
+                        account, _ok({}), account, receipt("new"), _ok({}))
+        machine = self.machine('orca_route = ["codex"]\n')
+
+        def start():
+            return launch_worker(Orca(runner), self.accounts, machine, Seat("mac", "acct", ROUTE, "normal"),
+                                 run="run_fleet", worktree="/w", brief=self.brief, title="coder", request="same")
+
+        self.assertEqual(start().terminal, "old")
+        self.assertEqual(start().terminal, "new")
+        first, replay, fresh = [argv[argv.index("--retry-request") + 1] for argv in runner.calls
+                                if argv[2] == "worker-start"]
+        self.assertEqual(first, replay)
+        self.assertNotEqual(first, fresh)

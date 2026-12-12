@@ -73,3 +73,23 @@ class FreshBudgetTest(TestCase):
         self.github.stage = "Coding"
         self.assertEqual(self.request(self.path)[1]["data"]["card"]["stage"]["name"], "Coding")
         self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}] * 2)
+
+    def test_status_counts_live_reads_once_by_caller_and_qualified_issue_for_one_hour(self):
+        client = TrackingClient(self.url)
+        for _ in range(2):
+            decision_issue(client, self.repo, 7)
+        self.assertEqual(self.request(self.path.replace("team/project", "team/other"))[0], 200)
+        self.now += 1
+        self.assertEqual(self.request(self.path.split("&fresh")[0])[0], 200)
+
+        def counts():
+            return self.request("/api/status")[1]["rest"]["issue_reads_last_hour"]
+
+        self.assertEqual(counts(), {
+            "by_caller": {"loop": 1, "fresh": 1, "issues": 1},
+            "by_issue": {"team/project#7": 2, "team/other#7": 1},
+        })
+        self.now += 3599
+        self.assertEqual(counts(), {"by_caller": {"issues": 1}, "by_issue": {"team/project#7": 1}})
+        self.now += 1
+        self.assertEqual(counts(), {"by_caller": {}, "by_issue": {}})

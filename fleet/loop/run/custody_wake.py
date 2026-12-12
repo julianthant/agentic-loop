@@ -57,6 +57,7 @@ def wake(loop, project, store, tickets, now):
 
 def overdue(loop, project, store, held, budgets, now, ended, *, include_delivered=True):
     tiers = {lease.issue: lease.session.tier for lease in store.list_leases() if lease.role == "coder"}
+    tiers[custody.OPERATOR] = "operator"
     claimed = custody_expiry.claimed(store)
     candidates = []
     in_budget = []
@@ -81,8 +82,10 @@ def overdue(loop, project, store, held, budgets, now, ended, *, include_delivere
     decisions = DecisionsStore(loop.accounts.path)
     for row in custody_expiry.pending(store, include_delivered=include_delivered):
         repo, issue, resource = project.repository, row["issue"], row["resource"]
+        owner = "Operator" if issue == custody.OPERATOR else f"#{issue}"
+        url = f"https://github.com/{repo}" if issue == custody.OPERATOR else f"https://github.com/{repo}/issues/{issue}"
         decision = Decision(f"{repo}#{issue}:custody:{resource}:{row['since']}:{row['seq']}", "custody", repo,
-                            f"#{issue} {row['reason']}", f"https://github.com/{repo}/issues/{issue}", row["deadline"])
+                            f"{owner} {row['reason']}", url, row["deadline"])
         if decisions.publish_custody(decision, row["held"]):
             flags.append({"repository": repo, "issue": issue, "tier": row["tier"], "condition": f"custody:{resource}",
                           "at": row["deadline"], "reason": row["reason"]})

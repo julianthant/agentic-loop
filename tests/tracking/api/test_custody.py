@@ -1,4 +1,5 @@
 import json
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -69,6 +70,80 @@ class CustodyHTTPTest(TestCase):
             response = error
         with response:
             return response.status, json.load(response)
+
+    def operator_endpoint(self, digest):
+        server = self.enterContext(make_server(("127.0.0.1", 0), self.tracking, token="shared",
+                                               operator_digest=digest))
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/api/custody?repo=team/project"
+
+        def post(action, token=None):
+            body = {"owner": "operator", "action": action, "resource": "window"}
+            if action == "take":
+                body["reason"] = "profile"
+            headers = {"Content-Type": "application/json", "Authorization": "Bearer shared"}
+            if token is not None:
+                headers["X-Fleet-Operator-Token"] = token
+            try:
+                response = urlopen(Request(url, data=json.dumps(body).encode(), headers=headers), timeout=5)
+            except HTTPError as error:
+                response = error
+            with response:
+                return response.status
+
+        return post
+
+    def test_worker_authority_cannot_take_start_or_release_operator_custody(self):
+        post = self.operator_endpoint(sha256(b"private").hexdigest())
+        for token in (None, "shared", "wrong"):
+            self.assertEqual(post("take", token), 403)
+        self.assertIsNone(self.request()[1]["resources"][0]["holder"])
+        self.assertEqual(post("take", "private"), 200)
+        self.assertEqual(self.request(7)[1]["position"], 1)
+        before = self.request()[1]
+        for action in ("take", "started", "release"):
+            for token in (None, "shared", "wrong"):
+                self.assertEqual(post(action, token), 403)
+                self.assertEqual(self.request()[1], before)
+                with open_project(self.database) as store:
+                    self.assertEqual(custody.unstarted(store, 0), {"window"})
+        self.assertEqual(post("started", "private"), 200)
+        with open_project(self.database) as store:
+            self.assertEqual(custody.unstarted(store, 0), set())
+        self.assertEqual(post("release", "private"), 200)
+        self.assertEqual(self.request()[1]["resources"][0]["holder"]["issue"], 7)
+
+    def test_missing_or_shared_operator_configuration_fails_closed(self):
+        for digest in (None, sha256(b"shared").hexdigest()):
+            post = self.operator_endpoint(digest)
+            self.assertEqual(post("take", "shared"), 403)
+        self.assertIsNone(self.request()[1]["resources"][0]["holder"])
+
+    def test_operator_queues_between_coders_and_passes_the_grant_on_release(self):
+        self.assertTrue(self.request(7)[1]["granted"])
+        with open_project(self.database) as store:
+            for _ in range(2):
+                result = custody.operator_take(store, "window", "profile checkout")
+                self.assertEqual(result, {"granted": False, "holder": 7, "position": 1})
+            with self.assertRaises(custody.NotHolder):
+                custody.operator_release(store, "window")
+        self.assertEqual(self.request(8)[1]["position"], 2)
+        (listed,) = self.request()[1]["resources"]
+        self.assertEqual(listed["holder"]["issue"], 7)
+        self.assertEqual(listed["queue"][0]["owner"], "operator")
+        self.assertEqual(self.request(7, "release")[0], 200)
+        (listed,) = self.request()[1]["resources"]
+        self.assertEqual(listed["holder"]["owner"], "operator")
+        self.assertEqual(listed["holder"]["reason"], "profile checkout")
+        self.assertEqual(self.request(8)[1]["holder"], "operator")
+        with open_project(self.database) as store:
+            custody.operator_release(store, "window")
+            custody.operator_release(store, "window")
+        (listed,) = self.request()[1]["resources"]
+        self.assertEqual((listed["holder"]["issue"], listed["queue"]), (8, []))
 
     def test_listing_follows_takes_and_releases(self):
         self.assertTrue(self.request(7)[1]["granted"])

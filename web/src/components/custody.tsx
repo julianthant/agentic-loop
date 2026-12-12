@@ -2,9 +2,11 @@ import { Panel, cn } from './ui.tsx'
 import type { custodyLines } from '../lib/panels.ts'
 
 type Line = ReturnType<typeof custodyLines>[number]
-type Who = { issue: number; title: string | null }
+type Who = Line['queue'][number]
 
-const who = (repo: string, entry: Who) => (
+const who = (repo: string, entry: Who) => entry.issue === null ? (
+  <>Operator · {entry.reason}</>
+) : (
   <>
     <a className="hover:underline" href={`https://github.com/${repo}/issues/${entry.issue}`}>#{entry.issue}</a>
     {entry.title && <> {entry.title}</>}
@@ -32,7 +34,7 @@ export function CustodyPanel({ repo, lines, error }: { repo: string; lines: Line
             ) : <p className="text-muted-foreground">Free</p>}
             {line.queue.length > 0 && (
               <ol aria-label={`${line.resource} queue`} className="ml-5 list-decimal text-muted-foreground">
-                {line.queue.map((entry) => <li key={entry.issue}>{who(repo, entry)}</li>)}
+                {line.queue.map((entry) => <li key={entry.issue ?? 'operator'}>{who(repo, entry)}</li>)}
               </ol>
             )}
           </li>

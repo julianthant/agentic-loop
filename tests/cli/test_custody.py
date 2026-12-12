@@ -2,6 +2,7 @@ import io
 import json
 import os
 from contextlib import redirect_stderr, redirect_stdout
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -250,3 +251,100 @@ class CustodyControlTest(ControlsCase):
         self.assertEqual((code, error), (0, ""))
         self.assertEqual(self.line(), (8, [9]))
         self.assertTrue(self.check_requested())
+
+
+class OperatorCustodyTest(ControlsCase):
+    def setUp(self):
+        super().setUp()
+        with (self.root / "fleet.toml").open("a") as config:
+            config.write('\n[custody.window]\nhost = "mac"\n')
+
+        tracking = Tracking({REPO: Project(self.database)}, CustodyPoller(), accounts_database=self.accounts.path)
+        server = self.enterContext(make_server(("127.0.0.1", 0), tracking, token="shared",
+                                               operator_digest=sha256(b"private").hexdigest()))
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.enterContext(patch.dict(os.environ, {
+            "FLEET_API_URL": f"http://127.0.0.1:{server.server_port}",
+            "FLEET_API_TOKEN": "shared", "FLEET_OPERATOR_TOKEN": "private",
+        }))
+
+    def test_operator_in_another_checkout_queues_on_the_served_database(self):
+        session = LeaseSession(dispatch="ctx_7", terminal="pane", host="mac", account="",
+                               route="agent/model/effort", tier="normal")
+        with open_project(self.database) as store:
+            store.open_lease(7, "coder", repository=REPO, stage="Coding", session=session)
+            custody.take(store, "window", 7, dispatch="ctx_7", terminal="pane")
+        other = self.root.parent / "other"
+        other.mkdir()
+        for name in ("fleet.toml", ".gitignore"):
+            (other / name).write_text((self.root / name).read_text())
+        with patch.object(self, "root", other):
+            self.assertEqual(self.fleet("custody", "take", "window", "--operator", "--reason", "profile")[0], 75)
+            self.assertEqual(self.fleet("custody", "release", "window", "--operator")[0], 1)
+            with open_project(self.database) as store:
+                line = custody.listing(store, "window")
+                self.assertEqual(line["holder"]["issue"], 7)
+                self.assertEqual(line["queue"][0]["owner"], "operator")
+                custody.release(store, "window", 7, dispatch="ctx_7", terminal="pane")
+            self.assertEqual(self.fleet("custody", "release", "window", "--operator")[0], 0)
+            with open_project(self.database) as store:
+                self.assertIsNone(custody.listing(store, "window")["holder"])
+
+    def test_operator_started_ends_quiet_start_and_keeps_the_grant(self):
+        with (self.root / "fleet.toml").open("a") as config:
+            config.write("quiet_start = true\n")
+        started = ("custody", "started", "window", "--operator")
+        self.assertEqual(self.fleet(*started)[0], 1)
+        code, out, _ = self.fleet("custody", "take", "window", "--operator", "--reason", "profile")
+        self.assertEqual(code, 0)
+        self.assertIn("started window --operator", out)
+        with open_project(self.database) as store:
+            self.assertEqual(custody.unstarted(store, 0), {"window"})
+            self.assertEqual(self.fleet(*started)[0], 0)
+            self.assertEqual(self.fleet(*started)[0], 0)
+            self.assertEqual(custody.unstarted(store, 0), set())
+            self.assertEqual(custody.listing(store, "window")["holder"]["owner"], "operator")
+
+    def test_operator_takes_without_a_lease_and_releases_to_the_waiting_coder(self):
+        self.assertEqual(self.leases(), [])
+        code, out, error = self.fleet("custody", "take", "window", "--operator", "--reason", "profile")
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("release window --operator", out)
+        self.assertEqual(self.leases(), [])
+        session = LeaseSession(dispatch="ctx_7", terminal="pane", host="mac", account="",
+                               route="agent/model/effort", tier="normal")
+        with open_project(self.database) as store:
+            store.open_lease(7, "coder", repository=REPO, stage="Coding", session=session)
+            self.assertEqual(custody.take(store, "window", 7, dispatch="ctx_7", terminal="pane")["position"], 1)
+        self.assertEqual(self.fleet("custody", "release", "window", "--operator")[0], 0)
+        with open_project(self.database) as store:
+            self.assertEqual(custody.listing(store, "window")["holder"]["issue"], 7)
+
+    def test_operator_requires_a_reason_and_coder_still_requires_a_session(self):
+        code, _, error = self.fleet("custody", "take", "window")
+        self.assertEqual(code, 1)
+        self.assertIn("a coder session is required", error)
+        for flags in ([], ["--reason", "  "]):
+            self.assertEqual(self.fleet("custody", "take", "window", "--operator", *flags)[0], 1)
+        for role in ("coder", "reviewer", "advisor"):
+            with patch.dict(os.environ, {"FLEET_ROLE": role}):
+                self.assertEqual(self.fleet("custody", "take", "window", "--operator", "--reason", "x")[0], 1)
+        with open_project(self.database) as store:
+            self.assertIsNone(custody.listing(store, "window")["holder"])
+
+    def test_operator_waits_for_a_live_coder_and_confirms_promotion(self):
+        session = LeaseSession(dispatch="ctx_7", terminal="pane", host="mac", account="",
+                               route="agent/model/effort", tier="normal")
+        with open_project(self.database) as store:
+            store.open_lease(7, "coder", repository=REPO, stage="Coding", session=session)
+            custody.take(store, "window", 7, dispatch="ctx_7", terminal="pane")
+        command = ("custody", "take", "window", "--operator", "--reason", "profile")
+        code, _, error = self.fleet(*command)
+        self.assertEqual(code, 75)
+        self.assertIn(f"{REPO}#7", error)
+        self.assertIn("number 1", error)
+        self.assertEqual(self.fleet("custody", "release", "window", "--issue", "7")[0], 0)
+        self.assertEqual(self.fleet(*command)[0], 0)

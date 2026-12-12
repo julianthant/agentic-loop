@@ -16,7 +16,7 @@ export type Usage = {
 export type AccountsState = { last_checked_at: number | null; usage: Usage[] }
 export type Run = { id: number; name: string; head_branch: string; status: string; conclusion: string | null; event: string; html_url?: string; created_at: string }
 export type ProjectInfo = { repository: string; staging_branch?: string | null; production_branch?: string | null }
-export type CustodyEntry = { issue: number; since: number }
+export type CustodyEntry = { issue: number; since: number } | { issue: null; owner: 'operator'; reason: string; since: number }
 export type CustodyResource = { resource: string; host: string | null; retired: boolean; holder: CustodyEntry | null; queue: CustodyEntry[] }
 export type Status = { next_poll_at?: Record<string, number | null> }
 
@@ -96,7 +96,9 @@ export const HOLD_LIMIT = 2 * 3600
 
 export const custodyLines = (resources: CustodyResource[] | undefined, rows: Row[], now: number) =>
   (resources ?? []).map((r) => {
-    const named = (entry: CustodyEntry) => ({ issue: entry.issue, title: rows.find((row) => row.number === entry.issue)?.title ?? null })
+    const named = (entry: CustodyEntry) => entry.issue === null
+      ? { issue: null, owner: entry.owner, reason: entry.reason }
+      : { issue: entry.issue, title: rows.find((row) => row.number === entry.issue)?.title ?? null }
     return {
       resource: r.resource, host: r.host, retired: r.retired,
       holder: r.holder && { ...named(r.holder), held: span(now - r.holder.since), over: now - r.holder.since > HOLD_LIMIT },

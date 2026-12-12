@@ -41,6 +41,38 @@ class CustodyExpiryTest(LoopCase):
         with open_project(self.project.database) as store:
             return custody.listing(store, "window")["holder"]
 
+    def take_as_operator(self):
+        for issue in self.sessions:
+            self.custody(custody.release, issue)
+        with open_project(self.project.database, clock=self.clock) as store:
+            self.assertTrue(custody.operator_take(store, "window", "measure")["granted"])
+
+    def test_operator_at_budget_gets_one_decision_and_keeps_custody(self):
+        self.take_as_operator()
+        self.clock.now += 299
+        self.assertEqual(self.flags(), [])
+        self.clock.now += 1
+        (flag,) = self.flags()
+        self.assertEqual(self.flags(), [flag])
+        (decision,) = self.listed()
+        self.assertIn("Operator has held window", decision.subject)
+        self.assertNotIn("/issues/0", decision.body)
+        self.assertEqual(self.holder()["owner"], "operator")
+
+    def test_operator_late_release_before_scan_preserves_the_decision(self):
+        self.take_as_operator()
+        self.custody(custody.take, 1)
+        self.clock.now += 330
+        with open_project(self.project.database, clock=self.clock) as store:
+            custody.operator_release(store, "window")
+        (flag,) = self.flags()
+        self.assertIn("5.5 minutes", flag["reason"])
+        self.assertEqual(self.holder()["issue"], 1)
+        (decision,) = self.listed()
+        self.assertIn("Operator", decision.subject)
+        self.assertEqual(self.flags(), [])
+        self.assertEqual(self.listed(), [decision])
+
     def test_nudge_and_check_publish_one_decision_for_the_same_hold(self):
         started = self.clock.now
         self.clock.now += 301

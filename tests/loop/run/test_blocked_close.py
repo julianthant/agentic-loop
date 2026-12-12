@@ -99,3 +99,71 @@ class BlockedCloseTest(RoundCase):
         self.assertFalse(any(name == "close_terminal" for name, _ in self.orcas["mac"].calls))
         [entry] = self.accounts.uncertain_launches(self.project.database)
         self.assertIn("claim", entry["reason"])
+
+    def test_resume_cannot_stop_the_same_worker_reclaimed_in_its_original_slot(self):
+        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        orca = self.orcas["mac"]
+        refusal = OrcaError("close refused")
+        refusal.refused = True
+        with patch.object(orca, "close_terminal", side_effect=refusal):
+            self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
+
+        def reclaim(*args, **kwargs):
+            self.open_lease(age=0)
+            return stop_confirmed(*args, **kwargs)
+
+        with (patch("fleet.loop.run.rounds.stop_confirmed", side_effect=reclaim) as check,
+              patch.object(orca, "stop_worker") as stop):
+            self.check()
+        check.assert_called_once()
+        stop.assert_not_called()
+        self.assertEqual(self.starts(), [])
+        self.assertEqual([lease.session.dispatch for lease in self.leases()], ["ctx_old_1"])
+
+    def test_lost_close_reply_waits_for_exact_read_only_exit_proof(self):
+        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        orca = self.orcas["mac"]
+        close = orca.close_terminal
+        [lease] = self.leases()
+        old = lease.session
+
+        def lost(handle):
+            close(handle)
+            raise OrcaError("reply lost", "runtime_timeout")
+
+        with patch.object(orca, "close_terminal", side_effect=lost) as sent:
+            self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
+        sent.assert_called_once_with(old.terminal)
+        worker = {"state": "ready", "dispatchId": old.dispatch, "agentTerminalHandle": old.terminal}
+        with (patch.object(orca, "worker_state", return_value={"worker": worker}),
+              patch.object(orca, "stop_worker") as stop, patch.object(orca, "close_terminal") as retry):
+            self.check()
+            self.assertEqual(self.leases(), [])
+            self.assertEqual(len(self.accounts.uncertain_launches(self.project.database)), 1)
+            worker.update(state="stopped", agentTerminalHandle="different")
+            self.clock.now += 61
+            self.check()
+            self.assertEqual(self.leases(), [])
+            worker["agentTerminalHandle"] = old.terminal
+            self.clock.now += 121
+            self.check()
+            stop.assert_not_called()
+            retry.assert_not_called()
+        self.assertEqual(len(self.leases()), 1)
+        self.assertEqual(self.accounts.uncertain_launches(self.project.database), [])
+        reconcile(self.orcas, self.accounts, self.loop.machine["accounts"])
+        self.assertEqual(self.accounts.reservations(seats.replacements), [])
+
+    def test_exit_does_not_follow_a_changed_receipt_or_another_reservation(self):
+        [lease] = self.leases()
+        old = lease.session
+        self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
+        [prior] = self.accounts.reservations(seats.replacements)
+        self.accounts.reservations(seats.note_dispatch, prior["request"], old.dispatch, host=old.host, terminal="changed")
+        changed = replace(lease, session=replace(old, host="pc"))
+        orca = self.orcas["mac"]
+        with patch.object(orca, "stop_target", side_effect=OrcaError("cannot verify")):
+            self.assertFalse(stop_confirmed(orca, self.accounts, old.dispatch, "changed", host=old.host))
+            self.accounts.reservations(seats.predecessor, self.project.database, changed, "later", self.clock.now + 60)
+            self.assertFalse(stop_confirmed(orca, self.accounts, old.dispatch, old.terminal, host="pc"))
+        self.assertTrue(all(item["exited_at"] is None for item in self.accounts.reservations(seats.replacements)))

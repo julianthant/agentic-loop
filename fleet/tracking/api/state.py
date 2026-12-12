@@ -70,8 +70,7 @@ class Tracking:
         self.poller = poller
         self.events = Events()
         self.cards = Cards()
-        self.lease_locks = {repo: Lock() for repo in self.projects}
-        self.metadata_locks = {}
+        self.lease_locks, self.metadata_locks = {repo: Lock() for repo in self.projects}, {}
         self._check_locks = {kind: Lock() for kind in ("loop",)}
         self.card_writer = card_writer
         self._card_mutation, self._card_mutation_lock = local(), Lock()

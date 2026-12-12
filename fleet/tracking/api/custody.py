@@ -28,30 +28,48 @@ def read_custody(tracking, repo):
 
 def write_custody(tracking, repo, issue, body):
     action = body.get("action")
-    if action not in ("take", "started", "release") or body.keys() != OWNER_FIELDS | {"action", "resource"}:
-        raise APIError(400, "Expected a custody action, resource and coder session")
-    for key in OWNER_FIELDS | {"resource"}:
+    operator = issue is None
+    fields = {"action", "resource"} | ({"owner"} if operator else OWNER_FIELDS)
+    if operator and action == "take":
+        fields.add("reason")
+    if action not in ("take", "started", "release") or body.keys() != fields:
+        raise APIError(400, "Expected a custody action, resource and owner")
+    for key in fields:
         require_text(body[key], key)
+    if operator:
+        if body["owner"] != "operator":
+            raise APIError(400, "Expected operator ownership")
+        issue = custody.OPERATOR
     project, resource = tracking.project(repo), body["resource"]
     named = resources(project)
     if resource not in named and not _involved(project, resource, issue):
         raise APIError(404, f"Unknown custody resource {resource!r}; fleet.toml names: {', '.join(named) or 'none'}")
-    owner = {key: body[key] for key in OWNER_FIELDS}
+    owner = {} if operator else {key: body[key] for key in OWNER_FIELDS}
     try:
         with open_project(project.database) as store:
             if action == "take":
-                with tracking.cards.lock_for(repo, issue):
-                    _check_take(tracking, repo, issue)
-                    result = custody.take(store, resource, issue, acquire=resource in named,
-                                          budget=custody.budget_minutes(named.get(resource, {})), **owner)
+                entry = named.get(resource, {})
+                options = {"acquire": resource in named, "budget": custody.budget_minutes(entry)}
+                if operator:
+                    result = custody.operator_take(store, resource, body["reason"], **options)
+                else:
+                    with tracking.cards.lock_for(repo, issue):
+                        _check_take(tracking, repo, issue)
+                        result = custody.take(store, resource, issue, **options, **owner)
                 if not (result.get("fresh") and named.get(resource, {}).get("quiet_start") is True):
                     return result
                 result["quiet_start"] = True
             elif action == "started":
-                custody.started(store, resource, issue, **owner)
+                if operator:
+                    custody.operator_started(store, resource)
+                else:
+                    custody.started(store, resource, issue, **owner)
                 result = {"started": True}
             else:
-                custody.release(store, resource, issue, **owner)
+                if operator:
+                    custody.operator_release(store, resource)
+                else:
+                    custody.release(store, resource, issue, **owner)
                 result = {"released": True}
     except LeaseNotFound as error:
         raise APIError(404, "Unknown coder lease") from error

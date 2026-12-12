@@ -133,6 +133,7 @@ def serve(args, *, clock=time):
                                 accounts_database=accounts.path, restart=restart)
         page = prepare_page(CODE_ROOT)
         with make_server((args.bind, args.port), tracking, token=os.environ.get("FLEET_API_TOKEN"),
+                         operator_digest=os.environ.get("FLEET_OPERATOR_TOKEN_SHA256"),
                          host_names=args.host_name, page=page) as server:
             flight = InFlight()
             flight.watch(server)

@@ -5,6 +5,7 @@ from unittest.mock import patch
 from fleet.loop.run import actions
 from fleet.loop.run.custody import replacement_lock
 from fleet.orca.adapter import OrcaError
+from fleet.store import open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 
 from .support import MACHINE, REPO, ROUTE, LoopCase, row
@@ -24,6 +25,33 @@ class SwitchJobsTest(LoopCase):
             AccountKey("mac", "codex", name): UsageReading(now, (UsageWindow("session", rate, now + 3600),))
             for name, rate in rates.items()
         }, now=now)
+
+    def pending_replacement(self, state):
+        session = actions.launch_worker(
+            self.orca, self.accounts, MACHINE, actions.Seat("mac", "acct-mac-2", ROUTE, "normal"),
+            run="run_fleet", worktree=str(self.dir), brief="Continue.", title="coder",
+            request="fleet:prior-handoff", occupant=(str(self.project.database), 1, "coder"))
+        self.orca.harness[session.dispatch] = {"worker": {"state": state}}
+        return session
+
+    def test_a_switch_takes_custody_after_the_prior_replacement_stopped(self):
+        prior = self.pending_replacement("stopped")
+        self.check()
+        [lease] = self.leases()
+        self.assertEqual((lease.session.account, lease.restarts), ("acct-mac-2", 1))
+        self.assertNotEqual(lease.session.dispatch, prior.dispatch)
+        with open_project(self.project.database) as store:
+            self.assertIsNone(store.replacement_request("ctx_old_1"))
+
+    def test_a_switch_refuses_while_the_prior_replacement_is_live(self):
+        self.pending_replacement("ready")
+        self.check()
+        states = [record["state"] for record in self.check()["actions"] if record["kind"] == "switch"]
+        self.assertIn("failed: StoreError: a different worker replacement still holds question custody", states)
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+        self.assertEqual(len(self.orca.workers), 1)
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.replacement_request("ctx_old_1"), "fleet:prior-handoff")
 
     def test_a_stalled_switch_does_not_hold_the_check_or_another_ticket(self):
         self.tracking.rows.append(row(2, body="Tier: normal\nKind: backend\nBranch: `task/b`"))

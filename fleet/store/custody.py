@@ -16,7 +16,11 @@ PROMOTION_TRIGGERS = {
     WHEN OLD.state = 'held' BEGIN {PROMOTE.format(clock=EXIT_CLOCK)}; END""",
 }
 
+# Ticket numbers are positive. Reserve zero for the single operator per resource.
+OPERATOR = 0
+
 CUSTODY_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS custody_operator (resource TEXT PRIMARY KEY, reason TEXT NOT NULL)",
     """CREATE TABLE IF NOT EXISTS custody (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         resource TEXT NOT NULL,
@@ -123,39 +127,59 @@ class NotHolder(Exception):
 
 def take(store, resource, issue, *, dispatch, terminal, acquire=True, budget=None):
     with store.owned_lease(issue, "coder", dispatch=dispatch, terminal=terminal):
-        db = store._connection
-        now = store._clock()
-        row = db.execute("SELECT seq, state FROM custody WHERE resource = ? AND issue = ?",
-                         (resource, issue)).fetchone()
-        state = row["state"] if row else None
-        if not acquire and state != "held":
-            raise NotHolder(f"{resource} is no longer configured; issue {issue} cannot acquire it.")
-        fresh = False
-        if state in (None, "released"):
-            busy = db.execute("SELECT 1 FROM custody WHERE resource = ? AND state = 'held'", (resource,)).fetchone()
-            db.execute("DELETE FROM custody WHERE resource = ? AND issue = ?", (resource, issue))
-            fresh = not busy
-            held = 0 if busy else 1
-            cursor = db.execute(
-                "INSERT INTO custody (resource, issue, dispatch, state, since, told) VALUES (?, ?, ?, ?, ?, ?)",
-                (resource, issue, dispatch, "queued" if busy else "held", now, held))
-            if held:
-                db.execute("INSERT INTO custody_grants (seq) VALUES (?)", (cursor.lastrowid,))
-        else:
-            fresh = state == "held" and db.execute(
-                "SELECT 1 FROM custody_grants WHERE seq = ?", (row["seq"],)).fetchone() is None
-            db.execute("UPDATE custody SET dispatch = ?, told = (state = 'held') WHERE resource = ? AND issue = ?",
-                       (dispatch, resource, issue))
-            if fresh:
-                db.execute("INSERT INTO custody_grants (seq) VALUES (?)", (row["seq"],))
-        holder, queue = _line(db, resource)
-        waiting = [row["issue"] for row in queue]
-        result = {"granted": holder["issue"] == issue, "holder": holder["issue"],
-                  "position": waiting.index(issue) + 1 if issue in waiting else 0}
-        if result["granted"] and budget is not None and holder is not None and holder["issue"] == issue:
-            result["fresh"] = fresh
-            result |= figures(holder["since"], now, budget)
+        return _take(store, resource, issue, dispatch, acquire, budget)
+
+
+def operator_take(store, resource, reason, *, acquire=True, budget=None):
+    if not reason.strip():
+        raise ValueError("An operator take requires a reason.")
+    with store._transaction(immediate=True):
+        result = _take(store, resource, OPERATOR, "operator", acquire, budget)
+        store._connection.execute("INSERT OR IGNORE INTO custody_operator VALUES (?, ?)", (resource, reason.strip()))
         return result
+
+
+def operator_release(store, resource):
+    with store._transaction(immediate=True):
+        _release(store, resource, OPERATOR)
+        store._connection.execute("DELETE FROM custody_operator WHERE resource = ?", (resource,))
+
+
+def _take(store, resource, issue, dispatch, acquire, budget):
+    db = store._connection
+    now = store._clock()
+    row = db.execute("SELECT seq, state FROM custody WHERE resource = ? AND issue = ?",
+                     (resource, issue)).fetchone()
+    state = row["state"] if row else None
+    if not acquire and state != "held":
+        owner = "operator" if issue == OPERATOR else f"issue {issue}"
+        raise NotHolder(f"{resource} is no longer configured; {owner} cannot acquire it.")
+    fresh = False
+    if state in (None, "released"):
+        busy = db.execute("SELECT 1 FROM custody WHERE resource = ? AND state = 'held'", (resource,)).fetchone()
+        db.execute("DELETE FROM custody WHERE resource = ? AND issue = ?", (resource, issue))
+        fresh = not busy
+        held = 0 if busy else 1
+        cursor = db.execute(
+            "INSERT INTO custody (resource, issue, dispatch, state, since, told) VALUES (?, ?, ?, ?, ?, ?)",
+            (resource, issue, dispatch, "queued" if busy else "held", now, held))
+        if held:
+            db.execute("INSERT INTO custody_grants (seq) VALUES (?)", (cursor.lastrowid,))
+    else:
+        fresh = state == "held" and db.execute(
+            "SELECT 1 FROM custody_grants WHERE seq = ?", (row["seq"],)).fetchone() is None
+        db.execute("UPDATE custody SET dispatch = ?, told = (state = 'held') WHERE resource = ? AND issue = ?",
+                   (dispatch, resource, issue))
+        if fresh:
+            db.execute("INSERT INTO custody_grants (seq) VALUES (?)", (row["seq"],))
+    holder, queue = _line(db, resource)
+    waiting = [row["issue"] for row in queue]
+    result = {"granted": holder["issue"] == issue, "holder": holder["issue"] or "operator",
+              "position": waiting.index(issue) + 1 if issue in waiting else 0}
+    if result["granted"] and budget is not None and holder is not None and holder["issue"] == issue:
+        result["fresh"] = fresh
+        result |= figures(holder["since"], now, budget)
+    return result
 
 
 def started(store, resource, issue, *, dispatch, terminal):
@@ -246,6 +270,9 @@ def unstarted(store, since):
 
 def listing(store, resource):
     holder, queue = _line(store._connection, resource)
+    for row in (holder, *queue):
+        if row and row["issue"] == OPERATOR:
+            row.update(issue=None, owner="operator")
     return {"holder": holder, "queue": queue}
 
 
@@ -310,11 +337,13 @@ def _release(store, resource, issue):
     row = store._connection.execute(
         "SELECT seq, state, since FROM custody WHERE resource = ? AND issue = ?", (resource, issue)).fetchone()
     if row is None or row["state"] == "queued":
-        raise NotHolder(f"Issue {issue} does not hold {resource}.")
+        owner = "Operator" if issue == OPERATOR else f"Issue {issue}"
+        raise NotHolder(f"{owner} does not hold {resource}.")
     if row["state"] == "released":
         return
     now = store._clock()
-    custody_expiry.release(store, row["seq"], resource, issue, row["since"], now)
+    if issue != OPERATOR:
+        custody_expiry.release(store, row["seq"], resource, issue, row["since"], now)
     with _promotion_at(store._connection, now):
         store._connection.execute("UPDATE custody SET state = 'released' WHERE seq = ?", (row["seq"],))
 
@@ -334,7 +363,16 @@ def _state(db, resource, issue):
 
 
 def _line(db, resource):
-    rows = db.execute("SELECT issue, state, since FROM custody WHERE resource = ? AND state != 'released' "
-                      "ORDER BY seq", (resource,)).fetchall()
-    holder = next(({"issue": row["issue"], "since": row["since"]} for row in rows if row["state"] == "held"), None)
-    return holder, [{"issue": row["issue"], "since": row["since"]} for row in rows if row["state"] == "queued"]
+    rows = db.execute(
+        "SELECT issue, state, since, reason FROM custody LEFT JOIN custody_operator USING (resource) "
+        "WHERE resource = ? AND state != 'released' ORDER BY seq", (resource,))
+    holder, queue = None, []
+    for row in rows:
+        entry = {"issue": row["issue"], "since": row["since"]}
+        if row["issue"] == OPERATOR:
+            entry["reason"] = row["reason"]
+        if row["state"] == "held":
+            holder = entry
+        else:
+            queue.append(entry)
+    return holder, queue

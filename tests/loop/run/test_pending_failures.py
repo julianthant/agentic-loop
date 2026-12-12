@@ -24,6 +24,22 @@ class PendingFailureTest(LoopCase):
         self.jobs.wait(5)
         self.check()
 
+    def test_distinct_failures_survive_retries_and_recovery_before_first_check(self):
+        errors = [TrackingError("tracking GET issues: timed out"), ValueError("private diagnostic"), {}]
+        with patch.object(self.tracking, "issue", side_effect=errors) as read:
+            for delay in (0, 60, 120):
+                self.clock.now += delay
+                rounds.watch_pending(self.loop, self.project, [self.pending])
+                self.jobs.wait(5)
+            self.assertEqual(read.call_count, 3)
+        self.check()
+        self.check()
+        lines = [line for path in (self.dir / "loop-logs").glob("*.log") for line in path.read_text().splitlines()]
+        failures = [line for line in lines if f"{REPO}#7 round ci_failed " in line]
+        self.assertEqual(len(failures), 2)
+        self.assertEqual(sum("TrackingError" in line for line in failures), 1)
+        self.assertEqual(sum("ValueError" in line for line in failures), 1)
+
     def test_each_distinct_pending_and_landing_failure_is_logged_once_until_success(self):
         push = replace(self.pending, state="push", issue=8)
         outage = TrackingError("tracking GET issues: timed out")

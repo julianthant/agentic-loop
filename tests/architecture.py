@@ -55,7 +55,7 @@ def is_process_name(name):
 def unguarded_orca(path, tree):
     allowed = {"fleet/loop/run/ownership.py": {"guarded_close"},
                "fleet/orca/adapter.py": {"stop_worker", "close_terminal", "call"}}
-    methods = {"stop_worker", "close_terminal", "kill_worker", "close_pane", "kill_terminal", "retry_launch"}
+    methods = {"stop_worker", "close_terminal", "kill_worker", "close_pane", "kill_terminal", "retry_launch", "kill"}
     commands = {("orchestration", "worker-stop"), ("orchestration", "worker-kill"),
                 ("agent", "launch"), ("agent", "retry-launch"),
                 *((kind, verb) for kind in ("terminal", "pane") for verb in ("close", "kill"))}
@@ -66,18 +66,23 @@ def unguarded_orca(path, tree):
         if function not in allowed.get(path.as_posix(), ()):
             if isinstance(node, ast.Attribute) and node.attr in methods:
                 return True
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "start_worker":
-                if not isinstance(node.func.value, ast.Name) or node.func.value.id != "actions":
+            if isinstance(node, ast.Attribute) and node.attr == "start_worker":
+                if not isinstance(node.value, ast.Name) or node.value.id != "actions":
                     return True
             if isinstance(node, ast.Compare):
                 return any(visit(child, function) for child in ast.walk(node) if isinstance(child, ast.Call))
             if isinstance(node, (ast.Call, ast.List, ast.Tuple)):
                 args = node.args if isinstance(node, ast.Call) else node.elts
                 words = [arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None for arg in args]
-                if "--retry-launch" in words or any(pair in commands for pair in zip(words, words[1:])):
+                if (("orchestration", "worker-start") in zip(words, words[1:])
+                        and not (path.as_posix() == "fleet/orca/adapter.py" and function == "start"
+                                 and isinstance(node, ast.Tuple))):
+                    return True
+                if ("--retry-launch" in words and len(words) > 1
+                        or any(pair in commands for pair in zip(words, words[1:]))):
                     return True
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr":
-                    if len(words) > 1 and words[1] in methods:
+                    if len(words) > 1 and words[1] in methods | {"start_worker"}:
                         return True
         return any(visit(child, function) for child in ast.iter_child_nodes(node))
 

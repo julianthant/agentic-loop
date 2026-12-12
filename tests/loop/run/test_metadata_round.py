@@ -7,7 +7,43 @@ from .test_metadata_recheck import FAILED_AT, PASSED_AT, REWRITTEN_AT, MetadataC
 from .test_rounds import BRANCH
 
 
-class MetadataRoundTest(MetadataCase):
+class CorrectionCase(MetadataCase):
+    def github_rest(self, method, path, fields):
+        result = super().github_rest(method, path, fields)
+        if method == "PATCH":
+            count = self.pr.get("userContentEdits", {}).get("totalCount", 0) + 1
+            self.pr.update(lastEditedAt=REWRITTEN_AT, userContentEdits={"totalCount": count, "nodes": [{"id": str(count)}]},
+                           titleEdits={"nodes": []})
+        return result
+
+    def prepare(self, owner):
+        code, output = self.invoke("--prepare-metadata", owner=owner)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.owner(), owner)
+
+    def empty_commit(self):
+        self.command("commit", "--allow-empty", "-m", "Retry metadata")
+        self.command("push", "origin", BRANCH)
+        head = self.remote_sha()
+        self.progress.write_text(f"Pushed {head}.\n")
+        return head
+
+    def correct(self, owner):
+        self.prepare(owner)
+        head = self.empty_commit()
+        self.push(head, owner=owner)
+        return head
+
+    def failed_metadata(self):
+        self.approve()
+        head = self.remote_sha()
+        self.runs(landing(head, FAILED_AT))
+        self.required = [check()]
+        self.polls(4)
+        return head, self.owner()
+
+
+class MetadataRoundTest(CorrectionCase):
     def test_failed_check_briefs_one_coder_with_only_its_errors(self):
         self.approve()
         head = self.remote_sha()
@@ -30,24 +66,6 @@ class MetadataRoundTest(MetadataCase):
         self.assertIn("one empty commit", brief)
         self.assertIn("fleet done --pushed <new sha>", brief)
         self.assertEqual((self.ticket().source, self.ticket().ci_rounds, self.merges()), ("landing", 1, []))
-
-    def prepare(self, owner):
-        code, output = self.invoke("--prepare-metadata", owner=owner)
-        self.assertEqual(code, 0, output)
-        self.assertEqual(self.owner(), owner)
-
-    def empty_commit(self):
-        self.command("commit", "--allow-empty", "-m", "Retry metadata")
-        self.command("push", "origin", BRANCH)
-        head = self.remote_sha()
-        self.progress.write_text(f"Pushed {head}.\n")
-        return head
-
-    def correct(self, owner):
-        self.prepare(owner)
-        head = self.empty_commit()
-        self.push(head, owner=owner)
-        return head
 
     def test_preparation_requires_owner_and_original_pr_then_confirms_before_push(self):
         head, owner = self.failed_metadata()
@@ -126,14 +144,6 @@ class MetadataRoundTest(MetadataCase):
                 self.polls(2)
         self.assertEqual(self.reasons(), ["stuck: 3 CI or landing rounds"])
         self.assertEqual((len(self.coders()), self.leases(), self.merges()), (2, [], []))
-
-    def failed_metadata(self):
-        self.approve()
-        head = self.remote_sha()
-        self.runs(landing(head, FAILED_AT))
-        self.required = [check()]
-        self.polls(4)
-        return head, self.owner()
 
     def test_unchanged_or_effectively_identical_file_keeps_the_original_round(self):
         head, owner = self.failed_metadata()

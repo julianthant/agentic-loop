@@ -277,7 +277,7 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds):
                  lease.session.terminal, lease.escalations),
             )
 
-    def restart_session(self, lease, session, *, managed=False, log=None, request=None):
+    def restart_session(self, lease, session, *, managed=False, log=None, request=None, publication=None):
         self._validate_account(session)
         harness = MANAGED_HARNESS if managed else None
         with self._transaction(immediate=True):
@@ -304,6 +304,10 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds):
                  lease.session.terminal, lease.restarts),
             )
             if result.rowcount == 1:
+                if publication is not None:
+                    values, run = publication
+                    self._connection.execute("INSERT INTO restart_publications VALUES (?, ?, ?, ?, ?)",
+                                             (*session.worker_identity, json.dumps(values), run))
                 self._write_event(lease.issue, lease.role, session, events.restart_log(log, reroute, lease.session, session))
             return result.rowcount == 1
 

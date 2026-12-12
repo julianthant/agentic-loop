@@ -29,7 +29,7 @@ from .owned import OWNED_SCHEMA, backfill_owned
 from .questions import QUESTIONS_SCHEMA
 from .releases import RELEASES_SCHEMA, migrate_releases
 from .seats import LEASE_SEAT_SCHEMA, displaced, prior_matches
-from .submissions import guard_submissions
+from .submissions import PUBLICATION_SCHEMA, guard_submissions
 from .tickets import migrate_tickets
 
 from .activity import lease_activity as lease_activity, lease_occupied as lease_occupied
@@ -245,7 +245,7 @@ def open_project(path, *, clock=time, accounts=None):
                 for statement in (*SPAWNED_SCHEMA, *BACKSTOP_SCHEMA, *CODER_ROUTES_SCHEMA,
                                   *QUESTIONS_SCHEMA, *LEASE_SEAT_SCHEMA, *EVENTS_SCHEMA, *EVENT_LEASE_SCHEMA,
                                   *RELEASES_SCHEMA, *OWNED_SCHEMA, *CUSTODY_SCHEMA,
-                                  *DIAGNOSES_SCHEMA):
+                                  *DIAGNOSES_SCHEMA, *PUBLICATION_SCHEMA):
                     connection.execute(statement)
                 migrate_custody(connection)
                 unconfirmed = connection.execute(

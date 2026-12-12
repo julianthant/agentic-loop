@@ -10,7 +10,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, custody_wake, full_suite, landing, log as decision_log, parking, reviews, rounds, tells
+from fleet.loop.run import actions, custody_wake, full_suite, landing, log as decision_log, parking, restart, reviews, rounds, tells
 from fleet.loop.run.actions import Project
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
@@ -133,13 +133,13 @@ class Loop:
             try:
                 with open_project(project.database, accounts=self.machine["accounts"]) as store:
                     store.expire_test_slots(now - DEAD_AGE)
-                    project_leases[project.repository] = store.list_leases()
-                    uncertain.extend(uncertain_replacements(store, self.accounts, project_leases[project.repository]))
+                    leases = project_leases[project.repository] = store.list_leases()
+                    restart.queue_publications(self, project, store, leases)
+                    uncertain.extend(uncertain_replacements(store, self.accounts, leases))
                     move_requests.update(store.move_requests())
                     self._answered[project.repository] = {issue for issue, role in store.answered_leases() if role == "coder"}
                     reviewers = {issue for issue, role in store.answered_leases() if role == "reviewer"}
-                    self._reviewer_answers[project.repository] = (
-                        reviewers, {issue for issue in reviewers if store.recoverable_hold(issue)})
+                    self._reviewer_answers[project.repository] = reviewers, {i for i in reviewers if store.recoverable_hold(i)}
                     self._linked[project.repository] = frozenset(store.question_holds())
                     self._waiting |= store.waiting_dispatches()
             except StoreError as error:

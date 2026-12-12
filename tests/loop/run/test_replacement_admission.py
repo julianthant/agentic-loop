@@ -169,6 +169,10 @@ class ReplacementAdmissionTest(LoopCase):
         def submit(**launch):
             launch.pop("before_start")()
             revoke("start")
+            with open_project(self.project.database) as store:
+                store.open_lease(2, "coder", repository=REPO, stage="Coding",
+                                 session=replace(lease.session, dispatch="ctx_other", terminal="term_other"))
+                store.delete_lease(2, "coder")
             launch["before_retry"]("retry")
             revoke("retry")
             result = start(**launch)

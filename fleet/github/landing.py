@@ -9,11 +9,7 @@ from fleet.github.tickets import task_branch_problem
 from fleet.store.authors import COMMIT
 
 PULL_FIELDS = """
-    id number state isDraft title body createdAt lastEditedAt headRefOid headRefName baseRefName
-    userContentEdits(first: 1) { totalCount nodes { id } }
-    titleEdits: timelineItems(last: 1, itemTypes: [RENAMED_TITLE_EVENT]) {
-      nodes { ... on RenamedTitleEvent { id createdAt } }
-    }
+    id number state isDraft title body lastEditedAt headRefOid headRefName baseRefName
     autoMergeRequest { enabledAt }
     headRepository { nameWithOwner }
     baseRef { branchProtectionRule { requiresStatusChecks requiredStatusCheckContexts } }
@@ -166,7 +162,7 @@ class LandingPulls:
 
     def required_checks(self, pull):
         result = gh(["pr", "checks", str(pull["number"]), "--repo", self.repo,
-                     "--required", "--json", "bucket,name,link,completedAt"], None)
+                     "--required", "--json", "bucket,name,link,completedAt,workflow"], None)
         stderr = result.stderr.decode(errors="replace").strip()
         if result.returncode == 1 and stderr.startswith("no required checks reported"):
             return False, []

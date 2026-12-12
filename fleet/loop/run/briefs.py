@@ -128,7 +128,7 @@ def landing_round(state):
 def round_brief(orca, project, info, state, *, remote, resumed=False):
     path = state.worktree
     source = "gate" if is_gate_round(state) else "landing" if landing_round(state) else "review" if from_review(state) else "ci"
-    if source == "landing" and state.failure and "metadata_revision" in json.loads(state.failure):
+    if source == "landing" and state.failure and json.loads(state.failure).get("metadata"):
         source = "metadata"
     brief = worker_brief(project, info, restarted=not resumed, remote_worktree=path if remote else None,
                          round_head=(state.head_sha, source) if state.head_sha else None,

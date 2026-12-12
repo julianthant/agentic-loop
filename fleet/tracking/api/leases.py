@@ -1,5 +1,4 @@
 import json
-import re
 from dataclasses import asdict, fields
 from pathlib import PurePosixPath
 from threading import Lock
@@ -20,7 +19,7 @@ from fleet.store.tickets import RoundConflict
 from fleet.tracking.poller.deadline import Deadline
 
 from .ci_errors import PASSED
-from .metadata import confirmed_metadata, prepare_metadata
+from .metadata import prepare_metadata
 from .state import APIError, stable_lease
 
 SESSION_FIELDS = {field.name for field in fields(LeaseSession)}
@@ -54,8 +53,6 @@ def lease_arguments(body):
     optional = {"commit"} if action in {"open", "stage"} else {"event"} if action == "update" else set()
     if action == "done":
         optional = {"pushed", "blocked", "prepare_metadata"}
-        if "pushed" in body:
-            optional.add("pr_revision")
     if role == "reviewer" and action in {"open", "stage"}:
         optional.add("author_route")
     if role == "reviewer" and action == "replace":
@@ -87,7 +84,6 @@ def lease_arguments(body):
             else:
                 require_text(body[key], key)
         if (role != "coder" or len(body.keys() & {"pushed", "blocked", "prepare_metadata"}) != 1 or task_branch_problem(body["branch"])
-                or "pr_revision" in body and not re.fullmatch(r"[0-9a-f]{64}", body["pr_revision"])
                 or not PurePosixPath(body["worktree"]).is_absolute()
                 or "pushed" in body and not COMMIT.fullmatch(body["pushed"])):
             raise APIError(400, "Expected a coder task branch, worktree and either a full pushed SHA or blocker")
@@ -243,9 +239,6 @@ def completion_evidence(tracking, repo, number, body):
         return None, None
     with open_project(project.database) as store:
         current = store.ticket_round(repo, number)
-        if (current and current.state == "coding" and current.source == "landing" and current.head_sha != sha
-                and "metadata_revision" in json.loads(current.failure or "{}")):
-            return confirmed_metadata(current, body), None
         if not (current and current.state in ("coding", "ci_pending", "ci_green")
                 and (current.head_sha, current.branch) == (sha, body["branch"])):
             return None, None

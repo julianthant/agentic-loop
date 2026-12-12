@@ -54,9 +54,9 @@ def read_published(orca, accounts, terminal, *, remote, key, dispatch):
     if not text:
         return None
     record = json.loads(text)
-    if record != {"dispatch": dispatch}:
+    if record != {"values": {"FLEET_DISPATCH_ID": dispatch}}:
         raise OrcaError("the worker host returned an unusable Fleet lease environment")
-    return {"values": {"FLEET_DISPATCH_ID": dispatch}}
+    return record
 
 
 def write_environment(accounts, terminal, values):

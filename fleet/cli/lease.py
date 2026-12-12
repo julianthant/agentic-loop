@@ -126,7 +126,7 @@ def show_environment(args):
         print(f"fleet lease show: {error}", file=sys.stderr)
         return 1
     if record is not None:
-        print(json.dumps({"dispatch": args.probe[1]} if args.probe else record))
+        print(json.dumps({"values": {"FLEET_DISPATCH_ID": args.probe[1]}} if args.probe else record))
     return 0
 
 

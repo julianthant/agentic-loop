@@ -352,7 +352,9 @@ class AdviseCommandTest(AdviseCase):
 
     def test_advisor_release_keeps_its_handle_until_orca_confirms_stop(self):
         self.assertEqual(self.ask()[0], 0)
-        with patch.object(self.orca, "stop_worker", side_effect=OrcaError("runtime unavailable")):
+        refusal = OrcaError("runtime unavailable")
+        refusal.refused = True
+        with patch.object(self.orca, "stop_worker", side_effect=refusal):
             code, output = self.advise("--done")
         self.assertEqual(code, 1, output)
         self.assertIn("runtime unavailable", output)

@@ -271,7 +271,7 @@ class RecoveredLaunchTest(LandingCase):
 
         self.lose(plant)
         self.pr = None
-        orca.fail_next("stop_worker", code="runtime_timeout")
+        orca.fail_next("stop_worker")
         self.check()
         self.assertEqual(self.leases(), [])
         self.assertIsNotNone(saved_intent(self.accounts, rounds.request_key(self.ticket())))

@@ -34,7 +34,7 @@ class FakeOrca:
             if name == method:
                 del self.failures[index]
                 error = OrcaError(f"{method} failed", code, request)
-                if method == "start_worker" and request is None:
+                if (method == "start_worker" and request is None) or (method == "stop_worker" and code is None):
                     error.refused = True
                 raise error
 

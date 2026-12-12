@@ -94,7 +94,7 @@ class IncumbentTest(CustodyCase):
         reconcile(self.orcas, self.accounts, MACHINE["accounts"])
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):
             self.launch(3)
-        self.orca.harness["ctx_old_2"] = EXITED
+        self.orca.harness["ctx_old_2"] = EXITED | {"worker": {"agentTerminalHandle": lease.session.terminal}}
         self.assertEqual(reconcile(self.orcas, self.accounts, MACHINE["accounts"]), ["ctx_old_2"])
         self.launch(3)
 
@@ -150,7 +150,7 @@ class NoLeaseSettlementTest(CustodyCase):
         reconcile(self.orcas, self.accounts, MACHINE["accounts"])
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):
             self.launch(2)
-        self.orca.harness[session.dispatch] = EXITED
+        self.orca.harness[session.dispatch] = EXITED | {"worker": {"agentTerminalHandle": session.terminal}}
         self.assertEqual(reconcile(self.orcas, self.accounts, MACHINE["accounts"]), [session.dispatch])
         self.launch(2)
 

@@ -1,6 +1,7 @@
 """Names for sessions started with agent launch, which Orca runs outside any Run and gives no Dispatch."""
 
 import logging
+import re
 from contextlib import contextmanager
 from typing import NamedTuple
 from uuid import NAMESPACE_URL, uuid5
@@ -164,9 +165,10 @@ def absent(orca, worktree, handle, pane, host, *, dispatch=None):
     for row in rows:
         if not isinstance(row, dict) or row.get("handle") == handle or (pane and row.get("recordedPaneKey") == pane):
             return False
-        # Agent launches have no Orca dispatch ID, so an unidentified row may be the missing worker.
-        if legacy and (not row.get("dispatchId") or row["dispatchId"] == dispatch):
-            return False
+        if legacy:
+            identity = row.get("dispatchId")
+            if not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", identity) or identity == dispatch:
+                return False
     return True
 
 

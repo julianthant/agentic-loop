@@ -58,6 +58,11 @@ def lease_arguments(body):
         optional |= {"stage", "commit", "author_route", "previously"}
     if role == "reviewer" and action in {"open", "replace"}:
         optional |= {"legacy_base", "same_model_fallback"}
+    if action == "delete" and role == "reviewer" and "verdict_url" in body:
+        required |= {"commit", "verdict_url"}
+        require_text(body["verdict_url"], "verdict_url")
+        if not body["verdict_url"].startswith("https://") or not COMMIT.fullmatch(str(body.get("commit"))):
+            raise APIError(400, "Expected a published verdict URL and commit")
     if action == "verdict":
         optional.add("commit")
     if role == "advisor" and action == "replace":
@@ -175,10 +180,10 @@ def write_lease(tracking, repo, number, body):
     with tracking.lease_locks[repo]:
         with open_project(project.database) as store:
             if action == "verdict_receipt":
-                receipt = store.reviewed_verdict(repo, number, body["dispatch"], body["terminal"])
-                if not receipt or not receipt.url:
+                url = store.published_verdict_url(repo, number, body["dispatch"], body["terminal"])
+                if not url:
                     raise APIError(404, "No published verdict for this reviewer lease")
-                return {"url": receipt.url}
+                return {"url": url}
             try:
                 result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
             except LeaseNotFound as error:
@@ -374,4 +379,8 @@ def apply_lease(store, repo, number, role, action, body, recheck=None, same_head
         elif action == "promote":
             store.promote_coder(number, body["session"], body["number"], body["reason"], log=body.get("log"))
         else:
+            if "verdict_url" in body:
+                if body["commit"] != commit:
+                    raise SessionMismatch("Reviewer commit changed before publication")
+                store.save_legacy_receipt(repo, number, owner["dispatch"], owner["terminal"], commit, body["verdict_url"])
             return store.delete_lease(number, role, log=body.get("log"))

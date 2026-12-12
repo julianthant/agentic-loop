@@ -5,6 +5,9 @@ from .columns import known
 from .lease_rows import LeaseNotFound, SessionMismatch
 
 VERDICTS_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS legacy_verdict_receipts (
+        repository TEXT NOT NULL, issue INTEGER NOT NULL, dispatch TEXT NOT NULL, terminal TEXT NOT NULL,
+        sha TEXT NOT NULL, url TEXT NOT NULL, PRIMARY KEY (repository, issue, dispatch, terminal))""",
     """CREATE TABLE IF NOT EXISTS verdicts (
         repository TEXT NOT NULL,
         issue INTEGER NOT NULL,
@@ -101,6 +104,19 @@ class VerdictConflict(Exception):
 
 
 class Verdicts:
+    def save_legacy_receipt(self, repo, issue, dispatch, terminal, sha, url):
+        self._connection.execute("INSERT INTO legacy_verdict_receipts VALUES (?, ?, ?, ?, ?, ?)",
+                                 (repo, issue, dispatch, terminal, sha, url))
+
+    def published_verdict_url(self, repo, issue, dispatch, terminal):
+        if receipt := self.reviewed_verdict(repo, issue, dispatch, terminal):
+            return receipt.url
+        row = self._connection.execute("""
+            SELECT url FROM legacy_verdict_receipts
+            WHERE repository = ? AND issue = ? AND dispatch = ? AND terminal = ?""",
+            (repo, issue, dispatch, terminal)).fetchone()
+        return row and row[0]
+
     def canonical_verdict(self, repo, issue, sha):
         row = self._connection.execute("SELECT * FROM verdicts WHERE repository = ? AND issue = ? AND sha = ?",
                                        (repo, issue, sha)).fetchone()

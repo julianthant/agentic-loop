@@ -36,9 +36,7 @@ def record_verdicts(tracking, *, legacy=False):
 
     def recorded(body):
         owner = (body.get("dispatch"), body.get("terminal"))
-        if body["action"] == "verdict_receipt" and owner in canonical:
-            return canonical[owner]
-        if body["action"] != "verdict":
+        if body["action"] not in ("verdict", "verdict_receipt"):
             if "verdict_url" in body:
                 canonical[owner] = {"url": body["verdict_url"]}
             return write(body)
@@ -67,8 +65,8 @@ class VerdictCommandTest(CommandCase):
         findings = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False)
         findings.write("1. Rename the helper.\n")
         findings.close()
-        self.addCleanup(Path(findings.name).unlink)
         self.findings = findings.name
+        self.addCleanup(Path(self.findings).unlink)
 
     def deliver(self, kind="FIX", *, round_no=None, **session):
         session = {"dispatch": "ctx_reviewer", "terminal": "pane-reviewer"} | session

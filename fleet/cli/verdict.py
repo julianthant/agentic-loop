@@ -120,7 +120,8 @@ def deliver_review(repo, number, verdict, findings, owner, leases, comments):
             repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}")
         if coder := leases.get("coder"):
             Orca(timeout=10).send_text(coder["session"]["terminal"], f"{heading} for #{number}: {url}")
-        api("leases", {"action": "delete", "role": "reviewer", **owner, "log": body["log"]}, repo=repo, number=number)
+        api("leases", {"action": "delete", "role": "reviewer", **owner, "log": body["log"],
+                       "verdict_url": url, "commit": mine["commit"]}, repo=repo, number=number)
         print(url)
         return 0
     if not stored["accepted"]:

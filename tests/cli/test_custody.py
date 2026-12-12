@@ -250,3 +250,37 @@ class CustodyControlTest(ControlsCase):
         self.assertEqual((code, error), (0, ""))
         self.assertEqual(self.line(), (8, [9]))
         self.assertTrue(self.check_requested())
+
+
+class OperatorCustodyTest(ControlsCase):
+    def setUp(self):
+        super().setUp()
+        with (self.root / "fleet.toml").open("a") as config:
+            config.write('\n[custody.window]\nhost = "mac"\n')
+
+    def test_operator_takes_without_a_lease_and_releases_to_the_waiting_coder(self):
+        self.assertEqual(self.leases(), [])
+        code, out, error = self.fleet("custody", "take", "window", "--operator", "--reason", "profile")
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("release window --operator", out)
+        self.assertEqual(self.leases(), [])
+        session = LeaseSession(dispatch="ctx_7", terminal="pane", host="mac", account="",
+                               route="agent/model/effort", tier="normal")
+        with open_project(self.database) as store:
+            store.open_lease(7, "coder", repository=REPO, stage="Coding", session=session)
+            self.assertEqual(custody.take(store, "window", 7, dispatch="ctx_7", terminal="pane")["position"], 1)
+        self.assertEqual(self.fleet("custody", "release", "window", "--operator")[0], 0)
+        with open_project(self.database) as store:
+            self.assertEqual(custody.listing(store, "window")["holder"]["issue"], 7)
+
+    def test_operator_requires_a_reason_and_coder_still_requires_a_session(self):
+        code, _, error = self.fleet("custody", "take", "window")
+        self.assertEqual(code, 1)
+        self.assertIn("a coder session is required", error)
+        for flags in ([], ["--reason", "  "]):
+            self.assertEqual(self.fleet("custody", "take", "window", "--operator", *flags)[0], 1)
+        for role in ("coder", "reviewer", "advisor"):
+            with patch.dict(os.environ, {"FLEET_ROLE": role}):
+                self.assertEqual(self.fleet("custody", "take", "window", "--operator", "--reason", "x")[0], 1)
+        with open_project(self.database) as store:
+            self.assertIsNone(custody.listing(store, "window")["holder"])

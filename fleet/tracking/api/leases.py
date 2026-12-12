@@ -153,7 +153,7 @@ def write_lease(tracking, repo, number, body):
     project = tracking.project(repo)
     action, role = lease_arguments(body)
     if action == "open":
-        tracking.issue(repo, number, comments=False)
+        tracking.issue(repo, number, comments=False, caller="leases")
     recheck = same_head = None
     if action == "done":
         validate_round_head(tracking, repo, number, body)
@@ -188,7 +188,7 @@ def write_lease(tracking, repo, number, body):
 
 
 def validate_round_head(tracking, repo, number, body):
-    sample = tracking.issue(repo, number, comments=False, fresh=True)
+    sample = tracking.issue(repo, number, comments=False, fresh=True, caller="validate_round_head")
     row = sample.get("data")
     if sample.get("stale") or not isinstance(row, dict):
         raise APIError(503, "Ticket state unavailable")

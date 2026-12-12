@@ -1,9 +1,13 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from threading import Event
 from unittest.mock import patch
 
-from fleet.cli.track import api
+from fleet.cli.track import TrackingError, api
+from fleet.loop.run.advisor import advisor_lock
+from fleet.loop.run.custody import replacement_lock
+from fleet.store import open_project
 
 from .support import REPO, row
 from .test_metadata_recheck import REWRITTEN_AT, check, landing
@@ -82,8 +86,33 @@ class MetadataRaceTest(CorrectionCase):
         self.push(head, owner=resumed)
         self.assertEqual((len(self.patches()), self.ticket().state), (1, "landing_check"))
 
+    def test_release_target_cannot_prepare_while_its_lease_still_exists(self):
+        _, owner = self.failed_metadata()
+        self.body.write_text("Title: Task\n\nCorrection.")
+        [coder] = self.leases()
+        with open_project(self.project.database) as store:
+            store.begin_release(1, "release", "requeue", [{"role": "coder", "session": asdict(coder.session)}], None)
+        code, output = self.invoke("--prepare-metadata", owner=owner)
+        self.assertEqual(code, 1, output)
+        self.assertIn("being released", output)
+        self.assertEqual((self.owner(), self.patches()), (owner, []))
+
+    def test_releasing_stage_refuses_publication_and_repeated_confirmation(self):
+        _, owner = self.failed_metadata()
+        self.body.write_text("Title: Task\n\nCorrection.")
+        with open_project(self.project.database) as store:
+            store.set_stage(1, "coder", "Releasing", None)
+            self.assertEqual(self.invoke("--prepare-metadata", owner=owner)[0], 1)
+            self.assertEqual(self.patches(), [])
+            store.set_stage(1, "coder", "Coding", None)
+            self.prepare(owner)
+            store.set_stage(1, "coder", "Releasing", None)
+            self.assertEqual(self.invoke("--prepare-metadata", owner=owner)[0], 1)
+        self.assertEqual(len(self.patches()), 1)
+
     def test_delayed_write_allows_another_lease_to_renew_and_serializes_preparations(self):
         _, (dispatch, terminal) = self.failed_metadata()
+        [coder] = self.leases()
         self.open_lease(issue=2, age=60)
         other = next(lease for lease in self.leases() if lease.issue == 2)
         prepare = {"action": "done", "role": "coder", "branch": BRANCH, "worktree": str(self.worktree),
@@ -106,11 +135,24 @@ class MetadataRaceTest(CorrectionCase):
                 second = pool.submit(api, "leases", prepare, repo=REPO, number=1)
                 renewed = api("leases", update, repo=REPO, number=2, timeout=2)
                 self.assertEqual(renewed["issue"], 2)
+                for mutation in ({"action": "delete"}, {"action": "replace",
+                                   "session": asdict(coder.session) | {"dispatch": "replacement"}}):
+                    with self.assertRaisesRegex(TrackingError, "metadata preparation"):
+                        api("leases", mutation | {"role": "coder", "dispatch": dispatch, "terminal": terminal},
+                            repo=REPO, number=1, timeout=2)
+                for lock in (advisor_lock(REPO, 1, blocking=False),
+                             replacement_lock(self.project.database, 1, "coder", blocking=False)):
+                    with self.assertRaises(BlockingIOError), lock:
+                        self.fail("publication did not exclude a same-ticket release or replacement")
             finally:
                 release.set()
             self.assertEqual(first.result(), {"prepared": True})
             self.assertEqual(second.result(), {"prepared": True})
         self.assertEqual(len(self.patches()), 1)
+        with patch.dict(os.environ, {"FLEET_API_URL": self.url}):
+            api("leases", {"action": "delete", "role": "coder", "dispatch": dispatch, "terminal": terminal},
+                repo=REPO, number=1)
+        self.assertEqual([lease.issue for lease in self.leases()], [2])
 
     def change_during_logs(self, change):
         self.approve()

@@ -17,7 +17,7 @@ class DiscussionTest(TestCase):
         self.github.rest_calls.clear()
         rest = self.github.rest
         changes = [{"id": 15, "issue_url": url + "7", "body": "Posted"},
-                   {"id": 13, "issue_url": url + "8", "body": "Other issue"},
+                   {"id": 13, "issue_url": url + "9", "body": "Other issue"},
                    {"id": 12, "issue_url": url + "7", "body": "Edited"}]
 
         def changed(path, etag, deadline=None):
@@ -31,6 +31,8 @@ class DiscussionTest(TestCase):
         poller.poll(repo)
         path = test_issue_cache.IssueCacheTest.url_path + "7"
         self.assertEqual(self.request(path)[1]["data"]["comments"], [changes[2], changes[0]])
+        self.assertEqual(self.request(test_issue_cache.IssueCacheTest.url_path + "9")[1]["data"]["comments"],
+                         [changes[1]])
         calls = [p for p, _ in self.github.rest_calls if "/comments?" in p]
         self.assertEqual(len(calls), 1)
         self.assertIn("/issues/comments?", calls[0])
@@ -40,3 +42,28 @@ class DiscussionTest(TestCase):
         poller.poll(repo)
         self.assertEqual([c["body"] for c in self.request(path)[1]["data"]["comments"]], ["A comment"])
         self.assertFalse(any("/7/comments?" in p for p, _ in self.github.rest_calls))
+
+    def test_failed_feed_revalidates_live_then_retries_without_losing_history(self):
+        poller = self.tracking.poller
+        poller.poll("team/project")
+        rest = self.github.rest
+        attempts = []
+
+        def feed(path, etag, deadline=None):
+            if "/issues/comments?" in path:
+                attempts.append(path)
+                if len(attempts) == 1:
+                    return Response(503, {}, None)
+                return Response(200, {}, [{"id": 13, "body": "New",
+                                           "issue_url": "https://api.github.com/repos/team/project/issues/7"}])
+            if "/7/comments?" in path:
+                return Response(200, {}, [{"body": "Live"}])
+            return rest(path, etag, deadline)
+
+        self.github.rest = feed
+        path = test_issue_cache.IssueCacheTest.url_path + "7"
+        for expected in [["Live"], ["A comment", "New"]]:
+            self.now += 3
+            poller.poll("team/project")
+            self.assertEqual([c["body"] for c in self.request(path)[1]["data"]["comments"]], expected)
+        self.assertEqual(attempts, [attempts[0]] * 2)

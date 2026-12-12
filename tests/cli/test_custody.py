@@ -2,6 +2,7 @@ import io
 import json
 import os
 from contextlib import redirect_stderr, redirect_stdout
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -259,12 +260,16 @@ class OperatorCustodyTest(ControlsCase):
             config.write('\n[custody.window]\nhost = "mac"\n')
 
         tracking = Tracking({REPO: Project(self.database)}, CustodyPoller(), accounts_database=self.accounts.path)
-        server = self.enterContext(make_server(("127.0.0.1", 0), tracking))
+        server = self.enterContext(make_server(("127.0.0.1", 0), tracking, token="shared",
+                                               operator_digest=sha256(b"private").hexdigest()))
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
-        self.enterContext(patch.dict(os.environ, {"FLEET_API_URL": f"http://127.0.0.1:{server.server_port}"}))
+        self.enterContext(patch.dict(os.environ, {
+            "FLEET_API_URL": f"http://127.0.0.1:{server.server_port}",
+            "FLEET_API_TOKEN": "shared", "FLEET_OPERATOR_TOKEN": "private",
+        }))
 
     def test_operator_in_another_checkout_queues_on_the_served_database(self):
         session = LeaseSession(dispatch="ctx_7", terminal="pane", host="mac", account="",

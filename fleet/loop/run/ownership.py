@@ -16,9 +16,8 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
     try:
         moved, held = displaced_workers(databases, configured, proven)
     except StoreError:
-        moved, held, pending = {}, set(), {}
-    else:
-        pending = accounts.reservations(seats.unresolved)
+        return []
+    pending = accounts.reservations(seats.unresolved)
     settled = []
     for worker in accounts.reservations(seats.replacements):
         dispatch, host = worker["dispatch"], worker["host"]
@@ -35,7 +34,7 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
                     worker = resolve_receipt(orcas[host], accounts, worker)
                     if not worker or worker["dispatch"] in held:
                         continue
-                if retire_orphan(orcas[host], accounts, configured, database, worker):
+                if retire_orphan(orcas[host], accounts, configured, databases, database, worker):
                     settled.append(worker["dispatch"])
         except (OSError, StoreError, AccountsStoreError, OrcaError, ValueError):
             continue
@@ -66,7 +65,7 @@ def resolve_receipt(orca, accounts, worker):
     return worker | accounts.reservations(seats.replacement_worker, key)
 
 
-def retire_orphan(orca, accounts, configured, database, worker):
+def retire_orphan(orca, accounts, configured, databases, database, worker):
     dispatch, terminal, host = worker["dispatch"], worker["terminal"], worker["host"]
     request = worker["replacement"]
     if worker_start_key(worker_request(accounts, request)) != worker["request"]:
@@ -77,10 +76,13 @@ def retire_orphan(orca, accounts, configured, database, worker):
     already_exited = worker["exited_at"] is not None
     absent = already_exited or gone(orca, dispatch, accounts.reservations(seats.custody, dispatch))
     with ExitStack() as locks:
-        with open_project(database, accounts=configured) as store, store.question_admission():
-            if launch_owned(store, dispatch, request, host, terminal):
+        for path in databases:
+            if not Path(path).is_file():
                 return False
-            locks.enter_context(cleanup_lock(database, dispatch, host, terminal))
+            with open_project(path, accounts=configured) as store, store.question_admission():
+                if launch_owned(store, dispatch, request if path == database else None, host, terminal):
+                    return False
+                locks.enter_context(cleanup_lock(path, dispatch, host, terminal))
         if absent and not already_exited:
             accounts.reservations(seats.record_exit, dispatch, time())
         confirmed = absent or stop_confirmed(orca, accounts, dispatch, terminal)

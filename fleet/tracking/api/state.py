@@ -136,11 +136,9 @@ class Tracking:
         details = (sources["issue_details"]["data"] or {}).get(number)
         tracked = row is not None
         polled = None
-        minimum = pending
-        if tracked and details is not None and not pending:
-            minimum = max(order, details.get("card_revision", 0))
-            if not sample["stale"]:
-                polled = sample | {"data": (row, details)}
+        minimum = max(order if tracked else 0, pending, (details or {}).get("card_revision", 0))
+        if tracked and details is not None and not pending and not sample["stale"]:
+            polled = sample | {"data": (row, details)}
         cache = self.poller.issue_cache
         sample = cache.read((repo, number), lambda: self.poller.issue(repo, number),
                             fresh=fresh, polled=polled, minimum=minimum)

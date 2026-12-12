@@ -103,8 +103,7 @@ class IssueCache:
                     else:
                         del flights[:flights.index(entry) + 1]
                         self.samples.pop(key, None)
-                        if sample.data is not None:
-                            self.samples[key] = sample
+                        self.samples[key] = sample
                         if len(self.samples) > 256:
                             self.samples.popitem(last=False)
                     if not flights:

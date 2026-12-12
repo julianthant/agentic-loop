@@ -206,14 +206,13 @@ class CommandLineTest(unittest.TestCase):
 
     def test_stop_worker(self):
         runner = Runner(ok({"processAction": "closed_agent_terminal"}))
-        self.assertEqual(Orca(runner).stop_worker("ctx_1", terminal="term_1"), {"processAction": "closed_agent_terminal"})
+        self.assertEqual(Orca(runner).stop_worker("ctx_1"), {"processAction": "closed_agent_terminal"})
         self.assertEqual(runner.calls, [["orca", "orchestration", "worker-stop", "--dispatch", "ctx_1", "--json"]])
 
-    def test_stop_worker_closes_the_recorded_terminal_if_the_dispatch_stop_did_not(self):
-        runner = Runner(ok({}), ok({}))
+    def test_stop_worker_with_a_recorded_terminal_only_closes_that_handle(self):
+        runner = Runner(ok({}))
         Orca(runner).stop_worker("ctx_1", terminal="term_1")
         self.assertEqual(runner.calls, [
-            ["orca", "orchestration", "worker-stop", "--dispatch", "ctx_1", "--json"],
             ["orca", "terminal", "close", "--terminal", "term_1", "--json"],
         ])
 

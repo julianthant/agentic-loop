@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from fleet.orca import Orca, OrcaError
 from fleet.orca.launch import launch_dispatch, launch_operation, launched
-from tests.orca.support import Runner, ok
+from tests.orca.support import Runner, ok, served_project, target
 
 
 def active():
@@ -15,7 +15,6 @@ def active():
 
 def fail(code, **data):
     return 1, json.dumps({"ok": False, "error": {"code": code, "data": data}})
-
 
 def unobserved_start(dispatch="failed-dispatch", terminal="failed-pane"):
     return 1, json.dumps({"ok": True, "result": {
@@ -32,6 +31,7 @@ STOPPED = {"dispatchId": "failed-dispatch", "state": "stopped", "processAction":
 
 
 class WorkerStartRefusalTest(unittest.TestCase):
+    setUp = served_project
     def start(self, runner, **target):
         home = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(Path, "home", return_value=Path(home)))
@@ -88,15 +88,16 @@ class WorkerStartRefusalTest(unittest.TestCase):
             self.start(runner)
 
     def test_codex_discovery_timeout_closes_the_shell_before_retrying(self):
-        runner = Runner(active(), unobserved_start(), DISCOVERY_SCREEN, ok(STOPPED),
+        runner = Runner(active(), unobserved_start(), DISCOVERY_SCREEN, target(), ok(STOPPED),
                         ok(READY | {"accountId": "active"}), ok({}))
         with patch("time.sleep") as backoff:
             self.assertEqual(self.start(runner)["terminal"], "worker-pane")
         self.assertEqual([argv[2] for argv in runner.calls],
-                         ["list", "worker-start", "read", "worker-stop", "worker-start", "rename"])
+                         ["list", "worker-start", "read", "worker-show", "close", "worker-start", "rename"])
         self.assertEqual(runner.calls[2][4], "failed-pane")
         self.assertEqual(runner.calls[3][4], "failed-dispatch")
-        first, second = runner.calls[1], runner.calls[4]
+        self.assertEqual(runner.calls[4][4], "failed-pane")
+        first, second = runner.calls[1], runner.calls[5]
         request_index = first.index("--retry-request") + 1
         self.assertNotEqual(first[request_index], second[request_index])
         self.assertEqual(first[:request_index] + first[request_index + 1:],
@@ -105,7 +106,7 @@ class WorkerStartRefusalTest(unittest.TestCase):
 
     def test_other_unobserved_turns_and_unconfirmed_stops_fail_without_retry(self):
         other_error = ok({"terminal": {"tail": ["Error: account/read failed: unauthorized (code -32603)"]}})
-        for replies in [(other_error,), (DISCOVERY_SCREEN, ok(STOPPED | {"state": "stopping"}))]:
+        for replies in [(other_error,), (DISCOVERY_SCREEN, target(), ok(STOPPED | {"state": "stopping"}))]:
             with self.subTest(replies=replies):
                 runner = Runner(active(), unobserved_start(), *replies)
                 with self.assertRaisesRegex(OrcaError, "turn start was not observed") as caught:
@@ -114,13 +115,14 @@ class WorkerStartRefusalTest(unittest.TestCase):
                 self.assertEqual(sum(argv[2] == "worker-start" for argv in runner.calls), 1)
 
     def test_a_second_discovery_timeout_is_stopped_without_a_third_start(self):
-        runner = Runner(active(), unobserved_start(), DISCOVERY_SCREEN, ok(STOPPED),
-                        unobserved_start("second-dispatch", "second-pane"), DISCOVERY_SCREEN,
+        runner = Runner(active(), unobserved_start(), DISCOVERY_SCREEN, target(), ok(STOPPED),
+                        unobserved_start("second-dispatch", "second-pane"), DISCOVERY_SCREEN, target("second-pane"),
                         ok(STOPPED | {"dispatchId": "second-dispatch"}))
         with patch("time.sleep"), self.assertRaisesRegex(OrcaError, "turn start was not observed"):
             self.start(runner)
-        self.assertEqual([argv[4] for argv in runner.calls if argv[2] == "worker-stop"],
+        self.assertEqual([argv[4] for argv in runner.calls if argv[2] == "worker-show"],
                          ["failed-dispatch", "second-dispatch"])
+        self.assertEqual([a[4] for a in runner.calls if a[2] == "close"], ["failed-pane", "second-pane"])
         self.assertEqual(sum(argv[2] == "worker-start" for argv in runner.calls), 2)
 
     def test_a_paired_start_replays_the_retry_using_the_run_hosts_stop_receipt(self):
@@ -147,6 +149,7 @@ READY = {"dispatchId": "dispatch", "effects": [{"kind": "terminal", "role": "age
 
 
 class WorkerAccountTest(unittest.TestCase):
+    setUp = served_project
     def start(self, runner, agent, *, reselect=False, account="active"):
         home = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(Path, "home", return_value=Path(home)))
@@ -177,7 +180,7 @@ class WorkerAccountTest(unittest.TestCase):
         receipt = READY | {"state": "starting", "stage": "agent_not_ready",
                            "effects": [READY["effects"][0] | {"action": "created"}]}
         runner = Runner(active(), ok({}), borrowed, (1, json.dumps({"ok": True, "result": receipt})),
-                        ok({"processAction": "closed_agent_terminal"}), ok({}), active())
+                        target("worker-pane"), ok({"processAction": "closed_agent_terminal"}), ok({}), active())
 
         def check_deadline(argv, timeout):
             if argv[2] == "worker-start":
@@ -189,7 +192,7 @@ class WorkerAccountTest(unittest.TestCase):
             self.start(check_deadline, "codex", account="borrowed")
         self.assertTrue(caught.exception.refused)
         self.assertEqual([argv[2] for argv in runner.calls],
-                         ["list", "select", "list", "worker-start", "worker-stop", "select", "list"])
+                         ["list", "select", "list", "worker-start", "worker-show", "close", "select", "list"])
 
 
 def antigravity(selected, signed_in=None):
@@ -251,6 +254,7 @@ OPERATION = launch_operation("k", 1765000000000)
 
 
 class GoalFirstLaunchTest(unittest.TestCase):
+    setUp = served_project
     def start(self, runner, *, account="active", **launch_options):
         return Orca(runner).start_worker(
             worktree="/w", agent="grok", model="grok-4.7", effort="xhigh", brief="/goal Do it.", title="t",

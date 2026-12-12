@@ -145,3 +145,14 @@ class GuardedCloseTest(LaunchCase):
         with self.assertRaises(OrcaError):
             guarded_close(self.orca, "pane", dispatch="ctx_paired", accounts=self.accounts)
         self.assertFalse(any(name == "close_terminal" for name, _ in self.orca.calls))
+
+    def test_failed_start_and_discovery_never_close_a_retargeted_or_unproven_dispatch(self):
+        from fleet.loop.run.ownership import guarded_close
+
+        for action in ("dispatch", "discovery"):
+            for projection in ({}, {"worker": {"agentTerminalHandle": "moved"}}):
+                adapter = Orca()
+                with self.subTest(action=action, projection=projection), patch.object(
+                        adapter, "call", return_value=projection) as call, self.assertRaisesRegex(OrcaError, "handle"):
+                    guarded_close(adapter, "recorded", dispatch="failed", action=action, accounts=self.accounts)
+                self.assertEqual([c.args[:2] for c in call.call_args_list], [("orchestration", "worker-show")])

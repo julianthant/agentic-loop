@@ -5,9 +5,10 @@ from time import time
 from fleet.config.project import ConfigError, load_project
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.issue import decision_issue
+from fleet.loop.run.start_receipts import read_record
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.custody import host_lock
-from fleet.orca.failure import discovery_retry, opened_terminals, settled_worker_start
+from fleet.orca.failure import settled_worker_start
 from fleet.orca.harness import read_harness
 from fleet.orca.launch import absent, launched, replay_worker, stopped
 from fleet.orca.profile import claude_account
@@ -82,15 +83,6 @@ def prune_launch_holds(loop, repository, states, tickets, leases):
             del loop.launch_holds[hold]
 
 
-def start_status(orca, request):
-    command = ("orchestration", "request-show", "--request", str(request), "--full")
-    status = orca.call(*command)
-    host = getattr(orca, "environment", None)
-    if status.get("state") == "absent" and host not in (None, "local"):
-        return orca.call(*command, "--on", host)
-    return status
-
-
 def recover_start(orca, accounts, request, issued, saved, worktree, title, *, quiet):
     retire = partial(note_worker_refusal, accounts, request, issued)
     if saved.get("operation") and not quiet and worktree:
@@ -122,44 +114,6 @@ def conflict_launch(loop, project, state, request):
     if saved or kind == "unresolved":
         return "unresolved", None
     return "clear", None
-
-
-def read_record(orca, issued, saved):
-    if saved and saved.get("operation"):
-        return "unresolved", None
-    try:
-        request = retry_id(issued)
-        status = start_status(orca, request)
-        receipt = status.get("receipt") or {}
-        if (saved and saved["route"].startswith("codex/")
-                and (status.get("state"), status.get("method")) == ("completed", "orchestration.workerStart")
-                and (receipt.get("state"), receipt.get("turnStart")) == ("outcome_unknown", "unobserved")):
-            kind, found = worker_record(start_status(orca, discovery_retry(request)))
-            return (kind, found) if kind == "accepted" else ("unresolved", None)
-        return worker_record(status)
-    except (OrcaError, OSError):
-        return "unresolved", None
-
-
-def worker_record(status):
-    status = status or {}
-    receipt = status.get("receipt") or {}
-    if (status.get("state"), status.get("method")) == ("completed", "orchestration.workerStart"):
-        dispatch = receipt.get("dispatchId")
-        state = receipt.get("state") or receipt.get("status")
-        terminals = [effect["id"] for effect in receipt.get("effects") or []
-                     if effect.get("kind") == "terminal" and effect.get("role") == "agent" and effect.get("id")]
-        if (dispatch and len(terminals) == 1 and state not in {"starting", "outcome_unknown", "failed"}
-                and receipt.get("turnStart") != "unobserved"):
-            return "accepted", {"dispatch": dispatch, "terminal": terminals[0], "pane": receipt.get("paneKey"),
-                                "account": receipt.get("accountId"),
-                                "execution_host": receipt.get("executionHostId")}
-        if not dispatch and state == "failed" and not opened_terminals(receipt):
-            return "unissued", None
-        return "unresolved", None
-    if status.get("state") == "absent":
-        return "absent", None
-    return "unresolved", None
 
 
 def note_brief(accounts, terminal, dispatch, *, sent):
@@ -247,7 +201,23 @@ def recover_idle_replacement(orca, accounts, database, lease):
         pass
 
 
-def recover_replacement(orca, accounts, database, lease):
+def recover_launch(target, accounts, store, lease, request, issued, intent):
+    host = intent["host"]
+    path = intent.get("launch_worktree")
+    if not path:
+        paths = [r.identity for r in store.owned(lease.issue) if r.kind == "worktree" and r.host == host]
+        if len(paths) != 1:
+            return
+        path = paths[0]
+    result = recover_start(target, accounts, request, issued, intent, path,
+                           f"#{lease.issue} {lease.role}", quiet=False)
+    if result.status == "gone":
+        store.cancel_replacement(request)
+    elif result.status == "live":
+        accounts.reservations(seats.note_dispatch, worker_start_key(issued), host=host, worktree=path, **result.worker)
+
+
+def recover_replacement(orca, accounts, database, lease, *, orcas=None, incoming=None):
     old = lease.session
     with open_project(database) as store:
         request = store.replacement_request(old.dispatch)
@@ -260,16 +230,26 @@ def recover_replacement(orca, accounts, database, lease):
             store.cancel_replacement(request)
             return
         if intent is not None and intent.get("prepare_base") is not True:
+            host = intent.get("host")
+            target = orca if host == old.host else (orcas or {}).get(host)
             worker = accounts.reservations(seats.replacement_worker, key)
-            if not worker and intent.get("host") == old.host:
-                kind, found = read_record(orca, issued, intent)
-                if kind == "accepted":
-                    accounts.reservations(seats.note_dispatch, key, host=old.host, **found)
-                    worker = accounts.reservations(seats.replacement_worker, key)
             if not worker:
+                if target is None:
+                    return
+                if intent.get("operation"):
+                    if incoming is None or incoming == request:
+                        return
+                    recover_launch(target, accounts, store, lease, request, issued, intent)
+                    return
+                kind, found = read_record(target, issued, intent)
+                if kind != "accepted":
+                    return
+                accounts.reservations(seats.note_dispatch, key, host=host, **found)
+                worker = accounts.reservations(seats.replacement_worker, key)
+            if not worker or worker["host"] != host:
                 return
             dispatch = worker["dispatch"]
-            if worker["exited_at"] is None and (worker["host"] != old.host or not gone(orca, dispatch, worker)):
+            if worker["exited_at"] is None and (target is None or not gone(target, dispatch, worker)):
                 return
             if note_worker_refusal(accounts, request, issued, dispatch=dispatch):
                 store.cancel_replacement(request)

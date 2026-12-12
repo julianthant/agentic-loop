@@ -195,7 +195,6 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
               "orca_account": account, **({"operation": operation, "brief": prompt} if goal_first else {}),
               **({"same_model_fallback": True} if seat.same_model_fallback else {}),
               **({"receipt": seat.receipt} if seat.receipt else {})}
-
     admit_issue = partial(admit_coder_issue, before_reserve, orca, accounts, request, issued)
     reserved_here, fresh, base = False, False, None
 
@@ -204,7 +203,8 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         if before_reserve is not None:
             before_reserve()
         now = time()
-        record = intent | {"checked_at": now, "prepare_base": prepare is not None}
+        record = intent | {"checked_at": now, "prepare_base": prepare is not None,
+                           **({"launch_worktree": str(worktree)} if operation and occupant and worktree else {})}
         try:
             prior, held = accounts.admit(
                 key, record, account_key(seat), seat.route, now=now, base=request, issued=issued, slot=occupant,
@@ -220,7 +220,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
             raise refusal(held)
         if prior is not None and {name: value for name, value in prior.items()
                                   if name not in ("checked_at", "execution_host", "base", "prepare_base",
-                                                  "created_worktree")} != intent:
+                                                  "created_worktree", "launch_worktree")} != intent:
             raise OrcaError("this worker request already reserved a different seat or way of starting; retry it")
         record = prior or record
         reserved_here, base = True, record.get("base")

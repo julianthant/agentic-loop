@@ -13,10 +13,8 @@ from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
 
 def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, tracking, run, machine, now=time,
             tracking_url=None, log="restarted", committed=lambda session: None, cleanup_failed=lambda reason: None,
-            require_idle=False):
+            require_idle=False, orcas=None):
     with replacement_lock(project.database, lease.issue, lease.role):
-        if old_orca is not None:
-            recover_replacement(old_orca, accounts, project.database, lease)
         if require_idle:
             with open_project(project.database) as store:
                 state = store.ticket_round(project.repository, lease.issue)
@@ -29,11 +27,12 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, tra
                 return "skipped: worker is live or its exit is unconfirmed"
         info = fresh_coder_info(tracking, project, info)
         return _restart(orca, old_orca, accounts, project, info, seat, action, lease, run=run, machine=machine,
-                        now=now, tracking_url=tracking_url, log=log, committed=committed, cleanup_failed=cleanup_failed)
+                        now=now, tracking_url=tracking_url, orcas=orcas, log=log,
+                        committed=committed, cleanup_failed=cleanup_failed)
 
 
 def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now, tracking_url, log,
-             committed, cleanup_failed):
+             orcas, committed, cleanup_failed):
     old = lease.session
     stopped = screen_stop(old_orca, lease, accounts, now) if old_orca is not None else None
     if stopped == SIGN_IN_REQUIRED:
@@ -45,6 +44,8 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
     elif stopped and account_key(seat) == account_key(old):
         raise AccountHeld("the chosen account just reached its limit; the retry picks another")
     request = restart_request_key(accounts, project, action, lease)
+    if old_orca is not None:
+        recover_replacement(old_orca, accounts, project.database, lease, orcas=orcas, incoming=request)
     with open_project(project.database, accounts=machine["accounts"]) as store:
         answers = [answer for _, answer in store.freeze_brief(lease, request)]
         round_state = store.ticket_round(project.repository, action.issue) if action.role == "coder" else None

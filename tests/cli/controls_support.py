@@ -52,6 +52,8 @@ class ProvableOrca(FakeOrca):
         return super().start_worker(**fields) | {"pane": "pane-1", "execution_host": "host-a"}
 
     def call(self, *args, **_):
+        if args[:2] == ("orchestration", "request-show"):
+            return super().call(*args, **_)
         if args[:2] != ("terminal", "close"):
             raise AttributeError("call")
         self.close_terminal(args[3])

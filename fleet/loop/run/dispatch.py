@@ -5,11 +5,12 @@ from pathlib import Path
 
 from fleet.loop.decide import Action
 from fleet.loop.run import actions, gate_round, reviews, rounds, tells
-from fleet.loop.run.custody import note_worker_refusal, quiet_hosts, start_status
+from fleet.loop.run.custody import note_worker_refusal, quiet_hosts
 from fleet.loop.run.harness import interrupt, restart_unless_live
 from fleet.loop.run.inputs import unknown_tier
 from fleet.loop.run.restart import restart
 from fleet.loop.run.seating import coders, dispatch_seat
+from fleet.loop.run.start_receipts import start_status
 from fleet.loop.run.switch import switch_seats
 from fleet.orca import OrcaError
 from fleet.store import Lease, LeaseSession, open_project
@@ -167,6 +168,7 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
         return submit(partial(defer_for_custody, work))
     work = partial(restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action,
                    tracking=loop.tracking, run=loop.run_id, machine=loop.machine,
+                   orcas={h: loop.orcas[h] for h in project.hosts if h in loop.orcas and h not in down},
                    tracking_url=loop.tracking.url if host != loop.local_host else None)
     started = receipt("started")
 

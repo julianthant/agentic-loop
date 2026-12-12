@@ -180,11 +180,13 @@ def _switch(loop, project, info, action, switch, record, now):
     def move(current):
         if reason == BLOCKED_AT_PROMPT and (outcome := stop_blocked_worker(loop, project, current)):
             return outcome
+        down = loop._down()
         return restart(loop.orcas[seat.host], loop.orcas[old.host], loop.accounts, project, info, seat,
                        action, current, tracking=loop.tracking, run=loop.run_id, machine=loop.machine,
                        log=("switched_account", f"from {old.account}: {reason}"),
                        tracking_url=loop.tracking.url if seat.host != loop.local_host else None,
                        committed=committed, cleanup_failed=cleanup,
+                       orcas={h: loop.orcas[h] for h in project.hosts if h in loop.orcas and h not in down},
                        require_idle=switch.kind == "move" and not actions.saved_seat(loop.accounts, switch.request))
 
     if lease.stage == "Merging" and actions.pr_mid_merge(project.repository, info.branch):

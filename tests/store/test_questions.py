@@ -90,6 +90,15 @@ class QuestionStoreTest(unittest.TestCase):
         self.assertEqual(self.rows(), {"msg_1": ("start", "First.")})
         self.assertEqual(self.store.freeze_brief(self.lease(), "launch-2"), [("msg_1", "First.")])
 
+    def test_deleting_a_lease_releases_its_replacement_custody(self):
+        self.add_lease()
+        self.store.freeze_brief(self.lease(), "handoff")
+        self.store.delete_lease(42, "coder")
+        self.assertIsNone(self.store.replacement_request("start"))
+        self.add_lease()
+        self.store.hold_answer("msg_1", "start", "New answer.")
+        self.assertEqual(self.store.freeze_brief(self.lease(), "handoff"), [("msg_1", "New answer.")])
+
     def test_releasing_the_lease_cancels_its_questions(self):
         self.add_lease()
         self.store.open_question("msg_1", "start")

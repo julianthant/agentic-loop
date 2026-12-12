@@ -93,9 +93,14 @@ def row(number=1, status="Todo", body="Tier: normal\nKind: backend\nBranch: `tas
 class LoopOrca(FakeOrca):
     def worker_state(self, dispatch, timeout=20, *, terminal=None):
         if dispatch in self.harness:
-            return super().worker_state(dispatch, timeout, terminal=terminal)
-        self.record("worker_state", dispatch=dispatch)
-        return {}
+            result = super().worker_state(dispatch, timeout, terminal=terminal)
+        else:
+            self.record("worker_state", dispatch=dispatch)
+            result = {}
+        for worker in self.workers:
+            if worker.get("dispatchId") == dispatch and terminal == worker.get("terminal"):
+                return {"terminalResource": {"terminalHandle": terminal}} | result
+        return result
 
     def stop_worker(self, dispatch, *, terminal=None):
         result = super().stop_worker(dispatch, terminal=terminal)

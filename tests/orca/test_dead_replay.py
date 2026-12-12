@@ -37,3 +37,14 @@ class ReplayTest(unittest.TestCase):
                     worktree="/w", agent="grok", model="grok-4.7", effort=None, brief="task", title="t",
                     request="k", run="run_1", account="system")
             self.assertFalse(caught.exception.refused)
+
+    def test_incomplete_worktree_list_cannot_retire_a_legacy_receipt(self):
+        receipt = {"dispatch": "launch-old", "terminal": "agent"}
+        for listing in ({"hostScope": {"hostIds": ["h"]}, "truncated": True, "terminals": []},
+                        {"hostScope": {"hostIds": ["h"], "omittedHostIds": ["other"]}, "terminals": []},
+                        {"hostScope": {"hostIds": ["h"]}}, {"terminals": []}):
+            with self.subTest(listing=listing):
+                runner = Runner(fail("terminal_not_found"), ok(listing))
+                result = replay_worker(Orca(runner), self.fail, worktree="/w", receipt=receipt)
+                self.assertEqual(result.status, "uncertain")
+                self.assertFalse(result.error.refused)

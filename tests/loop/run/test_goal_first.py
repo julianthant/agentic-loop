@@ -306,20 +306,21 @@ class LoadedRouteLaunchTest(unittest.TestCase):
         self.replay_launch(stale="launch")
 
     def test_missing_pane_keeps_the_request_on_stale_rename(self):
-        self.replay_launch(pane=None, stale="rename")
+        self.replay_launch(pane=None, stale="rename", rows=[{"handle": "worker-0"}])
 
     def test_missing_pane_keeps_the_request_on_stale_show(self):
-        self.replay_launch(pane=None, stale="show")
+        self.replay_launch(pane=None, stale="show", rows=[{"handle": "moved"}])
 
     def test_uncovered_host_keeps_the_disconnected_launch(self):
         self.replay_launch(hosts=["other"])
 
     def test_confirmed_absence_replaces_the_disconnected_launch_once(self):
-        self.replay_launch(replace=True)
+        for pane, host in (("pane", "local"), (None, "local"), ("pane", None), (None, None)):
+            with self.subTest(pane=pane, host=host):
+                self.replay_launch(pane=pane, host=host, replace=True)
 
-    def replay_launch(self, *, rows=(), hosts=("local",), pane="pane", stale=None, replace=False):
+    def replay_launch(self, *, rows=(), hosts=("local",), pane="pane", host="local", stale=None, replace=False):
         machine, workers, operations = self.machine(), {}, []
-
         def runner(argv, timeout):
             command = tuple(argv[1:3])
             if command == ("agent", "launch"):
@@ -329,7 +330,7 @@ class LoadedRouteLaunchTest(unittest.TestCase):
                     return fail("terminal_handle_stale")
                 handle = workers.setdefault(operation, f"worker-{len(workers)}")
                 return _ok({"outcome": {"kind": "terminal", "handle": handle, "paneKey": pane,
-                                        "executionHostId": "local"},
+                                        "executionHostId": host},
                             "accountId": "acct", "prompt": {"outcome": "handed-to-terminal"}})
             if command == ("account", "list"):
                 return _ok({"codex": {"activeAccountId": "acct"}})
@@ -346,8 +347,7 @@ class LoadedRouteLaunchTest(unittest.TestCase):
         def start():
             return launch_worker(Orca(runner), self.accounts, machine, Seat("mac", "acct", ROUTE, "normal"),
                                  worktree=None, workspace=SimpleNamespace(created=None, resolve=lambda: "/w"),
-                                 run="run_fleet", brief=self.brief, title="coder", request="same")
-
+                                 run="run_fleet", brief=self.brief, title="coder", request=f"same-{pane}-{host}")
         first = start()
         if replace:
             second = start()

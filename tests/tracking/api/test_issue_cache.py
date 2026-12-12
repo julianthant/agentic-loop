@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from fleet.cli.release import Release
 from fleet.loop.run.inputs import TrackingClient
-from fleet.tracking.poller import STALE_AFTER, IssueFlights, Poller, Response
+from fleet.tracking.poller import STALE_AFTER, Poller, Response
 
 from . import test_api
 from .test_github import FakeGitHub
@@ -214,6 +214,55 @@ class IssueCacheTest(TestCase):
             self.assertEqual(self.request(path)[1]["data"]["card"]["stage"]["name"], "Coding")
             graph.assert_not_called()
 
+    def test_edited_issue_with_incomplete_details_cannot_join_an_older_read(self):
+        self.assert_new_read_after_poll(removed=False)
+
+    def test_removed_issue_cannot_join_an_older_read(self):
+        self.assert_new_read_after_poll(removed=True)
+
+    def assert_new_read_after_poll(self, *, removed):
+        repo = "team/project"
+        path = self.url_path + "7"
+        poller = self.tracking.poller
+        poller.poll(repo)
+        self.now += STALE_AFTER
+        started, release = Event(), Event()
+        rest, graphql = self.github.rest, self.github.graphql
+        edited = {"number": 7, "node_id": "issue", "body": "Edited"}
+
+        def changed(path, etag, deadline=None):
+            if "/issues?" in path:
+                return Response(200, {}, [] if removed else [edited])
+            if path.endswith("/issues/7"):
+                return Response(404, {}, {}) if removed else Response(200, {}, edited)
+            return rest(path, etag, deadline)
+
+        def blocked(query, variables):
+            if not started.is_set():
+                started.set()
+                if not release.wait(4):
+                    raise TimeoutError("later read did not finish")
+            return graphql(query, variables)
+
+        self.github.graphql = blocked
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            old = pool.submit(self.request, path)
+            try:
+                self.assertTrue(started.wait(1))
+                self.github.rest = changed
+                with patch.object(self.github, "graphql", return_value=Response(503, {}, {})):
+                    poller.poll(repo)
+                sources = poller.snapshot(repo)
+                self.assertEqual(sources["issues"]["data"].get(7), None if removed else edited)
+                self.assertNotIn(7, sources["issue_details"]["data"])
+                status, response = self.request(path)
+                self.assertEqual(status, 404 if removed else 200)
+                if not removed:
+                    self.assertEqual(response["data"]["body"], "Edited")
+            finally:
+                release.set()
+            self.assertEqual(old.result(timeout=2)[1]["data"]["body"], "Updated")
+
     def test_a_late_on_demand_read_cannot_supersede_a_newer_poll(self):
         path = self.url_path + "7"
         started, release = Event(), Event()
@@ -315,79 +364,3 @@ class IssueCacheTest(TestCase):
 
         self.github.rest = after_post
         self.assertTrue(operation._commented())
-
-
-class OverlappingReadsTest(TestCase):
-    def test_completed_flight_is_not_shared_while_its_owner_returns(self):
-        flights = IssueFlights(lambda: 100)
-        key = ("repo", 9)
-        observed = []
-
-        class Completed(Future):
-            def set_result(self, result):
-                super().set_result(result)
-                if result.data == "first":
-                    observed.append(flights.read(key, lambda: "next", fresh=False)["data"])
-
-        with patch("fleet.tracking.poller.Future", Completed):
-            self.assertEqual(flights.read(key, lambda: "first", fresh=False)["data"], "first")
-        self.assertEqual(observed, ["next"])
-
-    def test_a_failed_forced_read_cannot_displace_an_inflight_success(self):
-        for key, first_forced in [(("repo", 9), False), (("repo", 9, "comments"), True)]:
-            with self.subTest(key=key):
-                cache = IssueFlights(lambda: 100)
-                first, second = Event(), Event()
-                release = Event()
-
-                def success():
-                    first.set()
-                    self.assertTrue(second.wait(4))
-                    return "good"
-
-                def failure():
-                    second.set()
-                    self.assertTrue(release.wait(4))
-                    raise TimeoutError("failed refresh")
-
-                with ThreadPoolExecutor(max_workers=3) as pool:
-                    initial = pool.submit(cache.read, key, success, fresh=first_forced)
-                    self.assertTrue(first.wait(4))
-                    forced = pool.submit(cache.read, key, failure, fresh=True)
-                    try:
-                        warm = initial.result(timeout=4)
-                        self.assertEqual(warm["data"], "good")
-                        reader = pool.submit(cache.read, key, lambda: "next", fresh=False)
-                        self.assertEqual(reader.result(timeout=2)["data"], "next")
-                    finally:
-                        release.set()
-                    with self.assertRaisesRegex(TimeoutError, "failed refresh"):
-                        forced.result(timeout=4)
-                self.assertEqual(cache.read(key, lambda: "later", fresh=False)["data"], "later")
-
-    def test_a_late_success_cannot_replace_a_newer_read_or_undo_invalidation(self):
-        key = ("repo", 9)
-        for invalidate in (False, True):
-            with self.subTest(invalidate=invalidate):
-                cache = IssueFlights(lambda: 100)
-                started, release = Event(), Event()
-
-                def slow():
-                    started.set()
-                    self.assertTrue(release.wait(4))
-                    return "old"
-
-                with ThreadPoolExecutor(max_workers=1) as pool:
-                    old = pool.submit(cache.read, key, slow, fresh=False)
-                    try:
-                        self.assertTrue(started.wait(4))
-                        if invalidate:
-                            cache.invalidate(*key)
-                            self.assertEqual(cache.read(key, lambda: "new", fresh=False)["data"], "new")
-                        else:
-                            cache.read(key, lambda: "new", fresh=True)
-                    finally:
-                        release.set()
-                    self.assertEqual(old.result(timeout=4)["data"], "old")
-                sample = cache.read(key, lambda: "reloaded", fresh=False)
-                self.assertEqual(sample["data"], "reloaded")

@@ -238,10 +238,8 @@ _admitted = ContextVar("cleanup_identity", default=None)
 _launch = ContextVar("worker_launch", default=(None, None))
 
 
-def hold_action(accounts, target, owner, dispatch, terminal, reason):
-    if target:
-        accounts.reservations(seats.hold_action, target["request"], reason)
-    elif owner and owner != "recorded" and owner[0] and Path(owner[0]).is_file():
+def owner_target(accounts, owner, dispatch, terminal):
+    if owner and owner != "recorded" and owner[0] and Path(owner[0]).is_file():
         database, issue, role = owner
         with open_project(database) as store:
             lease = next((row for row in store.list_leases()
@@ -249,8 +247,13 @@ def hold_action(accounts, target, owner, dispatch, terminal, reason):
                           == (issue, role, dispatch, terminal)), None)
         if lease:
             request = retry_id(f"guard:{database}:{issue}:{role}:{dispatch}:{terminal}")
-            key = accounts.reservations(seats.predecessor, database, lease, request, time())
-            accounts.reservations(seats.flag_replacement, key, reason)
+            accounts.reservations(seats.predecessor, database, lease, request, time(), register_only=True)
+            return accounts.reservations(seats.action_target, dispatch, terminal)
+
+
+def hold_action(accounts, target, owner, dispatch, terminal, reason):
+    if target := target or owner_target(accounts, owner, dispatch, terminal):
+        accounts.reservations(seats.hold_action, target["request"], reason)
 
 
 @contextmanager
@@ -295,19 +298,34 @@ def action_guard(accounts, key, dispatch, terminal, host, owner, database, actio
                     if competing_claim(store, dispatch, host, terminal, owner[1:] if owner and path == database else None):
                         raise OrcaError("worker identity has a competing claim")
                     locks.enter_context(cleanup_lock(path, dispatch, host, terminal))
+            intent = None
+            if action not in ("launch", "agent", "transport"):
+                current = accounts.reservations(seats.action_target, dispatch, terminal, key)
+                if current and current["uncertain"]:
+                    raise OrcaError("worker action awaits operator release")
+                if target and target != current:
+                    raise OrcaError("worker identity changed during close admission")
+                intent = current or owner_target(accounts, owner, dispatch, terminal)
+                if intent and not accounts.reservations(seats.begin_close, intent):
+                    raise OrcaError("worker action awaits operator release")
             admitted = True
-            yield
+            try:
+                yield
+            except OrcaError as error:
+                if intent and (error.refused or action == "exact" and error.code in TERMINAL_GONE):
+                    accounts.reservations(seats.finish_close, intent)
+                elif intent and error.code == "handle_mismatch":
+                    accounts.reservations(seats.finish_close, intent, str(error))
+                raise
+            if intent:
+                accounts.reservations(seats.finish_close, intent)
     except OrcaError as error:
-        if admitted and (error.refused or action == "exact" and error.code in TERMINAL_GONE):
-            raise
-        if not admitted or action not in ("launch", "agent", "transport"):
-            hold_action(accounts, target, owner, dispatch, terminal,
-                        "worker close unconfirmed" if admitted and error.code != "handle_mismatch" else str(error))
+        if not admitted and not (target and target["uncertain"]):
+            hold_action(accounts, target, owner, dispatch, terminal, str(error))
         raise
     except (StoreError, AccountsStoreError, OSError) as error:
-        if not admitted or action not in ("launch", "agent", "transport"):
-            hold_action(accounts, target, owner, dispatch, terminal,
-                        "worker close unconfirmed" if admitted else seats.BLOCKED_SCAN)
+        if not admitted:
+            hold_action(accounts, target, owner, dispatch, terminal, seats.BLOCKED_SCAN)
         raise OrcaError(seats.BLOCKED_SCAN) from error
 
 

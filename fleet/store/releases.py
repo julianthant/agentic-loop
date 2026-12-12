@@ -151,6 +151,14 @@ class Releases(Holds):
                 self._connection.execute("DELETE FROM tickets WHERE issue = ?", (issue,))
         return self.release_operation(issue)
 
+    def acknowledge_close(self, lease, log):
+        with self._transaction(immediate=True):
+            if self._session(lease.issue, lease.role) != lease.session:
+                return False
+            if lease.role == "coder" and (parked := self.parked_coder(lease.issue)) and parked.session == lease.session:
+                self.forget_parked_coder(parked)
+            return self.delete_lease(lease.issue, lease.role, session=lease.session, log=log)
+
     def release_operation(self, issue):
         return self._operation("issue = ? AND NOT finished", issue)
 

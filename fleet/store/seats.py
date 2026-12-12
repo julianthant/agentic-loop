@@ -254,12 +254,14 @@ def retire(connection, request, issued, key, now, *, read_check, write_check, di
     return True
 
 
-def predecessor(connection, database, lease, request, now):
+def predecessor(connection, database, lease, request, now, *, register_only=False):
     old = lease.session
     slot = json.dumps((str(Path(database).resolve()), lease.issue, lease.role))
     row = connection.execute("""SELECT request FROM seat_reservations WHERE slot = ? AND dispatch = ?
                                 AND host = ? AND terminal = ? ORDER BY reserved_at DESC LIMIT 1""",
                              (slot, old.dispatch, old.host, old.terminal)).fetchone()
+    if row and register_only:
+        return row[0]
     if row:
         connection.execute("UPDATE seat_reservations SET replacement = COALESCE(replacement, ?) WHERE request = ?",
                            (request, row[0]))
@@ -268,7 +270,8 @@ def predecessor(connection, database, lease, request, now):
     connection.execute("""INSERT OR IGNORE INTO seat_reservations
         (request, agent, account, route, slot, dispatch, reserved_at, settled_at, host, terminal, replacement)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (key, old.route.split("/")[0], old.account, old.route, slot, old.dispatch, now, now, old.host, old.terminal, request))
+        (key, old.route.split("/")[0], old.account, old.route, slot, old.dispatch, now, now, old.host, old.terminal,
+         None if register_only else request))
     return key
 
 
@@ -324,16 +327,31 @@ def confirm_replacement(connection, key, dispatch, host, terminal, now):
 
 def release_targets(connection, database, issue):
     return [tuple(row) for row in connection.execute("""
-        SELECT request, reserved_at, replacement, dispatch, uncertain FROM seat_reservations
+        SELECT request, reserved_at, replacement, dispatch, uncertain, host, terminal, slot
+        FROM seat_reservations
         WHERE uncertain IS NOT NULL AND json_extract(slot, '$[0]') = ? AND json_extract(slot, '$[1]') = ?""",
         (str(Path(database).resolve()), issue))]
 
 
+def captured_close(connection, targets, database, lease):
+    session = lease.session
+    for row in release_targets(connection, database, lease.issue):
+        if row[4] not in ("worker close unconfirmed", BLOCKED_CLOSE):
+            continue
+        if (row[3], row[5], row[6], json.loads(row[7])[2]) != (session.dispatch, session.host, session.terminal, lease.role):
+            continue
+        if any(len(saved) in (5, 8) and tuple(saved) == row[:len(saved)] for saved in targets):
+            return True
+    return False
+
+
 def clear_uncertain(connection, targets, now):
-    connection.executemany("""
-        UPDATE seat_reservations SET replacement = NULL, uncertain = NULL, settled_at = COALESCE(settled_at, ?)
-        WHERE request = ? AND reserved_at = ? AND replacement = ? AND dispatch IS ? AND uncertain = ?""",
-        [(now, *target) for target in targets])
+    for target in targets:
+        match = " AND host IS ? AND terminal IS ? AND slot IS ?" if len(target) == 8 else ""
+        connection.execute("""
+            UPDATE seat_reservations SET replacement = NULL, uncertain = NULL, settled_at = COALESCE(settled_at, ?)
+            WHERE request = ? AND reserved_at = ? AND replacement = ? AND dispatch IS ? AND uncertain = ?""" + match,
+            (now, *target))
 
 
 def finish_replacement(connection, request, dispatch):
@@ -349,7 +367,7 @@ def withdraw_environment(connection, terminal, dispatch):
 
 def action_target(connection, dispatch, terminal, key=None):
     row = connection.execute("""
-        SELECT request, slot, host, dispatch, terminal, uncertain, replacement FROM seat_reservations
+        SELECT request, slot, host, dispatch, terminal, uncertain, replacement, reserved_at FROM seat_reservations
         WHERE request = ? OR (? IS NULL AND dispatch = ? AND terminal = ?) ORDER BY uncertain IS NOT NULL DESC, reserved_at DESC LIMIT 1""",
         (key, key, dispatch, terminal)).fetchone()
     if row:
@@ -359,3 +377,18 @@ def action_target(connection, dispatch, terminal, key=None):
 def hold_action(connection, key, reason):
     connection.execute("""UPDATE seat_reservations SET replacement = COALESCE(replacement, request),
                           uncertain = COALESCE(uncertain, ?) WHERE request = ? AND slot != 'null'""", (reason, key))
+
+
+def begin_close(connection, target):
+    return connection.execute("""UPDATE seat_reservations SET uncertain = 'worker close unconfirmed',
+        replacement = COALESCE(replacement, request) WHERE request = :request AND reserved_at = :reserved_at
+        AND dispatch IS :dispatch AND host IS :host AND terminal IS :terminal AND uncertain IS NULL
+        AND replacement IS :replacement""", target).rowcount == 1
+
+
+def finish_close(connection, target, reason=None):
+    connection.execute("""UPDATE seat_reservations SET uncertain = :reason,
+        replacement = CASE WHEN :reason IS NULL THEN :replacement ELSE replacement END
+        WHERE request = :request AND reserved_at = :reserved_at AND dispatch IS :dispatch
+        AND host IS :host AND terminal IS :terminal AND replacement = COALESCE(:replacement, request)
+        AND uncertain = 'worker close unconfirmed'""", target | {"reason": reason})

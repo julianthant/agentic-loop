@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .database import connect
 
+BLOCKED_SCAN = "ownership verification unavailable"
 RETIRED = "worker start request was retired; retry the command"
 
 LEASE_SEAT_SCHEMA = (
@@ -227,6 +228,14 @@ def uncertain_launches(connection, database):
                replacement AS request, json_extract(result, '$.operation') AS operation,
                host, uncertain AS reason FROM seat_reservations LEFT JOIN fleet_checks ON kind = request
         WHERE uncertain IS NOT NULL AND json_extract(slot, '$[0]') = ?""", (str(Path(database).resolve()),))]
+
+
+def blocked_scan(connection, blocked):
+    if blocked:
+        connection.execute("""UPDATE seat_reservations SET uncertain = ? WHERE replacement IS NOT NULL
+                              AND uncertain IS NULL AND (dispatch IS NOT NULL OR settled_at IS NULL)""", (BLOCKED_SCAN,))
+    else:
+        connection.execute("UPDATE seat_reservations SET uncertain = NULL WHERE uncertain = ?", (BLOCKED_SCAN,))
 
 
 def flag_replacement(connection, key, reason):

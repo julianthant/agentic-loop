@@ -17,7 +17,9 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
     try:
         moved, held = displaced_workers(databases, configured, proven)
     except StoreError:
+        accounts.reservations(seats.blocked_scan, True)
         return []
+    accounts.reservations(seats.blocked_scan, False)
     pending = accounts.reservations(seats.unresolved)
     settled = []
     for worker in accounts.reservations(seats.replacements):
@@ -29,6 +31,7 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
         try:
             database, issue, role = json.loads(worker["slot"])
             if database not in databases or not Path(database).is_file():
+                accounts.reservations(seats.flag_replacement, worker["request"], seats.BLOCKED_SCAN)
                 continue
             with replacement_lock(database, issue, role, blocking=False):
                 if host in down or host not in orcas:
@@ -36,8 +39,10 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
                     continue
                 if retired := retire_orphan(orcas[host], accounts, configured, worker["request"]):
                     settled.append(retired)
-        except (OSError, StoreError, AccountsStoreError, OrcaError, ValueError):
+        except BlockingIOError:
             continue
+        except (OSError, StoreError, AccountsStoreError, OrcaError, ValueError):
+            accounts.reservations(seats.flag_replacement, worker["request"], seats.BLOCKED_SCAN)
     pending = {dispatch: known for dispatch, known in pending.items() if dispatch not in held} | {
         dispatch: {**accounts.reservations(seats.custody, dispatch), **known} for dispatch, known in moved.items()}
     for dispatch, known in pending.items():
@@ -144,13 +149,11 @@ def retire_orphan(orca, accounts, configured, key):
 def cleanup_admission(accounts, configured, database, request, dispatch, host, terminal):
     databases = accounts.reservations(seats.served)
     if database not in databases:
-        yield False
-        return
+        raise StoreError(seats.BLOCKED_SCAN)
     with ExitStack() as locks:
         for path in databases:
             if not Path(path).is_file():
-                yield False
-                return
+                raise StoreError(seats.BLOCKED_SCAN)
             with open_project(path, accounts=configured) as store, store.question_admission():
                 owned = launch_owned(store, dispatch, request if path == database else None, host, terminal)
                 if not owned:

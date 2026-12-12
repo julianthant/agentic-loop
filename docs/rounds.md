@@ -223,8 +223,8 @@ auto-merge for that exact head.
 
 ### Same-head PR metadata recheck
 
-A coder can hand back the same head when the failure that opened the CI or
-landing round consists only of `PR metadata` failures with completion times, and
+A task CI coder can hand back the same head when the opening failure
+consists only of `PR metadata` failures with completion times, and
 the body of the same PR, against the same base and head, was edited afterwards.
 Fleet also refuses the handback while another required check is red. A merge
 conflict, a cancelled check or any other failed job needs a new head.
@@ -239,6 +239,21 @@ When the PR already has the intended title and body, Fleet records that
 revision without rewriting the PR. A passing metadata run for the same PR and
 landing head can count if it was created at or after that revision. A real
 write still uses GitHub's write timestamp as the earliest eligible run time.
+
+### Failed metadata during landing
+
+A failed `PR metadata` check opens a counted landing round with the run link
+and available errors. Correct `roadmap/tickets/<n>/pr-body.md`, verify it with
+`names:check --closing-line`, then run `fleet done --prepare-metadata`. Fleet
+publishes the correction and reads the PR back while you keep the coder lease.
+An unchanged body or a conflicting edit stops preparation.
+
+After confirmation, push one empty commit. Record its full SHA in `progress.md`
+and run `fleet done --pushed <new sha>`. Fleet checks the live PR and file against
+the confirmed correction. The metadata workflow must run on PR synchronization.
+Only a result for the new head can clear metadata. The loop carries green task CI
+and review approval across the empty commit after comparing tree SHAs. A changed
+tree goes through task CI and review again.
 
 After a merge, the loop completes the card and removes the ticket's recorded
 terminals, advisor checkout, Orca worktrees and branches. Failed removals stay

@@ -13,7 +13,7 @@ from fleet.orca.failure import TERMINAL_GONE, OrcaError
 from fleet.store.launch_receipts import launch_receipt
 
 LAUNCH_PREFIX = "launch-"
-UNKNOWN_LAUNCH = {None, "agent_session_operation_unknown", "agent_session_operation_conflict", "runtime_timeout"}
+UNKNOWN_LAUNCH = {None, "pane_unconfirmed", "agent_session_operation_unknown", "agent_session_operation_conflict", "runtime_timeout"}
 
 
 def launch_dispatch(request):

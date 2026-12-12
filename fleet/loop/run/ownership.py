@@ -300,7 +300,7 @@ def action_guard(accounts, key, dispatch, terminal, host, owner, database, actio
             retry_stop = (action == "stop" and target["uncertain"] == "worker close unconfirmed"
                           and target["request"] == target["replacement"])
             if target["uncertain"] and not owner and not retry_stop:
-                raise OrcaError("worker action awaits operator release")
+                raise OrcaError("worker action awaits operator release", "pane_unconfirmed" if action == "agent" else None)
         if owner == "recorded":
             owner = None
         if owner and owner[0] and Path(owner[0]).is_file():

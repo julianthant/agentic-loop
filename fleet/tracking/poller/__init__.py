@@ -54,34 +54,49 @@ class IssueFlights:
         self.clock = clock
         self.lock = Lock()
         self.pending = {}
+        self.recent = OrderedDict()
 
     def invalidate(self, repo, number):
         with self.lock:
-            for key in list(self.pending):
-                if key[:2] == (repo, number):
-                    del self.pending[key]
+            for reads in (self.pending, self.recent):
+                for key in list(reads):
+                    if key[:2] == (repo, number):
+                        del reads[key]
 
-    def read(self, key, fetch, *, fresh):
+    def read(self, key, fetch, *, fresh, bounded=False):
         if fresh:
             return Sample(fetch(), self.clock()).snapshot(self.clock())
         with self.lock:
-            flight = self.pending.get(key)
-            owner = flight is None or flight.done()
+            started = self.clock()
+            if bounded and key in self.recent:
+                sample = self.recent[key]
+                if 0 <= started - sample.last_good_at < INTERVAL:
+                    return sample.snapshot(started)
+                del self.recent[key]
+            since, flight = self.pending.get(key, (started, None))
+            owner = flight is None or flight.done() or (bounded and not 0 <= started - since < INTERVAL)
             if owner:
-                flight = self.pending[key] = Future()
+                flight = Future()
+                self.pending[key] = started, flight
         if not owner:
             return flight.result().snapshot(self.clock())
         try:
-            sample = Sample(fetch(), self.clock())
+            sample = Sample(fetch(), started if bounded else self.clock())
         except BaseException as error:
             flight.set_exception(error)
             raise
         else:
+            if bounded and sample.data is not None:
+                with self.lock:
+                    if self.pending.get(key) == (started, flight):
+                        self.recent[key] = sample
+                        if len(self.recent) > 128:
+                            self.recent.popitem(last=False)
             flight.set_result(sample)
             return sample.snapshot(self.clock())
         finally:
             with self.lock:
-                if self.pending.get(key) is flight:
+                if self.pending.get(key) == (started, flight):
                     del self.pending[key]
 
 
@@ -99,6 +114,7 @@ class ProjectPoll:
         self.commit_shas = OrderedDict()
         self.artifact_samples = OrderedDict()
         self.commit_samples = OrderedDict()
+        self.discussions = Sample()
         self.issue_observation = object()
         self.card_revision = 0
         self.card_requests = {}
@@ -115,9 +131,12 @@ class ProjectPoll:
             samples = self.samples.copy()
             observation = self.issue_observation
             pending = self.card_requests.get(number, 0)
+            discussions = self.discussions
         sources = {name: sample.snapshot(now) for name, sample in samples.items()}
         if number is None:
             return sources
+        if discussions.data is not None and not discussions.error:
+            sources["comments"] = replace(discussions, data=discussions.data.get(number, [])[-1000:]).snapshot(now)
         return sources, observation, pending
 
     def publish(self, **samples):
@@ -158,9 +177,9 @@ class Poller:
     def issue_snapshot(self, repository, number):
         return self._projects[repository].snapshot(self._clock(), number)
 
-    def issue(self, repository, number):
+    def issue(self, repository, number, *, caller="issues"):
         project = self._projects[repository]
-        row = project.demand.issue(number)
+        row = project.demand.issue(number, caller=caller)
         return (row, project.details.read(row, project.demand)) if row is not None else None
 
     def lookup_issue(self, repository, field, value):
@@ -314,23 +333,28 @@ class Poller:
             project.schedule(start + INTERVAL)
             if start >= project.scan_at:
                 project.scan_at = start + CARD_SCAN_INTERVAL
-                for number in project.card_scan.changed():
+                for number in project.card_scan.changed(start):
                     project.invalidate_card(number)
             with project.state_lock:
                 requested = dict(project.card_requests)
-            issues = self._read(project, "issues")
+            issues = self._read(project, "issues", start)
+            try:
+                discussions = Sample(project.reads.repository_comments(start), self._clock())
+            except READ_ERRORS as error:
+                discussions = Sample(error=read_error(error))
             for source in SOURCES[1:]:
                 project.publish(**{source: self._read(project, source)})
             detail_sample = project.samples["issue_details"]
             if issues.error:
                 requested = {}
             if issues.last_good_at is not None:
-                data, error = project.details.refresh(issues.data, project.reads, requested)
+                data, error = project.details.refresh(issues.data, project.reads, requested, poll_start=start)
                 at = detail_sample.last_good_at if error else issues.last_good_at
                 detail_sample = Sample(data, at, error or issues.error)
             with project.state_lock:
                 if not issues.error:
                     project.issue_observation = object()
+                project.discussions = discussions
                 project.samples.update(issues=issues, issue_details=detail_sample)
                 for number, revision in requested.items():
                     if (project.card_requests.get(number) == revision
@@ -348,9 +372,9 @@ class Poller:
         finally:
             project.poll_lock.release()
 
-    def _read(self, project, source):
+    def _read(self, project, source, *args):
         try:
-            data = getattr(project.reads, source)()
+            data = getattr(project.reads, source)(*args)
         except READ_ERRORS as error:
             before = project.samples[source]
             message = str(error) if isinstance(error, PollUnavailable) else type(error).__name__

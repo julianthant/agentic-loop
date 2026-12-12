@@ -1,6 +1,7 @@
 """Names for sessions started with agent launch, which Orca runs outside any Run and gives no Dispatch."""
 
 import logging
+import re
 from contextlib import contextmanager
 from typing import NamedTuple
 from uuid import NAMESPACE_URL, uuid5
@@ -45,8 +46,12 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
         host = outcome.get("executionHostId") or host or listed_host(orca, worktree, handle)
         if host and note_host is not None:
             note_host(host)
-        if not stopped(orca, worktree, handle, outcome.get("paneKey"), host):
-            raise OrcaError(f"{problem}; Orca has not confirmed it stopped, so a retry replays it")
+        try:
+            confirmed = stopped(orca, worktree, handle, outcome.get("paneKey"), host)
+        except OrcaError as error:
+            raise OrcaError(f"{problem}; cannot verify stop: {error}", "pane_unconfirmed") from error
+        if not confirmed:
+            raise OrcaError(f"{problem}; Orca has not confirmed it stopped, so a retry replays it", "pane_unconfirmed")
         failure = OrcaError(f"{problem}; it is stopped")
         failure.refused = True
         raise failure
@@ -64,11 +69,18 @@ def worker_terminal(orca, worktree, started):
     try:
         yield started["terminal"]
     except OrcaError as error:
-        if error.code not in TERMINAL_GONE:
+        if error.refused or error.code == "pane_unconfirmed":
             raise
-        if launched(started["dispatch"]) and not absent(
-                orca, worktree, started["terminal"], started.get("pane"), started.get("execution_host")):
-            raise OrcaError("worker handle is gone but its pane may still be live") from error
+        if error.code not in TERMINAL_GONE:
+            raise OrcaError(str(error), "pane_unconfirmed") from error
+        if launched(started["dispatch"]):
+            try:
+                gone = absent(orca, worktree, started["terminal"], started.get("pane"), started.get("execution_host"),
+                              dispatch=started["dispatch"])
+            except OrcaError as listing_error:
+                raise OrcaError(f"cannot check worker pane: {listing_error}", "pane_unconfirmed") from listing_error
+            if not gone:
+                raise OrcaError("worker handle is gone but its pane may still be live", "pane_unconfirmed") from error
         logging.getLogger(__name__).warning("Worker start failed because its terminal is gone (%s)", error.code)
         raise WorkerTerminalGone(str(error), error.code) from error
 
@@ -78,6 +90,11 @@ class Replay(NamedTuple):
     worker: dict | None = None
     error: OrcaError | None = None
 
+    @property
+    def terminal_unconfirmed(self):
+        return (self.status == "uncertain" and self.error is not None and not self.error.refused
+                and self.error.code in TERMINAL_GONE | {"pane_unconfirmed"})
+
 
 def replay_worker(orca, retire, *, worktree, receipt=None, unissued=False, verification=None, **launch):
     """Replay an operation or inspect a saved receipt without issuing a start on a quiet host."""
@@ -86,7 +103,7 @@ def replay_worker(orca, retire, *, worktree, receipt=None, unissued=False, verif
     try:
         worker = orca.start_worker(worktree=worktree, **launch) if launch else receipt
         if not worker:
-            return Replay("uncertain", error=OrcaError("worker start has no confirmed receipt"))
+            return Replay("uncertain", error=OrcaError("worker start has no confirmed receipt", "pane_unconfirmed"))
         verify, path = verification() if verification else (True, worktree)
         if verify:
             with worker_terminal(orca, path, worker) as terminal:
@@ -96,7 +113,7 @@ def replay_worker(orca, retire, *, worktree, receipt=None, unissued=False, verif
                 if connected is False:
                     raise OrcaError("worker terminal disconnected", "terminal_not_found")
                 if connected is not True:
-                    raise OrcaError("worker terminal connection is unconfirmed")
+                    raise OrcaError("worker terminal connection is unconfirmed", "pane_unconfirmed")
         return Replay("live", worker)
     except WorkerTerminalGone as error:
         error.refused = retire()
@@ -138,12 +155,33 @@ def stopped(orca, worktree, handle, pane, host):
     return covered(listing, host)
 
 
-def absent(orca, worktree, handle, pane, host):
-    if not pane:
+def absent(orca, worktree, handle, pane, host, *, dispatch=None):
+    legacy = not pane or not host
+    if legacy and not dispatch:
         return False
     listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
-    return covered(listing, host) and not any(
-        row.get("recordedPaneKey") == pane or row.get("handle") == handle for row in listing.get("terminals") or [])
+    if not isinstance(listing, dict):
+        return False
+    rows = listing.get("terminals")
+    scope = listing.get("hostScope")
+    hosts = scope.get("hostIds") if isinstance(scope, dict) else None
+    if not isinstance(hosts, list) or not hosts or not all(isinstance(h, str) and h for h in hosts):
+        return False
+    if not isinstance(rows, list) or listing.get("truncated"):
+        return False
+    if host and host not in hosts:
+        return False
+    if not host and (scope.get("omittedHostIds") or scope.get("omittedHostSelectors")):
+        return False
+    for row in rows:
+        if not isinstance(row, dict) or row.get("handle") == handle or (pane and row.get("recordedPaneKey") == pane):
+            return False
+        if legacy:
+            identity = row.get("dispatchId")
+            if (not isinstance(identity, str) or identity == dispatch
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", identity)):
+                return False
+    return True
 
 
 def covered(listing, host):

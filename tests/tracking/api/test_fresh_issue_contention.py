@@ -47,7 +47,7 @@ class FreshIssueContentionTest(TestCase):
     def test_landing_read_completes_while_another_issue_read_waits_on_github(self):
         self.assert_landing_reads_fresh_comments(peer=7)
 
-    def test_concurrent_reads_of_the_same_issue_revalidate_and_both_count(self):
+    def test_same_issue_shares_details_while_both_comment_reads_revalidate(self):
         self.assert_landing_reads_fresh_comments(peer=LANDING)
 
     def assert_landing_reads_fresh_comments(self, *, peer):
@@ -74,7 +74,8 @@ class FreshIssueContentionTest(TestCase):
                 github.release.set()
             self.assertEqual(other.result(timeout=4)["comments"], [{"body": "Earlier comments"}])
 
-        self.assertEqual(poller.status()["rest"]["counted_last_hour"], 4)
-        self.assertEqual(poller.status()["graphql"]["counted_last_hour"], 2)
+        issues = 1 if peer == LANDING else 2
+        self.assertEqual(poller.status()["rest"]["counted_last_hour"], issues + 2)
+        self.assertEqual(poller.status()["graphql"]["counted_last_hour"], issues)
         self.assertEqual(fresh_issue(client, REPO, LANDING)["comments"], [{"body": "New ruling"}])
         self.assertEqual(poller.status()["rest"]["not_modified_last_hour"], 1)

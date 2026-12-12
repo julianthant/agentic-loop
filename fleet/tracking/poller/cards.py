@@ -4,8 +4,17 @@ import re
 from http.client import HTTPException
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
+from .delta import RECONCILE
 from .quota import PollUnavailable
 
+PROJECT = """
+query CardProbe($owner: String!, $board: Int!) {
+  owner: repositoryOwner(login: $owner) {
+    ... on ProjectV2Owner { projectV2(number: $board) { updatedAt } }
+  }
+  rateLimit { cost }
+}
+"""
 PAGES = 10
 NEXT = re.compile(r'<([^<>]+)>;\s*rel="next"')
 
@@ -21,13 +30,31 @@ class CardScan:
         self._endpoint = None
         self._pages = {}
         self._stamps = None
+        self._updated = None
+        self._reconcile_at = 0
 
-    def changed(self):
+    def _probe(self):
+        variables = {"owner": self._repository.split("/")[0], "board": self._board}
+        reply = self._quota.request("graphql", "card_probe", lambda: self._transport.graphql(PROJECT, variables))
+        if reply.status != 200 or reply.data.get("errors"):
+            return None
+        stamp = reply.data["data"]["owner"]["projectV2"]["updatedAt"]
+        return stamp if isinstance(stamp, str) and stamp else None
+
+    def changed(self, start):
         """Issue numbers whose card was added, edited or removed since the last scan; none on the first."""
+        try:
+            updated = self._probe()
+        except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
+            updated = None
+        if updated and updated == self._updated and start < self._reconcile_at:
+            return set()
         try:
             stamps = self._read()
         except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
             return set()
+        self._updated = updated
+        self._reconcile_at = start + RECONCILE
         before, self._stamps = self._stamps, stamps
         if before is None:
             return set()

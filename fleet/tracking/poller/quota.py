@@ -26,6 +26,7 @@ class Quota:
         self._calls = {name: deque() for name in RESERVES}
         self._counts = {name: Counter() for name in RESERVES}
         self._sources = {name: Counter() for name in RESERVES}
+        self._issue_reads = Counter()
         self._in_flight = dict.fromkeys(RESERVES, 0)
         self._remote = {name: (None, None) for name in RESERVES}
         self._retry_at = 0
@@ -34,7 +35,11 @@ class Quota:
     def _budget(self, name, now):
         calls, counts, sources = self._calls[name], self._counts[name], self._sources[name]
         while calls and calls[0][0] <= now - 3600:
-            _, cost, source = calls.popleft()
+            _, cost, source, issue = calls.popleft()
+            if issue is not None:
+                self._issue_reads[issue] -= 1
+                if not self._issue_reads[issue]:
+                    del self._issue_reads[issue]
             counts[cost] -= 1
             if not counts[cost]:
                 del counts[cost]
@@ -65,10 +70,16 @@ class Quota:
     def status(self):
         with self._lock:
             now = self._clock()
-            return {name: self._budget(name, now) | {"points_last_hour_by_source": dict(self._sources[name])}
-                    for name in RESERVES}
+            budgets = {name: self._budget(name, now) | {"points_last_hour_by_source": dict(self._sources[name])}
+                       for name in RESERVES}
+            callers, issues = Counter(), Counter()
+            for (caller, issue), count in self._issue_reads.items():
+                callers[caller] += count
+                issues[issue] += count
+            budgets["rest"]["issue_reads_last_hour"] = {"by_caller": dict(callers), "by_issue": dict(issues)}
+            return budgets
 
-    def request(self, name, source, read):
+    def request(self, name, source, read, *, issue=None):
         reserve = RESERVES[name]
         with self._lock:
             now = self._clock()
@@ -85,7 +96,9 @@ class Quota:
                 self._in_flight[name] -= reserve
                 now = self._clock()
                 cost = self._record(name, result, now) if result is not None else reserve
-                self._calls[name].append((now, cost, source))
+                self._calls[name].append((now, cost, source, issue))
+                if issue is not None:
+                    self._issue_reads[issue] += 1
                 self._counts[name][cost] += 1
                 if cost:
                     self._sources[name][source] += cost

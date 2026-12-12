@@ -239,7 +239,7 @@ class Orca:
                 terminals = [effect.get("id") for effect in receipt.get("effects") or []
                              if effect.get("kind") == "terminal" and effect.get("role") == "agent" and effect.get("id")]
                 if not receipt.get("dispatchId") or len(terminals) != 1:
-                    raise OrcaError("worker-start receipt lacks a dispatch or its one agent terminal")
+                    raise OrcaError("worker-start receipt lacks a dispatch or its one agent terminal", "pane_unconfirmed")
                 terminal = terminals[0]
                 try:
                     if system:

@@ -136,7 +136,7 @@ class ProjectPoll:
         if number is None:
             return sources
         if discussions.data is not None and not discussions.error:
-            sources["comments"] = replace(discussions, data=discussions.data.get(number, [])).snapshot(now)
+            sources["comments"] = replace(discussions, data=discussions.data.get(number, [])[-1000:]).snapshot(now)
         return sources, observation, pending
 
     def publish(self, **samples):
@@ -333,7 +333,7 @@ class Poller:
             project.schedule(start + INTERVAL)
             if start >= project.scan_at:
                 project.scan_at = start + CARD_SCAN_INTERVAL
-                for number in project.card_scan.changed():
+                for number in project.card_scan.changed(start):
                     project.invalidate_card(number)
             with project.state_lock:
                 requested = dict(project.card_requests)

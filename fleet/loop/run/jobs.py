@@ -1,5 +1,5 @@
 from threading import Lock, Thread
-from time import monotonic
+from time import monotonic, time
 
 RETRY_DELAYS = (60, 120, 240, 480)
 RETRY_EVERY = 15 * 60
@@ -10,7 +10,8 @@ def retry_delay(failures):
 
 
 class Jobs:
-    def __init__(self, clock=monotonic):
+    def __init__(self, clock=monotonic, *, wall_clock=time):
+        self._wall_clock = wall_clock
         self._clock = clock
         self._lock = Lock()
         self._jobs = {}
@@ -36,6 +37,12 @@ class Jobs:
     def take_results(self):
         with self._lock:
             results, self._results = self._results, []
+            for job in self._jobs.values():
+                if action := job.get("backoff"):
+                    if job.pop("new_error", False):
+                        results.append({**action, "state": f"failed: {job['error']}"})
+                    elif self._clock() < job["retry_at"]:
+                        results.append(action)
             return results
 
     def state(self, key):
@@ -76,14 +83,16 @@ class Jobs:
                 with self._lock:
                     job = self._jobs[key]
                     job["failures"] += 1
-                    job["retry_at"] = self._clock() + retry_delay(job["failures"])
+                    delay = retry_delay(job["failures"])
+                    job["retry_at"] = self._clock() + delay
                     job["error"] = reason
                     job["running"] = False
                     if backoff is not None:
                         reported = job.setdefault("reported", set())
-                        if reason not in reported:
-                            reported.add(reason)
-                            self._results.append({**backoff, "error_class": error_class, "state": f"failed: {reason}"})
+                        job["new_error"] = reason not in reported
+                        reported.add(reason)
+                        job["backoff"] = {**backoff, "error_class": error_class, "state": f"waiting: {reason}",
+                                          "retry_at": self._wall_clock() + delay}
                     elif report is not None:
                         self._results.append({**report, "state": f"failed: {reason}"})
                 return

@@ -143,6 +143,8 @@ class LoopLog:
     def actions(self, records):
         lines = [f"fleet loop: check with {len(records)} actions"]
         for row in records:
+            if "retry_at" in row and row["state"].startswith("waiting:"):
+                continue
             state = action_state(row["state"], error_class=row.get("error_class"))
             lines.append(f"{row['repository']}#{row['issue']} {row['kind']} {row['role']}: {state}")
         self.append("\n".join(lines))

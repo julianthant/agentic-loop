@@ -16,6 +16,7 @@ from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseSession, StoreError, custody, displaced_workers, events, open_project, seats
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.conflicts import BASE_CONFLICT
+from fleet.store.submissions import submission_lock
 
 GONE = {"dispatch_not_found", "dispatch_inactive"}
 LAUNCH_HOLD_SECONDS = 15 * 60
@@ -194,9 +195,12 @@ def note_worker_refusal(accounts, request, issued, **proof):
     return accounts.retire_start(request, issued, worker_start_key(issued), time(), **proof)
 
 
-def verify_replacement(database, dispatch, accounts, request, issued, *, fresh):
-    with open_project(database) as store:
+def verify_replacement(database, dispatch, accounts, request, issued, *, fresh, submission=None):
+    # Acquire the submission lock while revocation is excluded, then release SQLite before Orca.
+    with open_project(database) as store, store.question_admission():
         if store.replacement_request(dispatch) == request:
+            if submission is not None:
+                submission.enter_context(submission_lock(database, dispatch))
             return
     if fresh:
         note_worker_refusal(accounts, request, issued)

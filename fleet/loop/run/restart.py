@@ -54,8 +54,19 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
         if round_state and (round_state.state != "coding" or round_state.host != seat.host
                             or round_state.branch != info.branch):
             round_state = None
+
+    def transfer(session):
+        with open_project(project.database, accounts=machine["accounts"]) as store:
+            transferred = store.restart_session(lease, session, request=request, log=log,
+                                                managed=session.route.startswith(MANAGED_LEASE_ROUTES))
+        if not transferred:
+            stop_reserved_worker(orca, accounts, request, session.dispatch, session.terminal)
+            raise RuntimeError("the lease changed before the restart could finish")
+        committed(session)
+
     launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,
-                     tracking_url=tracking_url, round_state=round_state, frozen_dispatch=old.dispatch)
+                     tracking_url=tracking_url, round_state=round_state, frozen_dispatch=old.dispatch,
+                     before_publish=transfer)
     try:
         session, base = launch(answers=answers, fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
         stopped_first = False
@@ -69,16 +80,6 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
             cancel_replacement(project.database, request, machine["accounts"])
             raise
         session, base = launch(answers=answers, fenced=lambda: old.host == seat.host)
-    with open_project(project.database, accounts=machine["accounts"]) as store:
-        store.bind_launch(request, session.dispatch)
-        transferred = store.restart_session(lease, session, managed=session.route.startswith(MANAGED_LEASE_ROUTES),
-                                            log=log)
-        already_accepted = not transferred and any((row.issue, row.role, row.session) == (lease.issue, lease.role, session)
-                                                   for row in store.list_leases())
-    if not transferred and not already_accepted:
-        stop_reserved_worker(orca, accounts, request, session.dispatch, session.terminal)
-        raise RuntimeError("the lease changed before the restart could finish")
-    committed(session)
     with open_project(project.database, accounts=machine["accounts"]) as store:
         record_session_base(store, lease.issue, session.dispatch, base)
     if old_orca is not None and old.dispatch != session.dispatch and not stopped_first:

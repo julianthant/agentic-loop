@@ -277,12 +277,24 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds):
                  lease.session.terminal, lease.escalations),
             )
 
-    def restart_session(self, lease, session, *, managed=False, log=None):
+    def restart_session(self, lease, session, *, managed=False, log=None, request=None):
         self._validate_account(session)
         harness = MANAGED_HARNESS if managed else None
         with self._transaction(immediate=True):
-            if self._session(lease.issue, lease.role) != lease.session:
-                return False
+            current = self._session(lease.issue, lease.role)
+            if current != lease.session:
+                return bool(request and current == session and self._connection.execute(
+                    "SELECT 1 FROM question_launches WHERE launch = ? AND dispatch = ?",
+                    (request, session.dispatch)).fetchone())
+            if request is not None:
+                if self.replacement_request(lease.session.dispatch) != request:
+                    return False
+                bound = self._connection.execute(
+                    """UPDATE question_launches SET dispatch = ? WHERE launch = ? AND EXISTS
+                       (SELECT 1 FROM leases WHERE issue = ? AND role = ? AND restarts = ?)""",
+                    (session.dispatch, request, lease.issue, lease.role, lease.restarts))
+                if not bound.rowcount:
+                    return False
             reroute = events.reroute_intent(self._connection, lease.session.dispatch)
             result = self._connection.execute(
                 """UPDATE leases SET dispatch = ?, terminal = ?, host = ?, account = ?, route = ?, tier = ?,

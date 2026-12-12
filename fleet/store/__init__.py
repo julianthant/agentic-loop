@@ -29,6 +29,7 @@ from .owned import OWNED_SCHEMA, backfill_owned
 from .questions import QUESTIONS_SCHEMA
 from .releases import RELEASES_SCHEMA, migrate_releases
 from .seats import LEASE_SEAT_SCHEMA, displaced, prior_matches
+from .submissions import guard_submissions
 from .tickets import migrate_tickets
 
 from .activity import lease_activity as lease_activity, lease_occupied as lease_occupied
@@ -221,6 +222,7 @@ def open_project(path, *, clock=time, accounts=None):
             store = ProjectStore(connection, clock, accounts=accounts)
             identity = _project_file(path)
             if _ready(connection, identity):
+                guard_submissions(connection, path)
                 yield store
                 return
             with connection:
@@ -272,6 +274,7 @@ def open_project(path, *, clock=time, accounts=None):
                 schema = connection.execute("PRAGMA schema_version").fetchone()[0]
             if identity is not None:
                 _initialized[identity] = schema
+            guard_submissions(connection, path)
             yield store
     except sqlite3.Error as error:
         raise StoreError(f"Project database error: {error}") from error

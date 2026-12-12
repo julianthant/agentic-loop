@@ -1,6 +1,7 @@
 from functools import partial
 from hashlib import sha256
 
+from fleet.loop.run.ownership import guarded_close
 from fleet.github.client import GitHub
 from fleet.github.tickets import link_blockers
 from fleet.loop.decide import PROMPT_AGE, held_or_nonwork
@@ -94,7 +95,7 @@ def _publish_wait(project, tracking, orca, state, refs, fresh_blocker):
         if ticket.agent_state != "Waiting":
             tracking.write_card(repo, issue, "stage", "Waiting")
         if orca is not None and orca.terminal_alive(state.terminal):
-            orca.close_terminal(state.terminal)
+            guarded_close(orca, state.terminal, dispatch=state.dispatch, host=state.host, database=project.database)
 
 
 def _prompt_later(jobs, admit, tracking, project, lease, orca, generation, now, log):

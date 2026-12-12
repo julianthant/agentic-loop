@@ -6,6 +6,7 @@ import sys
 from argparse import ArgumentTypeError
 from pathlib import Path
 
+from fleet.loop.run.ownership import guarded_close
 from fleet.cli import track
 from fleet.cli.done_evidence import evidence_problem
 from fleet.cli.done_scope import scope_problem
@@ -62,7 +63,7 @@ def run(args):
         if args.pushed:
             print("Your terminal is parked. End your turn and leave it open for the next round.", flush=True)
         else:
-            Orca(timeout=10).close_terminal(owner["terminal"])
+            guarded_close(Orca(timeout=10), **owner)
     except (OSError, UnicodeError, ConfigError, TrackingError, OrcaError) as error:
         return fail(str(error))
     return 0

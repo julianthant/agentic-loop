@@ -123,7 +123,8 @@ def advise(args, owner):
         release(Orca(timeout=10), old, args.db, where)
         old = None
     elif old and not (pending and pending.get("session")):
-        stop_advisor(Orca(timeout=10), old["session"]["dispatch"], old["session"]["terminal"])
+        stop_advisor(Orca(timeout=10), old["session"]["dispatch"], old["session"]["terminal"],
+                     owner=(args.db, number, "advisor"))
         if not (pending and saved_intent(AccountsStore(config_dir() / "accounts.sqlite3"), pending["key"])):
             remove_checkout(checkout)
 

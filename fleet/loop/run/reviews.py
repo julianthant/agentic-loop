@@ -90,7 +90,7 @@ def start_review(loop, project, seat, state, dead, occupant, *, recovering=False
         if not rounds.current_head(store, state):
             return
     if dead and not stop_confirmed(loop.orcas[dead.session.host], loop.accounts, dead.session.dispatch,
-                                   dead.session.terminal):
+                                   dead.session.terminal, owner=(project.database, issue, "reviewer")):
         raise OrcaError("waiting for the dead reviewer to stop")
     orca = loop.orcas[seat.host]
     excluded = author_models(state)
@@ -328,7 +328,8 @@ def finish(loop, project, lease):
         orca = loop.orcas.get(session.host)
         if orca is None or session.host in loop._down():
             return "waiting: host down"
-        if not stop_confirmed(orca, loop.accounts, session.dispatch, session.terminal):
+        if not stop_confirmed(orca, loop.accounts, session.dispatch, session.terminal,
+                              owner=(project.database, lease.issue, "reviewer")):
             return "waiting: reviewer exit unconfirmed"
     with replacement_lock(project.database, lease.issue, "reviewer"):
         return settlement.reconcile(loop.tracking, project.database, state, loop.clock(), session=session, sha=lease.commit)

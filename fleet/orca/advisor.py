@@ -33,13 +33,15 @@ def prepare_checkout(coder, path, commit):
             store.record_owned(int(ticket.name), "advisor", "", str(path))
 
 
-def stop_advisor(orca, dispatch, terminal):
+def stop_advisor(orca, dispatch, terminal, *, owner=None, accounts=None):
+    from fleet.loop.run.ownership import guarded_close
+
     try:
-        orca.stop_worker(dispatch, terminal=terminal)
+        guarded_close(orca, terminal, dispatch=dispatch, action="stop", owner=owner, accounts=accounts)
     except OrcaError as error:
         if error.code not in TERMINAL_GONE | {"dispatch_not_found", "dispatch_inactive"}:
             raise
-        orca.close_terminal(terminal)
+        guarded_close(orca, terminal, dispatch=dispatch, owner=owner, accounts=accounts)
 
 
 def remove_checkout(path):

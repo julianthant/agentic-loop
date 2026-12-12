@@ -101,7 +101,7 @@ def save_pending(path, state):
     temp.replace(path)
 
 
-def release_advisor(orca, db, number, advisor, *, mark, delete):
+def release_advisor(orca, db, number, advisor, *, mark, delete, accounts=None):
     checkout, pending_file = advisor_paths(db, number)
     pending = read_pending(pending_file) if advisor is None else None
     if not (advisor or pending):
@@ -114,7 +114,7 @@ def release_advisor(orca, db, number, advisor, *, mark, delete):
         if not pending.get("session"):
             raise OrcaError("advisor launch is unresolved; retry the original request before releasing it")
         session = LeaseSession(**pending["session"])
-    stop_advisor(orca, session.dispatch, session.terminal)
+    stop_advisor(orca, session.dispatch, session.terminal, owner=(db, number, "advisor"), accounts=accounts)
     remove_checkout(checkout)
     pending_file.unlink(missing_ok=True)
     return delete(advisor) if advisor else True

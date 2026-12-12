@@ -14,7 +14,7 @@ from fleet.loop.run.actions import AccountHeld, Seat, launch_with_base, saved_se
 from fleet.loop.run.binding import require_run
 from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.custody import replacement_lock
-from fleet.loop.run.ownership import fence, retire_predecessor
+from fleet.loop.run.ownership import fence, guarded_close, retire_predecessor
 from fleet.loop.run.seating import seatable
 from fleet.orca.worker_environment import lease_environment
 from fleet.store import custody, open_project, record_session_base, seats
@@ -176,5 +176,5 @@ def orchestrator(c, path, old_terminal):
     handle = orca.open_terminal(worktree=c.project.hosts[c.host], title="orchestrator",
                                 command=shlex.join([agent, *flags[agent], prompt]))
     register(c.accounts, handle)
-    orca.call("terminal", "close", "--terminal", old_terminal, "--tab")
+    guarded_close(orca, old_terminal, action="tab", accounts=c.accounts)
     return {"role": "orchestrator", "route": c.machine["roles"]["orchestrator"], "terminal": handle}

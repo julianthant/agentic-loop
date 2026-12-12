@@ -69,7 +69,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
                 if host in down() or host not in orcas:
                     pending.setdefault(key, set(project.hosts))
                     return
-                parking.close(store, orcas[host], parked)
+                parking.close(store, orcas[host], parked, database=project.database, accounts=check_store)
                 store.forget_parked_coder(parked)
             owned = bool(resources)
             owned_worktrees = any(resource.kind in ("worktree", "pr") for resource in resources)

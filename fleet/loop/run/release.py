@@ -19,7 +19,8 @@ def stop_blocked_worker(loop, project, lease):
         return "skipped: worker started its first turn"
     if not current.exited:
         session = current.session
-        if not stop_confirmed(loop.orcas[session.host], loop.accounts, session.dispatch, session.terminal):
+        if not stop_confirmed(loop.orcas[session.host], loop.accounts, session.dispatch, session.terminal,
+                              owner=(project.database, lease.issue, lease.role)):
             return "failed: startup-prompt worker exit could not be confirmed"
         confirm_exit(project.database, session.dispatch, loop.clock(), terminal=session.terminal, host=session.host)
     return None
@@ -27,20 +28,20 @@ def stop_blocked_worker(loop, project, lease):
 
 def release(orca, project, lease, *, accounts=None, check_store=None, log="released"):
     if lease.role == "reviewer":
-        return stop_lease(orca, project.database, lease, log=log)
+        return stop_lease(orca, project.database, lease, log=log, accounts=check_store)
     number = lease.issue
     with open_project(project.database, accounts=accounts) as store:
         current = {row.role: row for row in store.list_leases() if row.issue == number}
     if lease.role not in current or current[lease.role].session != lease.session:
         return False
     if lease.role == "advisor":
-        return release_advisor(orca, project.database, number, current["advisor"],
+        return release_advisor(orca, project.database, number, current["advisor"], accounts=check_store,
                                mark=lambda row: mark_releasing(project.database, row),
                                delete=lambda row: delete_lease(project.database, row, log=log))
     if "advisor" in current:
         return False
-    release_advisor(orca, project.database, number, None, mark=None, delete=None)
-    released = stop_lease(orca, project.database, lease, log=log)
+    release_advisor(orca, project.database, number, None, mark=None, delete=None, accounts=check_store)
+    released = stop_lease(orca, project.database, lease, log=log, accounts=check_store)
     if released and check_store is not None:
         check_store.request_check("loop", follow_up=True)
     return released
@@ -53,9 +54,9 @@ def mark_releasing(db, lease):
             store.set_stage(lease.issue, lease.role, "Releasing", commit)
 
 
-def stop_lease(orca, db, lease, *, log):
+def stop_lease(orca, db, lease, *, log, accounts=None):
     session = lease.session
-    stop_advisor(orca, session.dispatch, session.terminal)
+    stop_advisor(orca, session.dispatch, session.terminal, owner=(db, lease.issue, lease.role), accounts=accounts)
     return delete_lease(db, lease, log=log)
 
 

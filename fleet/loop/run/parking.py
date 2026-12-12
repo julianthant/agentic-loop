@@ -4,6 +4,7 @@ import json
 from functools import partial
 from pathlib import Path
 
+from fleet.loop.run.ownership import guarded_close
 from fleet.accounts.pick import LEASE_DEAD_AGE, account_route, seat_blocker
 from fleet.config.machine import DEFAULT_PARK_MINUTES
 from fleet.loop.decide import held_or_nonwork
@@ -40,9 +41,10 @@ def owns_round(store, state):
     return parked is not None and parked.session.dispatch == state.dispatch
 
 
-def close(store, orca, parked):
+def close(store, orca, parked, *, database, accounts):
     if not parked.closed:
-        orca.close_terminal(parked.session.terminal)
+        guarded_close(orca, parked.session.terminal, dispatch=parked.session.dispatch, host=parked.session.host,
+                      accounts=accounts, owner=(database, parked.issue, "coder"))
         store.mark_parked_closed(parked)
 
 
@@ -70,7 +72,7 @@ def expire(loop, project, parked):
         state = store.ticket_round(project.repository, parked.issue)
         if not parked.closed and parked.wake_request and state and state.state == "coding":
             return
-        close(store, loop.orcas[parked.session.host], parked)
+        close(store, loop.orcas[parked.session.host], parked, database=project.database, accounts=loop.accounts)
         if state is None:
             store.forget_parked_coder(parked)
 
@@ -113,7 +115,7 @@ def wake_or_close(loop, project, state, request, current_head, *, managed):
         if reason is None:
             reason = admit(loop, project, store, state, parked, request, managed=managed)
         if reason is not None:
-            close(store, loop.orcas[parked.session.host], parked)
+            close(store, loop.orcas[parked.session.host], parked, database=project.database, accounts=loop.accounts)
             return None
         return "waking"
 
@@ -152,15 +154,17 @@ def deliver(loop, project, parked):
             return
         session = parked.session
         orca = loop.orcas[session.host]
+        close_session = partial(guarded_close, orca, session.terminal, dispatch=session.dispatch, host=session.host,
+                                accounts=loop.accounts, owner=(project.database, issue, "coder"))
         current = next((lease.session for lease in store.list_leases() if lease.issue == issue and lease.role == "coder"), None)
         if current is None or current.worker_identity != session.worker_identity:
             if current is None or (current.host, current.terminal) != (session.host, session.terminal):
-                orca.close_terminal(session.terminal)
+                close_session()
             store.finish_parked_wake(parked, cancelled=True)
             return "wake cancelled: former lease no longer owns the round"
         if expired(loop.machine, parked, loop.clock()):
             if (issued := issued_wake(orca, parked)) == "absent":
-                orca.close_terminal(session.terminal)
+                close_session()
                 store.finish_parked_wake(parked, cancelled=True)
                 return "wake cancelled: parking window elapsed"
             return finish_issued_wake(loop, store, parked, issued)
@@ -174,7 +178,7 @@ def deliver(loop, project, parked):
             raise TrackingError(f"no fresh head for {state.branch}")
         if head != state.head_sha:
             store.hold_round(state, moved(state, head))
-            orca.close_terminal(session.terminal)
+            close_session()
             store.finish_parked_wake(parked, cancelled=True)
             return "wake cancelled: task branch moved"
         if is_gate_round(state):
@@ -183,7 +187,7 @@ def deliver(loop, project, parked):
                 if (issued := issued_wake(orca, parked)) != "absent":
                     return finish_issued_wake(loop, store, parked, issued)
                 if not ready:
-                    orca.close_terminal(session.terminal)
+                    close_session()
                     store.finish_parked_wake(parked, cancelled=True)
                     return "wake cancelled: the gate round is no longer needed"
                 if (state := replace_gate(store, state, info.gate, count=1)) is None:
@@ -193,7 +197,7 @@ def deliver(loop, project, parked):
                 return finish_issued_wake(loop, store, parked, issued)
             notes = conflict_notes(loop, project, state)
             if notes is None or (state := store.refresh_round_notes(state, notes)) is None:
-                orca.close_terminal(session.terminal)
+                close_session()
                 store.finish_parked_wake(parked, cancelled=True, retire=notes is None)
                 return "wake cancelled: the conflict no longer needs a coder"
         brief = round_brief(orca, project, info, state, remote=session.host != loop.local_host, resumed=True)
@@ -203,7 +207,7 @@ def deliver(loop, project, parked):
         except OrcaError as error:
             if error.code not in GONE | TERMINAL_GONE:
                 raise
-            orca.close_terminal(session.terminal)
+            close_session()
             store.finish_parked_wake(parked, cancelled=True)
             return "wake cancelled: terminal gone"
         store.finish_parked_wake(parked)

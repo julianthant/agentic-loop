@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 from fleet.loop.mail import intake_mail
 from fleet.loop.run.custody import worker_start_key
@@ -70,6 +70,18 @@ class ExitedCoderRestartTest(LoopCase):
         self.assertTrue(any("setup failed" in state for state in states), states)
         [worker] = self.orca.workers
         self.assertEqual(self.leases()[0].session.dispatch, worker["dispatchId"])
+
+    def test_full_seat_retry_keeps_custody_if_publication_fails_after_admission(self):
+        self.open_lease(age=16 * 60)
+        with (patch.object(self.accounts, "admit", wraps=self.accounts.admit,
+                           side_effect=[(None, "no free sessions"), DEFAULT]) as admit,
+              patch("fleet.loop.run.actions.publish_environment", side_effect=OSError("publication failed"))):
+            self.check()
+        self.assertEqual(admit.call_count, 2)
+        [request] = self.orca.starts
+        self.assertIsNotNone(self.accounts.check_state(worker_start_key(request))["result"])
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.replacement_request("ctx_old_1"), request)
 
     def test_custody_lookup_failures_keep_holds_visible_and_allow_another_restart(self):
         self.tracking.rows = [row(issue, status="In Progress") for issue in (1, 2, 3)]

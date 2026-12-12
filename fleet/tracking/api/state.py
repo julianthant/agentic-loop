@@ -139,7 +139,9 @@ class Tracking:
         flights = self.poller.issue_flights
         use_poll = tracked and details is not None and not pending and not sample["stale"]
         if fresh:
-            use_poll = use_poll and caller == "loop" and not sample["error"] and sample["age_seconds"] < INTERVAL
+            started = (details or {}).get("detail_poll_start")
+            use_poll = (use_poll and caller == "loop" and not sample["error"] and sample["age_seconds"] < INTERVAL
+                        and started is not None and 0 <= flights.clock() - started < INTERVAL)
         if not use_poll:
             def fetch():
                 issue = self.poller.issue(repo, number, caller=caller)
@@ -153,7 +155,6 @@ class Tracking:
                 raise APIError(404, "Unknown issue")
             row, details, discussion = sample["data"]
         if comments and (use_poll or fresh):
-            # A verdict may have been posted since the issue read began.
             discussion = flights.read(
                 (repo, number, "comments", observation), lambda: self.poller.comments(repo, number), fresh=fresh
             )["data"]
@@ -189,7 +190,8 @@ class Tracking:
             pull = cached
         revision = details.get("card_revision", 0)
         card = self.cards.read(repo, number, cards[0] if cards else None, revision, tracked=tracked)
-        public_details = {key: value for key, value in details.items() if key not in {"card_revision", "cards"}}
+        public_details = {key: value for key, value in details.items()
+                          if key not in {"card_revision", "cards", "detail_poll_start"}}
         return row | public_details | {"card": card, "leases": leases, "pull_request": pull,
                                        "round": round_state, "waiting": waiting}
 

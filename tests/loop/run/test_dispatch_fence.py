@@ -32,6 +32,13 @@ class DispatchFenceTest(LoopCase):
             with self.subTest(command=command), self.assertRaisesRegex(LeaseNotFound, "lease"):
                 command(self.store, "device", 1, **self.owner)
 
+    def test_a_reviewer_without_a_lease_can_only_request_its_receipt(self):
+        with (patch("fleet.cli.verdict.decision_issue", return_value={"leases": []}),
+              patch("fleet.cli.verdict.api", return_value={"url": "https://github.test/c/1"}) as api):
+            self.assertEqual(deliver(REPO, 1, "PUSH", "edited", self.owner), 0)
+        api.assert_called_once_with("leases", {"action": "verdict_receipt", "role": "reviewer", **self.owner},
+                                    repo=REPO, number=1)
+
     def test_stale_advisor_snapshot_cannot_publish_a_diagnosis(self):
         issue = {"leases": [{"role": "advisor", "session": self.owner, "stage": "Advising"}],
                  "comments": [{"author_association": "OWNER", "body": "Escalation 1: stuck"}]}

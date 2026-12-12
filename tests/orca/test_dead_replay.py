@@ -37,3 +37,50 @@ class ReplayTest(unittest.TestCase):
                     worktree="/w", agent="grok", model="grok-4.7", effort=None, brief="task", title="t",
                     request="k", run="run_1", account="system")
             self.assertFalse(caught.exception.refused)
+
+    def test_incomplete_worktree_list_cannot_retire_a_legacy_receipt(self):
+        receipt = {"dispatch": "launch-old", "terminal": "agent"}
+        for listing in ({"hostScope": {"hostIds": "h"}, "terminals": []},
+                        {"hostScope": {"hostIds": ["h"]}, "terminals": [None]},
+                        {"hostScope": {"hostIds": ["h"]}, "terminals": [{"handle": "new", "dispatchId": "launch-old"}]},
+                        {"hostScope": {"hostIds": ["h"]}, "truncated": True, "terminals": []},
+                        {"hostScope": {"hostIds": ["h"], "omittedHostIds": ["other"]}, "terminals": []},
+                        {"hostScope": {"hostIds": ["h"]}}, {"terminals": []}):
+            with self.subTest(listing=listing):
+                runner = Runner(fail("terminal_not_found"), ok(listing))
+                result = replay_worker(Orca(runner), self.fail, worktree="/w", receipt=receipt)
+                self.assertEqual(result.status, "uncertain")
+                self.assertFalse(result.error.refused)
+
+    def test_malformed_dispatch_cannot_rule_out_a_moved_legacy_worker(self):
+        receipt = {"dispatch": "launch-old", "terminal": "agent"}
+        for identity in (True, 1, {"id": "ctx_other"}, ["ctx_other"], "", " ", " launch-old", "ctx other"):
+            with self.subTest(identity=identity):
+                listing = {"hostScope": {"hostIds": ["h"]}, "terminals": [{"handle": "new", "dispatchId": identity}]}
+                runner = Runner(fail("terminal_handle_stale"), ok(listing))
+                result = replay_worker(Orca(runner), self.fail, worktree="/w", receipt=receipt)
+                self.assertEqual(result.status, "uncertain")
+                self.assertFalse(result.error.refused)
+
+    def test_distinct_dispatch_rules_out_a_moved_legacy_worker(self):
+        receipt = {"dispatch": "launch-old", "terminal": "agent"}
+        listing = {"hostScope": {"hostIds": ["h"]}, "terminals": [{"handle": "new", "dispatchId": "ctx_other"}]}
+        runner = Runner(fail("terminal_handle_stale"), ok(listing))
+        result = replay_worker(Orca(runner), lambda: True, worktree="/w", receipt=receipt)
+        self.assertEqual(result.status, "gone")
+
+    def test_only_terminal_uncertainty_counts_toward_the_replay_bound(self):
+        cases = (
+            ((TimeoutError("account list"),), False, False),
+            ((active(), fail("invalid_argument")), True, False),
+            ((active(), launch("unconfirmed", host="h"), ok({})), True, False),
+            ((active(), launch(), TimeoutError("rename")), False, True),
+        )
+        for replies, refused, uncertain in cases:
+            with self.subTest(replies=replies):
+                result = replay_worker(
+                    Orca(Runner(*replies)), self.fail, worktree="/w", agent="grok", model="grok-4.7",
+                    effort=None, brief="task", title="t", request="k", run="run_1", account="system",
+                    goal_first=True, operation=launch_operation("k", 1765000000000))
+                self.assertEqual(result.error.refused, refused)
+                self.assertEqual(result.terminal_unconfirmed, uncertain)

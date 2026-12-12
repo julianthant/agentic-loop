@@ -164,7 +164,6 @@ def _launch_with_base(orca, accounts, machine, seat, *, run, worktree, brief, ti
 def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title, request, attempt, excluded_models,
                    prepare=None, occupant=None, restart=False, workspace=None, before_reserve=None):
     from fleet.loop.run.dispatch import admit_coder_issue
-
     issued = worker_request(accounts, request)
     key = worker_start_key(issued)
     if saved := accounts.check_state(key)["result"]:
@@ -260,6 +259,9 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
     )
     if error := result.error:
         error.fleet_issued = issued
+        if workspace and reserved_here and result.terminal_unconfirmed:
+            previous = accounts.check_state(f"pane:{issued}")["result"] or {}
+            accounts.record_check(f"pane:{issued}", {"checked_at": time(), "count": previous.get("count", 0) + 1})
         gone = result.status == "gone"
         collision = restart and error.code == "request_mismatch"
         if collision:
@@ -295,10 +297,8 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
                  answers=(), fenced=lambda: True, round_state=None, replacement_locked=False, resumed=False,
                  before_reserve=None):
     from fleet.loop.run.dispatch import NewWorktree
-
     ensure = partial(orca.ensure_worktree, repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
-    workspace = (NewWorktree(ensure, project.database, info.issue, seat.host)
-                 if action.kind == "start" else None)
+    workspace = NewWorktree(ensure, project.database, info.issue, seat.host) if action.kind == "start" else None
     path = round_state.worktree if round_state else None if workspace else ensure()
     remote = seat.host != machine["accounts"].get("local_host", "local")
     describe = partial(worker_brief, project, info, restarted=resumed or action.kind == "restart",

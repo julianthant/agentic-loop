@@ -36,11 +36,29 @@ class ExitedCoderRestartTest(LoopCase):
         self.assertNotEqual(new.session.dispatch, old.session.dispatch)
         self.assertEqual(new.restarts, 1)
 
+    def test_a_live_replacement_blocks_the_same_automatic_restart_after_publication_fails(self):
+        self.open_lease(age=16 * 60)
+        with patch("fleet.loop.run.actions.publish_environment", side_effect=OrcaError("publication interrupted")):
+            self.check()
+        [worker] = self.orca.workers
+        self.orca.harness[worker["dispatchId"]] = {"worker": {"state": "ready"}}
+        [request] = self.orca.starts
+        self.clock.now += 61
+        with patch.object(self.orca, "start_worker", wraps=self.orca.start_worker) as launch:
+            result = self.check()
+            launch.assert_not_called()
+        [hold] = result["uncertain_replacements"]
+        self.assertEqual(hold["request"], request)
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+        self.assertEqual(worker["state"], "ready")
+
     def test_failed_restart_reports_its_error_and_retries_next_check(self):
         self.open_lease(age=16 * 60)
         self.orca.fail_next("ensure_worktree")
         self.check()
         self.assertEqual(self.orca.workers, [])
+        with open_project(self.project.database) as store:
+            self.assertIsNone(store.replacement_request("ctx_old_1"))
 
         states = self.restarts(self.check())
 

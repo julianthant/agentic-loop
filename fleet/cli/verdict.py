@@ -92,14 +92,16 @@ def tell_coder(db, repo, number, round_no):
 
 def deliver_review(repo, number, verdict, findings, owner, leases, comments):
     mine = leases.get("reviewer")
-    if mine and {key: mine["session"][key] for key in owner} != owner:
+    if not mine:
+        receipt = api("leases", {"action": "verdict_receipt", "role": "reviewer", **owner}, repo=repo, number=number)
+        print(receipt["url"])
+        return 0
+    if {key: mine["session"][key] for key in owner} != owner:
         return fail(f"this session does not hold the reviewer lease for #{number}")
+    if not mine["commit"]:
+        return fail(f"the reviewer lease for #{number} names no commit")
     body = {"action": "verdict", "role": "reviewer", **owner, "verdict": verdict, "findings": findings,
-            "log": {"kind": "verdict_posted", "text": f"REVIEW VERDICT: {verdict}"}}
-    if mine:
-        if not mine["commit"]:
-            return fail(f"the reviewer lease for #{number} names no commit")
-        body.update(commit=mine["commit"], log={"kind": "verdict_posted", "text": f"REVIEW VERDICT: {verdict} {mine['commit']}"})
+            "commit": mine["commit"], "log": {"kind": "verdict_posted", "text": f"REVIEW VERDICT: {verdict} {mine['commit']}"}}
     stored = api("leases", body, repo=repo, number=number)
     if stored.get("legacy"):
         heading = f"REVIEW VERDICT: {verdict} {mine['commit']}"

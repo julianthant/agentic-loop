@@ -34,6 +34,7 @@ OPERATIONS = {
     "ask": OWNER_FIELDS | {"question"},
     "asked": OWNER_FIELDS | {"question", "sent"},
     "done": OWNER_FIELDS | {"branch", "worktree"},
+    "verdict_receipt": OWNER_FIELDS,
     "verdict": OWNER_FIELDS | {"verdict", "findings", "log"},
 }
 FINDINGS_LIMIT = 65536
@@ -68,6 +69,8 @@ def lease_arguments(body):
         raise APIError(400, "Unexpected or missing lease fields")
     if "same_model_fallback" in body and type(body["same_model_fallback"]) is not bool:
         raise APIError(400, "Expected a boolean same_model_fallback")
+    if action == "verdict_receipt" and role != "reviewer":
+        raise APIError(400, "Expected a reviewer for a verdict receipt")
     if action == "verdict" and (role != "reviewer" or body["verdict"] not in ("PUSH", "FIX")
                                 or "commit" in body and not COMMIT.fullmatch(str(body["commit"]))
                                 or not isinstance(body["findings"], str) or not body["findings"].strip()
@@ -161,9 +164,16 @@ def write_lease(tracking, repo, number, body):
         recheck, same_head = completion_evidence(tracking, repo, number, body)
     with tracking.lease_locks[repo]:
         with open_project(project.database) as store:
+            if action == "verdict_receipt":
+                receipt = store.reviewed_verdict(repo, number, body["dispatch"], body["terminal"])
+                if not receipt or not receipt.url:
+                    raise APIError(404, "No published verdict for this reviewer lease")
+                return {"url": receipt.url}
             try:
                 result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
             except LeaseNotFound as error:
+                if action == "ask":
+                    raise APIError(409, str(error)) from error
                 if action != "delete":
                     raise APIError(404, "Unknown lease") from error
                 result = False

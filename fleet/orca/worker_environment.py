@@ -81,12 +81,12 @@ def export_environment(require_claim, *, receipt=False):
     record = accounts.read_worker_environment(terminal)
     if record is not None:
         values = record["values"]
-        if "FLEET_API_URL" in values:
-            environ.setdefault("FLEET_API_URL", values["FLEET_API_URL"])
         try:
             require_claim(terminal, values)
         except AccountsStoreError:
             if receipt and values["FLEET_ROLE"] == "reviewer":
                 return values
             raise
+        if "FLEET_API_URL" in values:
+            environ.setdefault("FLEET_API_URL", values["FLEET_API_URL"])
         environ.update({key: value for key, value in values.items() if key != "FLEET_API_URL"})

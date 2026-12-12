@@ -90,9 +90,12 @@ def tell_coder(db, repo, number, round_no):
         print(f"The coder was not reached ({reason}). The diagnosis is kept and the loop sends it to the ticket's coder.")
 
 
-def published_receipt(repo, number, owner):
+def published_receipt(repo, number, owner, endpoint=None):
     try:
-        receipt = api("leases", {"action": "verdict_receipt", "role": "reviewer", **owner}, repo=repo, number=number)
+        where = {"repo": repo, "number": number}
+        if endpoint:
+            where["endpoint"] = endpoint
+        receipt = api("leases", {"action": "verdict_receipt", "role": "reviewer", **owner}, **where)
     except TrackingError as error:
         return fail(str(error))
     print(receipt["url"])

@@ -20,7 +20,7 @@ def main(argv=None):
 
                 return published_receipt(binding["FLEET_REPO"], int(binding["FLEET_ISSUE"]),
                                          {"dispatch": binding["FLEET_DISPATCH_ID"],
-                                          "terminal": os.environ["ORCA_TERMINAL_HANDLE"]})
+                                          "terminal": os.environ["ORCA_TERMINAL_HANDLE"]}, binding.get("FLEET_API_URL"))
     except AccountsStoreError as error:
         print(f"fleet: {error}", file=sys.stderr)
         return 1

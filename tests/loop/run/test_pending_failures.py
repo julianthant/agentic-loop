@@ -96,6 +96,25 @@ class PendingFailureTest(LoopCase):
         for job in ("#7 round ci_failed", "#8 round push"):
             self.assertEqual(sum(job in line and "TrackingError" in line for line in lines), 1)
 
+    def test_issue_list_outage_keeps_retry_until_a_successful_check_removes_the_round(self):
+        api = Tracking({}, None, accounts_database=self.accounts.path)
+
+        def actions():
+            return [item for item in api.read("loop", None, None)["result"]["actions"] if item["issue"] == 7]
+
+        with patch.object(rounds, "plan", return_value=([self.pending], [], [])), \
+                patch.object(self.tracking, "issue", side_effect=TrackingError("tracking GET issues: timed out")):
+            self.check()
+            self.check()
+        [waiting] = actions()
+        self.assertIn("retry_at", waiting)
+        self.clock.now += 59
+        with patch.object(self.tracking, "issues", side_effect=TrackingError("issue list unavailable")):
+            self.check()
+            self.assertEqual(actions(), [waiting])
+        self.check()
+        self.assertEqual(actions(), [])
+
     def test_loop_api_shows_backoff_until_each_retry_and_clears_after_recovery(self):
         timer = Clock(100)
         self.jobs = self.loop.jobs = Jobs(clock=timer, wall_clock=self.clock)

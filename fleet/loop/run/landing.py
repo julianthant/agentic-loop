@@ -257,9 +257,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         jobs = loop.tracking.jobs(repo, sample["id"])
         if any(job.get("status") != "completed" for job in jobs):
             return
-        failed = [job for job in jobs if job.get("conclusion") not in ("success", "neutral", "skipped")]
-        if failed and all(job.get("name") == rounds.METADATA_CHECK
-                          and job.get("conclusion") in RED | {"cancelled"} for job in failed):
+        if metadata.only_metadata_failed(jobs):
             _, checks = pulls.required_checks(pull)
             if sample != latest_landing_run(loop.tracking, state, workflow):
                 return
@@ -345,7 +343,9 @@ def metadata_pending(loop, store, state, pulls, pull, runs, checks=None, *, requ
         if isinstance(wait, dict):
             if checks is None or any(row["bucket"] == "pending" for row in checks):
                 return True
-            errors = metadata.failure_details(loop.tracking, state, wait, name)
+            errors = metadata.current_failure_details(loop, state, pulls, pull, runs, wait)
+            if errors is None:
+                return True
             failure = rounds.failure_record(state, pulls.base, [pull["number"]], green_run=green,
                                             metadata_revision=metadata.revision(pull["title"], pull["body"]))
             notes = (f"{name} failed on {state.head_sha}. Fix the PR body in "

@@ -4,6 +4,7 @@ import re
 
 from fleet.config.project import load_project
 from fleet.loop.escalation import RED, timestamp
+from fleet.loop.run import rounds
 from fleet.loop.run.inputs import TrackingError, failed_run_jobs
 
 EDIT_RUN_DEADLINE_SECONDS = 600
@@ -153,6 +154,38 @@ def carried_run(state):
     saved = correction(state)
     if saved.get("empty_head") == state.head_sha:
         return saved.get("green_run")
+
+
+def only_metadata_failed(jobs):
+    failed = [job for job in jobs if job.get("conclusion") not in ("success", "neutral", "skipped")]
+    return bool(failed) and all(job.get("name") == rounds.METADATA_CHECK
+                                and job.get("conclusion") in RED | {"cancelled"} for job in failed)
+
+
+def current_failure_details(loop, state, pulls, pull, runs, run):
+    name = rounds.METADATA_CHECK
+    repo = state.repository
+    workflow = loop.tracking.task_workflow(repo)
+    task = (rounds.latest_run(runs, state, workflow) or {}).copy()
+    selected = run.copy()
+    errors = failure_details(loop.tracking, state, run, name)
+    fresh = loop.tracking.commit_runs(repo, state.head_sha).values()
+    if (rounds.latest_run(fresh, state, workflow) or {}) != task:
+        return None
+    if task.get("conclusion") in RED | {"cancelled"}:
+        jobs = loop.tracking.jobs(repo, task["id"])
+        if any(job.get("status") != "completed" for job in jobs) or not only_metadata_failed(jobs):
+            return None
+    pending, checks = pulls.required_checks(pull)
+    if pending or any(row["bucket"] in ("fail", "cancel") and row["name"] != name for row in checks):
+        return None
+    current = pulls.find()
+    if (not current or any(current.get(key) != pull.get(key) for key in
+                           ("number", "headRefOid", "baseRefName", "title", "body", "autoMergeRequest"))
+            or revision_at(current) != revision_at(pull) or edit_history(current) != edit_history(pull)):
+        return None
+    if gate(loop, state, current, fresh, checks, name) == selected:
+        return errors
 
 
 def failure_details(tracking, state, run, name):

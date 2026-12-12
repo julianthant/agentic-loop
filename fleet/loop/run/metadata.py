@@ -101,3 +101,18 @@ def gate(loop, state, pull, runs, checks, name):
     if not waiting and loop.clock() - max(edited, state.updated_at) >= EDIT_RUN_DEADLINE_SECONDS:
         return MISSING_EDIT_RUN
     return ""
+
+
+def correction_matches(state, pull, observed, desired):
+    failure = json.loads(state.failure) if state.failure else {}
+    proposed = failure.get("proposed_revision")
+    if not proposed:
+        return True
+    if (not pull or pull["number"] not in failure["pulls"] or pull["baseRefName"] != failure["base"]
+            or pull["headRefOid"] != observed or revision(*desired) != proposed):
+        return False
+    live = revision(pull["title"], pull["body"])
+    if live == proposed:
+        return observed in (failure["head"], state.head_sha)
+    return (observed == failure["head"] and live == failure["metadata_revision"]
+            and recorded(state.landing_write, pull).get("revision") != proposed)

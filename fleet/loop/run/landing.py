@@ -211,12 +211,15 @@ def base_head(project):
 def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     repo, issue = state.key
     pull = pulls.find()
+    title, body = landing_metadata(loop, project, state, pull)
+    if not metadata.correction_matches(state, pull, observed, (title, body)):
+        store.hold_round(state, "The PR or pr-body.md changed after metadata handback.", replace=state.blocked)
+        return
     if pull:
         store.record_owned(issue, "pr", "", str(pull["number"]))
         if pull["headRefOid"] != observed or pull["autoMergeRequest"]:
             return
     state = update_gate(store, state, row, info.gate)
-    title, body = landing_metadata(loop, project, state, pull)
     changed = pull is None or (pull["title"], pull["body"]) != (title, body)
     needs_receipt = changed or not metadata.recorded(state.landing_write, pull)
     if pull and (needs_receipt or state.blocked or observed != state.head_sha):
@@ -224,6 +227,9 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         pull = {**pull, "isDraft": True}
     if needs_receipt:
         if changed:
+            if state.failure and not metadata.correction_matches(state, pulls.find(), observed, (title, body)):
+                store.hold_round(state, "The PR changed before metadata publication.", replace=state.blocked)
+                return
             response = pulls.rewrite(pull["number"], title, body) if pull else pulls.create(title, body)
             number, at = response["number"], timestamp(response.get("updated_at"))
             store.record_owned(issue, "pr", "", str(number))

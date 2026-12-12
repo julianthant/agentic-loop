@@ -277,16 +277,54 @@ class LaunchOwnershipTest(LoopCase):
             custody.force_release(store, "device", 1)
         self.assert_cleaned(session)
 
+    def test_second_project_claim_during_observation_protects_a_reused_terminal(self):
+        session = self.launch()
+        self.revoke(self.owner.session)
+        second = self.dir / "second.sqlite3"
+        with open_project(second) as other:
+            self.accounts.reservations(seats.serve, [self.db, second])
+
+            def observe(dispatch, **kwargs):
+                if dispatch == session.dispatch and not other.list_leases():
+                    other.open_lease(2, "coder", repository=REPO, stage="Coding",
+                                     session=replace(session, dispatch="ctx_reused"))
+                return LIVE
+
+            with patch.object(self.orca, "worker_state", observe):
+                reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+            self.assertEqual(other.list_leases()[0].session.terminal, session.terminal)
+        self.assertEqual(self.orca.workers[0]["state"], "ready")
+        self.assertIsNotNone(self.accounts.read_worker_environment(session.terminal))
+
+    def test_unreadable_served_project_defers_cleanup(self):
+        session = self.launch()
+        self.revoke(self.owner.session)
+        self.orca.harness[session.dispatch] = LIVE
+        broken = self.dir / "broken.sqlite3"
+        broken.write_bytes(b"not a database " * 100)
+        self.accounts.reservations(seats.serve, [self.db, broken])
+        reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+        self.assertEqual(self.orca.workers[0]["state"], "ready")
+        self.assertIsNotNone(self.accounts.read_worker_environment(session.terminal))
+        self.accounts.reservations(seats.serve, [self.db])
+        self.assert_cleaned(session)
+
     def test_cleanup_excludes_claims_during_stop_and_already_exited_withdrawal(self):
         session = self.launch()
         self.revoke(self.owner.session)
         stop = self.orca.stop_worker
         withdraw = seats.withdraw_environment
         attempts = []
+        second = self.dir / "second.sqlite3"
+        with open_project(second):
+            self.accounts.reservations(seats.serve, [self.db, second])
 
         def claim(stage):
             with self.assertRaisesRegex(StoreError, "cleanup in progress"), open_project(self.db) as other:
                 other.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
+            for alias in (replace(session, terminal="term_other"), replace(session, dispatch="ctx_other")):
+                with self.assertRaisesRegex(StoreError, "cleanup in progress"), open_project(second) as other:
+                    other.open_lease(2, "coder", repository=REPO, stage="Coding", session=alias)
             attempts.append(stage)
 
         def stopping(*args, **kwargs):

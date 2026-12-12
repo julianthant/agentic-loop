@@ -94,6 +94,16 @@ class SwitchJobsTest(LoopCase):
         self.check()
         self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
 
+    def test_retirement_does_not_release_a_newer_live_attempt(self):
+        prior = self.pending_replacement("stopped")
+        request = "fleet:prior-handoff"
+        self.assertTrue(note_worker_refusal(self.accounts, request, request, dispatch=prior.dispatch))
+        self.pending_replacement("ready")
+        self.check()
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.replacement_request("ctx_old_1"), request)
+
     def test_a_stalled_switch_does_not_hold_the_check_or_another_ticket(self):
         self.tracking.rows.append(row(2, body="Tier: normal\nKind: backend\nBranch: `task/b`"))
         self.usage({"acct-mac": 100, "acct-mac-2": 0, "acct-spare": 50})

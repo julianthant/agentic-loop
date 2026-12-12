@@ -1,7 +1,9 @@
 import ast
 from pathlib import Path
 from unittest import TestCase
+from unittest.mock import Mock
 
+from fleet.loop.issue import decision_issue
 from tests.architecture import imports, resolved_name
 
 ROOT = Path(__file__).resolve().parents[1] / "fleet"
@@ -13,6 +15,16 @@ DECISIONS = {
 
 
 class IssueAuthorityTest(TestCase):
+    def test_screening_never_returns_cached_comments(self):
+        tracking = Mock()
+        tracking.issue.return_value = {"state": "open", "comments": [{"body": "withdrawn"}]}
+        tracking.fresh_issue.return_value = {"state": "open", "comments": []}
+        row = decision_issue(tracking, "team/project", 7, screen=lambda comments: False)
+        self.assertEqual(row, {"state": "open", "comments": None})
+        tracking.fresh_issue.assert_not_called()
+        self.assertEqual(decision_issue(tracking, "team/project", 7, screen=bool)["comments"], [])
+        tracking.fresh_issue.assert_called_once_with("team/project", 7)
+
     def test_decision_modules_use_the_shared_read(self):
         for folder, names in DECISIONS.items():
             for name in names.split():

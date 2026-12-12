@@ -201,23 +201,26 @@ def recover_idle_replacement(orca, accounts, database, lease):
         pass
 
 
-def recover_launch(target, accounts, store, lease, request, issued, intent):
-    host = intent["host"]
-    path = intent.get("launch_worktree")
-    if not path:
-        paths = [r.identity for r in store.owned(lease.issue) if r.kind == "worktree" and r.host == host]
-        if len(paths) != 1:
-            return
-        path = paths[0]
-    result = recover_start(target, accounts, request, issued, intent, path,
-                           f"#{lease.issue} {lease.role}", quiet=False)
-    if result.status == "gone":
-        store.cancel_replacement(request)
-    elif result.status == "live":
-        accounts.reservations(seats.note_dispatch, worker_start_key(issued), host=host, worktree=path, **result.worker)
+def uncertain_replacements(store, accounts, leases):
+    for lease in leases:
+        request = store.replacement_request(lease.session.dispatch)
+        if request is None:
+            continue
+        issued = worker_request(accounts, request)
+        intent = accounts.check_state(worker_start_key(issued))["result"] or {}
+        if not intent and issued != request:
+            continue
+        if not intent:
+            reason = "no start record for the current attempt"
+        elif intent.get("operation"):
+            reason = "goal-first terminal and pane exit unconfirmed"
+        else:
+            reason = "replacement dispatch exit unconfirmed"
+        yield {"repository": lease.repository, "issue": lease.issue, "role": lease.role, "request": issued,
+               "host": intent.get("host") or lease.session.host, "reason": reason}
 
 
-def recover_replacement(orca, accounts, database, lease, *, orcas=None, incoming=None):
+def recover_replacement(orca, accounts, database, lease, *, orcas=None):
     old = lease.session
     with open_project(database) as store:
         request = store.replacement_request(old.dispatch)
@@ -226,36 +229,34 @@ def recover_replacement(orca, accounts, database, lease, *, orcas=None, incoming
         issued = worker_request(accounts, request)
         key = worker_start_key(issued)
         intent = accounts.check_state(key)["result"]
-        if intent is None and issued != request:
-            store.cancel_replacement(request)
+        if intent is None:
+            if issued != request:
+                store.cancel_replacement(request)
             return
-        if intent is not None and intent.get("prepare_base") is not True:
-            host = intent.get("host")
-            target = orca if host == old.host else (orcas or {}).get(host)
-            worker = accounts.reservations(seats.replacement_worker, key)
-            if not worker:
-                if target is None:
-                    return
-                if intent.get("operation"):
-                    if incoming is None or incoming == request:
-                        return
-                    recover_launch(target, accounts, store, lease, request, issued, intent)
-                    return
-                kind, found = read_record(target, issued, intent)
-                if kind != "accepted":
-                    return
-                accounts.reservations(seats.note_dispatch, key, host=host, **found)
-                worker = accounts.reservations(seats.replacement_worker, key)
-            if not worker or worker["host"] != host:
+        if intent.get("prepare_base") is True:
+            if intent.get("operation"):
+                return
+            known = accounts.reservations(seats.custody, old.dispatch) | {"terminal": old.terminal}
+            if gone(orca, old.dispatch, known) and note_worker_refusal(accounts, request, issued):
+                store.cancel_replacement(request)
+            return
+        host = intent.get("host")
+        target = orca if host == old.host else (orcas or {}).get(host)
+        worker = accounts.reservations(seats.replacement_worker, key)
+        if worker:
+            if worker["host"] != host:
                 return
             dispatch = worker["dispatch"]
             if worker["exited_at"] is None and (target is None or not gone(target, dispatch, worker)):
                 return
-            if note_worker_refusal(accounts, request, issued, dispatch=dispatch):
-                store.cancel_replacement(request)
-            return
-        known = accounts.reservations(seats.custody, old.dispatch) | {"terminal": old.terminal}
-        if gone(orca, old.dispatch, known) and (intent is None or note_worker_refusal(accounts, request, issued)):
+        else:
+            if target is None or intent.get("operation"):
+                return
+            kind, found = read_record(target, issued, intent)
+            if kind != "accepted" or not gone(target, found["dispatch"], found):
+                return
+            dispatch = None
+        if note_worker_refusal(accounts, request, issued, dispatch=dispatch):
             store.cancel_replacement(request)
 
 

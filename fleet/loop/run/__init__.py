@@ -15,7 +15,7 @@ from fleet.loop.run.actions import Project
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
-from fleet.loop.run.custody import prune_launch_holds, reconcile
+from fleet.loop.run.custody import prune_launch_holds, reconcile, uncertain_replacements
 from fleet.loop.run.dispatch import conflict_dispatches, dispatch_action
 from fleet.loop.run.harness import observations, ping_host
 from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
@@ -128,12 +128,13 @@ class Loop:
                                                   self.projects, self.tracking))
         self.jobs.submit(("late answers",), partial(relay_late_answers, self.projects, self.orcas, self.log, self.accounts.path))
         records = self.jobs.take_results()
-        project_leases, move_requests = {}, set()
+        project_leases, move_requests, uncertain = {}, set(), []
         for project in self.projects:
             try:
                 with open_project(project.database, accounts=self.machine["accounts"]) as store:
                     store.expire_test_slots(now - DEAD_AGE)
                     project_leases[project.repository] = store.list_leases()
+                    uncertain.extend(uncertain_replacements(store, self.accounts, project_leases[project.repository]))
                     move_requests.update(store.move_requests())
                     self._answered[project.repository] = {issue for issue, role in store.answered_leases() if role == "coder"}
                     reviewers = {issue for issue, role in store.answered_leases() if role == "reviewer"}
@@ -205,6 +206,7 @@ class Loop:
             down = sorted(self.hosts_down)
         result = {"checked_at": now, "next_check_at": self.next_check_at, "actions": records,
                   "hosts_down": down, "paused": self.paused, "decisions": decisions,
+                  "uncertain_replacements": uncertain,
                   "over_threshold": [{"agent": agent, "account": account, "reason": reason}
                                      for (agent, account), reason in sorted(over.items())]}
         if request_id:

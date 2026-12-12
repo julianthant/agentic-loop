@@ -45,7 +45,7 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
         raise AccountHeld("the chosen account just reached its limit; the retry picks another")
     request = restart_request_key(accounts, project, action, lease)
     if old_orca is not None:
-        recover_replacement(old_orca, accounts, project.database, lease, orcas=orcas, incoming=request)
+        recover_replacement(old_orca, accounts, project.database, lease, orcas=orcas)
     with open_project(project.database, accounts=machine["accounts"]) as store:
         answers = [answer for _, answer in store.freeze_brief(lease, request)]
         round_state = store.ticket_round(project.repository, action.issue) if action.role == "coder" else None

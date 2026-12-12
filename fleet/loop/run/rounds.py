@@ -12,7 +12,7 @@ from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
 from fleet.loop.run.custody import (conflict_launch, note_worker_refusal, replacement_lock,
                                     stop_confirmed, stop_reserved_worker, track_launch_hold, worker_request)
-from fleet.loop.run.inputs import TrackingError, read_ticket
+from fleet.loop.run.inputs import TrackingError, failed_run_jobs, read_ticket
 from fleet.orca import OrcaError
 from fleet.store import lease_occupied, open_project
 from fleet.store.errors import StoreError
@@ -277,22 +277,13 @@ def reconcile_round(loop, project, state, watch_ci):
         loop.log(f"fleet loop: #{state.issue} verdict reconciliation: {error}")
 
 
-def failed_jobs(tracking, repo, sha, run, *, name=None):
+def failed_jobs(tracking, repo, sha, run):
     lines = [run.get("html_url") or f"Actions run {run['id']}"]
-    seen, cursor = {None}, None
-    while True:
-        report = tracking.ci_errors(repo, sha, cursor)
-        for job in report["jobs"]:
-            if job["run_id"] == run["id"] and (name is None or job["name"] == name):
-                if job.get("error") and not job["errors"]:
-                    raise TrackingError(f"CI errors unavailable for {job['name']}")
-                lines.extend((f"{job['name']}:", *job["errors"]))
-        cursor = report.get("next")
-        if cursor is None:
-            return "\n".join(lines)
-        if cursor in seen:
-            raise TrackingError("CI errors pagination did not advance")
-        seen.add(cursor)
+    for job in failed_run_jobs(tracking, repo, sha, run["id"]):
+        if job.get("error") and not job["errors"]:
+            raise TrackingError(f"CI errors unavailable for {job['name']}")
+        lines.extend((f"{job['name']}:", *job["errors"]))
+    return "\n".join(lines)
 
 
 def request_key(state, replacing=None):

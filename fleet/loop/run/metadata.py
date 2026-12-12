@@ -4,6 +4,7 @@ import re
 
 from fleet.config.project import load_project
 from fleet.loop.escalation import RED, timestamp
+from fleet.loop.run.inputs import TrackingError, failed_run_jobs
 
 EDIT_RUN_DEADLINE_SECONDS = 600
 EVENTS = ("pull_request", "pull_request_target")
@@ -116,3 +117,18 @@ def correction_matches(state, pull, observed, desired):
         return observed in (failure["head"], state.head_sha)
     return (observed == failure["head"] and live == failure["metadata_revision"]
             and recorded(state.landing_write, pull).get("revision") != proposed)
+
+
+def failure_details(tracking, state, run, name):
+    lines = [run.get("html_url") or f"https://github.com/{state.repository}/actions/runs/{run['id']}"]
+    incomplete = False
+    try:
+        for job in failed_run_jobs(tracking, state.repository, state.head_sha, run["id"]):
+            if job["name"] == name:
+                lines.extend(job["errors"])
+                incomplete |= bool(job.get("error")) or not job["errors"]
+    except TrackingError:
+        incomplete = True
+    if incomplete or len(lines) == 1:
+        lines.append(f"{name} error lines unavailable or incomplete.")
+    return "\n".join(lines)

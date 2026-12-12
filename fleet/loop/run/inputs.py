@@ -21,6 +21,19 @@ class TrackingError(RuntimeError):
     pass
 
 
+def failed_run_jobs(tracking, repo, sha, run_id):
+    seen, cursor = {None}, None
+    while True:
+        report = tracking.ci_errors(repo, sha, cursor)
+        yield from (job for job in report["jobs"] if job["run_id"] == run_id)
+        cursor = report.get("next")
+        if cursor is None:
+            return
+        if cursor in seen:
+            raise TrackingError("CI errors pagination did not advance")
+        seen.add(cursor)
+
+
 class TrackingClient:
     def __init__(self, url, token=None, opener=urlopen):
         self.url = url.rstrip("/")

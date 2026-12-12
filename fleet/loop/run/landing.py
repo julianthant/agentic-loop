@@ -336,7 +336,7 @@ def metadata_pending(loop, store, state, pulls, pull, runs, checks=None, *, requ
         if isinstance(wait, dict):
             if checks is None or any(row["bucket"] == "pending" for row in checks):
                 return True
-            errors = rounds.failed_jobs(loop.tracking, state.repository, state.head_sha, wait, name=name)
+            errors = metadata.failure_details(loop.tracking, state, wait, name)
             failure = rounds.failure_record(state, pulls.base, [pull["number"]],
                                             metadata_revision=metadata.revision(pull["title"], pull["body"]))
             notes = (f"{name} failed on {state.head_sha}. Fix the PR body in "

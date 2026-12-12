@@ -5,7 +5,6 @@ from threading import Event
 from unittest.mock import patch
 
 from fleet.cli.track import TrackingError, api
-from fleet.github.client import GitHubError
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.custody import replacement_lock
 from fleet.store import open_project
@@ -17,43 +16,13 @@ from .test_rounds import BRANCH
 
 
 class MetadataRaceTest(CorrectionCase):
-    def assert_edit_preserved(self, owner):
-        before = self.pr.copy()
-        writes = list(self.patches())
-        code, output = self.invoke("--prepare-metadata", owner=owner)
-        self.assertEqual(code, 1, output)
-        self.assertIn("changed", output)
-        self.assertEqual((self.pr, self.patches(), self.owner()), (before, writes, owner))
-
-    def test_preparation_preserves_another_authors_body_or_title(self):
+    def test_preparation_overwrites_a_live_hand_edit_with_the_file(self):
         _, owner = self.failed_metadata()
         self.body.write_text("Title: Task\n\nCorrection.")
-        original = self.pr.copy()
-        for edit in ({"body": "Operator body"}, {"title": "Operator title"}):
-            with self.subTest(edit=edit):
-                self.pr = original | edit
-                self.assert_edit_preserved(owner)
-        self.assertEqual(self.patches(), [])
-
-    def test_retry_after_uncertain_write_preserves_an_unrelated_edit(self):
-        _, owner = self.failed_metadata()
-        self.body.write_text("Title: Task\n\nCorrection.")
-
-        def read(query, variables):
-            if self.patches():
-                raise GitHubError("readback unavailable")
-            return self.github_query(query, variables)
-
-        with patch("fleet.github.client.GitHub.graphql", side_effect=read):
-            self.assertEqual(self.invoke("--prepare-metadata", owner=owner)[0], 1)
-        corrected = self.pr.copy()
-        self.edit("Operator body")
-        self.assert_edit_preserved(owner)
-        self.pr = corrected | {"title": "Operator title"}
-        self.assert_edit_preserved(owner)
-        self.pr = corrected
+        self.pr.update(title="Hand edit", body="Operator body")
         self.prepare(owner)
-        self.assertEqual(len(self.patches()), 1)
+        self.assertEqual(self.patches(), [{"title": "Task", "body": "Closes #1\n\nCorrection."}])
+        self.assertEqual((self.pr["title"], self.pr["body"]), ("Task", "Closes #1\n\nCorrection."))
 
     def resume(self, owner):
         before = self.ticket()

@@ -142,23 +142,22 @@ class MetadataRoundTest(CorrectionCase):
         self.assertIn("--prepare-metadata", output)
         self.assertEqual((self.owner(), self.patches()), (owner, []))
 
-    def test_edit_between_preparation_and_push_is_not_overwritten(self):
+    def test_already_published_file_confirms_without_a_write_or_handback_read(self):
         _, owner = self.failed_metadata()
         self.body.write_text("Title: Task\n\nCorrection.")
+        self.pr.update(title="Task", body="Closes #1\n\nCorrection.")
         self.prepare(owner)
-        self.edit("Another edit")
+        self.assertEqual(self.patches(), [])
         head = self.empty_commit()
-        code, output = self.invoke("--pushed", head, owner=owner)
-        self.assertEqual(code, 1, output)
-        self.assertIn("pr-body.md", output)
-        self.assertEqual((self.owner(), self.ticket().state), (owner, "coding"))
-        self.assertEqual((self.pr["body"], len(self.patches())), ("Another edit", 1))
-        self.edit("Closes #1\n\nCorrection.")
-        self.body.write_text("Title: Task\n\nDifferent file.")
-        self.assertEqual(self.invoke("--pushed", head, owner=owner)[0], 1)
-        self.assertEqual(self.owner(), owner)
-        self.body.write_text("Title: Task\n\nCorrection.")
-        self.push(head, owner=owner)
+        with patch("fleet.github.client.GitHub.graphql", side_effect=AssertionError("unexpected handback read")):
+            self.push(head, owner=owner)
+        self.assertEqual(self.ticket().state, "landing_check")
+
+    def test_title_only_correction_changes_the_failed_pair(self):
+        _, owner = self.failed_metadata()
+        self.body.write_text("Title: Corrected title\n\nReviewed task evidence.")
+        self.prepare(owner)
+        self.assertEqual(self.patches(), [{"title": "Corrected title", "body": "Closes #1\n\nReviewed task evidence."}])
 
     def test_repeated_metadata_failures_stop_at_the_landing_limit(self):
         self.approve()
@@ -180,7 +179,7 @@ class MetadataRoundTest(CorrectionCase):
 
     def test_unchanged_or_effectively_identical_file_keeps_the_original_round(self):
         head, owner = self.failed_metadata()
-        for contents in (self.body.read_text(), "Title: Title only\n\nReviewed task evidence.", "  Title: Reviewed task evidence  \n\n Reviewed task evidence. \n",
+        for contents in (self.body.read_text(), "  Title: Reviewed task evidence  \n\n Reviewed task evidence. \n",
                          "Title: Reviewed task evidence\n\nCloses #1\n\nReviewed task evidence.\n"):
             self.body.write_text(contents, encoding="utf-8")
             code, output = self.invoke("--prepare-metadata", owner=owner)
@@ -189,26 +188,6 @@ class MetadataRoundTest(CorrectionCase):
             self.polls()
             self.assertEqual((self.ticket().ci_rounds, len(self.coders()), self.patches()), (1, 1, []))
             self.assertEqual(self.owner(), owner)
-
-    def test_edit_after_handback_holds_landing_without_overwriting_the_pr(self):
-        head, owner = self.failed_metadata()
-        self.body.write_text("Title: Updated task\n\nCorrection.\n", encoding="utf-8")
-        self.correct(owner)
-        self.edit("Other author's edit")
-        self.polls(4)
-        self.assertIn("changed", self.ticket().blocked)
-        self.assertEqual(self.pr["body"], "Other author's edit")
-        self.assertEqual((len(self.patches()), self.merges(), self.ticket().ci_rounds), (1, [], 1))
-
-    def test_changed_file_after_handback_cannot_republish_the_failed_body(self):
-        head, owner = self.failed_metadata()
-        original = self.body.read_text()
-        self.body.write_text("Title: Updated task\n\nCorrection.\n", encoding="utf-8")
-        self.correct(owner)
-        self.body.write_text(original, encoding="utf-8")
-        self.polls(4)
-        self.assertIn("changed", self.ticket().blocked)
-        self.assertEqual((len(self.patches()), self.merges(), self.ticket().ci_rounds), (1, [], 1))
 
     def test_red_metadata_waits_for_task_ci_and_routes_a_mixed_failure_normally(self):
         self.approve()
@@ -365,7 +344,7 @@ class MetadataRoundTest(CorrectionCase):
         self.assertIn("checks https://github.test/", recovery["brief"])
         self.assertNotIn("--prepare-metadata", recovery["brief"])
 
-    def test_remote_multiline_crlf_correction_matches_the_published_body(self):
+    def test_prepared_multiline_crlf_correction_needs_no_remote_file_read(self):
         head, owner = self.failed_metadata()
         correction = "Title: Updated task\r\n\r\nFirst line.\r\nSecond line.\r\n"
         self.body.write_bytes(correction.encode())
@@ -375,7 +354,7 @@ class MetadataRoundTest(CorrectionCase):
         remote = self.orcas["mac"]
         remote.terminal_replies.append((0, correction))
         self.check()
-        self.assertEqual(remote.terminal_replies, [])
+        self.assertEqual(remote.terminal_replies, [(0, correction)])
         self.assertIsNone(self.ticket().blocked)
         self.assertEqual(self.patches(), [{"title": "Updated task", "body": "Closes #1\n\nFirst line.\nSecond line."}])
         self.assertEqual(self.remote_sha(), head)

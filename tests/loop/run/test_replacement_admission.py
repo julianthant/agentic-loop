@@ -1,5 +1,6 @@
+from dataclasses import replace
 from threading import Event, local
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 from fleet.loop.decide import Action
 from fleet.loop.run import actions
@@ -86,6 +87,63 @@ class ReplacementAdmissionTest(LoopCase):
         self.assertEqual(self.orca.workers, [])
         self.assertFalse(any(name in ("stop_worker", "close_terminal") for name, _ in self.orca.calls))
         self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+
+    def test_frozen_brief_cannot_follow_a_deleted_lease_into_an_empty_or_reclaimed_slot(self):
+        for retry in (False, True):
+            for reclaim in (False, True):
+                with self.subTest(retry=retry, reclaim=reclaim):
+                    self.setUp()
+                    self.delete_before_reservation(retry, reclaim)
+
+    def delete_before_reservation(self, retry, reclaim):
+        [lease] = self.leases()
+        successor = replace(lease.session, dispatch="ctx_new", terminal="term_new")
+        requests = []
+
+        def setup(**kwargs):
+            if retry and not admit.called:
+                return "/worktree"
+            with open_project(self.project.database) as store:
+                requests.append(store.replacement_request(lease.session.dispatch))
+                store.delete_lease(1, "coder", session=lease.session)
+                if reclaim:
+                    store.open_lease(1, "coder", repository=REPO, stage="Coding", session=successor)
+            return "/worktree"
+
+        with (patch.object(self.accounts, "admit", wraps=self.accounts.admit,
+                           side_effect=[(None, "no free sessions"), DEFAULT] if retry else None) as admit,
+              patch.object(self.orca, "ensure_worktree", setup),
+              patch.object(actions, "publish_environment") as publish):
+            self.check()
+        [request] = requests
+        self.assertTrue(request)
+        self.assertEqual(admit.call_count, int(retry))
+        self.assertEqual(self.orca.workers, [])
+        publish.assert_not_called()
+        self.assertEqual([row.session for row in self.leases()], [successor] if reclaim else [])
+        with open_project(self.project.database) as store:
+            self.assertIsNone(store.replacement_request(successor.dispatch))
+
+    def test_custody_lost_during_preparation_stops_launch_and_publication(self):
+        requests = []
+
+        def prepare(orca, path):
+            with open_project(self.project.database) as store:
+                request = store.replacement_request("ctx_old_1")
+                requests.append(request)
+                store.cancel_replacement(request)
+                store.reserve_replacement(1, "coder", "other-request")
+
+        with (patch.object(actions, "worktree_head", prepare),
+              patch.object(actions, "publish_environment") as publish):
+            self.check()
+        [request] = requests
+        self.assertTrue(request)
+        self.assertIsNone(saved_intent(self.accounts, request))
+        self.assertEqual(self.orca.workers, [])
+        publish.assert_not_called()
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.replacement_request("ctx_old_1"), "other-request")
 
     def test_observation_leaves_an_in_progress_restart_alone(self):
         [lease] = self.leases()

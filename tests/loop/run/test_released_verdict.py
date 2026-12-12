@@ -32,6 +32,7 @@ class ReleasedVerdictTest(VerdictCase):
             return False
 
         with (patch.object(Controls, "orca", lambda _self, host=None: orca),
+              patch("fleet.loop.run.ownership.local_store", side_effect=AssertionError("wrong accounts store")),
               patch("fleet.cli.release.write_card", write_card),
               patch("fleet.cli.release.GitHub")):
             result = release_ticket(controls, 1, "requeue the round", "released-1")

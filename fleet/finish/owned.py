@@ -62,8 +62,10 @@ def remove_rows(project, issue, proof, orcas, down, *, act, keep=frozenset()):
 
 
 def remove_one(project, orca, row, branch, sha):
+    from fleet.loop.run.ownership import guarded_close
+
     if row.kind == "terminal":
-        orca.close_terminal(row.identity)
+        guarded_close(orca, row.identity, dispatch=row.detail, database=project.database, host=row.host)
     elif row.kind == "worktree":
         remove_worktree(orca, project.repository, row, branch, sha)
     elif row.kind == "local_branch":

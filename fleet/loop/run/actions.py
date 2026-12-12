@@ -201,6 +201,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
         try:
             prior, held = accounts.admit(
                 key, record, account_key(seat), seat.route, now=now, base=request, issued=issued, slot=occupant,
+                replacement=request if incumbent else None, incumbent=incumbent if restart else None,
                 occupancy=partial(read_seat_occupancy, occupant, now, machine["accounts"], LEASE_DEAD_AGE),
                 decide=lambda usage, occupied: seat_blocker(usage, seat.route, occupied, machine["limits"], now),
             )
@@ -247,13 +248,13 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
 
     with ExitStack() as submission:
         result = replay_worker(
-            orca, partial(note_worker_refusal, accounts, request, issued),
+            orca, partial(note_worker_refusal, accounts, request, issued), accounts=accounts,
             verification=lambda: (not fresh or attempt or (occupant and occupant[2] == "reviewer"), worktree),
             worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
             account=account, run=run, brief=prompt, title=f"{title} · {model}", request=issued, before_start=reserve,
-            reselect=attempt > 0, goal_first=goal_first, operation=operation,
+            reselect=attempt > 0, goal_first=goal_first, operation=operation, before_retry=check_launch,
             launch_host=(saved or {}).get("execution_host"), note_host=partial(note_launch_host, accounts, key),
-            before_retry=check_launch,
+            hold_replacement=partial(accounts.reservations, seats.flag_replacement, key) if incumbent else None,
         )
     if error := result.error:
         error.fleet_issued = issued
@@ -276,18 +277,18 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
             accounts.record_unreachable(account_key(seat), at=found[1], kind=found[0])
         raise error
     started = result.worker
+    accounts.reservations(seats.note_dispatch, key, started["dispatch"], terminal=started["terminal"], host=seat.host,
+                          worktree=str(worktree), pane=started.get("pane"),
+                          execution_host=started.get("execution_host") or (saved or {}).get("execution_host"))
     if occupant and Path(occupant[0]).is_file():
         with open_project(occupant[0]) as store:
             store.record_owned(occupant[1], "terminal", seat.host, started["terminal"], started["dispatch"])
     if worker_request(accounts, request) != issued:
         raise OrcaError(seats.RETIRED)
-    accounts.reservations(seats.note_dispatch, key, started["dispatch"], terminal=started["terminal"], host=seat.host,
-                          worktree=str(worktree), pane=started.get("pane"),
-                          execution_host=started.get("execution_host") or (saved or {}).get("execution_host"))
     if (ran_on := started["account"]) == account:
         return LeaseSession(started["dispatch"], started["terminal"], seat.host, seat.account, seat.route,
                             seat.tier), seat, base
-    reject_account(orca, accounts, request, started["dispatch"], started["terminal"], intent, ran_on)
+    reject_account(orca, accounts, request, started, intent, ran_on, (machine["accounts"], issued) if incumbent else None)
     return None, seat, None
 
 

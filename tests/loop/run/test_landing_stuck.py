@@ -2,6 +2,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from fleet.cli.release import release_ticket
 from fleet.github.client import GitHubError
 from fleet.loop.run import parking, rounds
 from fleet.loop.run.conflicts import conflict_notes
@@ -223,13 +224,41 @@ class StuckRoundTest(LandingCase):
     def test_an_interrupted_cancellation_keeps_the_wake_and_then_retires_the_conflict(self):
         _, parked = self.wake_parked_conflict()
         self.pr = None
-        with patch.object(self.orcas["mac"], "close_terminal", side_effect=OrcaError("interrupted")):
+        refusal = OrcaError("interrupted before close")
+        refusal.refused = True
+        with patch.object(self.orcas["mac"], "close_terminal", side_effect=refusal):
             with self.assertRaises(OrcaError):
                 parking.deliver(self.loop, self.project, parked)
         self.assertEqual(self.ticket().state, "coding")
         self.assertEqual(len(self.leases()), 1)
         self.assertIn("cancelled", parking.deliver(self.loop, self.project, parked))
         self.assertEqual((self.leases(), self.ticket().state, self.ticket().notes), ([], "ci_pending", None))
+
+    def test_a_lost_cancellation_reply_keeps_the_wake_without_another_close(self):
+        original, parked = self.wake_parked_conflict()
+        self.pr = None
+        with patch.object(self.orcas["mac"], "close_terminal", side_effect=OrcaError("reply lost")) as close:
+            with self.assertRaisesRegex(OrcaError, "reply lost"):
+                parking.deliver(self.loop, self.project, parked)
+            with self.assertRaisesRegex(OrcaError, "operator release"):
+                parking.deliver(self.loop, self.project, parked)
+            close.assert_called_once_with(original.terminal)
+        self.assertEqual(self.ticket().state, "coding")
+        self.assertEqual([lease.session for lease in self.leases()], [original])
+
+        orca = self.orcas["mac"]
+        context = SimpleNamespace(project=self.project, accounts=self.accounts, machine=self.loop.machine,
+                                  tracking=self.tracking, orca=lambda host: self.orcas[host])
+        with (patch("fleet.cli.release.write_card", return_value=False), patch("fleet.cli.release.GitHub"),
+              patch.object(orca, "stop_worker") as stop, patch.object(orca, "close_terminal") as retry):
+            self.assertEqual(release_ticket(context, 1, "acknowledged", "release-held")["released"], ["coder"])
+            retry.assert_not_called()
+            stop.assert_not_called()
+        self.assertEqual(self.leases(), [])
+        self.assertEqual(self.accounts.uncertain_launches(self.project.database), [])
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.release_receipt("release-held")["finished"])
+            self.assertIsNone(store.parked_coder(1))
 
     def test_a_delivered_wake_is_not_cancelled_when_the_pull_request_changes(self):
         original, parked = self.wake_parked_conflict()

@@ -34,13 +34,14 @@ class FakeOrca:
             if name == method:
                 del self.failures[index]
                 error = OrcaError(f"{method} failed", code, request)
-                if method == "start_worker" and request is None:
+                if (method == "start_worker" and request is None) or (method == "stop_worker" and code is None):
                     error.refused = True
                 raise error
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
                      run=None, account=None, before_start=None, reselect=False,
-                     goal_first=False, operation=None, launch_host=None, note_host=None, before_retry=None):
+                     goal_first=False, operation=None, launch_host=None, note_host=None, before_retry=None,
+                     hold_replacement=None):
         self.record("start_worker", worktree=worktree, agent=agent, model=model, effort=effort,
                     brief=brief, title=title, request=request, run=run, account=account, goal_first=goal_first,
                     operation=operation, launch_host=launch_host,
@@ -87,6 +88,16 @@ class FakeOrca:
     def list_workers(self, run):
         self.record("list_workers", run=run)
         return [dict(worker) for worker in self.workers if worker["run"] == run]
+
+    def stop_target(self, dispatch, *, terminal):
+        try:
+            info = self.worker_state(dispatch, terminal=terminal)
+        except OrcaError as error:
+            if error.code != "dispatch_not_found":
+                raise
+            info = {}
+        handle = next((w["terminal"] for w in self.workers if w["dispatchId"] == dispatch), terminal)
+        return {"terminalResource": {"terminalHandle": handle}} | info
 
     def stop_worker(self, dispatch, *, terminal=None):
         self.record("stop_worker", dispatch=dispatch, **({"terminal": terminal} if terminal else {}))

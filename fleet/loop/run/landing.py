@@ -112,7 +112,7 @@ def advance_landing(loop, project, state):
             raise LandingWait("the ticket branch no longer matches the reviewed round")
         orca = loop.orcas[state.host]
         if not parking.owns_round(store, state) and not stop_confirmed(
-                orca, loop.accounts, state.dispatch, state.terminal):
+                orca, loop.accounts, state.dispatch, state.terminal, host=state.host, handoff=(project.database, state)):
             raise LandingWait("waiting for the outgoing worker to stop before landing")
         observed = fresh_head(repo, state.branch)
         if observed is None:

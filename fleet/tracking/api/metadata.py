@@ -2,10 +2,16 @@ import json
 
 from fleet.github.client import GitHubError
 from fleet.github.landing import LandingPulls
+from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run.metadata import parse_body
+from fleet.loop.run.rounds import METADATA_CHECK, metadata_failed_at
 from fleet.store import LeaseNotFound
+from fleet.tracking.poller.deadline import Deadline
 
+from .ci_errors import PASSED
 from .state import APIError
+
+RECHECK_SECONDS = 8
 
 
 def current_pull(pulls, failure, head):
@@ -53,3 +59,47 @@ def prepare_metadata(store, repo, number, body, owner, lock):
             raise LeaseNotFound("The coder lease ended during preparation.")
         if not store.record_metadata_preparation(current, json.dumps(failure | {"prepared": True})):
             raise APIError(409, "The metadata round changed during preparation.")
+
+
+def metadata_recheck(tracking, current):
+    if not current.failure or current.source != "ci":
+        return None
+    repo, sha, branch = current.repository, current.head_sha, current.branch
+    failure = json.loads(current.failure)
+    if failure["head"] != sha or not failure["pulls"]:
+        return None
+    failed_at = metadata_failed_at(failure["checks"] if "checks" in failure
+                                   else failed_jobs(tracking, repo, *failure["run"]))
+    if failed_at is None:
+        return None
+    pulls = LandingPulls(repo, branch, failure["base"])
+    try:
+        matching = [pull for pull in pulls.listed()
+                    if pull["number"] in failure["pulls"]
+                    and (pull["headRefOid"], pull["baseRefName"]) == (sha, failure["base"])]
+        if len(matching) != 1:
+            return None
+        [pull] = matching
+        if timestamp(pull.get("lastEditedAt")) <= failed_at:
+            return None
+        if any(
+                row["bucket"] in ("fail", "cancel") and (row["name"], row["bucket"]) != (METADATA_CHECK, "fail")
+                for row in pulls.required_checks(pull)[1]):
+            return None
+    except GitHubError as error:
+        raise APIError(503, "Pull request unavailable") from error
+    return json.dumps(failure | {"admitted": True, "at": failed_at})
+
+
+def failed_jobs(tracking, repo, run_id, attempt):
+    sample = readable(tracking.poller.attempt_jobs(repo, run_id, attempt, Deadline(RECHECK_SECONDS)))
+    if sample["attempt"] != attempt:
+        return []
+    return [(job.get("name"), job.get("conclusion") in RED, job.get("completed_at"))
+            for job in sample["jobs"] if job.get("conclusion") not in PASSED]
+
+
+def readable(sample):
+    if sample["error"] or sample["data"] is None:
+        raise APIError(503, "CI jobs unavailable")
+    return sample["data"]

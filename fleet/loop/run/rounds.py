@@ -231,7 +231,8 @@ def check_ci(loop, project, state):
         if not store.match_unleased_round(state):
             return
         if not parking.owns_round(store, state) and not stop_confirmed(
-                loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal):
+                loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal,
+                host=state.host, handoff=(project.database, state)):
             raise OrcaError("waiting for the coder that handed off CI to stop")
     repo, sha = state.repository, state.head_sha
     workflow = loop.tracking.task_workflow(repo)
@@ -310,11 +311,11 @@ def start(loop, project, seat, action, state, parked=None):
                 (state := parking.prepare_dispatch(loop, store, state, current_info.gate, row)) is None):
             return
         if action.kind == RESUME:
-            refs = blockers(state)
-            if not refs or not all(fresh_blocker_state(loop, ref) == "closed" for ref in sorted(refs)):
+            if not (refs := blockers(state)) or any(fresh_blocker_state(loop, ref) != "closed" for ref in sorted(refs)):
                 return
-            if not stop_confirmed(loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal):
-                raise OrcaError("waiting for the coder that parked on a dependency to stop")
+            with replacement_lock(project.database, issue, "coder"):
+                if not stop_confirmed(loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal, host=state.host, owner=None):
+                    raise OrcaError("waiting for the coder that parked on a dependency to stop")
     request = request_key(state)
     if conflicted(state):
         kind, found = conflict_launch(loop, project, state, request)

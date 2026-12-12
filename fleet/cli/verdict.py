@@ -53,8 +53,7 @@ def deliver(repo, number, verdict, findings, owner, *, round_no=None):
         return deliver_review(repo, number, verdict, findings, owner, leases, issue.get("comments") or [])
     mine = leases.get("advisor")
     if mine is None:
-        print(f"#{number} has no advisor lease: its diagnosis was already delivered")
-        return 0
+        return fail(f"#{number} has no advisor lease")
     if {key: mine["session"][key] for key in owner} != owner:
         return fail(f"this session does not hold the advisor lease for #{number}")
     comments = trusted(issue.get("comments") or [])
@@ -69,11 +68,11 @@ def deliver(repo, number, verdict, findings, owner, *, round_no=None):
     found = next((c for c in comments if c["body"].split("\n", 1)[0].strip() == heading), None)
     prefix = f"{heading} for #{number}"
     next_step = f"Continue from your progress file. Follow up with fleet escalate {number} --reason."
-    with open_project(db) as store:
+    with open_project(db) as store, store.owned_lease(number, "advisor", **owner):
         record_diagnosis(store, number, round_no, f"{prefix}\n\n{findings}\n\n"
                          f"https://github.com/{repo}/issues/{number}\n{next_step}")
     url = found.get("html_url") if found else GitHub().comment(repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}")
-    with open_project(db) as store:
+    with open_project(db) as store, store.owned_lease(number, "advisor", **owner):
         link_diagnosis(store, number, round_no, f"{prefix}: {url} {next_step}")
     tell_coder(db, repo, number, round_no)
     print(url)
@@ -91,23 +90,29 @@ def tell_coder(db, repo, number, round_no):
         print(f"The coder was not reached ({reason}). The diagnosis is kept and the loop sends it to the ticket's coder.")
 
 
+def published_receipt(repo, number, owner, endpoint=None):
+    try:
+        where = {"repo": repo, "number": number}
+        if endpoint:
+            where["endpoint"] = endpoint
+        receipt = api("leases", {"action": "verdict_receipt", "role": "reviewer", **owner}, **where)
+    except TrackingError as error:
+        return fail(str(error))
+    print(receipt["url"])
+    return 0
+
+
 def deliver_review(repo, number, verdict, findings, owner, leases, comments):
     mine = leases.get("reviewer")
-    if mine and {key: mine["session"][key] for key in owner} != owner:
+    if not mine:
+        return published_receipt(repo, number, owner)
+    if {key: mine["session"][key] for key in owner} != owner:
         return fail(f"this session does not hold the reviewer lease for #{number}")
+    if not mine["commit"]:
+        return fail(f"the reviewer lease for #{number} names no commit")
     body = {"action": "verdict", "role": "reviewer", **owner, "verdict": verdict, "findings": findings,
-            "log": {"kind": "verdict_posted", "text": f"REVIEW VERDICT: {verdict}"}}
-    if mine:
-        if not mine["commit"]:
-            return fail(f"the reviewer lease for #{number} names no commit")
-        body.update(commit=mine["commit"], log={"kind": "verdict_posted", "text": f"REVIEW VERDICT: {verdict} {mine['commit']}"})
-    try:
-        stored = api("leases", body, repo=repo, number=number)
-    except TrackingError as error:
-        if mine is None and leases.get("coder") and "HTTP 404" in str(error):
-            print(f"#{number} has no reviewer lease: its verdict was already delivered")
-            return 0
-        raise
+            "commit": mine["commit"], "log": {"kind": "verdict_posted", "text": f"REVIEW VERDICT: {verdict} {mine['commit']}"}}
+    stored = api("leases", body, repo=repo, number=number)
     if stored.get("legacy"):
         heading = f"REVIEW VERDICT: {verdict} {mine['commit']}"
         existing = next((c for c in trusted(comments) if c["body"].split("\n", 1)[0].strip() == heading), None)
@@ -115,7 +120,8 @@ def deliver_review(repo, number, verdict, findings, owner, leases, comments):
             repo, number, f"{heading}\nTier: {mine['session']['tier']}\n\n{findings}")
         if coder := leases.get("coder"):
             Orca(timeout=10).send_text(coder["session"]["terminal"], f"{heading} for #{number}: {url}")
-        api("leases", {"action": "delete", "role": "reviewer", **owner, "log": body["log"]}, repo=repo, number=number)
+        api("leases", {"action": "delete", "role": "reviewer", **owner, "log": body["log"],
+                       "verdict_url": url, "commit": mine["commit"]}, repo=repo, number=number)
         print(url)
         return 0
     if not stored["accepted"]:

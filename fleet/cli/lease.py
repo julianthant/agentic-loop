@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fleet.orca.lease_hook import bounded_duration, lifecycle_event, run_bounded
 from fleet.orca.worker_environment import local_store, write_environment
-from fleet.store import StoreError, open_project, validate_lease_event
+from fleet.store import StoreError, open_project, seats, validate_lease_event
 from fleet.store.accounts import AccountsStoreError
 
 
@@ -27,8 +27,13 @@ def add_parser(verbs):
     bind.add_argument("terminal")
     bind.add_argument("values")
     bind.set_defaults(run_lease=bind_environment, role=role)
+    unbind = actions.add_parser("unbind", help="withdraw a matching worker environment on this host")
+    unbind.add_argument("terminal")
+    unbind.add_argument("dispatch")
+    unbind.set_defaults(run_lease=bind_environment, role=role)
     show = actions.add_parser("show", help="print a supervised worker's lease environment on this host")
     show.add_argument("terminal")
+    show.add_argument("--probe", nargs=2, metavar=("REQUEST", "DISPATCH"))
     show.set_defaults(run_lease=show_environment, role=role)
     bounded = verbs.add_parser("bounded", help="run a command with an explicit worker deadline")
     bounded.add_argument("seconds", type=bounded_duration)
@@ -67,27 +72,61 @@ def run_hook(_args):
 
 def bind_environment(args):
     if os.environ.get("ORCA_AGENT_LAUNCH_TOKEN"):
-        print("fleet lease bind: a launch controller must bind the worker's environment", file=sys.stderr)
+        print(f"fleet lease {args.action}: a launch controller must {args.action} the worker's environment", file=sys.stderr)
         return 1
     try:
         accounts = local_store()
         accounts.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_environment(accounts, args.terminal, json.loads(args.values))
+        if args.action == "unbind":
+            accounts.reservations(seats.withdraw_environment, args.terminal, args.dispatch)
+        else:
+            write_environment(accounts, args.terminal, json.loads(args.values))
     except (AccountsStoreError, OSError, ValueError) as error:
-        print(f"fleet lease bind: {error}", file=sys.stderr)
+        print(f"fleet lease {args.action}: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def require_claim(terminal, values, *, probe=None):
+    from fleet.cli.track import TrackingError, api
+
+    owner = {"dispatch": values["FLEET_DISPATCH_ID"], "terminal": terminal}
+    issue, role = int(values["FLEET_ISSUE"]), values["FLEET_ROLE"]
+    try:
+        if probe:
+            key, dispatch = probe
+            if (dispatch != owner["dispatch"] or values["FLEET_DB"] or not os.environ.get("FLEET_API_TOKEN")
+                    or not values.get("FLEET_API_URL")):
+                raise AccountsStoreError("No authenticated matching launch binding")
+            result = api("leases", {"action": "publication", "role": role, "request": key, **owner},
+                         repo=values["FLEET_REPO"], number=issue, endpoint=values["FLEET_API_URL"])
+            if result != {"published": True}:
+                raise AccountsStoreError("No matching launch reservation")
+        elif database := values["FLEET_DB"]:
+            if not Path(database).is_file():
+                raise AccountsStoreError("No lease database for this session")
+            with open_project(database) as store:
+                store.require_environment(issue, role, **owner)
+        else:
+            result = api("leases", {"action": "environment", "role": role, **owner},
+                         repo=values["FLEET_REPO"], number=issue, endpoint=values.get("FLEET_API_URL"))
+            if not isinstance(result, dict) or result.get("owned") is not True:
+                raise AccountsStoreError("No confirmed lease or custody for this session")
+    except (TrackingError, StoreError) as error:
+        raise AccountsStoreError(str(error)) from error
 
 
 def show_environment(args):
     try:
         store = local_store()
         record = store.read_worker_environment(args.terminal) if store.path.is_file() else None
+        if record is not None:
+            require_claim(args.terminal, record["values"], probe=args.probe)
     except (AccountsStoreError, OSError) as error:
         print(f"fleet lease show: {error}", file=sys.stderr)
         return 1
     if record is not None:
-        print(json.dumps(record))
+        print(json.dumps({"values": {"FLEET_DISPATCH_ID": args.probe[1]}} if args.probe else record))
     return 0
 
 

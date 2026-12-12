@@ -269,7 +269,12 @@ class ReviewAttemptTest(ReviewCase):
         def launch(**fields):
             return start(**fields) | {"pane": "original_pane", "execution_host": "original_host"}
 
-        with patch.object(orca, "start_worker", side_effect=launch), patch.object(orca, "call", create=True) as call:
+        def close(*args):
+            self.assertEqual(args[:3], ("terminal", "close", "--terminal"))
+            orca.close_terminal(args[3])
+            return {}
+
+        with patch.object(orca, "start_worker", side_effect=launch), patch.object(orca, "call", side_effect=close) as call:
             with self.lose_first_reply():
                 self.green()
             [old] = orca.workers

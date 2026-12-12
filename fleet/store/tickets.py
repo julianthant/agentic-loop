@@ -125,7 +125,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             if (owner is None and previous and (previous.dispatch, previous.terminal, previous.branch, previous.worktree,
                                                 previous.blocked) == (dispatch, terminal, branch, worktree, blocked)
                     and (blocked is not None or previous.head_sha == pushed)):
-                return
+                return self.require_environment(issue, "coder", dispatch=dispatch, terminal=terminal)
             if owner is None:
                 raise LeaseNotFound(f"No coder lease for issue {issue}.")
             repeated = previous and pushed and previous.head_sha == pushed

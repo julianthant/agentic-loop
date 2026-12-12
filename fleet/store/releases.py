@@ -1,4 +1,5 @@
 import json
+from contextlib import contextmanager
 
 RELEASES_SCHEMA = (
     "DROP TABLE IF EXISTS question_holds",
@@ -137,11 +138,11 @@ class Holds:
 
 
 class Releases(Holds):
-    def begin_release(self, issue, operation, reason, targets, claim):
+    def begin_release(self, issue, operation, reason, targets, claim, *, uncertain=()):
         with self._transaction(immediate=True):
             if self.release_operation(issue) is None and self.release_receipt(operation) is None:
                 owner = self.hold(issue)
-                holds = {"owner": None if owner is None else owner["op"],
+                holds = {"owner": None if owner is None else owner["op"], "uncertain": uncertain,
                          "operations": [row["id"] for row in self.hold_operations(issue)]}
                 self._connection.execute(
                     "INSERT INTO release_operations (id, issue, reason, targets, claim, holds, rule) "
@@ -149,6 +150,14 @@ class Releases(Holds):
                     (operation, issue, reason, json.dumps(targets), claim, json.dumps(holds), ADOPTED_VERDICT))
                 self._connection.execute("DELETE FROM tickets WHERE issue = ?", (issue,))
         return self.release_operation(issue)
+
+    def acknowledge_close(self, lease, log):
+        with self._transaction(immediate=True):
+            if self._session(lease.issue, lease.role) != lease.session:
+                return False
+            if lease.role == "coder" and (parked := self.parked_coder(lease.issue)) and parked.session == lease.session:
+                self.forget_parked_coder(parked)
+            return self.delete_lease(lease.issue, lease.role, session=lease.session, log=log)
 
     def release_operation(self, issue):
         return self._operation("issue = ? AND NOT finished", issue)
@@ -212,3 +221,17 @@ class Releases(Holds):
             "WHERE repository = ? AND issue = ? AND head_sha = ? AND state IN ('ci_green', 'reviewing')",
             ("fix" if fix else "push", stored.findings if fix else None, self._clock(), repo, issue, sha),
         ).rowcount == 1
+
+
+@contextmanager
+def release_fence(database, lease, reason):
+    from . import open_project
+
+    with open_project(database) as store:
+        admitted = store.fence_release(lease, reason)
+    try:
+        yield admitted
+    finally:
+        if admitted:
+            with open_project(database) as store:
+                store.unfence_release(lease)

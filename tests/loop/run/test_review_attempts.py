@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
-from fleet.orca import OrcaError
+from fleet.loop.run.custody import worker_request
+from fleet.orca import Orca, OrcaError
 from fleet.orca.adapter import retry_id
 from fleet.orca.worker_environment import write_environment
 from fleet.store import LeaseSession, custody, open_project, seats
@@ -261,3 +262,52 @@ class ReviewAttemptTest(ReviewCase):
         call.assert_any_call("terminal", "close", "--terminal", old["terminal"])
         self.assertEqual(old["state"], "stopped")
         self.assertNotIn(old["dispatchId"], {lease.session.dispatch for lease in self.leases()})
+
+    def test_moved_head_releases_a_lost_goal_first_reply_only_after_proven_absence(self):
+        self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
+        orca = self.orcas["mac"]
+        with self.lose_first_reply():
+            self.green()
+        attempt = self.attempt()
+        [old] = orca.workers
+        [original] = self.reviewers()
+        self.remote_head.return_value = new_head = "8" * 40
+        self.tracking.branch_heads["task/a"] = new_head
+        listing = {"hostScope": {"hostIds": ["host"]}, "terminals": [{"recordedPaneKey": "pane"}]}
+
+        def replay(**fields):
+            self.assertEqual(fields["operation"], original["operation"])
+            return adapter.start_worker(**fields)
+
+        def commands(*args, **options):
+            if args[:2] == ("account", "list"):
+                return {"codex": {"activeAccountId": original["account"]}}
+            if args[:2] == ("agent", "launch"):
+                return {"outcome": {"kind": "terminal", "handle": old["terminal"], "paneKey": "pane",
+                                    "executionHostId": "host"}, "prompt": {"outcome": "handed-to-terminal"}}
+            if args[:2] == ("terminal", "rename"):
+                raise OrcaError("stale rename", "terminal_handle_stale")
+            self.assertEqual(args[:2], ("terminal", "list"))
+            return listing
+
+        adapter = Orca()
+        with (patch.object(orca, "start_worker", side_effect=replay) as launches,
+              patch.object(adapter, "call", side_effect=commands),
+              patch("fleet.orca.adapter.require_codex_wrapper")):
+            self.clock.now += 61
+            self.check()
+            self.assertEqual(self.attempt(), attempt)
+            self.assertEqual(worker_request(self.accounts, attempt.request), original["request"])
+            listing["terminals"].clear()
+            self.clock.now += 61
+            self.check()
+            self.assertEqual(launches.call_count, 2)
+        self.assertIsNone(self.attempt())
+        self.assertNotEqual(worker_request(self.accounts, attempt.request), original["request"])
+        self.assertEqual(self.leases(), [])
+        with open_project(self.project.database) as store, store._transaction(immediate=True):
+            store._connection.execute("UPDATE tickets SET head_sha = ?, blocked = NULL, state = 'ci_green'", (new_head,))
+        self.clock.now += 61
+        self.check()
+        self.assertEqual(self.reviewer().commit, new_head)
+        self.assertNotEqual(self.reviewer().session.dispatch, old["dispatchId"])

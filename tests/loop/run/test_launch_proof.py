@@ -96,6 +96,7 @@ class LaunchProofTest(LaunchCase):
         self.assertEqual(self.accounts.reservations(seats.replacements), [])
         self.assertEqual(self.orca.workers[0]["state"], "ready")
 
+
 class PredecessorProofTest(LoopCase):
     def previous(self):
         self.loop.machine = MACHINE | {"goal_first": ["codex"]}

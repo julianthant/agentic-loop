@@ -53,7 +53,7 @@ class LaunchOwnershipTest(LaunchCase):
             publish_environment(*args, **kwargs)
             self.claim_elsewhere(old.terminal)
 
-        with patch.object(actions, "publish_environment", publish):
+        with patch.object(actions, "publish_environment", publish), patch("fleet.loop.run.restart.fence", return_value=False):
             restart(self.orca, self.orca, self.accounts, self.project, info, self.seat,
                     Action("restart", 1, "coder", 1, "normal"), self.owner, tracking=self.tracking,
                     run="run_fleet", machine=MACHINE)

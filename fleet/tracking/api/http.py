@@ -1,5 +1,6 @@
 import json
 import re
+from hashlib import sha256
 from shutil import copyfileobj
 from http.client import HTTPException
 from math import isfinite
@@ -64,7 +65,7 @@ def issue_number(raw, label="Issue number"):
     return int(raw)
 
 
-def make_server(address, tracking, *, token=None, host_names=(), page=None):
+def make_server(address, tracking, *, token=None, operator_digest=None, host_names=(), page=None):
     host, _ = address
     ip = ip_address(host)
     if ip.version != 4:
@@ -111,6 +112,13 @@ def make_server(address, tracking, *, token=None, host_names=(), page=None):
             if token and not compare_digest(self.headers.get("Authorization", "").encode(),
                                             f"Bearer {token}".encode()):
                 raise APIError(401, "API token required")
+
+        def authorize_operator(self):
+            values = self.headers.get_all("X-Fleet-Operator-Token", [])
+            supplied = values[0].encode() if len(values) == 1 else b""
+            if (not operator_digest or not supplied.strip() or compare_digest(supplied, (token or "").encode())
+                    or not compare_digest(sha256(supplied).hexdigest().encode(), operator_digest.encode())):
+                raise APIError(403, "A separate operator token is required")
 
         def send_json(self, body, status=200):
             payload = json.dumps(body, allow_nan=False).encode()
@@ -189,7 +197,11 @@ def make_server(address, tracking, *, token=None, host_names=(), page=None):
             if not repo:
                 raise APIError(400, "Expected repo")
             tracking.project(repo)
-            number = None if route == "custody" and raw_number is None else issue_number(raw_number)
+            if route == "custody" and raw_number is None:
+                self.authorize_operator()
+                number = None
+            else:
+                number = issue_number(raw_number)
             body = self.body()
             if route == "leases":
                 return self.send_json(write_lease(tracking, repo, number, body))

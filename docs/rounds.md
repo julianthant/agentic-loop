@@ -84,13 +84,13 @@ lease. A round parked for an operator decision keeps its existing reason.
 
 ## Resource custody
 
-A project names each resource that one coder may use at a time in `fleet.toml`:
+Name each exclusive resource in `fleet.toml` under a table such as `[custody.timing-window]` with `host = "mac"`
+and optionally `quiet_start = true`.
 
-```toml
-[custody.timing-window]
-host = "mac"
-quiet_start = true
-```
+Use a random token (for example, 32 random bytes in hex) distinct from `FLEET_API_TOKEN`. Set `FLEET_OPERATOR_TOKEN`
+only in the operator's private shell, never in a shared profile. Give `fleet serve` or `fleet install` only its lowercase
+SHA-256 hex digest as `FLEET_OPERATOR_TOKEN_SHA256` (hash the token text without a newline). Restart tracking after changes.
+Without this digest tracking refuses operator writes. Keep the usual API token and use an encrypted connection off host.
 
 From the project checkout or with `--project`, run `fleet custody take <resource> --operator --reason "Measure startup"`
 outside a worker session. Tracking grants custody without a lease or queues the operator in arrival order (exit 75).

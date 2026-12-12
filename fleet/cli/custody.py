@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fleet.cli.lease import _issue_number
 from fleet.cli.start import controls
-from fleet.cli.track import SESSION, TrackingError, api
+from fleet.cli.track import SESSION, TIMEOUT, TrackingError, api, call, tracking_request
 from fleet.config.project import load_project
 from fleet.store import custody, open_project
 
@@ -47,7 +47,12 @@ def run(args):
             body["owner"] = "operator"
             if args.action == "take":
                 body["reason"] = args.reason
-            result = api("custody", body, repo=repo)
+            token = os.environ.get("FLEET_OPERATOR_TOKEN", "")
+            if not token.isascii() or not token.isprintable() or not token.strip() or token != token.strip():
+                raise ValueError("Set FLEET_OPERATOR_TOKEN in the operator shell")
+            request = tracking_request("custody", body, repo=repo)
+            request.add_unredirected_header("X-Fleet-Operator-Token", token)
+            result = call("custody", request, json.load, TIMEOUT)
         else:
             if args.action == "take" and args.reason is not None:
                 raise ValueError("--reason requires --operator")

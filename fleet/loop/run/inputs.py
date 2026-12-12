@@ -99,6 +99,8 @@ class TrackingClient:
     def _send(self, method, route, query, body=None, *, timeout=TIMEOUT, retry_write=False):
         request = Request(f"{self.url}/api/{route}?{urlencode(query)}", method=method,
                           data=None if body is None else json.dumps(body).encode())
+        if route == "issues" and query.get("fresh"):
+            request.add_header("X-Fleet-Caller", "loop")
         if body is not None:
             request.add_header("Content-Type", "application/json")
         if self.token:

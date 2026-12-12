@@ -289,7 +289,8 @@ def make_server(address, tracking, *, token=None, host_names=(), page=None):
             if "fresh" in params:
                 if route != "issues" or params["fresh"] != "1" or raw_number is None:
                     raise APIError(400, "Expected fresh=1 with an issue number")
-                return self.send_json(tracking.issue(repo, issue_number(raw_number), fresh=True))
+                caller = "loop" if self.headers.get("X-Fleet-Caller") == "loop" else "fresh"
+                return self.send_json(tracking.issue(repo, issue_number(raw_number), fresh=True, caller=caller))
             if route == "custody":
                 return self.send_json(read_custody(tracking, repo))
             if route == "outcomes":

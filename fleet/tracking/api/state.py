@@ -13,6 +13,7 @@ from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.events import PAGE_LIMIT, ProjectEvents
 from fleet.store.seats import serve as serve_projects
+from fleet.tracking.poller import INTERVAL
 
 from .cards import Cards
 from .events import Events
@@ -128,7 +129,7 @@ class Tracking:
                 waiting[number] = {"questions": questions, "question_hold": number in held}
         return waiting
 
-    def issue(self, repo, number, *, comments=True, fresh=False):
+    def issue(self, repo, number, *, comments=True, fresh=False, caller="issues"):
         self.project(repo)
         sources, observation, pending = self.poller.issue_snapshot(repo, number)
         sample = sources["issues"]
@@ -136,20 +137,25 @@ class Tracking:
         details = (sources["issue_details"]["data"] or {}).get(number)
         tracked = row is not None
         flights = self.poller.issue_flights
-        if fresh or not tracked or details is None or pending or sample["stale"]:
+        use_poll = tracked and details is not None and not pending and not sample["stale"]
+        if fresh:
+            use_poll = use_poll and caller == "loop" and not sample["error"] and sample["age_seconds"] < INTERVAL
+        if not use_poll:
             def fetch():
                 issue = self.poller.issue(repo, number)
                 if issue is None:
                     return None
-                return (*issue, self.poller.comments(repo, number) if comments else None)
+                return (*issue, self.poller.comments(repo, number) if comments and not fresh else None)
 
-            sample = flights.read((repo, number, comments, observation, pending), fetch, fresh=fresh)
+            key = (repo, number, "fresh" if fresh else comments, observation, pending)
+            sample = flights.read(key, fetch, fresh=caller == "custody", bounded=fresh)
             if sample["data"] is None:
                 raise APIError(404, "Unknown issue")
             row, details, discussion = sample["data"]
-        elif comments:
+        if comments and (use_poll or fresh):
+            # A verdict may have been posted since the issue read began.
             discussion = flights.read(
-                (repo, number, "comments", observation), lambda: self.poller.comments(repo, number), fresh=False
+                (repo, number, "comments", observation), lambda: self.poller.comments(repo, number), fresh=fresh
             )["data"]
         leases = [lease for lease in self.leases(repo) if lease["issue"] == number]
         data = self.issue_row(repo, number, row, details, leases, sources["pulls"]["data"] or {},

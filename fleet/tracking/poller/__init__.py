@@ -54,17 +54,25 @@ class IssueFlights:
         self.clock = clock
         self.lock = Lock()
         self.pending = {}
+        self.recent = OrderedDict()
 
     def invalidate(self, repo, number):
         with self.lock:
-            for key in list(self.pending):
-                if key[:2] == (repo, number):
-                    del self.pending[key]
+            for reads in (self.pending, self.recent):
+                for key in list(reads):
+                    if key[:2] == (repo, number):
+                        del reads[key]
 
-    def read(self, key, fetch, *, fresh):
+    def read(self, key, fetch, *, fresh=False, bounded=False):
         if fresh:
             return Sample(fetch(), self.clock()).snapshot(self.clock())
         with self.lock:
+            started = self.clock()
+            if bounded and key in self.recent:
+                sample = self.recent[key]
+                if 0 <= started - sample.last_good_at < INTERVAL:
+                    return sample.snapshot(started)
+                del self.recent[key]
             flight = self.pending.get(key)
             owner = flight is None or flight.done()
             if owner:
@@ -72,11 +80,17 @@ class IssueFlights:
         if not owner:
             return flight.result().snapshot(self.clock())
         try:
-            sample = Sample(fetch(), self.clock())
+            sample = Sample(fetch(), started if bounded else self.clock())
         except BaseException as error:
             flight.set_exception(error)
             raise
         else:
+            if bounded and sample.data is not None:
+                with self.lock:
+                    if self.pending.get(key) is flight:
+                        self.recent[key] = sample
+                        if len(self.recent) > 128:
+                            self.recent.popitem(last=False)
             flight.set_result(sample)
             return sample.snapshot(self.clock())
         finally:

@@ -254,8 +254,8 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     if conclusion in RED or conclusion == "cancelled":
         pulls.draft(pull)
         pull = {**pull, "isDraft": True}
-        jobs = loop.tracking.jobs(repo, sample["id"])
-        if any(job.get("status") != "completed" for job in jobs):
+        jobs = metadata.attempt_jobs(loop.tracking, repo, sample)
+        if (not jobs and sample.get("run_attempt") != 1) or any(job.get("status") != "completed" for job in jobs):
             return
         if metadata.only_metadata_failed(jobs):
             _, checks = pulls.required_checks(pull)

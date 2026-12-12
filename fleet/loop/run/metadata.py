@@ -86,6 +86,12 @@ def edit_run(run, number, head, edited):
             and (edited is None or timestamp(run.get("created_at")) >= edited))
 
 
+def attempt_jobs(tracking, repo, run):
+    attempt = run.get("run_attempt")
+    return [job for job in tracking.jobs(repo, run["id"])
+            if job.get("run_id", run["id"]) == run["id"] and job.get("run_attempt", 1) == attempt]
+
+
 def gate(loop, state, pull, runs, checks, name):
     corrected = correction(state)
     edited = None if corrected else written_at(state.landing_write, pull)
@@ -96,7 +102,13 @@ def gate(loop, state, pull, runs, checks, name):
     for run in sorted(runs, key=lambda run: (timestamp(run.get("created_at")), run["id"]), reverse=True):
         if not edit_run(run, pull["number"], state.head_sha, edited):
             continue
-        if bucket := rows.get(run["id"]):
+        bucket = rows.get(run["id"])
+        if run.get("status") != "completed":
+            if bucket:
+                return ""
+            waiting = True
+            continue
+        if bucket and run.get("run_attempt") == 1:
             if bucket == "pass":
                 return None
             if bucket == "fail":
@@ -104,11 +116,10 @@ def gate(loop, state, pull, runs, checks, name):
             if bucket == "cancel":
                 return "PR metadata ended unsuccessfully on the landing head after the PR edit"
             return ""
-        if run.get("status") != "completed":
-            waiting = True
-            continue
-        jobs = loop.tracking.jobs(state.repository, run["id"])
+        jobs = attempt_jobs(loop.tracking, state.repository, run)
         matching = [job for job in jobs if job.get("name") == name]
+        if bucket and not matching:
+            return ""
         if matching:
             if any(job.get("status") != "completed" for job in matching):
                 return ""
@@ -173,7 +184,7 @@ def current_failure_details(loop, state, pulls, pull, runs, run):
     if (rounds.latest_run(fresh, state, workflow) or {}) != task:
         return None
     if task.get("conclusion") in RED | {"cancelled"}:
-        jobs = loop.tracking.jobs(repo, task["id"])
+        jobs = attempt_jobs(loop.tracking, repo, task)
         if any(job.get("status") != "completed" for job in jobs) or not only_metadata_failed(jobs):
             return None
     pending, checks = pulls.required_checks(pull)

@@ -16,6 +16,7 @@ class PendingFailureTest(LoopCase):
     def setUp(self):
         super().setUp()
         self.tracking.rows = []
+        self.api = Tracking({}, None, accounts_database=self.accounts.path)
         self.loop.log_actions = LoopLog(self.dir).actions
         self.pending = TicketRound(REPO, 7, "ci_failed", "1" * 40, "task/a", "/worktree", 3,
                                    "normal", self.clock.now, "mac", "dispatch", "terminal", None, None)
@@ -24,6 +25,19 @@ class PendingFailureTest(LoopCase):
         rounds.watch_pending(self.loop, self.project, states)
         self.jobs.wait(5)
         self.check()
+
+    def check_again(self):
+        # The store only replaces a loop result with a strictly newer check.
+        self.clock.now += 0.25
+        self.check()
+
+    def loop_response(self):
+        response = self.api.read("loop", None, None)
+        self.assertEqual(response["result"]["checked_at"], self.clock.now)
+        return response
+
+    def pending_actions(self):
+        return [item for item in self.loop_response()["result"]["actions"] if item["issue"] == 7]
 
     def test_distinct_failures_survive_retries_and_recovery_before_first_check(self):
         errors = [TrackingError("tracking GET issues: timed out"), ValueError("private diagnostic"), {}]
@@ -62,12 +76,11 @@ class PendingFailureTest(LoopCase):
     def test_private_landing_output_is_absent_from_loop_api_and_log(self):
         push = replace(self.pending, state="push")
         error = GitHubError("git fetch failed: private diagnostic\n/private/worktree")
-        api = Tracking({}, None, accounts_database=self.accounts.path)
         with patch.object(rounds, "plan", return_value=([push], [], [])), \
                 patch.object(landing, "advance", side_effect=error):
             self.check()
-            self.check()
-        response = api.read("loop", None, None)
+            self.check_again()
+        response = self.loop_response()
         [action] = [item for item in response["result"]["actions"] if item["issue"] == 7]
         self.assertIn("GitHubError: git fetch failed", action["state"])
         self.assertIn("retry_at", action)
@@ -80,7 +93,6 @@ class PendingFailureTest(LoopCase):
     def test_loop_api_drops_removed_round_and_replaced_landing_head_but_logs_both_failures(self):
         push = replace(self.pending, state="push", issue=8)
         replacement = replace(push, head_sha="2" * 40)
-        api = Tracking({}, None, accounts_database=self.accounts.path)
         error = TrackingError("tracking GET issues: timed out")
         with patch.object(self.tracking, "issue", side_effect=error), \
                 patch.object(landing, "advance", side_effect=[error, None, None]) as advance:
@@ -88,8 +100,8 @@ class PendingFailureTest(LoopCase):
             self.jobs.wait(5)
             with patch.object(rounds, "plan", return_value=([replacement], [], [])):
                 for _ in range(2):
-                    self.check()
-                    actions = api.read("loop", None, None)["result"]["actions"]
+                    self.check_again()
+                    actions = self.loop_response()["result"]["actions"]
                     self.assertFalse([item for item in actions if item["issue"] in (7, 8)])
             self.assertEqual(advance.call_args_list[1].args[-1], replacement)
         lines = [line for path in (self.dir / "loop-logs").glob("*.log") for line in path.read_text().splitlines()]
@@ -97,52 +109,45 @@ class PendingFailureTest(LoopCase):
             self.assertEqual(sum(job in line and "TrackingError" in line for line in lines), 1)
 
     def test_issue_list_outage_keeps_retry_until_a_successful_check_removes_the_round(self):
-        api = Tracking({}, None, accounts_database=self.accounts.path)
-
-        def actions():
-            return [item for item in api.read("loop", None, None)["result"]["actions"] if item["issue"] == 7]
-
         with patch.object(rounds, "plan", return_value=([self.pending], [], [])), \
                 patch.object(self.tracking, "issue", side_effect=TrackingError("tracking GET issues: timed out")):
+            started = self.clock.now
             self.check()
-            self.check()
-        [waiting] = actions()
+            self.check_again()
+        [waiting] = self.pending_actions()
         self.assertIn("retry_at", waiting)
-        self.clock.now += 59
+        self.clock.now = started + 59
         with patch.object(self.tracking, "issues", side_effect=TrackingError("issue list unavailable")):
             self.check()
-            self.assertEqual(actions(), [waiting])
-        self.check()
-        self.assertEqual(actions(), [])
+            self.assertEqual(self.pending_actions(), [waiting])
+        self.check_again()
+        self.assertLess(self.clock.now, started + 60)
+        self.assertEqual(self.pending_actions(), [])
 
     def test_loop_api_shows_backoff_until_each_retry_and_clears_after_recovery(self):
         timer = Clock(100)
         self.jobs = self.loop.jobs = Jobs(clock=timer, wall_clock=self.clock)
         self.addCleanup(self.jobs.wait, 5)
-        api = Tracking({}, None, accounts_database=self.accounts.path)
-
-        def actions():
-            return [item for item in api.read("loop", None, None)["result"]["actions"] if item["issue"] == 7]
 
         error = TrackingError("tracking has no fresh runs")
         with patch.object(self.tracking, "issue", side_effect=[error] * 6 + [{}]) as read, \
                 patch.object(rounds, "plan", return_value=([self.pending], [], [])):
             for attempt, delay in enumerate((60, 120, 240, 480, 900, 900), 1):
                 self.check()
-                self.check()
                 deadline = self.clock.now + delay
-                [failure] = actions()
+                self.check_again()
+                [failure] = self.pending_actions()
                 self.assertEqual(failure["retry_at"], deadline)
                 self.assertIn("TrackingError: tracking has no fresh runs", failure["state"])
                 timer.now += delay - 1
-                self.clock.now += delay - 1
+                self.clock.now = deadline - 1
                 self.check()
                 self.assertEqual(read.call_count, attempt)
-                [waiting] = actions()
+                [waiting] = self.pending_actions()
                 self.assertEqual(waiting["retry_at"], deadline)
                 self.assertIn("TrackingError: tracking has no fresh runs", waiting["state"])
                 timer.now += 1
                 self.clock.now += 1
             self.check()
             self.assertEqual(read.call_count, 7)
-            self.assertEqual(actions(), [])
+            self.assertEqual(self.pending_actions(), [])

@@ -20,13 +20,13 @@ def stop_blocked_worker(loop, project, lease):
     if not current.exited:
         session = current.session
         if not stop_confirmed(loop.orcas[session.host], loop.accounts, session.dispatch, session.terminal,
-                              owner=(project.database, lease.issue, lease.role), report_refusal=True):
+                              owner=(project.database, lease.issue, lease.role)):
             return "failed: startup-prompt worker exit could not be confirmed"
         confirm_exit(project.database, session.dispatch, loop.clock(), terminal=session.terminal, host=session.host)
     return None
 
 
-def release(orca, project, lease, *, accounts=None, check_store=None, log="released", wake=True):
+def release(orca, project, lease, *, accounts=None, check_store=None, log="released"):
     if lease.role == "reviewer":
         return stop_lease(orca, project.database, lease, log=log, accounts=check_store)
     number = lease.issue
@@ -42,7 +42,7 @@ def release(orca, project, lease, *, accounts=None, check_store=None, log="relea
         return False
     release_advisor(orca, project.database, number, None, mark=None, delete=None, accounts=check_store)
     released = stop_lease(orca, project.database, lease, log=log, accounts=check_store)
-    if released and wake and check_store is not None:
+    if released and check_store is not None:
         check_store.request_check("loop", follow_up=True)
     return released
 

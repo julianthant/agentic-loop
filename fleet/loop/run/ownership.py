@@ -262,10 +262,11 @@ def action_guard(accounts, key, dispatch, terminal, host, owner, database, actio
         yield
         return
     accounts = accounts or local_store()
-    target, admitted = None, False
+    target, admitted, store_present = None, False, False
     try:
         databases = set()
-        if Path(accounts.path).is_file():
+        store_present = Path(accounts.path).is_file()
+        if store_present:
             databases.update(accounts.reservations(seats.served))
             target = accounts.reservations(seats.action_target, dispatch, terminal, key)
         if target:
@@ -299,7 +300,7 @@ def action_guard(accounts, key, dispatch, terminal, host, owner, database, actio
                         raise OrcaError("worker identity has a competing claim")
                     locks.enter_context(cleanup_lock(path, dispatch, host, terminal))
             intent = None
-            if action not in ("launch", "agent", "transport"):
+            if store_present and action not in ("launch", "agent", "transport"):
                 current = accounts.reservations(seats.action_target, dispatch, terminal, key)
                 if current and current["uncertain"]:
                     raise OrcaError("worker action awaits operator release")
@@ -317,14 +318,20 @@ def action_guard(accounts, key, dispatch, terminal, host, owner, database, actio
                 elif intent and error.code == "handle_mismatch":
                     accounts.reservations(seats.finish_close, intent, str(error))
                 raise
+            except (StoreError, AccountsStoreError, OSError):
+                raise
+            except Exception:
+                if intent:
+                    accounts.reservations(seats.finish_close, intent)
+                raise
             if intent:
                 accounts.reservations(seats.finish_close, intent)
     except OrcaError as error:
-        if not admitted and not (target and target["uncertain"]):
+        if store_present and not admitted and not (target and target["uncertain"]):
             hold_action(accounts, target, owner, dispatch, terminal, str(error))
         raise
     except (StoreError, AccountsStoreError, OSError) as error:
-        if not admitted:
+        if store_present and not admitted:
             hold_action(accounts, target, owner, dispatch, terminal, seats.BLOCKED_SCAN)
         raise OrcaError(seats.BLOCKED_SCAN) from error
 

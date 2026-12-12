@@ -153,3 +153,33 @@ class MetadataRaceTest(CorrectionCase):
 
         self.change_during_logs(rerun)
         self.assert_waiting("landing", rounds=0)
+
+    def metadata_rerun(self, conclusion):
+        self.approve()
+        head = self.remote_sha()
+        task = landing(head, number=101)
+        rerun = landing(head, path=".github/workflows/pr.yml", run_attempt=2, status="queued", conclusion=None)
+        self.required = [check()]
+        old = {"id": 7, "name": "PR metadata", "run_id": 102, "run_attempt": 1,
+               "status": "completed", "conclusion": "failure"}
+        jobs = [old]
+        self.tracking.jobs = lambda repo, run_id: jobs if run_id == 102 else []
+        self.runs(task, rerun)
+        self.assert_waiting("landing", rounds=0)
+        self.runs(task, rerun | {"status": "completed", "conclusion": conclusion})
+        self.assert_waiting("landing", rounds=0)
+        self.assertEqual((self.coders(), self.reports), ([], []))
+        jobs.append(old | {"id": 8, "run_attempt": 2, "conclusion": conclusion})
+        return head
+
+    def test_completed_metadata_rerun_pass_clears_the_old_red_row(self):
+        head = self.metadata_rerun("success")
+        self.check()
+        self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])
+        self.assertEqual((self.ticket().ci_rounds, self.coders()), (0, []))
+
+    def test_only_the_completed_metadata_rerun_failure_spends_a_retry(self):
+        self.metadata_rerun("failure")
+        self.required = [check(bucket="pass")]
+        self.polls(5)
+        self.assertEqual((self.ticket().ci_rounds, len(self.coders()), self.merges()), (1, 1, []))

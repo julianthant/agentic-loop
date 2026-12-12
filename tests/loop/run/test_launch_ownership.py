@@ -272,7 +272,18 @@ class LaunchOwnershipTest(LoopCase):
     def test_restart_transfer_loses_lease_and_initial_stop_is_unconfirmed(self):
         _, info = read_ticket(self.tracking.rows[0], MACHINE["tiers"])
         transfer = ProjectStore.restart_session
-        receipts = []
+        receipts, attempts = [], []
+        second = self.dir / "second.sqlite3"
+        with open_project(second):
+            self.accounts.reservations(seats.serve, [self.db, second])
+        stop = self.orca.stop_worker
+
+        def intercept(dispatch, **kwargs):
+            if receipts and dispatch == receipts[0].dispatch:
+                with self.assertRaisesRegex(StoreError, "cleanup in progress"), open_project(second) as other:
+                    other.open_lease(2, "coder", repository=REPO, stage="Coding", session=receipts[0])
+                attempts.append(dispatch)
+            return stop(dispatch, **kwargs)
 
         def reclaim(store, lease, session, **kwargs):
             self.revoke(lease.session, reclaim=True)
@@ -281,17 +292,15 @@ class LaunchOwnershipTest(LoopCase):
             self.orca.fail_next("stop_worker", code="runtime_timeout")
             return transfer(store, lease, session, **kwargs)
 
-        with (patch.object(ProjectStore, "restart_session", reclaim),
+        with (patch.object(ProjectStore, "restart_session", reclaim), patch.object(self.orca, "stop_worker", intercept),
               self.assertRaisesRegex(RuntimeError, "lease changed before the restart")):
             restart(self.orca, self.orca, self.accounts, self.project, info, self.seat,
                     Action("restart", 1, "coder", 1, "normal"), self.owner, tracking=self.tracking,
                     run="run_fleet", machine=MACHINE)
         [session] = receipts
-        self.assertIsNotNone(self.accounts.read_worker_environment(session.terminal))
-        self.orca.harness[session.dispatch] = LIVE
-        reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+        self.assertEqual(attempts, [session.dispatch])
         self.assertEqual(self.orca.workers[0]["state"], "ready")
-        self.assertIsNone(self.accounts.read_worker_environment(session.terminal))
+        self.assertIsNotNone(self.accounts.read_worker_environment(session.terminal))
         self.check()
         self.assertEqual(self.orca.workers[0]["state"], "stopped")
         self.assertIsNone(self.accounts.read_worker_environment(session.terminal))

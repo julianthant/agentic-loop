@@ -191,6 +191,7 @@ class GuardedCloseTest(LaunchCase):
 
         session = self.launch()
         close = self.orca.close_terminal
+        before = self.accounts.reservations(seats.action_target, session.dispatch, session.terminal)
 
         def attempt():
             guarded_close(self.orca, session.terminal, dispatch=session.dispatch, accounts=self.accounts)
@@ -206,7 +207,9 @@ class GuardedCloseTest(LaunchCase):
                 attempt()
             self.accounts.reservations(seats.blocked_scan, False)
             self.assertIn("unconfirmed", self.reported()["reason"])
-            with self.assertRaisesRegex(OrcaError, "operator release"):
+            held = self.accounts.reservations(seats.action_target, session.dispatch, session.terminal)
+            with (patch.object(seats, "action_target", side_effect=[before, held]),
+                  self.assertRaisesRegex(OrcaError, "operator release")):
                 attempt()
             sent.assert_called_once_with(session.terminal)
 

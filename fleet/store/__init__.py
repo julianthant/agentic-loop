@@ -20,6 +20,7 @@ from .authors import (
     write_head_author as write_head_author,
 )
 from .custody import CUSTODY_SCHEMA, migrate_custody
+from .database import connect
 from .decisions import Decision as Decision, DecisionsStore as DecisionsStore
 from .diagnoses import DIAGNOSES_SCHEMA
 from .events import LEASE_SCHEMA as EVENT_LEASE_SCHEMA, SCHEMA as EVENTS_SCHEMA
@@ -177,7 +178,7 @@ def served_seats(databases, configured):
 @contextmanager
 def open_project(path, *, clock=time, accounts=None):
     try:
-        with closing(sqlite3.connect(path)) as connection:
+        with closing(connect(path)) as connection:
             connection.row_factory = sqlite3.Row
             store = ProjectStore(connection, clock, accounts=accounts)
             with connection:

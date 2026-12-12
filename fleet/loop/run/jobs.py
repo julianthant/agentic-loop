@@ -38,11 +38,8 @@ class Jobs:
         with self._lock:
             results, self._results = self._results, []
             for job in self._jobs.values():
-                if action := job.get("backoff"):
-                    if job.pop("new_error", False):
-                        results.append({**action, "state": f"failed: {job['error']}"})
-                    elif self._clock() < job["retry_at"]:
-                        results.append(action)
+                if job.get("backoff") and not job.pop("new_error", False) and self._clock() < job["retry_at"]:
+                    results.append(job["backoff"])
             return results
 
     def state(self, key):
@@ -89,10 +86,12 @@ class Jobs:
                     job["running"] = False
                     if backoff is not None:
                         reported = job.setdefault("reported", set())
-                        job["new_error"] = reason not in reported
-                        reported.add(reason)
                         job["backoff"] = {**backoff, "error_class": error_class, "state": f"waiting: {reason}",
                                           "retry_at": self._wall_clock() + delay}
+                        if reason not in reported:
+                            reported.add(reason)
+                            job["new_error"] = True
+                            self._results.append({**job["backoff"], "state": f"failed: {reason}"})
                     elif report is not None:
                         self._results.append({**report, "state": f"failed: {reason}"})
                 return

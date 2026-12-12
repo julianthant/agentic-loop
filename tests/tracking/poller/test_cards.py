@@ -32,9 +32,14 @@ class CardScanTest(unittest.TestCase):
         ], '"steady"')
         self.poller = Poller([PROJECT], self.github, clock=self.clock)
         self.card = None
+        self.updated = "initial"
         graphql = self.github.graphql
 
         def graph(query, variables):
+            if "updatedAt" in query:
+                self.assertEqual(variables, {"owner": "sample", "board": 2})
+                return Response(200, {}, {"data": {"rateLimit": {"cost": 1},
+                                                   "owner": {"projectV2": {"updatedAt": self.updated}}}})
             reply = graphql(query, variables)
             for node in reply.data["data"]["nodes"]:
                 node["projectItems"]["nodes"] = [self.card] if self.card else []
@@ -47,7 +52,7 @@ class CardScanTest(unittest.TestCase):
         self.poller.poll()
         return self.poller.snapshot(REPOSITORY)["issue_details"]["data"][1]["cards"]
 
-    def test_unchanged_scan_uses_conditional_pages_without_spending_graphql_points(self):
+    def test_unchanged_board_skips_pages_until_reconciliation(self):
         self.card = CARD
         self.github.serve(ITEMS, [item(1, "2026-12-05T10:00:00Z")], '"baseline"')
         self.assertEqual(self.scan(), [CARD])
@@ -56,11 +61,26 @@ class CardScanTest(unittest.TestCase):
         self.assertEqual(self.scan(), [CARD])
         self.assertEqual(
             [call for call in self.github.rest_calls[initial_rest_calls:] if "/projectsV2/" in call[0]],
-            [(ITEMS, '"baseline"')],
+            [],
         )
         status = self.poller.status()
-        self.assertEqual(status["graphql"]["points_last_hour_by_source"], {"issue_details": 2})
+        self.assertEqual(status["graphql"]["points_last_hour_by_source"], {"issue_details": 2, "card_probe": 2})
         self.assertEqual(status["rest"]["points_last_hour_by_source"]["card_scan"], 2)
+
+        self.clock.now += 3600
+        self.assertEqual(self.scan(), [CARD])
+        self.assertIn((ITEMS, '"baseline"'), self.github.rest_calls)
+        self.assertEqual(self.poller.status()["rest"]["points_last_hour_by_source"].get("card_scan", 0), 0)
+
+    def test_failed_scan_retries_the_same_board_timestamp(self):
+        self.github.serve(ITEMS, [], '"baseline"')
+        self.assertEqual(self.scan(), [])
+        self.updated = "changed"
+        self.card = CARD
+        self.github.replies[ITEMS] = lambda _: Response(503, {}, None)
+        self.assertEqual(self.scan(), [])
+        self.github.serve(ITEMS, [item(1, "new")], '"new"')
+        self.assertEqual(self.scan(), [CARD])
 
     def test_added_edited_and_removed_cards_refresh_in_one_scan_with_unchanged_issue(self):
         self.github.serve(ITEMS, [], '"baseline"')
@@ -68,14 +88,17 @@ class CardScanTest(unittest.TestCase):
 
         self.card = CARD
         self.github.serve(ITEMS, [item(1, "2026-12-05T10:00:00Z")], '"added"')
+        self.updated = "added"
         self.assertEqual(self.scan(), [CARD])
 
         self.card = CARD | {"step": {"text": "New step"}}
         self.github.serve(ITEMS, [item(1, "2026-12-05T10:00:30Z")], '"edited"')
+        self.updated = "edited"
         self.assertEqual(self.scan(), [self.card])
 
         self.card = None
         self.github.serve(ITEMS, [], '"removed"')
+        self.updated = "removed"
         self.assertEqual(self.scan(), [])
 
     def test_unchanged_first_page_keeps_the_cursor_for_a_changed_second_page(self):
@@ -89,5 +112,6 @@ class CardScanTest(unittest.TestCase):
 
         self.card = CARD
         self.github.serve(next_page, [item(1, "2026-12-05T10:01:00Z")], '"changed page"')
+        self.updated = "changed page"
         self.assertEqual(self.scan(), [CARD])
         self.assertIn((next_page, '"empty page"'), self.github.rest_calls)

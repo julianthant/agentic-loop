@@ -152,7 +152,8 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
     loop._in_flight[key] = held
     if round_state:
         if action.kind == "review":
-            return loop._submit(key, partial(reviews.start, loop, project, info, seat, action, round_state, dead))
+            work = partial(reviews.start, loop, project, info, seat, action, round_state, dead)
+            return "starting" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key)
         work = partial(defer_for_custody, partial(rounds.start, loop, project, seat, action, round_state, parked))
         if parked is not None:
             return receipt("started" if loop.jobs.submit(key, work, report=record, retry=True) else loop.jobs.state(key))

@@ -11,7 +11,7 @@ from fleet.orca.advisor import mail_message, service_environment
 from fleet.orca.codex_wrapper import require_codex_wrapper
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
 from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_settled, worker_start_receipt
-from fleet.orca.launch import launch_agent, launched
+from fleet.orca.launch import check_stale_pane, launch_agent, launched
 from fleet.orca.profile import claude_account
 from fleet.orca.prune import checkout_path, prepared_checkout, ticket_worktree
 
@@ -202,6 +202,8 @@ class Orca:
         target = self.environment if self.environment not in (None, "local") else None
         lock_name = f"account-launch-{retry_id(target)}" if target else "account-launch"
         def start(path, prompt):
+            nonlocal worktree
+            worktree = path
             if goal_first:
                 return launch_agent(self, path, agent, model, effort, prompt, request, operation,
                                     host=launch_host, note_host=note_host)
@@ -212,7 +214,11 @@ class Orca:
             return worker_start_receipt(self, agent, command, before_retry=before_retry)
         started = self._start_on_account(lock_name, agent, account, reselect, before_start,
                                          lambda prepared: start(*(prepared or (worktree, brief))))
-        self.rename_tab(started["terminal"], title)
+        try:
+            self.rename_tab(started["terminal"], title)
+        except OrcaError as error:
+            check_stale_pane(self, worktree, started, error)
+            raise
         return started
 
     def _start_on_account(self, lock_name, agent, account, reselect, before_start, start):

@@ -14,7 +14,7 @@ from fleet.loop.run.custody import (exited, note_brief, note_worker_refusal, qui
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
-from fleet.orca.launch import launched
+from fleet.orca.launch import launched, terminal_gone, verify_terminal
 from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseSession, open_project, seats
 from fleet.store.tickets import PUBLISHING
@@ -121,7 +121,7 @@ def start_review(loop, project, seat, state, dead, occupant, *, recovering=False
         raise
     finally:
         release(project, issue, request)
-    bind_review(loop, project, state, session, dead, request, run, recovering=recovering)
+    return bind_review(loop, project, state, session, dead, request, run, recovering=recovering)
 
 
 def bind_review(loop, project, state, session, dead, request, run, *, recovering):
@@ -141,8 +141,8 @@ def bind_review(loop, project, state, session, dead, request, run, *, recovering
                                         managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES)))
     if owned:
         publish_loop_reviewer(loop, project, state, session, run)
-    else:
-        stop_start(loop, project, orca, issue, request, session.dispatch, session.terminal)
+        return "started"
+    stop_start(loop, project, orca, issue, request, session.dispatch, session.terminal)
 
 
 def publish_reviewer(orca, accounts, session, environment, run):
@@ -245,6 +245,12 @@ def reconcile_attempt(loop, project, issue, occupant):
         kind, recovered = read_record(orca, issued, saved)
         if kind != "accepted":
             return
+        try:
+            verify_terminal(orca, state and state.worktree, recovered)
+        except OrcaError as error:
+            if not terminal_gone(error):
+                raise
+            recovered = {}
     else:
         recovered = recover_start(orca, issued, saved, state and state.worktree, f"#{issue} reviewer")
     if recovered is None:

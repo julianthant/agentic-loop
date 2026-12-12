@@ -22,7 +22,7 @@ from fleet.loop.run.harness import MANAGED_LEASE_ROUTES, account_key, switch_rea
 from fleet.loop.run.inputs import fresh_coder_info
 from fleet.loop.run.questions import cancel_replacement
 from fleet.orca.adapter import OrcaError
-from fleet.orca.launch import launch_operation, launched
+from fleet.orca.launch import launch_operation, launched, terminal_gone, verify_terminal
 from fleet.orca.worker_environment import lease_environment, publish_environment
 from fleet.store import LeaseExists, LeaseSession, StoreError, open_project, read_seat_occupancy, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED
@@ -85,8 +85,7 @@ def read_claim(agent):
 
 
 def claimed_seat(agent, accounts, tier, limits):
-    claim = read_claim(agent)
-    if claim is None:
+    if (claim := read_claim(agent)) is None:
         return None
     token, host, route, tag = claim
     for account in accounts:
@@ -168,8 +167,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
 
     issued = worker_request(accounts, request)
     key = worker_start_key(issued)
-    saved = accounts.check_state(key)["result"]
-    if saved:
+    if saved := accounts.check_state(key)["result"]:
         if (saved["run"], saved["host"]) != (run, seat.host):
             raise OrcaError("this worker request belongs to a different Run or host")
         seat = Seat(saved["host"], saved["account"], saved["route"], saved["tier"],
@@ -199,7 +197,7 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
               **({"receipt": seat.receipt} if seat.receipt else {})}
 
     admit_issue = partial(admit_coder_issue, before_reserve, orca, accounts, request, issued)
-    reserved_here, fresh, base = False, False, None
+    reserved_here, fresh, base = False, None, None
 
     def reserve():
         nonlocal reserved_here, fresh, base, worktree
@@ -259,15 +257,19 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
             before_retry=(lambda retry: admit_issue(safe_to_retire=fresh, retry=retry))
             if before_reserve is not None and prepare is not None else None,
         )
+        if not fresh or attempt or (occupant and occupant[2] == "reviewer"):
+            verify_terminal(orca, worktree, started)
     except OrcaError as error:
         error.fleet_issued = issued
-        if restart and error.code == "request_mismatch":
+        gone = fresh is not None and terminal_gone(error)
+        collision = restart and error.code == "request_mismatch"
+        if collision:
             error.refused = retire_restart_collision(orca, accounts, request, issued, fresh=fresh)
-            if error.refused and not attempt:
-                return None, seat, None
-        elif error.refused:
+        elif gone or error.refused:
             error.refused = note_worker_refusal(accounts, request, issued, unissued=not reserved_here)
         if error.refused:
+            if not attempt and (gone or collision):
+                return None, seat, None
             cancel_replacement(occupant and occupant[0], request, machine["accounts"])
         if (found := not isinstance(error, AccountHeld) and launch_evidence(error)) and found[0] == "sign-in":
             accounts.record_sign_in_hold(account_key(seat), at=found[1], until=time() + SIGN_IN_COOLDOWN)

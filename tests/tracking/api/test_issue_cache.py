@@ -318,6 +318,21 @@ class IssueCacheTest(TestCase):
 
 
 class OverlappingReadsTest(TestCase):
+    def test_completed_flight_is_not_shared_while_its_owner_returns(self):
+        flights = IssueFlights(lambda: 100)
+        key = ("repo", 9)
+        observed = []
+
+        class Completed(Future):
+            def set_result(self, result):
+                super().set_result(result)
+                if result.data == "first":
+                    observed.append(flights.read(key, lambda: "next", fresh=False)["data"])
+
+        with patch("fleet.tracking.poller.Future", Completed):
+            self.assertEqual(flights.read(key, lambda: "first", fresh=False)["data"], "first")
+        self.assertEqual(observed, ["next"])
+
     def test_a_failed_forced_read_cannot_displace_an_inflight_success(self):
         for key, first_forced in [(("repo", 9), False), (("repo", 9, "comments"), True)]:
             with self.subTest(key=key):

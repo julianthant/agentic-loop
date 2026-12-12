@@ -3,10 +3,10 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from time import time
 
-from fleet.loop.run.custody import gone, replacement_lock, stop_confirmed, worker_request, worker_start_key
+from fleet.loop.run.custody import exited, gone, observed_exit, replacement_lock, worker_request, worker_start_key
 from fleet.loop.run.start_receipts import read_record
 from fleet.orca import OrcaError
-from fleet.orca.launch import accepted_launch
+from fleet.orca.launch import accepted_launch, launched
 from fleet.orca.worker_environment import withdraw_environment
 from fleet.store import StoreError, displaced_workers, open_project, seats
 from fleet.store.accounts import AccountsStoreError
@@ -24,19 +24,18 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
         dispatch, host = worker["dispatch"], worker["host"]
         pending.pop(dispatch, None)
         moved.pop(dispatch, None)
-        if dispatch in held or host in down or host not in orcas:
+        if dispatch in held or worker["uncertain"]:
             continue
         try:
             database, issue, role = json.loads(worker["slot"])
             if database not in databases or not Path(database).is_file():
                 continue
             with replacement_lock(database, issue, role, blocking=False):
-                if dispatch is None:
-                    worker = resolve_receipt(orcas[host], accounts, worker)
-                    if not worker or worker["dispatch"] in held:
-                        continue
-                if retire_orphan(orcas[host], accounts, configured, database, worker):
-                    settled.append(worker["dispatch"])
+                if host in down or host not in orcas:
+                    accounts.reservations(seats.flag_replacement, worker["request"], "launch host unavailable")
+                    continue
+                if retired := retire_orphan(orcas[host], accounts, configured, worker["request"]):
+                    settled.append(retired)
         except (OSError, StoreError, AccountsStoreError, OrcaError, ValueError):
             continue
     pending = {dispatch: known for dispatch, known in pending.items() if dispatch not in held} | {
@@ -51,8 +50,6 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
 
 def resolve_receipt(orca, accounts, worker):
     key = worker["request"]
-    if known := accounts.reservations(seats.replacement_worker, key):
-        return worker | known
     issued = worker_request(accounts, worker["replacement"])
     saved = accounts.check_state(key)["result"]
     if worker_start_key(issued) != key or not saved or saved.get("prepare_base"):
@@ -72,26 +69,75 @@ def resolve_receipt(orca, accounts, worker):
     return worker | accounts.reservations(seats.replacement_worker, key)
 
 
-def retire_orphan(orca, accounts, configured, database, worker):
-    dispatch, terminal, host = worker["dispatch"], worker["terminal"], worker["host"]
+def observe(orca, worker):
+    dispatch, terminal = worker["dispatch"], worker["terminal"]
+    if not terminal:
+        return "missing terminal handle"
+    if launched(dispatch):
+        host, pane, worktree = worker["execution_host"], worker["pane"], worker["worktree"]
+        if not host:
+            return "agent launch receipt lacks an execution host"
+        if not pane or not worktree:
+            return "incomplete terminal handle evidence"
+        listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
+        matches = [(row.get("handle"), row.get("recordedPaneKey"), row.get("executionHostId"))
+                   for row in listing.get("terminals") or []
+                   if row.get("handle") == terminal or row.get("recordedPaneKey") == pane]
+        if listing.get("truncated") or matches != [(terminal, pane, host)]:
+            return "stale or ambiguous terminal handle"
+        return "live"
+    info = orca.worker_state(dispatch, terminal=terminal)
+    resource, current = info.get("terminalResource") or {}, info.get("worker") or {}
+    handles = {resource.get("terminalHandle"), current.get("agentTerminalHandle")} - {None}
+    if handles != {terminal} or current.get("dispatchId", dispatch) != dispatch:
+        return "stale or ambiguous worker handle"
+    return "exited" if observed_exit(info) else "live"
+
+
+def retire_orphan(orca, accounts, configured, key):
+    worker = next(iter(accounts.reservations(seats.replacements, key)), None)
+    if not worker or worker["uncertain"]:
+        return
+    database, _, _ = json.loads(worker["slot"])
     request = worker["replacement"]
-    if worker_start_key(worker_request(accounts, request)) != worker["request"]:
+    if worker_start_key(worker_request(accounts, request)) != key:
         request = None
     with open_project(database, accounts=configured) as store:
-        if launch_owned(store, dispatch, request, host, terminal):
-            return False
-    already_exited = worker["exited_at"] is not None
-    absent = already_exited or gone(orca, dispatch, accounts.reservations(seats.custody, dispatch))
+        if launch_owned(store, worker["dispatch"], request, worker["host"], worker["terminal"]):
+            return
+    if not worker["dispatch"]:
+        worker = resolve_receipt(orca, accounts, worker)
+        if not worker:
+            accounts.reservations(seats.flag_replacement, key, "unresolved launch dispatch")
+            return
+    dispatch, terminal, host = worker["dispatch"], worker["terminal"], worker["host"]
+    try:
+        status = "exited" if worker["exited_at"] is not None else observe(orca, worker)
+    except (OSError, OrcaError, AttributeError, TypeError):
+        status = "cannot verify current terminal handle"
     with cleanup_admission(accounts, configured, database, request, dispatch, host, terminal) as allowed:
         if not allowed:
-            return False
-        if absent and not already_exited:
-            accounts.reservations(seats.record_exit, dispatch, time())
-        confirmed = absent or stop_confirmed(orca, accounts, dispatch, terminal)
+            return
+        if status == "live":
+            if not accounts.reservations(seats.flag_replacement, key, "worker close unconfirmed"):
+                return
+            try:
+                if launched(dispatch):
+                    orca.call("terminal", "close", "--terminal", terminal)
+                else:
+                    orca.stop_worker(dispatch)
+                    if not exited(orca, dispatch, terminal):
+                        return
+            except (OSError, OrcaError):
+                return
+        elif status != "exited":
+            accounts.reservations(seats.flag_replacement, key, status)
+            return
+        accounts.reservations(seats.confirm_replacement, key, dispatch, time())
         withdraw_environment(orca, accounts, terminal, dispatch, remote=host != configured.get("local_host", "local"))
-        if confirmed:
-            accounts.reservations(seats.finish_replacement, worker["request"], dispatch)
-        return confirmed and not already_exited
+        accounts.reservations(seats.finish_replacement, key, dispatch)
+        if worker["exited_at"] is None:
+            return dispatch
 
 
 @contextmanager

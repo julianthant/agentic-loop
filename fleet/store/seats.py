@@ -54,7 +54,7 @@ def create(connection):
     connection.execute("CREATE TABLE IF NOT EXISTS served_projects (database TEXT PRIMARY KEY)")
     connection.execute("CREATE TABLE IF NOT EXISTS exited_dispatches (dispatch TEXT PRIMARY KEY, exited_at REAL NOT NULL)")
     columns = {row[1] for row in connection.execute("PRAGMA table_info(seat_reservations)")}
-    for column in (*CUSTODY, "replacement"):
+    for column in (*CUSTODY, "replacement", "uncertain"):
         if column not in columns:
             connection.execute(f"ALTER TABLE seat_reservations ADD COLUMN {column} TEXT")
 
@@ -204,11 +204,40 @@ def retire(connection, request, issued, key, now, *, read_check, write_check, di
     return True
 
 
-def replacements(connection):
+def replacements(connection, key=None):
     return [dict(row) for row in connection.execute("""
-        SELECT request, replacement, slot, host, terminal, dispatch, exited_at
+        SELECT request, replacement, slot, host, terminal, dispatch, exited_at, worktree, pane, execution_host, uncertain
         FROM seat_reservations LEFT JOIN exited_dispatches USING (dispatch)
-        WHERE replacement IS NOT NULL AND (dispatch IS NOT NULL OR settled_at IS NULL)""")]
+        WHERE replacement IS NOT NULL AND (dispatch IS NOT NULL OR settled_at IS NULL)
+        AND (? IS NULL OR request = ?)""", (key, key))]
+
+
+def uncertain_launches(connection, database):
+    if not any(row[1] == "uncertain" for row in connection.execute("PRAGMA table_info(seat_reservations)")):
+        return []
+    return [dict(row) for row in connection.execute("""
+        SELECT json_extract(slot, '$[1]') AS issue, json_extract(slot, '$[2]') AS role,
+               replacement AS request, json_extract(result, '$.operation') AS operation,
+               host, uncertain AS reason FROM seat_reservations LEFT JOIN fleet_checks ON kind = request
+        WHERE uncertain IS NOT NULL AND json_extract(slot, '$[0]') = ?""", (str(Path(database).resolve()),))]
+
+
+def flag_replacement(connection, key, reason):
+    return connection.execute(
+        "UPDATE seat_reservations SET uncertain = ? WHERE request = ? AND replacement IS NOT NULL AND uncertain IS NULL",
+        (reason, key)).rowcount == 1
+
+
+def confirm_replacement(connection, key, dispatch, now):
+    record_exit(connection, dispatch, now)
+    connection.execute("UPDATE seat_reservations SET uncertain = NULL WHERE request = ? AND dispatch = ?", (key, dispatch))
+
+
+def clear_uncertain(connection, database, issue, now):
+    connection.execute("""UPDATE seat_reservations SET replacement = NULL, uncertain = NULL,
+                          settled_at = COALESCE(settled_at, ?) WHERE uncertain IS NOT NULL
+                          AND json_extract(slot, '$[0]') = ? AND json_extract(slot, '$[1]') = ?""",
+                       (now, str(Path(database).resolve()), issue))
 
 
 def finish_replacement(connection, request, dispatch):

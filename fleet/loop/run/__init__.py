@@ -135,14 +135,14 @@ class Loop:
                     store.expire_test_slots(now - DEAD_AGE)
                     leases = project_leases[project.repository] = store.list_leases()
                     restart.queue_publications(self, project, store, leases)
-                    uncertain.extend(uncertain_replacements(store, self.accounts, leases))
+                    uncertain.extend(uncertain_replacements(store, self.accounts, leases, project))
                     move_requests.update(store.move_requests())
                     self._answered[project.repository] = {issue for issue, role in store.answered_leases() if role == "coder"}
                     reviewers = {issue for issue, role in store.answered_leases() if role == "reviewer"}
                     self._reviewer_answers[project.repository] = reviewers, {i for i in reviewers if store.recoverable_hold(i)}
                     self._linked[project.repository] = frozenset(store.question_holds())
                     self._waiting |= store.waiting_dispatches()
-            except StoreError as error:
+            except (StoreError, AccountsStoreError) as error:
                 self.log(f"fleet loop: {project.repository}: {error}")
             leases = (row for row in project_leases.get(project.repository, ()) if row.stage != WAKING_STAGE)
             for key, work in observations(project, leases, self.orcas, self._down(), self.accounts, self.clock, self.jobs):

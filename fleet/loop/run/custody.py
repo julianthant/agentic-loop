@@ -218,12 +218,14 @@ def recover_idle_replacement(orca, accounts, database, lease):
         pass
 
 
-def uncertain_replacements(store, accounts, leases):
+def uncertain_replacements(store, accounts, leases, project):
+    for launch in accounts.uncertain_launches(project.database):
+        yield {"repository": project.repository, **launch}
     for lease in leases:
         request = store.replacement_request(lease.session.dispatch)
         if request is None:
             continue
-        issued, host = request, lease.session.host
+        issued, host, intent = request, lease.session.host, None
         try:
             issued = worker_request(accounts, request)
             intent = accounts.check_state(worker_start_key(issued))["result"] or {}
@@ -238,7 +240,7 @@ def uncertain_replacements(store, accounts, leases):
             else:
                 reason = "replacement dispatch exit unconfirmed"
         yield {"repository": lease.repository, "issue": lease.issue, "role": lease.role, "request": issued,
-               "host": host, "reason": reason}
+               "host": host, "operation": (intent or {}).get("operation"), "reason": reason}
 
 
 def recover_replacement(orca, accounts, database, lease, *, orcas=None):
@@ -297,6 +299,10 @@ def exited(orca, dispatch, terminal):
         if error.code in GONE:
             return True
         raise
+    return observed_exit(info)
+
+
+def observed_exit(info):
     worker, resource, harness = info.get("worker") or {}, info.get("terminalResource") or {}, read_harness(info, 0)
     return (worker.get("state") in {"stopped", "lost"} or resource.get("releaseState") == "released"
             or harness["liveness"] in ("exited", "dead") or harness["terminal_state"] in ("exited", "released")

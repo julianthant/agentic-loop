@@ -2,6 +2,7 @@ import json
 import re
 from argparse import ArgumentTypeError
 from dataclasses import asdict
+from time import time
 from urllib.parse import urlencode
 from urllib.request import Request
 
@@ -12,7 +13,7 @@ from fleet.github.client import GitHub
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.release import release
-from fleet.store import LeaseSession, open_project
+from fleet.store import LeaseSession, open_project, seats
 from fleet.store.events import by_hand
 
 QUEUED_STATE = "Queued"
@@ -101,6 +102,7 @@ class Release:
             if write_card(self.c.tracking, self.repo, self.number, field, values[field], self.operation["id"]):
                 break
             self._done(field)
+        self.c.accounts.reservations(seats.clear_uncertain, self.c.project.database, self.number, time())
         with open_project(self.c.project.database) as store:
             store.finish_release(self.operation["id"])
 

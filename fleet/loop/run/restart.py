@@ -1,14 +1,12 @@
 from functools import partial
-from pathlib import Path
 from time import time
 
 from fleet.loop.run import actions
 from fleet.loop.run.actions import AccountHeld, MANAGED_LEASE_ROUTES, SignInRefused, seat_full, start_worker
-from fleet.loop.run.custody import (fence, recover_replacement, replacement_lock, restart_request_key, stop_confirmed,
-                                    stop_reserved_worker)
+from fleet.loop.run.custody import fence, recover_replacement, replacement_lock, restart_request_key, stop_confirmed
 from fleet.loop.run.harness import account_key, screen_stop
 from fleet.loop.run.inputs import fresh_coder_info
-from fleet.loop.run.ownership import cleanup_admission
+from fleet.loop.run.ownership import retire_orphan
 from fleet.loop.run.questions import cancel_replacement
 from fleet.store import lease_activity, open_project, record_session_base
 from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
@@ -98,10 +96,7 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
                                                 publication=(values, bound_run),
                                                 managed=session.route.startswith(MANAGED_LEASE_ROUTES))
         if not transferred:
-            with cleanup_admission(accounts, machine["accounts"], str(Path(project.database).resolve()), request,
-                                   session.dispatch, session.host, session.terminal) as allowed:
-                if allowed:
-                    stop_reserved_worker(orca, accounts, request, session.dispatch, session.terminal)
+            retire_orphan(orca, accounts, machine["accounts"], actions.worker_start_key(actions.worker_request(accounts, request)))
             raise RuntimeError("the lease changed before the restart could finish")
         committed(session)
         try:

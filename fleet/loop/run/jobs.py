@@ -1,6 +1,8 @@
 from threading import Lock, Thread
 from time import monotonic, time
 
+from fleet.loop.run.log import safe_job_message
+
 RETRY_DELAYS = (60, 120, 240, 480)
 RETRY_EVERY = 15 * 60
 
@@ -82,7 +84,8 @@ class Jobs:
             result = work()
         except Exception as error:
             error_class = type(error).__name__
-            reason = f"{error_class}: {error}"
+            message = str(error)
+            reason = f"{error_class}: {message}"
             if report is not None:
                 report = {**report, "error_class": error_class}
             if report is None or retry:
@@ -95,7 +98,8 @@ class Jobs:
                     job["running"] = False
                     if backoff is not None:
                         reported = job.setdefault("reported", set())
-                        job["backoff"] = {**backoff, "error_class": error_class, "state": f"waiting: {reason}",
+                        job["backoff"] = {**backoff, "error_class": error_class,
+                                          "state": f"waiting: {error_class}: {safe_job_message(message)}",
                                           "retry_at": self._wall_clock() + delay}
                         if reason not in reported:
                             reported.add(reason)

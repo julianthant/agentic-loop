@@ -61,18 +61,18 @@ class PendingFailureTest(LoopCase):
     def test_loop_api_drops_removed_round_and_replaced_landing_head_but_logs_both_failures(self):
         push = replace(self.pending, state="push", issue=8)
         replacement = replace(push, head_sha="2" * 40)
+        api = Tracking({}, None, accounts_database=self.accounts.path)
         error = TrackingError("tracking GET issues: timed out")
         with patch.object(self.tracking, "issue", side_effect=error), \
                 patch.object(landing, "advance", side_effect=[error, None, None]) as advance:
             rounds.watch_pending(self.loop, self.project, [self.pending, push])
             self.jobs.wait(5)
             with patch.object(rounds, "plan", return_value=([replacement], [], [])):
-                self.check()
-                self.check()
+                for _ in range(2):
+                    self.check()
+                    actions = api.read("loop", None, None)["result"]["actions"]
+                    self.assertFalse([item for item in actions if item["issue"] in (7, 8)])
             self.assertEqual(advance.call_args_list[1].args[-1], replacement)
-        api = Tracking({}, None, accounts_database=self.accounts.path)
-        actions = api.read("loop", None, None)["result"]["actions"]
-        self.assertFalse([item for item in actions if item["issue"] in (7, 8)])
         lines = [line for path in (self.dir / "loop-logs").glob("*.log") for line in path.read_text().splitlines()]
         for job in ("#7 round ci_failed", "#8 round push"):
             self.assertEqual(sum(job in line and "TrackingError" in line for line in lines), 1)
@@ -87,22 +87,24 @@ class PendingFailureTest(LoopCase):
             return [item for item in api.read("loop", None, None)["result"]["actions"] if item["issue"] == 7]
 
         error = TrackingError("tracking has no fresh runs")
-        with patch.object(self.tracking, "issue", side_effect=[error] * 6 + [{}]) as read:
+        with patch.object(self.tracking, "issue", side_effect=[error] * 6 + [{}]) as read, \
+                patch.object(rounds, "plan", return_value=([self.pending], [], [])):
             for attempt, delay in enumerate((60, 120, 240, 480, 900, 900), 1):
-                self.watch(self.pending)
+                self.check()
+                self.check()
                 deadline = self.clock.now + delay
                 [failure] = actions()
                 self.assertEqual(failure["retry_at"], deadline)
                 self.assertIn("TrackingError: tracking has no fresh runs", failure["state"])
                 timer.now += delay - 1
                 self.clock.now += delay - 1
-                self.watch(self.pending)
+                self.check()
                 self.assertEqual(read.call_count, attempt)
                 [waiting] = actions()
                 self.assertEqual(waiting["retry_at"], deadline)
                 self.assertIn("TrackingError: tracking has no fresh runs", waiting["state"])
                 timer.now += 1
                 self.clock.now += 1
-            self.watch(self.pending)
+            self.check()
             self.assertEqual(read.call_count, 7)
             self.assertEqual(actions(), [])

@@ -211,7 +211,7 @@ class Loop:
             result["request_id"] = request_id
         if config_error:
             result["config_error"] = config_error
-        decision_log.record_check(self.accounts, result, self.log_actions)
+        decision_log.record_check(self.accounts, result, self.log_actions, self.jobs.take_round_reports())
         self.pulls.forget_reported()
         return result
 

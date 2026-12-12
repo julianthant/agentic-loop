@@ -17,10 +17,14 @@ class Jobs:
         self._jobs = {}
         self._threads = []
         self._results = []
+        self._round_failures = []
+        self._watched = set()
 
     def submit(self, key, work, *, report=None, retry=False, backoff=None):
         with self._lock:
             job = self._jobs.setdefault(key, {"running": False, "failures": 0, "retry_at": 0, "error": None})
+            if backoff is not None:
+                self._watched.add(key)
             if job["running"] or self._clock() < job["retry_at"]:
                 return False
             job["running"] = True
@@ -37,10 +41,15 @@ class Jobs:
     def take_results(self):
         with self._lock:
             results, self._results = self._results, []
-            for job in self._jobs.values():
-                if job.get("backoff") and not job.pop("new_error", False) and self._clock() < job["retry_at"]:
-                    results.append(job["backoff"])
+            self._watched.clear()
             return results
+
+    def take_round_reports(self):
+        with self._lock:
+            failures, self._round_failures = self._round_failures, []
+            waiting = [job["backoff"] for key in self._watched
+                       if (job := self._jobs.get(key)) and self._clock() < job["retry_at"]]
+            return waiting, failures
 
     def state(self, key):
         with self._lock:
@@ -90,8 +99,8 @@ class Jobs:
                                           "retry_at": self._wall_clock() + delay}
                         if reason not in reported:
                             reported.add(reason)
-                            job["new_error"] = True
-                            self._results.append({**job["backoff"], "state": f"failed: {reason}"})
+                            self._round_failures.append({**backoff, "error_class": error_class,
+                                                         "state": f"failed: {reason}"})
                     elif report is not None:
                         self._results.append({**report, "state": f"failed: {reason}"})
                 return

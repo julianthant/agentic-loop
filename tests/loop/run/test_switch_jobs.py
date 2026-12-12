@@ -3,10 +3,10 @@ from threading import Event
 from unittest.mock import patch
 
 from fleet.loop.run import actions
-from fleet.loop.run.custody import replacement_lock
-from fleet.orca.adapter import OrcaError
+from fleet.loop.run.custody import note_worker_refusal, recover_idle_replacement, replacement_lock
+from fleet.orca.adapter import OrcaError, retry_id
 from fleet.store import open_project
-from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
+from fleet.store.accounts import AccountKey, AccountsStore, UsageReading, UsageWindow
 
 from .support import MACHINE, REPO, ROUTE, LoopCase, row
 
@@ -52,6 +52,47 @@ class SwitchJobsTest(LoopCase):
         self.assertEqual(len(self.orca.workers), 1)
         with open_project(self.project.database) as store:
             self.assertEqual(store.replacement_request("ctx_old_1"), "fleet:prior-handoff")
+
+    def lost_replacement_reply(self, state):
+        start = self.orca.start_worker
+
+        def lose_reply(**fields):
+            worker = start(**fields)
+            self.orca.request_receipts[None, retry_id(fields["request"])] = {
+                "state": "completed", "method": "orchestration.workerStart",
+                "receipt": {"dispatchId": worker["dispatch"], "state": "ready", "effects": [
+                    {"kind": "terminal", "role": "agent", "id": worker["terminal"]}]}}
+            self.orca.harness[worker["dispatch"]] = {"worker": {"state": state}}
+            raise OrcaError("lost launch reply")
+
+        with patch.object(self.orca, "start_worker", lose_reply), self.assertRaisesRegex(OrcaError, "lost launch reply"):
+            self.pending_replacement(state)
+
+    def test_a_switch_recovers_a_stopped_replacement_from_its_receipt(self):
+        self.lost_replacement_reply("stopped")
+        self.check()
+        [lease] = self.leases()
+        self.assertEqual((lease.session.account, lease.restarts), ("acct-mac-2", 1))
+        self.assertNotEqual(lease.session.dispatch, self.orca.workers[0]["dispatchId"])
+
+    def test_a_lost_reply_does_not_release_a_live_replacement(self):
+        self.lost_replacement_reply("ready")
+        self.check()
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_old_1")
+        self.assertEqual(len(self.orca.workers), 1)
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.replacement_request("ctx_old_1"), "fleet:prior-handoff")
+
+    def test_restart_finishes_retirement_while_the_predecessor_is_live(self):
+        prior = self.pending_replacement("stopped")
+        self.orca.harness["ctx_old_1"] = {"worker": {"state": "ready"}}
+        request = "fleet:prior-handoff"
+        self.assertTrue(note_worker_refusal(self.accounts, request, request, dispatch=prior.dispatch))
+        recover_idle_replacement(self.orca, AccountsStore(self.accounts.path), self.project.database, self.leases()[0])
+        with open_project(self.project.database) as store:
+            self.assertIsNone(store.replacement_request("ctx_old_1"))
+        self.check()
+        self.assertEqual(self.leases()[0].session.account, "acct-mac-2")
 
     def test_a_stalled_switch_does_not_hold_the_check_or_another_ticket(self):
         self.tracking.rows.append(row(2, body="Tier: normal\nKind: backend\nBranch: `task/b`"))

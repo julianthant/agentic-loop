@@ -76,6 +76,34 @@ class MetadataRoundTest(CorrectionCase):
         self.assertEqual(self.patches(), [{"title": "Updated task", "body": "Closes #1\n\nDocs impact explained."}])
         self.refused(head, owner)
 
+    def test_preparation_cannot_restore_the_failed_body(self):
+        _, owner = self.failed_metadata()
+        original = self.body.read_text()
+        self.body.write_text("Title: Task\n\nCorrection.")
+        self.prepare(owner)
+        self.body.write_text(original)
+        code, output = self.invoke("--prepare-metadata", owner=owner)
+        self.assertEqual(code, 1, output)
+        self.assertIn("pr-body.md", output)
+        self.assertEqual((self.owner(), len(self.patches()), self.pr["body"]), (owner, 1, "Closes #1\n\nCorrection."))
+
+    def test_retry_confirms_a_landed_patch_after_readback_failed(self):
+        _, owner = self.failed_metadata()
+        self.body.write_text("Title: Task\n\nCorrection.")
+
+        def read(query, variables):
+            if self.patches():
+                raise GitHubError("readback unavailable")
+            return self.github_query(query, variables)
+
+        with patch("fleet.github.client.GitHub.graphql", side_effect=read):
+            self.assertEqual(self.invoke("--prepare-metadata", owner=owner)[0], 1)
+        self.assertEqual(self.owner(), owner)
+        self.prepare(owner)
+        self.assertEqual(len(self.patches()), 1)
+        self.push(self.empty_commit(), owner=owner)
+        self.assertEqual(self.ticket().state, "landing_check")
+
     def test_lost_write_response_can_be_confirmed_before_push_without_rewriting(self):
         _, owner = self.failed_metadata()
         self.body.write_text("Title: Task\n\nCorrection.")
@@ -120,9 +148,17 @@ class MetadataRoundTest(CorrectionCase):
         self.prepare(owner)
         self.edit("Another edit")
         head = self.empty_commit()
-        self.push(head, owner=owner)
-        self.polls()
+        code, output = self.invoke("--pushed", head, owner=owner)
+        self.assertEqual(code, 1, output)
+        self.assertIn("pr-body.md", output)
+        self.assertEqual((self.owner(), self.ticket().state), (owner, "coding"))
         self.assertEqual((self.pr["body"], len(self.patches())), ("Another edit", 1))
+        self.edit("Closes #1\n\nCorrection.")
+        self.body.write_text("Title: Task\n\nDifferent file.")
+        self.assertEqual(self.invoke("--pushed", head, owner=owner)[0], 1)
+        self.assertEqual(self.owner(), owner)
+        self.body.write_text("Title: Task\n\nCorrection.")
+        self.push(head, owner=owner)
 
     def test_repeated_metadata_failures_stop_at_the_landing_limit(self):
         self.approve()

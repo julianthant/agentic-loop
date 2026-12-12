@@ -60,7 +60,8 @@ def _operation(c, number, reason, request):
         leases = sorted((lease for lease in store.list_leases() if lease.issue == number),
                         key=lambda lease: ROLE_ORDER.index(lease.role))
         targets = [{"role": lease.role, "session": asdict(lease.session)} for lease in leases]
-        operation = store.begin_release(number, request, reason.strip(), targets, info.agent)
+        uncertain = c.accounts.reservations(seats.release_targets, c.project.database, number)
+        operation = store.begin_release(number, request, reason.strip(), targets, info.agent, uncertain=uncertain)
         if operation is None or operation["id"] != request:
             raise Refused(f"#{number} has another unfinished release; rerun this command")
         if not leases:
@@ -102,7 +103,8 @@ class Release:
             if write_card(self.c.tracking, self.repo, self.number, field, values[field], self.operation["id"]):
                 break
             self._done(field)
-        self.c.accounts.reservations(seats.clear_uncertain, self.c.project.database, self.number, time())
+        else:
+            self.c.accounts.reservations(seats.clear_uncertain, self.operation["holds"].get("uncertain", []), time())
         with open_project(self.c.project.database) as store:
             store.finish_release(self.operation["id"])
 

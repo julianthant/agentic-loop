@@ -267,11 +267,18 @@ def confirm_replacement(connection, key, dispatch, now):
     connection.execute("UPDATE seat_reservations SET uncertain = NULL WHERE request = ? AND dispatch = ?", (key, dispatch))
 
 
-def clear_uncertain(connection, database, issue, now):
-    connection.execute("""UPDATE seat_reservations SET replacement = NULL, uncertain = NULL,
-                          settled_at = COALESCE(settled_at, ?) WHERE uncertain IS NOT NULL
-                          AND json_extract(slot, '$[0]') = ? AND json_extract(slot, '$[1]') = ?""",
-                       (now, str(Path(database).resolve()), issue))
+def release_targets(connection, database, issue):
+    return [tuple(row) for row in connection.execute("""
+        SELECT request, reserved_at, replacement, dispatch, uncertain FROM seat_reservations
+        WHERE uncertain IS NOT NULL AND json_extract(slot, '$[0]') = ? AND json_extract(slot, '$[1]') = ?""",
+        (str(Path(database).resolve()), issue))]
+
+
+def clear_uncertain(connection, targets, now):
+    connection.executemany("""
+        UPDATE seat_reservations SET replacement = NULL, uncertain = NULL, settled_at = COALESCE(settled_at, ?)
+        WHERE request = ? AND reserved_at = ? AND replacement = ? AND dispatch IS ? AND uncertain = ?""",
+        [(now, *target) for target in targets])
 
 
 def finish_replacement(connection, request, dispatch):

@@ -138,11 +138,11 @@ class Holds:
 
 
 class Releases(Holds):
-    def begin_release(self, issue, operation, reason, targets, claim):
+    def begin_release(self, issue, operation, reason, targets, claim, *, uncertain=()):
         with self._transaction(immediate=True):
             if self.release_operation(issue) is None and self.release_receipt(operation) is None:
                 owner = self.hold(issue)
-                holds = {"owner": None if owner is None else owner["op"],
+                holds = {"owner": None if owner is None else owner["op"], "uncertain": uncertain,
                          "operations": [row["id"] for row in self.hold_operations(issue)]}
                 self._connection.execute(
                     "INSERT INTO release_operations (id, issue, reason, targets, claim, holds, rule) "

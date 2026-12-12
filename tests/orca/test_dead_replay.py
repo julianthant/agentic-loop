@@ -40,7 +40,10 @@ class ReplayTest(unittest.TestCase):
 
     def test_incomplete_worktree_list_cannot_retire_a_legacy_receipt(self):
         receipt = {"dispatch": "launch-old", "terminal": "agent"}
-        for listing in ({"hostScope": {"hostIds": ["h"]}, "truncated": True, "terminals": []},
+        for listing in ({"hostScope": {"hostIds": "h"}, "terminals": []},
+                        {"hostScope": {"hostIds": ["h"]}, "terminals": [None]},
+                        {"hostScope": {"hostIds": ["h"]}, "terminals": [{"handle": "new", "dispatchId": "launch-old"}]},
+                        {"hostScope": {"hostIds": ["h"]}, "truncated": True, "terminals": []},
                         {"hostScope": {"hostIds": ["h"], "omittedHostIds": ["other"]}, "terminals": []},
                         {"hostScope": {"hostIds": ["h"]}}, {"terminals": []}):
             with self.subTest(listing=listing):

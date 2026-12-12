@@ -3,7 +3,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from time import time
 
-from fleet.loop.run.custody import exited, gone, observed_exit, replacement_lock, worker_request, worker_start_key
+from fleet.loop.run.custody import GONE, exited, gone, observed_exit, replacement_lock, worker_request, worker_start_key
 from fleet.loop.run.start_receipts import read_record
 from fleet.orca import OrcaError
 from fleet.orca.launch import accepted_launch, launched
@@ -100,6 +100,51 @@ def observe(orca, worker):
     return "exited" if observed_exit(info) else "live"
 
 
+def fence(orca, accounts, configured, database, lease, request):
+    if orca is None:
+        return False
+    old = lease.session
+    database = str(Path(database).resolve())
+    key = accounts.reservations(seats.predecessor, database, lease, request, time())
+    worker = next(iter(accounts.reservations(seats.replacements, key)), None)
+    if not worker or worker["uncertain"]:
+        return False
+    if worker["exited_at"] is not None:
+        return True
+    try:
+        status = observe(orca, worker)
+    except OrcaError as error:
+        status = "gone" if error.code in GONE and not launched(old.dispatch) else "cannot verify current terminal handle"
+    except (OSError, AttributeError, TypeError):
+        status = "cannot verify current terminal handle"
+    if status not in ("live", "exited", "gone"):
+        if launched(old.dispatch):
+            accounts.reservations(seats.flag_replacement, key, status)
+        return False
+    with cleanup_admission(accounts, configured, database, request, old.dispatch, old.host, old.terminal,
+                           incumbent=lease) as allowed:
+        if not allowed:
+            return False
+        if status != "gone":
+            if not accounts.reservations(seats.flag_replacement, key, "predecessor close unconfirmed"):
+                return False
+            if not close_exact(orca, old.dispatch, old.terminal):
+                return False
+        accounts.reservations(seats.confirm_replacement, key, old.dispatch, time())
+        return True
+
+
+def close_exact(orca, dispatch, terminal, *, predecessor=True):
+    try:
+        if launched(dispatch):
+            orca.call("terminal", "close", "--terminal", terminal)
+            return True
+        orca.stop_worker(dispatch, terminal=terminal if predecessor else None)
+        return exited(orca, dispatch, terminal)
+    except (OSError, OrcaError):
+        return False
+
+
 def retire_predecessor(orca, accounts, configured, database, lease, request):
     key = accounts.reservations(seats.predecessor, database, lease, request, time())
     try:
@@ -137,14 +182,7 @@ def retire_orphan(orca, accounts, configured, key, *, predecessor=False, misrout
         if status == "live":
             if not accounts.reservations(seats.flag_replacement, key, "worker close unconfirmed"):
                 return
-            try:
-                if launched(dispatch):
-                    orca.call("terminal", "close", "--terminal", terminal)
-                else:
-                    orca.stop_worker(dispatch, terminal=terminal if predecessor else None)
-                    if not exited(orca, dispatch, terminal):
-                        return
-            except (OSError, OrcaError):
+            if not close_exact(orca, dispatch, terminal, predecessor=predecessor):
                 return
         elif status != "exited":
             accounts.reservations(seats.flag_replacement, key, status)
@@ -157,7 +195,7 @@ def retire_orphan(orca, accounts, configured, key, *, predecessor=False, misrout
 
 
 @contextmanager
-def cleanup_admission(accounts, configured, database, request, dispatch, host, terminal):
+def cleanup_admission(accounts, configured, database, request, dispatch, host, terminal, *, incumbent=None):
     databases = accounts.reservations(seats.served)
     if database not in databases:
         raise StoreError(seats.BLOCKED_SCAN)
@@ -166,7 +204,8 @@ def cleanup_admission(accounts, configured, database, request, dispatch, host, t
             if not Path(path).is_file():
                 raise StoreError(seats.BLOCKED_SCAN)
             with open_project(path, accounts=configured) as store, store.question_admission():
-                owned = launch_owned(store, dispatch, request if path == database else None, host, terminal)
+                owned = launch_owned(store, dispatch, request if path == database else None, host, terminal,
+                                     incumbent=incumbent if path == database else None)
                 if not owned:
                     locks.enter_context(cleanup_lock(path, dispatch, host, terminal))
             if owned:

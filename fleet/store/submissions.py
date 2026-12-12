@@ -79,11 +79,20 @@ def guard_submissions(connection, database):
                           BEGIN SELECT RAISE(ABORT, 'replacement submission in progress'); END""")
 
 
-def launch_owned(store, dispatch, request, host, terminal):
+def launch_owned(store, dispatch, request, host, terminal, *, incumbent=None):
+    issue, role = None, None
+    if incumbent:
+        issue, role = incumbent.issue, incumbent.role
+        current = store._session(issue, role)
+        if (not current or current.worker_identity != (host, terminal, dispatch)
+                or store.replacement_request(dispatch) != request):
+            return True
     return store._connection.execute("""
-        SELECT 1 FROM leases WHERE dispatch = :dispatch OR (host, terminal) = (:host, :terminal)
+        SELECT 1 FROM leases WHERE (dispatch = :dispatch OR (host, terminal) = (:host, :terminal))
+            AND (:issue IS NULL OR (issue, role) != (:issue, :role))
         UNION ALL SELECT 1 FROM parked_coders
             WHERE closed = 0 AND (dispatch = :dispatch OR (host, terminal) = (:host, :terminal))
-        UNION ALL SELECT 1 FROM question_replacements WHERE dispatch = :dispatch OR request = :request
+        UNION ALL SELECT 1 FROM question_replacements WHERE (dispatch = :dispatch OR request = :request)
+            AND (:issue IS NULL OR dispatch != :dispatch)
         UNION ALL SELECT 1 FROM custody WHERE dispatch = :dispatch AND state != 'released'
-        LIMIT 1""", dict(dispatch=dispatch, request=request, host=host, terminal=terminal)).fetchone() is not None
+        LIMIT 1""", dict(dispatch=dispatch, request=request, host=host, terminal=terminal, issue=issue, role=role)).fetchone() is not None

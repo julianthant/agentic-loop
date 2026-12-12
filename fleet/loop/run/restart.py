@@ -3,10 +3,10 @@ from time import time
 
 from fleet.loop.run import actions
 from fleet.loop.run.actions import AccountHeld, MANAGED_LEASE_ROUTES, SignInRefused, seat_full, start_worker
-from fleet.loop.run.custody import fence, recover_replacement, replacement_lock, restart_request_key
+from fleet.loop.run.custody import recover_replacement, replacement_lock, restart_request_key
 from fleet.loop.run.harness import account_key, screen_stop
 from fleet.loop.run.inputs import fresh_coder_info
-from fleet.loop.run.ownership import retire_orphan, retire_predecessor
+from fleet.loop.run.ownership import fence, retire_orphan, retire_predecessor
 from fleet.loop.run.questions import cancel_replacement
 from fleet.orca.launch import launched
 from fleet.store import lease_activity, open_project, record_session_base
@@ -110,15 +110,15 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
     launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,
                      tracking_url=tracking_url, round_state=round_state, frozen_dispatch=old.dispatch,
                      publish_restart=transfer)
+    stop_old = partial(fence, old_orca, accounts, machine["accounts"], project.database, lease, request)
     try:
-        session, _ = launch(answers=answers, fenced=lambda: old.host == seat.host and not launched(old.dispatch)
-                            and fence(old_orca, accounts, old))
+        session, _ = launch(answers=answers, fenced=lambda: old.host == seat.host and not launched(old.dispatch) and stop_old())
     except AccountHeld as error:
         if account_key(seat) != account_key(old) or not seat_full(error):
             raise
         with open_project(project.database, accounts=machine["accounts"]) as store:
             answers = [answer for _, answer in store.freeze_brief(lease, request)]
-        if launched(old.dispatch) or not fence(old_orca, accounts, old):
+        if not stop_old():
             cancel_replacement(project.database, request, machine["accounts"])
             raise
         session, _ = launch(answers=answers, fenced=lambda: old.host == seat.host)

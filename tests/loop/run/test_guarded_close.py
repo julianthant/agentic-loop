@@ -114,3 +114,34 @@ class GuardedCloseTest(LaunchCase):
             self.launch()
         self.revoke(self.owner.session, reclaim=True)
         self.assertIn("dispatch", self.reported()["reason"])
+
+    def test_release_refuses_a_dispatch_now_pointing_at_another_projects_terminal(self):
+        other = self.dir / "live.db"
+        with open_project(other) as store:
+            store.open_lease(2, "coder", repository=REPO, stage="Coding",
+                             session=replace(self.owner.session, dispatch="ctx_other", terminal="moved"))
+        self.accounts.reservations(seats.serve, [self.db, other])
+        adapter = Orca()
+        with patch.object(adapter, "call", return_value={"worker": {"agentTerminalHandle": "moved"}}) as call:
+            with self.assertRaisesRegex(OrcaError, "handle"):
+                release(adapter, self.project, self.owner, check_store=self.accounts)
+        self.assertEqual([c.args[:2] for c in call.call_args_list], [("orchestration", "worker-show")])
+        self.assertIn("handle", self.reported()["reason"])
+
+    def test_a_lost_release_close_is_visible_and_never_stops_a_whole_dispatch(self):
+        adapter = Orca()
+        projection = {"terminalResource": {"terminalHandle": self.owner.session.terminal}}
+        with patch.object(adapter, "call", side_effect=[projection, OrcaError("reply lost", "runtime_timeout")]) as call:
+            with self.assertRaisesRegex(OrcaError, "reply lost"):
+                release(adapter, self.project, self.owner, check_store=self.accounts)
+        self.assertEqual(call.call_args.args, ("terminal", "close", "--terminal", self.owner.session.terminal))
+        self.assertEqual(self.leases()[0].session, self.owner.session)
+        self.assertIn("unconfirmed", self.reported()["reason"])
+
+    def test_an_empty_registry_cannot_authorize_a_worker_close(self):
+        from fleet.loop.run.ownership import guarded_close
+
+        self.accounts.reservations(seats.serve, [])
+        with self.assertRaises(OrcaError):
+            guarded_close(self.orca, "pane", dispatch="ctx_paired", accounts=self.accounts)
+        self.assertFalse(any(name == "close_terminal" for name, _ in self.orca.calls))

@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 from dataclasses import asdict, fields
 from pathlib import PurePosixPath
 from time import time
@@ -7,6 +8,7 @@ from fleet.github.client import GitHub, GitHubError
 from fleet.github.landing import LandingPulls
 from fleet.github.tickets import task_branch_problem
 from fleet.loop.escalation import RED, timestamp
+from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.ownership import close_blocked
 from fleet.loop.run.rounds import METADATA_CHECK, latest_run, metadata_failed_at
@@ -179,51 +181,50 @@ def write_lease(tracking, repo, number, body):
     if action == "done":
         validate_round_head(tracking, repo, number, body)
         recheck, same_head = completion_evidence(tracking, repo, number, body)
-    with tracking.lease_locks[repo]:
-        with open_project(project.database) as store:
-            if action == "verdict_receipt":
-                url = store.published_verdict_url(repo, number, body["dispatch"], body["terminal"])
-                if not url:
-                    raise APIError(404, "No published verdict for this reviewer lease")
-                return {"url": url}
-            try:
-                if action == "done" and body.get("blocked") and tracking.accounts is not None:
-                    with store._transaction(immediate=True):
-                        departing = next((row for row in store.list_leases() if row.issue == number and row.role == role), None)
+    blocked = action == "done" and body.get("blocked") and tracking.accounts is not None
+    with replacement_lock(project.database, number, role) if blocked else nullcontext():
+        with tracking.lease_locks[repo]:
+            with open_project(project.database) as store:
+                if action == "verdict_receipt":
+                    url = store.published_verdict_url(repo, number, body["dispatch"], body["terminal"])
+                    if not url:
+                        raise APIError(404, "No published verdict for this reviewer lease")
+                    return {"url": url}
+                try:
+                    if blocked:
+                        with store._transaction(immediate=True):
+                            departing = next((row for row in store.list_leases() if row.issue == number and row.role == role), None)
+                            result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
+                            if departing:
+                                key = tracking.accounts.reservations(seats.predecessor, project.database, departing,
+                                                                     "blocked:" + departing.session.dispatch, time())
+                    else:
                         result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
-                        if departing:
-                            key = tracking.accounts.reservations(seats.predecessor, project.database, departing,
-                                                                 "blocked:" + departing.session.dispatch, time())
-                else:
-                    result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
-            except LeaseNotFound as error:
-                if action == "ask":
+                except LeaseNotFound as error:
+                    if action == "ask":
+                        raise APIError(409, str(error)) from error
+                    if action != "delete":
+                        raise APIError(404, "Unknown lease") from error
+                    result = False
+                except (SessionMismatch, LeaseExists, AuthorMismatch) as error:
                     raise APIError(409, str(error)) from error
-                if action != "delete":
-                    raise APIError(404, "Unknown lease") from error
-                result = False
-            except (SessionMismatch, LeaseExists, AuthorMismatch) as error:
-                raise APIError(409, str(error)) from error
-            if action == "environment":
-                return {"owned": True}
-            rows = [asdict(lease) for lease in store.list_leases()]
-        tracking.events.publish(
-            "leases", {"repository": repo, "data": [stable_lease(row) for row in rows]}, immediate=True
-        )
+                if action == "environment":
+                    return {"owned": True}
+                rows = [asdict(lease) for lease in store.list_leases()]
+            data = [stable_lease(row) for row in rows]
+            tracking.events.publish("leases", {"repository": repo, "data": data}, immediate=True)
+        if blocked and departing:
+            close_blocked(tracking.accounts, project.database, departing, key)
     if action == "ask":
         return {"question": body["question"], "open": result}
     if action == "verdict":
         if result.get("accepted") and tracking.accounts is not None:
             tracking.accounts.request_check("loop")
         return result
-    if action == "done":
-        if tracking.accounts is not None:
-            if body.get("blocked") and departing:
-                close_blocked(tracking.accounts, project.database, departing, key)
-            tracking.accounts.request_check("loop", follow_up=True)
-        return {"completed": True}
-    if action == "delete" and role == "coder" and result and tracking.accounts is not None:
+    if tracking.accounts is not None and (action == "done" or action == "delete" and role == "coder" and result):
         tracking.accounts.request_check("loop", follow_up=True)
+    if action == "done":
+        return {"completed": True}
     return next((row for row in rows if row["issue"] == number and row["role"] == role), None)
 
 

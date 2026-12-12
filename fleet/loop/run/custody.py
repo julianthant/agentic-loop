@@ -313,10 +313,12 @@ def observed_exit(info):
             or harness["connected"] is False)
 
 
-def stop_confirmed(orca, accounts, dispatch, terminal, *, owner="recorded"):
+def stop_confirmed(orca, accounts, dispatch, terminal, *, owner="recorded", host=None):
     from fleet.loop.run.ownership import guarded_close
 
-    known = accounts.reservations(seats.custody, dispatch)
+    known = accounts.reservations(seats.stop_evidence, dispatch)
+    if host and known.get("exited_at") is not None:
+        return (known.get("host"), known.get("terminal")) == (host, terminal)
     try:
         if launched(dispatch):
             proven = bool(known.get("worktree") and known.get("pane")) and stopped(

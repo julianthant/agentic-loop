@@ -103,10 +103,18 @@ def record_exit(connection, dispatch, now):
                        (now, dispatch))
 
 
+def stop_evidence(connection, dispatch):
+    row = connection.execute(
+        f"""SELECT {', '.join(CUSTODY)}, exited_at FROM seat_reservations
+            LEFT JOIN exited_dispatches USING (dispatch)
+            WHERE dispatch = ? ORDER BY reserved_at DESC LIMIT 1""", (dispatch,)).fetchone()
+    return dict(row) if row else {}
+
+
 def custody(connection, dispatch):
-    row = connection.execute(f"SELECT {', '.join(CUSTODY)} FROM seat_reservations WHERE dispatch = ? "
-                             "ORDER BY reserved_at DESC LIMIT 1", (dispatch,)).fetchone()
-    return dict(zip(CUSTODY, row)) if row else {}
+    known = stop_evidence(connection, dispatch)
+    known.pop("exited_at", None)
+    return known
 
 
 def lease_free_aliases(connection):

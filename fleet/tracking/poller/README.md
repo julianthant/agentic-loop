@@ -32,14 +32,16 @@ trigger GitHub's secondary rate limit even when most REST responses are 304s. Th
 retry instructions and reports a shared cooldown in `status()`.
 
 Numbered issue reads use the same REST and GraphQL budgets if the issue falls outside the current
-list. Comment reads are on demand, share the REST budget and cache up to 128 demand pages per
-project for conditional validation. Each issue's comment read is limited to ten pages. A confirmed
+list. After the initial open and recent issue lists and repository comment history, each
+poll reads changes from the two repository feeds. Each feed keeps its own since URL and ETag
+while idle and advances only after all pages succeed. Hourly full reads repair missed updates
+and deletions. Ordinary numbered reads include up to the latest 1,000 cached comments. Forced
+reads and cache misses still revalidate up to ten issue comment pages against the REST budget. A confirmed
 local card write requests a targeted detail refresh on the next poll, including when the issue's
 REST record stayed the same.
 
 Cards added, edited or removed outside Fleet can leave the issue unchanged. Every 30 seconds
-the card scan conditionally reads the Project Items REST endpoint (up to ten pages of 100 cards).
-The first complete scan records a baseline. Later scans reuse pages that return 304 and request
-a targeted detail refresh for each issue whose card changed. The scan spends zero GraphQL points,
-and Fleet counts its REST 304s as zero points. The credential needs access to the Project Items
-REST endpoint.
+a GraphQL query checks the board’s updatedAt. A change, an unavailable timestamp or the hourly
+reconciliation triggers a conditional Project Items REST scan (up to ten pages of 100 cards).
+Only complete scans advance the baseline. Later scans request a targeted detail refresh for
+each issue whose card changed. The credential needs access to the Project Items REST endpoint.

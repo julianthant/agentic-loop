@@ -54,31 +54,6 @@ class PollerTest(unittest.TestCase):
         self.github = FakeGitHub()
         self.poller = Poller([PROJECT], self.github, clock=self.clock)
 
-    def test_not_modified_refreshes_sources_without_counted_calls(self):
-        self.poller.poll()
-        first_reads = len(self.github.rest_calls)
-        self.assertGreaterEqual(first_reads, 5)
-        self.assertEqual(self.poller.status()["rest"]["counted_last_hour"], first_reads)
-
-        self.clock.now += 2
-        self.poller.poll()
-        self.assertEqual(len(self.github.rest_calls), first_reads)
-        self.clock.now += 1
-        self.poller.poll()
-        self.assertEqual(len(self.github.rest_calls), 2 * first_reads)
-        self.assertTrue(all(tag == '"empty"' for _, tag in self.github.rest_calls[first_reads:]))
-        self.assertEqual(self.github.graph_calls, [])
-        self.assertEqual(self.poller.status()["rest"]["counted_last_hour"], first_reads)
-        self.assertEqual(self.poller.status()["rest"]["not_modified_last_hour"], first_reads)
-        self.assertEqual(self.poller.status()["rest"]["points_last_hour_by_source"], {
-            "issues": 2, "pulls": 2, "heads": 1, "runs": 1, "milestones": 1,
-        })
-        self.assertEqual(self.poller.status()["graphql"]["points_last_hour_by_source"], {})
-        issues = self.poller.snapshot(PROJECT["repository"])["issues"]
-        self.assertEqual(issues["data"], {})
-        self.assertEqual(issues["last_good_at"], self.clock.now)
-        self.assertFalse(issues["stale"])
-
     def test_one_changed_issue_causes_one_graphql_read(self):
         path = "/repos/sample/first/issues?per_page=100&page=1&state=all&sort=updated&direction=desc"
         rows = [
@@ -94,7 +69,8 @@ class PollerTest(unittest.TestCase):
 
         rows = [rows[1] | {"milestone": {"open_issues": 3}},
                 rows[0] | {"body": "after", "updated_at": "later"}, rows[2]]
-        self.github.serve(path, rows, '"changed"')
+        delta = "/repos/sample/first/issues?per_page=100&page=1&state=all&since=1970-01-01T02%3A46%3A39Z"
+        self.github.serve(delta, rows, '"changed"')
         self.clock.now += 3
         self.poller.poll()
 
@@ -187,7 +163,7 @@ class PollerTest(unittest.TestCase):
 
         self.github.serve(page.format(1), rows[:99] + [rows[99] | {"body": "changed"}], '"edited"')
         self.github.replies[page.format(2)] = lambda _: Response(503, {}, None)
-        self.clock.now += 3
+        self.clock.now += 3600
         self.poller.poll()
         failed = self.poller.snapshot(PROJECT["repository"])["issues"]
         self.assertEqual(failed["data"], first["data"])

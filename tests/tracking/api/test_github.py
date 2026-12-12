@@ -22,6 +22,8 @@ class FakeGitHub:
         data = []
         if "/issues?" in path:
             data = [{"number": 7, "node_id": "issue", "body": "Open issue"}]
+        elif "/issues/comments?" in path:
+            data = [{"id": 12, "body": "A comment", "issue_url": "https://api.github.com/repos/team/project/issues/7"}]
         elif "/issues/7/comments?" in path:
             data = [{"id": 12, "body": "A comment"}]
         elif "/actions/runs?" in path:
@@ -93,7 +95,7 @@ class GitHubIntegrationTest(TestCase):
 
     def test_demand_comments_are_conditional_and_share_the_poll_budget(self):
         self.poller.poll()
-        self.assertFalse(any("/comments?" in path for path, _ in self.github.rest_calls))
+        self.assertFalse(any("/7/comments?" in path for path, _ in self.github.rest_calls))
         before = self.poller.status()["rest"]["counted_last_hour"]
         self.assertEqual(self.poller.comments(self.repo, 7), [{"id": 12, "body": "A comment"}])
         self.assertEqual(self.poller.comments(self.repo, 7), [{"id": 12, "body": "A comment"}])

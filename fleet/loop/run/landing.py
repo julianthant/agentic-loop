@@ -346,7 +346,8 @@ def metadata_pending(loop, store, state, pulls, pull, runs, checks, sample, meta
             or not current or current["autoMergeRequest"]
             or (current["number"], current["headRefOid"]) != (pull["number"], state.head_sha)):
         return True
-    failure = rounds.failure_record(state, pulls.base, [pull["number"]], green_ci=not metadata_only, metadata=True)
+    failure = rounds.failure_record(state, pulls.base, [pull["number"]], green_ci=not metadata_only,
+                                    metadata=True, failed_body=pull["body"])
     notes = (f"{name} failed on {state.head_sha}. Fix the PR body in "
              f"roadmap/tickets/{state.issue}/pr-body.md before preparing the empty commit.\n{errors}")
     store.settle_landing(state, "landing_retry", notes=notes, failure=failure)

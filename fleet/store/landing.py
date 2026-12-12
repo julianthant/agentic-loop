@@ -11,7 +11,7 @@ class LandingRounds:
                 return False
             self._connection.execute("UPDATE tickets SET failure = ? WHERE repository = ? AND issue = ?",
                                      (failure, *current.key))
-            return True
+            return self.ticket_round(*current.key)
 
     def record_landing_push(self, current):
         with self._transaction(immediate=True):

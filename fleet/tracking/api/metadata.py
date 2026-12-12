@@ -28,7 +28,7 @@ def prepare_metadata(store, repo, number, body, owner, lock):
         if not failure.get("metadata") or failure["head"] != current.head_sha:
             raise APIError(409, "Expected a failed metadata check on this head.")
     desired = parse_body(number, body["prepare_metadata"])
-    if not desired:
+    if not desired or desired[1] == failure.get("failed_body", ""):
         raise APIError(409, "Correct pr-body.md before preparing metadata.")
     pulls = LandingPulls(repo, current.branch, failure["base"])
     try:
@@ -36,9 +36,10 @@ def prepare_metadata(store, repo, number, body, owner, lock):
             raise APIError(409, "Prepare metadata before pushing the new head.")
         pull = current_pull(pulls, failure, current.head_sha)
         if pull["body"] == desired[1]:
-            if not failure.get("prepared"):
+            if "prepared" not in failure:
                 raise APIError(409, "Correct the body in pr-body.md before preparing metadata.")
         else:
+            current = save_preparation(store, current, owner, lock, failure, prepared=False)
             try:
                 pulls.rewrite(pull["number"], *desired)
             except GitHubError:
@@ -51,8 +52,14 @@ def prepare_metadata(store, repo, number, body, owner, lock):
             raise APIError(409, "GitHub did not confirm the corrected PR metadata.")
     except GitHubError as error:
         raise APIError(503, "Could not prepare the landing PR.") from error
+    save_preparation(store, current, owner, lock, failure, prepared=True)
+
+
+def save_preparation(store, current, owner, lock, failure, *, prepared):
     with lock, store._transaction(immediate=True):
-        if not store.handoff_owner(repo, number, **owner):
+        if not store.handoff_owner(*current.key, **owner):
             raise LeaseNotFound("The coder lease ended during preparation.")
-        if not store.record_metadata_preparation(current, json.dumps(failure | {"prepared": True})):
+        updated = store.record_metadata_preparation(current, json.dumps(failure | {"prepared": prepared}))
+        if not updated:
             raise APIError(409, "The metadata round changed during preparation.")
+        return updated

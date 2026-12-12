@@ -172,15 +172,18 @@ def reset_ci_rounds(loop, project, state):
         run = latest_run(loop.tracking.commit_runs(repo, state.head_sha).values(), state, workflow)
         if run and run.get("status") == "completed" and run.get("conclusion") in RED:
             notes = failed_jobs(loop.tracking, repo, state.head_sha, run)
-    with open_project(project.database) as store:
-        store.reset_round_ci_count(state, notes=notes)
+    if has_ci_reset(loop.tracking.fresh_issue(repo, issue).get("comments") or [], state.updated_at):
+        with open_project(project.database) as store:
+            store.reset_round_ci_count(state, notes=notes)
 
 
 def reset_fix_rounds(loop, project, state):
     with open_project(project.database) as store:
         verdict = store.canonical_verdict(*state.key, state.head_sha)
     since = verdict.recorded_at if verdict else state.updated_at
-    if has_fix_reset(loop.tracking.issue(*state.key).get("comments") or [], since):
+    if not has_fix_reset(loop.tracking.issue(*state.key).get("comments") or [], since):
+        return
+    if has_fix_reset(loop.tracking.fresh_issue(*state.key).get("comments") or [], since):
         with open_project(project.database) as store:
             store.reset_round_fix_count(state)
 

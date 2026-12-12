@@ -172,13 +172,14 @@ def _wake(tracking, fresh_blocker, project, orca, wait, lease):
     refs = dependency_refs(wait["reason"], repo)
     if any(fresh_blocker(ref) != "closed" for ref in sorted(refs)):
         return
-    row = tracking.issue(repo, issue)
+    ruling = RULING_WAIT.match(wait["reason"])
+    row = tracking.fresh_issue(repo, issue) if ruling else tracking.issue(repo, issue)
     ticket, _ = read_ticket(row)
     with open_project(project.database) as store:
         if (store.backstop(issue, tier).get("wait") != wait or not ticket.open or held_or_nonwork(ticket)
                 or tells.parked_reason(row, store.ticket_round(repo, issue)) != wait["reason"]):
             return
-    if RULING_WAIT.match(wait["reason"]):
+    if ruling:
         if not _ruling(trusted(row.get("comments") or []), wait["since"]):
             return
     elif not refs or ticket.open_blockers:

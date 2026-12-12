@@ -93,3 +93,27 @@ class FreshBudgetTest(TestCase):
         self.assertEqual(counts(), {"by_caller": {"issues": 1}, "by_issue": {"team/project#7": 1}})
         self.now += 1
         self.assertEqual(counts(), {"by_caller": {}, "by_issue": {}})
+
+    def test_late_read_cannot_extend_the_window_or_replace_its_successor(self):
+        started, release = Event(), Event()
+        graph = self.github.graphql
+
+        def delayed(query, variables):
+            reply = graph(query, variables)
+            if not started.is_set():
+                started.set()
+                self.assertTrue(release.wait(4))
+            return reply
+
+        with patch.object(self.github, "graphql", delayed), ThreadPoolExecutor(max_workers=1) as pool:
+            old = pool.submit(self.request, self.path)
+            try:
+                self.assertTrue(started.wait(1))
+                self.now += INTERVAL
+                self.github.stage = "Coding"
+                self.assertEqual(self.request(self.path)[1]["data"]["card"]["stage"]["name"], "Coding")
+            finally:
+                release.set()
+            self.assertEqual(old.result(timeout=2)[1]["data"]["card"]["stage"]["name"], "Todo")
+        self.assertEqual(self.request(self.path)[1]["data"]["card"]["stage"]["name"], "Coding")
+        self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}] * 2)

@@ -73,7 +73,7 @@ class IssueDetails:
         self._links = {}
         self._card_revisions = {}
 
-    def refresh(self, rows, reads, requested=None):
+    def refresh(self, rows, reads, requested=None, *, poll_start):
         requested = requested or {}
         versions = {number: _version(row) for number, row in rows.items()}
         self._card_revisions = {number: revision for number, revision in self._card_revisions.items()
@@ -94,6 +94,7 @@ class IssueDetails:
             for (number, row), node in zip(batch, nodes, strict=True):
                 try:
                     details = self._details(row["node_id"], node, "issue_details")
+                    details["detail_poll_start"] = poll_start
                     if number in requested:
                         self._card_revisions[number] = requested[number]
                     if number in self._card_revisions:

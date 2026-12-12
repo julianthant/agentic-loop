@@ -67,7 +67,7 @@ def run(sha=SHA, branch=BRANCH, conclusion="failure", number=101, **fields):
 class RoundPoller(FakePoller):
     branch = BRANCH
 
-    def issue(self, repository, number):
+    def issue(self, repository, number, *, caller="issues"):
         return row(number, status="In Progress", body=f"Branch: `{self.branch}`"), {"cards": []}
 
     def commit_runs(self, repository, sha, deadline):

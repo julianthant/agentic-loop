@@ -63,7 +63,7 @@ def write_custody(tracking, repo, issue, body):
 
 
 def _check_take(tracking, repo, issue):
-    sample = tracking.issue(repo, issue, comments=False, fresh=True)
+    sample = tracking.issue(repo, issue, comments=False, fresh=True, caller="custody")
     row = sample.get("data")
     if sample.get("stale") or not isinstance(row, dict):
         raise APIError(503, "Ticket state unavailable")

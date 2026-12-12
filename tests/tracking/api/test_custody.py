@@ -70,6 +70,29 @@ class CustodyHTTPTest(TestCase):
         with response:
             return response.status, json.load(response)
 
+    def test_operator_queues_between_coders_and_passes_the_grant_on_release(self):
+        self.assertTrue(self.request(7)[1]["granted"])
+        with open_project(self.database) as store:
+            for _ in range(2):
+                result = custody.operator_take(store, "window", "profile checkout")
+                self.assertEqual(result, {"granted": False, "holder": 7, "position": 1})
+            with self.assertRaises(custody.NotHolder):
+                custody.operator_release(store, "window")
+        self.assertEqual(self.request(8)[1]["position"], 2)
+        (listed,) = self.request()[1]["resources"]
+        self.assertEqual(listed["holder"]["issue"], 7)
+        self.assertEqual(listed["queue"][0]["owner"], "operator")
+        self.assertEqual(self.request(7, "release")[0], 200)
+        (listed,) = self.request()[1]["resources"]
+        self.assertEqual(listed["holder"]["owner"], "operator")
+        self.assertEqual(listed["holder"]["reason"], "profile checkout")
+        self.assertEqual(self.request(8)[1]["holder"], "operator")
+        with open_project(self.database) as store:
+            custody.operator_release(store, "window")
+            custody.operator_release(store, "window")
+        (listed,) = self.request()[1]["resources"]
+        self.assertEqual((listed["holder"]["issue"], listed["queue"]), (8, []))
+
     def test_listing_follows_takes_and_releases(self):
         self.assertTrue(self.request(7)[1]["granted"])
         self.assertEqual(self.request(8), (200, {"granted": False, "holder": 7, "position": 1}))

@@ -256,6 +256,11 @@ def blocked_scan(connection, blocked):
         connection.execute("UPDATE seat_reservations SET uncertain = NULL WHERE uncertain = ?", (BLOCKED_SCAN,))
 
 
+def uncertain(connection, key):
+    return connection.execute("SELECT 1 FROM seat_reservations WHERE request = ? AND uncertain IS NOT NULL",
+                              (key,)).fetchone() is not None
+
+
 def flag_replacement(connection, key, reason):
     return connection.execute(
         "UPDATE seat_reservations SET uncertain = ? WHERE request = ? AND replacement IS NOT NULL AND uncertain IS NULL",

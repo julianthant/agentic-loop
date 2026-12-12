@@ -190,7 +190,8 @@ class Orca:
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
                      run=None, account=None, before_start=None, reselect=False,
-                     goal_first=False, operation=None, launch_host=None, note_host=None, before_retry=None):
+                     goal_first=False, operation=None, launch_host=None, note_host=None, before_retry=None,
+                     on_prompt_failure=None):
         if not request:
             raise ValueError("a worker start needs a request key")
         if not run:
@@ -206,7 +207,7 @@ class Orca:
             worktree = path
             if goal_first:
                 return launch_agent(self, path, agent, model, effort, prompt, request, operation,
-                                    host=launch_host, note_host=note_host)
+                                    host=launch_host, note_host=note_host, on_prompt_failure=on_prompt_failure)
             command = ("orchestration", "worker-start", "--spec", prompt, "--worktree", f"path:{path}",
                        "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
                        "--retry-request", retry_id(request), "--run", run,

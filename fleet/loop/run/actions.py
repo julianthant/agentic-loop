@@ -252,9 +252,9 @@ def launch_attempt(orca, accounts, machine, seat, *, run, worktree, brief, title
             verification=lambda: (not fresh or attempt or (occupant and occupant[2] == "reviewer"), worktree),
             worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
             account=account, run=run, brief=prompt, title=f"{title} · {model}", request=issued, before_start=reserve,
-            reselect=attempt > 0, goal_first=goal_first, operation=operation,
+            reselect=attempt > 0, goal_first=goal_first, operation=operation, before_retry=check_launch,
             launch_host=(saved or {}).get("execution_host"), note_host=partial(note_launch_host, accounts, key),
-            before_retry=check_launch,
+            on_prompt_failure=partial(accounts.reservations, seats.flag_replacement, key) if incumbent else None,
         )
     if error := result.error:
         error.fleet_issued = issued

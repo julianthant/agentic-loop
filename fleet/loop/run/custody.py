@@ -10,7 +10,7 @@ from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.custody import host_lock
 from fleet.orca.failure import settled_worker_start
 from fleet.orca.harness import read_harness
-from fleet.orca.launch import absent, launched, replay_worker, stopped
+from fleet.orca.launch import Replay, absent, launched, replay_worker, stopped
 from fleet.orca.profile import claude_account
 from fleet.orca.worker_environment import lease_environment, publish_environment, read_published
 from fleet.store import LeaseSession, StoreError, custody, events, open_project, seats
@@ -86,6 +86,8 @@ def prune_launch_holds(loop, repository, states, tickets, leases):
 
 def recover_start(orca, accounts, request, issued, saved, worktree, title, *, quiet):
     retire = partial(note_worker_refusal, accounts, request, issued)
+    if saved.get("operation") and accounts.reservations(seats.replacements, worker_start_key(issued)):
+        return Replay("uncertain")
     if saved.get("operation") and not quiet and worktree:
         agent, model, effort = saved["route"].split("/")
         return replay_worker(
@@ -198,6 +200,8 @@ def note_worker_refusal(accounts, request, issued, **proof):
 
 
 def verify_replacement(database, dispatch, accounts, request, issued, *, fresh, submission=None):
+    if not fresh and accounts.reservations(seats.uncertain, worker_start_key(issued)):
+        raise OrcaError("unconfirmed replacement held for release")
     with open_project(database) as store, store.question_admission():
         if store.replacement_request(dispatch) == request:
             if submission is not None:
@@ -232,7 +236,7 @@ def uncertain_replacements(store, accounts, leases):
         except AccountsStoreError:
             reason = "replacement accounts lookup failed"
         else:
-            if not intent:
+            if not intent or accounts.reservations(seats.uncertain, worker_start_key(issued)):
                 continue
             host = intent.get("host") or host
             if intent.get("operation"):

@@ -10,9 +10,7 @@ QUESTIONS_SCHEMA = (
     "DROP TABLE IF EXISTS answers",
     """CREATE TABLE IF NOT EXISTS questions (
         id TEXT PRIMARY KEY,
-        issue INTEGER NOT NULL,
-        role TEXT NOT NULL,
-        dispatch TEXT NOT NULL,
+        issue INTEGER NOT NULL, role TEXT NOT NULL, dispatch TEXT NOT NULL,
         answer TEXT,
         launch TEXT,
         asked_at REAL NOT NULL
@@ -30,26 +28,27 @@ QUESTIONS_SCHEMA = (
         request TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL
     )""",
     "CREATE TABLE IF NOT EXISTS question_replacements (dispatch TEXT PRIMARY KEY, request TEXT NOT NULL)",
+    """DELETE FROM question_launches WHERE launch IN
+        (SELECT request FROM question_replacements WHERE dispatch NOT IN (SELECT dispatch FROM leases))""",
+    "DELETE FROM question_replacements WHERE dispatch NOT IN (SELECT dispatch FROM leases)",
+    """CREATE TRIGGER IF NOT EXISTS release_question_replacement AFTER DELETE ON leases
+    BEGIN
+        DELETE FROM question_launches WHERE launch IN (SELECT request FROM question_replacements WHERE dispatch = OLD.dispatch);
+        DELETE FROM question_replacements WHERE dispatch = OLD.dispatch;
+    END""",
     """CREATE TABLE IF NOT EXISTS question_seats (
         issue INTEGER NOT NULL, role TEXT NOT NULL, dispatch TEXT NOT NULL, terminal TEXT NOT NULL,
-        PRIMARY KEY (issue, role, dispatch)
-    )""",
+        PRIMARY KEY (issue, role, dispatch))""",
     """CREATE TRIGGER IF NOT EXISTS remember_question_seat AFTER UPDATE OF dispatch ON leases
     WHEN OLD.dispatch != NEW.dispatch
     BEGIN INSERT OR IGNORE INTO question_seats VALUES (OLD.issue, OLD.role, OLD.dispatch, OLD.terminal); END""",
     """CREATE TABLE IF NOT EXISTS release_fences (
-        issue INTEGER NOT NULL,
-        role TEXT NOT NULL,
-        dispatch TEXT NOT NULL,
-        terminal TEXT NOT NULL,
-        pid INTEGER NOT NULL,
+        issue INTEGER NOT NULL, role TEXT NOT NULL, dispatch TEXT NOT NULL, terminal TEXT NOT NULL, pid INTEGER NOT NULL,
         PRIMARY KEY (issue, role)
     )""",
     """CREATE TABLE IF NOT EXISTS question_receipts (id TEXT PRIMARY KEY, terminal TEXT NOT NULL)""",
     """CREATE TRIGGER IF NOT EXISTS cancel_release_fences AFTER DELETE ON leases
-    BEGIN
-        DELETE FROM release_fences WHERE issue = OLD.issue AND role = OLD.role;
-    END""",
+    BEGIN DELETE FROM release_fences WHERE issue = OLD.issue AND role = OLD.role; END""",
     "DROP TRIGGER IF EXISTS cancel_question_holds",
     "DROP TRIGGER IF EXISTS cancel_lease_questions",
     """CREATE TRIGGER IF NOT EXISTS retire_lease_questions AFTER DELETE ON leases BEGIN
@@ -276,11 +275,15 @@ class QuestionLeases(Releases):
         if self.replacement_request(dispatch) != request:
             raise StoreError("a different worker replacement still holds question custody")
 
-    def reserve_replacement(self, issue, role, request):
+    def reserve_replacement(self, issue, role, request, *, frozen_dispatch=None):
         with self.question_admission():
-            if current := self._connection.execute("SELECT dispatch FROM leases WHERE issue = ? AND role = ?",
-                                                   (issue, role)).fetchone():
-                self._reserve_replacement(issue, role, current["dispatch"], request)
+            current = self._session(issue, role)
+            if frozen_dispatch is not None and (not current or current.dispatch != frozen_dispatch
+                                                or self.replacement_request(frozen_dispatch) != request):
+                raise StoreError("the frozen brief lost question custody before reservation")
+            if current:
+                self._reserve_replacement(issue, role, current.dispatch, request)
+                return current.dispatch
 
     def replacement_request(self, dispatch):
         row = self._connection.execute("SELECT request FROM question_replacements WHERE dispatch = ?", (dispatch,)).fetchone()
@@ -294,10 +297,8 @@ class QuestionLeases(Releases):
 
     def freeze_brief(self, lease, launch):
         with self.question_admission():
-            current = self._connection.execute(
-                "SELECT dispatch, terminal FROM leases WHERE issue = ? AND role = ?", (lease.issue, lease.role)
-            ).fetchone()
-            if current is None or tuple(current) != (lease.session.dispatch, lease.session.terminal):
+            current = self._session(lease.issue, lease.role)
+            if not current or (current.dispatch, current.terminal) != (lease.session.dispatch, lease.session.terminal):
                 raise StoreError("the lease changed before the launch could claim question custody")
             self._reserve_replacement(lease.issue, lease.role, lease.session.dispatch, launch)
             if self._connection.execute("INSERT OR IGNORE INTO question_launches (launch) VALUES (?)",

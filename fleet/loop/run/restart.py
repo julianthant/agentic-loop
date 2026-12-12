@@ -1,6 +1,7 @@
 from functools import partial
 from time import time
 
+from fleet.loop.run import actions
 from fleet.loop.run.actions import AccountHeld, MANAGED_LEASE_ROUTES, SignInRefused, seat_full, start_worker
 from fleet.loop.run.custody import (fence, recover_replacement, replacement_lock, restart_request_key, stop_confirmed,
                                     stop_reserved_worker)
@@ -9,14 +10,44 @@ from fleet.loop.run.inputs import fresh_coder_info
 from fleet.loop.run.questions import cancel_replacement
 from fleet.store import lease_activity, open_project, record_session_base
 from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
+from fleet.store.submissions import pending_publication, pending_workers, published
+
+
+def queue_publications(loop, project, store, leases):
+    pending = pending_workers(store)
+    if not pending:
+        return
+    for lease in leases:
+        session = lease.session
+        if session.worker_identity not in pending or lease.exited or session.host in loop._down():
+            continue
+        if orca := loop.orcas.get(session.host):
+            report = {"repository": project.repository, "issue": lease.issue, "role": lease.role,
+                      "kind": "publish restart", "attempt": lease.restarts, "tier": session.tier}
+            loop.jobs.submit(("publish restart", project.repository, session.worker_identity),
+                             partial(retry_publication, orca, loop.accounts, project.database, lease),
+                             report=report, retry=True, backoff=report, log=loop.log)
+
+
+def retry_publication(orca, accounts, database, lease):
+    with replacement_lock(database, lease.issue, lease.role):
+        with open_project(database) as store:
+            pending = pending_publication(store, lease.session)
+        if pending:
+            publish(orca, accounts, database, lease.session, *pending)
+
+
+def publish(orca, accounts, database, session, values, run):
+    actions.publish_environment(orca, accounts, session, values, run=run)
+    actions.note_brief(accounts, session.terminal, session.dispatch, sent=True)
+    with open_project(database) as store:
+        published(store, session)
 
 
 def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, tracking, run, machine, now=time,
             tracking_url=None, log="restarted", committed=lambda session: None, cleanup_failed=lambda reason: None,
-            require_idle=False):
+            require_idle=False, orcas=None, automatic=False):
     with replacement_lock(project.database, lease.issue, lease.role):
-        if old_orca is not None:
-            recover_replacement(old_orca, accounts, project.database, lease)
         if require_idle:
             with open_project(project.database) as store:
                 state = store.ticket_round(project.repository, lease.issue)
@@ -29,11 +60,12 @@ def restart(orca, old_orca, accounts, project, info, seat, action, lease, *, tra
                 return "skipped: worker is live or its exit is unconfirmed"
         info = fresh_coder_info(tracking, project, info)
         return _restart(orca, old_orca, accounts, project, info, seat, action, lease, run=run, machine=machine,
-                        now=now, tracking_url=tracking_url, log=log, committed=committed, cleanup_failed=cleanup_failed)
+                        now=now, tracking_url=tracking_url, orcas=orcas, automatic=automatic, log=log,
+                        committed=committed, cleanup_failed=cleanup_failed)
 
 
 def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, run, machine, now, tracking_url, log,
-             committed, cleanup_failed):
+             orcas, automatic, committed, cleanup_failed):
     old = lease.session
     stopped = screen_stop(old_orca, lease, accounts, now) if old_orca is not None else None
     if stopped == SIGN_IN_REQUIRED:
@@ -45,17 +77,42 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
     elif stopped and account_key(seat) == account_key(old):
         raise AccountHeld("the chosen account just reached its limit; the retry picks another")
     request = restart_request_key(accounts, project, action, lease)
+    if old_orca is not None:
+        recover_replacement(old_orca, accounts, project.database, lease, orcas=orcas)
     with open_project(project.database, accounts=machine["accounts"]) as store:
+        if automatic and store.replacement_request(old.dispatch) == request:
+            return "skipped: replacement still holds question custody"
         answers = [answer for _, answer in store.freeze_brief(lease, request)]
         round_state = store.ticket_round(project.repository, action.issue) if action.role == "coder" else None
         if round_state and (round_state.state != "coding" or round_state.host != seat.host
                             or round_state.branch != info.branch):
             round_state = None
+
+    stopped_first = False
+
+    def transfer(session, base, values, bound_run):
+        with open_project(project.database, accounts=machine["accounts"]) as store:
+            transferred = store.restart_session(lease, session, request=request, log=log,
+                                                publication=(values, bound_run),
+                                                managed=session.route.startswith(MANAGED_LEASE_ROUTES))
+        if not transferred:
+            stop_reserved_worker(orca, accounts, request, session.dispatch, session.terminal)
+            raise RuntimeError("the lease changed before the restart could finish")
+        committed(session)
+        try:
+            publish(orca, accounts, project.database, session, values, bound_run)
+        finally:
+            with open_project(project.database, accounts=machine["accounts"]) as store:
+                record_session_base(store, lease.issue, session.dispatch, base)
+            if old_orca is not None and old.dispatch != session.dispatch and not stopped_first:
+                if not stop_confirmed(old_orca, accounts, old.dispatch, old.terminal):
+                    cleanup_failed("predecessor exit could not be confirmed")
+
     launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,
-                     tracking_url=tracking_url, round_state=round_state, replacement_locked=True)
+                     tracking_url=tracking_url, round_state=round_state, frozen_dispatch=old.dispatch,
+                     publish_restart=transfer)
     try:
-        session, base = launch(answers=answers, fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
-        stopped_first = False
+        session, _ = launch(answers=answers, fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
     except AccountHeld as error:
         if account_key(seat) != account_key(old) or not seat_full(error):
             raise
@@ -65,20 +122,5 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
         if not stopped_first:
             cancel_replacement(project.database, request, machine["accounts"])
             raise
-        session, base = launch(answers=answers, fenced=lambda: old.host == seat.host)
-    with open_project(project.database, accounts=machine["accounts"]) as store:
-        store.bind_launch(request, session.dispatch)
-        transferred = store.restart_session(lease, session, managed=session.route.startswith(MANAGED_LEASE_ROUTES),
-                                            log=log)
-        already_accepted = not transferred and any((row.issue, row.role, row.session) == (lease.issue, lease.role, session)
-                                                   for row in store.list_leases())
-    if not transferred and not already_accepted:
-        stop_reserved_worker(orca, accounts, request, session.dispatch, session.terminal)
-        raise RuntimeError("the lease changed before the restart could finish")
-    committed(session)
-    with open_project(project.database, accounts=machine["accounts"]) as store:
-        record_session_base(store, lease.issue, session.dispatch, base)
-    if old_orca is not None and old.dispatch != session.dispatch and not stopped_first:
-        if not stop_confirmed(old_orca, accounts, old.dispatch, old.terminal):
-            cleanup_failed("predecessor exit could not be confirmed")
+        session, _ = launch(answers=answers, fenced=lambda: old.host == seat.host)
     return session

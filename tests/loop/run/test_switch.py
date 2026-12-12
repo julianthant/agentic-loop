@@ -284,6 +284,7 @@ class SwitchTest(LoopCase):
 
     def test_a_failure_after_the_lease_moved_still_reports_started_and_names_the_failure_apart(self):
         for target, recorded in (("fleet.loop.run.actions.record_switch", False),
+                                 ("fleet.loop.run.actions.publish_environment", True),
                                  ("fleet.loop.run.restart.record_session_base", True)):
             with self.subTest(target=target):
                 self.setUp()

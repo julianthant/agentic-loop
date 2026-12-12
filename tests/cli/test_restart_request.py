@@ -89,11 +89,15 @@ class RestartRequestTest(ControlsCase):
             self.assertIn("request already used", error)
             self.assertEqual(self.live_workers(), [unleased])
             self.orca.stop_worker(unleased["dispatchId"], terminal=unleased["terminal"])
-            with patch.object(self.orca, "call", side_effect=[
-                {"state": "completed", "method": "orchestration.workerStart",
-                 "receipt": {"dispatchId": unleased["dispatchId"]}},
-                {"worker": {"state": "stopped"}},
-            ]):
+
+            def inspect(*args):
+                if args[:2] == ("orchestration", "request-show"):
+                    return {"state": "completed", "method": "orchestration.workerStart",
+                            "receipt": {"dispatchId": unleased["dispatchId"]}}
+                self.assertEqual(args, ("orchestration", "worker-show", "--dispatch", unleased["dispatchId"], "--full"))
+                return {"worker": {"state": "stopped"}}
+
+            with patch.object(self.orca, "call", inspect):
                 code, output, error = self.fleet("restart", "7")
 
         self.assertEqual((code, error), (0, ""))

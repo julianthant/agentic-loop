@@ -9,8 +9,8 @@ class OrcaError(RuntimeError):
     def __init__(self, message, code=None, request=None):
         super().__init__(message)
         self.code = code
-        self.request = request  # Orca's ID for joining a request whose outcome is unknown
-        self.refused = False  # A new request is safe after a definite refusal.
+        self.request = request
+        self.refused = False
         self.receipt = {}
         self.provider_diagnostic = None
         self.observed_at = time.time()

@@ -68,7 +68,6 @@ def relay_diagnosis(db, repo, issue, round_no, connect):
         with open_project(db) as store:
             body = read_diagnosis(store, issue, round_no)["body"]
         try:
-            # Orca 1.4.293 keeps a worker's unthreaded status to its creator as a passive note (app.asar, orchestration.send).
             reach(host).send_mail(to=terminal, kind="handoff", subject=f"Diagnosis: round {round_no} for #{issue}",
                                   body=body, request=request(dispatch), service=True)
         except OrcaError as error:

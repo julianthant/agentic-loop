@@ -25,16 +25,20 @@ class StoreContentionTest(unittest.TestCase):
         connect = store.sqlite3.connect
         opened = []
 
+        class ObservedConnection(store.sqlite3.Connection):
+            def close(self):
+                try:
+                    opened.append((self.execute("PRAGMA journal_mode").fetchone()[0],
+                                   self.execute("PRAGMA busy_timeout").fetchone()[0]))
+                finally:
+                    super().close()
+
         def observe(*args, **kwargs):
-            connection = connect(*args, **kwargs)
-            connection.set_trace_callback(opened.append)
-            return connection
+            return connect(*args, **kwargs, factory=ObservedConnection)
 
         with patch.object(store.sqlite3, "connect", observe):
             with open_project(self.path) as project:
-                db = project._connection
-                self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
-                self.assertEqual(db.execute("PRAGMA busy_timeout").fetchone()[0], 30000)
+                project.list_leases()
             runner_state(self.path)
             watched(self.path)
             events = ProjectEvents(self.path, REPO)
@@ -46,7 +50,7 @@ class StoreContentionTest(unittest.TestCase):
             AccountsStore(accounts).read_worker_environment("pane")
             DecisionsStore(accounts).list_decisions()
 
-        self.assertEqual(opened.count("PRAGMA busy_timeout = 30000"), 10)
+        self.assertEqual(opened, [("wal", 30000)] * 10)
 
     def test_many_simultaneous_first_opens_preserve_every_handoff(self):
         writers = 24

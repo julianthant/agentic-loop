@@ -7,7 +7,6 @@ from unittest.mock import patch
 from fleet.github.checkout import git
 from fleet.store import LeaseSession, open_project
 from tests.cli.test_finish import HEAD, REPO, FakeOrcaCli, FakeTracking, checkout, invoke, pull, worktree
-from tests.orca.support import served_project
 
 
 class CleanupCommandTest(unittest.TestCase):
@@ -85,7 +84,6 @@ class OwnedCleanupCommandTest(unittest.TestCase):
     path = "/checkouts/project-wt/finish"
 
     def setUp(self):
-        served_project(self)
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         remote = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.database = self.root / "roadmap" / "project.sqlite3"

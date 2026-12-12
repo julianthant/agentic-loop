@@ -1,7 +1,6 @@
 from threading import Event
 from unittest.mock import patch
 
-from fleet.orca import OrcaError
 from fleet.store import open_project
 
 from .support import row
@@ -48,9 +47,7 @@ class BlockedPromptStopTest(StuckCase):
         self.due()
         self.tracking.rows.append(row(2, body="Tier: normal\nKind: backend\nBranch: `task/b`"))
 
-        refusal = OrcaError("Orca stop failed")
-        refusal.refused = True
-        with patch.object(self.orcas["mac"], "stop_worker", side_effect=refusal) as stop:
+        with patch.object(self.orcas["mac"], "stop_worker", side_effect=RuntimeError("Orca stop failed")) as stop:
             result = self.check()
             stop.assert_called_once_with("ctx_old_1", terminal="term_old_1")
 
@@ -59,16 +56,6 @@ class BlockedPromptStopTest(StuckCase):
         self.assertTrue(any(a["issue"] == 1 and "Orca stop failed" in a["state"] for a in results))
         self.assertIn("ctx_old_1", self.stopped())
         self.assertEqual(len(self.blocked()), 1)
-
-    def test_an_unexpected_stop_error_stays_held_across_startup_checks(self):
-        self.due()
-        with patch.object(self.orcas["mac"], "stop_worker", side_effect=RuntimeError("reply lost")) as stop:
-            self.check()
-            results = self.check()["actions"]
-            self.assertTrue(any(a["issue"] == 1 and "reply lost" in a["state"] for a in results))
-            stop.assert_called_once_with("ctx_old_1", terminal="term_old_1")
-        [hold] = self.accounts.uncertain_launches(self.project.database)
-        self.assertIn("unconfirmed", hold["reason"])
 
     def test_a_first_turn_between_detection_and_switch_admission_cancels_the_stop(self):
         self.due()

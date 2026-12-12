@@ -92,9 +92,8 @@ class ClosedTicketTest(ClosedTicketCase):
                      for path, letter in (("published", "a"), ("unpublished", "b"))]
         cli = FakeOrcaCli(worktrees)
         self.orcas["mac"].call = Orca(cli).call
-        with patch("fleet.loop.run.ownership.local_store", side_effect=AssertionError("wrong accounts store")):
-            self.check()
-            self.check()
+        self.check()
+        self.check()
 
         self.assertEqual(self.leases(), [])
         self.assertEqual(ticket["card"], {"status": {"name": "Done"}, "stage": None, "agent": None, "step": None})

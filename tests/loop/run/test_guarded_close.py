@@ -223,3 +223,39 @@ class GuardedCloseTest(LaunchCase):
         self.assertFalse(self.accounts.reservations(seats.captured_close, snapshot, self.db, lease))
         self.accounts.reservations(seats.clear_uncertain, snapshot, self.clock.now)
         self.assertTrue(self.accounts.reservations(seats.uncertain, key))
+
+    def test_project_only_closes_do_not_create_a_missing_accounts_store(self):
+        from fleet.loop.run.ownership import guarded_close
+        from fleet.store.accounts import AccountsStore
+
+        accounts = AccountsStore(self.dir / "missing" / "accounts.sqlite3")
+        session = self.owner.session
+        owner = self.db, self.owner.issue, self.owner.role
+        with (patch.object(self.orca, "close_terminal") as close, patch.object(self.orca, "stop_worker") as stop):
+            guarded_close(self.orca, "unleased", dispatch="other", database=self.db, accounts=accounts)
+            guarded_close(self.orca, session.terminal, dispatch=session.dispatch, owner=owner, action="stop",
+                          accounts=accounts)
+            with self.assertRaisesRegex(OrcaError, "competing claim"):
+                guarded_close(self.orca, session.terminal, dispatch=session.dispatch, database=self.db, accounts=accounts)
+            close.assert_called_once_with("unleased")
+            stop.assert_called_once_with(session.dispatch, terminal=session.terminal)
+        self.assertFalse(accounts.path.exists())
+
+    def test_local_stop_failure_releases_intent_for_a_retry(self):
+        from fleet.loop.run.ownership import guarded_close
+
+        session = self.owner.session
+        owner = self.db, self.owner.issue, self.owner.role
+        self.accounts.reservations(seats.predecessor, self.db, self.owner, "startup", self.clock.now)
+
+        def attempt():
+            guarded_close(self.orca, session.terminal, dispatch=session.dispatch, owner=owner, action="stop",
+                          accounts=self.accounts)
+
+        with patch.object(self.orca, "stop_worker", side_effect=[RuntimeError("stop failed"), {}]) as stop:
+            with self.assertRaisesRegex(RuntimeError, "stop failed"):
+                attempt()
+            target = self.accounts.reservations(seats.action_target, session.dispatch, session.terminal)
+            self.assertIsNone(target["uncertain"])
+            attempt()
+            self.assertEqual(stop.call_count, 2)

@@ -332,6 +332,7 @@ class AdviseCommandTest(AdviseCase):
         tracker.issues.return_value = [{"number": 14, "state": "open", "title": "ticket"}]
         tracker.fresh_issue.return_value = {"number": 14, "comments": []}
         controls = SimpleNamespace(project=SimpleNamespace(repository=self.tracking.leases[0]["repository"], database=db),
+                                   accounts=AccountsStore(self.root / "accounts.sqlite3"),
                                    tracking=tracker, machine={"tiers": {}}, orca=Mock(return_value=self.orca))
         with patch("fleet.cli.release.GitHub", self.github), patch("fleet.cli.release.write_card", return_value=False):
             self.assertEqual(release_ticket(controls, 14, "Hold this ticket", "orchestrator-14")["released"], ["advisor", "coder"])

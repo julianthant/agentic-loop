@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+from fleet.github.client import GitHubError
 from fleet.loop.run.inputs import TrackingError
 
 from .test_metadata_recheck import FAILED_AT, PASSED_AT, REWRITTEN_AT, MetadataCase, check, landing
@@ -64,6 +65,19 @@ class MetadataRoundTest(MetadataCase):
         self.assertEqual(self.remote_sha(), head)
         self.assertEqual(self.patches(), [{"title": "Updated task", "body": "Closes #1\n\nDocs impact explained."}])
         self.refused(head, owner)
+
+    def test_lost_write_response_can_be_confirmed_before_push_without_rewriting(self):
+        _, owner = self.failed_metadata()
+        self.body.write_text("Title: Task\n\nCorrection.")
+
+        def lost_response(method, path, fields):
+            self.github_rest(method, path, fields)
+            raise GitHubError("response lost")
+
+        with patch("fleet.github.client.GitHub.rest", side_effect=lost_response):
+            self.assertEqual(self.invoke("--prepare-metadata", owner=owner)[0], 1)
+        self.prepare(owner)
+        self.assertEqual(len(self.patches()), 1)
 
     def test_unconfirmed_write_cannot_authorize_a_push(self):
         _, owner = self.failed_metadata()

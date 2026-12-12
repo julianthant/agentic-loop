@@ -150,8 +150,11 @@ class ExitEventTest(CustodyCase):
             store.open_lease(11, "coder", repository=self.project.repository, stage="Coding", session=session)
             store.delete_lease(11, "coder")
         worker = {"state": "stopped", "dispatchId": session.dispatch, "agentTerminalHandle": session.terminal}
-        for change in ({"agentTerminalHandle": "different"}, {"dispatchId": "different"}, {"agentTerminalHandle": None}):
-            with self.subTest(change=change), patch.object(self.orca, "worker_state", return_value={"worker": worker | change}):
+        for info in ({"worker": worker | {"agentTerminalHandle": "different"}},
+                     {"worker": worker | {"dispatchId": "different"}},
+                     {"worker": worker, "dispatch": {"id": "different"}},
+                     {"worker": worker | {"agentTerminalHandle": None}}):
+            with self.subTest(info=info), patch.object(self.orca, "worker_state", return_value=info):
                 self.reconcile()
                 self.assertEqual(self.exits(), [])
                 self.assertNotIn(session.dispatch, self.accounts.reservations(seats.exits))

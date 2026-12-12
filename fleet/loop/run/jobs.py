@@ -43,8 +43,11 @@ class Jobs:
     def take_results(self):
         with self._lock:
             results, self._results = self._results, []
-            self._watched.clear()
             return results
+
+    def begin_round_watch(self, repository):
+        with self._lock:
+            self._watched = {key for key in self._watched if key[0] != repository}
 
     def take_round_reports(self):
         with self._lock:

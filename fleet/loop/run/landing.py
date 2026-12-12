@@ -326,14 +326,16 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         pulls.enable(current, state.head_sha)
 
 
-def metadata_pending(loop, store, state, pulls, pull, runs, checks=(), *, required=False):
+def metadata_pending(loop, store, state, pulls, pull, runs, checks=None, *, required=False):
     name = rounds.METADATA_CHECK
-    if not (required or any(row["name"] == name for row in checks) or pulls.requires_check(name, pull)):
+    if not (required or any(row["name"] == name for row in checks or ()) or pulls.requires_check(name, pull)):
         return False
-    wait = metadata.gate(loop, state, pull, runs, checks, name)
+    wait = metadata.gate(loop, state, pull, runs, checks or (), name)
     if wait is not None:
         pulls.draft(pull)
         if isinstance(wait, dict):
+            if checks is None or any(row["bucket"] == "pending" for row in checks):
+                return True
             errors = rounds.failed_jobs(loop.tracking, state.repository, state.head_sha, wait, name=name)
             failure = rounds.failure_record(state, pulls.base, [pull["number"]],
                                             metadata_revision=metadata.revision(pull["title"], pull["body"]))

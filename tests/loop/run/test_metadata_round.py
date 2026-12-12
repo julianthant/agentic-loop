@@ -172,3 +172,22 @@ class MetadataRoundTest(MetadataCase):
         self.push(head, owner=self.owner())
         self.assert_waiting("landing")
         self.assertEqual(len(self.coders()), 1)
+
+    def test_older_tied_pass_and_failure_cannot_settle_a_correction(self):
+        self.approve()
+        head = self.remote_sha()
+        older = landing(head, REWRITTEN_AT, number=101)
+        failed = landing(head, REWRITTEN_AT)
+        self.runs(older, failed)
+        self.required = [check(at=REWRITTEN_AT), check(bucket="pass", at=REWRITTEN_AT, run=101)]
+        self.polls(4)
+        self.body.write_text("Title: Updated task\n\nCorrection.\n", encoding="utf-8")
+        self.push(head, owner=self.owner())
+        self.assert_waiting("landing")
+        self.required = [check(at=REWRITTEN_AT), check(at=REWRITTEN_AT, run=101)]
+        self.assert_waiting("landing")
+        self.assertEqual(len(self.coders()), 1)
+        self.runs(older, failed, landing(head, number=103))
+        self.required = [check(bucket="pass", at=PASSED_AT, run=103)]
+        self.check()
+        self.assertEqual(self.merges()[0][-2:], ["--match-head-commit", head])

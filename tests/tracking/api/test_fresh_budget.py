@@ -1,0 +1,75 @@
+from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Event
+from unittest import TestCase
+from unittest.mock import patch
+
+from fleet.loop.issue import decision_issue
+from fleet.loop.run.inputs import TrackingClient
+from fleet.tracking.poller import INTERVAL, Response
+
+from . import test_issue_cache
+
+
+class FreshBudgetTest(TestCase):
+    setUp = test_issue_cache.IssueCacheTest.setUp
+    request = test_issue_cache.IssueCacheTest.request
+    repo = "team/project"
+    path = "/api/issues?repo=team/project&number=7&fresh=1"
+
+    def test_concurrent_and_repeated_fresh_reads_share_issue_until_boundary(self):
+        started, joined = Event(), Event()
+        graph = self.github.graphql
+
+        class SharedRead(Future):
+            def result(self, timeout=None):
+                joined.set()
+                return super().result(timeout)
+
+        def blocked(query, variables):
+            started.set()
+            self.assertTrue(joined.wait(4))
+            return graph(query, variables)
+
+        with (patch("fleet.tracking.poller.Future", SharedRead), patch.object(self.github, "graphql", blocked),
+              ThreadPoolExecutor(max_workers=2) as pool):
+            first = pool.submit(self.request, self.path)
+            self.assertTrue(started.wait(4))
+            second = pool.submit(self.request, self.path)
+            for reader in (first, second):
+                self.assertEqual(reader.result(timeout=5)[1]["data"]["body"], "Updated")
+        self.now += INTERVAL - 1
+        self.assertEqual(self.request(self.path)[1]["age_seconds"], INTERVAL - 1)
+        self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}])
+        self.assertEqual(sum(path.endswith("/issues/7") for path, _ in self.github.rest_calls), 1)
+        self.now += 1
+        self.assertEqual(self.request(self.path)[1]["age_seconds"], 0)
+        self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}] * 2)
+
+    def test_loop_uses_recent_poll_and_sees_verdict_posted_between_decisions(self):
+        client = TrackingClient(self.url)
+        self.tracking.poller.poll(self.repo)
+        self.github.graph_calls.clear()
+        self.assertEqual(decision_issue(client, self.repo, 7)["comments"][0]["body"], "A comment")
+        rest = self.github.rest
+
+        def posted(path, etag, deadline=None):
+            if "/comments?" in path:
+                return Response(200, {}, [{"body": "REVIEW VERDICT: PUSH"}])
+            return rest(path, etag, deadline)
+
+        with patch.object(self.github, "rest", posted):
+            self.assertEqual(decision_issue(client, self.repo, 7)["comments"], [{"body": "REVIEW VERDICT: PUSH"}])
+        self.assertEqual(self.github.graph_calls, [])
+        self.now += INTERVAL
+        self.assertEqual(decision_issue(client, self.repo, 7)["body"], "Updated")
+        self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}])
+
+    def test_new_poll_or_card_revision_separates_fresh_reads(self):
+        self.assertEqual(self.request(self.path)[0], 200)
+        self.tracking.poller.poll(self.repo)
+        self.github.graph_calls.clear()
+        self.assertEqual(self.request(self.path)[0], 200)
+        self.tracking.poller.invalidate_card(self.repo, 7)
+        self.github.stage = "Coding"
+        self.assertEqual(self.request(self.path)[1]["data"]["card"]["stage"]["name"], "Coding")
+        self.assertEqual(self.github.graph_calls, [{"ids": ["issue"]}] * 2)

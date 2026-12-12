@@ -256,8 +256,16 @@ def recover_replacement(orca, accounts, database, lease):
         issued = worker_request(accounts, request)
         key = worker_start_key(issued)
         intent = accounts.check_state(key)["result"]
+        if intent is None and issued != request:
+            store.cancel_replacement(request)
+            return
         if intent is not None and intent.get("prepare_base") is not True:
             worker = accounts.reservations(seats.replacement_worker, key)
+            if not worker and intent.get("host") == old.host:
+                kind, found = read_record(orca, issued, intent)
+                if kind == "accepted":
+                    accounts.reservations(seats.note_dispatch, key, host=old.host, **found)
+                    worker = accounts.reservations(seats.replacement_worker, key)
             if not worker:
                 return
             dispatch = worker["dispatch"]

@@ -8,8 +8,9 @@ from fleet.loop.run import actions
 from fleet.loop.run.custody import reconcile
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.restart import restart
+from fleet.orca.adapter import retry_id
 from fleet.orca.worker_environment import lease_environment, publish_environment, write_environment
-from fleet.store import open_project, seats
+from fleet.store import ProjectStore, StoreError, custody, open_project, seats
 from fleet.store.accounts import AccountsStore
 
 from .support import MACHINE, REPO, ROUTE, LoopCase, row
@@ -188,3 +189,97 @@ class LaunchOwnershipTest(LoopCase):
         self.assertEqual(self.leases()[0].session, session)
         self.assertEqual(self.orca.workers[0]["state"], "ready")
         self.assertIsNotNone(self.accounts.read_worker_environment(session.terminal))
+
+    def test_lost_reply_waits_for_a_completed_receipt_without_relaunching(self):
+        start = self.orca.start_worker
+
+        def lost(**kwargs):
+            start(**kwargs)
+            raise OSError("reply lost")
+
+        with patch.object(self.orca, "start_worker", lost), self.assertRaisesRegex(OSError, "reply lost"):
+            self.launch()
+        self.revoke(self.owner.session, reclaim=True)
+        [worker] = self.orca.workers
+        key = None, retry_id("replace")
+        self.orca.request_receipts[key] = {"state": "pending"}
+        self.check()
+        self.assertEqual(worker["state"], "ready")
+        self.orca.request_receipts[key] = {
+            "state": "completed", "method": "orchestration.workerStart",
+            "receipt": {"dispatchId": worker["dispatchId"], "effects": [
+                {"kind": "terminal", "role": "agent", "id": worker["terminal"]}]}}
+        self.check()
+        self.assertEqual(worker["state"], "stopped")
+        self.assertEqual([name for name, _ in self.orca.calls if name == "start_worker"], ["start_worker"])
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_new")
+
+    def test_restart_transfer_loses_lease_and_initial_stop_is_unconfirmed(self):
+        _, info = read_ticket(self.tracking.rows[0], MACHINE["tiers"])
+        transfer = ProjectStore.restart_session
+        receipts = []
+
+        def reclaim(store, lease, session, **kwargs):
+            self.revoke(lease.session, reclaim=True)
+            receipts.append(session)
+            publish_environment(self.orca, self.accounts, session, self.values)
+            self.orca.fail_next("stop_worker", code="runtime_timeout")
+            return transfer(store, lease, session, **kwargs)
+
+        with (patch.object(ProjectStore, "restart_session", reclaim),
+              self.assertRaisesRegex(RuntimeError, "lease changed before the restart")):
+            restart(self.orca, self.orca, self.accounts, self.project, info, self.seat,
+                    Action("restart", 1, "coder", 1, "normal"), self.owner, tracking=self.tracking,
+                    run="run_fleet", machine=MACHINE)
+        [session] = receipts
+        self.assertEqual(self.orca.workers[0]["state"], "ready")
+        self.assertIsNotNone(self.accounts.read_worker_environment(session.terminal))
+        self.check()
+        self.assertEqual(self.orca.workers[0]["state"], "stopped")
+        self.assertIsNone(self.accounts.read_worker_environment(session.terminal))
+        self.assertEqual(self.leases()[0].session.dispatch, "ctx_new")
+
+    def test_active_resource_protects_displaced_worker_until_release(self):
+        session = self.launch()
+        with open_project(self.db) as store:
+            self.assertTrue(store.restart_session(self.owner, session, request="replace"))
+            custody.take(store, "device", 1, dispatch=session.dispatch, terminal=session.terminal)
+            [current] = store.list_leases()
+            self.assertTrue(store.restart_session(current, replace(session, dispatch="ctx_new", terminal="term_new")))
+        reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+        self.assertEqual(self.orca.workers[0]["state"], "ready")
+        self.assertIsNotNone(self.accounts.read_worker_environment(session.terminal))
+        with open_project(self.db) as store:
+            custody.force_release(store, "device", 1)
+        self.assert_cleaned(session)
+
+    def test_cleanup_excludes_claims_during_stop_and_already_exited_withdrawal(self):
+        session = self.launch()
+        self.revoke(self.owner.session)
+        stop = self.orca.stop_worker
+        withdraw = seats.withdraw_environment
+        attempts = []
+
+        def claim(stage):
+            with self.assertRaisesRegex(StoreError, "cleanup in progress"), open_project(self.db) as other:
+                other.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
+            attempts.append(stage)
+
+        def stopping(*args, **kwargs):
+            claim("stop")
+            return stop(*args, **kwargs)
+
+        def withdrawing(*args):
+            claim("withdraw")
+            if len(attempts) == 2:
+                raise OSError("interrupted withdrawal")
+            withdraw(*args)
+
+        with patch.object(self.orca, "stop_worker", stopping), patch.object(seats, "withdraw_environment", withdrawing):
+            reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+            self.assertIsNotNone(self.accounts.read_worker_environment(session.terminal))
+            reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+        self.assertEqual(attempts, ["stop", "withdraw", "withdraw"])
+        self.assertIsNone(self.accounts.read_worker_environment(session.terminal))
+        with open_project(self.db) as store:
+            store.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)

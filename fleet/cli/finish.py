@@ -47,7 +47,6 @@ def run(args):
             _, pending = advisor_paths(db, args.issue)
             close_spawned(orca, leases, owner, include_live=True, allow_missing=advisor is None and not pending.exists())
             release(orca, advisor, db, where)
-            # The lease delete proves this session owns the ticket before its card changes.
             api("leases", {"action": "delete", "role": "coder", **owner, "log": {"kind": "ended", "text": "finished"}},
                 **where)
         finish_card(lambda field, value: api("cards", {"field": field, "value": value}, **where))

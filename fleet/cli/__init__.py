@@ -22,7 +22,8 @@ def main(argv=None):
                                          {"dispatch": binding["FLEET_DISPATCH_ID"],
                                           "terminal": os.environ["ORCA_TERMINAL_HANDLE"]}, binding.get("FLEET_API_URL"))
     except AccountsStoreError as error:
-        if command[:1] != ["review"] and not (command[:1] == ["handoff"] and "--dispatch" in command):
+        receiving = command[:1] == ["handoff"] and any(arg.partition("=")[0] == "--dispatch" for arg in command)
+        if command[:1] != ["review"] and not receiving:
             print(f"fleet: {error}", file=sys.stderr)
             return 1
     version_file = Path(__file__).resolve().parents[2] / "VERSION"

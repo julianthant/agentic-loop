@@ -126,10 +126,12 @@ def transfer(c, info, number, role, dispatch, handoff):
                                   log=by_hand("handed_off", f"from {old.route} on {old.account}"))
             store.update_lease(number, role, dispatch=session.dispatch, terminal=session.terminal)
             record_session_base(store, number, session.dispatch, base)
-    if role == "coder":
-        c.tracking.write_card(c.project.repository, number, "agent", session.route)
-    if old.dispatch != session.dispatch:
-        retire_predecessor(c.orca(old.host), c.accounts, c.machine["accounts"], c.project.database, lease, request)
+    try:
+        if role == "coder":
+            c.tracking.write_card(c.project.repository, number, "agent", session.route)
+    finally:
+        if old.dispatch != session.dispatch:
+            retire_predecessor(c.orca(old.host), c.accounts, c.machine["accounts"], c.project.database, lease, request)
     return {"issue": number, "role": role, "route": session.route, "account": session.account,
             "dispatch": session.dispatch, "terminal": session.terminal, "handoff": str(path)}
 

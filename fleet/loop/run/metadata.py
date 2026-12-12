@@ -118,7 +118,7 @@ def correction_matches(state, pull, observed, desired):
         return False
     live = revision(pull["title"], pull["body"])
     if live == proposed:
-        return observed in (failure["head"], state.head_sha)
+        return observed in (state.reviewed_sha, state.head_sha)
     return (observed == failure["head"] and live == failure["metadata_revision"]
             and recorded(state.landing_write, pull).get("revision") != proposed)
 

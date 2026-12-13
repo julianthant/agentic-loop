@@ -36,3 +36,9 @@ class BranchAllocationTest(unittest.TestCase):
                                             "remote": self.head, "request": "orca-request-7"})
         for part in ("task/a-2", "orca-request-7", self.head, "local ref none"):
             self.assertIn(part, str(error))
+
+    def test_restart_without_creation_callbacks_still_reports_a_suffixed_branch(self):
+        runner = Runner(NO_WORKTREES, created({"worktree": {"path": "/wt/a-2", "branch": "task/a-2"}},
+                                              "restart-request"))
+        with self.assertRaisesRegex(OrcaError, "allocated task/a-2.*request restart-request"):
+            Orca(runner).ensure_worktree(repo=str(self.repo), branch="task/a", base="main", issue=1)

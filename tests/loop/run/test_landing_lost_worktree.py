@@ -23,6 +23,30 @@ class LostLandingWorktreeTest(LandingCase):
         self.command("merge-base", "--is-ancestor", self.base, ticket.head_sha)
         self.assertEqual(self.check()["decisions"], [])
 
+    def test_deleted_linked_worktree_is_recreated_without_pruning_other_registrations(self):
+        self.lose_worktree()
+        root = self.project.root
+        other = self.dir / "other"
+        self.command("fetch", "origin", BRANCH, path=root)
+        for path, branch in ((other, "other"), (self.worktree, BRANCH)):
+            self.command("worktree", "add", "-b", branch, str(path), self.reviewed, path=root)
+            shutil.rmtree(path)
+        self.check()
+        self.assertEqual(self.ticket().state, "landing")
+        self.assertEqual(self.command("symbolic-ref", "HEAD"), f"refs/heads/{BRANCH}")
+        self.assertIn("branch refs/heads/other", self.command("worktree", "list", "--porcelain", path=root))
+
+    def test_live_branch_in_another_worktree_is_left_alone(self):
+        self.lose_worktree()
+        root = self.project.root
+        other = self.dir / "live"
+        self.command("fetch", "origin", BRANCH, path=root)
+        self.command("worktree", "add", "-b", BRANCH, str(other), self.reviewed, path=root)
+        self.check()
+        self.assertEqual(self.ticket().state, "push")
+        self.assertFalse(self.worktree.exists())
+        self.assertEqual(self.command("symbolic-ref", "HEAD", path=other), f"refs/heads/{BRANCH}")
+
     def test_a_remote_head_other_than_the_recorded_head_refuses_with_one_decision(self):
         self.lose_worktree()
         self.command("fetch", "origin", BRANCH, path=self.project.root)

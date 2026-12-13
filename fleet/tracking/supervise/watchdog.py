@@ -8,8 +8,10 @@ INTERVAL = 10
 MISSES = 3
 
 
-def status_probe(host, port, token, bound):
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+def status_probe(host, port, token, bound, *, server_name=None):
+    headers = {"Host": f"{server_name or host}:{port}"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
 
     def probe():
         connection = HTTPConnection(host, port, timeout=bound)

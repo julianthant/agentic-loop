@@ -214,6 +214,8 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(self.orca.calls[names.index("stop_worker")][1], {"dispatch": "ctx_1", "terminal": "term_1"})
 
     def test_a_failed_successor_start_stops_nothing(self):
+        machine = controls.MACHINE.replace("acct-codex = { sessions = 1 }", "acct-codex = { sessions = 2 }")
+        (self.config / "config.toml").write_text(machine, encoding="utf-8")
         before = self.coder()
         self.orca.fail_next("start_worker")
         self.assertEqual(self.handoff()[0], 1)

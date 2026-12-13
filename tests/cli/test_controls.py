@@ -219,6 +219,8 @@ class ControlsTest(ControlsCase):
         self.assertEqual(self.named_terminals(), {"term_third"})
 
     def test_a_refused_start_retries_with_a_new_request_and_the_current_terminal(self):
+        machine = MACHINE.replace("acct-codex = { sessions = 1 }", "acct-codex = { sessions = 2 }")
+        (self.config / "config.toml").write_text(machine, encoding="utf-8")
         self.record_terminal("term_first")
         self.assertEqual(self.fleet("start", "7")[0], 0)
         started = {fields["request"] for fields in self.starts()}

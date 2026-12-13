@@ -10,6 +10,8 @@ from .test_rounds import BRANCH, run
 
 TASK_RUN, BASE_RUN, GREEN_BASE_RUN, GUARD_RUN, RESUMED_RUN = 102, 301, 302, 303, 103
 GUARD = ".github/workflows/guard.yml"
+MOVED_CI_RUN, MOVED_GUARD_RUN, RERUN = 401, 402, 304
+MOVED = "e" * 40
 
 
 class BaseRedCase(LandingCase):
@@ -19,6 +21,7 @@ class BaseRedCase(LandingCase):
                          BASE_RUN: [job("checks", "failure"), job("lint", "success")]}
         self.tracking.jobs = lambda repo, run_id: self.job_rows.get(int(run_id), [])
         self.enterContext(self.required())
+        self.tracking.branch_heads["main"] = self.base
 
     def red_landing(self, *base_runs):
         self.approve()
@@ -26,12 +29,12 @@ class BaseRedCase(LandingCase):
         for _ in range(4):
             self.check()
 
-    def base_run(self, number=BASE_RUN, conclusion="failure", created="2026-12-01T00:00:00Z", **fields):
-        return run(self.base, branch="main", number=number, conclusion=conclusion, event="push", created_at=created,
+    def base_run(self, number=BASE_RUN, conclusion="failure", created="2026-12-01T00:00:00Z", sha=None, **fields):
+        return run(sha or self.base, branch="main", number=number, conclusion=conclusion, event="push", created_at=created,
                    **{"name": "CI"} | fields)
 
-    def guard_run(self, conclusion="failure", number=GUARD_RUN, created="2026-12-01T00:00:00Z"):
-        return self.base_run(number=number, conclusion=conclusion, created=created, name="Guard", path=GUARD)
+    def guard_run(self, conclusion="failure", number=GUARD_RUN, created="2026-12-01T00:00:00Z", sha=None):
+        return self.base_run(number=number, conclusion=conclusion, created=created, sha=sha, name="Guard", path=GUARD)
 
     def required(self, *rows):
         payload = json.dumps([{"bucket": bucket, "name": name, "workflow": workflow, "link": "https://github.test/c"}
@@ -102,8 +105,8 @@ class BaseRedLandingTest(BaseRedCase):
         self.assertTrue(ticket.blocked.startswith(base_red.BASE_WAIT))
 
 
-def job(name, conclusion):
-    return {"name": name, "status": "completed", "conclusion": conclusion}
+def job(name, conclusion, status="completed"):
+    return {"name": name, "status": status, "conclusion": conclusion}
 
 
 class BaseRedIdentityTest(BaseRedCase):
@@ -215,3 +218,53 @@ class BaseRedTaskCiTest(BaseRedCase):
                                     [job("checks", "failure"), job("lint", "success")])
         ticket = self.ticket()
         self.assertEqual((ticket.state, ticket.ci_rounds, ticket.blocked), ("ci_failed", 3, None))
+
+
+class BaseRedResumeTest(BaseRedCase):
+    def park_on_guard_lint(self):
+        self.job_rows[BASE_RUN] = [job("checks", "success")]
+        self.job_rows[GUARD_RUN] = [job("lint", "failure")]
+        self.approve()
+        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI", conclusion="success"), self.base_run(conclusion="success"),
+                  self.guard_run())
+        with self.required(("lint", "", "fail")):
+            for _ in range(4):
+                self.check()
+        self.assert_parked("landing_retry")
+
+    def move_base(self, *runs, head=MOVED):
+        self.tracking.branch_heads["main"] = head
+        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI", conclusion="success"), *runs)
+        for _ in range(3):
+            self.check()
+
+    def test_a_check_resolved_to_one_base_workflow_resumes_only_when_that_workflow_is_green(self):
+        self.park_on_guard_lint()
+        self.job_rows[MOVED_CI_RUN] = [job("checks", "success"), job("lint", "success")]
+        self.move_base(self.base_run(number=MOVED_CI_RUN, conclusion="success", sha=MOVED))
+        self.assert_parked("landing_retry")
+        self.assertEqual(self.coders(), [])
+        self.job_rows[MOVED_GUARD_RUN] = [job("lint", "success")]
+        self.move_base(self.base_run(number=MOVED_CI_RUN, conclusion="success", sha=MOVED),
+                       self.guard_run(number=MOVED_GUARD_RUN, conclusion="success", sha=MOVED))
+        self.assertEqual(len(self.coders()), 1)
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("coding", 0))
+
+    def test_an_older_red_run_does_not_park_while_the_newer_run_is_still_running(self):
+        self.job_rows[GREEN_BASE_RUN] = [job("checks", None, "in_progress")]
+        self.red_landing(self.base_run(),
+                         self.base_run(number=GREEN_BASE_RUN, conclusion=None, status="in_progress",
+                                       created="2026-12-02T00:00:00Z"))
+        [coder] = self.coders()
+        self.assertEqual((self.ticket().ci_rounds, self.ticket().blocked), (1, None))
+
+    def test_an_older_green_run_does_not_resume_while_the_newer_run_is_still_running(self):
+        self.red_landing(self.base_run())
+        self.assert_parked("landing_retry")
+        self.job_rows[GREEN_BASE_RUN] = [job("checks", "success")]
+        self.job_rows[RERUN] = [job("checks", None, "queued")]
+        green = self.base_run(number=GREEN_BASE_RUN, conclusion="success", created="2026-12-02T00:00:00Z")
+        rerun = self.base_run(number=RERUN, conclusion=None, status="queued", created="2026-12-03T00:00:00Z")
+        self.move_base(self.base_run(), green, rerun, head=self.base)
+        self.assert_parked("landing_retry")
+        self.assertEqual(self.coders(), [])

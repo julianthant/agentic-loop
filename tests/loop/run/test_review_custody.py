@@ -223,11 +223,27 @@ class ReviewCustodyTest(ReviewCase):
                 self.assertEqual(len(self.reviewers()), 1)
             listing.update(terminals=[], truncated=False)
             self.check()
+            self.clock.now = self.reviewer().updated_at
             self.check()
         self.assertTrue(verified())
         self.assertNotEqual(self.reviewer().session.dispatch, session.dispatch)
         self.assertEqual(len(self.reviewers()), 2)
         self.assertEqual(api.read("loop", None, None)["result"]["decisions"], [])
+
+    def test_stale_reviewer_close_records_exit_on_the_first_covered_listing(self):
+        self.green()
+        old = self.reviewer()
+        self.kill(old)
+        orca = self.orcas["mac"]
+        orca.workers[0]["state"] = "ready"
+        listing = {"hostScope": {"hostIds": ["local"]}, "terminals": []}
+        with (patch.object(orca, "stop_worker", side_effect=OrcaError("stale", "terminal_handle_stale")),
+              patch.object(orca, "call", return_value=listing)):
+            self.check()
+        session = old.session
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
+        self.assertNotEqual(self.reviewer().session.dispatch, session.dispatch)
+        self.assertEqual(len(self.reviewers()), 2)
 
     def test_a_stale_incumbent_handle_reuses_its_recorded_exit(self):
         old, _ = self.interrupt_start("intent")

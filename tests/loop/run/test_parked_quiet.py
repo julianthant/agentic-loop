@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from unittest.mock import patch
 
+from fleet.loop.decide import PROMPT_AGE
 from fleet.store import Decision, DecisionsStore, custody, open_project
 
 from .support import LoopCase, row
@@ -57,16 +58,48 @@ class ParkedQuietTest(LoopCase):
         replies = [fields for verb, fields in self.orcas["mac"].calls if verb == "reply"]
         self.assertEqual(len(replies), 1)
         self.assertIn("Yes, proceed.", replies[0]["body"])
-        self.assertEqual(len(self.wakes()), 2)
+        self.assertEqual(self.wakes()[2:], [("send_text", "term_old_3")])
 
         self.clock.now += 1
         self.ruling("MEMBER", self.clock.now)
         withdrawn = self.tracking.rows[3] | {"comments": []}
         with patch.object(self.tracking, "fresh_issue", side_effect=lambda repo, n: withdrawn if n == 4 else fresh_issue(repo, n)):
             self.check_repeatedly()
-            self.assertEqual(len(self.wakes()), 2)
+            self.assertEqual(self.wakes()[2:], [("send_text", "term_old_3")])
         self.check_repeatedly()
-        self.assertEqual(self.wakes()[2:], [("send_mail", "term_old_4")])
+        self.assertEqual(self.wakes()[2:], [("send_text", "term_old_3"), ("send_text", "term_old_4")])
+
+    def park(self, event):
+        self.tracking.rows = [row(status="In Progress")]
+        self.tracking.rows[0]["card"]["step"] = {"text": "Waiting on: operator"}
+        self.open_lease(age=60)
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1", event=event)
+            store.open_question("q", "ctx_old_1")
+            store.question_delivered("q", "ctx_old_1")
+
+    def test_unanswered_prompt_restarts_once_from_progress(self):
+        self.park({"kind": "stop"})
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
+        self.clock.now = self.leases()[0].prompted_at + PROMPT_AGE - 1
+        self.check()
+        self.assertEqual(self.leases()[0].restarts, 0)
+        self.clock.now += 2
+        self.check_repeatedly()
+        self.assertEqual(self.leases()[0].restarts, 1)
+        [start] = [fields for verb, fields in self.orcas["mac"].calls if verb == "start_worker"]
+        self.assertIn("then " + str(self.dir / "roadmap/tickets/1/progress.md"), start["brief"])
+
+    def test_answer_during_generation_leaves_the_coder_alone(self):
+        self.park({"kind": "prompt"})
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [])
+
+    def test_answer_during_tool_use_leaves_the_coder_alone(self):
+        self.park({"kind": "tool-start", "id": "work", "timeout": 120})
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [])
 
     def check_repeatedly(self):
         for _ in range(4):

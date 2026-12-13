@@ -2,7 +2,6 @@ import re
 from functools import partial
 from pathlib import Path
 
-from fleet.finish import merged
 from fleet.github.landing import LandingGit, LandingPulls
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import RED
@@ -10,7 +9,8 @@ from fleet.loop.run import landing_tracking, metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
-from fleet.loop.run.closed import clean_settled, matching_merge
+from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receipt
+from fleet.loop.run.closed import clean_settled
 from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.gates import (GATE_PENDING, gate_held, gate_pending, gate_record, gate_round_notes, handed_back_at,
                                   update_gate)
@@ -179,17 +179,13 @@ def prepare_push(git, reviewed, base):
 def finish_merged(loop, project, state, store, row):
     repo, issue = state.key
     numbers = {resource.identity for resource in store.owned(issue) if resource.kind == "pr"}
-    if not numbers:
+    pulls = receipt_candidates(loop.tracking, repo, numbers, row.get("pull_request"))
+    action, pull = resolve_receipt(state, pulls, default_base=project.base_branch)
+    if action in ("none", "open"):
         return False
-    landed = [(number, pull) for number, pull in loop.tracking.pulls(repo).items()
-              if str(number) in numbers and merged(pull)]
-    if not landed:
-        return False
-    number, pull = next(((number, pull) for number, pull in landed if matching_merge(project, state, pull)), (None, None))
-    if pull is None:
-        store.hold_round(state, "A recorded PR merged on a different head or base. Inspect before cleaning up.",
-                         replace=state.blocked)
-    elif store.settle_merged(state, number):
+    if action == "mismatch":
+        store.hold_round(state, MISMATCH, replace=state.blocked)
+    elif store.settle_merged(state, pull["number"]):
         clean_settled(project, row, pull, loop.tracking, loop.orcas, loop._down(), loop.log, store)
     return True
 

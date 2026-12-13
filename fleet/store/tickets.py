@@ -374,7 +374,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             if not self.match_unleased_round(current):
                 return False
             self.forget_ticket_round(*current.key)
-            self.forget_other_pulls(current.issue, number)
+            self.retain_merged_pull(current.issue, number)
             self._write_event(current.issue, "coder", LeaseSession(current.dispatch, current.terminal, current.host, "",
                               current.coder_route or "", current.tier), ("ended", f"PR #{number} merged"))
             return True

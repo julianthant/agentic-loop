@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fleet.github.landing import SAFE_GITHUB_REASONS, LandingGit, LandingPulls, conflicting
 from fleet.loop.decide import held_or_nonwork
-from fleet.loop.escalation import RED
+from fleet.loop.escalation import RED, timestamp
 from fleet.loop.run import landing_tracking, metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
@@ -215,6 +215,14 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
                 if pulls.disarm_conflict(pull):
                     notes = f"Merge origin/{project.base_branch} ({base}) and resolve the conflicts in PR #{pull['number']}."
                     store.enter_landing(state, "landing_retry", base=base, notes=notes)
+                return
+            enabled = timestamp(pull["autoMergeRequest"].get("enabledAt")) or state.updated_at
+            age = loop.clock() - enabled
+            if age > rounds.IDLE_ROUND_SECONDS:
+                status = pull.get("mergeStateStatus") or "UNKNOWN"
+                mergeable = pull.get("mergeable") or "UNKNOWN"
+                raise LandingWait(f"PR #{pull['number']} auto-merge armed for {int(age // 60)} min "
+                                  f"(mergeable: {mergeable}, mergeStateStatus: {status})")
             return
     state = update_gate(store, state, row, info.gate)
     if pull and (changed or state.blocked or observed != state.head_sha):

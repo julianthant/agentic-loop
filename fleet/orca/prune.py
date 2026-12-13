@@ -36,7 +36,7 @@ def ticket_worktree(orca, repo, branch, issue=None):
         raise OrcaError(f"branch {branch} has multiple ticket worktrees", "selector_ambiguous")
     drifted = [row for row in rows if issue is not None and row.get("linkedIssue") == issue
                and not row.get("isMainWorktree") and row.get("path")]
-    if drifted and not matches:
+    if drifted and all(checked_out(row) != branch for row in drifted):
         raise WorktreeDrift(issue, branch, [checked_out(row) or "a detached head" for row in drifted],
                             [row["path"] for row in drifted])
     if not matches or matches[0].get("isMainWorktree") or not matches[0].get("path"):

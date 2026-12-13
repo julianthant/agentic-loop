@@ -16,6 +16,7 @@ from fleet.loop.run.briefs import worker_brief
 from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.ownership import fence, guarded_close, retire_predecessor
 from fleet.loop.run.seating import seatable
+from fleet.loop.run.worktree_drift import held_worktree
 from fleet.orca.worker_environment import lease_environment
 from fleet.store import custody, open_project, record_session_base, seats
 from fleet.store.authors import reviewer_exclusions
@@ -93,8 +94,8 @@ def transfer(c, info, number, role, dispatch, handoff):
     seat = saved_seat(c.accounts, request) or successor_seat(c, lease, info.kind, excluded_models, departing=fenceable)
     run = require_run(c.accounts)
     orca = c.orca(seat.host)
-    worktree = orca.ensure_worktree(repo=c.project.hosts[seat.host], branch=info.branch,
-                                    base=c.project.base_branch, issue=number)
+    worktree = held_worktree(orca, c.accounts, c.project.repository, repo=c.project.hosts[seat.host],
+                             branch=info.branch, base=c.project.base_branch, issue=number)
     launch = dict(run=run, worktree=worktree, brief=successor_brief(c.project, info, lease, path),
                   title=f"#{number} {role}", request=request, excluded_models=excluded_models,
                   environment=lease_environment(c.project.repository, number, role, c.project.database))

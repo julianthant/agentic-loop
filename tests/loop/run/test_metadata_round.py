@@ -63,12 +63,14 @@ class MetadataRoundTest(CorrectionCase):
     def test_metadata_brief_uses_the_project_check_on_the_round_files(self):
         config = self.project.root / "fleet.toml"
         config.write_text(
-            """metadata_check = 'npm run names:check -- --draft {pr_body} --branch {branch} --base {base} """
+            """metadata_check = 'title=$(sed -n "1s/^Title: *//p" {pr_body}) && """
+            """npm run names:check -- --draft {pr_body} --branch {branch} --base {base} """
             """--title "$title" && grep -Fxq "Closes #{issue}" {pr_body}'\n""" + config.read_text()
         )
         self.failed_metadata()
         brief = self.coders()[-1]["brief"]
-        command = (f'npm run names:check -- --draft {self.body} --branch task/a --base main '
+        command = (f'title=$(sed -n "1s/^Title: *//p" {self.body}) && '
+                   f'npm run names:check -- --draft {self.body} --branch task/a --base main '
                    f'--title "$title" && grep -Fxq "Closes #1" {self.body}')
         self.assertLess(brief.index(command), brief.index("fleet done --prepare-metadata"))
         self.assertNotIn("--closing-line", brief)

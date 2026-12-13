@@ -1,4 +1,6 @@
 import json
+import re
+import shlex
 from pathlib import Path
 
 from fleet.loop.escalation import timestamp, trusted
@@ -48,6 +50,19 @@ def progress_mtime(progress, orca):
         return 0
 
 
+def metadata_steps(project, info, body):
+    from fleet.loop.run.metadata import configuration
+
+    steps = ["Correct pr-body.md."]
+    if command := configuration(project).get("metadata_check", "").strip():
+        values = {"pr_body": str(body), "branch": info.branch, "base": project.base_branch, "issue": str(info.issue)}
+        command = re.sub(r"{(pr_body|branch|base|issue)}", lambda match: shlex.quote(values[match[1]]), command)
+        steps.append(f"Before preparing metadata, run `{command}`.")
+    steps.append("Run fleet done --prepare-metadata. After confirmation, push one empty commit with no tree changes, "
+                 "record its full SHA in progress.md and run fleet done --pushed <new sha>.")
+    return "\n".join(steps)
+
+
 def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), round_head=None, orca=None):
     root = Path(remote_worktree) if remote_worktree else project.root
     progress = progress_path(root, info.issue)
@@ -79,9 +94,7 @@ def worker_brief(project, info, *, restarted, remote_worktree=None, answers=(), 
         "and holds landing without it.",
         ("The head is already pushed: do not commit or push. Record its full SHA in progress.md, then run "
          "fleet done --pushed <sha> with that same SHA.") if same_head else
-        ("Correct pr-body.md, verify it with names:check --closing-line, then run fleet done --prepare-metadata. "
-         "After confirmation, push one empty commit with no tree changes, record its full SHA in progress.md "
-         "and run fleet done --pushed <new sha>.") if round_head and round_head[1] == "metadata" else
+        metadata_steps(project, info, progress.with_name("pr-body.md")) if round_head and round_head[1] == "metadata" else
         "After pushing, record the full SHA in progress.md. If task CI only runs for pull requests, make sure "
         "there is a draft PR targeting the configured base without closing keywords. Then run fleet done --pushed <sha>.",
         "The loop owns CI, review, landing and cleanup after that handoff.",

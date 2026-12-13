@@ -102,7 +102,7 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
       <div className="flex flex-wrap items-center gap-2">
         <StatusBadge kind={kind} />
         {fs && <span className="text-xs text-muted-foreground">{row.sub_issues.length ? `${fs.done}/${fs.tickets.length} tickets closed${fs.running ? ` · ${fs.running} in progress` : ''}` : 'Not split into tickets yet'}</span>}
-        {!fs && (row.round || row.card?.stage?.name || isMerged(row)) && <span className="text-xs text-muted-foreground">{status.label}</span>}
+        {!fs && (row.round || row.card?.stage?.name || isMerged(row) || (kind === 'held' && row.batch)) && <span className="text-xs text-muted-foreground">{status.label}</span>}
       </div>
       {!fs && <RoundNotes status={status} />}
       {!fs && trackOf(row) && <StageTrack row={row} />}

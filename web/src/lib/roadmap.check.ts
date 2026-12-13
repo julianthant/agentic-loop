@@ -255,3 +255,25 @@ assert.equal(harnessText({ liveness: 'exited', activity: 'idle', output_at: 30 }
 assert.equal(harnessText({ liveness: 'live', activity: 'working', turn: { phase: 'idle', at: 99, tools: {} } }, 100), 'idle, active 1s ago')
 assert.equal(harnessText({ liveness: 'live', turn: { phase: 'generating', at: 80, tools: { call: 100 } } }, 100), 'tool overdue, active 20s ago')
 assert.deepEqual(whoParts({ ...lease('Coding', 40), harness: { liveness: 'live', activity: 'idle' } }, 100).items, ['60s ago', 'idle'])
+
+const queuedBatch = T(2874, { labels: [{ name: 'later' }], batch: 3078, card: { ...todo, stage: { name: 'Queued' } } })
+assert.equal(kindOf(queuedBatch), 'held')
+assert.equal(statusOf(queuedBatch).label, 'Held in batch #3078')
+assert.equal(statusOf({ ...queuedBatch, batch: null }).label, 'Held')
+assert.equal(statusOf({ ...queuedBatch, card: null }).label, 'Held in batch #3078')
+
+const inBatch = (batch: number | null, o: Partial<Row> = {}) => T(3060, {
+  labels: [{ name: 'later' }], card: { status: { name: 'In Progress' }, stage: { name: 'CI running' } },
+  round: round('ci_pending', { ci_rounds: 2 }), pull_request: { number: 3060, state: 'closed' }, batch, ...o,
+})
+assert.equal(kindOf(inBatch(3078)), 'held')
+assert.equal(statusOf(inBatch(3078)).label, 'Held in batch #3078')
+assert.equal(statusOf(inBatch(null)).label, 'Held')
+assert.equal(waitOf(inBatch(3078)), null)
+assert.equal(kindOf(inBatch(3078, { leases: [lease('Coding')] })), 'run')
+const batchModel = build([inBatch(3078), inBatch(null, { number: 3061 }), T(3062, { round: round('ci_pending'), card: { status: { name: 'In Progress' } } })], [M(1, 'A')], REPO)
+assert.equal(waitOf(batchModel.by.get(3062)!), 'Waiting on task CI')
+assert.deepEqual(batchModel.now.map((t) => t.number), [3062])
+assert.deepEqual(batchModel.held.map((t) => t.number), [3060, 3061])
+assert.equal(batchModel.overall.held, 2)
+assert.deepEqual(trackOf(inBatch(3078)), ['done', 'pending', 'pending', 'pending'])

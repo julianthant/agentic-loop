@@ -106,7 +106,6 @@ def interrupt(orca, project, lease, clock, account_config):
                         if (row.issue, row.role, row.session) == (lease.issue, lease.role, lease.session)), None)
         if current is None or (current.harness or {}).get("turn") != lease.harness["turn"]:
             return
-        # Reserve the quiet window before sending, even if Orca loses or refuses the receipt.
         if "interrupted_at" in lease.harness["turn"] or not store.mark_interrupted(lease):
             return
     session = lease.session

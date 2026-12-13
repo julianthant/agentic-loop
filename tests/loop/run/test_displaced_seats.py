@@ -53,3 +53,15 @@ class DisplacedSeatsTest(CustodyCase):
                                    host=self.old.host, terminal=self.old.terminal)
         reconcile({}, self.accounts, MACHINE["accounts"])
         self.assertEqual(self.rows(), [])
+
+    def test_a_known_pane_under_a_new_handle_keeps_the_seat_without_a_worktree(self):
+        def save(connection):
+            connection.execute("""INSERT INTO seat_reservations
+                (request, agent, account, route, dispatch, terminal, host, pane, execution_host, reserved_at, settled_at)
+                VALUES ('old', 'codex', ?, ?, ?, ?, ?, 'pane-old', 'local', 1, 2)""",
+                               (self.old.account, ROUTE, self.old.dispatch, self.old.terminal, self.old.host))
+
+        self.accounts.reservations(save)
+        self.assertEqual(self.reconcile(terminals=[{"handle": "new", "recordedPaneKey": "pane-old"}]), [])
+        self.assertEqual(len(self.rows()), 1)
+        self.assertEqual(self.reconcile(), [self.old.dispatch])

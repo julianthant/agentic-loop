@@ -103,6 +103,7 @@ class HarnessLeaseTest(unittest.TestCase):
         path = self.path.parent / "old.sqlite3"
         with open_project(path) as fresh:
             connection = fresh._connection
+            connection.execute("DROP TRIGGER transfer_answer_wakes")
             connection.execute("ALTER TABLE leases DROP COLUMN harness")
             connection.execute("PRAGMA user_version = 4")
             connection.commit()

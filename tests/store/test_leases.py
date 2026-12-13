@@ -316,7 +316,8 @@ class LeaseStoreTest(unittest.TestCase):
         self.assertEqual(set(asdict(coder)), {
             "issue", "role", "repository", "stage", "commit", "session", "restarts", "started_at", "updated_at",
             "prompted_at", "age_seconds", "spawned", "escalations", "escalation_reason", "escalated_at",
-            "tier_started_at", "coder_routes", "harness", "same_model_fallback"})
+            "tier_started_at", "coder_routes", "harness", "same_model_fallback", "wake"})
+        self.assertIsNone(coder.wake)
         self.assertIsNone(coder.harness)
         self.assertFalse(coder.same_model_fallback)
 

@@ -64,6 +64,25 @@ class ReleasedVerdictTest(VerdictCase):
         self.assertTrue(self.accounts.reservations(seats.verified_exit, *identity))
         self.assertEqual(self.leases(), [])
 
+    def test_verdict_waits_for_covered_absence_after_terminal_not_found(self):
+        self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
+        self.green()
+        session = self.reviewer().session
+        self.assertTrue(self.verdict("FIX")["accepted"])
+        orca = self.orcas["mac"]
+        identity = (session.dispatch, session.host, session.terminal)
+        listing = {"hostScope": {"hostIds": ["local"]}, "terminals": [], "truncated": True}
+        with (patch.object(orca, "show_terminal", side_effect=OrcaError("missing", "terminal_not_found")),
+              patch.object(orca, "call", return_value=listing)):
+            self.ticks()
+            self.assertEqual(self.reviewer().session, session)
+            self.assertFalse(self.accounts.reservations(seats.verified_exit, *identity))
+            listing["truncated"] = False
+            self.check()
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, *identity))
+        self.ticks()
+        self.assertEqual((self.ticket().fix_rounds, len(self.coders())), (1, 1))
+
     def handoff(self, sha):
         session = LeaseSession("ctx_released", "term_released", "mac", "acct-mac", ROUTE, "normal")
         with open_project(self.project.database, accounts=self.loop.machine["accounts"]) as store:

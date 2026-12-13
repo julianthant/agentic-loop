@@ -91,8 +91,12 @@ class ReviewCustodyTest(ReviewCase):
         self.assertEqual(len(self.reviewers()), 1)
         self.clock.now += 61
         self.check()
-        self.assertNotEqual(self.reviewer().session, old.session)
+        new = self.reviewer().session
+        self.assertNotEqual(new, old.session)
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.update_lease(1, "reviewer", dispatch=new.dispatch, terminal=new.terminal)
         self.assertEqual(self.check()["decisions"], [])
+        self.assertEqual(len(self.reviewers()), 2)
 
     def hold(self, question=None):
         self.tracking.rows[0]["card"]["stage"] = {"name": "Needs you"}

@@ -311,7 +311,7 @@ class Loop:
                 fresh_reviews[action.issue] = record, dispatch
                 continue
             records.append({**record, "state": dispatch()})
-        reviews.settle_verdicts(self, project, leases, states.values(), pending, fresh_reviews, seats)
+        records += reviews.settle_verdicts(self, project, leases, states, pending, fresh_reviews, seats, tickets)
         if project.work_dir:
             records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))
         return records, flags

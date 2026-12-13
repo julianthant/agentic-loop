@@ -3,7 +3,7 @@ import re
 from fleet.loop.decide import HOLD_LABEL
 from fleet.loop.escalation import trusted
 
-BATCH = re.compile(r"\bbatch(?:ed)?(?:\s+(?:ticket|into|in|by|under|with))*\s*:?\s*#([1-9][0-9]{0,9})\b",
+BATCH = re.compile(r"\bbatch(?:ed)?(?:\s+(?:ticket|into|in|by|under|with))*\s*:?\s*(?:\(\s*)?#([1-9][0-9]{0,9})\b",
                    re.IGNORECASE)
 
 

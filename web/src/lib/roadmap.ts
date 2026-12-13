@@ -51,7 +51,7 @@ export function whoParts(l: Lease, now: number, coder = l, queued?: string | nul
   return { top, items, ageIndex: items.indexOf(age), stale: !queued && now - l.updated_at > STALE_LEASE, route: l.session?.route ?? undefined }
 }
 
-const inBatch = (row: Row) => !!row.round && !row.leases.length && !!row.labels?.some((label) => label.name === 'later')
+const inBatch = (row: Row) => !row.leases.length && !!row.labels?.some((label) => label.name === 'later')
 const heldLabel = (row: Row) => (row.batch ? `Held in batch #${row.batch}` : KIND_LABEL.held)
 const hasWork = (row: Row) => row.leases.length > 0 || row.card?.status?.name === 'In Progress'
 const DEPENDENCY_WAIT = /^waiting on:\s*(?:issue\s*:|ticket\s*:|(?:[\w.-]+\/[\w.-]+)?#\d|https:\/\/github\.com\/)/i
@@ -117,7 +117,7 @@ export function statusOf(row: Row) {
   if (awaitsOperator(row)) return { label: KIND_LABEL.you, step: round?.blocked && (round.needs_person || personWait(round.blocked)) ? round.blocked : step, counters, blocked: null }
   const kind = kindOf(row)
   if (kind === 'wait') return { label: KIND_LABEL.wait, step: waitingReason(row), counters, blocked: null }
-  if (kind === 'held' && round) return { label: heldLabel(row), step: null, counters, blocked: null }
+  if (kind === 'held') return { label: heldLabel(row), step: null, counters, blocked: null }
   if (!round) return { label: card ?? KIND_LABEL[kind], step, counters: null, blocked: null }
   const coding = round.state === 'coding' && row.leases.some((l) => l.role === 'coder')
   const answered = card === 'Needs you' || personWait(step)

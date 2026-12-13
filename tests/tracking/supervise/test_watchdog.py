@@ -1,4 +1,5 @@
 import socket
+from http.client import HTTPConnection
 from tempfile import TemporaryFile
 from threading import Event, Thread
 from unittest import TestCase, mock
@@ -13,8 +14,10 @@ class SlowTracking(CodeTracking):
         super().__init__({}, None, root=None, started=None)
         self.delay = delay
         self.released = Event()
+        self.entered = Event()
 
     def status(self, **kwargs):
+        self.entered.set()
         self.released.wait(self.delay)
         return super().status(**kwargs)
 
@@ -44,20 +47,20 @@ class RawServer:
 
 
 class WatchdogTest(TestCase):
-    def serve(self, tracking):
-        server = make_server(("127.0.0.1", 0), tracking, token="secret")
+    def serve(self, tracking, bind="127.0.0.1"):
+        server = make_server((bind, 0), tracking, token="secret")
         Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.addCleanup(tracking.released.set)
         return server.server_port
 
-    def watch(self, port, *, bound, run_for):
+    def watch(self, port, *, bound, run_for, bind="127.0.0.1"):
         log = TemporaryFile("w+")
         self.addCleanup(log.close)
         exits = []
         stop = Event()
-        watchdog = Watchdog(status_probe("127.0.0.1", port, "secret", bound), interval=0.02, misses=2, log=log,
+        watchdog = Watchdog(status_probe("127.0.0.1", port, "secret", bound, server_name=bind), interval=0.02, misses=2, log=log,
                             exit=lambda code: (exits.append(code), stop.set()), backstop=None)
         worker = Thread(target=watchdog.run, args=(stop,), daemon=True)
         worker.start()
@@ -126,3 +129,19 @@ class WatchdogTest(TestCase):
         Watchdog(probe, interval=0.01, misses=2, log=log, exit=exits.append, backstop=None).run(stop)
         log.seek(0)
         self.assert_dumped_and_exited(exits, log.read())
+
+    def test_a_wildcard_bind_reaches_the_hung_status_handler(self):
+        tracking = SlowTracking(None)
+        port = self.serve(tracking, bind="0.0.0.0")
+        exits, log = self.watch(port, bound=0.2, run_for=10, bind="0.0.0.0")
+        self.assertTrue(tracking.entered.is_set())
+        self.assert_dumped_and_exited(exits, log)
+        self.assertIn("in status", log)
+
+    def test_a_wildcard_bind_still_refuses_a_loopback_host(self):
+        port = self.serve(SlowTracking(None), bind="0.0.0.0")
+        connection = HTTPConnection("127.0.0.1", port, timeout=2)
+        self.addCleanup(connection.close)
+        connection.request("GET", "/api/status", headers={"Authorization": "Bearer secret"})
+        with connection.getresponse() as response:
+            self.assertEqual(response.status, 400)

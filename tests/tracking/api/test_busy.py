@@ -3,24 +3,24 @@ from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
-from time import monotonic, sleep, thread_time
+from time import monotonic, sleep, time
 from unittest import TestCase, mock
 
+from fleet.store import LeaseSession, open_project
 from fleet.tracking.api import Project, Tracking, make_server
 from fleet.tracking.poller import Poller
 from fleet.tracking.poller import Sample
 from fleet.tracking.supervise.code import CodeTracking
-from fleet.tracking.supervise.watchdog import BOUND, status_probe
+from fleet.tracking.supervise.watchdog import BOUND
 from tests.tracking.api.fakes import FakePoller
 
 REPO = "team/project"
 TOKEN = "secret"
 
 
-class BusyTracking(CodeTracking):
-    def __init__(self, directory, *, busy):
+class HeldTracking(CodeTracking):
+    def __init__(self, directory):
         super().__init__({REPO: Project(directory / "project.sqlite3")}, FakePoller(), root=None, started=None)
-        self.busy = busy
         self.released = Event()
         self.count_lock = Lock()
         self.entered = 0
@@ -30,29 +30,52 @@ class BusyTracking(CodeTracking):
             return super().read(route, repo, number)
         with self.count_lock:
             self.entered += 1
-        if not self.busy:
-            self.released.wait(30)
-            return []
-        for _ in range(4):
-            end = thread_time() + 0.005
-            while thread_time() < end:
-                pass
-            sleep(0.005)
+        self.released.wait(30)
         return []
 
 
+class ReadingTracking(Tracking):
+    def __init__(self, directory):
+        database = directory / "project.sqlite3"
+        with open_project(database) as store:
+            store.open_lease(7, "coder", repository=REPO, stage="Coding", log="started",
+                             session=LeaseSession("one", "pane-one", "mac", "", "claude/opus/medium", "normal"))
+        poller = Poller([{"repository": REPO, "board": 1}], None)
+        issues = {number: {"number": number, "node_id": f"I_{number}", "state": "open", "title": f"Issue {number}",
+                           "body": "x" * 1500, "labels": [{"name": "bug"}], "updated_at": "2026-12-13T00:00:00Z"}
+                  for number in range(1, 4000)}
+        pulls = {number: {"number": number, "state": "open", "head": {"ref": f"task/{number}", "sha": "a" * 40},
+                          "body": "y" * 500} for number in range(1, 2000)}
+        poller._projects[REPO].publish(issues=Sample(issues, time()), pulls=Sample(pulls, time()),
+                                       issue_details=Sample({}, time()))
+        super().__init__({REPO: Project(database)}, poller)
+        self.count_lock = Lock()
+        self.active = self.done = 0
+
+    def read(self, route, repo, number):
+        if route != "issues":
+            return super().read(route, repo, number)
+        with self.count_lock:
+            self.active += 1
+        try:
+            return super().read(route, repo, number)
+        finally:
+            with self.count_lock:
+                self.active -= 1
+                self.done += 1
+
+
 class BusyHandlersTest(TestCase):
-    def serve(self, *, busy):
-        directory = Path(self.enterContext(TemporaryDirectory()))
-        tracking = BusyTracking(directory, busy=busy)
+    def serve(self, tracking):
         server = make_server(("127.0.0.1", 0), tracking, token=TOKEN)
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(thread.join, 30)
         self.addCleanup(server.shutdown)
-        self.addCleanup(tracking.released.set)
-        return tracking, server.server_port
+        if isinstance(tracking, HeldTracking):
+            self.addCleanup(tracking.released.set)
+        return server.server_port
 
     def get(self, port, path, timeout=60):
         connection = HTTPConnection("127.0.0.1", port, timeout=timeout)
@@ -74,36 +97,41 @@ class BusyHandlersTest(TestCase):
         for _ in range(count):
             Thread(target=client, daemon=True).start()
 
-    def wait_entered(self, tracking, count):
+    def wait_for(self, reached):
         deadline = monotonic() + 30
-        while tracking.entered < count and monotonic() < deadline:
+        while not reached() and monotonic() < deadline:
             sleep(0.01)
-        self.assertGreaterEqual(tracking.entered, count)
+        self.assertTrue(reached())
 
-    def test_status_answers_within_the_watchdog_bound_while_a_crowd_of_busy_reads_holds_the_interpreter(self):
-        tracking, port = self.serve(busy=True)
+    def test_status_answers_within_the_watchdog_bound_while_a_crowd_of_real_issue_reads_holds_the_interpreter(self):
+        tracking = ReadingTracking(Path(self.enterContext(TemporaryDirectory())))
+        port = self.serve(tracking)
         stop = Event()
         self.addCleanup(stop.set)
         self.crowd(port, 96, until=stop)
-        self.wait_entered(tracking, 96)
-        probe = status_probe("127.0.0.1", port, TOKEN, BOUND)
+        self.wait_for(lambda: tracking.done >= 20)
 
-        answers, worst, end = [], 0, monotonic() + 6
+        before, answers, reading, worst = tracking.done, [], [], 0
+        end = monotonic() + 6
         while monotonic() < end:
+            reading.append(tracking.active > 0)
             started = monotonic()
-            answers.append(probe())
+            answers.append(self.get(port, "/api/status", timeout=BOUND)[0])
             worst = max(worst, monotonic() - started)
 
         self.assertTrue(answers)
-        self.assertTrue(all(answers), answers)
+        self.assertEqual(set(answers), {200})
         self.assertLess(worst, BOUND)
+        self.assertGreater(tracking.done, before)
+        self.assertGreaterEqual(sum(reading), len(reading) / 2)
 
     def test_a_request_queued_past_the_handler_timeout_is_refused_while_status_and_events_answer(self):
         with (mock.patch("fleet.tracking.api.http.HANDLERS", 2),
               mock.patch("fleet.tracking.api.http.QUEUE_SECONDS", 0.2)):
-            tracking, port = self.serve(busy=False)
+            tracking = HeldTracking(Path(self.enterContext(TemporaryDirectory())))
+            port = self.serve(tracking)
         self.crowd(port, 2)
-        self.wait_entered(tracking, 2)
+        self.wait_for(lambda: tracking.entered == 2)
 
         status, body = self.get(port, f"/api/issues?repo={REPO}", timeout=5)
         self.assertEqual((status, json.loads(body)), (503, {"error": "Tracking is busy"}))
@@ -119,7 +147,7 @@ class BusyHandlersTest(TestCase):
 
     def test_a_burst_of_connections_fits_the_listen_backlog(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
-        server = make_server(("127.0.0.1", 0), BusyTracking(directory, busy=False), token=TOKEN)
+        server = make_server(("127.0.0.1", 0), HeldTracking(directory), token=TOKEN)
         self.addCleanup(server.server_close)
         self.assertGreaterEqual(server.request_queue_size, 128)
 

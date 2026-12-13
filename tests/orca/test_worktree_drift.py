@@ -1,6 +1,10 @@
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 
 from fleet.orca import Orca, OrcaError
+from fleet.loop.run import worktree_drift
 from fleet.orca.prune import WorktreeDrift
 from tests.orca.support import Runner, ok
 from tests.orca.test_adapter import LIST, NO_WORKTREES, TICKET_WORKTREE, fail
@@ -36,6 +40,24 @@ class WorktreeDriftTest(unittest.TestCase):
             with self.assertRaises(WorktreeDrift):
                 ensure(runner, on_create=self.fail)
         self.assertEqual(runner.calls, [LIST] * 3)
+
+    def test_another_tickets_worktree_on_the_branch_does_not_hide_this_tickets_drift(self):
+        collision = ok({"worktrees": [
+            {"path": "/wt/a", "branch": "refs/heads/spike/a", "isMainWorktree": False, "linkedIssue": 1},
+            {"path": "/wt/b", "branch": "refs/heads/task/a", "isMainWorktree": False, "linkedIssue": 2},
+        ]})
+        runner = Runner(collision, collision, collision)
+        with tempfile.TemporaryDirectory() as directory:
+            accounts = SimpleNamespace(path=Path(directory) / "accounts.sqlite3")
+            for _ in range(3):
+                with self.assertRaises(WorktreeDrift) as caught:
+                    worktree_drift.held_worktree(Orca(runner), accounts, "o/r", repo="/repo", branch="task/a",
+                                                 base="main", issue=1, on_create=self.fail)
+                self.assertEqual((caught.exception.checked_out, caught.exception.paths), (("spike/a",), ("/wt/a",)))
+            [flag] = worktree_drift.flags(accounts.path)
+        self.assertEqual(runner.calls, [LIST] * 3)
+        self.assertEqual((flag["issue"], flag["branch"]), (1, "task/a"))
+        self.assertIn("spike/a", flag["reason"])
 
     def test_a_worktree_linked_to_another_issue_does_not_hold_this_one(self):
         runner = Runner(ok({"worktrees": [{"path": "/wt/b", "branch": "refs/heads/task/b", "linkedIssue": 2}]}),

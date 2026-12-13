@@ -7,6 +7,7 @@ from math import isfinite
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
 from secrets import compare_digest
+from threading import BoundedSemaphore
 from urllib.parse import parse_qs, urlsplit
 
 from fleet.github.cards import CARD_FIELDS, CardWriteError
@@ -36,6 +37,8 @@ QUERIES = {"issue-lookup": {"repo", "number", "title", "prefix"}, "ci-errors": {
            "outcomes": {"repo", "since"}}
 GLOBAL_READS = {"projects", "status", "loop", "accounts", "decisions", "test-slots"}
 CHECK_WRITES = {f"{kind}/{action}" for kind in ("loop",) for action in ("check", "result")}
+HANDLERS = 8
+QUEUE_SECONDS = 10
 
 
 def parse_target(target):
@@ -75,8 +78,11 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
         raise ValueError("A remote bind requires an API token")
 
     observer = Observer(tracking)
+    slots, queue_seconds = BoundedSemaphore(HANDLERS), QUEUE_SECONDS
 
     class Server(ThreadingHTTPServer):
+        request_queue_size = 128
+
         def serve_forever(self, poll_interval=0.5):
             observer.thread.start()
             try:
@@ -231,7 +237,16 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
         def dispatch(self, handler):
             try:
                 self.authorize()
-                handler(*parse_target(self.path))
+                route, repo, params = parse_target(self.path)
+                if self.command == "GET" and route in {"status", "events"} and repo is None and not params:
+                    handler(route, repo, params)
+                elif not slots.acquire(timeout=queue_seconds):
+                    raise APIError(503, "Tracking is busy")
+                else:
+                    try:
+                        handler(route, repo, params)
+                    finally:
+                        slots.release()
             except APIError as error:
                 self.send_json({"error": str(error)}, error.status)
             except (StoreError, AccountsStoreError):

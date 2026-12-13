@@ -48,6 +48,50 @@ class ClaimAdmissionTest(LoopCase):
         self.accounts.record_pass({MAC: UsageReading(now, (UsageWindow("session", used, now + 600),)),
                                    MAC_2: UsageReading(now, ())}, now=now)
 
+    def hold_pending(self, *keys):
+        self.loop.machine = MACHINE | {"limits": {key.account: {"sessions": 1} for key in keys}}
+        self.accounts.reservations(lambda db: db.executemany("""
+            INSERT INTO seat_reservations (request, agent, account, route, reserved_at)
+            VALUES (?, 'codex', ?, ?, ?)""", [(key.account, key.account, ROUTE, time()) for key in keys]))
+
+    def test_admission_retries_a_full_claim_on_the_same_route_in_one_start(self):
+        self.claim()
+        self.add_spare()
+        self.hold_pending(MAC)
+        self.check()
+        [lease] = self.leases()
+        [worker] = self.orcas["mac"].workers
+        self.assertEqual((lease.session.account, lease.session.route), (MAC_2.account, ROUTE))
+        self.assertEqual((worker["account"], worker["dispatchId"]), (MAC_2.account, lease.session.dispatch))
+        self.assertEqual([call["account"] for name, call in self.orcas["mac"].calls if name == "start_worker"],
+                         [MAC.account, MAC_2.account])
+
+    def test_each_full_account_is_tried_once_and_the_claim_is_cleared(self):
+        self.claim()
+        self.add_spare()
+        self.hold_pending(MAC, MAC_2)
+        self.check()
+        self.assertEqual([call["account"] for name, call in self.orcas["mac"].calls if name == "start_worker"],
+                         [MAC.account, MAC_2.account])
+        self.assertEqual((self.leases(), self.orcas["mac"].workers), ([], []))
+        self.assertIsNone(self.tracking.rows[0]["card"]["agent"])
+
+    def test_a_lost_fallback_reply_replays_the_spare_claim(self):
+        self.claim()
+        self.add_spare()
+        self.hold_pending(MAC)
+        orca = self.loop.orcas["mac"] = self.orcas["mac"] = CrashAfterStart()
+        self.check()
+        [worker] = orca.workers
+        self.assertEqual(self.leases(), [])
+        claim = self.tracking.rows[0]["card"]["agent"]["text"]
+        self.assertEqual(claim, claim_text(Seat("mac", MAC_2.account, ROUTE, "normal", "abc123")))
+        self.clock.now += 61
+        self.check()
+        [lease] = self.leases()
+        self.assertEqual((lease.session.account, lease.session.dispatch), (MAC_2.account, worker["dispatchId"]))
+        self.assertEqual(orca.workers, [worker])
+
     def test_a_lost_replacement_claim_reply_retries_the_new_claim_once(self):
         self.claim()
         self.add_spare()

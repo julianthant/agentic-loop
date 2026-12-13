@@ -387,7 +387,7 @@ class Tracking:
 
     def status(self, *, include_age=True, snapshots=None):
         if snapshots is None:
-            snapshots = {repo: self.poller.snapshot(repo) for repo in self.projects}
+            snapshots = {repo: self.poller.sources(repo) for repo in self.projects}
         excluded = {"data"} if include_age else {"data", "age_seconds"}
         return self.poller.status() | {"sources": {
             repo: {name: {key: value for key, value in sample.items() if key not in excluded}

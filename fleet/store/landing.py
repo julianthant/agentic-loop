@@ -39,7 +39,7 @@ class LandingRounds:
                 "ci_rounds = ci_rounds + ?, failure = ? "
                 "WHERE repository = ? AND issue = ?",
                 (state, notes, blocked, self._clock(), None if state == "push" else current.landing_base,
-                 int(state == "landing_retry" and not str(notes).startswith(GATE_ROUND)),
+                 int(state == "landing_retry" and blocked is None and not str(notes).startswith(GATE_ROUND)),
                  failure if state == "landing_retry" or failure is not None else current.failure,
                  *current.key),
             )

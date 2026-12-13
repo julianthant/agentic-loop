@@ -1,11 +1,12 @@
 import re
+from functools import partial
 from pathlib import Path
 
 from fleet.finish import merged
 from fleet.github.landing import LandingGit, LandingPulls
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import RED
-from fleet.loop.run import metadata, parking, rounds
+from fleet.loop.run import landing_tracking, metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
@@ -14,7 +15,6 @@ from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.gates import (GATE_PENDING, gate_held, gate_pending, gate_record, gate_round_notes, handed_back_at,
                                   update_gate)
 from fleet.loop.run.inputs import TrackingError, read_ticket
-from fleet.loop.run.landing_tracking import fresh_issue, retry_tracking
 from fleet.loop.run.settlement import fresh_head
 from fleet.orca.prune import checkout_path
 from fleet.store import open_project
@@ -96,7 +96,7 @@ def flags(loop, project, pending):
 
 
 def advance(loop, project, state):
-    retry_tracking(lambda: advance_landing(loop, project, state), state, NO_BASE)
+    landing_tracking.retry_tracking(lambda: advance_landing(loop, project, state), state, NO_BASE)
 
 
 def advance_landing(loop, project, state):
@@ -104,7 +104,7 @@ def advance_landing(loop, project, state):
     with advisor_lock(repo, issue), open_project(project.database) as store:
         if not store.match_unleased_round(state):
             return
-        row = fresh_issue(loop.tracking, repo, issue)
+        row = landing_tracking.fresh_issue(loop.tracking, repo, issue)
         if state.state == "landing" and finish_merged(loop, project, state, store, row):
             return
         ticket, info = read_ticket(row, loop.machine["tiers"])
@@ -271,10 +271,10 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         else:
             notes = rounds.failed_jobs(loop.tracking, repo, state.head_sha, sample)
             if sample == latest_landing_run(loop.tracking, state, workflow):
-                failure = rounds.failure_record(state, project.base_branch, [number],
-                                                run=[sample["id"], sample.get("run_attempt")])
-                store.settle_landing(state, "landing_retry", failure=failure,
-                                     notes=f"Landing CI failed on {state.head_sha}.\n{notes}")
+                stale = partial(rounds.stale_check, rounds.admitted_failure(state))
+                retry_landing(loop, project, store, state, number, f"Landing CI failed on {state.head_sha}.\n{notes}",
+                              {"run": sample, "jobs": jobs, "required": (pulls, pull, stale)},
+                              run=[sample["id"], sample.get("run_attempt")])
             return
     elif conclusion != "success":
         pulls.draft(pull)
@@ -292,7 +292,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     if any(row["name"] != rounds.METADATA_CHECK for row in red):
         pulls.draft(current)
         admitted = rounds.admitted_failure(state)
-        retry_required_checks(store, state, project.base_branch, number,
+        retry_required_checks(loop, project, store, state, number,
                               [row for row in red if not rounds.stale_check(admitted, row)])
         return
     gate_wait = bool(state.blocked and state.blocked.startswith(GATE_PENDING))
@@ -303,14 +303,14 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         return
     if gate_wait:
         if handed_back_at(state) is None:
-            fresh = fresh_issue(loop.tracking, repo, issue)
+            fresh = landing_tracking.fresh_issue(loop.tracking, repo, issue)
             ticket, info = read_ticket(fresh, loop.machine["tiers"])
             if (ticket.open and not held_or_nonwork(ticket) and not ticket.open_blockers and info.branch == state.branch
                     and gate_pending(info.gate, fresh.get("comments") or [], state.head_sha)):
                 store.settle_landing(state, "landing_retry", notes=gate_round_notes(state, info.gate),
                                      failure=gate_record(info.gate, sample, metadata.correction(state)))
         return
-    fresh = fresh_issue(loop.tracking, repo, issue)
+    fresh = landing_tracking.fresh_issue(loop.tracking, repo, issue)
     ticket, info = read_ticket(fresh, loop.machine["tiers"])
     if (ticket.open and not held_or_nonwork(ticket) and not ticket.open_blockers and info.branch == state.branch
             and not update_gate(store, state, fresh, info.gate).blocked):
@@ -358,12 +358,17 @@ def metadata_pending(loop, store, state, pulls, pull, runs, checks, sample, meta
     return True
 
 
-def retry_required_checks(store, state, base, number, failed):
+def retry_required_checks(loop, project, store, state, number, failed):
     notes = "\n".join((f"Required checks failed on {state.head_sha}.",
                        *(f"{row['name']} {row.get('link') or ''}".rstrip() for row in failed)))
     evidence = [[row["name"], row["bucket"] == "fail", row.get("completedAt")] for row in failed]
-    failure = rounds.failure_record(state, base, [number], checks=evidence)
-    store.settle_landing(state, "landing_retry", notes=notes, failure=failure)
+    retry_landing(loop, project, store, state, number, notes, {"rows": failed}, checks=evidence)
+
+
+def retry_landing(loop, project, store, state, number, notes, compared, **evidence):
+    blocked, parked = landing_tracking.park(loop.tracking, state, project.base_branch, **compared)
+    failure = rounds.failure_record(state, project.base_branch, [number], **evidence, **parked)
+    store.settle_landing(state, "landing_retry", notes=notes, failure=failure, blocked=blocked)
 
 
 def latest_landing_run(tracking, state, workflow):

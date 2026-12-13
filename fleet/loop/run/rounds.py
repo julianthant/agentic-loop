@@ -3,10 +3,10 @@ from functools import partial
 from pathlib import Path
 
 from fleet.github.client import GitHubError
-from fleet.loop.decide import DEAD_AGE, Action, held_or_nonwork
+from fleet.loop.decide import DEAD_AGE, Action, base_red, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.issue import decision_issue
-from fleet.loop.run import actions, gates, landing, parking, settlement
+from fleet.loop.run import actions, gates, landing, landing_tracking, parking, settlement
 from fleet.loop.run._dependency_wait import blockers, stale_wait
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
@@ -100,6 +100,9 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
         if state.state == "push" and not reason and ticket.open_blockers:
             reason = "landing waits for " + ", ".join(f"#{number}" for number in ticket.open_blockers)
             condition = "landing-round"
+        if base_red.waiting(state):
+            pending.append(state)
+            continue
         if state.state == "ci_pending" or state.state in landing.LANDING_STATES and (not reason or gate_hold):
             if state.state == "ci_pending" or not ticket.open_blockers:
                 pending.append(state)
@@ -153,7 +156,9 @@ def watch_pending(loop, project, pending):
     down = loop._down()
     for state in pending:
         key = (state.repository, "round " + state.state, state.issue)
-        if state.state in ("ci_failed", "landing_retry"):
+        if base_red.waiting(state):
+            work = landing_tracking.resume
+        elif state.state in ("ci_failed", "landing_retry"):
             work = parking.pending_round(state)
         elif state.state == "fix":
             work = reset_fix_rounds
@@ -255,7 +260,8 @@ def check_ci(loop, project, state):
     if conclusion in RED:
         pulls = [pull["number"] for pull in run.get("pull_requests") or []
                  if (pull.get("base") or {}).get("ref") == project.base_branch]
-        failure = failure_record(state, project.base_branch, pulls, run=[run["id"], run.get("run_attempt")])
+        blocked, parked = landing_tracking.park(loop.tracking, state, project.base_branch, run=run)
+        notes, failure = notes or blocked, failure_record(state, project.base_branch, pulls, run=[run["id"], run.get("run_attempt")], **parked)
     with open_project(project.database) as store:
         if store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed",
                                  notes=notes, blocked=blocked, failure=failure):

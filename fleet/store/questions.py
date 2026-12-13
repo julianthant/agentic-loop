@@ -184,7 +184,7 @@ class QuestionLeases(Releases):
         return self._connection.execute(f"""
             UPDATE leases SET updated_at = ?, prompted_at = NULL, harness = CASE
                 WHEN ? AND role = 'coder' AND json_extract(harness, '$.turn.phase') = 'idle'
-                THEN json_set(harness, '$.turn.answer_prompt', NULL) ELSE harness END
+                THEN json_remove(json_set(harness, '$.turn.answer_prompt', NULL), '$.turn.answer_ruling') ELSE harness END
             WHERE {ASKER}""", (self._clock(), wake, sender)).rowcount
 
     def waiting_dispatches(self):

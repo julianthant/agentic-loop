@@ -146,7 +146,7 @@ def _wait_state(previous, issue, round_state, lease, now):
     saved = previous.get("wait")
     owner = list(lease.session.worker_identity)
     if saved and (saved["reason"], saved["owner"]) == (reason, owner):
-        return saved
+        return _reparked(saved, lease)
     blocked = round_state and round_state.blocked and reason == _reason(round_state.blocked)
     if PERSON_STEP.match(reason):
         return {"reason": reason, "owner": owner, "observed_at": now,
@@ -161,10 +161,20 @@ def _reason(text):
     return (text or "").replace("`", " ").strip()
 
 
-def _park_start(reason, lease, saved):
+def _park_at(reason, lease):
     step = (lease.harness or {}).get("step") or {}
-    if _reason(step.get("text")) == reason:
-        return step["at"]
+    return step["at"] if _reason(step.get("text")) == reason else None
+
+
+def _reparked(wait, lease):
+    if PERSON_STEP.match(wait["reason"]) and (at := _park_at(wait["reason"], lease)) and at > wait["since"]:
+        return wait | {"since": at}
+    return wait
+
+
+def _park_start(reason, lease, saved):
+    if at := _park_at(reason, lease):
+        return at
     if saved and saved["reason"] == reason:
         return saved["since"]
     return lease.tier_started_at or lease.started_at
@@ -211,9 +221,10 @@ def _wake(tracking, fresh_blocker, project, orca, wait, lease):
                 or tells.parked_reason(row, store.ticket_round(repo, issue)) != wait["reason"]):
             return
         if PERSON_STEP.match(wait["reason"]):
-            pending = _pending_rulings(wait, trusted(row.get("comments") or []))
-            if pending and _ready_owner(store, lease) and store.note_answer(lease.session.dispatch):
-                store.save_backstop(lease, state | {"wait": wait | {"ruled": [*wait.get("ruled", []), pending[0][1]]}})
+            current = next((row for row in store.list_leases()
+                            if row.issue == issue and row.role == lease.role and row.session == lease.session), None)
+            if current and (pending := _pending_rulings(_reparked(wait, current), trusted(row.get("comments") or []))):
+                store.queue_ruling(current, pending[0][1])
             return
     if not refs or ticket.open_blockers:
         return
@@ -226,13 +237,6 @@ def _wake(tracking, fresh_blocker, project, orca, wait, lease):
         state = store.backstop(issue, tier)
         if state.get("wait") == wait:
             store.save_backstop(lease, state | {"wait": wait | {"notified": True}})
-
-
-def _ready_owner(store, lease):
-    current = next((row for row in store.list_leases() if row.issue == lease.issue and row.role == lease.role), None)
-    turn = ((current.harness or {}).get("turn") or {}) if current is not None else {}
-    return (current is not None and current.session == lease.session and turn.get("phase") == "idle"
-            and ("answer_prompt" not in turn or turn["answer_prompt"] is not None))
 
 
 def _reset(previous, lease, head, ruling, now):

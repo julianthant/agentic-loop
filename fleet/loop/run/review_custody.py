@@ -1,3 +1,6 @@
+from typing import NamedTuple
+
+from fleet.config.machine import orca_account
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import trusted
 from fleet.loop.run import rounds
@@ -9,7 +12,13 @@ from fleet.store.verdicts import legacy_verdicts
 
 CLEAR = "clear"
 PENDING = "pending"
+REPLAY = "replay"
 UNKNOWN = "unknown"
+
+
+class Replay(NamedTuple):
+    attempt: object
+    dead: object
 
 
 def settle(loop, project, state, occupant):
@@ -27,22 +36,30 @@ def settle(loop, project, state, occupant):
         loop.launch_holds.pop(hold, None)
         return "waiting: reviewer lease is live"
     starting = attempt if attempt and attempt.phase == "starting" else None
-    requests = list(dict.fromkeys(([starting.request] if starting else [])
-                                  + [rounds.request_key(state, dead and dead.session.dispatch)]))
-    launches = [launch_custody(loop, state, request) for request in requests]
-    if PENDING in launches:
+    launches = {}
+    if starting:
+        replayable = not dead or dead.session.dispatch == starting.expected
+        launches[starting.request] = launch_custody(loop, project, state, starting.request, attempt=True,
+                                                    replayable=replayable)
+    replay = starting is not None and launches[starting.request] == REPLAY
+    if not replay:
+        upcoming = rounds.request_key(state, dead and dead.session.dispatch)
+        launches.setdefault(upcoming, launch_custody(loop, project, state, upcoming, attempt=False, replayable=True))
+    if PENDING in launches.values():
         return "waiting: reviewer launch unconfirmed"
     incumbent = dead.session.dispatch if dead else starting and starting.expected
-    if UNKNOWN in launches or not incumbent_exited(loop, dead, incumbent, occupant):
+    if UNKNOWN in launches.values() or not incumbent_exited(loop, dead, incumbent, occupant):
         loop.launch_holds[hold] = {
             "repository": project.repository, "issue": issue, "tier": state.tier, "condition": "review-start",
             "at": loop.launch_holds.get(hold, {}).get("at", loop.clock()),
             "reason": f"reviewer for {state.head_sha[:7]} waits: exit of {incumbent or 'its last launch'} "
-                      f"is unproven for request {requests[0]}"}
+                      f"is unproven for request {next(iter(launches))}"}
         return "waiting: reviewer exit unconfirmed"
+    loop.launch_holds.pop(hold, None)
+    if replay:
+        return Replay(starting, dead)
     if starting:
         release(project, issue, starting.request, settled=True)
-    loop.launch_holds.pop(hold, None)
     return CLEAR
 
 
@@ -53,11 +70,9 @@ def incumbent_exited(loop, dead, dispatch, occupant):
     host, terminal = (dead.session.host, dead.session.terminal) if dead else (known.get("host"), known.get("terminal"))
     if not (host and terminal):
         return False
-    if loop.accounts.reservations(seats.verified_exit, dispatch, host, terminal):
-        return True
     if host in loop._down() or (orca := loop.orcas.get(host)) is None:
         return False
-    if gone(orca, dispatch, known | {"terminal": terminal}):
+    if exit_known(loop, orca, dispatch, known | {"host": host, "terminal": terminal}):
         return True
     try:
         return stop_confirmed(orca, loop.accounts, dispatch, terminal, owner=occupant)
@@ -65,22 +80,29 @@ def incumbent_exited(loop, dead, dispatch, occupant):
         return False
 
 
-def launch_custody(loop, state, request):
+def exit_known(loop, orca, dispatch, worker):
+    return (worker.get("exited_at") is not None
+            or loop.accounts.reservations(seats.verified_exit, dispatch, worker["host"], worker["terminal"])
+            or gone(orca, dispatch, worker))
+
+
+def launch_custody(loop, project, state, request, *, attempt, replayable):
     issued = worker_request(loop.accounts, request)
     key = worker_start_key(issued)
     saved = loop.accounts.check_state(key)["result"]
     if not saved:
+        if attempt:
+            note_worker_refusal(loop.accounts, request, issued, unissued=True)
         return CLEAR
     host = saved["host"]
     if host in loop._down() or (orca := loop.orcas.get(host)) is None:
         return UNKNOWN
     worker = loop.accounts.reservations(seats.replacement_worker, key)
-    if worker and worker["exited_at"] is not None:
-        note_worker_refusal(loop.accounts, request, issued, dispatch=worker["dispatch"])
-        return CLEAR
     if worker is None:
         if loop.clock() - saved["checked_at"] < LAUNCH_HOLD_SECONDS:
             return PENDING
+        if replayable and same_seat(loop, project, state, saved):
+            return REPLAY
         result = recover_start(orca, loop.accounts, request, issued, saved, state.worktree,
                                f"#{state.issue} reviewer", quiet=host in quiet_hosts(loop, loop.clock()))
         if result.status == "uncertain":
@@ -92,11 +114,23 @@ def launch_custody(loop, state, request):
         loop.accounts.reservations(seats.note_dispatch, key, worker["dispatch"], terminal=worker["terminal"], host=host,
                                    worktree=state.worktree, pane=worker.get("pane"),
                                    execution_host=worker.get("execution_host") or saved.get("execution_host"))
+    dispatch = worker["dispatch"]
+    if exit_known(loop, orca, dispatch, {"host": host} | worker):
+        note_worker_refusal(loop.accounts, request, issued, dispatch=dispatch)
+        return CLEAR
     try:
-        return CLEAR if stop_reserved_worker(orca, loop.accounts, request, worker["dispatch"], worker["terminal"]) \
-            else UNKNOWN
+        return CLEAR if stop_reserved_worker(orca, loop.accounts, request, dispatch, worker["terminal"]) else UNKNOWN
     except OrcaError:
         return UNKNOWN
+
+
+def same_seat(loop, project, state, intent):
+    host, account = intent["host"], intent["account"]
+    configured = loop.machine["accounts"].get(account, {})
+    return (host in project.hosts and host in configured.get("hosts", ())
+            and intent["route"].split("/")[0] == configured.get("agent")
+            and intent["orca_account"] == orca_account(loop.machine, account)
+            and (intent["run"], host, intent["tier"]) == (loop.run_id, state.host, state.tier))
 
 
 def release(project, issue, request, *, settled=False):

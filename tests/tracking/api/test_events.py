@@ -5,8 +5,10 @@ from threading import Event
 from unittest import TestCase
 from urllib.request import urlopen
 
-from fleet.store import LeaseSession, open_project
+from fleet.config.project import ConfigError
+from fleet.store import LeaseSession, StoreError, open_project
 from fleet.tracking.api import Project, Tracking
+from fleet.tracking.api.events import Events, Observer
 from tests.tracking.api import test_api
 
 REPO = "team/project"
@@ -106,3 +108,41 @@ class EventIsolationTest(TestCase):
         frames = [json.loads(frame.split(b"data: ", 1)[1]) for _, frame in tracking.events._frames
                   if frame.startswith(b"event: event\n")]
         self.assertEqual([(frame["repository"], frame["data"]["kind"]) for frame in frames], [(REPO, "started")])
+
+
+class FlakyTracking:
+    def __init__(self, failure):
+        self.events = Events()
+        self.failure = failure
+        self.calls = 0
+
+    def publish_events(self):
+        pass
+
+    def event_sources(self):
+        self.calls += 1
+        if self.calls == 1:
+            raise self.failure
+        return [(("issues", REPO), {"calls": 1})]
+
+
+class ObserverFailureTest(TestCase):
+    def test_a_locked_database_does_not_stop_the_observer_or_hold_its_lock(self):
+        for failure in (StoreError("Project database error: database is locked"),
+                        ConfigError("config.toml: Expected newline")):
+            with self.subTest(failure=type(failure).__name__):
+                tracking = FlakyTracking(failure)
+                observer = Observer(tracking)
+                stream = tracking.events.stream(observer.stop)
+                self.assertEqual(next(stream), b"event: reset\ndata: {}\n\n")
+                observer.thread.start()
+                self.addCleanup(observer.thread.join, 5)
+                self.addCleanup(observer.stop.set)
+                self.assertTrue(next(stream).startswith(b"event: issues\n"))
+                self.assertTrue(observer.thread.is_alive())
+                self.assertTrue(tracking.events._condition.acquire(blocking=False))
+                tracking.events._condition.release()
+                observer.stop.set()
+                tracking.events.wake()
+                observer.thread.join(5)
+                self.assertFalse(observer.thread.is_alive())

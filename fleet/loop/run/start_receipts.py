@@ -65,7 +65,6 @@ def expire_starts(orcas, accounts, down, now):
                 if saved.get("prepare_base") is not True:
                     if saved.get("operation") or host in down or host not in orcas:
                         continue
-                    # An absent request may have been pruned after a successful start.
                     kind, found = read_request(orcas[host], request, saved)
                     if kind == "accepted" and all(isinstance(found[k], str) and found[k].strip()
                                                   for k in ("dispatch", "terminal")):

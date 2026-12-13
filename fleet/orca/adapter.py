@@ -73,7 +73,7 @@ class Orca:
         self.ssh_alias = ssh_alias
         self.coordinator = coordinator
 
-    def call(self, *args, timeout=None, service=False, operation=None):
+    def call(self, *args, timeout=None, service=False, operation=None, run_host=False):
         operation = operation or " ".join(args[:2])
         argv = [self.command, *args]
         remote = self.environment not in (None, "local")
@@ -83,7 +83,7 @@ class Orca:
             if remote and not service and args[:2] == ("orchestration", "worker-start"):
                 argv += ["--on", environment]
                 environment = "local"
-            elif remote and not service and args[0] == "orchestration" and args[1] in {"worker-stop", "worker-show", "request-show"}:
+            elif remote and not service and args[0] == "orchestration" and (run_host or args[1] in {"worker-stop", "worker-show", "request-show"}):
                 environment = "local"
             argv += ["--environment", environment]
         argv.append("--json")
@@ -284,9 +284,9 @@ class Orca:
         if status != 0:
             raise OrcaError("the worker host did not bind the Fleet lease environment")
 
-    def interrupt(self, terminal, body):
-        receipt = self.call("orchestration", "send", "--to", terminal, "--interrupt", "--type", "handoff",
-                            "--subject", "Tool deadline exceeded", "--body", body, operation=f"interrupt {terminal}")
+    def interrupt(self, dispatch, terminal, body):
+        receipt = self.call("orchestration", "send", "--to", f"dispatch:{dispatch}", "--interrupt", "--type", "handoff",
+                            "--subject", "Tool deadline exceeded", "--body", body, operation=f"interrupt {terminal}", run_host=True)
         if not isinstance(receipt, dict) or receipt.get("interrupt") not in ("stop requested", "stopped current turn"):
             raise OrcaError(f"Orca did not accept the interrupt for {terminal}")
         return mail_message(receipt, terminal)

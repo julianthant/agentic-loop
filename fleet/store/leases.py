@@ -147,7 +147,7 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds):
         else:
             tools = {}
         turn = {"phase": "idle" if kind == "stop" else "generating", "at": now, "tools": tools}
-        if tools and "interrupted_at" in previous and kind != "tool-start":
+        if tools and "interrupted_at" in previous:
             turn["interrupted_at"] = previous["interrupted_at"]
         if "model" in event and (harness.get("model_session_id") in (None, event["session_id"])):
             lease_model = row["route"].partition("/")[2].partition("/")[0]
@@ -167,15 +167,15 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds):
                           " AND COALESCE(json_extract(harness, '$.observed_at'), 0) <= ?", (observation["observed_at"],))
 
     def mark_interrupted(self, lease):
-        self._owned_write(lease, "harness = json_set(harness, '$.turn.interrupted_at', json(?))", (json.dumps(self._clock()),),
-                          " AND json_extract(harness, '$.turn') = json(?)",
-                          (json.dumps(lease.harness["turn"]),))
+        return self._owned_write(lease, "harness = json_set(harness, '$.turn.interrupted_at', json(?))",
+                                 (json.dumps(self._clock()),), " AND json_extract(harness, '$.turn') = json(?)",
+                                 (json.dumps(lease.harness["turn"]),))
 
     def _owned_write(self, lease, assignment, values, condition="", checks=()):
         with self._transaction():
-            self._connection.execute(
+            return self._connection.execute(
                 f"UPDATE leases SET {assignment} WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?{condition}",
-                (*values, lease.issue, lease.role, lease.session.dispatch, lease.session.terminal, *checks))
+                (*values, lease.issue, lease.role, lease.session.dispatch, lease.session.terminal, *checks)).rowcount
 
     def replace_session(self, issue, role, session, *, previously=None, spawned_by=None, log=None,
                         same_model_fallback=False):

@@ -38,7 +38,7 @@ per red staging or production run; `fleet install` writes its launchd entry. See
 
 Provision host-managed Claude Code and Codex hooks with `fleet install --worker-hooks` on each worker host.
 Remove them with `fleet uninstall --worker-hooks`. In Codex use `fleet bounded SECONDS -- COMMAND` for a long
-shell call so the hook sees its deadline. For an overdue tool, Fleet sends one Orca interrupt with a rerun prompt.
+shell call so the hook sees its deadline. For an overdue tool, Fleet tries one interrupt if the worker has an Orca Dispatch.
 A turn end leaves an idle lease that the loop prompts once. Generation stays fresh for 15 minutes (`FLEET_GENERATING_CAP_SECONDS`),
 extended by advancing terminal output.
 
@@ -266,7 +266,7 @@ On reload failure, the loop keeps the last good config and reports `result.confi
   message (choosing another account if the replacement seat was on it), start a fresh coder in the
   same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry
   the lease's start time and attempt. The replacement waits for a seat on the existing lease's host.
-- Prompt asks the worker to run `fleet lease update`. Interrupt sends the rerun prompt via `orca orchestration send --interrupt`.
+- Prompt asks the worker to run `fleet lease update`. Interrupt sends the rerun prompt with `orca orchestration send --to dispatch:<id> --interrupt`.
 - Release: close a held or non-work ticket's coder session and delete its lease. The next check reports
   `released: held`. A ticket closed without a merge also keeps its task worktree and branch.
 

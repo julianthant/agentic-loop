@@ -81,8 +81,8 @@ class FakeOrca:
     def bind_worker_environment(self, terminal, values):
         self.record("bind_worker_environment", terminal=terminal, values=values)
 
-    def interrupt(self, terminal, body):
-        self.record("interrupt", terminal=terminal, body=body)
+    def interrupt(self, dispatch, terminal, body):
+        self.record("interrupt", dispatch=dispatch, terminal=terminal, body=body)
         return "m_interrupt"
 
     def list_workers(self, run):

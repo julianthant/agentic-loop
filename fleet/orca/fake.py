@@ -13,6 +13,7 @@ class FakeOrca:
         self.failures = []
         self.worktrees = {}
         self.linked_prs = {}
+        self.checkouts = {}
         self.down = False
         self.terminal_replies = []
         self.inbox = []
@@ -220,6 +221,10 @@ class FakeOrca:
         if self.linked_prs.get(worktree) != number:
             self.record("set_pr", worktree=worktree, number=number)
             self.linked_prs[worktree] = number
+
+    def worktree_branch(self, path):
+        return self.checkouts.get(path, next((branch for branch, current in self.worktrees.items() if current == path),
+                                             None))
 
     def remove_unlaunched_worktree(self, path):
         self.record("remove_unlaunched_worktree", path=path)

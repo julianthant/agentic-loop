@@ -48,6 +48,13 @@ def checked_out(row):
     return (row.get("branch") or "").removeprefix("refs/heads/")
 
 
+def shown_worktree(orca, path, purpose):
+    row = orca.call("worktree", "show", "--worktree", f"path:{path}").get("worktree")
+    if not isinstance(row, dict):
+        raise OrcaError(f"{path} {purpose}: worktree show returned no worktree")
+    return row
+
+
 def prepared_checkout(orca, repo):
     remote = orca.environment not in (None, "local")
     try:

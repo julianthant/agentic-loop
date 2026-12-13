@@ -13,7 +13,7 @@ from fleet.orca.custody import host_lock, remember_selection, restore_selection
 from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_settled, worker_start_receipt
 from fleet.orca.launch import launch_agent, launched, worker_terminal
 from fleet.orca.profile import claude_account
-from fleet.orca.prune import checkout_path, create_worktree, prepared_checkout, ticket_worktree
+from fleet.orca.prune import checked_out, checkout_path, create_worktree, prepared_checkout, shown_worktree, ticket_worktree
 
 PAGE_LIMIT = 100
 
@@ -383,11 +383,11 @@ class Orca:
         return row["path"]
 
     def link_pr(self, worktree, number):
-        row = self.call("worktree", "show", "--worktree", f"path:{worktree}").get("worktree")
-        if not isinstance(row, dict):
-            raise OrcaError(f"{worktree} pr {number}: worktree show returned no worktree")
-        if row.get("linkedPR") != number:
+        if shown_worktree(self, worktree, f"pr {number}").get("linkedPR") != number:
             self._set_link(worktree, "pr", number)
+
+    def worktree_branch(self, path):
+        return checked_out(shown_worktree(self, path, "branch"))
 
     def _set_link(self, path, kind, number):
         try:

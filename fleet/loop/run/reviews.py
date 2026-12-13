@@ -234,6 +234,7 @@ def reconcile_attempt(loop, project, issue, occupant):
             return
         state = store.ticket_round(project.repository, issue)
         leases = [lease for lease in store.list_leases() if lease.issue == issue]
+        answered = (issue, "reviewer") in store.answered_leases()
     request = attempt.request
     issued = worker_request(loop.accounts, request)
     key = worker_start_key(issued)
@@ -253,7 +254,7 @@ def reconcile_attempt(loop, project, issue, occupant):
     dead = next((lease for lease in leases if lease.session.dispatch == attempt.expected), None)
     if attempt.expected and state and state.state == "reviewing" and state.head_sha == attempt.sha:
         now = loop.clock()
-        if now - saved["checked_at"] < LAUNCH_HOLD_SECONDS or not dead or not rounds.dead_reviewer(state, leases, now):
+        if now - saved["checked_at"] < LAUNCH_HOLD_SECONDS or not dead or not rounds.dead_reviewer(state, leases, now, answered):
             return
         if dead.session.host != host or not incumbent_gone(loop, dead.session):
             return
@@ -264,8 +265,9 @@ def reconcile_attempt(loop, project, issue, occupant):
         fresh = decision_issue(loop.tracking, project.repository, issue)
         ticket = read_ticket(fresh, loop.machine["tiers"])
         with open_project(project.database) as store:
-            eligible = (not has_verdict(store, state, fresh) and reviewable(store, state, dead, *ticket)
-                        and rounds.current_head(store, state))
+            delivering = dead and dead.stage == VERDICT_STAGE and (issue, "reviewer") in store.answered_leases()
+            eligible = ((delivering or not has_verdict(store, state, fresh))
+                        and reviewable(store, state, dead, *ticket) and rounds.current_head(store, state))
     quiet = dead is None and host in quiet_hosts(loop, loop.clock())
     if eligible and not quiet:
         if not leases or dead:

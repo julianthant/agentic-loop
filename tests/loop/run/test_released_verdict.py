@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 from fleet.cli.release import release_ticket
 from fleet.cli.start import Controls, Refused
-from fleet.loop.run import reviews
+from fleet.loop.run import reviews, rounds
 from fleet.orca import OrcaError
 from fleet.store import LeaseSession, open_project, seats
 
@@ -91,6 +91,35 @@ class ReleasedVerdictTest(VerdictCase):
                 self.release()
             self.release()
         self.assertTrue(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
+
+    def test_starting_attempt_without_intent_replaces_a_stale_local_pane_once(self):
+        self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
+        orca = self.orcas["mac"]
+        start = orca.start_worker
+        with patch.object(orca, "start_worker", side_effect=lambda **kw: start(**kw) | {"pane": "tab:leaf"}):
+            self.green()
+        old = self.reviewer().session
+        state = self.ticket()
+        request = rounds.request_key(state, old.dispatch)
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.claim_loop_review(state, request, old))
+            self.assertTrue(store.admit_loop_review(state, request, old))
+            with store._transaction(immediate=True):
+                store._connection.execute("UPDATE leases SET updated_at = 0, harness = NULL WHERE role = 'reviewer'")
+        orca.workers[0]["state"] = "stopped"
+
+        def commands(*args, **kwargs):
+            if args[:2] == ("terminal", "close") and args[3] == old.terminal:
+                raise OrcaError("stale", "terminal_handle_stale")
+            self.assertEqual(args[:2], ("terminal", "list"))
+            return {"hostScope": {"hostIds": ["local"], "omittedHostIds": ["paired"],
+                                  "omittedHostSelectors": ["remote"]}, "terminals": [], "truncated": False}
+
+        with patch.object(orca, "call", side_effect=commands):
+            self.ticks()
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, old.dispatch, old.host, old.terminal))
+        self.assertNotEqual(self.reviewer().session.dispatch, old.dispatch)
+        self.assertEqual((self.reviewer().commit, len(self.reviewers())), (SHA, 2))
 
     def test_release_of_a_bound_reviewer_without_a_round_starts_one_fresh_review_on_the_same_head(self):
         self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}

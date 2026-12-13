@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+from fleet.loop.run._receipt import MISMATCH
 from fleet.loop.run.closed import finish_closed
 from fleet.store import open_project
 from fleet.store.events import ProjectEvents
@@ -33,6 +34,65 @@ class MergedSettleTest(LandingCase):
             self.assertIsNone(store.ticket_round(REPO, 1))
         events = ProjectEvents(self.project.database, REPO).page()
         self.assertEqual([event["text"] for event in events if "merged" in event["text"]], ["PR #16 merged"])
+
+    def batch(self):
+        self.approve()
+        self.closed()
+        head = self.ticket().head_sha
+        batch = self.command("commit-tree", f"{head}^{{tree}}", "-p", head, "-m", "Batch")
+        merge = self.command("commit-tree", f"{batch}^{{tree}}", "-p", self.base, "-p", batch, "-m", "Merge batch")
+        self.command("push", "origin", f"{merge}:refs/heads/main")
+        self.command("fetch", "origin", "main", path=self.project.root)
+        pull = self.tracking.pull_requests["16"]
+        pull["head"].update(ref="task/group/batch", sha=batch)
+        pull["merge_commit_sha"] = merge
+        return pull
+
+    def test_contained_batch_settles_and_cleans_only_the_task_head_once(self):
+        self.batch()
+        head = self.ticket().head_sha
+        with (patch("fleet.loop.run.closed.finish_closed", wraps=finish_closed) as cleanup,
+              patch("fleet.finish.owned.remove_one") as remove):
+            self.check()
+            self.check()
+            cleanup.assert_called_once()
+            self.assertTrue(remove.called)
+            for call in remove.call_args_list:
+                self.assertEqual(call.args[-2:], (BRANCH, head))
+        self.assert_settled()
+        self.assert_owned_cleared()
+
+    def test_base_tip_and_batch_head_cannot_substitute_for_the_reported_merge(self):
+        pull = self.batch()
+        merge = pull["merge_commit_sha"]
+        with patch("fleet.finish.owned.remove_one") as remove:
+            for sha in (self.base, "f" * 40, None):
+                pull["merge_commit_sha"] = sha
+                self.check()
+                self.assertEqual(self.ticket().blocked, MISMATCH)
+                remove.assert_not_called()
+            pull["merge_commit_sha"] = merge
+            self.check()
+        self.assert_settled()
+        self.assert_owned_cleared()
+
+    def test_open_issue_rechecks_held_batch_and_retries_cleanup_with_task_proof(self):
+        pull = self.batch()
+        self.tracking.rows[0]["state"] = "open"
+        head = self.ticket().head_sha
+        pull["base"]["ref"] = "other"
+        self.check()
+        self.assertEqual(self.ticket().blocked, MISMATCH)
+        pull["base"]["ref"] = "main"
+        with patch("fleet.loop.run.closed.clean_owned", return_value=[("keep worktree", True)]):
+            self.check()
+        self.assert_settled()
+        with patch("fleet.finish.owned.remove_one") as remove:
+            self.check()
+            self.assertTrue(remove.called)
+            for call in remove.call_args_list:
+                self.assertEqual(call.args[-2:], (BRANCH, head))
+        self.assert_owned_cleared()
 
     def test_merge_settles_once_even_when_resource_cleanup_needs_a_retry(self):
         self.approve()

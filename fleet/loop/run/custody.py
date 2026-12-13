@@ -80,8 +80,10 @@ def prune_launch_holds(loop, repository, states, tickets, leases):
         live = (state is not None and state.state == "ci_failed" and state.blocked == BASE_CONFLICT
                 and hold[1] not in leased and ticket is not None and ticket.open
                 and not held_or_nonwork(ticket) and not ticket.open_blockers)
+        if hold[2:] == ("reviewer",):
+            live = state and state.state == "reviewing" and ticket and ticket.open
         if not live:
-            del loop.launch_holds[hold]
+            loop.launch_holds.pop(hold, None)
 
 
 def recover_start(orca, accounts, request, issued, saved, worktree, title, *, quiet):
@@ -313,7 +315,7 @@ def stop_confirmed(orca, accounts, dispatch, terminal, *, owner="recorded", host
              accounts.reservations(seats.stop_evidence, dispatch, host, terminal))
     if host and accounts.reservations(seats.verified_exit, dispatch, host, terminal):
         return True
-    if host:
+    if host and owner in (None, "recorded"):
         return bool(known) and resume_blocked(orca, accounts, known, host, terminal)
     if known.get("uncertain"):
         return resolve_close(orca, accounts, known)

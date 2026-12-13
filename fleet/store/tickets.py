@@ -292,13 +292,13 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
     def _can_review(self, current, dead):
         if dead is not None:
             return self.match_dead_review(current, dead)
-        return current.state == "ci_green" and self.match_unleased_round(current)
+        return current.state in SETTLING and self.match_unleased_round(current)
 
     def open_review_lease(self, current, session, request, *, managed, fallback, legacy=()):
         with self._transaction(immediate=True):
             if self._reconcile_verdict(current, None, legacy, None) != "none":
                 return False
-            if (current.state != "ci_green" or not self.match_unleased_round(current)
+            if (current.state not in SETTLING or not self.match_unleased_round(current)
                     or not self.bind_attempt(current.issue, request, current.head_sha, session.dispatch)):
                 return any(lease.issue == current.issue and lease.role == "reviewer" and lease.session == session
                            for lease in self.list_leases())

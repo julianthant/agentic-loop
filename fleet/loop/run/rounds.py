@@ -93,7 +93,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             elif reason is None and not ticket.open_blockers:
                 kind = state.state if state.state == "landing_retry" else "ci_retry"
                 planned.append(Action(kind, issue, "coder", state.ci_rounds, state.tier))
-        elif state.state == "ci_green" and not reason:
+        elif state.state in ("ci_green", "reviewing") and not reason:
             if not state.coder_route:
                 reason, condition = f"no recorded coder route for {state.head_sha[:7]}: choose its reviewer", "review"
             elif not ticket.open_blockers:

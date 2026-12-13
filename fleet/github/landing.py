@@ -8,9 +8,27 @@ from fleet.github.client import GitHub, GitHubError, gh
 from fleet.github.tickets import task_branch_problem
 from fleet.store.authors import COMMIT
 
+SAFE_GITHUB_REASONS = frozenset({
+    "landing requires the ticket's configured task branch",
+    "landing worktree does not match the ticket branch",
+    "landing worktree has local changes",
+    "landing base moved during fetch",
+    "landing worktree moved before conflict routing",
+    "landing worktree changed during merge preparation",
+    "landing merge does not match the previewed tree or ancestry",
+    "landing worktree contains an unexpected commit",
+    "landing push no longer matches the prepared worktree",
+    "incomplete pull request search for the ticket branch",
+    "ticket branch has a pull request targeting a different base or more than one pull request",
+    "the ticket pull request already has auto-merge enabled",
+    "GitHub did not confirm the ticket draft",
+    "pull request head changed before enabling landing",
+    "the remote task branch no longer matches the recorded landing head",
+})
+
 PULL_FIELDS = """
     id number state isDraft title body lastEditedAt headRefOid headRefName baseRefName
-    autoMergeRequest { enabledAt }
+    mergeable mergeStateStatus autoMergeRequest { enabledAt }
     headRepository { nameWithOwner }
     baseRef { branchProtectionRule { requiresStatusChecks requiredStatusCheckContexts } }
 """
@@ -27,6 +45,10 @@ MAKE_DRAFT = """
 mutation LandingDraft($id: ID!) {
   convertPullRequestToDraft(input: {pullRequestId: $id}) { pullRequest { isDraft } }
 }"""
+
+
+def conflicting(pull):
+    return pull.get("mergeable") == "CONFLICTING" or pull.get("mergeStateStatus") == "DIRTY"
 
 
 class LandingGit:
@@ -162,6 +184,18 @@ class LandingPulls:
         if len(pulls) > 1 or pulls and pulls[0]["baseRefName"] != self.base:
             raise GitHubError("ticket branch has a pull request targeting a different base or more than one pull request")
         return pulls[0] if pulls else None
+
+    def disarm_conflict(self, pull):
+        current = self.find()
+        if (not current or current["id"] != pull["id"] or current["headRefOid"] != pull["headRefOid"]
+                or not current["autoMergeRequest"] or not conflicting(current)):
+            return False
+        self.cli("merge", current["number"], "--disable-auto")
+        current = self.find()
+        if not current or current["id"] != pull["id"] or current["headRefOid"] != pull["headRefOid"]:
+            return False
+        self.draft(current)
+        return True
 
     def draft(self, pull):
         if pull["autoMergeRequest"]:

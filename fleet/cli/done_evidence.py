@@ -1,4 +1,5 @@
 import re
+from urllib.parse import urlsplit
 
 from fleet.github.checkout import git
 from fleet.loop.escalation import trusted
@@ -45,6 +46,7 @@ MAP_HEADING = re.compile(r"#+\s*ruling map\s*", re.IGNORECASE)
 MAP_ENTRY = re.compile(r"\s*[-*]?\s*(Acceptance|Ruling)\s+(\d+)\s*:(.*)", re.IGNORECASE)
 ITEM = re.compile(r"\s*[-*]\s+(?:\[[ xX]\]\s*)?(\S.*)")
 LINK = re.compile(r"https?://\S+")
+HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
 
 
 def acceptance_items(body):
@@ -52,9 +54,11 @@ def acceptance_items(body):
     for line in (body or "").splitlines():
         if not inside:
             inside = line.strip() == "Acceptance:"
+        elif not line.strip():
+            continue
         elif match := ITEM.match(line):
             items.append(match[1].strip())
-        elif items and line[:1].isspace() and line.strip():
+        elif items and line[:1].isspace():
             items[-1] += " " + line.strip()
         else:
             break
@@ -95,6 +99,14 @@ def summary(text, limit=160):
 
 
 def mapped(worktree, target, sha):
-    if LINK.search(target):
+    if any(usable_link(link) for link in LINK.findall(target)):
         return True
     return any(git(worktree, "merge-base", "--is-ancestor", token, sha)[0] == 0 for token in COMMIT.findall(target))
+
+
+def usable_link(link):
+    try:
+        host = urlsplit(link).hostname
+    except ValueError:
+        return False
+    return bool(host and HOST.fullmatch(host))

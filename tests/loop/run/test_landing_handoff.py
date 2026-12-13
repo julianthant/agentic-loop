@@ -55,6 +55,7 @@ class LandingHandoffTest(LandingCase):
             (False, "runtime_timeout", OrcaError("inactive", "dispatch_inactive")),
             (False, "terminal_handle_stale", OrcaError("timeout", "runtime_timeout")),
             (False, "terminal_not_found", active),
+            (False, "terminal_handle_stale", active | {"terminal": {"connected": False}}),
         ):
             with self.subTest(down=down, code=code, status=status):
                 self.orca.worker_state.side_effect = status if isinstance(status, Exception) else None

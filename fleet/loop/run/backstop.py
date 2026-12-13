@@ -153,7 +153,8 @@ def _wait_state(previous, issue, round_state, lease, now):
         return {"reason": reason, "owner": owner, "observed_at": now, "park": park and park["id"],
                 "since": round_state.updated_at if blocked else park["at"] if park else _fallback_start(
                     reason, lease, saved),
-                "ruled": list(saved.get("ruled", [])) if saved else []}
+                "ruled": list(saved.get("ruled", [])) if saved else [],
+                "claims": dict(saved.get("claims", {})) if saved else {}}
     turn = (lease.harness or {}).get("turn") or {}
     since = round_state.updated_at if blocked else turn["at"] if turn.get("phase") == "idle" else now
     return {"reason": reason, "owner": owner, "since": since, "observed_at": now, "notified": False}

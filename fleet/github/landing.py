@@ -57,6 +57,13 @@ class LandingGit:
                      f"refs/heads/{self.branch}", where=checkout)
         if self.checked("rev-parse", "FETCH_HEAD", where=checkout) != head:
             raise GitHubError("the remote task branch no longer matches the recorded landing head")
+        listing = self.checked("worktree", "list", "--porcelain", "-z", where=checkout)
+        for entry in listing.split("\0\0"):
+            fields = entry.split("\0")
+            if (fields[0] == f"worktree {self.path}" and f"branch refs/heads/{self.branch}" in fields
+                    and any(field.split(" ", 1)[0] == "prunable" for field in fields)):
+                self.checked("worktree", "remove", "--", self.path, where=checkout)
+                break
         self.checked("worktree", "add", "-B", self.branch, self.path, head, where=checkout)
 
     def ticket_checkout(self):

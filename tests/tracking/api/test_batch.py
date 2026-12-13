@@ -45,12 +45,15 @@ class HeldPoller(FakePoller):
     def snapshot(self, repository):
         sources = super().snapshot(repository)
         issues = {7: {"number": 7, "body": "Batched into #3078.", "labels": LATER, "type": {"name": "Task"}},
-                  8: {"number": 8, "body": "Batched into #3078.", "labels": [], "type": {"name": "Task"}}}
+                  8: {"number": 8, "body": "Batched into #3078.", "labels": [], "type": {"name": "Task"}},
+                  9: {"number": 9, "body": "", "labels": LATER, "type": {"name": "Task"}}}
         sources["issues"] = sources["issues"] | {"data": issues}
         return sources
 
     def cached_comments(self, repository, number):
         self.reads.append(number)
+        if number == 9:
+            return [comment("Ruling: held in a temporary batch (#3078).")]
         return [comment("Ruling: batched into #3096")]
 
 
@@ -63,4 +66,5 @@ class IssueListBatchTest(TestCase):
         rows = {row["number"]: row for row in tracking.read("issues", "team/project", None)["data"]}
         self.assertEqual(rows[7]["batch"], 3096)
         self.assertIsNone(rows[8]["batch"])
-        self.assertEqual(poller.reads, [7])
+        self.assertEqual(rows[9]["batch"], 3078)
+        self.assertEqual(poller.reads, [7, 9])

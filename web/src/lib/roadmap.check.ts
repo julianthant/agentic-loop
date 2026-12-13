@@ -256,6 +256,12 @@ assert.equal(harnessText({ liveness: 'live', activity: 'working', turn: { phase:
 assert.equal(harnessText({ liveness: 'live', turn: { phase: 'generating', at: 80, tools: { call: 100 } } }, 100), 'tool overdue, active 20s ago')
 assert.deepEqual(whoParts({ ...lease('Coding', 40), harness: { liveness: 'live', activity: 'idle' } }, 100).items, ['60s ago', 'idle'])
 
+const queuedBatch = T(2874, { labels: [{ name: 'later' }], batch: 3078, card: { ...todo, stage: { name: 'Queued' } } })
+assert.equal(kindOf(queuedBatch), 'held')
+assert.equal(statusOf(queuedBatch).label, 'Held in batch #3078')
+assert.equal(statusOf({ ...queuedBatch, batch: null }).label, 'Held')
+assert.equal(statusOf({ ...queuedBatch, card: null }).label, 'Held in batch #3078')
+
 const inBatch = (batch: number | null, o: Partial<Row> = {}) => T(3060, {
   labels: [{ name: 'later' }], card: { status: { name: 'In Progress' }, stage: { name: 'CI running' } },
   round: round('ci_pending', { ci_rounds: 2 }), pull_request: { number: 3060, state: 'closed' }, batch, ...o,

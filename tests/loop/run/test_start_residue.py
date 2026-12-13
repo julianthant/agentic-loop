@@ -3,7 +3,8 @@ from unittest.mock import patch
 
 from fleet.loop.run.custody import worker_start_key
 from fleet.orca import OrcaError
-from fleet.store import open_project
+from fleet.orca.prune import WorktreeDrift
+from fleet.store import DecisionsStore, open_project
 from fleet.store.accounts import AccountKey, UsageReading
 
 from .support import LoopCase
@@ -47,6 +48,22 @@ class StartResidueTest(LoopCase):
         self.assertEqual(orca.worktrees, {})
         self.assertEqual(self.leases(), [])
         self.assertIsNone(self.tracking.rows[0]["card"]["agent"])
+
+    def test_a_drifted_ticket_worktree_holds_retries_with_one_decision_naming_both_branches(self):
+        orca = self.orcas["mac"]
+        drift = WorktreeDrift(1, "task/a", ("feasibility/startup",), ("/wt/a",))
+        with patch.object(orca, "ensure_worktree", side_effect=drift) as ensure:
+            for delay in (0, 61, 121):
+                self.clock.now += delay
+                self.check()
+        self.assertEqual(ensure.call_count, 3)
+        self.assertEqual(orca.worktrees, {})
+        self.assertEqual(self.leases(), [])
+        [decision] = DecisionsStore(self.accounts.path).list_decisions()
+        self.assertEqual((decision.kind, decision.sender), ("worktree", "example-org/example-app"))
+        self.assertIn("#1", decision.subject)
+        for branch in ("task/a", "feasibility/startup", "/wt/a"):
+            self.assertIn(branch, decision.body)
 
     def test_a_refused_start_keeps_an_existing_worktree(self):
         orca = self.orcas["mac"]

@@ -203,6 +203,10 @@ def _wake_candidate(wait, repo, snapshots, comments):
     return refs and all(snapshots.get(ref) != "open" for ref in refs)
 
 
+def _same_wait(saved, wait):
+    return bool(saved) and (saved["reason"], saved["owner"]) == (wait["reason"], wait["owner"])
+
+
 def _wake_later(jobs, admit, tracking, fresh_blocker, project, lease, orca, wait):
     jobs.submit((project.repository, "wait wake", lease.issue),
                 partial(admit, project, lease, partial(_wake, tracking, fresh_blocker, project, orca, wait)))
@@ -217,6 +221,8 @@ def _wake(tracking, fresh_blocker, project, orca, wait, lease):
     ticket, _ = read_ticket(row)
     with open_project(project.database) as store, store.question_admission():
         state = store.backstop(issue, tier)
+        if PERSON_STEP.match(wait["reason"]) and _same_wait(state.get("wait"), wait):
+            wait = state["wait"]
         if (state.get("wait") != wait or not ticket.open or held_or_nonwork(ticket)
                 or tells.parked_reason(row, store.ticket_round(repo, issue)) != wait["reason"]):
             return

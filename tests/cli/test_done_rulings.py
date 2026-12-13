@@ -168,15 +168,18 @@ class DoneRulingsTest(unittest.TestCase):
                 self.assertEqual(self.hand_back(sha, partial + f"- Acceptance 3: {sha}\n"), (0, ""))
                 self.api.assert_called_once()
 
-    def test_a_placeholder_or_hostless_link_does_not_map_an_item(self):
+    def test_invalid_evidence_links_do_not_map_a_ruling(self):
         sha = self.commit({"src/a.py": "b"}, "work")
         mapped = "".join(f"- Acceptance {n}: {sha}\n" for n in (1, 2, 3)) + f"- Ruling 1: {sha}\n"
-        for target in ("https://...", "https:///", "http://", "https://<link>", "see https://"):
+        for target in ("https://...", "https:///", "http://", "https://<link>", "see https://",
+                       "https://github.test:bad/proof", "https://github.test:99999/proof"):
             with self.subTest(target=target):
                 code, errors = self.hand_back(sha, mapped + f"- Ruling 2: {target}\n")
                 self.assertEqual(code, 1)
                 self.assertIn("Ruling 2 (", errors)
         self.api.assert_not_called()
-        valid = mapped + "- Ruling 2: https://github.test/team/app/issues/7#issuecomment-99\n"
-        self.assertEqual(self.hand_back(sha, valid), (0, ""))
-        self.api.assert_called_once()
+        for target in ("https://github.test/team/app/issues/7#issuecomment-99", "https://github.test:8443/proof"):
+            with self.subTest(target=target):
+                self.api.reset_mock()
+                self.assertEqual(self.hand_back(sha, mapped + f"- Ruling 2: {target}\n"), (0, ""))
+                self.api.assert_called_once()

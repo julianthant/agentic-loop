@@ -84,6 +84,9 @@ class MergedSettleTest(LandingCase):
             self.check()
             cleanup.assert_not_called()
         self.assertEqual(self.ticket().state, "landing")
+        [flag] = [flag for flag in self.check()["decisions"] if flag.get("issue") == 1]
+        self.assertIn("different head or base", flag["reason"])
+        self.assertEqual(self.ticket().blocked, flag["reason"])
 
     def test_open_issue_merge_settles_before_cleanup_and_retries_cleanup(self):
         self.approve()
@@ -128,3 +131,32 @@ class MergedSettleTest(LandingCase):
             flags = [flag for flag in self.check()["decisions"] if flag.get("issue") == 1]
             self.assertEqual([flag["reason"] for flag in flags], ["Issue #1 is closed but PR #16 is open"])
             self.assertEqual(self.ticket().state, "push")
+
+    def test_older_merge_keeps_current_pull_through_landing_and_closed_retry_until_merge(self):
+        self.approve()
+        older = self.merged_pull(15, self.reviewed)
+        current = self.merged_pull(16, self.ticket().head_sha)
+        current["state"] = "open"
+        self.tracking.rows[0]["pull_request"] = older
+        for _ in range(2):
+            self.check()
+            self.assertIsNone(self.ticket().blocked)
+        self.tracking.rows[0]["state"] = "closed"
+        self.check()
+        for phase in ("landing", "landing_retry"):
+            if phase == "landing_retry":
+                with open_project(self.project.database) as store:
+                    self.assertTrue(store.enter_landing(self.ticket(), phase))
+            for _ in range(2):
+                flags = [flag for flag in self.check()["decisions"] if flag.get("issue") == 1]
+                self.assertEqual([flag["reason"] for flag in flags], ["Issue #1 is closed but PR #16 is open"])
+                self.assertEqual(self.ticket().state, phase)
+                self.assertIsNone(self.ticket().blocked)
+                with open_project(self.project.database) as store:
+                    self.assertEqual({item.identity for item in store.owned(1) if item.kind == "pr"}, {"15", "16"})
+        current["state"] = "MERGED"
+        with patch("fleet.finish.owned.remove_one"):
+            self.check()
+            self.assertFalse([flag for flag in self.check()["decisions"] if flag.get("issue") == 1])
+        self.assert_settled()
+        self.assert_owned_cleared()

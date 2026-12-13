@@ -11,16 +11,16 @@ from fleet.orca.custody import host_lock
 from fleet.orca.adapter import retry_id
 from fleet.orca.failure import TERMINAL_GONE
 from fleet.orca.harness import matches_worker, observed_exit
-from fleet.orca.launch import accepted_launch, launched
+from fleet.orca.launch import accepted_launch, launched, listing_absent
 from fleet.orca.worker_environment import local_store, withdraw_environment
-from fleet.store import StoreError, displaced_workers, open_project, seats
+from fleet.store import StoreError, displaced_workers, open_project, prune_displaced, seats
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.submissions import cleanup_lock, competing_claim, launch_owned
 
 
 def settle_displaced(orcas, accounts, configured, databases, proven, down):
     try:
-        moved, held = displaced_workers(databases, configured, proven)
+        moved, held, snapshots = displaced_workers(databases, configured, proven)
     except StoreError:
         accounts.reservations(seats.blocked_scan, True)
         return []
@@ -30,7 +30,8 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
     for worker in accounts.reservations(seats.replacements):
         dispatch, host = worker["dispatch"], worker["host"]
         pending.pop(dispatch, None)
-        if not worker["uncertain"] or launched(dispatch):
+        incomplete = launched(dispatch) and not all(worker[k] for k in ("worktree", "pane", "execution_host"))
+        if not incomplete and (not worker["uncertain"] or launched(dispatch)):
             moved.pop(dispatch, None)
         if dispatch in held or worker["uncertain"]:
             continue
@@ -44,6 +45,7 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
                     accounts.reservations(seats.flag_replacement, worker["request"], "launch host unavailable")
                     continue
                 if retired := retire_orphan(orcas[host], accounts, configured, worker["request"]):
+                    moved.pop(retired, None)
                     settled.append(retired)
         except BlockingIOError:
             continue
@@ -51,11 +53,29 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
             accounts.reservations(seats.flag_replacement, worker["request"], seats.BLOCKED_SCAN)
     pending = {dispatch: known for dispatch, known in pending.items() if dispatch not in held} | {
         dispatch: {**accounts.reservations(seats.custody, dispatch), **known} for dispatch, known in moved.items()}
+    listings = {}
     for dispatch, known in pending.items():
-        orca = orcas.get(known.get("host"))
-        if orca is not None and known.get("host") not in down and gone(orca, dispatch, known):
+        host = known["host"]
+        orca = orcas.get(host)
+        if orca is None or host in down:
+            continue
+        if dispatch in moved and launched(dispatch) and not all(known.get(k) for k in ("worktree", "pane", "execution_host")):
+            if host not in listings:
+                try:
+                    listings[host] = orca.call("terminal", "list", "--limit", "1000")
+                except OrcaError:
+                    listings[host] = None
+            execution = known.get("execution_host")
+            if not execution and host == configured.get("local_host", "local"):
+                execution = "local"
+            absent = bool(known["terminal"]) and listing_absent(
+                listings[host], known["terminal"], known.get("pane"), execution, dispatch)
+        else:
+            absent = gone(orca, dispatch, known)
+        if absent:
             accounts.reservations(seats.record_exit, dispatch, time(), host=known["host"], terminal=known["terminal"])
             settled.append(dispatch)
+    prune_displaced(snapshots, accounts.reservations(seats.exits) if settled else proven)
     return settled
 
 

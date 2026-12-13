@@ -42,6 +42,34 @@ class FakeOrcaTest(unittest.TestCase):
         start(orca)
         self.assertEqual([name for name, _ in orca.calls], ["send_text", "start_worker"])
 
+    def test_a_start_runs_before_start_ahead_of_recording_the_launch(self):
+        orca = FakeOrca()
+        seen = []
+
+        def prepare():
+            seen.append([name for name, _ in orca.calls])
+            orca.send_text("term_0", "fence")
+            return "/prepared", "prepared brief"
+
+        start(orca, before_start=prepare)
+        self.assertEqual(seen, [[]])
+        self.assertEqual([name for name, _ in orca.calls], ["send_text", "start_worker"])
+        self.assertEqual((orca.calls[1][1]["worktree"], orca.calls[1][1]["brief"]),
+                         ("/prepared", "prepared brief"))
+
+    def test_a_refused_before_start_leaves_a_queued_start_failure_unfired(self):
+        orca = FakeOrca()
+        orca.fail_next("start_worker")
+
+        def refuse():
+            raise OrcaError("account held")
+
+        with self.assertRaisesRegex(OrcaError, "account held"):
+            start(orca, before_start=refuse)
+        self.assertEqual(orca.calls, [])
+        with self.assertRaisesRegex(OrcaError, "start_worker failed"):
+            start(orca)
+
     def test_lists_workers_of_a_run(self):
         orca = FakeOrca()
         start(orca, run="run_1")

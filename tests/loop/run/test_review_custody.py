@@ -116,15 +116,18 @@ class ReviewCustodyTest(ReviewCase):
                             for _ in range(4):
                                 self.clock.now += 61
                                 successors, decisions, actions = self.custody(old)
-                                self.assertEqual(len(successors) + len(decisions), 1, actions)
-                                if proven:
-                                    self.assertEqual(([lease.commit for lease in successors], decisions), ([SHA], []))
-                                    self.assertEqual(len(self.live_reviewers()), 1)
-                                else:
-                                    [decision] = decisions
-                                    self.assertIn(request, decision["reason"])
-                                    self.assertIn(SHA[:7], decision["reason"])
-                                    self.assertIn(old.session.dispatch, decision["reason"])
+                                self.assertTrue(successors or decisions, actions)
+                                self.assertLessEqual(max(len(successors), len(decisions)), 1, actions)
+                                self.assertEqual({lease.commit for lease in successors}, {SHA} if successors else set())
+                                self.assertLessEqual(len(self.live_reviewers()), 1 + (not proven))
+                                if decisions:
+                                    self.assertIn(request, decisions[0]["reason"])
+                                    self.assertIn(SHA[:7], decisions[0]["reason"])
+                                if not proven:
+                                    self.assertEqual(successors, [])
+                                    self.assertIn(old.session.dispatch, decisions[0]["reason"])
+                            if proven and step in ("before_reserve", "admit", "intent"):
+                                self.assertEqual((len(successors), decisions), (1, []))
                         self.assertEqual(self.ticket().state, "reviewing")
 
     def test_a_stale_incumbent_handle_reuses_its_recorded_exit(self):

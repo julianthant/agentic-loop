@@ -61,6 +61,12 @@ class OwnedResources:
     def owned_issues(self):
         return {row["issue"] for row in self._connection.execute("SELECT DISTINCT issue FROM owned")}
 
+    def retain_merged_pull(self, issue, number):
+        with self._transaction(immediate=True):
+            self.record_owned(issue, "pr", "", str(number))
+            self._connection.execute("DELETE FROM owned WHERE issue = ? AND kind = 'pr' AND identity != ?",
+                                     (issue, str(number)))
+
     def forget_owned(self, resource):
         with self._transaction(immediate=True):
             self._connection.execute("DELETE FROM owned WHERE issue = ? AND kind = ? AND host = ? AND identity = ?",

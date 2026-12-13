@@ -14,7 +14,7 @@ from fleet.loop.run import actions, custody_wake, dependency_resume, full_suite,
 from fleet.loop.run.actions import Project
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
-from fleet.loop.run.closed import check_closed
+from fleet.loop.run.closed import check_closed, closed_flags
 from fleet.loop.run.custody import prune_launch_holds, reconcile, uncertain_replacements, worker_request
 from fleet.loop.run.dispatch import conflict_dispatches, dispatch_action, dispatch_flags
 from fleet.loop.run.harness import observations, ping_host
@@ -62,7 +62,7 @@ class Loop:
         self.hosts_down = set()
         self._hosts_lock = Lock()
         self.next_check_at, self._tried_request = 0, 0
-        self._released, self._closed_pending, self._sweeps = [], {}, {}
+        self._released, self._closed_pending, self._closed_pulls, self._sweeps = [], {}, {}, {}
         self.full_suite = full_suite.FullSuite(self)
         self._results_lock, self._seat_lock = Lock(), Lock()
         self._in_flight, self._live, self._seats = {}, (), None
@@ -235,7 +235,7 @@ class Loop:
             project.repository, ((), ())), evidence=dependency_resume.blocker_states(self, project.repository, states, snapshots))
         prune_launch_holds(self, project.repository, states, tickets, leases)
         round_flags += landing.flags(self, project, pending) + self.custody_flags.get(project.repository, []) + dispatch_flags(
-            self, project.repository, tickets, leases) + dependency_resume.resume_flags(self, project.repository, states, planned_rounds)
+            self, project.repository, tickets, leases) + dependency_resume.resume_flags(self, project.repository, states, planned_rounds) + closed_flags(project, rows, states, self._closed_pulls)
         planned = decide(tickets.values(), leases, now, self._waiting, answered,
                          linked=self._linked.get(project.repository, frozenset()))
         held_starts = set()
@@ -290,7 +290,7 @@ class Loop:
                    or action.kind != "start" and states[action.issue].state == "coding"
                    and leases_by_key[action.issue, action.role].stage != WAKING_STAGE] + planned_rounds
         closed, outcomes = check_closed(project, rows, leases, planned, self.jobs, self.tracking,
-                                        self.orcas, self._down, self._closed_pending, self.log,
+                                        self.orcas, self._down, self._closed_pending, self._closed_pulls, self.log,
                                         accounts=self.machine["accounts"], rounds=states, check_store=self.accounts)
         records += outcomes
         for action in planned:

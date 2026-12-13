@@ -176,6 +176,11 @@ def _reparked(wait, lease):
     return wait
 
 
+def _superseded(wait, seen, current):
+    before, step = ((row.harness or {}).get("step") or {} for row in (seen, current))
+    return step.get("id") != before.get("id") and _reason(step.get("text")) != wait["reason"]
+
+
 def _fallback_start(reason, lease, saved):
     if saved and saved["reason"] == reason:
         return saved["since"]
@@ -233,7 +238,9 @@ def _wake(tracking, fresh_blocker, project, orca, wait, lease):
         if PERSON_STEP.match(wait["reason"]):
             current = next((row for row in store.list_leases()
                             if row.issue == issue and row.role == lease.role and row.session == lease.session), None)
-            if current and (pending := _pending_rulings(_reparked(wait, current), trusted(row.get("comments") or []))):
+            if not current or _superseded(wait, lease, current):
+                return
+            if pending := _pending_rulings(_reparked(wait, current), trusted(row.get("comments") or [])):
                 store.queue_ruling(current, pending[0][1])
             return
     if not refs or ticket.open_blockers:

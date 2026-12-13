@@ -7,6 +7,7 @@ from fleet.loop.run.custody import LAUNCH_HOLD_SECONDS
 from fleet.orca import OrcaError
 from fleet.store import open_project, seats
 from fleet.store.accounts import AccountKey, UsageReading
+from fleet.tracking.api import Tracking
 
 from .test_review_rounds import ReviewCase
 from .test_rounds import SHA, run
@@ -180,6 +181,53 @@ class ReviewCustodyTest(ReviewCase):
                         self.assertIn(request, decisions[0]["reason"])
                         self.assertEqual(self.reviewers(), starts)
                         self.assertEqual([w["terminal"] for w in self.live_reviewers()], ["current"])
+
+    def test_stale_reviewer_needs_covered_dispatch_absence_before_one_successor(self):
+        self.green()
+        old = self.reviewer()
+        self.kill(old)
+        session = old.session
+        orca = self.orcas["mac"]
+        api = Tracking({}, None, accounts_database=self.accounts.path)
+        stale = OrcaError("stale handle", "terminal_handle_stale")
+        listing = {"hostScope": {"hostIds": ["local"]}, "terminals": []}
+        moved = {"dispatchId": session.dispatch, "handle": "other"}
+        original = orca.call
+
+        def commands(*args, **kwargs):
+            if args[:2] == ("terminal", "list"):
+                self.assertEqual(args[2:4], ("--worktree", f"path:{self.worktree}"))
+                return listing
+            return original(*args, **kwargs)
+
+        def verified():
+            return self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal)
+
+        with (patch.object(orca, "call", side_effect=commands),
+              patch.object(orca, "stop_target", side_effect=stale),
+              patch.object(orca, "show_terminal", side_effect=stale)):
+            orca.worker_state.side_effect = stale
+            decision = None
+            for rows, truncated in (([moved], False), ([], True), ([{"handle": "unknown"}], False)):
+                listing.update(terminals=rows, truncated=truncated)
+                self.wait_out(LAUNCH_HOLD_SECONDS + 1)
+                self.check()
+                self.check()
+                [flag] = api.read("loop", None, None)["result"]["decisions"]
+                self.assertEqual(flag["issue"], old.issue)
+                self.assertIn(session.dispatch, flag["reason"])
+                decision = decision or flag
+                self.assertEqual(flag, decision)
+                self.assertFalse(verified())
+                self.assertEqual(self.reviewer().session, session)
+                self.assertEqual(len(self.reviewers()), 1)
+            listing.update(terminals=[], truncated=False)
+            self.check()
+            self.check()
+        self.assertTrue(verified())
+        self.assertNotEqual(self.reviewer().session.dispatch, session.dispatch)
+        self.assertEqual(len(self.reviewers()), 2)
+        self.assertEqual(api.read("loop", None, None)["result"]["decisions"], [])
 
     def test_a_stale_incumbent_handle_reuses_its_recorded_exit(self):
         old, _ = self.interrupt_start("intent")

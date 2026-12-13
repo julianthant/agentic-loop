@@ -65,7 +65,7 @@ class ControlsTest(ControlsCase):
         self.assertEqual(self.starts()[0]["model"], "opus")
 
     def test_start_with_a_full_route_waits_and_never_falls_to_another(self):
-        self.assertEqual(self.fleet("start", "7")[0], 0)  # acct-codex now holds its one session
+        self.assertEqual(self.fleet("start", "7")[0], 0)
         code, out, err = self.fleet("start", "8", "--route", SOL)
         self.assertEqual((code, out), (75, ""))
         self.assertIn("waiting", err)
@@ -76,7 +76,7 @@ class ControlsTest(ControlsCase):
     def test_a_start_picks_from_a_reading_taken_at_pick_time(self):
         codex, claude = AccountKey("mac", "codex", "acct-codex"), AccountKey("mac", "claude", "acct-claude")
         self.accounts.record_pass({codex: UsageReading(time(), (UsageWindow("session", 10, None),)),
-                                   claude: UsageReading(time(), ())}, now=time())  # the cached view: codex is free
+                                   claude: UsageReading(time(), ())}, now=time())
         self.orca_shows = {codex: (UsageWindow("session", 100, time() + 600),), claude: ()}
         code, _, err = self.fleet("start", "7")
         self.assertEqual(code, 0, err)
@@ -113,7 +113,7 @@ class ControlsTest(ControlsCase):
 
     def test_start_takes_a_free_seat_on_a_remote_host(self):
         self.add_remote_host()
-        self.assertEqual(self.fleet("start", "7")[0], 0)  # acct-codex now holds its one session
+        self.assertEqual(self.fleet("start", "7")[0], 0)
         code, out, err = self.fleet("start", "8", "--route", SOL)
         self.assertEqual((code, err), (0, ""))
         self.assertEqual({lease.issue: lease.session.host for lease in self.leases()}, {7: "mac", 8: "pc"})
@@ -188,7 +188,7 @@ class ControlsTest(ControlsCase):
         self.assertIn(f"{REPO}#12", start["brief"])
         self.assertEqual(self.leases(), [])
         self.fleet("plan", "start", "--issue", "12")
-        self.assertEqual(len(self.orca.workers), 1)  # a repeat finds the same planner
+        self.assertEqual(len(self.orca.workers), 1)
 
     def test_audit_start_names_the_audit_workers_from_machine_config(self):
         code, _, err = self.fleet("audit", "start")

@@ -147,6 +147,35 @@ class ReleasedVerdictTest(VerdictCase):
         self.assertEqual(self.reviewer().session, session)
         self.assertFalse(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
 
+    def test_timed_out_stop_settles_from_the_matching_worker_exit(self):
+        self.green()
+        self.verdict("FIX")
+        lease = self.reviewer()
+        session = lease.session
+        orca = self.orcas[session.host]
+        orca.fail_next("stop_worker", code="runtime_timeout")
+        self.assertEqual(reviews.finish(self.loop, self.project, lease), "waiting: reviewer exit unconfirmed")
+        stopped = {"worker": {"state": "stopped", "agentTerminalHandle": session.terminal}}
+        with patch.object(orca, "worker_state", return_value=stopped), patch.object(orca, "show_terminal") as show:
+            reviews.finish(self.loop, self.project, lease)
+            show.assert_not_called()
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
+        self.assertEqual(self.leases(), [])
+
+    def test_release_retries_a_timed_out_stop_from_the_matching_worker_exit(self):
+        self.green()
+        session = self.reviewer().session
+        orca = self.orcas[session.host]
+        orca.fail_next("stop_worker", code="runtime_timeout")
+        with self.assertRaises(Refused):
+            self.release()
+        stopped = {"worker": {"state": "stopped", "agentTerminalHandle": session.terminal}}
+        with patch.object(orca, "worker_state", return_value=stopped), patch.object(orca, "show_terminal") as show:
+            self.release()
+            show.assert_not_called()
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
+        self.assertEqual(self.leases(), [])
+
     def test_a_stale_unbound_reviewer_retires_when_the_branch_moves(self):
         orca = self.orcas["mac"]
         start = orca.start_worker

@@ -206,7 +206,7 @@ class ParkedQuietTest(LoopCase):
         self.ruled_wait({"kind": "stop"})
         self.clock.now += 2
         self.ruling("OWNER", self.clock.now, number=1)
-        with patch.object(backstop, "_wake_later", wraps=backstop._wake_later) as wake, patch.object(tells, "prompt"):
+        with patch.object(backstop, "_wake_later", wraps=backstop._wake_later) as wake, patch.object(tells, "prompt", return_value=None):
             self.check()
             self.assertEqual(wake.call_count, 1)
             self.check()

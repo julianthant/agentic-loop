@@ -63,3 +63,31 @@ class MetadataTreeChangeTest(CorrectionCase):
         ticket = self.ticket()
         self.assertEqual((ticket.state, ticket.head_sha, ticket.reviewed_sha), ("landing_check", head, reviewed))
         self.assertTrue(ticket.failure)
+
+    def prepare_correction(self, owner):
+        self.body.write_text("Title: Updated task\n\nCorrection.\n", encoding="utf-8")
+        self.prepare(owner)
+
+    def test_prepared_divergent_head_is_refused_and_keeps_the_lease(self):
+        failed, owner = self.failed_metadata()
+        self.prepare_correction(owner)
+        prepared = self.ticket()
+        self.command("reset", "--hard", f"{failed}~1")
+        head = self.commit_file("tests.txt", "test-only fix\n")
+        self.command("push", "--force", "origin", BRANCH)
+        self.progress.write_text(f"Pushed `{head}`.\n", encoding="utf-8")
+        code, output = self.invoke("--pushed", head, owner=owner)
+        self.assertEqual(code, 1, output)
+        self.assertIn("on top of the failed head", output)
+        self.assertIn((failed, head), self.compares)
+        self.assertEqual((self.ticket(), self.leases()[0].session.dispatch), (prepared, owner[0]))
+
+    def test_prepared_descendant_tree_change_hands_off_a_fresh_ci_and_review_round(self):
+        failed, owner = self.failed_metadata()
+        self.prepare_correction(owner)
+        head = self.tree_fix()
+        self.push(head, owner=owner)
+        ticket = self.ticket()
+        self.assertEqual((ticket.state, ticket.head_sha, ticket.source, ticket.failure, ticket.reviewed_sha,
+                          ticket.landing_base, self.leases()), ("ci_pending", head, None, None, None, None, []))
+        self.assertIn((failed, head), self.compares)

@@ -185,6 +185,40 @@ class ParkedQuietTest(LoopCase):
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
 
+    def test_a_wait_first_seen_during_generation_counts_a_ruling_already_posted(self):
+        self.ruling_before_first_sight(seen_unparked=False)
+
+    def test_a_wait_set_after_an_unparked_check_counts_a_ruling_already_posted(self):
+        self.ruling_before_first_sight(seen_unparked=True)
+
+    def ruling_before_first_sight(self, *, seen_unparked):
+        self.tracking.rows = [row(status="In Progress")]
+        self.open_lease(age=60)
+        self.event({"kind": "prompt"})
+        if seen_unparked:
+            self.check()
+        self.clock.now += 2
+        self.tracking.rows[0]["card"]["step"] = {"text": "Waiting on: operator"}
+        self.ruling("OWNER", self.clock.now, number=1)
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [])
+        self.event({"kind": "stop"})
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
+
+    def test_each_distinct_ruling_between_checks_wakes_once(self):
+        self.ruled_wait({"kind": "stop"})
+        self.clock.now += 2
+        self.ruling("OWNER", self.clock.now, number=1)
+        self.ruling("MEMBER", self.clock.now, number=1)
+        self.ruling("OWNER", self.clock.now + 1, number=1)
+        self.clock.now += 2
+        self.check_repeatedly()
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 3)
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 3)
+
     def ruled_wait(self, event):
         self.tracking.rows = [row(status="In Progress")]
         self.tracking.rows[0]["card"]["step"] = {"text": "Waiting on: operator"}
@@ -221,8 +255,9 @@ class ParkedQuietTest(LoopCase):
             self.check()
 
     def ruling(self, author, at, number=4):
-        self.tracking.rows[number - 1].setdefault("comments", []).append({
-            "author_association": author, "body": "Ruling: proceed.",
+        comments = self.tracking.rows[number - 1].setdefault("comments", [])
+        comments.append({
+            "id": 1000 * number + len(comments), "author_association": author, "body": "Ruling: proceed.",
             "created_at": datetime.fromtimestamp(at, timezone.utc).isoformat(),
         })
 

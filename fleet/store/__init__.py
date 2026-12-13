@@ -162,7 +162,7 @@ def displaced_routes(databases, gone):
             with closing(connect(database, read_only=True)) as project:
                 occupied = _occupied_displaced(project.execute(UNLEASED_DISPLACED), gone)
         except sqlite3.Error:
-            continue  # Admission still requires a complete scan of served projects.
+            continue
         yield from occupied
 
 
@@ -183,10 +183,14 @@ def prune_displaced(snapshots, gone):
             continue
         try:
             with closing(connect(database)) as project, project:
+                project.executemany("""INSERT OR IGNORE INTO question_seats (issue, role, dispatch, terminal)
+                                       SELECT issue, role, dispatch, terminal
+                                       FROM prior_lease_seats JOIN displaced_seats USING (dispatch)
+                                       WHERE dispatch = ? AND terminal = ? AND host = ?""", retired)
                 project.executemany("""DELETE FROM displaced_seats WHERE dispatch = ? AND terminal = ? AND host = ?
                                        AND dispatch NOT IN (SELECT dispatch FROM leases)""", retired)
         except sqlite3.Error:
-            continue  # The next scan retries from the durable exit record.
+            continue
 
 
 def served_seats(databases, configured):

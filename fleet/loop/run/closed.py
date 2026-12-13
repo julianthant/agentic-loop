@@ -6,7 +6,7 @@ from fleet.finish.owned import clean_owned
 from fleet.loop.decide import decide, release_reason
 from fleet.loop.issue import decision_issue, issue_state
 from fleet.loop.run import parking, rounds as coding_rounds
-from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receipt
+from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receipt, settle_merged
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.outcomes import settle_closes
@@ -55,6 +55,7 @@ def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pe
     candidates.update(recorded & (known - closed) - rounds.keys() - {lease.issue for lease in leases})
     candidates.update(row["number"] for row in rows if row["number"] in closed and needs_finish(row))
     candidates.update(number for repository, number in pending.copy() if repository == repo)
+    candidates.update(number for number, state in rounds.items() if state.blocked == MISMATCH)
     candidates.update(unseen)
     candidates.update(row["number"] for row in rows if row["number"] in owned & closed
                       and merged(row.get("pull_request") or {}))
@@ -125,7 +126,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
                 return
             forget_coder_sessions(store, [number])
         pulls = receipt_candidates(tracking, repo, registered, linked if round_state or not registered else None)
-        action, pull = resolve_receipt(round_state, pulls, default_base=project.base_branch)
+        action, pull = resolve_receipt(round_state, pulls, default_base=project.base_branch, root=project.root)
         if round_state and action in ("open", "mismatch"):
             opened[key] = pulls
         else:
@@ -142,8 +143,10 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
                                                if item.get("state", "").lower() == "closed"}:
             raise TrackingError("waiting for the final state of a recorded pull request")
         with open_project(project.database, accounts=accounts) as store:
-            if round_state and action == "settle" and not store.settle_merged(round_state, pull["number"]):
-                return
+            if round_state and action == "settle":
+                if not settle_merged(store, round_state, pull):
+                    return
+                owned = True
             if parked and store.parked_coder(number) == parked and not ("coder" in leases and parked.wake_request):
                 host = parked.session.host
                 if host in down() or host not in orcas:
@@ -165,11 +168,14 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, opened, log
 def settled_cleanup(project, number, tracking, orcas, down, log, *, accounts):
     repo = project.repository
     with advisor_lock(repo, number), open_project(project.database, accounts=accounts) as store:
-        if store.ticket_round(repo, number) or any(lease.issue == number for lease in store.list_leases()):
+        state = store.ticket_round(repo, number)
+        if (state and state.blocked != MISMATCH) or any(lease.issue == number for lease in store.list_leases()):
             return
         registered = {resource.identity for resource in store.owned(number) if resource.kind == "pr"}
-        action, pull = resolve_receipt(None, receipt_candidates(tracking, repo, registered), default_base=project.base_branch)
-        if action == "settle":
+        linked = decision_issue(tracking, repo, number).get("pull_request") if state else None
+        pulls = receipt_candidates(tracking, repo, registered, linked)
+        action, pull = resolve_receipt(state, pulls, default_base=project.base_branch, require_base=True, root=project.root)
+        if action == "settle" and (not state or settle_merged(store, state, pull)):
             clean_settled(project, {"number": number}, pull, tracking, orcas, down(), log, store)
 
 
@@ -199,6 +205,12 @@ def finish_closed(project, row, pull, tracking, orcas, down, hosts, log, *, owne
         hosts.clear()
     if owned and hosts:
         selected = tracking.pulls(repo).get(str(pull["number"]), pull)
+        with open_project(project.database) as store:
+            proof = next((item for item in store.owned(number) if item.kind == "pr"
+                          and item.identity == str(pull["number"]) and item.detail and item.head), None)
+        if proof:
+            selected = {**selected, "head": {**(selected.get("head") or {}), "ref": proof.detail, "sha": proof.head}}
+            owned_worktrees = True
         results = clean_owned(project, number, selected, orcas, down, act=True)
         for message, _ in results:
             log(f"fleet loop: {repo}#{number}: {message}")

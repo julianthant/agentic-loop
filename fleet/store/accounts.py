@@ -139,6 +139,10 @@ class AccountsStore:
         with self._check_state() as connection:
             return self._check_row(connection, kind)
 
+    def uncertain_launches(self, database):
+        with self._check_state() as connection:
+            return seats.uncertain_launches(connection, database)
+
     def read_worker_environment(self, terminal):
         try:
             with closing(connect(self.path, read_only=True)) as connection:

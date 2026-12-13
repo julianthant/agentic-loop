@@ -1,6 +1,7 @@
 """Worker submission and restart publication."""
 
 import json
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
@@ -41,6 +42,19 @@ def submission_lock(database, dispatch):
     return host_lock(f"submission-{identity}", blocking=False)
 
 
+@contextmanager
+def cleanup_lock(database, dispatch, host, terminal):
+    from fleet.orca.custody import host_lock
+
+    with ExitStack() as locks:
+        for key in (("dispatch", dispatch), ("terminal", terminal)):
+            if not key[1]:
+                continue
+            identity = uuid5(NAMESPACE_URL, f"{Path(database).resolve()}:{key!r}")
+            locks.enter_context(host_lock(f"cleanup-{identity}", blocking=False))
+        yield
+
+
 def guard_submissions(connection, database):
     def submitting(dispatch):
         try:
@@ -49,7 +63,60 @@ def guard_submissions(connection, database):
         except BlockingIOError:
             return True
 
+    def cleaning(dispatch, host, terminal):
+        try:
+            with cleanup_lock(database, dispatch, host, terminal):
+                return False
+        except BlockingIOError:
+            return True
+
+    connection.create_function("cleaning", 3, cleaning)
+    for name, event in (("insert", "INSERT"), ("update", "UPDATE OF dispatch, host, terminal")):
+        connection.execute(f"""CREATE TEMP TRIGGER protect_cleanup_{name} BEFORE {event} ON main.leases
+                               WHEN cleaning(NEW.dispatch, NEW.host, NEW.terminal)
+                               BEGIN SELECT RAISE(ABORT, 'worker cleanup in progress'); END""")
     connection.create_function("submitting", 1, submitting)
     connection.execute("""CREATE TEMP TRIGGER protect_submission BEFORE DELETE ON main.question_replacements
                           WHEN submitting(OLD.dispatch)
                           BEGIN SELECT RAISE(ABORT, 'replacement submission in progress'); END""")
+
+
+def launch_owned(store, dispatch, request, host, terminal, *, incumbent=None):
+    issue, role = None, None
+    if incumbent:
+        issue, role = incumbent.issue, incumbent.role
+        current = store._session(issue, role)
+        if (not current or current.worker_identity != (host, terminal, dispatch)
+                or store.replacement_request(dispatch) != request):
+            return True
+    return store._connection.execute("""
+        SELECT 1 FROM leases WHERE (dispatch = :dispatch OR (host, terminal) = (:host, :terminal))
+            AND (:issue IS NULL OR (issue, role) != (:issue, :role))
+        UNION ALL SELECT 1 FROM parked_coders
+            WHERE closed = 0 AND (dispatch = :dispatch OR (host, terminal) = (:host, :terminal))
+        UNION ALL SELECT 1 FROM question_replacements WHERE (dispatch = :dispatch OR request = :request)
+            AND (:issue IS NULL OR dispatch != :dispatch)
+        UNION ALL SELECT 1 FROM custody WHERE dispatch = :dispatch AND state != 'released'
+            AND NOT (issue IS :issue AND :role IS 'coder' AND EXISTS (
+                SELECT 1 FROM custody_handoffs WHERE (dispatch, host, terminal) = (:dispatch, :host, :terminal)))
+        LIMIT 1""", dict(dispatch=dispatch, request=request, host=host, terminal=terminal, issue=issue, role=role)).fetchone() is not None
+
+
+def competing_claim(store, dispatch, host, terminal, owner):
+    issue, role = owner or (None, None)
+    db = store._connection
+    rows = db.execute("""
+        SELECT issue, role, dispatch, host, terminal FROM leases
+        UNION ALL SELECT issue, 'coder', dispatch, host, terminal FROM parked_coders WHERE closed = 0""")
+    authorized = False
+    for number, kind, current, location, handle in rows:
+        if current != dispatch and (terminal != handle or host and location != host):
+            continue
+        if (number, kind, current, handle) != (issue, role, dispatch, terminal) or host and location != host:
+            return True
+        authorized = True
+    return db.execute("""
+        SELECT 1 FROM question_replacements WHERE dispatch = ? AND NOT ?
+        UNION ALL SELECT 1 FROM custody WHERE dispatch = ? AND state != 'released'
+            AND NOT (? AND issue = ? AND ? = 'coder')""",
+        (dispatch, authorized, dispatch, authorized, issue, role)).fetchone() is not None

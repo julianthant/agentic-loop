@@ -202,10 +202,10 @@ class QuestionForwardingTest(LoopCase):
             return {"messageId": "fleet_ask"}
 
         env = {"FLEET_DB": str(self.project.database), "FLEET_DISPATCH_ID": lease.session.dispatch,
-               "FLEET_RUN": "run_fleet"}
+               "FLEET_ROLE": lease.role, "ORCA_TERMINAL_HANDLE": terminal, "FLEET_RUN": "run_fleet"}
         with (patch.dict("os.environ", env, clear=True), redirect_stdout(StringIO()),
               patch("fleet.cli.ask.Orca", return_value=SimpleNamespace(ask=emit))):
-            self.assertEqual(ask.run(Namespace(sender=terminal, issue=None, question=["Which base?"])), 0)
+            self.assertEqual(ask.run(Namespace(sender=terminal, issue=lease.issue, question=["Which base?"])), 0)
         orca.inbox.append({"id": "orca_ask", "type": "question", "body": "Which route?",
                                 "from_handle": f"dispatch:{lease.session.dispatch}",
                                 "payload": {"dispatchId": lease.session.dispatch}})
@@ -216,4 +216,4 @@ class QuestionForwardingTest(LoopCase):
             answers = {row["id"]: row["answer"] for row in store._connection.execute("SELECT id, answer FROM questions")}
         self.assertEqual(answers, {"fleet_ask": None, "orca_ask": None})
         self.assertCountEqual([(mail["to"], mail["body"]) for name, mail in orca.calls if name == "send_mail"],
-                              [("term_operator", "Which base?"), ("term_operator", "Which route?")])
+                              [("term_operator", "#1: Which base?"), ("term_operator", "Which route?")])

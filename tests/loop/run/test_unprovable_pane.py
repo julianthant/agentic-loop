@@ -10,12 +10,17 @@ class LostReceipt(LoopOrca):
     lost = False
     failure = "listing"
     replies = ()
+    close_attempts = 0
 
     def start_worker(self, **fields):
         if self.lost and self.replies:
             self.record("start_worker", request=fields["request"], operation=fields["operation"])
             account = ok({"codex": {"activeAccountId": fields["account"]}})
-            return Orca(Runner(account, *self.replies)).start_worker(**fields)
+            runner = Runner(account, *self.replies)
+            try:
+                return Orca(runner).start_worker(**fields)
+            finally:
+                self.close_attempts += sum(args[1:3] == ["terminal", "close"] for args in runner.calls)
         started = super().start_worker(**fields)
         if not self.lost:
             self.lost = True
@@ -68,6 +73,7 @@ class UnprovablePaneTest(LoopCase):
     def test_unconfirmed_prompt_close_stops_replaying(self):
         self.orcas["mac"].replies = (launch("unconfirmed", host="local"), fail("terminal_stop_unverifiable"))
         self.assert_bounded_replay()
+        self.assertEqual(self.orcas["mac"].close_attempts, 1)
 
     def test_unconfirmed_prompt_close_listing_timeout_stops_replaying(self):
         self.orcas["mac"].replies = (launch("unconfirmed", host="local"), fail("terminal_handle_stale"),

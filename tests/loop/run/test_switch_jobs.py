@@ -372,7 +372,7 @@ class SwitchJobsTest(SwitchCase):
         self.assertTrue(records[2].startswith("started: "), records)
 
     def test_unconfirmed_predecessor_exit_is_reported_after_a_committed_switch(self):
-        with patch("fleet.loop.run.restart.stop_confirmed", return_value=False):
+        with patch("fleet.loop.run.restart.retire_predecessor", return_value=False):
             self.check()
 
         records = {record["kind"]: record["state"] for record in self.loop.check()["actions"]}

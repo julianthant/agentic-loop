@@ -29,7 +29,7 @@ def ticket_worktree(orca, repo, branch):
         raise OrcaError(f"branch {branch} has multiple ticket worktrees", "selector_ambiguous")
     if not matches or matches[0].get("isMainWorktree") or not matches[0].get("path"):
         raise OrcaError(f"branch {branch} has no ticket worktree", None if matches else "selector_not_found")
-    return matches[0]["path"]
+    return matches[0]
 
 
 def prepared_checkout(orca, repo):
@@ -46,3 +46,28 @@ def prepared_checkout(orca, repo):
         emit = getattr(orca, "log", None) or (lambda line: print(line, file=sys.stderr))
         emit(f"fleet orca: prune of {repo} skipped: {reason}")
     return repo
+
+
+def create_worktree(orca, create, branch, on_create, on_receipt):
+    try:
+        created = orca.call(*create)
+    except OrcaError as error:
+        if error.request is None:
+            raise
+        try:
+            created = orca.call(*create, "--retry-request", error.request)
+        except OrcaError as again:
+            if again.code != "retry_not_replayable":
+                raise
+            return None
+    if on_create and (worktree := created.get("worktree")) and (path := worktree.get("path")):
+        on_create(path)
+        actual = str(worktree.get("branch") or "").removeprefix("refs/heads/")
+        if on_receipt:
+            on_receipt(path, actual or branch, worktree.get("head"))
+        if actual not in ("", branch):
+            error = OrcaError(f"Orca allocated a different branch for {branch}")
+            error.refused = True
+            raise error
+        return path
+    return None

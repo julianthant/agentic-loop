@@ -124,10 +124,14 @@ class BlockedRoundsTest(RoundCase):
 
     def test_closed_blocker_cannot_resume_until_the_previous_coder_stops(self):
         self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
-        self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
         orca = self.orcas["mac"]
-        with patch.object(orca, "stop_worker", side_effect=OrcaError("stop failed")):
+        refusal = OrcaError("stop failed")
+        refusal.refused = True
+        with patch.object(orca, "close_terminal", side_effect=refusal):
+            self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
+        with patch.object(orca, "stop_worker", side_effect=refusal) as stop:
             self.check()
+            stop.assert_called_once()
             self.assertEqual((self.starts(), self.leases()), ([], []))
         self.clock.now += 61
         self.check()

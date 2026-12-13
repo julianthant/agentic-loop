@@ -36,30 +36,28 @@ def run(args):
     db, dispatch, role = (os.environ.get(name) or None for name in ("FLEET_DB", "FLEET_DISPATCH_ID", "FLEET_ROLE"))
     pending = f"ask:{uuid4()}"
     try:
-        wait = _local(db, dispatch, pending) if db and dispatch else _remote(args, role, dispatch, pending)
+        wait = _local(db, args, role, dispatch, pending) if db and dispatch else _remote(args, role, dispatch, pending)
     except TrackingError as error:
         print(f"fleet ask: {error}", file=sys.stderr)
         return 1
-    if wait is not None and not wait.open():
+    if not wait.open():
         return 1
     try:
         receipt = Orca(timeout=10).ask(args.sender, question, os.environ.get("FLEET_RUN"))
     except (OrcaError, TimeoutError) as error:
-        if wait is not None and isinstance(error, OrcaError) and error.receipt.get("error") and not error.request:
+        if isinstance(error, OrcaError) and error.receipt.get("error") and not error.request:
             wait.close(None)
         print(f"fleet ask: {error}", file=sys.stderr)
         return 1
-    if wait is not None:
-        wait.close(receipt.get("messageId"))
-    if args.issue and role and dispatch:
-        update(Namespace(db=db, issue=args.issue, role=role, event=None))
+    wait.close(receipt.get("messageId"))
+    update(Namespace(db=db, issue=args.issue, role=role, event=None))
     print(json.dumps({**receipt, "next": WAIT}))
     return 0
 
 
 class _Wait:
-    def __init__(self, admit, finish, *, required=False):
-        self.admit, self.finish, self.required = admit, finish, required
+    def __init__(self, admit, finish):
+        self.admit, self.finish = admit, finish
 
     def open(self):
         while True:
@@ -69,7 +67,7 @@ class _Wait:
                 print(f"fleet ask: {error}", file=sys.stderr)
                 return False
             if admitted is not None:
-                if self.required and admitted is not True:
+                if admitted is not True:
                     print("fleet ask: tracking did not register this question's wait; nothing was sent", file=sys.stderr)
                     return False
                 return True
@@ -82,17 +80,18 @@ class _Wait:
             print(f"fleet ask: {error}", file=sys.stderr)
 
 
-def _local(db, dispatch, pending):
+def _local(db, args, role, dispatch, pending):
+    terminal = os.environ.get("ORCA_TERMINAL_HANDLE")
+    if not args.issue or not role or not terminal or args.sender != terminal:
+        raise TrackingError("a managed local ask needs the current lease and terminal")
+
     def admit():
         with open_project(db) as store:
-            return store.open_question(pending, dispatch)
+            return store.open_owned_question(pending, args.issue, role, dispatch=dispatch, terminal=terminal)
 
     def finish(sent):
         with open_project(db) as store:
-            if sent:
-                store.rename_question(pending, sent)
-            else:
-                store.drop_question(pending)
+            store.finish_owned_question(pending, args.issue, role, dispatch, terminal, sent)
 
     return _Wait(admit, finish)
 
@@ -100,7 +99,7 @@ def _local(db, dispatch, pending):
 def _remote(args, role, dispatch, pending):
     repo, terminal = os.environ.get("FLEET_REPO"), args.sender
     if not (args.issue and role and dispatch):
-        return None
+        raise TrackingError("fleet ask requires a current ticket lease; nothing was sent")
     if not (repo and os.environ.get("FLEET_API_URL")):
         raise TrackingError("a managed remote ask needs FLEET_REPO and FLEET_API_URL to register its wait; "
                             "nothing was sent")
@@ -115,4 +114,4 @@ def _remote(args, role, dispatch, pending):
     def finish(sent):
         api("leases", {"action": "asked", **owner, "sent": sent}, **where)
 
-    return _Wait(admit, finish, required=True)
+    return _Wait(admit, finish)

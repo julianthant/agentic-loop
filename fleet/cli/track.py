@@ -66,8 +66,8 @@ def run(args):
     return 0
 
 
-def tracking_request(route, body=None, **query):
-    url = os.environ.get("FLEET_API_URL", "http://127.0.0.1:8790").rstrip("/") + f"/api/{route}"
+def tracking_request(route, body=None, *, endpoint=None, **query):
+    url = (endpoint or os.environ.get("FLEET_API_URL", "http://127.0.0.1:8790")).rstrip("/") + f"/api/{route}"
     headers = {"Content-Type": "application/json"} if body is not None else {}
     if token := os.environ.get("FLEET_API_TOKEN"):
         headers["Authorization"] = f"Bearer {token}"

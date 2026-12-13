@@ -124,6 +124,10 @@ class LandingCase(ReviewCase):
 
 
 class LandingTest(LandingCase):
+    def assert_linked_once(self):
+        links = [fields for name, fields in self.orcas["mac"].calls if name == "set_pr"]
+        self.assertEqual(links, [{"worktree": str(self.worktree), "number": 16}])
+
     def test_unleased_push_reuses_clean_draft_and_lands_on_green_merged_head(self):
         self.draft("CLEAN")
         self.review_push()
@@ -142,6 +146,7 @@ class LandingTest(LandingCase):
         self.assertIn("--auto", gh.call_args.args[0])
         self.assertEqual(gh.call_args.args[0][-2:], ["--match-head-commit", merged_head])
         self.assertEqual((self.created, self.leases(), self.coders()), (0, [], []))
+        self.assert_linked_once()
 
     def test_unleased_push_routes_dirty_draft_with_untracked_file_to_landing_coder(self):
         self.conflict()
@@ -227,6 +232,7 @@ class LandingTest(LandingCase):
         self.assertEqual(self.command("diff", "--name-only", self.base, merged_head), "task.txt")
         self.assertEqual((self.ticket().state, self.leases(), self.coders()), ("landing", [], []))
         self.assertEqual(self.created, 1)
+        self.assert_linked_once()
         self.assertTrue(self.pr["isDraft"])
         self.assertEqual(self.pr["body"], "Closes #1\n\nReviewed task evidence.")
         self.runs(run(merged_head, conclusion="success", number=102))
@@ -235,6 +241,7 @@ class LandingTest(LandingCase):
         self.assertEqual(self.pr["body"], "Closes #1\n\nReviewed task evidence.")
         self.assertEqual([call.args[0][1] for call in gh.call_args_list], ["checks", "ready", "merge"])
         self.assertEqual(gh.call_args.args[0][-2:], ["--match-head-commit", merged_head])
+        self.assert_linked_once()
 
     def test_conflict_starts_one_coder_with_conflicting_paths_and_progress(self):
         self.conflict()

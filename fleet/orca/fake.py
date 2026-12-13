@@ -12,6 +12,7 @@ class FakeOrca:
         self.starts = {}
         self.failures = []
         self.worktrees = {}
+        self.linked_prs = {}
         self.down = False
         self.terminal_replies = []
         self.inbox = []
@@ -34,13 +35,14 @@ class FakeOrca:
             if name == method:
                 del self.failures[index]
                 error = OrcaError(f"{method} failed", code, request)
-                if method == "start_worker" and request is None:
+                if (method == "start_worker" and request is None) or (method == "stop_worker" and code is None):
                     error.refused = True
                 raise error
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
                      run=None, account=None, before_start=None, reselect=False,
-                     goal_first=False, operation=None, launch_host=None, note_host=None, before_retry=None):
+                     goal_first=False, operation=None, launch_host=None, note_host=None, before_retry=None,
+                     hold_replacement=None):
         self.record("start_worker", worktree=worktree, agent=agent, model=model, effort=effort,
                     brief=brief, title=title, request=request, run=run, account=account, goal_first=goal_first,
                     operation=operation, launch_host=launch_host,
@@ -87,6 +89,16 @@ class FakeOrca:
     def list_workers(self, run):
         self.record("list_workers", run=run)
         return [dict(worker) for worker in self.workers if worker["run"] == run]
+
+    def stop_target(self, dispatch, *, terminal):
+        try:
+            info = self.worker_state(dispatch, terminal=terminal)
+        except OrcaError as error:
+            if error.code != "dispatch_not_found":
+                raise
+            info = {}
+        handle = next((w["terminal"] for w in self.workers if w["dispatchId"] == dispatch), terminal)
+        return {"terminalResource": {"terminalHandle": handle}} | info
 
     def stop_worker(self, dispatch, *, terminal=None):
         self.record("stop_worker", dispatch=dispatch, **({"terminal": terminal} if terminal else {}))
@@ -194,8 +206,8 @@ class FakeOrca:
             raise OrcaError("terminal not found", "terminal_not_found")
         return {"terminal": {"connected": self.terminal_alive(terminal)}}
 
-    def ensure_worktree(self, *, repo, branch, base, on_create=None, on_receipt=None):
-        self.record("ensure_worktree", repo=repo, branch=branch, base=base)
+    def ensure_worktree(self, *, repo, branch, base, issue, on_create=None, on_receipt=None):
+        self.record("ensure_worktree", repo=repo, branch=branch, base=base, issue=issue)
         if branch not in self.worktrees:
             self.worktrees[branch] = f"{repo}-worktrees/{branch}"
             if on_create:
@@ -204,6 +216,12 @@ class FakeOrca:
                 on_receipt(self.worktrees[branch], branch, None)
         return self.worktrees[branch]
 
+    def link_pr(self, worktree, number):
+        if self.linked_prs.get(worktree) != number:
+            self.record("set_pr", worktree=worktree, number=number)
+            self.linked_prs[worktree] = number
+
     def remove_unlaunched_worktree(self, path):
         self.record("remove_unlaunched_worktree", path=path)
+        self.linked_prs.pop(path, None)
         self.worktrees = {branch: current for branch, current in self.worktrees.items() if current != path}

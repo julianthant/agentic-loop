@@ -24,6 +24,7 @@ class StaleHandleOrca(FakeOrca):
     def __init__(self):
         super().__init__()
         self.pane_closes = False
+        self.absent = False
         self.closed = []
 
     def start_worker(self, **fields):
@@ -38,7 +39,7 @@ class StaleHandleOrca(FakeOrca):
             raise OrcaError("stale" if handle != "term_moved" else "no answer",
                             "terminal_handle_stale" if handle != "term_moved" else None)
         if args[:2] == ("terminal", "list"):
-            rows = [] if "term_moved" in self.closed else [{"handle": "term_moved", "recordedPaneKey": "pane-1"}]
+            rows = [] if self.absent else [{"handle": "term_moved", "recordedPaneKey": "pane-1"}]
             return {"terminals": rows, "hostScope": {"hostIds": ["host-a"]}}
         raise AssertionError(args)
 
@@ -93,7 +94,7 @@ class IncumbentTest(CustodyCase):
         reconcile(self.orcas, self.accounts, MACHINE["accounts"])
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):
             self.launch(3)
-        self.orca.harness["ctx_old_2"] = EXITED
+        self.orca.harness["ctx_old_2"] = EXITED | {"worker": {"agentTerminalHandle": lease.session.terminal}}
         self.assertEqual(reconcile(self.orcas, self.accounts, MACHINE["accounts"]), ["ctx_old_2"])
         self.launch(3)
 
@@ -115,8 +116,12 @@ class ConfirmedStopTest(CustodyCase):
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):
             self.launch(2)
         orca.pane_closes = True
+        with self.assertRaisesRegex(OrcaError, "has not confirmed"):
+            self.launch(1, orca=orca, machine=machine)
+        self.assertEqual(orca.closed, [])
+        orca.absent = True
         replacement = self.launch(1, orca=orca, machine=machine)
-        self.assertEqual(orca.closed, ["term_moved"])
+        self.assertEqual(orca.closed, [])
         self.assertNotEqual(replacement.dispatch, orca.workers[0]["dispatchId"])
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):
             self.launch(2)
@@ -145,7 +150,7 @@ class NoLeaseSettlementTest(CustodyCase):
         reconcile(self.orcas, self.accounts, MACHINE["accounts"])
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):
             self.launch(2)
-        self.orca.harness[session.dispatch] = EXITED
+        self.orca.harness[session.dispatch] = EXITED | {"worker": {"agentTerminalHandle": session.terminal}}
         self.assertEqual(reconcile(self.orcas, self.accounts, MACHINE["accounts"]), [session.dispatch])
         self.launch(2)
 

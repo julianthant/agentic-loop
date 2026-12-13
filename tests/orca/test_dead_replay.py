@@ -2,11 +2,14 @@ import unittest
 
 from fleet.orca import Orca, OrcaError
 from fleet.orca.launch import launch_operation, replay_worker
-from tests.orca.support import Runner, ok
+from tests.orca.support import Runner, ok, served_project
 from tests.orca.test_worker_start import active, fail, launch
 
 
 class ReplayTest(unittest.TestCase):
+    def setUp(self):
+        served_project(self)
+
     def test_invalid_connection_evidence_is_uncertain_without_retiring_the_request(self):
         receipt = {"dispatch": "worker", "terminal": "agent"}
         for reply in ({}, {"terminal": {}}, {"terminal": "agent"}, {"terminal": {"connected": "false"}},

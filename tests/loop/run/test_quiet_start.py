@@ -6,7 +6,7 @@ from fleet.loop.run.actions import Seat, claim_text
 from fleet.orca import Orca
 from fleet.store import LeaseSession, custody, open_project
 from fleet.store.accounts import AccountKey, UsageReading
-from tests.orca.support import Runner, ok
+from tests.orca.support import Runner, ok, target
 from tests.orca.test_worker_start import DISCOVERY_SCREEN, READY, STOPPED, unobserved_start
 
 from .support import REPO, ROUTE, LoopCase, row
@@ -62,12 +62,12 @@ class QuietStartTest(LoopCase):
 
     def test_grant_after_discovery_stop_defers_the_replacement_command(self):
         account = ok({"codex": {"activeAccountId": "acct-mac"}})
-        runner = Runner(account, unobserved_start(), DISCOVERY_SCREEN, ok(STOPPED))
+        runner = Runner(account, unobserved_start(), DISCOVERY_SCREEN, target(), ok(STOPPED))
         owners = []
 
         def commands(argv, timeout):
             answer = runner(argv, timeout)
-            if argv[2] == "worker-stop":
+            if argv[1:3] == ["terminal", "close"]:
                 owners.append(grant(self, self.project))
                 runner.replies.extend([account, ok(READY | {"accountId": "acct-mac"}), ok({})])
             return answer

@@ -93,9 +93,16 @@ def row(number=1, status="Todo", body="Tier: normal\nKind: backend\nBranch: `tas
 class LoopOrca(FakeOrca):
     def worker_state(self, dispatch, timeout=20, *, terminal=None):
         if dispatch in self.harness:
-            return super().worker_state(dispatch, timeout, terminal=terminal)
-        self.record("worker_state", dispatch=dispatch)
-        return {}
+            result = super().worker_state(dispatch, timeout, terminal=terminal)
+        else:
+            self.record("worker_state", dispatch=dispatch)
+            result = {}
+        if getattr(self, "lease_terminals", {}).get(dispatch) == terminal and terminal:
+            return {"terminalResource": {"terminalHandle": terminal}} | result
+        for worker in self.workers:
+            if worker.get("dispatchId") == dispatch and terminal == worker.get("terminal"):
+                return {"terminalResource": {"terminalHandle": terminal}} | result
+        return result
 
     def stop_worker(self, dispatch, *, terminal=None):
         result = super().stop_worker(dispatch, terminal=terminal)
@@ -157,6 +164,8 @@ class LoopCase(unittest.TestCase):
 
     def open_lease(self, *, host="mac", age, issue=1, account=None):
         session = LeaseSession(f"ctx_old_{issue}", f"term_old_{issue}", host, account or f"acct-{host}", ROUTE, "normal")
+        if isinstance(orca := self.orcas.get(host), LoopOrca):
+            orca.lease_terminals = getattr(orca, "lease_terminals", {}) | {session.dispatch: session.terminal}
         with open_project(self.project.database, clock=lambda: self.clock.now - age) as store:
             store.open_lease(issue, "coder", repository=REPO, stage="Coding", session=session)
 

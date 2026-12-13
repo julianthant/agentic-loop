@@ -1,25 +1,26 @@
 import json
+from contextlib import nullcontext
 from dataclasses import asdict, fields
 from pathlib import PurePosixPath
 from threading import Lock
+from time import time
 
 from fleet.github.client import GitHub, GitHubError
-from fleet.github.landing import LandingPulls
 from fleet.github.tickets import task_branch_problem
-from fleet.loop.escalation import RED, timestamp
+from fleet.loop.escalation import RED
 from fleet.loop.run.advisor import advisor_lock
+from fleet.loop.run.blocked import close_blocked
 from fleet.loop.run.custody import replacement_lock
 from fleet.loop.run.inputs import read_ticket
-from fleet.loop.run.rounds import METADATA_CHECK, latest_run, metadata_failed_at
+from fleet.loop.run.rounds import latest_run
 from fleet.store import (AuthorMismatch, LeaseExists, LeaseNotFound, LeaseSession, SessionMismatch, open_project, stage_reviewed_head,
-                         valid_route, validate_lease_event, write_head_author)
+                         seats, valid_route, validate_lease_event, write_head_author)
 from fleet.store.authors import COMMIT
 from fleet.store.events import checked
 from fleet.store.tickets import RoundConflict
 from fleet.tracking.poller.deadline import Deadline
 
-from .ci_errors import PASSED
-from .metadata import prepare_metadata
+from .metadata import RECHECK_SECONDS, metadata_recheck, prepare_metadata
 from .state import APIError, stable_lease
 
 SESSION_FIELDS = {field.name for field in fields(LeaseSession)}
@@ -27,6 +28,8 @@ OWNER_FIELDS = {"dispatch", "terminal"}
 OPERATIONS = {
     "open": {"stage", "session"},
     "update": OWNER_FIELDS,
+    "environment": OWNER_FIELDS,
+    "publication": OWNER_FIELDS | {"request"},
     "prompted": OWNER_FIELDS,
     "stage": OWNER_FIELDS | {"stage"},
     "replace": OWNER_FIELDS | {"session"},
@@ -37,12 +40,12 @@ OPERATIONS = {
     "ask": OWNER_FIELDS | {"question"},
     "asked": OWNER_FIELDS | {"question", "sent"},
     "done": OWNER_FIELDS | {"branch", "worktree"},
+    "verdict_receipt": OWNER_FIELDS,
     "verdict": OWNER_FIELDS | {"verdict", "findings", "log"},
 }
 FINDINGS_LIMIT = 65536
 PENDING_QUESTION = "ask:"
 LOGGED = {"open", "replace", "promote", "delete", "verdict"}
-RECHECK_SECONDS = 8
 
 
 def lease_arguments(body):
@@ -59,6 +62,11 @@ def lease_arguments(body):
         optional |= {"stage", "commit", "author_route", "previously"}
     if role == "reviewer" and action in {"open", "replace"}:
         optional |= {"legacy_base", "same_model_fallback"}
+    if action == "delete" and role == "reviewer" and "verdict_url" in body:
+        required |= {"commit", "verdict_url"}
+        require_text(body["verdict_url"], "verdict_url")
+        if not body["verdict_url"].startswith("https://") or not COMMIT.fullmatch(str(body.get("commit"))):
+            raise APIError(400, "Expected a published verdict URL and commit")
     if action == "verdict":
         optional.add("commit")
     if role == "advisor" and action == "replace":
@@ -71,6 +79,12 @@ def lease_arguments(body):
         raise APIError(400, "Unexpected or missing lease fields")
     if "same_model_fallback" in body and type(body["same_model_fallback"]) is not bool:
         raise APIError(400, "Expected a boolean same_model_fallback")
+    if action == "publication":
+        require_text(body["request"], "request")
+        if role != "coder":
+            raise APIError(400, "Expected a coder launch")
+    if action == "verdict_receipt" and role != "reviewer":
+        raise APIError(400, "Expected a reviewer for a verdict receipt")
     if action == "verdict" and (role != "reviewer" or body["verdict"] not in ("PUSH", "FIX")
                                 or "commit" in body and not COMMIT.fullmatch(str(body["commit"]))
                                 or not isinstance(body["findings"], str) or not body["findings"].strip()
@@ -160,6 +174,11 @@ def require_text(value, field):
 def write_lease(tracking, repo, number, body):
     project = tracking.project(repo)
     action, role = lease_arguments(body)
+    if action == "publication":
+        if tracking.accounts is None or not tracking.accounts.reservations(
+                seats.publication_matches, project.database, number, role, body["request"], body["dispatch"], body["terminal"]):
+            raise APIError(409, "No matching launch reservation")
+        return {"published": True}
     if action == "open":
         tracking.issue(repo, number, comments=False, caller="leases")
     recheck = same_head = None
@@ -182,36 +201,54 @@ def write_lease(tracking, repo, number, body):
                 raise APIError(409, str(error)) from error
             return {"prepared": True}
         recheck, same_head = completion_evidence(tracking, repo, number, body)
-    with tracking.lease_locks[repo]:
-        if role == "coder" and action in {"done", "delete", "replace", "promote", "stage"}:
-            preparing = tracking.metadata_locks.get((repo, number))
-            if preparing and preparing.locked():
-                raise APIError(409, "Retry the coder lease change after metadata preparation.")
-        with open_project(project.database) as store:
-            try:
-                result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
-            except LeaseNotFound as error:
-                if action != "delete":
-                    raise APIError(404, "Unknown lease") from error
-                result = False
-            except (SessionMismatch, LeaseExists, AuthorMismatch) as error:
-                raise APIError(409, str(error)) from error
-            rows = [asdict(lease) for lease in store.list_leases()]
-        tracking.events.publish(
-            "leases", {"repository": repo, "data": [stable_lease(row) for row in rows]}, immediate=True
-        )
+    blocked = action == "done" and body.get("blocked") and tracking.accounts is not None
+    with replacement_lock(project.database, number, role) if blocked else nullcontext():
+        with tracking.lease_locks[repo]:
+            if role == "coder" and action in {"done", "delete", "replace", "promote", "stage"}:
+                preparing = tracking.metadata_locks.get((repo, number))
+                if preparing and preparing.locked():
+                    raise APIError(409, "Retry the coder lease change after metadata preparation.")
+            with open_project(project.database) as store:
+                if action == "verdict_receipt":
+                    url = store.published_verdict_url(repo, number, body["dispatch"], body["terminal"])
+                    if not url:
+                        raise APIError(404, "No published verdict for this reviewer lease")
+                    return {"url": url}
+                try:
+                    if blocked:
+                        with store._transaction(immediate=True):
+                            departing = next((row for row in store.list_leases() if row.issue == number and row.role == role), None)
+                            result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
+                            if departing:
+                                key = tracking.accounts.reservations(seats.predecessor, project.database, departing,
+                                                                     "blocked:" + departing.session.dispatch, time())
+                    else:
+                        result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
+                except LeaseNotFound as error:
+                    if action == "ask":
+                        raise APIError(409, str(error)) from error
+                    if action != "delete":
+                        raise APIError(404, "Unknown lease") from error
+                    result = False
+                except (SessionMismatch, LeaseExists, AuthorMismatch) as error:
+                    raise APIError(409, str(error)) from error
+                if action == "environment":
+                    return {"owned": True}
+                rows = [asdict(lease) for lease in store.list_leases()]
+            data = [stable_lease(row) for row in rows]
+            tracking.events.publish("leases", {"repository": repo, "data": data}, immediate=True)
+        if blocked and departing:
+            close_blocked(tracking.accounts, project.database, departing, key)
     if action == "ask":
         return {"question": body["question"], "open": result}
     if action == "verdict":
         if result.get("accepted") and tracking.accounts is not None:
             tracking.accounts.request_check("loop")
         return result
-    if action == "done":
-        if tracking.accounts is not None:
-            tracking.accounts.request_check("loop", follow_up=True)
-        return {"completed": True}
-    if action == "delete" and role == "coder" and result and tracking.accounts is not None:
+    if tracking.accounts is not None and (action == "done" or action == "delete" and role == "coder" and result):
         tracking.accounts.request_check("loop", follow_up=True)
+    if action == "done":
+        return {"completed": True}
     return next((row for row in rows if row["issue"] == number and row["role"] == role), None)
 
 
@@ -274,50 +311,6 @@ def completion_evidence(tracking, repo, number, body):
     return None, None
 
 
-def metadata_recheck(tracking, current):
-    if not current.failure or current.source != "ci":
-        return None
-    repo, sha, branch = current.repository, current.head_sha, current.branch
-    failure = json.loads(current.failure)
-    if failure["head"] != sha or not failure["pulls"]:
-        return None
-    failed_at = metadata_failed_at(failure["checks"] if "checks" in failure
-                                   else failed_jobs(tracking, repo, *failure["run"]))
-    if failed_at is None:
-        return None
-    pulls = LandingPulls(repo, branch, failure["base"])
-    try:
-        matching = [pull for pull in pulls.listed()
-                    if pull["number"] in failure["pulls"]
-                    and (pull["headRefOid"], pull["baseRefName"]) == (sha, failure["base"])]
-        if len(matching) != 1:
-            return None
-        [pull] = matching
-        if timestamp(pull.get("lastEditedAt")) <= failed_at:
-            return None
-        if any(
-                row["bucket"] in ("fail", "cancel") and (row["name"], row["bucket"]) != (METADATA_CHECK, "fail")
-                for row in pulls.required_checks(pull)[1]):
-            return None
-    except GitHubError as error:
-        raise APIError(503, "Pull request unavailable") from error
-    return json.dumps(failure | {"admitted": True, "at": failed_at})
-
-
-def failed_jobs(tracking, repo, run_id, attempt):
-    sample = readable(tracking.poller.attempt_jobs(repo, run_id, attempt, Deadline(RECHECK_SECONDS)))
-    if sample["attempt"] != attempt:
-        return []
-    return [(job.get("name"), job.get("conclusion") in RED, job.get("completed_at"))
-            for job in sample["jobs"] if job.get("conclusion") not in PASSED]
-
-
-def readable(sample):
-    if sample["error"] or sample["data"] is None:
-        raise APIError(503, "CI jobs unavailable")
-    return sample["data"]
-
-
 def apply_lease(store, repo, number, role, action, body, recheck=None, same_head=None):
     author = body.get("author_route", body.get("legacy_base"))
     fallback = body.get("same_model_fallback", False)
@@ -335,6 +328,8 @@ def apply_lease(store, repo, number, role, action, body, recheck=None, same_head
                 raise
         return
     owner = {key: body[key] for key in OWNER_FIELDS}
+    if action == "environment":
+        return store.require_environment(number, role, **owner)
     if action == "done":
         try:
             return store.complete_round(repo, number, branch=body["branch"], worktree=body["worktree"],
@@ -354,7 +349,7 @@ def apply_lease(store, repo, number, role, action, body, recheck=None, same_head
     if action == "ask":
         admitted = store.open_owned_question(body["question"], number, role, **owner)
         if admitted is False:
-            raise SessionMismatch(f"This session cannot register question {body['question']} on issue {number} ({role}).")
+            raise SessionMismatch(f"This session cannot register a question on the lease for issue {number} ({role}).")
         return admitted
     if action == "update":
         return store.update_lease(number, role, **owner, event=body.get("event"))
@@ -379,4 +374,8 @@ def apply_lease(store, repo, number, role, action, body, recheck=None, same_head
         elif action == "promote":
             store.promote_coder(number, body["session"], body["number"], body["reason"], log=body.get("log"))
         else:
+            if "verdict_url" in body:
+                if body["commit"] != commit:
+                    raise SessionMismatch("Reviewer commit changed before publication")
+                store.save_legacy_receipt(repo, number, owner["dispatch"], owner["terminal"], commit, body["verdict_url"])
             return store.delete_lease(number, role, log=body.get("log"))

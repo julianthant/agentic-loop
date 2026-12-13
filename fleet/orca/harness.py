@@ -104,3 +104,25 @@ def _seconds(value):
     except ValueError:
         return None
     return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def matches_worker(info, dispatch, terminal, *, allow_missing=False):
+    if not terminal or not isinstance(info, dict) or info.get("dispatchId", dispatch) != dispatch:
+        return False
+    worker, resource, record, shown = (
+        {} if info.get(key) is None else info[key] for key in ("worker", "terminalResource", "dispatch", "terminal")
+    )
+    if not all(isinstance(part, dict) for part in (worker, resource, record, shown)):
+        return False
+    if record.get("id", dispatch) != dispatch or any(
+            part.get("dispatchId", dispatch) != dispatch for part in (worker, resource, record, shown)):
+        return False
+    handles = worker.get("agentTerminalHandle"), resource.get("terminalHandle"), shown.get("handle")
+    return (allow_missing or terminal in handles) and all(value is None or value == terminal for value in handles)
+
+
+def observed_exit(info):
+    worker, resource, harness = info.get("worker") or {}, info.get("terminalResource") or {}, read_harness(info, 0)
+    return (worker.get("state") in {"stopped", "lost"} or resource.get("releaseState") == "released"
+            or harness["liveness"] in ("exited", "dead") or harness["terminal_state"] in ("exited", "released")
+            or harness["connected"] is False)

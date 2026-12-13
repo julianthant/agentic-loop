@@ -12,7 +12,7 @@ from fleet.loop.run.outcomes import settle_closes
 from fleet.loop.run.release import release
 from fleet.orca import OrcaError
 from fleet.store import forget_coder_sessions, open_project, session_issues
-from fleet.store.questions import release_fence
+from fleet.store.releases import release_fence
 
 
 def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pending, log, *, accounts, rounds,
@@ -69,7 +69,7 @@ def reconcile(project, number, jobs, tracking, orcas, down, pending, log, *, acc
                 if host in down() or host not in orcas:
                     pending.setdefault(key, set(project.hosts))
                     return
-                parking.close(store, orcas[host], parked)
+                parking.close(store, orcas[host], parked, database=project.database, accounts=check_store)
                 store.forget_parked_coder(parked)
             owned = bool(resources)
             owned_worktrees = any(resource.kind in ("worktree", "pr") for resource in resources)

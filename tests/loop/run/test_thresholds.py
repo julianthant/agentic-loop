@@ -168,7 +168,7 @@ class ThresholdMoveTests(LoopCase):
 
     def test_last_call_moves_an_idle_coder_to_another_seat_in_the_same_worktree(self):
         orca = self.orcas["mac"]
-        worktree = orca.ensure_worktree(repo=self.project.hosts["mac"], branch="task/a", base="main")
+        worktree = orca.ensure_worktree(repo=self.project.hosts["mac"], branch="task/a", base="main", issue=1)
         self.usage("acct-plus", session=98, spare=10)
         self.check()
         self.clock.now += 60

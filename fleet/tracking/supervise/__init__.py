@@ -191,7 +191,8 @@ class Supervisor:
         if not previous or previous == terminal:
             return
         try:
-            self.orca.close_terminal(previous)
+            from fleet.loop.run.ownership import guarded_close
+            guarded_close(self.orca, previous, accounts=self.checks)
         except Exception as error:
             print(f"fleet serve: watch_loop: {error}", file=sys.stderr)
 

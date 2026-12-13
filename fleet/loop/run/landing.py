@@ -2,7 +2,6 @@ import re
 from functools import partial
 from pathlib import Path
 
-from fleet.finish import merged
 from fleet.github.landing import LandingGit, LandingPulls
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import RED
@@ -10,7 +9,8 @@ from fleet.loop.run import landing_tracking, metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
-from fleet.loop.run.closed import finish_closed
+from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receipt
+from fleet.loop.run.closed import clean_settled
 from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.gates import (GATE_PENDING, gate_held, gate_pending, gate_record, gate_round_notes, handed_back_at,
                                   update_gate)
@@ -179,26 +179,15 @@ def prepare_push(git, reviewed, base):
 def finish_merged(loop, project, state, store, row):
     repo, issue = state.key
     numbers = {resource.identity for resource in store.owned(issue) if resource.kind == "pr"}
-    if not numbers:
+    pulls = receipt_candidates(loop.tracking, repo, numbers, row.get("pull_request"))
+    action, pull = resolve_receipt(state, pulls, default_base=project.base_branch, require_base=True)
+    if action in ("none", "open"):
         return False
-    for number, pull in loop.tracking.pulls(repo).items():
-        if str(number) not in numbers or not merged(pull):
-            continue
-        head, base = pull.get("head") or {}, pull.get("base") or {}
-        if ((head.get("ref"), head.get("sha"), base.get("ref")) != (state.branch, state.head_sha, project.base_branch)
-                or ((head.get("repo") or {}).get("full_name") or "").casefold() != repo.casefold()):
-            store.hold_round(state, "A recorded PR merged on a different head or base. Inspect before cleaning up.",
-                             replace=state.blocked)
-        else:
-            finish_closed(project, row, pull, loop.tracking, loop.orcas, loop._down(), set(project.hosts), loop.log,
-                          owned=True, owned_worktrees=True)
-            if parked := store.parked_coder(issue):
-                if not any(resource.kind == "terminal" and resource.identity == parked.session.terminal
-                           for resource in store.owned(issue)):
-                    store.forget_parked_coder(parked)
-            store.forget_ticket_round(repo, issue)
-        return True
-    return False
+    if action == "mismatch":
+        store.hold_round(state, MISMATCH, replace=state.blocked)
+    elif store.settle_merged(state, pull["number"]):
+        clean_settled(project, row, pull, loop.tracking, loop.orcas, loop._down(), loop.log, store)
+    return True
 
 
 def base_head(project):

@@ -196,11 +196,12 @@ class ReviewCustodyTest(ReviewCase):
                 self.setUp()
                 old = self.expired_launch()
                 orca = self.orcas[old.host]
+                if code == "terminal_not_found":
+                    orca.workers[0]["run"] = "previous"
                 with patch.object(orca, "show_terminal", side_effect=OrcaError("gone", code)) as show:
-                    self.check()
+                    for _ in range(4):
+                        self.check()
                     self.assertIn(old.terminal, [call.args[0] for call in show.call_args_list])
-                for _ in range(3):
-                    self.check()
                 self.assertTrue(self.accounts.reservations(seats.verified_exit, old.dispatch, old.host, old.terminal))
                 self.assertNotEqual(self.reviewer().session.dispatch, old.dispatch)
                 self.assertEqual((self.reviewer().commit, len(self.reviewers())), (SHA, 2))

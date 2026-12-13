@@ -111,8 +111,8 @@ class ParkedQuietTest(LoopCase):
 
     def test_operator_wait_wakes_on_a_new_trusted_ruling(self):
         self.tracking.rows = [row(status="In Progress")]
-        self.tracking.rows[0]["card"]["step"] = {"text": "Waiting on: operator"}
         self.open_lease(age=60)
+        self.park_step()
         with open_project(self.project.database, clock=self.clock) as store:
             store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1", event={"kind": "stop"})
         self.ruling("OWNER", self.clock.now - 1, number=1)
@@ -198,7 +198,7 @@ class ParkedQuietTest(LoopCase):
         if seen_unparked:
             self.check()
         self.clock.now += 2
-        self.tracking.rows[0]["card"]["step"] = {"text": "Waiting on: operator"}
+        self.park_step()
         self.ruling("OWNER", self.clock.now, number=1)
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [])
@@ -219,11 +219,27 @@ class ParkedQuietTest(LoopCase):
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 3)
 
+    def test_a_replayed_ruling_id_wakes_only_once(self):
+        self.ruled_wait({"kind": "stop"})
+        self.clock.now += 2
+        self.ruling("OWNER", self.clock.now, number=1)
+        self.check_repeatedly()
+        comments = self.tracking.rows[0]["comments"]
+        comments.append(comments[0] | {"created_at": datetime.fromtimestamp(self.clock.now + 5, timezone.utc).isoformat()})
+        self.clock.now += 10
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
+
     def ruled_wait(self, event):
         self.tracking.rows = [row(status="In Progress")]
-        self.tracking.rows[0]["card"]["step"] = {"text": "Waiting on: operator"}
         self.open_lease(age=60)
+        self.park_step()
         self.event(event)
+
+    def park_step(self, text="Waiting on: operator"):
+        self.tracking.rows[0]["card"]["step"] = {"text": text}
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.note_step(1, "coder", "ctx_old_1", "term_old_1", text)
 
     def event(self, event):
         self.clock.now += 1

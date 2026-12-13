@@ -28,6 +28,20 @@ class FakeOrcaTest(unittest.TestCase):
                          ["start_worker", "send_text", "rename_tab", "stop_worker"])
         self.assertEqual(orca.calls[1], ("send_text", {"terminal": started["terminal"], "text": "hi"}))
 
+    def test_a_start_refused_before_it_launches_records_no_start(self):
+        orca = FakeOrca()
+
+        def refuse():
+            orca.send_text("term_0", "fence")
+            raise OrcaError("account held")
+
+        with self.assertRaises(OrcaError):
+            start(orca, before_start=refuse)
+        self.assertEqual([name for name, _ in orca.calls], ["send_text"])
+        self.assertEqual(orca.workers, [])
+        start(orca)
+        self.assertEqual([name for name, _ in orca.calls], ["send_text", "start_worker"])
+
     def test_lists_workers_of_a_run(self):
         orca = FakeOrca()
         start(orca, run="run_1")

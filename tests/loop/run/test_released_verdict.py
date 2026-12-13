@@ -25,7 +25,7 @@ class ReleasedVerdictTest(VerdictCase):
         self.assertEqual((stored.verdict, bool(stored.routed)), (verdict, True))
         return len(self.reviewers())
 
-    def release(self):
+    def release(self, *, restored=False):
         controls = Controls(self.loop.machine, self.project, "mac", self.tracking, self.accounts)
         orca = self.orcas["mac"]
 
@@ -39,7 +39,12 @@ class ReleasedVerdictTest(VerdictCase):
             result = release_ticket(controls, 1, "requeue the round", "released-1")
         with open_project(self.project.database) as store:
             record = store.release_receipt(result["operation"])
-            self.assertIsNone(store.ticket_round(REPO, 1))
+            if restored:
+                state = store.ticket_round(REPO, 1)
+                self.assertEqual((state.state, state.head_sha, state.branch), ("ci_green", SHA, BRANCH))
+                self.assertEqual((state.worktree, state.coder_route), (str(self.worktree), ROUTE))
+            else:
+                self.assertIsNone(store.ticket_round(REPO, 1))
         self.assertEqual((record["rule"], record["finished"]), ("adopt", True))
         return record
 
@@ -95,15 +100,16 @@ class ReleasedVerdictTest(VerdictCase):
             store._connection.execute("DELETE FROM tickets WHERE issue = 1")
             self.assertEqual(store.review_attempt(1).phase, "bound")
         orca = self.orcas[old.host]
-        listing = {"hostScope": {"hostIds": ["local"]}, "terminals": []}
+        listing = {"hostScope": {"hostIds": ["local"], "omittedHostIds": ["paired"]}, "terminals": []}
         with (patch.object(orca, "show_terminal", side_effect=OrcaError("stale", "terminal_handle_stale")),
               patch.object(orca, "call", return_value=listing)):
-            self.release()
-            self.release()
+            self.release(restored=True)
+            self.release(restored=True)
         with open_project(self.project.database) as store:
             self.assertIsNone(store.review_attempt(1))
         self.assertTrue(self.accounts.reservations(seats.verified_exit, old.dispatch, old.host, old.terminal))
-        self.handoff(SHA)
+        self.assertNotIn((1, "status", "Todo"), self.tracking.cards)
+        self.assertEqual(self.coders(), [])
         self.ticks()
         new = self.reviewer()
         self.assertNotEqual(new.session.dispatch, old.dispatch)

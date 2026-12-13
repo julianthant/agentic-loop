@@ -15,6 +15,7 @@ from fleet.store.events import PAGE_LIMIT, ProjectEvents
 from fleet.store.seats import serve as serve_projects
 from fleet.tracking.poller import INTERVAL
 
+from .batch import batch_of, labelled_later
 from .cards import Cards
 from .events import Events
 
@@ -285,6 +286,7 @@ class Tracking:
         return sample | {"data": [
             self.issue_row(repo, number, row, details.get(number, {}), leases.get(number, []), pulls,
                            round_state=rounds.get(number), waiting=waiting.get(number))
+            | {"batch": batch_of(row, self.poller.cached_comments(repo, number)) if labelled_later(row) else None}
             for number, row in sample["data"].items()
         ]}
 

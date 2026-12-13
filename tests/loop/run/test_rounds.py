@@ -90,6 +90,7 @@ class RoundCase(LoopCase):
         self.tracking.ci_errors = self.ci_errors
         self.reports = []
         self.remote_head = self.enterContext(patch("fleet.github.client.GitHub.branch_head", return_value=SHA))
+        self.enterContext(patch("fleet.cli.done.net_change_problem", return_value=None))
         no_pulls = {"repository": {"pullRequests": {"nodes": []}}}
         self.enterContext(patch("fleet.github.client.GitHub.graphql", return_value=no_pulls))
         self.poller = RoundPoller()

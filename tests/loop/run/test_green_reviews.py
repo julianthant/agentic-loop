@@ -65,3 +65,13 @@ class GreenReviewsTest(ReviewCase):
         self.check()
         self.assertEqual(self.reviewer().session.dispatch, worker["dispatchId"])
         self.assertEqual(len(self.orcas["mac"].workers), 1)
+
+    def test_open_blocker_names_the_dependency_in_the_review_action(self):
+        self.push()
+        self.runs(run(conclusion="success"))
+        self.check()
+        self.tracking.rows[0]["blocked_by"] = [{"number": 7, "state": "OPEN"}]
+        result = self.check()
+        self.assertIn("waiting: blocked by #7",
+                      [a["state"] for a in result["actions"] if a["kind"] == "review" and a["issue"] == 1])
+        self.assertEqual(self.reviewers(), [])

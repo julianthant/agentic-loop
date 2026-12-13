@@ -2,7 +2,8 @@ import unittest
 from dataclasses import replace
 
 from fleet.loop.run import Loop
-from fleet.loop.run.harness import HUNG_PROMPT
+from fleet.loop.run.harness import HUNG_PROMPT, interrupt
+from fleet.orca import OrcaError
 from fleet.store import LeaseSession, events, open_project
 
 from .support import MACHINE, REPO, ROUTE, LoopCase, quiet_pull
@@ -108,14 +109,36 @@ class HarnessLivenessTest(LoopCase):
         self.orcas["mac"].harness["ctx_old_1"] = shown(self.clock, output_ago=1)
         self.clock.now += 1
         self.check()
-        self.assertEqual(self.sent("interrupt"), [{"terminal": "term_old_1"}])
-        self.assertEqual(self.sent("send_text"), [{"terminal": "term_old_1", "text": HUNG_PROMPT}])
+        self.assertEqual(self.sent("interrupt"), [{"terminal": "term_old_1", "body": HUNG_PROMPT}])
+        self.assertEqual(self.sent("send_text"), [])
         [lease] = self.leases()
         self.assertEqual((lease.session.dispatch, lease.restarts, lease.harness["turn"]["interrupted_at"]),
                          ("ctx_old_1", 0, self.clock.now))
         self.check()
         self.assertEqual(len(self.sent("interrupt")), 1)
         self.assertEqual(self.orcas["mac"].workers, [])
+
+    def test_interrupt_checks_the_session_and_turn_before_sending(self):
+        self.open_lease(age=120)
+        self.start_tool(120, 60)
+        [lease] = self.leases()
+        orca = self.orcas["mac"]
+        replaced = replace(lease, session=replace(lease.session, dispatch="ctx_other"))
+        interrupt(orca, self.project, replaced, self.clock, MACHINE["accounts"])
+        self.report_model("gpt-sol")
+        interrupt(orca, self.project, lease, self.clock, MACHINE["accounts"])
+        self.assertEqual(orca.calls, [])
+
+    def test_refusal_leaves_the_hung_turn_unmarked(self):
+        self.open_lease(age=120)
+        self.start_tool(120, 60)
+        [lease] = self.leases()
+        orca = self.orcas["mac"]
+        orca.fail_next("interrupt")
+        with self.assertRaises(OrcaError):
+            interrupt(orca, self.project, lease, self.clock, MACHINE["accounts"])
+        self.assertEqual(orca.calls, [("interrupt", {"terminal": "term_old_1", "body": HUNG_PROMPT})])
+        self.assertNotIn("interrupted_at", self.leases()[0].harness["turn"])
 
     def test_an_unobservable_worker_falls_back_to_lease_age(self):
         self.open_lease(age=16 * 60)

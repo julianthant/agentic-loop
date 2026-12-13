@@ -122,8 +122,8 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             reuse = repeated and same_head and same_head[0] == previous and previous.source != "landing"
             gate = bool(previous and previous.source == "gate" and repeated)
             failure = json.loads(previous.failure or "{}") if previous else {}
-            fresh = bool((metadata := previous and previous.source == "landing" and failure.get("metadata")) and pushed and not repeated and not failure.get("prepared") and tree_change and tree_change == failure["head"] == previous.head_sha and previous.branch == branch)
-            if metadata and not fresh and pushed and not repeated and (not failure.get("prepared")
+            fresh = bool((metadata := previous and previous.source == "landing" and failure.get("metadata")) and pushed and not repeated and tree_change and tree_change[0] == failure["head"] == previous.head_sha and previous.branch == branch and tree_change[1])
+            if metadata and not fresh and pushed and not repeated and (not failure.get("prepared") or not tree_change or tree_change[1] is None
                     or (previous.branch, previous.worktree, previous.head_sha) != (branch, worktree, failure["head"])):
                 raise RoundConflict("Confirm this round with fleet done --prepare-metadata before pushing, or push a tree change on top of the failed head.")
             if repeated and not gate:

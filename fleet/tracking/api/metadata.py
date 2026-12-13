@@ -70,13 +70,13 @@ def tree_change_base(tracking, repo, number, body):
     if not current or current.source != "landing" or current.branch != body["branch"]:
         return None
     failure = json.loads(current.failure or "{}")
-    if not failure.get("metadata") or failure.get("prepared") or failure.get("head") in (sha, None):
+    if not failure.get("metadata") or failure.get("head") in (sha, None):
         return None
     try:
         compared = GitHub().rest("GET", f"repos/{repo}/compare/{failure['head']}...{sha}")
     except GitHubError as error:
         raise APIError(503, "Could not compare the pushed head with the failed head.") from error
-    return failure["head"] if compared.get("status") == "ahead" and compared.get("files") else None
+    return failure["head"], bool(compared.get("files")) if compared.get("status") == "ahead" else None
 
 
 def metadata_recheck(tracking, current):

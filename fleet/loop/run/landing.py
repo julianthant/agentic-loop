@@ -2,7 +2,7 @@ import re
 from functools import partial
 from pathlib import Path
 
-from fleet.github.landing import LandingGit, LandingPulls
+from fleet.github.landing import SAFE_GITHUB_REASONS, LandingGit, LandingPulls, conflicting
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import RED
 from fleet.loop.run import landing_tracking, metadata, parking, rounds
@@ -24,23 +24,6 @@ from fleet.store.tickets import moved
 LANDING_STATES = frozenset({"push", "landing", "landing_check"})
 METADATA_TIMEOUT = 600
 NO_BASE = "no fresh base branch head for landing"
-SAFE_GITHUB_REASONS = frozenset({
-    "landing requires the ticket's configured task branch",
-    "landing worktree does not match the ticket branch",
-    "landing worktree has local changes",
-    "landing base moved during fetch",
-    "landing worktree moved before conflict routing",
-    "landing worktree changed during merge preparation",
-    "landing merge does not match the previewed tree or ancestry",
-    "landing worktree contains an unexpected commit",
-    "landing push no longer matches the prepared worktree",
-    "incomplete pull request search for the ticket branch",
-    "ticket branch has a pull request targeting a different base or more than one pull request",
-    "the ticket pull request already has auto-merge enabled",
-    "GitHub did not confirm the ticket draft",
-    "pull request head changed before enabling landing",
-    "the remote task branch no longer matches the recorded landing head",
-})
 SAFE_FAILURE_PREFIX = re.compile(
     r"^(could not preview the landing merge|could not read required checks|could not (?:ready|merge) PR #[0-9]+):"
 )
@@ -224,7 +207,14 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     if pull:
         store.record_owned(issue, "pr", "", str(pull["number"]))
         loop.orcas[state.host].link_pr(state.worktree, pull["number"])
-        if pull["headRefOid"] != observed or pull["autoMergeRequest"]:
+        if pull["headRefOid"] != observed:
+            return
+        if pull["autoMergeRequest"]:
+            if observed == state.head_sha and not state.blocked and conflicting(pull):
+                base = base_head(project)
+                if pulls.disarm_conflict(pull):
+                    notes = f"Merge origin/{project.base_branch} ({base}) and resolve the conflicts in PR #{pull['number']}."
+                    store.enter_landing(state, "landing_retry", base=base, notes=notes)
             return
     state = update_gate(store, state, row, info.gate)
     if pull and (changed or state.blocked or observed != state.head_sha):

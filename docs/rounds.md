@@ -218,6 +218,8 @@ The loop compares the two ranges and the resulting tree outside the project's
 
 The loop opens or updates the draft PR with the saved body and closing keyword before pushing
 the landing head. Red landing CI starts a landing coder with the failed checks.
+When every failing check or job also fails on the merged base, the round does not count toward the
+three-round limit. It parks `Waiting on: base` and starts one coder when the base head runs those checks green.
 The loop requests auto-merge for the exact head and GitHub enforces required checks.
 
 ### Same-head PR metadata recheck

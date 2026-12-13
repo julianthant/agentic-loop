@@ -154,6 +154,16 @@ class HarnessLivenessTest(LoopCase):
         self.assertIsNone(liveness_action(lease, self.clock.now, 600, 900))
         self.assertEqual(liveness_action(lease, self.clock.now + 1, 600, 900), "restart")
 
+    def test_an_overlapping_tool_does_not_rearm_the_same_hung_turn(self):
+        self.open_lease(age=120)
+        self.start_tool(120, 60)
+        self.check()
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1",
+                               event={"kind": "tool-start", "id": "parallel", "timeout": 60})
+        self.check()
+        self.assertEqual(len(self.sent("interrupt")), 1)
+
     def test_goal_first_worker_reports_no_dispatch_and_waits_for_restart(self):
         session = LeaseSession("launch-example", "term_old_1", "mac", "acct-mac", ROUTE, "normal")
         with open_project(self.project.database, clock=lambda: self.clock.now - 120) as store:

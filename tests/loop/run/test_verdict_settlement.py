@@ -190,6 +190,7 @@ class VerdictSettlementTest(VerdictCase):
         self.check()
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds, self.leases()), ("fix", 1, []))
         self.remote_head.side_effect = GitHubError("GitHub is down")
+        self.assertEqual(self.cli("PUSH", SimpleNamespace(dispatch=session.dispatch, terminal="other"))[0], 1)
         code, output = self.cli("PUSH", session, "1. Edited again.")
         self.assertEqual((code, output.splitlines()[-1]), (0, URL), output)
         self.assertEqual((len(self.bodies()), self.ticket().fix_rounds), (0, 1))

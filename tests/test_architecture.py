@@ -9,6 +9,23 @@ class ArchitectureRulesTest(unittest.TestCase):
     def assert_violation(self, rule, path, source):
         self.assertIn(rule, violations_for(PurePosixPath(path), source))
 
+    def test_worker_stops_and_retries_are_confined_to_the_guard(self):
+        for source in ('client.stop_worker(d)', 'client.close_terminal(t)', 'client.start_worker(**retry)',
+                       'client.call("orchestration", "worker-start", "--retry-request", r)', 'retry = client.start_worker',
+                       'client.call("orchestration", "worker-stop", "--dispatch", d)',
+                       'client.call("terminal", "close", "--terminal", t)', 'client.call("pane", "kill", t)',
+                       'cmd = ("agent", "launch", "--retry-launch", op)', 'close = client.close_terminal'):
+            for path in ("fleet/cli/finish.py", "fleet/loop/run/ownership.py", "fleet/orca/failure.py"):
+                with self.subTest(path=path, source=source):
+                    self.assert_violation("unguarded Orca action", path, source)
+
+    def test_replay_can_only_pass_the_worker_start_to_the_guard(self):
+        path = PurePosixPath("fleet/orca/launch.py")
+        prefix = "def replay_worker(orca):\n    "
+        for source in ("orca.start_worker()", "other(start=orca.start_worker)", "guarded_close(start=orca.start_worker())"):
+            self.assert_violation("unguarded Orca action", str(path), prefix + source)
+        self.assertEqual([], violations_for(path, prefix + "guarded_close(orca, action='start', start=orca.start_worker)"))
+
     def test_sqlite_import_requires_store(self):
         self.assert_violation("sqlite owner", "fleet/loop/leases.py", "from sqlite3 import connect")
         self.assertEqual([], violations_for(PurePosixPath("fleet/store/db.py"), "import sqlite3"))

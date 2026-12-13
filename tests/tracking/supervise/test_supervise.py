@@ -6,6 +6,7 @@ from contextlib import redirect_stderr
 from pathlib import Path
 
 from fleet.orca.fake import FakeOrca
+from fleet.store import LeaseSession, open_project, seats
 from fleet.store.accounts import AccountsStore
 from fleet.tracking.supervise import LOOP_DOWN_AFTER, Supervisor
 from fleet.tracking.supervise.code import record_loop_exit
@@ -66,6 +67,10 @@ class SupervisorCase(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.accounts = AccountsStore(Path(directory.name) / "accounts.sqlite3")
+        self.database = Path(directory.name) / "project.sqlite3"
+        with open_project(self.database):
+            pass
+        self.accounts.reservations(seats.serve, [self.database])
         self.orca = Orca()
         self.poller = Poller()
         self.clock = Clock(1000.0)
@@ -86,6 +91,16 @@ class SupervisorCase(unittest.TestCase):
 
 
 class LoopTabTest(SupervisorCase):
+    def test_a_replaced_tab_claimed_by_a_worker_is_left_open(self):
+        with open_project(self.database) as store:
+            store.open_lease(1, "coder", repository=REPO, stage="Coding",
+                             session=LeaseSession("ctx_worker", "term_old", "mac", "a", "codex/model/high", "normal"))
+        record_loop_exit(self.accounts, self.clock.now, "term_old")
+        with redirect_stderr(io.StringIO()) as errors:
+            self.tick()
+        self.assertIn("competing claim", errors.getvalue())
+        self.assertEqual(self.calls("close_terminal"), [])
+
     def test_loop_outage_threshold_matches_the_page(self):
         ui = Path(__file__).resolve().parents[3] / "web/src/lib/panels.ts"
         match = re.search(r"^export const LOOP_DOWN_AFTER = (\d+)$", ui.read_text(), re.MULTILINE)

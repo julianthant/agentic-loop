@@ -9,11 +9,11 @@ from fleet.loop.run.start_receipts import read_record
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.custody import host_lock
 from fleet.orca.failure import settled_worker_start
-from fleet.orca.harness import read_harness
-from fleet.orca.launch import absent, launched, replay_worker, stopped
+from fleet.orca.harness import matches_worker, observed_exit
+from fleet.orca.launch import Replay, absent, launched, replay_worker, stopped
 from fleet.orca.profile import claude_account
 from fleet.orca.worker_environment import lease_environment, publish_environment, read_published
-from fleet.store import LeaseSession, StoreError, custody, displaced_workers, events, open_project, seats
+from fleet.store import LeaseSession, StoreError, custody, events, open_project, seats
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.conflicts import BASE_CONFLICT
 from fleet.store.submissions import submission_lock
@@ -86,10 +86,12 @@ def prune_launch_holds(loop, repository, states, tickets, leases):
 
 def recover_start(orca, accounts, request, issued, saved, worktree, title, *, quiet):
     retire = partial(note_worker_refusal, accounts, request, issued)
+    if saved.get("operation") and accounts.reservations(seats.replacements, worker_start_key(issued)):
+        return Replay("uncertain")
     if saved.get("operation") and not quiet and worktree:
         agent, model, effort = saved["route"].split("/")
         return replay_worker(
-            orca, retire, worktree=worktree, agent=agent, model=model, effort=None if effort == "-" else effort,
+            orca, retire, worktree=worktree, accounts=accounts, agent=agent, model=model, effort=None if effort == "-" else effort,
             account=saved["orca_account"], run=saved["run"], brief=saved["brief"], title=f"{title} · {model}",
             request=issued, goal_first=True, operation=saved["operation"], launch_host=saved.get("execution_host"))
     kind, found = read_record(orca, issued, saved)
@@ -139,14 +141,16 @@ def recovered_session(loop, project, state, orca, request, issued, saved, found)
     if account is None:
         if not ran_on:
             return "unresolved", None
-        reject_account(orca, loop.accounts, request, found["dispatch"], found["terminal"], saved, ran_on)
+        reject_account(orca, loop.accounts, request, found, saved, ran_on)
         return "clear", None
     session = LeaseSession(found["dispatch"], found["terminal"], saved["host"], account, saved["route"], saved["tier"])
     remote = session.host != loop.local_host
     if remote and not worktree:
         return "unresolved", None
     try:
-        held = holds_dispatch(read_published(orca, loop.accounts, session.terminal, remote=remote), session.dispatch)
+        binding = read_published(orca, loop.accounts, session.terminal, remote=remote,
+                                 key=worker_start_key(issued), dispatch=session.dispatch)
+        held = holds_dispatch(binding, session.dispatch)
     except (OrcaError, OSError, ValueError, AccountsStoreError):
         return "unresolved", None
     outstanding = brief_outstanding(loop.accounts.check_state(f"worker_brief:{session.terminal}")["result"],
@@ -196,7 +200,8 @@ def note_worker_refusal(accounts, request, issued, **proof):
 
 
 def verify_replacement(database, dispatch, accounts, request, issued, *, fresh, submission=None):
-    # Acquire the submission lock while revocation is excluded, then release SQLite before Orca.
+    if not fresh and accounts.reservations(seats.uncertain, worker_start_key(issued)):
+        raise OrcaError("unconfirmed replacement held for release")
     with open_project(database) as store, store.question_admission():
         if store.replacement_request(dispatch) == request:
             if submission is not None:
@@ -224,14 +229,14 @@ def uncertain_replacements(store, accounts, leases):
         request = store.replacement_request(lease.session.dispatch)
         if request is None:
             continue
-        issued, host = request, lease.session.host
+        issued, host, intent = request, lease.session.host, None
         try:
             issued = worker_request(accounts, request)
             intent = accounts.check_state(worker_start_key(issued))["result"] or {}
         except AccountsStoreError:
             reason = "replacement accounts lookup failed"
         else:
-            if not intent:
+            if not intent or accounts.reservations(seats.uncertain, worker_start_key(issued)):
                 continue
             host = intent.get("host") or host
             if intent.get("operation"):
@@ -239,7 +244,7 @@ def uncertain_replacements(store, accounts, leases):
             else:
                 reason = "replacement dispatch exit unconfirmed"
         yield {"repository": lease.repository, "issue": lease.issue, "role": lease.role, "request": issued,
-               "host": host, "reason": reason}
+               "host": host, "operation": (intent or {}).get("operation"), "reason": reason}
 
 
 def recover_replacement(orca, accounts, database, lease, *, orcas=None):
@@ -298,25 +303,28 @@ def exited(orca, dispatch, terminal):
         if error.code in GONE:
             return True
         raise
-    worker, resource, harness = info.get("worker") or {}, info.get("terminalResource") or {}, read_harness(info, 0)
-    return (worker.get("state") in {"stopped", "lost"} or resource.get("releaseState") == "released"
-            or harness["liveness"] in ("exited", "dead") or harness["terminal_state"] in ("exited", "released")
-            or harness["connected"] is False)
+    return matches_worker(info, dispatch, terminal) and observed_exit(info)
 
 
-def stop_confirmed(orca, accounts, dispatch, terminal):
-    known = accounts.reservations(seats.custody, dispatch)
+def stop_confirmed(orca, accounts, dispatch, terminal, *, owner="recorded", host=None, handoff=None):
+    from fleet.loop.run.blocked import resolve_close, resume_blocked
+    from fleet.loop.run.ownership import guarded_close
+    known = (accounts.reservations(seats.handoff_worker, *handoff) if handoff else
+             accounts.reservations(seats.stop_evidence, dispatch, host, terminal))
+    if host and accounts.reservations(seats.verified_exit, dispatch, host, terminal):
+        return True
+    if host:
+        return bool(known) and resume_blocked(orca, accounts, known, host, terminal)
+    if known.get("uncertain"):
+        return resolve_close(orca, accounts, known)
     try:
         if launched(dispatch):
-            try:
-                orca.stop_worker(dispatch, terminal=terminal)
-            except OrcaError:
-                pass
             proven = bool(known.get("worktree") and known.get("pane")) and stopped(
-                orca, known["worktree"], terminal, known.get("pane"), known.get("execution_host"))
+                orca, known["worktree"], terminal, known.get("pane"), known.get("execution_host"),
+                accounts=accounts, dispatch=dispatch, owner=owner)
         else:
             try:
-                orca.stop_worker(dispatch, terminal=terminal)
+                guarded_close(orca, terminal, dispatch=dispatch, accounts=accounts, action="stop", owner=owner)
             except OrcaError as error:
                 if error.code not in GONE:
                     raise
@@ -324,25 +332,30 @@ def stop_confirmed(orca, accounts, dispatch, terminal):
     except OrcaError:
         return False
     if proven:
-        accounts.reservations(seats.record_exit, dispatch, time())
+        accounts.reservations(seats.record_exit, dispatch, time(), host=host or known.get("host"), terminal=terminal)
     return proven
 
 
 def stop_reserved_worker(orca, accounts, request, dispatch, terminal):
-    if not stop_confirmed(orca, accounts, dispatch, terminal):
+    if not stop_confirmed(orca, accounts, dispatch, terminal, owner=None):
         return False
     note_worker_refusal(accounts, request, worker_request(accounts, request), dispatch=dispatch)
     return True
 
 
-def reject_account(orca, accounts, request, dispatch, terminal, intent, ran_on):
-    if not stop_reserved_worker(orca, accounts, request, dispatch, terminal):
+def reject_account(orca, accounts, request, worker, intent, ran_on, replacement=None):
+    dispatch = worker["dispatch"]
+    if replacement is None:
+        stopped = stop_reserved_worker(orca, accounts, request, dispatch, worker["terminal"])
+    else:
+        from fleet.loop.run.ownership import retire_orphan
+
+        configured, issued = replacement
+        stopped = retire_orphan(orca, accounts, configured, worker_start_key(issued), misrouted=worker) == dispatch
+        stopped = stopped and note_worker_refusal(accounts, request, issued, dispatch=dispatch)
+    if not stopped:
         raise OrcaError(f"Orca has not confirmed the misrouted worker {dispatch} stopped; its seat stays held")
     accounts.record_check(f"account_mismatch:{dispatch}", intent | {"ran_on": ran_on, "checked_at": time()})
-
-
-def fence(orca, accounts, session):
-    return orca is not None and stop_confirmed(orca, accounts, session.dispatch, session.terminal)
 
 
 def gone(orca, dispatch, known):
@@ -356,6 +369,8 @@ def gone(orca, dispatch, known):
 
 
 def reconcile(orcas, accounts, configured, down=()):
+    from fleet.loop.run.ownership import settle_displaced
+
     databases = accounts.reservations(seats.served)
     proven = accounts.reservations(seats.exits)
     settled = settle_displaced(orcas, accounts, configured, databases, proven, down)
@@ -368,23 +383,6 @@ def reconcile(orcas, accounts, configured, down=()):
     return settled
 
 
-def settle_displaced(orcas, accounts, configured, databases, proven, down):
-    try:
-        moved, held = displaced_workers(databases, configured, proven)
-    except StoreError:
-        return []
-    pending = accounts.reservations(seats.unresolved)
-    pending = {dispatch: known for dispatch, known in pending.items() if dispatch not in held} | {
-        dispatch: {**accounts.reservations(seats.custody, dispatch), **known} for dispatch, known in moved.items()}
-    settled = []
-    for dispatch, known in pending.items():
-        orca = orcas.get(known.get("host"))
-        if orca is not None and known.get("host") not in down and gone(orca, dispatch, known):
-            accounts.reservations(seats.record_exit, dispatch, time())
-            settled.append(dispatch)
-    return settled
-
-
 def watch_exits(orcas, accounts, database, proven, down):
     now = time()
     confirmed = False
@@ -392,7 +390,7 @@ def watch_exits(orcas, accounts, database, proven, down):
         dispatch, host = known["dispatch"], known["host"]
         terminal = known["terminal"]
         reservation = accounts.reservations(seats.custody, dispatch)
-        proved = dispatch in proven and (reservation.get("host"), reservation.get("terminal")) == (host, terminal)
+        proved = dispatch in proven and accounts.reservations(seats.verified_exit, dispatch, host, terminal)
         if proved or (host in orcas and host not in down and gone(orcas[host], dispatch, reservation | known)):
             confirmed |= events.confirm_exit(database, dispatch, now, terminal=terminal, host=host)
     events.forget_confirmed_exits(database)

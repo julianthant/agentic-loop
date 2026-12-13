@@ -29,7 +29,7 @@ def ticket_worktree(orca, repo, branch):
         raise OrcaError(f"branch {branch} has multiple ticket worktrees", "selector_ambiguous")
     if not matches or matches[0].get("isMainWorktree") or not matches[0].get("path"):
         raise OrcaError(f"branch {branch} has no ticket worktree", None if matches else "selector_not_found")
-    return matches[0]["path"]
+    return matches[0]
 
 
 def prepared_checkout(orca, repo):
@@ -71,3 +71,30 @@ def allocation_refusal(allocation):
     error.refused = True
     error.allocation = allocation
     return error
+
+
+def create_worktree(orca, repo, branch, base, issue, on_create, on_receipt):
+    create = ("worktree", "create", "--repo", f"path:{repo}", "--name", branch, "--branch", branch,
+              "--base-branch", base, "--no-parent", "--setup", "skip", "--issue", str(issue))
+    try:
+        created, request = orca.call(*create, envelope=True)
+    except OrcaError as error:
+        if error.request is None:
+            raise
+        request = error.request
+        try:
+            created = orca.call(*create, "--retry-request", request)
+        except OrcaError as again:
+            if again.code != "retry_not_replayable":
+                raise
+            return None
+    if on_create and (worktree := created.get("worktree")) and (path := worktree.get("path")):
+        on_create(path)
+        actual = str(worktree.get("branch") or "").removeprefix("refs/heads/")
+        if on_receipt:
+            on_receipt(path, actual or branch, worktree.get("head"))
+        if actual not in ("", branch):
+            raise allocation_refusal({"requested": branch, "allocated": actual,
+                                      **branch_refs(orca, repo, branch), "request": request or "none"})
+        return path
+    return None

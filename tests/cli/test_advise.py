@@ -332,6 +332,7 @@ class AdviseCommandTest(AdviseCase):
         tracker.issues.return_value = [{"number": 14, "state": "open", "title": "ticket"}]
         tracker.fresh_issue.return_value = {"number": 14, "comments": []}
         controls = SimpleNamespace(project=SimpleNamespace(repository=self.tracking.leases[0]["repository"], database=db),
+                                   accounts=AccountsStore(self.root / "accounts.sqlite3"),
                                    tracking=tracker, machine={"tiers": {}}, orca=Mock(return_value=self.orca))
         with patch("fleet.cli.release.GitHub", self.github), patch("fleet.cli.release.write_card", return_value=False):
             self.assertEqual(release_ticket(controls, 14, "Hold this ticket", "orchestrator-14")["released"], ["advisor", "coder"])
@@ -351,7 +352,9 @@ class AdviseCommandTest(AdviseCase):
 
     def test_advisor_release_keeps_its_handle_until_orca_confirms_stop(self):
         self.assertEqual(self.ask()[0], 0)
-        with patch.object(self.orca, "stop_worker", side_effect=OrcaError("runtime unavailable")):
+        refusal = OrcaError("runtime unavailable")
+        refusal.refused = True
+        with patch.object(self.orca, "stop_worker", side_effect=refusal):
             code, output = self.advise("--done")
         self.assertEqual(code, 1, output)
         self.assertIn("runtime unavailable", output)

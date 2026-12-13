@@ -31,11 +31,11 @@ class PruneTicketRefTest(unittest.TestCase):
             self.assertEqual(git(main, "rev-parse", "--verify", ref)[0], 0)
             run(origin, "branch", "-D", "task/a")
             runner = Runner(NO_WORKTREES, ok({"worktree": {"path": "/wt/a", "branch": "refs/heads/task/a"}}))
-            Orca(runner).ensure_worktree(repo=str(main), branch="task/a", base="main", on_create=lambda path: None)
+            Orca(runner).ensure_worktree(repo=str(main), branch="task/a", base="main", issue=1, on_create=lambda path: None)
             self.assertNotEqual(git(main, "rev-parse", "--verify", ref)[0], 0)
 
     def ensure(self, orca, repo="/repo"):
-        return orca.ensure_worktree(repo=repo, branch="task/a", base="main", on_create=lambda path: None)
+        return orca.ensure_worktree(repo=repo, branch="task/a", base="main", issue=1, on_create=lambda path: None)
 
     def test_a_fetch_that_times_out_still_creates_the_worktree_and_logs_why(self):
         lines = []

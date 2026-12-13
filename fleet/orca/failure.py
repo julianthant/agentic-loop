@@ -9,8 +9,8 @@ class OrcaError(RuntimeError):
     def __init__(self, message, code=None, request=None):
         super().__init__(message)
         self.code = code
-        self.request = request  # Orca's ID for joining a request whose outcome is unknown
-        self.refused = False  # A new request is safe after a definite refusal.
+        self.request = request
+        self.refused = False
         self.receipt = {}
         self.provider_diagnostic = None
         self.observed_at = time.time()
@@ -45,21 +45,28 @@ def opened_terminals(data):
 
 
 def clean_failed_start(orca, error, *, codex):
+    from fleet.loop.run.ownership import guarded_close
+
     receipt = error.receipt
     try:
         if codex and receipt.get("state") == "starting" and (dispatch := receipt.get("dispatchId")):
-            orca.stop_worker(dispatch)
+            terminals = opened_terminals(receipt)
+            if len(terminals) != 1:
+                raise OrcaError("missing or ambiguous terminal in start receipt")
+            guarded_close(orca, terminals[0], dispatch=dispatch, action="dispatch")
             error.refused = True
         elif error.refused:
             for terminal in opened_terminals(receipt):
-                orca.close_terminal(terminal)
+                guarded_close(orca, terminal, dispatch=receipt.get("dispatchId"))
     except (OrcaError, OSError) as cleanup:
         failure = OrcaError(f"{error}; could not close the failed launch shell: {cleanup}", error.code)
         failure.observed_at = error.observed_at
         raise failure from error
 
 
-def worker_start_receipt(orca, agent, command, *, before_retry=None):
+def worker_start_receipt(orca, agent, command, *, before_retry=None, hold_replacement=None):
+    from fleet.loop.run.ownership import guarded_close
+
     codex = agent == "codex"
     timeout = orca.timeout
     if codex:
@@ -67,17 +74,24 @@ def worker_start_receipt(orca, agent, command, *, before_retry=None):
         timeout += 30
     request_index = command.index("--retry-request") + 1
     evidence = []
+    dispatch, terminal = command[request_index], None
     try:
         for attempt in range(2):
             try:
-                return orca.call(*command, timeout=timeout)
+                return guarded_close(orca, terminal, dispatch=dispatch, action="launch",
+                                     command=command, timeout=timeout)
             except OrcaError as error:
+                if hold_replacement and (error.receipt.get("dispatchId") or opened_terminals(error.receipt)):
+                    hold_replacement("supervised replacement launch failed with unresolved resources")
+                    error.refused = False
+                    raise
                 if not (codex and stop_discovery_timeout(orca, error, UUID(command[request_index]), evidence)):
                     clean_failed_start(orca, error, codex=codex)
                     raise
                 if attempt:
                     error.refused = True
                     raise
+                dispatch, terminal = error.receipt["dispatchId"], discovery_terminal(error.receipt)
                 retry = discovery_retry(command[request_index])
                 command = (*command[:request_index], retry, *command[request_index + 1:])
                 time.sleep(2)
@@ -139,19 +153,26 @@ def dead_start(orca, status):
     return (receipt.get("state") or receipt.get("status")) == "failed" and not opened_terminals(receipt)
 
 
+def discovery_terminal(receipt):
+    terminals = opened_terminals({"effects": [
+        effect for effect in receipt.get("effects") or [] if isinstance(effect, dict) and effect.get("role") == "agent"
+    ]})
+    return terminals[0] if len(terminals) == 1 else None
+
+
 def stop_discovery_timeout(orca, error, request, evidence):
+    from fleet.loop.run.ownership import guarded_close
+
     receipt = error.receipt
     if receipt.get("state") != "outcome_unknown" or receipt.get("turnStart") != "unobserved":
         return False
     dispatch = receipt.get("dispatchId")
-    terminals = opened_terminals({"effects": [
-        effect for effect in receipt.get("effects") or [] if isinstance(effect, dict) and effect.get("role") == "agent"
-    ]})
-    if not dispatch or len(terminals) != 1:
+    terminal = discovery_terminal(receipt)
+    if not dispatch or not terminal:
         return False
     stop_key = str(uuid5(request, "codex-discovery-stop"))
     try:
-        tail = orca.read_tail(terminals[0])
+        tail = orca.read_tail(terminal)
     except OrcaError as read_error:
         if read_error.code not in TERMINAL_GONE:
             return False
@@ -164,6 +185,8 @@ def stop_discovery_timeout(orca, error, request, evidence):
         if CODEX_DISCOVERY_TIMEOUT not in "\n".join(tail):
             return False
         evidence.append((CODEX_DISCOVERY_TIMEOUT, seen))
-        stop = orca.call("orchestration", "worker-stop", "--dispatch", dispatch, "--retry-request", stop_key, "--full")
+        stop = guarded_close(orca, terminal, dispatch=dispatch, action="discovery")
+        if "state" not in stop:
+            return True
     return (stop.get("dispatchId") == dispatch and stop.get("state") == "stopped"
             and stop.get("processAction") == "closed_agent_terminal")

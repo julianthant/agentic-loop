@@ -58,8 +58,8 @@ class FakeOrcaTest(unittest.TestCase):
 
     def test_the_same_branch_gives_the_same_worktree(self):
         orca = FakeOrca()
-        first = orca.ensure_worktree(repo="/r", branch="task/a", base="main")
-        self.assertEqual(orca.ensure_worktree(repo="/r", branch="task/a", base="main"), first)
+        first = orca.ensure_worktree(repo="/r", branch="task/a", base="main", issue=1)
+        self.assertEqual(orca.ensure_worktree(repo="/r", branch="task/a", base="main", issue=1), first)
 
 
 if __name__ == "__main__":

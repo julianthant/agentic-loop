@@ -69,6 +69,7 @@ class AdvisorRetirementTest(AdviseCase):
     def test_a_lost_start_reply_keeps_the_new_checkout_and_the_retry_binds_the_same_worker(self):
         self.ask("first")
         self.tracking.lease("advisor")["updated_at"] = 0
+        old = self.tracking.lease("advisor")["session"]["dispatch"]
         start, lost = self.orca.start_worker, []
 
         def reply_lost(**launch):
@@ -82,6 +83,7 @@ class AdvisorRetirementTest(AdviseCase):
             (self.checkout / "advisor-notes.txt").write_text("work in progress", encoding="utf-8")
             code, output = self.ask("second")
         self.assertEqual(code, 0, output)
+        self.assertEqual(self.orca.stopped, [old])
         self.assertTrue((self.checkout / "advisor-notes.txt").is_file())
         self.assertEqual(len({entry["request"] for entry in self.orca.starts}), 2)
         self.assertEqual(self.tracking.lease("advisor")["session"]["dispatch"], lost[0]["dispatch"])

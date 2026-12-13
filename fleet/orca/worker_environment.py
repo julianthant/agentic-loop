@@ -6,7 +6,8 @@ from urllib.parse import urlsplit
 
 from fleet.config.machine import config_dir
 from fleet.orca.failure import OrcaError
-from fleet.store.accounts import AccountsStore
+from fleet.store import seats
+from fleet.store.accounts import AccountsStore, AccountsStoreError
 
 REQUIRED = {"FLEET_REPO", "FLEET_ISSUE", "FLEET_ROLE", "FLEET_PROJECT", "FLEET_DISPATCH_ID", "FLEET_DB"}
 OPTIONAL = {"FLEET_API_URL", "FLEET_RUN"}
@@ -33,17 +34,27 @@ def publish_environment(orca, accounts, session, values, *, run=None):
     orca.bind_worker_environment(session.terminal, values)
 
 
-def read_published(orca, accounts, terminal, *, remote):
+def withdraw_environment(orca, accounts, terminal, dispatch, *, remote):
+    if not remote:
+        accounts.reservations(seats.withdraw_environment, terminal, dispatch)
+        return
+    code, _ = orca.terminal_output(["fleet", "lease", "unbind", terminal, dispatch], timeout=15)
+    if code:
+        raise OrcaError("the worker host did not withdraw the Fleet lease environment")
+
+
+def read_published(orca, accounts, terminal, *, remote, key, dispatch):
     if not remote:
         return accounts.read_worker_environment(terminal)
-    code, output = orca.terminal_output(["fleet", "lease", "show", terminal], timeout=15)
+    command = ["fleet", "lease", "show", terminal, "--probe", key, dispatch]
+    code, output = orca.terminal_output(command, timeout=15)
     if code:
         raise OrcaError("the worker host did not show the Fleet lease environment")
     text = output.strip()
     if not text:
         return None
     record = json.loads(text)
-    if not isinstance(record, dict):
+    if record != {"values": {"FLEET_DISPATCH_ID": dispatch}}:
         raise OrcaError("the worker host returned an unusable Fleet lease environment")
     return record
 
@@ -60,7 +71,7 @@ def local_store():
     return AccountsStore(config_dir() / "accounts.sqlite3")
 
 
-def export_environment():
+def export_environment(require_claim, *, receipt=False):
     terminal = environ.get("ORCA_TERMINAL_HANDLE")
     if not terminal:
         return
@@ -70,6 +81,12 @@ def export_environment():
     record = accounts.read_worker_environment(terminal)
     if record is not None:
         values = record["values"]
+        try:
+            require_claim(terminal, values)
+        except AccountsStoreError:
+            if receipt and values["FLEET_ROLE"] == "reviewer":
+                return values
+            raise
         if "FLEET_API_URL" in values:
             environ.setdefault("FLEET_API_URL", values["FLEET_API_URL"])
         environ.update({key: value for key, value in values.items() if key != "FLEET_API_URL"})

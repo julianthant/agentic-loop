@@ -28,7 +28,7 @@ class BranchAllocationTest(unittest.TestCase):
         runner = Runner(NO_WORKTREES, created({"worktree": {"path": "/wt/a-2", "branch": "refs/heads/task/a-2"}},
                                               "orca-request-7"))
         with self.assertRaises(OrcaError) as caught:
-            Orca(runner).ensure_worktree(repo=str(self.repo), branch="task/a", base="main",
+            Orca(runner).ensure_worktree(repo=str(self.repo), branch="task/a", base="main", issue=1,
                                          on_create=lambda path: None)
         error = caught.exception
         self.assertTrue(error.refused)

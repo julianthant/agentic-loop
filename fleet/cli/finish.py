@@ -3,6 +3,7 @@ import shlex
 import sys
 from pathlib import Path
 
+from fleet.loop.run.ownership import guarded_close
 from fleet.cli import track
 from fleet.cli.advise import release
 from fleet.cli.cleanup import leftovers, sample
@@ -68,7 +69,7 @@ def run(args):
         if worktrees and not kept:
             remover(orca, args.repo, branch, owner["terminal"])
         print(body, flush=True)
-        orca.close_terminal(owner["terminal"])
+        guarded_close(orca, **owner)
     except OrcaError as error:
         return fail(str(error))
     return 1 if kept else 0

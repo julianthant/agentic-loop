@@ -31,7 +31,7 @@ from fleet.store import StoreError, lease_activity, open_project
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.authors import reviewer_exclusions
 from fleet.store.parked import WAKING_STAGE
-from fleet.store.questions import release_fence
+from fleet.store.releases import release_fence
 
 INTERVAL = 60
 POLL = 1
@@ -49,8 +49,7 @@ class Loop:
         self.accounts = accounts
         self.machine = machine
         self.run_id = run
-        self._pause_flag = paused
-        self.paused = paused or machine.get("paused", False)
+        self._pause_flag, self.paused = paused, paused or machine.get("paused", False)
         self.clock = clock
         self.launch_holds, self.allocation_flags = {}, {}
         self.progress_window = max(1, int(environ.get("FLEET_PROGRESS_WINDOW_SECONDS", STUCK_SECONDS)))
@@ -131,6 +130,7 @@ class Loop:
         project_leases, move_requests, uncertain = {}, set(), []
         for project in self.projects:
             try:
+                uncertain.extend(dict(repository=project.repository, **row) for row in self.accounts.uncertain_launches(project.database))
                 with open_project(project.database, accounts=self.machine["accounts"]) as store:
                     store.expire_test_slots(now - DEAD_AGE)
                     leases = project_leases[project.repository] = store.list_leases()
@@ -142,7 +142,7 @@ class Loop:
                     self._reviewer_answers[project.repository] = reviewers, {i for i in reviewers if store.recoverable_hold(i)}
                     self._linked[project.repository] = frozenset(store.question_holds())
                     self._waiting |= store.waiting_dispatches()
-            except StoreError as error:
+            except (StoreError, AccountsStoreError) as error:
                 self.log(f"fleet loop: {project.repository}: {error}")
             leases = (row for row in project_leases.get(project.repository, ()) if row.stage != WAKING_STAGE)
             for key, work in observations(project, leases, self.orcas, self._down(), self.accounts, self.clock, self.jobs):
@@ -252,7 +252,7 @@ class Loop:
         try:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
                                    self.orcas if not self.paused else {}, self.progress_window, self._admit,
-                                   snapshots, partial(rounds.fresh_blocker_state, self)) + round_flags
+                                   snapshots, partial(rounds.fresh_blocker_state, self), self.accounts) + round_flags
             publish_backstop(self.accounts, project.repository, flags)
         except (StoreError, AccountsStoreError) as error:
             self.log(f"fleet loop: {project.repository}: {error}")

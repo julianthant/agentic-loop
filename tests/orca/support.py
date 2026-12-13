@@ -75,3 +75,20 @@ class PairedRunner:
         end = min(len(lines), start + self.preview)
         return {"tail": lines[start:end], "limited": end < len(lines), "truncated": start > 0,
                 "oldestCursor": str(oldest), "nextCursor": str(min(end, latest)), "latestCursor": str(latest)}
+
+
+def served_project(case):
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+
+    from fleet.tracking.api import Project, Tracking
+
+    root = Path(case.enterContext(TemporaryDirectory()))
+    tracking = Tracking({"org/repo": Project(root / "project.db")}, None, accounts_database=root / "accounts.db")
+    tracking.register_projects()
+    case.enterContext(patch("fleet.loop.run.ownership.local_store", return_value=tracking.accounts))
+
+
+def target(terminal="failed-pane"):
+    return ok({"terminalResource": {"terminalHandle": terminal}})

@@ -1,6 +1,6 @@
 from unittest.mock import patch
 
-from fleet.orca.adapter import allocation_refusal
+from fleet.orca.prune import allocation_refusal
 
 from .support import LoopCase
 

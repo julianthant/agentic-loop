@@ -14,7 +14,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import git
 from fleet.github.tickets import task_branch_problem
 from fleet.loop.issue import decision_issue
-from fleet.orca import Orca, OrcaError
+from fleet.orca import OrcaError
 from fleet.store.authors import COMMIT
 
 
@@ -68,8 +68,6 @@ def run(args):
         print(f"fleet done: handed #{args.issue} to the loop", flush=True)
         if args.pushed:
             print("Your terminal is parked. End your turn and leave it open for the next round.", flush=True)
-        else:
-            Orca(timeout=10).close_terminal(owner["terminal"])
     except (OSError, UnicodeError, ConfigError, TrackingError, OrcaError) as error:
         return fail(str(error))
     return 0

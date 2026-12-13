@@ -206,14 +206,13 @@ class CommandLineTest(unittest.TestCase):
 
     def test_stop_worker(self):
         runner = Runner(ok({"processAction": "closed_agent_terminal"}))
-        self.assertEqual(Orca(runner).stop_worker("ctx_1", terminal="term_1"), {"processAction": "closed_agent_terminal"})
+        self.assertEqual(Orca(runner).stop_worker("ctx_1"), {"processAction": "closed_agent_terminal"})
         self.assertEqual(runner.calls, [["orca", "orchestration", "worker-stop", "--dispatch", "ctx_1", "--json"]])
 
-    def test_stop_worker_closes_the_recorded_terminal_if_the_dispatch_stop_did_not(self):
-        runner = Runner(ok({}), ok({}))
+    def test_stop_worker_with_a_recorded_terminal_only_closes_that_handle(self):
+        runner = Runner(ok({}))
         Orca(runner).stop_worker("ctx_1", terminal="term_1")
         self.assertEqual(runner.calls, [
-            ["orca", "orchestration", "worker-stop", "--dispatch", "ctx_1", "--json"],
             ["orca", "terminal", "close", "--terminal", "term_1", "--json"],
         ])
 
@@ -280,7 +279,7 @@ class CommandLineTest(unittest.TestCase):
                           request="4-coder-1", run="run_1", account="active")
         orca.send_mail(to="t", kind="question", subject="s", body="b", request="4-mail")
         orca.reply("m1", "b", request="4-reply")
-        orca.ensure_worktree(repo="/repo", branch="task/a", base="main")
+        orca.ensure_worktree(repo="/repo", branch="task/a", base="main", issue=1)
         keys = [argv[argv.index("--retry-request") + 1] for argv in runner.calls if "--retry-request" in argv]
         self.assertEqual(len(keys), 3)
         for key in keys:
@@ -304,15 +303,15 @@ def fail(code, **data):
 
 
 CREATE = ["orca", "worktree", "create", "--repo", "path:/repo", "--name", "task/a", "--branch", "task/a",
-          "--base-branch", "main", "--no-parent", "--setup", "skip"]
+          "--base-branch", "main", "--no-parent", "--setup", "skip", "--issue", "1"]
 LIST = ["orca", "worktree", "list", "--repo", "path:/repo", "--limit", "1000", "--json"]
 NO_WORKTREES = ok({"worktrees": []})
-TICKET_WORKTREE = ok({"worktrees": [{"path": "/wt/a", "branch": "refs/heads/task/a", "isMainWorktree": False}]})
+TICKET_WORKTREE = ok({"worktrees": [{"path": "/wt/a", "branch": "refs/heads/task/a", "isMainWorktree": False, "linkedIssue": 1}]})
 
 
 class WorktreeTest(unittest.TestCase):
     def ensure(self, runner):
-        return Orca(runner).ensure_worktree(repo="/repo", branch="task/a", base="main")
+        return Orca(runner).ensure_worktree(repo="/repo", branch="task/a", base="main", issue=1)
 
     def test_an_existing_worktree_is_returned_and_never_recreated(self):
         runner = Runner(TICKET_WORKTREE)
@@ -339,14 +338,14 @@ class WorktreeTest(unittest.TestCase):
 
     def test_a_refused_create_is_not_retried(self):
         runner = Runner(NO_WORKTREES, fail("invalid_argument", requestId="orca-request"))
-        with self.assertRaises(OrcaError):
+        with self.assertRaisesRegex(OrcaError, "task/a.*issue.*1"):
             self.ensure(runner)
         self.assertEqual(len(runner.calls), 2)
 
     def test_relative_checkout_is_resolved_on_the_paired_host_before_creation(self):
         runner = PairedRunner((0, "/checkouts/projects/app\n"), NO_WORKTREES, (0, ""), ok({}), TICKET_WORKTREE)
         orca = Orca(runner, environment="paired-host")
-        self.assertEqual(orca.ensure_worktree(repo="projects/app", branch="task/a", base="main"), "/wt/a")
+        self.assertEqual(orca.ensure_worktree(repo="projects/app", branch="task/a", base="main", issue=1), "/wt/a")
         lookups = [argv[argv.index("--repo") + 1] for argv in runner.calls if argv[1:3] == ["worktree", "list"]]
         self.assertEqual(lookups, ["path:/checkouts/projects/app"] * 2)
         [create] = [argv for argv in runner.calls if argv[1:3] == ["worktree", "create"]]

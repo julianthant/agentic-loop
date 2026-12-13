@@ -13,7 +13,7 @@ from fleet.orca.custody import host_lock, remember_selection, restore_selection
 from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_settled, worker_start_receipt
 from fleet.orca.launch import launch_agent, launched, worker_terminal
 from fleet.orca.profile import claude_account
-from fleet.orca.prune import allocation_refusal, branch_refs, checkout_path, prepared_checkout, ticket_worktree
+from fleet.orca.prune import checkout_path, create_worktree, prepared_checkout, ticket_worktree
 
 PAGE_LIMIT = 100
 
@@ -160,7 +160,8 @@ class Orca:
                     return receipt
                 sleep(min(0.2, remaining()))
         finally:
-            self.call("terminal", "close", "--terminal", handle, timeout=min(timeout, 5))
+            from fleet.loop.run.ownership import guarded_close
+            guarded_close(self, handle, action="transport", timeout=min(timeout, 5))
 
     def create_run(self, terminal, *, request):
         receipt = self.call("orchestration", "run-create", "--objective", "Fleet loop", "--from", terminal,
@@ -191,7 +192,8 @@ class Orca:
 
     def start_worker(self, *, worktree, agent, model, effort, brief, title, request,
                      run=None, account=None, before_start=None, reselect=False,
-                     goal_first=False, operation=None, launch_host=None, note_host=None, before_retry=None):
+                     goal_first=False, operation=None, launch_host=None, note_host=None, before_retry=None,
+                     hold_replacement=None):
         if not request:
             raise ValueError("a worker start needs a request key")
         if not run:
@@ -207,12 +209,12 @@ class Orca:
             worktree = path
             if goal_first:
                 return launch_agent(self, path, agent, model, effort, prompt, request, operation,
-                                    host=launch_host, note_host=note_host)
+                                    host=launch_host, note_host=note_host, hold_replacement=hold_replacement)
             command = ("orchestration", "worker-start", "--spec", prompt, "--worktree", f"path:{path}",
                        "--agent", agent, "--model", model, *(("--effort", effort) if effort else ()),
                        "--retry-request", retry_id(request), "--run", run,
                        *(("--from", self.coordinator) if self.coordinator else ()), "--full")
-            return worker_start_receipt(self, agent, command, before_retry=before_retry)
+            return worker_start_receipt(self, agent, command, before_retry=before_retry, hold_replacement=hold_replacement)
         started = self._start_on_account(lock_name, agent, account, reselect, before_start,
                                          lambda prepared: start(*(prepared or (worktree, brief))))
         with worker_terminal(self, worktree, started) as terminal:
@@ -297,14 +299,13 @@ class Orca:
             if not cursor:
                 return workers
 
+    def stop_target(self, dispatch, *, terminal):
+        return self.worker_state(dispatch, terminal=terminal)
+
     def stop_worker(self, dispatch, *, terminal=None):
-        if launched(dispatch):
-            self.close_terminal(terminal)
-            return {}
-        result = self.call("orchestration", "worker-stop", "--dispatch", dispatch)
-        if terminal and result.get("processAction") != "closed_agent_terminal":
-            self.close_terminal(terminal)
-        return result
+        if terminal:
+            return self.call("terminal", "close", "--terminal", terminal)
+        return self.call("orchestration", "worker-stop", "--dispatch", dispatch)
 
     def close_terminal(self, terminal):
         try:
@@ -360,38 +361,39 @@ class Orca:
             self.call("account", "list", timeout=timeout)
         return status
 
-    def ensure_worktree(self, *, repo, branch, base, on_create=None, on_receipt=None):
+    def ensure_worktree(self, *, repo, branch, base, issue, on_create=None, on_receipt=None):
         repo = checkout_path(self, repo)
         try:
-            return ticket_worktree(self, repo, branch)
+            row = ticket_worktree(self, repo, branch)
         except OrcaError as error:
             if error.code != "selector_not_found":
                 raise
-        repo = prepared_checkout(self, repo)
-        create = ("worktree", "create", "--repo", f"path:{repo}", "--name", branch, "--branch", branch,
-                  "--base-branch", base, "--no-parent", "--setup", "skip")
-        try:
-            created, request = self.call(*create, envelope=True)
-        except OrcaError as error:
-            if error.request is None:
-                raise
-            request = error.request
+            repo = prepared_checkout(self, repo)
             try:
-                created = self.call(*create, "--retry-request", error.request)
-            except OrcaError as again:
-                if again.code != "retry_not_replayable":
-                    raise
-                return ticket_worktree(self, repo, branch)
-        if on_create and (worktree := created.get("worktree")) and (path := worktree.get("path")):
-            on_create(path)
-            actual = str(worktree.get("branch") or "").removeprefix("refs/heads/")
-            if on_receipt:
-                on_receipt(path, actual or branch, worktree.get("head"))
-            if actual not in ("", branch):
-                raise allocation_refusal({"requested": branch, "allocated": actual,
-                                          **branch_refs(self, repo, branch), "request": request or "none"})
-            return path
-        return ticket_worktree(self, repo, branch)
+                path = create_worktree(self, repo, branch, base, issue, on_create, on_receipt)
+            except OrcaError as failure:
+                failure.args = (f"{branch} issue {issue}: {failure}",)
+                raise
+            if path:
+                return path
+            row = ticket_worktree(self, repo, branch)
+        if row.get("linkedIssue") != issue:
+            self._set_link(row["path"], "issue", issue)
+        return row["path"]
+
+    def link_pr(self, worktree, number):
+        row = self.call("worktree", "show", "--worktree", f"path:{worktree}").get("worktree")
+        if not isinstance(row, dict):
+            raise OrcaError(f"{worktree} pr {number}: worktree show returned no worktree")
+        if row.get("linkedPR") != number:
+            self._set_link(worktree, "pr", number)
+
+    def _set_link(self, path, kind, number):
+        try:
+            self.call("worktree", "set", "--worktree", f"path:{path}", f"--{kind}", str(number))
+        except OrcaError as error:
+            error.args = (f"{path} {kind} {number}: {error}",)
+            raise
 
     def remove_unlaunched_worktree(self, path):
         self.call("worktree", "rm", "--worktree", f"path:{path}", "--delete-branch")

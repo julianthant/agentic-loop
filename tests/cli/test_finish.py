@@ -15,6 +15,7 @@ from fleet.github.client import GitHubError
 from fleet.orca import Orca
 from fleet.orca.adapter import retry_id
 from tests.cli.test_review import lease_row
+from tests.orca.support import served_project
 
 REPO = "team/project"
 SESSION = {"FLEET_REPO": REPO, "FLEET_ISSUE": "15", "FLEET_DISPATCH_ID": "ctx_one",
@@ -94,7 +95,9 @@ class FakeOrcaCli:
         verb = " ".join(argv[1:3])
         if verb == "worktree list":
             return ok({"worktrees": self.worktrees, "truncated": False})
-        if verb == "orchestration worker-stop" and self.refuse_stop:
+        if verb == "orchestration worker-show":
+            return ok({"worker": {"agentTerminalHandle": "pane-advisor"}})
+        if verb == "terminal close" and self.refuse_stop:
             self.refuse_stop = False
             return 1, json.dumps({"ok": False, "error": {"code": "runtime_unavailable"}})
         if verb == "worktree show":
@@ -157,6 +160,9 @@ def invoke(module, tracking, orca, *args, github=None, **env):
 
 
 class FinishCommandTest(unittest.TestCase):
+    def setUp(self):
+        served_project(self)
+
     def finish(self, tracking, orca, *args):
         return invoke("finish", tracking, orca, *args)
 
@@ -262,7 +268,9 @@ class FinishCommandTest(unittest.TestCase):
         self.assertEqual(self.finish(tracking, orca)[0], 0)
         self.assertIsNone(tracking.advisor)
         self.assertFalse(tracking.lease)
-        self.assertEqual(orca.verbs().count("orchestration worker-stop"), 2)
+        self.assertEqual(orca.verbs().count("orchestration worker-show"), 2)
+        self.assertNotIn("orchestration worker-stop", orca.verbs())
+        self.assertEqual(sum(a[2:5] == ["close", "--terminal", "pane-advisor"] for a in orca.calls), 2)
         self.assertEqual(orca.verbs().count("orchestration send"), 1)
 
     def test_close_spawned_uses_the_coders_recorded_terminals_and_checks_ownership(self):

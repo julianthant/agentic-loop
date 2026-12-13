@@ -1,15 +1,19 @@
 """Names for sessions started with agent launch, which Orca runs outside any Run and gives no Dispatch."""
 
 import logging
+import os
 import re
+import sys
 from contextlib import contextmanager
+from pathlib import Path
 from typing import NamedTuple
 from uuid import NAMESPACE_URL, uuid5
 
 from fleet.orca.failure import TERMINAL_GONE, OrcaError
+from fleet.store.launch_receipts import launch_receipt
 
 LAUNCH_PREFIX = "launch-"
-UNKNOWN_LAUNCH = {None, "agent_session_operation_unknown", "agent_session_operation_conflict", "runtime_timeout"}
+UNKNOWN_LAUNCH = {None, "pane_unconfirmed", "agent_session_operation_unknown", "agent_session_operation_conflict", "runtime_timeout"}
 
 
 def launch_dispatch(request):
@@ -26,15 +30,33 @@ def launch_operation(request, now_ms):
     return f"{now_ms:013d}-{uuid5(NAMESPACE_URL, request).hex}"
 
 
-def launch_agent(orca, worktree, agent, model, effort, brief, request, operation, host=None, note_host=None):
+def accepted_launch(request, operation):
+    support = (Path.home() / "Library/Application Support" if sys.platform == "darwin"
+               else Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")))
+    root = Path(os.environ.get("ORCA_USER_DATA_PATH") or support / "orca")
+    row = launch_receipt(root / "agent-session-domain.db", operation)
+    match row:
+        case {"status": "succeeded", "launch": {"worktreeId": str(workspace),
+              "prompt": {"outcome": "handed-to-terminal"},
+              "outcome": {"kind": "terminal", "handle": str(terminal), "paneKey": str(pane)} as outcome}}:
+            worktree = workspace.partition("::")[2]
+            if terminal.strip() and pane.strip() and Path(worktree).is_absolute():
+                return {"dispatch": launch_dispatch(request), "terminal": terminal, "pane": pane,
+                        "execution_host": outcome.get("executionHostId"), "worktree": worktree}
+    return None
+
+
+def launch_agent(orca, worktree, agent, model, effort, brief, request, operation, host=None, note_host=None,
+                 hold_replacement=None):
     """Start agent with agent launch and shape the receipt like worker-start's; operation replays a launch made.
 
     host is the launch's execution host saved by an earlier attempt; note_host saves one found before a close.
     """
+    from fleet.loop.run.ownership import guarded_close
     try:
-        result = orca.call("agent", "launch", "--agent", agent, "--worktree", f"path:{worktree}",
-                           "--model", model, *(("--effort", effort) if effort else ()), "--surface", "terminal",
-                           "--prompt", brief, "--retry-launch", operation)
+        result = guarded_close(orca, dispatch=launch_dispatch(request), action="agent", operation=operation,
+                               command=("--agent", agent, "--worktree", f"path:{worktree}", "--model", model,
+                                        *(("--effort", effort) if effort else ()), "--surface", "terminal", "--prompt", brief))
     except OrcaError as error:
         error.refused = error.code not in UNKNOWN_LAUNCH | TERMINAL_GONE and error.request is None
         raise
@@ -43,11 +65,14 @@ def launch_agent(orca, worktree, agent, model, effort, brief, request, operation
     delivered = (result.get("prompt") or {}).get("outcome")
     if handle and delivered != "handed-to-terminal":
         problem = f"agent launch opened {handle} but its prompt was {delivered or 'not reported'}"
+        if hold_replacement is not None:
+            hold_replacement("replacement prompt delivery unconfirmed")
+            raise OrcaError(f"{problem}; replacement held for release", "pane_unconfirmed")
         host = outcome.get("executionHostId") or host or listed_host(orca, worktree, handle)
         if host and note_host is not None:
             note_host(host)
         try:
-            confirmed = stopped(orca, worktree, handle, outcome.get("paneKey"), host)
+            confirmed = stopped(orca, worktree, handle, outcome.get("paneKey"), host, dispatch=launch_dispatch(request))
         except OrcaError as error:
             raise OrcaError(f"{problem}; cannot verify stop: {error}", "pane_unconfirmed") from error
         if not confirmed:
@@ -96,12 +121,14 @@ class Replay(NamedTuple):
                 and self.error.code in TERMINAL_GONE | {"pane_unconfirmed"})
 
 
-def replay_worker(orca, retire, *, worktree, receipt=None, unissued=False, verification=None, **launch):
+def replay_worker(orca, retire, *, worktree, receipt=None, unissued=False, verification=None, accounts=None, **launch):
     """Replay an operation or inspect a saved receipt without issuing a start on a quiet host."""
+    from fleet.loop.run.ownership import guarded_close
     if unissued:
         return Replay("gone" if retire() else "uncertain")
     try:
-        worker = orca.start_worker(worktree=worktree, **launch) if launch else receipt
+        worker = guarded_close(orca, action="start", accounts=accounts, start=orca.start_worker,
+                               launch=dict(worktree=worktree, **launch)) if launch else receipt
         if not worker:
             return Replay("uncertain", error=OrcaError("worker start has no confirmed receipt", "pane_unconfirmed"))
         verify, path = verification() if verification else (True, worktree)
@@ -132,15 +159,11 @@ def listed_host(orca, worktree, handle):
     return hosts.pop() if len(hosts) == 1 else None
 
 
-def stopped(orca, worktree, handle, pane, host):
-    """Close the terminal; it is stopped once a close confirms its process, or Orca's list proves it gone.
-
-    A close can report a process it could not confirm stopped, and a handle can go stale while its pane lives on
-    under another, so a gone handle alone proves nothing. Absence counts only for a known pane on a host the list
-    covers; a pane listed under a new handle must be closed through that one.
-    """
+def stopped(orca, worktree, handle, pane, host, *, accounts=None, dispatch=None, owner=None):
+    """Only a successful exact close or covered absence proves exit."""
+    from fleet.loop.run.ownership import guarded_close
     try:
-        orca.call("terminal", "close", "--terminal", handle)
+        guarded_close(orca, handle, action="exact", accounts=accounts, dispatch=dispatch, owner=owner)
         return True
     except OrcaError as error:
         if error.code not in TERMINAL_GONE:
@@ -151,7 +174,7 @@ def stopped(orca, worktree, handle, pane, host):
     rows = [row for row in listing.get("terminals") or []
             if row.get("recordedPaneKey") == pane or row.get("handle") == handle]
     if rows:
-        return all(row.get("handle") != handle and stopped(orca, worktree, row["handle"], None, None) for row in rows)
+        return False
     return covered(listing, host)
 
 
@@ -160,6 +183,10 @@ def absent(orca, worktree, handle, pane, host, *, dispatch=None):
     if legacy and not dispatch:
         return False
     listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
+    return listing_absent(listing, handle, pane, host, dispatch if legacy else None, require_identity=legacy)
+
+
+def listing_absent(listing, handle, pane, host, dispatch, *, require_identity=False):
     if not isinstance(listing, dict):
         return False
     rows = listing.get("terminals")
@@ -169,16 +196,21 @@ def absent(orca, worktree, handle, pane, host, *, dispatch=None):
         return False
     if not isinstance(rows, list) or listing.get("truncated"):
         return False
-    if host and host not in hosts:
+    omitted = scope.get("omittedHostIds", [])
+    if not isinstance(omitted, list) or (host and (host not in hosts or host in omitted)):
         return False
-    if not host and (scope.get("omittedHostIds") or scope.get("omittedHostSelectors")):
+    if not host and (omitted or scope.get("omittedHostSelectors")):
         return False
     for row in rows:
         if not isinstance(row, dict) or row.get("handle") == handle or (pane and row.get("recordedPaneKey") == pane):
             return False
-        if legacy:
-            identity = row.get("dispatchId")
-            if (not isinstance(identity, str) or identity == dispatch
+        identity = row.get("dispatchId")
+        if dispatch and identity == dispatch:
+            return False
+        if dispatch and (not isinstance(row.get("handle"), str) or not row["handle"].strip()):
+            return False
+        if require_identity:
+            if (not isinstance(identity, str)
                     or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", identity)):
                 return False
     return True

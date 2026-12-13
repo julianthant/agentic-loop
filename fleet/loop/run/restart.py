@@ -3,12 +3,13 @@ from time import time
 
 from fleet.loop.run import actions
 from fleet.loop.run.actions import AccountHeld, MANAGED_LEASE_ROUTES, SignInRefused, seat_full, start_worker
-from fleet.loop.run.custody import (fence, recover_replacement, replacement_lock, restart_request_key, stop_confirmed,
-                                    stop_reserved_worker)
+from fleet.loop.run.custody import recover_replacement, replacement_lock, restart_request_key
 from fleet.loop.run.harness import account_key, screen_stop
 from fleet.loop.run.inputs import fresh_coder_info
+from fleet.loop.run.ownership import fence, retire_orphan, retire_predecessor
 from fleet.loop.run.questions import cancel_replacement
-from fleet.store import lease_activity, open_project, record_session_base
+from fleet.orca.launch import launched
+from fleet.store import lease_activity, open_project, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
 from fleet.store.submissions import pending_publication, pending_workers, published
 
@@ -88,15 +89,15 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
                             or round_state.branch != info.branch):
             round_state = None
 
-    stopped_first = False
-
     def transfer(session, base, values, bound_run):
+        if old.dispatch != session.dispatch:
+            accounts.reservations(seats.predecessor, project.database, lease, request, now())
         with open_project(project.database, accounts=machine["accounts"]) as store:
             transferred = store.restart_session(lease, session, request=request, log=log,
                                                 publication=(values, bound_run),
                                                 managed=session.route.startswith(MANAGED_LEASE_ROUTES))
         if not transferred:
-            stop_reserved_worker(orca, accounts, request, session.dispatch, session.terminal)
+            retire_orphan(orca, accounts, machine["accounts"], actions.worker_start_key(actions.worker_request(accounts, request)))
             raise RuntimeError("the lease changed before the restart could finish")
         committed(session)
         try:
@@ -104,22 +105,22 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
         finally:
             with open_project(project.database, accounts=machine["accounts"]) as store:
                 record_session_base(store, lease.issue, session.dispatch, base)
-            if old_orca is not None and old.dispatch != session.dispatch and not stopped_first:
-                if not stop_confirmed(old_orca, accounts, old.dispatch, old.terminal):
+            if old_orca is not None and old.dispatch != session.dispatch:
+                if not retire_predecessor(old_orca, accounts, machine["accounts"], project.database, lease, request):
                     cleanup_failed("predecessor exit could not be confirmed")
 
     launch = partial(start_worker, orca, accounts, project, info, seat, action, request, run=run, machine=machine,
                      tracking_url=tracking_url, round_state=round_state, frozen_dispatch=old.dispatch,
                      publish_restart=transfer)
+    stop_old = partial(fence, old_orca, accounts, machine["accounts"], project.database, lease, request)
     try:
-        session, _ = launch(answers=answers, fenced=lambda: old.host == seat.host and fence(old_orca, accounts, old))
+        session, _ = launch(answers=answers, fenced=lambda: old.host == seat.host and not launched(old.dispatch) and stop_old())
     except AccountHeld as error:
         if account_key(seat) != account_key(old) or not seat_full(error):
             raise
         with open_project(project.database, accounts=machine["accounts"]) as store:
             answers = [answer for _, answer in store.freeze_brief(lease, request)]
-        stopped_first = fence(old_orca, accounts, old)
-        if not stopped_first:
+        if not stop_old():
             cancel_replacement(project.database, request, machine["accounts"])
             raise
         session, _ = launch(answers=answers, fenced=lambda: old.host == seat.host)

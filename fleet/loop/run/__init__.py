@@ -10,7 +10,7 @@ from fleet.config.project import ConfigError
 from fleet.github.checkout import fast_forward
 from fleet.loop.decide import DEAD_AGE, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
-from fleet.loop.run import actions, custody_wake, full_suite, landing, log as decision_log, parking, restart, reviews, rounds, tells
+from fleet.loop.run import actions, custody_wake, dependency_resume, full_suite, landing, log as decision_log, parking, restart, reviews, rounds, tells
 from fleet.loop.run.actions import Project
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
@@ -51,7 +51,7 @@ class Loop:
         self.run_id = run
         self._pause_flag, self.paused = paused, paused or machine.get("paused", False)
         self.clock = clock
-        self.launch_holds, self.allocation_flags = {}, {}
+        self.launch_holds, self.allocation_flags, self.resume_holds = {}, {}, {}
         self.progress_window = max(1, int(environ.get("FLEET_PROGRESS_WINDOW_SECONDS", STUCK_SECONDS)))
         self.jobs = jobs or Jobs()
         self.log, self.log_actions = log, log_actions
@@ -232,10 +232,10 @@ class Loop:
         parked_issues = {row["number"] for row in rows if tells.parked_reason(row, states.get(row["number"]))}
         answered = self._answered.get(project.repository, set())
         pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now, *self._reviewer_answers.get(
-            project.repository, ((), ())), evidence=rounds.blocker_states(self, project.repository, states, snapshots))
+            project.repository, ((), ())), evidence=dependency_resume.blocker_states(self, project.repository, states, snapshots))
         prune_launch_holds(self, project.repository, states, tickets, leases)
-        round_flags += landing.flags(self, project, pending) + self.custody_flags.get(project.repository, [])
-        round_flags += dispatch_flags(self, project.repository, tickets, leases)
+        round_flags += landing.flags(self, project, pending) + self.custody_flags.get(project.repository, []) + dispatch_flags(
+            self, project.repository, tickets, leases) + dependency_resume.resume_flags(self, project.repository, states, planned_rounds)
         planned = decide(tickets.values(), leases, now, self._waiting, answered,
                          linked=self._linked.get(project.repository, frozenset()))
         held_starts = set()
@@ -252,7 +252,7 @@ class Loop:
         try:
             flags = check_backstop(project, self.tracking, self.jobs, tickets, infos, active, now, self.log,
                                    self.orcas if not self.paused else {}, self.progress_window, self._admit,
-                                   snapshots, partial(rounds.fresh_blocker_state, self), self.accounts) + round_flags
+                                   snapshots, partial(dependency_resume.fresh_blocker_state, self), self.accounts) + round_flags
             publish_backstop(self.accounts, project.repository, flags)
         except (StoreError, AccountsStoreError) as error:
             self.log(f"fleet loop: {project.repository}: {error}")

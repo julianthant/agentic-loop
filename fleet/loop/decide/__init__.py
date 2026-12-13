@@ -24,6 +24,7 @@ class Ticket:
     labels: frozenset = frozenset()
     agent_state: str | None = None
     type: str | None = None
+    blocker_refs: tuple = ()
 
 
 @dataclass(frozen=True)

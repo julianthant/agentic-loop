@@ -172,6 +172,8 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
             return submit(coder_round)
         if parked is not None and not parked.closed and round_state and action.role == "coder":
             return submit(coder_round)
+        if action.kind == rounds.RESUME and round_state.key in loop.resume_holds:
+            return submit(coder_round)
         return seat
     if seat.host in down:
         return "waiting: host down"

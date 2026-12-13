@@ -1,28 +1,9 @@
-from fleet.github.checkout import git
-
-from tests.loop.run.support import REPO
 from tests.loop.run.test_metadata_recheck import check, landing
 from tests.loop.run.test_metadata_round import CorrectionCase
 from tests.loop.run.test_rounds import BRANCH
 
 
 class MetadataTreeChangeTest(CorrectionCase):
-    def setUp(self):
-        super().setUp()
-        self.compares = []
-
-    def github_rest(self, method, path, fields):
-        prefix = f"repos/{REPO}/compare/"
-        if method == "GET" and path.startswith(prefix):
-            base, head = path.removeprefix(prefix).split("...")
-            self.compares.append((base, head))
-            ancestor = git(self.remote, "merge-base", "--is-ancestor", base, head)[0] == 0
-            files = [{"filename": name} for name in
-                     self.command("diff", "--name-only", base, head, path=self.remote).splitlines() if name]
-            status = "identical" if base == head else "ahead" if ancestor else "diverged"
-            return {"status": status, "files": files}
-        return super().github_rest(method, path, fields)
-
     def tree_fix(self):
         head = self.commit_file("tests.txt", "test-only fix\n")
         self.command("push", "origin", BRANCH)

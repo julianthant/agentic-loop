@@ -1,4 +1,4 @@
-from fleet.loop.run import rounds
+from fleet.loop.decide import base_red
 
 from .test_landing import LandingCase
 from .test_rounds import run
@@ -26,7 +26,7 @@ class BaseRedLandingTest(LandingCase):
         self.red_landing(self.base_run())
         ticket = self.ticket()
         self.assertEqual((ticket.state, ticket.ci_rounds), ("landing_retry", 0))
-        self.assertTrue(ticket.blocked.startswith(rounds.BASE_WAIT))
+        self.assertTrue(ticket.blocked.startswith(base_red.BASE_WAIT))
         self.assertIn(self.base, ticket.blocked)
         self.assertEqual((self.coders(), self.leases()), ([], []))
         result = self.check()
@@ -72,7 +72,7 @@ class BaseRedLandingTest(LandingCase):
             self.check()
         ticket = self.ticket()
         self.assertEqual((ticket.state, ticket.ci_rounds, self.coders()), ("landing_retry", 0, []))
-        self.assertTrue(ticket.blocked.startswith(rounds.BASE_WAIT))
+        self.assertTrue(ticket.blocked.startswith(base_red.BASE_WAIT))
 
 
 def job(name, conclusion):

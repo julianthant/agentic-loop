@@ -150,8 +150,7 @@ def serve(args, *, clock=time):
                                     worktree=roots[0], loop_command=command, on_stale=stale)
             supervisor_worker = Thread(target=supervisor.run, args=(stop,), daemon=True)
             watching = Event()
-            probe = status_probe(f"http://{address}:{server.server_port}/api/status",
-                                 os.environ.get("FLEET_API_TOKEN"), BOUND)
+            probe = status_probe(address, server.server_port, os.environ.get("FLEET_API_TOKEN"), BOUND)
             watchdog = Thread(target=Watchdog(probe).run, args=(watching,), daemon=True)
             watch = None
             worker.start()

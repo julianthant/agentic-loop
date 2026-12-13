@@ -1,25 +1,26 @@
 import faulthandler
 import os
 import sys
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from http.client import HTTPConnection, HTTPException
 
 BOUND = 10
 INTERVAL = 10
 MISSES = 3
 
 
-def status_probe(url, token, bound):
+def status_probe(host, port, token, bound):
     headers = {"Authorization": f"Bearer {token}"} if token else {}
 
     def probe():
+        connection = HTTPConnection(host, port, timeout=bound)
         try:
-            with urlopen(Request(url, headers=headers), timeout=bound) as response:
+            connection.request("GET", "/api/status", headers=headers)
+            with connection.getresponse() as response:
                 response.read()
-        except HTTPError:
-            return True
-        except (OSError, ValueError):
+        except (OSError, HTTPException):
             return False
+        finally:
+            connection.close()
         return True
     return probe
 
@@ -38,7 +39,7 @@ class Watchdog:
                 self.arm()
                 if stop.wait(self.interval):
                     return
-                if self.probe():
+                if self.answered():
                     missed = 0
                     continue
                 missed += 1
@@ -54,6 +55,13 @@ class Watchdog:
         finally:
             if self.backstop is not None:
                 faulthandler.cancel_dump_traceback_later()
+
+    def answered(self):
+        try:
+            return self.probe()
+        except Exception as error:
+            self.say(f"fleet serve: the status probe failed: {error!r}")
+            return False
 
     def arm(self):
         if self.backstop is None:

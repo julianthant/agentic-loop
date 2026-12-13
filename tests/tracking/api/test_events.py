@@ -1,13 +1,17 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
-from unittest import TestCase
+from threading import Event, Thread
+from unittest import TestCase, mock
 from urllib.request import urlopen
 
-from fleet.store import LeaseSession, open_project
+from fleet.config.project import ConfigError
+from fleet.store import LeaseSession, StoreError, open_project
 from fleet.tracking.api import Project, Tracking
+from fleet.tracking.api.events import Events, Observer
+from fleet.tracking.poller import Poller
 from tests.tracking.api import test_api
+from tests.tracking.poller.test_poller import FakeGitHub
 
 REPO = "team/project"
 
@@ -106,3 +110,92 @@ class EventIsolationTest(TestCase):
         frames = [json.loads(frame.split(b"data: ", 1)[1]) for _, frame in tracking.events._frames
                   if frame.startswith(b"event: event\n")]
         self.assertEqual([(frame["repository"], frame["data"]["kind"]) for frame in frames], [(REPO, "started")])
+
+
+class FlakyTracking:
+    def __init__(self, failure):
+        self.events = Events()
+        self.failure = failure
+        self.calls = 0
+
+    def publish_events(self):
+        pass
+
+    def event_sources(self):
+        self.calls += 1
+        if self.calls == 1:
+            raise self.failure
+        return [(("issues", REPO), {"calls": 1})]
+
+
+class ObserverFailureTest(TestCase):
+    def test_a_locked_database_does_not_stop_the_observer_or_hold_its_lock(self):
+        for failure in (StoreError("Project database error: database is locked"),
+                        ConfigError("config.toml: Expected newline")):
+            with self.subTest(failure=type(failure).__name__):
+                tracking = FlakyTracking(failure)
+                observer = Observer(tracking)
+                stream = tracking.events.stream(observer.stop)
+                self.assertEqual(next(stream), b"event: reset\ndata: {}\n\n")
+                observer.thread.start()
+                self.addCleanup(observer.thread.join, 5)
+                self.addCleanup(observer.stop.set)
+                self.assertTrue(next(stream).startswith(b"event: issues\n"))
+                self.assertTrue(observer.thread.is_alive())
+                self.assertTrue(tracking.events._condition.acquire(blocking=False))
+                tracking.events._condition.release()
+                observer.stop.set()
+                tracking.events.wake()
+                observer.thread.join(5)
+                self.assertFalse(observer.thread.is_alive())
+
+
+class LockedRoundsTest(TestCase):
+    def test_a_locked_rounds_read_leaves_the_poller_free_and_publishing_resumes(self):
+        repo = "sample/first"
+        github = FakeGitHub()
+        github.serve("/repos/sample/first/issues?per_page=100&page=1&state=all&sort=updated&direction=desc",
+                     [{"number": 1, "node_id": "issue-1", "state": "open", "body": "", "updated_at": "now"}], '"one"')
+        poller = Poller([{"repository": repo, "board": 2}], github)
+        poller.poll(repo)
+        self.assertIsNotNone(poller.snapshot(repo)["issues"]["last_good_at"])
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        tracking = Tracking({repo: Project(directory / "project.sqlite3")}, poller,
+                            accounts_database=directory / "accounts.sqlite3")
+        rounds, failed = Tracking.rounds, Event()
+
+        def locked_once(self, name):
+            if not failed.is_set():
+                failed.set()
+                raise StoreError("Project database error: database is locked")
+            return rounds(self, name)
+
+        observer = Observer(tracking)
+        stream = tracking.events.stream(observer.stop)
+        self.assertEqual(next(stream), b"event: reset\ndata: {}\n\n")
+        published = []
+
+        def read_issues():
+            for frame in stream:
+                if frame.startswith(b"event: issues\n"):
+                    published.append(json.loads(frame.split(b"data: ", 1)[1]))
+                    return
+
+        with mock.patch.object(Tracking, "rounds", locked_once):
+            observer.thread.start()
+            self.addCleanup(observer.thread.join, 5)
+            self.addCleanup(tracking.events.wake)
+            self.addCleanup(observer.stop.set)
+            self.assertTrue(failed.wait(5))
+            snapshot = []
+            reader = Thread(target=lambda: snapshot.append(poller.snapshot(repo)))
+            reader.start()
+            reader.join(2)
+            self.assertFalse(reader.is_alive())
+            self.assertEqual(snapshot[0]["issues"]["data"][1]["number"], 1)
+            waiter = Thread(target=read_issues, daemon=True)
+            waiter.start()
+            waiter.join(5)
+            self.assertFalse(waiter.is_alive())
+        self.assertTrue(observer.thread.is_alive())
+        self.assertEqual([row["number"] for row in published[0]["data"]], [1])

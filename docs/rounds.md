@@ -239,6 +239,9 @@ After confirmation, push one empty commit, record its SHA in `progress.md` and r
 Handback requires successful preparation for this round. The workflow must run on PR synchronization.
 Fleet carries green task CI and approval across the empty commit only when tree SHAs match.
 A changed tree needs fresh task CI and review.
+When the fix is a tree change instead, such as a test-only commit, push it on top of the failed head
+without preparing and run `fleet done --pushed <new sha>`. Fleet accepts it when the SHA is the remote branch head
+and descends from the failed head with a changed tree, drops the metadata round and queues fresh task CI and review.
 
 After a merge, the loop completes the card and removes the ticket's recorded
 terminals, advisor checkout, Orca worktrees and branches. Failed removals stay

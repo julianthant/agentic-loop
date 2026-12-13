@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A metadata landing round accepts `fleet done --pushed` for a tree-change head that descends from the failed head, so a test-only fix gets fresh task CI and review without a release.
 - Only Grok's launch prompt opens with `/goal`; every other agent's brief starts with its plain goal line.
 - Fleet reads Orca's account usage at every seat choice and loop check; the 5-minute checker, `fleet accounts check`, the Refresh button and `/api/accounts/check` are gone.
 - The loop restarts a live coder whose account is at its limit on a free account, before it starts new tickets.

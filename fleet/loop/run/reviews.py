@@ -8,12 +8,12 @@ from fleet.loop.run import actions, rounds, settlement
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import reviewer_brief
 from fleet.loop.run.custody import (exited, note_brief, note_worker_refusal, quiet_hosts,
-                                    recover_start, recovered_account, replacement_lock, saved_intent, stop_confirmed,
+                                    recover_start, recovered_account, replacement_lock, saved_intent,
                                     worker_request, worker_start_key)
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.log import safe_job_message
 from fleet.loop.run.review_custody import (CLEAR, UNRESOLVED_DISPATCH, Replay, has_verdict, release, same_seat, settle,
-                                           skipped_review, stop_start)
+                                           skipped_review, stop_reviewer, stop_start)
 from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
 from fleet.orca.launch import launched
@@ -370,8 +370,8 @@ def finish(loop, project, lease):
         orca = loop.orcas.get(session.host)
         if orca is None or session.host in loop._down():
             return "waiting: host down"
-        if not stop_confirmed(orca, loop.accounts, session.dispatch, session.terminal,
-                              owner=(project.database, lease.issue, "reviewer")):
+        if not stop_reviewer(orca, loop.accounts, session.dispatch, session.terminal, host=session.host,
+                             owner=(project.database, lease.issue, "reviewer")):
             return "waiting: reviewer exit unconfirmed"
     with replacement_lock(project.database, lease.issue, "reviewer"):
         return settlement.reconcile(loop.tracking, project.database, state, loop.clock(), session=session, sha=lease.commit)

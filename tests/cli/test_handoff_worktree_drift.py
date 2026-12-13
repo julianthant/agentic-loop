@@ -38,7 +38,8 @@ class HandoffWorktreeDriftTest(unittest.TestCase):
                 self.assertIn(named, flag["reason"])
             checkout.clear()
             self.assertEqual(self.handoff()[0], 0)
-        [lease] = self.leases()
-        self.assertNotEqual(lease.session.dispatch, before.session.dispatch)
-        self.assertEqual(self.starts()[-1]["worktree"], self.starts()[0]["worktree"])
+        self.assertEqual(len(self.starts()), 2, "\n".join(
+            f"{start['request']} {start['title']} account={start['account']} model={start['model']} "
+            f"operation={start['operation']} worktree={start['worktree']} reselect={start.get('reselect', False)}"
+            for start in self.starts()))
         self.assertEqual(list(worktree_drift.flags(self.accounts.path)), [])

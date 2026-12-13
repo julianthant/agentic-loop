@@ -98,7 +98,8 @@ def launch_custody(loop, project, state, request, *, attempt, replayable):
             note_worker_refusal(loop.accounts, request, issued, unissued=True)
         return CLEAR
     host = saved["host"]
-    if host in loop._down() or (orca := loop.orcas.get(host)) is None:
+    if (host in loop._down() or (orca := loop.orcas.get(host)) is None
+            or loop.accounts.reservations(seats.uncertain, key)):
         return UNKNOWN
     worker = loop.accounts.reservations(seats.replacement_worker, key)
     if worker is None:

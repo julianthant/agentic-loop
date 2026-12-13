@@ -294,7 +294,8 @@ class Orca:
     def list_workers(self, run):
         workers, cursor = [], None
         while True:
-            page = self.call("orchestration", "worker-list", "--run", run, "--limit", str(PAGE_LIMIT), *(("--cursor", cursor) if cursor else ()))
+            page = self.call("orchestration", "worker-list", "--run", run, "--limit", str(PAGE_LIMIT),
+                             *(("--cursor", cursor) if cursor else ()))
             workers += page.get("workers") or []
             cursor = page.get("nextCursor")
             if not cursor:
@@ -323,7 +324,8 @@ class Orca:
         return (result.get("terminal") or {}).get("tail") or []
 
     def open_terminal(self, *, worktree, title, command):
-        result = self.call("terminal", "create", "--worktree", f"path:{worktree}", "--title", title, "--command", command)
+        result = self.call("terminal", "create", "--worktree", f"path:{worktree}", "--title", title,
+                           "--command", command)
         handle = (result.get("terminal") or {}).get("handle")
         if not handle:
             raise OrcaError("terminal create receipt lacks a handle")
@@ -343,7 +345,8 @@ class Orca:
         return self.call("orchestration", "request-show", "--request", retry_id(request), "--full", **options)
 
     def reply(self, message_id, body, *, request):
-        return self.call("orchestration", "reply", "--id", message_id, "--body", body, "--retry-request", retry_id(request))
+        return self.call("orchestration", "reply", "--id", message_id, "--body", body,
+                         "--retry-request", retry_id(request))
 
     def terminal_alive(self, terminal):
         return not worker_settled(self, None, terminal=terminal)

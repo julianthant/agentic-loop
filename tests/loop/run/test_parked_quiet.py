@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 
 from fleet.loop.decide import PROMPT_AGE
+from fleet.loop.run import backstop
 from fleet.store import Decision, DecisionsStore, custody, open_project
 from fleet.store.accounts import AccountKey, UsageReading
 
@@ -139,6 +140,61 @@ class ParkedQuietTest(LoopCase):
             store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1", event={"kind": "stop"})
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
+
+    def test_each_ruling_during_generation_wakes_the_next_idle_turn(self):
+        self.ruled_wait({"kind": "prompt"})
+        self.check()
+        for count in (1, 2):
+            self.clock.now += 2
+            self.ruling("OWNER", self.clock.now, number=1)
+            self.check_repeatedly()
+            self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * (count - 1))
+            self.event({"kind": "stop"})
+            self.check_repeatedly()
+            self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * count)
+            self.event({"kind": "prompt"})
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 2)
+
+    def test_each_ruling_wakes_a_coder_that_stays_idle(self):
+        self.ruled_wait({"kind": "stop"})
+        for count in (1, 2):
+            self.clock.now += 2
+            self.ruling("OWNER", self.clock.now, number=1)
+            self.check_repeatedly()
+            self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * count)
+
+    def test_ruling_read_while_the_coder_starts_a_turn_waits_for_the_next_idle_turn(self):
+        self.ruled_wait({"kind": "stop"})
+        self.clock.now += 2
+        self.ruling("OWNER", self.clock.now, number=1)
+        read_ticket = backstop.read_ticket
+        starts = []
+
+        def start_turn_during_read(row):
+            if not starts:
+                starts.append(self.event({"kind": "prompt"}))
+            return read_ticket(row)
+
+        with patch.object(backstop, "read_ticket", side_effect=start_turn_during_read):
+            self.check()
+        self.assertEqual(len(starts), 1)
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [])
+        self.event({"kind": "stop"})
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
+
+    def ruled_wait(self, event):
+        self.tracking.rows = [row(status="In Progress")]
+        self.tracking.rows[0]["card"]["step"] = {"text": "Waiting on: operator"}
+        self.open_lease(age=60)
+        self.event(event)
+
+    def event(self, event):
+        self.clock.now += 1
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1", event=event)
 
     def test_failed_prompt_retries_without_restarting(self):
         self.park({"kind": "stop"})

@@ -74,3 +74,19 @@ class ArmedLandingTest(LandingCase):
         self.commands.assert_called_once()
         self.assertFalse(self.pr["isDraft"])
         self.assertEqual(self.ticket().state, "landing")
+
+    def test_stuck_auto_merge_surfaces_state_only_after_the_armed_timeout(self):
+        self.clock.now += 20 * 60
+        enabled = datetime.fromtimestamp(self.clock.now, UTC).isoformat()
+        self.pr.update(autoMergeRequest={"enabledAt": enabled}, mergeable="UNKNOWN", mergeStateStatus="BLOCKED")
+        self.check()
+        self.assertEqual(self.check()["decisions"], [])
+        self.clock.now += 16 * 60
+        self.check()
+        [decision] = self.check()["decisions"]
+        self.assertEqual((decision["issue"], decision["condition"]), (1, "landing"))
+        self.assertIn("auto-merge", decision["reason"])
+        self.assertIn("BLOCKED", decision["reason"])
+        self.assertIn("UNKNOWN", decision["reason"])
+        self.commands.assert_not_called()
+        self.assertEqual(self.ticket().state, "landing")

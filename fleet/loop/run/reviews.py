@@ -113,6 +113,13 @@ def launch_review(loop, project, seat, state, dead, occupant, *, recovering, rep
         with open_project(project.database) as store:
             if not store.claim_loop_review(state, request, outgoing):
                 return "waiting: reviewer claim unavailable"
+        if not recovering and not outgoing:
+            issued = worker_request(loop.accounts, request)
+            previous = loop.accounts.reservations(seats.replacement_worker, worker_start_key(issued))
+            if previous and previous["exited_at"] is not None:
+                if not note_worker_refusal(loop.accounts, request, issued, dispatch=previous["dispatch"]):
+                    release(project, issue, request)
+                    return "waiting: reviewer request changed"
 
     def admit():
         if dead is None and seat.host in quiet_hosts(loop, loop.clock()):

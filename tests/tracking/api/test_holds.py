@@ -110,6 +110,9 @@ class QuestionHoldTest(TestCase):
         self.assertEqual(step["text"], "Waiting on: operator")
         self.request(CARDS, {"field": "step", "value": "Elsewhere", "owner": owner | {"terminal": "someone-else"}})
         self.assertEqual(self.harness()["step"], step)
+        self.assertEqual(self.request(CARDS, {"field": "step", "value": None, "owner": owner})[0], 200)
+        self.assertNotEqual(self.harness()["step"]["id"], step["id"])
+        self.assertIsNone(self.harness()["step"]["text"])
 
     def harness(self):
         with self.store() as store:

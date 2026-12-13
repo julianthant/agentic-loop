@@ -162,6 +162,17 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds):
     def mark_prompted(self, issue, role):
         self._change(issue, role, "prompted_at = COALESCE(prompted_at, ?)", (self._clock(),))
 
+    def claim_answer_prompt(self, lease):
+        now = self._clock()
+        if self._owned_write(lease, "prompted_at = ?, harness = json_set(harness, '$.turn.answer_prompt', ?)",
+                             (now, now), " AND updated_at = ? AND json_type(harness, '$.turn.answer_prompt') = 'null'",
+                             (lease.updated_at,)):
+            return now
+
+    def retry_answer_prompt(self, lease, sent):
+        self._owned_write(lease, "prompted_at = NULL, harness = json_set(harness, '$.turn.answer_prompt', NULL)",
+                          (), " AND prompted_at = ? AND json_type(harness, '$.turn.answer_prompt') IS NOT NULL", (sent,))
+
     def record_harness(self, lease, observation):
         self._owned_write(lease, "harness = json_patch(COALESCE(harness, '{}'), ?)", (json.dumps(observation),),
                           " AND COALESCE(json_extract(harness, '$.observed_at'), 0) <= ?", (observation["observed_at"],))

@@ -1,16 +1,26 @@
+from fleet.loop.decide.liveness import answered_idle
 from fleet.loop.issue import decision_issue
 from fleet.loop.mail.stops import purposeful
 from fleet.loop.run._dependency_wait import DEPENDENCY_WAIT, PERSON_STEP
 from fleet.loop.run.briefs import handoff_path
+from fleet.orca import OrcaError
 from fleet.store import open_project
 
 
-def parked_reason(row, state):
+def parked_issues(rows, states, leases):
+    coders = {lease.issue: lease for lease in leases if lease.role == "coder"}
+    return {row["number"] for row in rows
+            if parked_reason(row, states.get(row["number"]), coders.get(row["number"]))}
+
+
+def parked_reason(row, state, lease=None):
     step = ((row.get("card") or {}).get("step") or {}).get("text")
     blocked = state.blocked if state is not None and state.state == "coding" else None
     for text in (blocked, step):
         if text:
             reason = text.replace("`", " ").strip()
+            if lease and PERSON_STEP.match(reason) and answered_idle(lease):
+                continue
             if purposeful(reason) or DEPENDENCY_WAIT.match(reason) or PERSON_STEP.match(reason):
                 return reason
     return None
@@ -21,13 +31,26 @@ def unless_parked(tracking, project, lease, work, *, recovery=False):
         row = decision_issue(tracking, project.repository, lease.issue)
         with open_project(project.database) as store:
             state = store.ticket_round(project.repository, lease.issue)
-            if parked_reason(row, state) and not (
+            if parked_reason(row, state, lease) and not (
                     recovery and (lease.issue, lease.role) in store.answered_leases()):
                 return "skipped: round is waiting"
     return work(lease)
 
 
 def prompt(orca, project, action, lease):
+    if answered_idle(lease):
+        with open_project(project.database) as store:
+            sent = store.claim_answer_prompt(lease)
+        if sent is None:
+            return
+        try:
+            orca.send_text(lease.session.terminal,
+                           "Read the answer in your mail or the issue ruling, update the card Step, and continue the round.")
+        except OrcaError:
+            with open_project(project.database) as store:
+                store.retry_answer_prompt(lease, sent)
+            raise
+        return
     message = ("Fleet is waiting for your next turn. Continue your ticket or report the blocker with fleet ask."
                if (lease.harness or {}).get("turn") else "Your lease is ten minutes old: run fleet lease update now.")
     orca.send_text(lease.session.terminal, message)

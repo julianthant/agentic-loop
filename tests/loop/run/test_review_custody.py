@@ -1,4 +1,4 @@
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from unittest.mock import patch
 
 from fleet.github.client import GitHubError
@@ -96,8 +96,12 @@ class ReviewCustodyTest(ReviewCase):
                                 self.assertTrue(store.delete_lease(1, "reviewer", session=old.session))
                         self.clock.now += LAUNCH_HOLD_SECONDS + 1
                         refused = patch.object(self.loop.accounts, "admit", return_value=(None, "account held"))
-                        with (patch("fleet.loop.run.review_custody.stop_confirmed", return_value=False)
-                              if not proven else nullcontext()):
+                        unprovable = ExitStack()
+                        if not proven:
+                            for module in ("review_custody", "custody"):
+                                unprovable.enter_context(patch(f"fleet.loop.run.{module}.stop_confirmed",
+                                                               return_value=False))
+                        with unprovable:
                             with refused if step == "refusal" else nullcontext():
                                 self.check()
                             self.check()

@@ -31,7 +31,7 @@ class RoundPlanTest(LoopCase):
     def test_each_stored_state_has_an_action_a_named_wait_or_an_idle_flag(self):
         expected = {
             "coding": "idle", "ci_pending": "task CI", "ci_failed": "ci_retry", "ci_green": "review",
-            "reviewing": "idle", "fix": "fix_round", "push": "landing", "landing": "landing",
+            "reviewing": "review", "fix": "fix_round", "push": "landing", "landing": "landing",
             "landing_retry": "landing_retry", "landing_check": "landing",
         }
         check = re.search(r"CHECK \(state IN \(([^)]+)\)\)", TICKETS_SCHEMA)[1]

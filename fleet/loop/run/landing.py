@@ -1,4 +1,5 @@
 import re
+from functools import partial
 from pathlib import Path
 
 from fleet.finish import merged
@@ -271,9 +272,9 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         else:
             notes = rounds.failed_jobs(loop.tracking, repo, state.head_sha, sample)
             if sample == latest_landing_run(loop.tracking, state, workflow):
-                failed = sorted({job["name"] for job in jobs if job.get("conclusion") in RED})
-                retry_landing(loop, project, store, state, [number], failed, f"Landing CI failed on {state.head_sha}.\n{notes}",
-                              run=[sample["id"], sample.get("run_attempt")])
+                stale = partial(rounds.stale_check, rounds.admitted_failure(state))
+                retry_landing(loop, project, store, state, number, f"Landing CI failed on {state.head_sha}.\n{notes}",
+                              {"run": sample, "more": partial(base_red.failed_rows, pulls, pull, stale)}, run=[sample["id"], sample.get("run_attempt")])
             return
     elif conclusion != "success":
         pulls.draft(pull)
@@ -361,12 +362,12 @@ def retry_required_checks(loop, project, store, state, number, failed):
     notes = "\n".join((f"Required checks failed on {state.head_sha}.",
                        *(f"{row['name']} {row.get('link') or ''}".rstrip() for row in failed)))
     evidence = [[row["name"], row["bucket"] == "fail", row.get("completedAt")] for row in failed]
-    retry_landing(loop, project, store, state, [number], sorted({row["name"] for row in failed}), notes, checks=evidence)
+    retry_landing(loop, project, store, state, number, notes, {"rows": failed}, checks=evidence)
 
 
-def retry_landing(loop, project, store, state, pulls, failed, notes, **evidence):
-    blocked, parked = base_red.park(loop.tracking, state, project.base_branch, failed)
-    failure = rounds.failure_record(state, project.base_branch, pulls, **evidence, **parked)
+def retry_landing(loop, project, store, state, number, notes, compared, **evidence):
+    blocked, parked = base_red.park(loop.tracking, state, project.base_branch, **compared)
+    failure = rounds.failure_record(state, project.base_branch, [number], **evidence, **parked)
     store.settle_landing(state, "landing_retry", notes=notes, failure=failure, blocked=blocked)
 
 

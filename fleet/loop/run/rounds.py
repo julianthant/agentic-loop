@@ -259,7 +259,8 @@ def check_ci(loop, project, state):
     if conclusion in RED:
         pulls = [pull["number"] for pull in run.get("pull_requests") or []
                  if (pull.get("base") or {}).get("ref") == project.base_branch]
-        failure = failure_record(state, project.base_branch, pulls, run=[run["id"], run.get("run_attempt")])
+        blocked, parked = base_red.park(loop.tracking, state, project.base_branch, run=run)
+        notes, failure = notes or blocked, failure_record(state, project.base_branch, pulls, run=[run["id"], run.get("run_attempt")], **parked)
     with open_project(project.database) as store:
         if store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed",
                                  notes=notes, blocked=blocked, failure=failure):

@@ -1,3 +1,4 @@
+import inspect
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -35,6 +36,10 @@ class BaseRedCase(LandingCase):
 
     def guard_run(self, conclusion="failure", number=GUARD_RUN, created="2026-12-01T00:00:00Z", sha=None):
         return self.base_run(number=number, conclusion=conclusion, created=created, sha=sha, name="Guard", path=GUARD)
+
+    def branch_guard(self, name="guard"):
+        self.job_rows[305] = [job(name, "failure")]
+        return run(self.remote_sha(), number=305, name="Guard", path=GUARD)
 
     def required(self, *rows):
         payload = json.dumps([{"bucket": bucket, "name": name, "workflow": workflow, "link": "https://github.test/c"}
@@ -85,7 +90,8 @@ class BaseRedLandingTest(BaseRedCase):
         self.assertEqual(self.coders(), [])
         self.job_rows[GREEN_BASE_RUN] = [job("checks", "success"), job("lint", "success")]
         self.runs(run(self.remote_sha(), number=TASK_RUN), self.base_run(),
-                  self.base_run(number=GREEN_BASE_RUN, conclusion="success", created="2026-12-02T00:00:00Z"))
+                  self.base_run(number=GREEN_BASE_RUN, conclusion="success", sha=MOVED))
+        self.tracking.branch_heads["main"] = MOVED
         for _ in range(4):
             self.check()
         [coder] = self.coders()
@@ -125,7 +131,8 @@ class BaseRedIdentityTest(BaseRedCase):
         self.assert_parked("landing_retry")
         self.job_rows[GUARD_RUN] = [job("lint", "success")]
         self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI"), self.base_run(),
-                  self.guard_run(conclusion="success", created="2026-12-02T00:00:00Z"))
+                  self.guard_run(conclusion="success", sha=MOVED))
+        self.tracking.branch_heads["main"] = MOVED
         for _ in range(3):
             self.check()
         self.assert_parked("landing_retry")
@@ -147,7 +154,7 @@ class BaseRedRequiredChecksTest(BaseRedCase):
     def test_a_required_check_red_only_on_the_pull_request_counts_with_a_base_red_ci_job(self):
         self.job_rows[GUARD_RUN] = [job("guard", "success")]
         self.approve()
-        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI"), self.base_run(), self.guard_run(conclusion="success"))
+        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI"), self.branch_guard(), self.base_run(), self.guard_run(conclusion="success"))
         with self.required(("checks", "CI", "fail"), ("guard", "Guard", "fail")):
             for _ in range(4):
                 self.check()
@@ -157,7 +164,7 @@ class BaseRedRequiredChecksTest(BaseRedCase):
     def test_a_required_check_red_on_the_base_parks_with_a_base_red_ci_job(self):
         self.job_rows[GUARD_RUN] = [job("guard", "failure")]
         self.approve()
-        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI"), self.base_run(), self.guard_run())
+        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI"), self.branch_guard(), self.base_run(), self.guard_run())
         with self.required(("checks", "CI", "fail"), ("guard", "Guard", "fail")):
             for _ in range(4):
                 self.check()
@@ -167,7 +174,9 @@ class BaseRedRequiredChecksTest(BaseRedCase):
     def test_a_required_check_only_failure_red_on_the_base_parks(self):
         self.job_rows[GUARD_RUN] = [job("guard", "failure")]
         self.approve()
-        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI", conclusion="success"), self.guard_run())
+        self.job_rows[TASK_RUN] = [job("checks", "success")]
+        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI", conclusion="success"),
+                  self.branch_guard(), self.guard_run())
         with self.required(("checks", "CI", "pass"), ("guard", "Guard", "fail")):
             for _ in range(4):
                 self.check()
@@ -195,7 +204,8 @@ class BaseRedTaskCiTest(BaseRedCase):
         coders = len(self.coders())
         self.job_rows[GREEN_BASE_RUN] = [job("checks", "success")]
         self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI"), self.base_run(),
-                  self.base_run(number=GREEN_BASE_RUN, conclusion="success", created="2026-12-02T00:00:00Z"))
+                  self.base_run(number=GREEN_BASE_RUN, conclusion="success", sha=MOVED))
+        self.tracking.branch_heads["main"] = MOVED
         for _ in range(3):
             self.check()
         self.assertEqual(len(self.coders()), coders + 1)
@@ -225,7 +235,9 @@ class BaseRedResumeTest(BaseRedCase):
         self.job_rows[BASE_RUN] = [job("checks", "success")]
         self.job_rows[GUARD_RUN] = [job("lint", "failure")]
         self.approve()
-        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI", conclusion="success"), self.base_run(conclusion="success"),
+        self.job_rows[TASK_RUN] = [job("checks", "success")]
+        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI", conclusion="success"),
+                  self.branch_guard("lint"), self.base_run(conclusion="success"),
                   self.guard_run())
         with self.required(("lint", "", "fail")):
             for _ in range(4):
@@ -263,8 +275,61 @@ class BaseRedResumeTest(BaseRedCase):
         self.assert_parked("landing_retry")
         self.job_rows[GREEN_BASE_RUN] = [job("checks", "success")]
         self.job_rows[RERUN] = [job("checks", None, "queued")]
-        green = self.base_run(number=GREEN_BASE_RUN, conclusion="success", created="2026-12-02T00:00:00Z")
-        rerun = self.base_run(number=RERUN, conclusion=None, status="queued", created="2026-12-03T00:00:00Z")
-        self.move_base(self.base_run(), green, rerun, head=self.base)
+        green = self.base_run(sha=MOVED, number=GREEN_BASE_RUN, conclusion="success", created="2026-12-02T00:00:00Z")
+        rerun = self.base_run(sha=MOVED, number=RERUN, conclusion=None, status="queued", created="2026-12-03T00:00:00Z")
+        self.move_base(green, rerun)
         self.assert_parked("landing_retry")
         self.assertEqual(self.coders(), [])
+
+    def test_green_rerun_on_original_base_does_not_resume(self):
+        self.red_landing(self.base_run())
+        self.job_rows[GREEN_BASE_RUN] = [job("checks", "success")]
+        self.move_base(self.base_run(number=GREEN_BASE_RUN, conclusion="success"), head=self.base)
+        self.assert_parked("landing_retry")
+
+    def test_duplicate_jobs_never_release_a_hold_in_either_order(self):
+        self.red_landing(self.base_run())
+        for first, second in (("success", "failure"), ("failure", "success")):
+            self.job_rows[MOVED_CI_RUN] = [job("checks", first), job("checks", second)]
+            self.move_base(self.base_run(number=MOVED_CI_RUN, sha=MOVED))
+            self.assert_parked("landing_retry")
+            self.assertEqual(self.coders(), [])
+
+
+class BaseRedSnapshotTest(BaseRedCase):
+    def test_duplicate_failure_last_counts(self):
+        self.job_rows[BASE_RUN] = [job("checks", "success"), job("checks", "failure")]
+        self.red_landing(self.base_run())
+        self.assertEqual(self.ticket().ci_rounds, 1)
+
+    def test_duplicate_success_last_counts(self):
+        self.job_rows[BASE_RUN] = [job("checks", "failure"), job("checks", "success")]
+        self.red_landing(self.base_run())
+        self.assertEqual(self.ticket().ci_rounds, 1)
+
+    def test_duplicate_branch_jobs_count(self):
+        self.job_rows[TASK_RUN] *= 2
+        self.red_landing(self.base_run())
+        self.assertEqual(self.ticket().ci_rounds, 1)
+
+    def test_missing_branch_workflow_cannot_be_inferred_from_base(self):
+        self.job_rows[GUARD_RUN] = [job("guard", "failure")]
+        with self.required(("guard", "Guard", "fail")):
+            self.red_landing(self.base_run(), self.guard_run())
+        self.assertEqual(self.ticket().ci_rounds, 1)
+
+    def test_changed_display_name_does_not_change_workflow_identity(self):
+        self.red_landing(self.base_run(name="Previous CI"))
+        self.assert_parked("landing_retry")
+
+    def test_decisions_do_not_trigger_job_or_required_check_reads(self):
+        def reader(result):
+            for frame in inspect.stack():
+                self.assertNotIn(frame.frame.f_globals.get("__name__"),
+                                 (base_red.__name__, "fleet.loop.run.base_wait"))
+            return result
+
+        self.tracking.jobs = lambda repo, run_id: reader(self.job_rows[int(run_id)])
+        with patch("fleet.github.landing.LandingPulls.required_checks", side_effect=lambda pull: reader((False, []))):
+            self.red_landing(self.base_run())
+        self.assert_parked("landing_retry")

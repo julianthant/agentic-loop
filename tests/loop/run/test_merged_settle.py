@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+from fleet.loop.run.closed import finish_closed
 from fleet.store import open_project
 from fleet.store.events import ProjectEvents
 
@@ -36,7 +37,8 @@ class MergedSettleTest(LandingCase):
         self.closed()
         ticket = self.tracking.rows.pop()
         self.tracking.issue = self.tracking.fresh_issue = lambda repo, number: ticket
-        with patch("fleet.loop.run.closed.finish_closed") as cleanup:
+        with (patch("fleet.loop.run.closed.finish_closed", wraps=finish_closed) as cleanup,
+              patch("fleet.finish.owned.remove_one")):
             self.check()
             self.check()
             cleanup.assert_called_once()
@@ -49,6 +51,10 @@ class MergedSettleTest(LandingCase):
             flags = [flag for flag in self.check()["decisions"] if flag.get("issue") == 1]
             self.assertEqual([flag["reason"] for flag in flags], ["Issue #1 is closed but PR #16 is open"])
             self.assertEqual(self.ticket().state, "push")
+        self.closed()
+        with patch("fleet.finish.owned.remove_one"):
+            self.check()
+        self.assert_settled()
 
     def test_parked_coder_cleanup_cannot_keep_a_merged_round_in_flight(self):
         self.approve()

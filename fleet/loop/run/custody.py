@@ -80,8 +80,10 @@ def prune_launch_holds(loop, repository, states, tickets, leases):
         live = (state is not None and state.state == "ci_failed" and state.blocked == BASE_CONFLICT
                 and hold[1] not in leased and ticket is not None and ticket.open
                 and not held_or_nonwork(ticket) and not ticket.open_blockers)
+        if hold[2:] == ("reviewer",):
+            live = state and state.state == "reviewing" and ticket and ticket.open and hold[1] in leased
         if not live:
-            del loop.launch_holds[hold]
+            loop.launch_holds.pop(hold, None)
 
 
 def recover_start(orca, accounts, request, issued, saved, worktree, title, *, quiet):

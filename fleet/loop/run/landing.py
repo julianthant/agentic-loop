@@ -16,6 +16,7 @@ from fleet.loop.run.gates import (GATE_PENDING, gate_held, gate_pending, gate_re
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.landing_tracking import fresh_issue, retry_tracking
 from fleet.loop.run.settlement import fresh_head
+from fleet.orca.prune import checkout_path
 from fleet.store import open_project
 from fleet.store.tickets import moved
 
@@ -37,6 +38,7 @@ SAFE_GITHUB_REASONS = frozenset({
     "the ticket pull request already has auto-merge enabled",
     "GitHub did not confirm the ticket draft",
     "pull request head changed before enabling landing",
+    "the remote task branch no longer matches the recorded landing head",
 })
 SAFE_FAILURE_PREFIX = re.compile(
     r"^(could not preview the landing merge|could not read required checks|could not (?:ready|merge) PR #[0-9]+):"
@@ -121,6 +123,11 @@ def advance_landing(loop, project, state):
             store.hold_round(state, moved(state, observed), replace=state.blocked)
             return
         git = LandingGit(orca, state.worktree, state.branch, project.base_branch)
+        if git.missing():
+            if observed != state.head_sha:
+                raise LandingWait("the landing worktree is gone and the task branch is not at the recorded head")
+            git.restore(checkout_path(orca, project.hosts[state.host]), state.head_sha)
+            loop.log(f"fleet loop: {repo}#{issue} recreated the landing worktree {state.worktree} at {state.head_sha}")
         if state.state != "push":
             remove_finder_files(git)
         pulls = LandingPulls(repo, state.branch, project.base_branch)

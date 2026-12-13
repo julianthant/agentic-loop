@@ -1,5 +1,3 @@
-"""Per-project scheduling and snapshots for GitHub reads."""
-
 from collections import OrderedDict
 from concurrent.futures import Future
 from copy import deepcopy
@@ -38,15 +36,17 @@ class Sample:
     last_good_at: float | None = None
     error: str | None = None
 
-    def snapshot(self, now):
+    def status(self, now):
         age = None if self.last_good_at is None else max(0, now - self.last_good_at)
         return {
-            "data": deepcopy(self.data),
             "last_good_at": self.last_good_at,
             "age_seconds": age,
             "stale": age is None or age >= STALE_AFTER,
             "error": self.error,
         }
+
+    def snapshot(self, now):
+        return {"data": deepcopy(self.data)} | self.status(now)
 
 
 class IssueFlights:
@@ -139,6 +139,11 @@ class ProjectPoll:
             sources["comments"] = replace(discussions, data=discussions.data.get(number, [])[-1000:]).snapshot(now)
         return sources, observation, pending
 
+    def sources(self, now):
+        with self.state_lock:
+            samples = self.samples.copy()
+        return {name: sample.status(now) for name, sample in samples.items()}
+
     def publish(self, **samples):
         with self.state_lock:
             self.samples.update(samples)
@@ -159,8 +164,6 @@ class ProjectPoll:
 
 
 class Poller:
-    """Construct with loaded project configs and an authenticated transport."""
-
     def __init__(self, projects, transport, *, clock=time, hourly_limits=None, floor=250):
         self._clock = clock
         self.issue_flights = IssueFlights(clock)
@@ -173,6 +176,9 @@ class Poller:
 
     def snapshot(self, repository):
         return self._projects[repository].snapshot(self._clock())
+
+    def sources(self, repository):
+        return self._projects[repository].sources(self._clock())
 
     def issue_snapshot(self, repository, number):
         return self._projects[repository].snapshot(self._clock(), number)
@@ -311,13 +317,11 @@ class Poller:
         }
 
     def poll(self, repository=None):
-        """Poll the due projects once, or select a single configured repository."""
         projects = self._projects.values() if repository is None else (self._projects[repository],)
         for project in projects:
             self._poll_project(project)
 
     def run(self, stop):
-        """Poll independently until the caller sets its threading.Event."""
         threads = [Thread(target=self._run_project, args=(name, project, stop))
                    for name, project in self._projects.items()]
         for thread in threads:

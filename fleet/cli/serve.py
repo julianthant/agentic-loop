@@ -20,6 +20,7 @@ from fleet.tracking.supervise.code import (
     retry_waiting, started_by_launchd, started_fields, update_restart, wake_after_failures, wake_pending,
 )
 from fleet.tracking.supervise.page import existing_page, prepare_page
+from fleet.tracking.supervise.watchdog import BOUND, Watchdog, status_probe
 
 DRAIN_SECONDS = 10
 PENDING = {"exiting", "starting", "failed"}
@@ -148,6 +149,10 @@ def serve(args, *, clock=time):
             supervisor = Supervisor(tracking.accounts, poller, configs, Orca(timeout=30),
                                     worktree=roots[0], loop_command=command, on_stale=stale)
             supervisor_worker = Thread(target=supervisor.run, args=(stop,), daemon=True)
+            watching = Event()
+            probe = status_probe(f"http://{address}:{server.server_port}/api/status",
+                                 os.environ.get("FLEET_API_TOKEN"), BOUND)
+            watchdog = Thread(target=Watchdog(probe).run, args=(watching,), daemon=True)
             watch = None
             worker.start()
 
@@ -157,6 +162,7 @@ def serve(args, *, clock=time):
 
             try:
                 supervisor_worker.start()
+                watchdog.start()
                 if restart and restart["outcome"] in PENDING:
                     tracking.restart = record_started(accounts, restart)
                 if wake_pending(tracking.restart):
@@ -165,6 +171,9 @@ def serve(args, *, clock=time):
             except KeyboardInterrupt:
                 pass
             finally:
+                watching.set()
+                if watchdog.ident is not None:
+                    watchdog.join()
                 flight.drain(DRAIN_SECONDS)
                 stop.set()
                 worker.join(timeout=10)

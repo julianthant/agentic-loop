@@ -49,7 +49,7 @@ class WatchdogTest(TestCase):
         exits, log = self.watch(url, bound=0.2, run_for=10)
         self.assertEqual(exits, [1])
         self.assertIn("did not answer", log)
-        self.assertIn("exiting for launchd to restart it", log)
+        self.assertIn("tracking is hung", log)
         self.assertIn("Thread 0x", log)
         self.assertIn("in status", log)
 

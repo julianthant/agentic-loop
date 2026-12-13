@@ -212,7 +212,7 @@ def _wake(tracking, fresh_blocker, project, orca, wait, lease):
             return
         if PERSON_STEP.match(wait["reason"]):
             pending = _pending_rulings(wait, trusted(row.get("comments") or []))
-            if pending and _idle_owner(store, lease) and store.note_answer(lease.session.dispatch):
+            if pending and _ready_owner(store, lease) and store.note_answer(lease.session.dispatch):
                 store.save_backstop(lease, state | {"wait": wait | {"ruled": [*wait.get("ruled", []), pending[0][1]]}})
             return
     if not refs or ticket.open_blockers:
@@ -228,10 +228,11 @@ def _wake(tracking, fresh_blocker, project, orca, wait, lease):
             store.save_backstop(lease, state | {"wait": wait | {"notified": True}})
 
 
-def _idle_owner(store, lease):
+def _ready_owner(store, lease):
     current = next((row for row in store.list_leases() if row.issue == lease.issue and row.role == lease.role), None)
-    return (current is not None and current.session == lease.session
-            and ((current.harness or {}).get("turn") or {}).get("phase") == "idle")
+    turn = ((current.harness or {}).get("turn") or {}) if current is not None else {}
+    return (current is not None and current.session == lease.session and turn.get("phase") == "idle"
+            and ("answer_prompt" not in turn or turn["answer_prompt"] is not None))
 
 
 def _reset(previous, lease, head, ruling, now):

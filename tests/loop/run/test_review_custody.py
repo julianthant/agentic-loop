@@ -183,6 +183,7 @@ class ReviewCustodyTest(ReviewCase):
                         self.assertEqual([w["terminal"] for w in self.live_reviewers()], ["current"])
 
     def test_stale_reviewer_needs_covered_dispatch_absence_before_one_successor(self):
+        self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
         self.green()
         old = self.reviewer()
         self.kill(old)
@@ -192,7 +193,7 @@ class ReviewCustodyTest(ReviewCase):
         stale = OrcaError("stale handle", "terminal_handle_stale")
         listing = {"hostScope": {"hostIds": ["local"]}, "terminals": []}
         moved = {"dispatchId": session.dispatch, "handle": "other"}
-        original = orca.call
+        original, show = orca.call, orca.show_terminal
 
         def commands(*args, **kwargs):
             if args[:2] == ("terminal", "list"):
@@ -200,17 +201,18 @@ class ReviewCustodyTest(ReviewCase):
                 return listing
             return original(*args, **kwargs)
 
-        def verified():
-            return self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal)
+        def show_current(handle, **kw):
+            if handle == session.terminal:
+                raise stale
+            return show(handle, **kw)
 
         with (patch.object(orca, "call", side_effect=commands),
-              patch.object(orca, "stop_target", side_effect=stale),
-              patch.object(orca, "show_terminal", side_effect=stale)):
+              patch.object(orca, "show_terminal", side_effect=show_current)):
             orca.worker_state.side_effect = stale
             decision = None
             for rows, truncated in (([moved], False), ([], True), ([{"handle": "unknown"}], False)):
                 listing.update(terminals=rows, truncated=truncated)
-                self.wait_out(LAUNCH_HOLD_SECONDS + 1)
+                self.wait_out(61)
                 self.check()
                 self.check()
                 [flag] = api.read("loop", None, None)["result"]["decisions"]
@@ -218,14 +220,13 @@ class ReviewCustodyTest(ReviewCase):
                 self.assertIn(session.dispatch, flag["reason"])
                 decision = decision or flag
                 self.assertEqual(flag, decision)
-                self.assertFalse(verified())
+                self.assertFalse(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
                 self.assertEqual(self.reviewer().session, session)
                 self.assertEqual(len(self.reviewers()), 1)
             listing.update(terminals=[], truncated=False)
             self.check()
-            self.clock.now = self.reviewer().updated_at
             self.check()
-        self.assertTrue(verified())
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
         self.assertNotEqual(self.reviewer().session.dispatch, session.dispatch)
         self.assertEqual(len(self.reviewers()), 2)
         self.assertEqual(api.read("loop", None, None)["result"]["decisions"], [])

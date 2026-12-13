@@ -60,12 +60,20 @@ def start_conflict(loop, project, action, info, seats, accounts, now, record, pa
 
 
 def logged_refusal(loop, project, action, work, started):
+    key = (project.repository, action.issue)
     try:
         work()
     except OrcaError as error:
         if error.refused:
             loop.log(f"fleet loop: {project.repository}#{action.issue} start refused: {error}")
+        if allocation := getattr(error, "allocation", None):
+            loop.allocation_flags.setdefault(key, {
+                "repository": project.repository, "issue": action.issue, "tier": action.tier,
+                "condition": "branch-allocation", "at": error.observed_at,
+                "reason": f"Orca allocated {allocation['allocated']} for {allocation['requested']} "
+                          f"(request {allocation['request']})"})
         raise
+    loop.allocation_flags.pop(key, None)
     return started()
 
 

@@ -53,6 +53,7 @@ class Loop:
         self.paused = paused or machine.get("paused", False)
         self.clock = clock
         self.launch_holds = {}
+        self.allocation_flags = {}
         self.progress_window = max(1, int(environ.get("FLEET_PROGRESS_WINDOW_SECONDS", STUCK_SECONDS)))
         self.jobs = jobs or Jobs()
         self.log, self.log_actions = log, log_actions
@@ -235,7 +236,9 @@ class Loop:
             project.repository, ((), ())), evidence=rounds.blocker_states(self, project.repository, states, snapshots))
         prune_launch_holds(self, project.repository, states, tickets, leases)
         round_flags += landing.flags(self, project, pending) + self.custody_flags.get(project.repository, []) + [
-            flag for flag in self.launch_holds.values() if flag["repository"] == project.repository]
+            flag for flag in self.launch_holds.values() if flag["repository"] == project.repository] + [
+            flag for (repository, issue), flag in self.allocation_flags.items()
+            if repository == project.repository and issue in tickets and tickets[issue].open]
         planned = decide(tickets.values(), leases, now, self._waiting, answered,
                          linked=self._linked.get(project.repository, frozenset()))
         held_starts = set()

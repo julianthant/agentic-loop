@@ -7,6 +7,7 @@ from shlex import join
 from time import monotonic, sleep
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
+from fleet.github.checkout import git
 from fleet.orca.advisor import mail_message, service_environment
 from fleet.orca.codex_wrapper import require_codex_wrapper
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
@@ -31,6 +32,16 @@ for chunk in textwrap.wrap(base64.b64encode(zlib.compress(data)).decode(), 48):
     print(nonce + ' ' + chunk)
 print(nonce + ' END', code, hashlib.sha256(data).hexdigest())
 """
+
+
+def allocation_refusal(allocation):
+    error = OrcaError(f"Orca allocated a different branch for {allocation['requested']}: "
+                      f"requested {allocation['requested']}, allocated {allocation['allocated']}, "
+                      f"local ref {allocation['local']}, remote ref {allocation['remote']}, "
+                      f"request {allocation['request']}")
+    error.refused = True
+    error.allocation = allocation
+    return error
 
 
 def retry_id(key):
@@ -73,7 +84,7 @@ class Orca:
         self.ssh_alias = ssh_alias
         self.coordinator = coordinator
 
-    def call(self, *args, timeout=None, service=False):
+    def call(self, *args, timeout=None, service=False, envelope=False):
         argv = [self.command, *args]
         remote = self.environment not in (None, "local")
         remote_account = remote and args[0] == "account"
@@ -125,7 +136,8 @@ class Orca:
                     and reason not in TERMINAL_GONE | {"runtime_timeout", "start_outcome_unknown"}
                 )
             raise failure
-        return data.get("result") or {}
+        result = data.get("result") or {}
+        return (result, data.get("id")) if envelope else result
 
     def terminal_output(self, argv, timeout):
         deadline = monotonic() + timeout
@@ -367,13 +379,15 @@ class Orca:
             if error.code != "selector_not_found":
                 raise
         repo = prepared_checkout(self, repo)
+        request = None
         create = ("worktree", "create", "--repo", f"path:{repo}", "--name", branch, "--branch", branch,
                   "--base-branch", base, "--no-parent", "--setup", "skip")
         try:
-            created = self.call(*create)
+            created, request = self.call(*create, envelope=True)
         except OrcaError as error:
             if error.request is None:
                 raise
+            request = error.request
             try:
                 created = self.call(*create, "--retry-request", error.request)
             except OrcaError as again:
@@ -386,11 +400,24 @@ class Orca:
             if on_receipt:
                 on_receipt(path, actual or branch, worktree.get("head"))
             if actual not in ("", branch):
-                error = OrcaError(f"Orca allocated a different branch for {branch}")
-                error.refused = True
-                raise error
+                raise allocation_refusal({"requested": branch, "allocated": actual,
+                                          **self.branch_refs(repo, branch), "request": request or "none"})
             return path
         return ticket_worktree(self, repo, branch)
+
+    def branch_refs(self, repo, branch):
+        found = {}
+        for name, ref in (("local", f"refs/heads/{branch}"), ("remote", f"refs/remotes/origin/{branch}")):
+            argv = ("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+            try:
+                if self.environment in (None, "local"):
+                    code, output = git(repo, *argv)
+                else:
+                    code, output = self.terminal_output(["git", "-C", repo, *argv], self.timeout)
+            except (OSError, TimeoutError, subprocess.SubprocessError, OrcaError):
+                code, output = None, ""
+            found[name] = "unknown" if code not in (0, 1) else output.strip() if code == 0 else "none"
+        return found
 
     def remove_unlaunched_worktree(self, path):
         self.call("worktree", "rm", "--worktree", f"path:{path}", "--delete-branch")

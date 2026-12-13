@@ -21,8 +21,7 @@ TICKETS_SCHEMA = """CREATE TABLE IF NOT EXISTS tickets (
     host TEXT NOT NULL, dispatch TEXT NOT NULL, terminal TEXT NOT NULL,
     blocked TEXT, notes TEXT,
     fix_rounds INTEGER NOT NULL DEFAULT 0,
-    coder_route TEXT,
-    source TEXT,
+    coder_route TEXT, source TEXT,
     reviewed_sha TEXT, landing_base TEXT, failure TEXT,
     resume_rounds INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (repository, issue)
@@ -375,10 +374,9 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             if not self.match_unleased_round(current):
                 return False
             self.forget_ticket_round(*current.key)
-            self._connection.execute("DELETE FROM owned WHERE issue = ? AND kind = 'pr' AND identity != ?",
-                                     (current.issue, str(number)))
-            session = LeaseSession(current.dispatch, current.terminal, current.host, "", current.coder_route or "", current.tier)
-            self._write_event(current.issue, "coder", session, ("ended", f"PR #{number} merged"))
+            self.forget_other_pulls(current.issue, number)
+            self._write_event(current.issue, "coder", LeaseSession(current.dispatch, current.terminal, current.host, "",
+                              current.coder_route or "", current.tier), ("ended", f"PR #{number} merged"))
             return True
 
     def forget_ticket_round(self, repo, issue):

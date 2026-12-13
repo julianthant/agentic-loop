@@ -200,6 +200,73 @@ class ParkedQuietTest(LoopCase):
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
 
+    def test_a_new_park_drops_a_queued_ruling_wake_from_the_old_park(self):
+        self.ruled_wait({"kind": "stop"})
+        self.clock.now += 2
+        self.ruling("OWNER", self.clock.now, number=1)
+        self.check()
+        self.assertEqual(self.wakes(), [])
+        self.repark_and_expect_only_fresh_wakes(before=0)
+
+    def test_a_new_park_drops_a_sent_ruling_wake_from_the_old_park(self):
+        self.ruled_wait({"kind": "stop"})
+        self.clock.now += 2
+        self.ruling("OWNER", self.clock.now, number=1)
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
+        self.repark_and_expect_only_fresh_wakes(before=1)
+
+    def repark_and_expect_only_fresh_wakes(self, *, before):
+        self.clock.now += 1
+        self.park_step()
+        self.check_repeatedly()
+        self.clock.now += PROMPT_AGE + 1
+        self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(self.clock.now, ())},
+                                  now=self.clock.now)
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * before)
+        self.assertEqual(self.leases()[0].restarts, 0)
+        for count in (1, 2):
+            self.clock.now += 2
+            self.ruling("OWNER", self.clock.now, number=1)
+            self.check_repeatedly()
+            self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * (before + count))
+
+    def test_a_failed_ruling_prompt_retries_after_a_renewal_during_the_send(self):
+        self.failed_ruling_send(lambda: self.renew())
+
+    def test_a_failed_ruling_prompt_retries_after_a_turn_change_during_the_send(self):
+        self.failed_ruling_send(lambda: self.event({"kind": "prompt"}), then=lambda: self.event({"kind": "stop"}))
+
+    def failed_ruling_send(self, during, then=None):
+        self.ruled_wait({"kind": "stop"})
+        self.clock.now += 2
+        self.ruling("OWNER", self.clock.now, number=1)
+        orca = self.orcas["mac"]
+        send, interleaved = orca.send_text, []
+
+        def fail_after(terminal, text):
+            if not interleaved:
+                interleaved.append(during())
+                orca.fail_next("send_text")
+            return send(terminal, text)
+
+        with patch.object(orca, "send_text", side_effect=fail_after):
+            self.check_repeatedly()
+        self.assertEqual(len(interleaved), 1)
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
+        if then:
+            then()
+        self.clock.now += 61
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 2)
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 2)
+
+    def renew(self):
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1")
+
     def test_parking_again_with_the_same_step_ignores_a_ruling_from_before_the_new_park(self):
         self.ruled_wait({"kind": "stop"})
         self.check()

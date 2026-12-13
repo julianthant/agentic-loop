@@ -123,6 +123,23 @@ class ParkedQuietTest(LoopCase):
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
 
+    def test_ruling_during_generation_wakes_the_next_idle_turn_once(self):
+        self.tracking.rows = [row(status="In Progress")]
+        self.tracking.rows[0]["card"]["step"] = {"text": "Waiting on: operator"}
+        self.open_lease(age=60)
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1", event={"kind": "prompt"})
+        self.check()
+        self.clock.now += 2
+        self.ruling("OWNER", self.clock.now, number=1)
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [])
+        self.clock.now += 2
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1", event={"kind": "stop"})
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
+
     def test_failed_prompt_retries_without_restarting(self):
         self.park({"kind": "stop"})
         self.orcas["mac"].fail_next("send_text")

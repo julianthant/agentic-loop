@@ -160,3 +160,21 @@ class MergedSettleTest(LandingCase):
             self.assertFalse([flag for flag in self.check()["decisions"] if flag.get("issue") == 1])
         self.assert_settled()
         self.assert_owned_cleared()
+
+    def test_linked_merge_retains_its_receipt_for_open_issue_cleanup_retry(self):
+        self.approve()
+        self.merged_pull(15, self.reviewed)
+        self.closed()
+        self.tracking.rows[0]["state"] = "open"
+        with open_project(self.project.database) as store:
+            for item in store.owned(1):
+                if item.kind == "pr" and item.identity == "16":
+                    store.forget_owned(item)
+        with patch("fleet.loop.run.closed.clean_owned", return_value=[("keep worktree", True)]):
+            self.check()
+        self.assert_settled()
+        with open_project(self.project.database) as store:
+            self.assertEqual([item.identity for item in store.owned(1) if item.kind == "pr"], ["16"])
+        with patch("fleet.finish.owned.remove_one"):
+            self.check()
+        self.assert_owned_cleared()

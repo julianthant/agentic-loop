@@ -49,6 +49,12 @@ class StartResidueTest(LoopCase):
         self.assertEqual(self.leases(), [])
         self.assertIsNone(self.tracking.rows[0]["card"]["agent"])
 
+    def check_after(self, delay):
+        self.clock.now += delay
+        self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(self.clock.now, ())},
+                                  now=self.clock.now)
+        self.check()
+
     def drift_flags(self):
         return [flag for flag in self.loop.check()["decisions"] if flag.get("kind") == "worktree_drift"]
 
@@ -62,9 +68,8 @@ class StartResidueTest(LoopCase):
             return ensure(**target)
 
         with patch.object(orca, "ensure_worktree", side_effect=drifted) as spy:
-            for _ in range(3):
-                self.clock.now += 1000
-                self.check()
+            for delay in (0, 61, 121):
+                self.check_after(delay)
             self.assertEqual(spy.call_count, 3)
             self.assertEqual((orca.worktrees, self.leases()), ({}, []))
             [flag] = self.drift_flags()
@@ -72,15 +77,13 @@ class StartResidueTest(LoopCase):
             for named in ("feasibility/startup", "/wt/a"):
                 self.assertIn(named, flag["reason"])
             checkout[:] = ["spike/other"]
-            self.clock.now += 1000
-            self.check()
+            self.check_after(241)
             [flag] = self.drift_flags()
             self.assertIn("spike/other", flag["reason"])
             self.assertNotIn("feasibility/startup", flag["reason"])
             self.assertEqual(len(DecisionsStore(self.accounts.path).list_decisions()), 1)
             checkout.clear()
-            self.clock.now += 1000
-            self.check()
+            self.check_after(481)
         self.assertEqual(self.drift_flags(), [])
         self.assertEqual(DecisionsStore(self.accounts.path).list_decisions(), [])
         self.assertIn("task/a", orca.worktrees)

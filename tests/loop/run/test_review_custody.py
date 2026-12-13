@@ -1,5 +1,10 @@
+from unittest.mock import patch
+
 from fleet.github.client import GitHubError
+from fleet.loop.run.custody import LAUNCH_HOLD_SECONDS
+from fleet.orca import OrcaError
 from fleet.store import open_project
+from fleet.tracking.api import Tracking
 
 from .test_review_rounds import ReviewCase
 from .test_rounds import run
@@ -29,6 +34,58 @@ class ReviewCustodyTest(ReviewCase):
             store._connection.execute("UPDATE leases SET updated_at = ?, harness = NULL WHERE role = 'reviewer'",
                                       (self.clock.now - 100_000,))
             store._connection.commit()
+
+    def interrupted_replacement(self, *, confirmed=True):
+        self.green()
+        old = self.reviewer()
+        self.kill(old)
+        orca = self.orcas["mac"]
+
+        def interrupt(**launch):
+            launch["before_start"]()
+            raise OrcaError("connection lost before issue")
+
+        with patch.object(orca, "start_worker", side_effect=interrupt):
+            if confirmed:
+                self.check()
+            else:
+                with patch("fleet.loop.run.reviews.stop_confirmed", return_value=True):
+                    self.check()
+        with open_project(self.project.database) as store:
+            attempt = store.review_attempt(1)
+        self.assertEqual((attempt.phase, attempt.expected, attempt.dispatch), ("starting", old.session.dispatch, None))
+        self.clock.now += LAUNCH_HOLD_SECONDS + 10
+        return old, attempt.request
+
+    def test_interrupted_replacement_reuses_exit_proof_when_the_old_handle_is_stale(self):
+        old, request = self.interrupted_replacement()
+        with patch.object(self.orcas["mac"], "stop_target", side_effect=OrcaError("stale", "terminal_handle_stale")):
+            self.check()
+        new = self.reviewer()
+        self.assertNotEqual(new.session.dispatch, old.session.dispatch)
+        self.assertEqual((new.commit, self.ticket().state), (old.commit, "reviewing"))
+        self.assertEqual([start["request"] for start in self.reviewers()[1:]], [request])
+
+    def test_interrupted_replacement_leaves_a_live_incumbent_alone(self):
+        old, _ = self.interrupted_replacement(confirmed=False)
+        self.orcas["mac"].workers[0]["state"] = "ready"
+        self.check()
+        self.assertEqual(self.reviewer().session, old.session)
+        self.assertEqual(self.stopped(old.session.dispatch), [])
+        self.assertEqual(len(self.reviewers()), 1)
+
+    def test_unknown_incumbent_raises_one_loop_decision_for_the_request(self):
+        old, request = self.interrupted_replacement(confirmed=False)
+        api = Tracking({}, None, accounts_database=self.accounts.path)
+        with patch.object(self.orcas["mac"], "worker_state", side_effect=OrcaError("unavailable")):
+            for _ in range(3):
+                self.clock.now += 61
+                self.check()
+        [flag] = api.read("loop", None, None)["result"]["decisions"]
+        self.assertEqual(flag["issue"], old.issue)
+        self.assertIn(request, flag["reason"])
+        self.assertEqual(self.reviewer().session, old.session)
+        self.assertEqual(len(self.reviewers()), 1)
 
     def hold(self, question=None):
         self.tracking.rows[0]["card"]["stage"] = {"name": "Needs you"}

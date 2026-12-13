@@ -44,7 +44,7 @@ def tree_of(worktree, commit):
 
 MAP_HEADING = re.compile(r"#+\s*ruling map\s*", re.IGNORECASE)
 MAP_ENTRY = re.compile(r"\s*[-*]?\s*(Acceptance|Ruling)\s+(\d+)\s*:(.*)", re.IGNORECASE)
-ITEM = re.compile(r"\s*[-*]\s+(?:\[[ xX]\]\s*)?(\S.*)")
+ITEM = re.compile(r"\s*(?:[-*+]|[0-9]{1,9}[.)])\s+(?:\[[ xX]\]\s*)?(\S.*)")
 LINK = re.compile(r"https?://\S+")
 HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
 

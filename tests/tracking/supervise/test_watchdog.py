@@ -1,7 +1,7 @@
+import socket
 from tempfile import TemporaryFile
 from threading import Event, Thread
-from time import sleep
-from unittest import TestCase
+from unittest import TestCase, mock
 
 from fleet.tracking.api import make_server
 from fleet.tracking.supervise.code import CodeTracking
@@ -19,6 +19,30 @@ class SlowTracking(CodeTracking):
         return super().status(**kwargs)
 
 
+class RawServer:
+    def __init__(self, case, reply):
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        self.reply, self.connections = reply, 0
+        case.addCleanup(self.listener.close)
+        Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            self.connections += 1
+            with client:
+                client.settimeout(1)
+                try:
+                    client.recv(65536)
+                    client.sendall(self.reply)
+                except OSError:
+                    pass
+
+
 class WatchdogTest(TestCase):
     def serve(self, tracking):
         server = make_server(("127.0.0.1", 0), tracking, token="secret")
@@ -26,14 +50,14 @@ class WatchdogTest(TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.addCleanup(tracking.released.set)
-        return f"http://127.0.0.1:{server.server_port}/api/status"
+        return server.server_port
 
-    def watch(self, url, *, bound, run_for):
+    def watch(self, port, *, bound, run_for):
         log = TemporaryFile("w+")
         self.addCleanup(log.close)
         exits = []
         stop = Event()
-        watchdog = Watchdog(status_probe(url, "secret", bound), interval=0.02, misses=2, log=log,
+        watchdog = Watchdog(status_probe("127.0.0.1", port, "secret", bound), interval=0.02, misses=2, log=log,
                             exit=lambda code: (exits.append(code), stop.set()), backstop=None)
         worker = Thread(target=watchdog.run, args=(stop,), daemon=True)
         worker.start()
@@ -44,30 +68,61 @@ class WatchdogTest(TestCase):
         log.seek(0)
         return exits, log.read()
 
-    def test_a_hung_status_handler_dumps_stacks_and_exits(self):
-        url = self.serve(SlowTracking(None))
-        exits, log = self.watch(url, bound=0.2, run_for=10)
+    def assert_dumped_and_exited(self, exits, log):
         self.assertEqual(exits, [1])
         self.assertIn("did not answer", log)
         self.assertIn("tracking is hung", log)
         self.assertIn("Thread 0x", log)
+
+    def test_a_hung_status_handler_dumps_stacks_and_exits(self):
+        port = self.serve(SlowTracking(None))
+        exits, log = self.watch(port, bound=0.2, run_for=10)
+        self.assert_dumped_and_exited(exits, log)
         self.assertIn("in status", log)
 
     def test_slow_answers_under_the_bound_do_not_trigger_the_watchdog(self):
-        url = self.serve(SlowTracking(0.1))
-        exits, log = self.watch(url, bound=1, run_for=1.5)
+        port = self.serve(SlowTracking(0.1))
+        exits, log = self.watch(port, bound=1, run_for=1.5)
         self.assertEqual(exits, [])
         self.assertEqual(log, "")
 
     def test_an_error_status_is_an_answer(self):
-        tracking = SlowTracking(0)
-        url = self.serve(tracking)
-        self.assertTrue(status_probe(url, "wrong", 1)())
-        self.assertTrue(status_probe(url, "secret", 1)())
+        port = self.serve(SlowTracking(0))
+        self.assertTrue(status_probe("127.0.0.1", port, "wrong", 1)())
+        self.assertTrue(status_probe("127.0.0.1", port, "secret", 1)())
 
     def test_a_refused_connection_is_a_miss(self):
-        server = make_server(("127.0.0.1", 0), SlowTracking(0))
-        port = server.server_port
-        server.server_close()
-        sleep(0.01)
-        self.assertFalse(status_probe(f"http://127.0.0.1:{port}/api/status", None, 0.5)())
+        listener = socket.create_server(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        listener.close()
+        self.assertFalse(status_probe("127.0.0.1", port, None, 0.5)())
+
+    def test_a_configured_proxy_neither_sees_the_token_nor_masks_a_hang(self):
+        proxy = RawServer(self, b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        address = f"http://127.0.0.1:{proxy.port}"
+        port = self.serve(SlowTracking(None))
+        with mock.patch.dict("os.environ", {"HTTP_PROXY": address, "http_proxy": address, "ALL_PROXY": address,
+                                            "NO_PROXY": "", "no_proxy": ""}):
+            exits, log = self.watch(port, bound=0.2, run_for=10)
+        self.assert_dumped_and_exited(exits, log)
+        self.assertEqual(proxy.connections, 0)
+
+    def test_a_truncated_answer_is_a_miss_and_the_watchdog_still_exits(self):
+        truncated = RawServer(self, b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort")
+        self.assertFalse(status_probe("127.0.0.1", truncated.port, "secret", 1)())
+        exits, log = self.watch(truncated.port, bound=1, run_for=10)
+        self.assert_dumped_and_exited(exits, log)
+        self.assertGreaterEqual(truncated.connections, 3)
+
+    def test_a_probe_that_raises_counts_as_a_miss(self):
+        log = TemporaryFile("w+")
+        self.addCleanup(log.close)
+        exits = []
+        stop = Event()
+
+        def probe():
+            raise RuntimeError("unexpected")
+
+        Watchdog(probe, interval=0.01, misses=2, log=log, exit=exits.append, backstop=None).run(stop)
+        log.seek(0)
+        self.assert_dumped_and_exited(exits, log.read())

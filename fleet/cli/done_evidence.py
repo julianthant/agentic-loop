@@ -106,7 +106,9 @@ def mapped(worktree, target, sha):
 
 def usable_link(link):
     try:
-        host = urlsplit(link).hostname
+        parsed = urlsplit(link)
+        host = parsed.hostname
+        _ = parsed.port  # urlsplit validates the port only on access.
     except ValueError:
         return False
     return bool(host and HOST.fullmatch(host))

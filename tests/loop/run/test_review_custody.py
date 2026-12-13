@@ -54,7 +54,10 @@ class ReviewCustodyTest(ReviewCase):
         with open_project(self.project.database) as store:
             attempt = store.review_attempt(1)
         self.assertEqual((attempt.phase, attempt.expected, attempt.dispatch), ("starting", old.session.dispatch, None))
-        self.clock.now += LAUNCH_HOLD_SECONDS + 10
+        self.clock.now += 61
+        self.assertEqual(self.check()["decisions"], [])
+        self.assertEqual(self.reviewer().session, old.session)
+        self.clock.now += LAUNCH_HOLD_SECONDS
         return old, attempt.request
 
     def test_interrupted_replacement_reuses_exit_proof_when_the_old_handle_is_stale(self):
@@ -86,6 +89,10 @@ class ReviewCustodyTest(ReviewCase):
         self.assertIn(request, flag["reason"])
         self.assertEqual(self.reviewer().session, old.session)
         self.assertEqual(len(self.reviewers()), 1)
+        self.clock.now += 61
+        self.check()
+        self.assertNotEqual(self.reviewer().session, old.session)
+        self.assertEqual(self.check()["decisions"], [])
 
     def hold(self, question=None):
         self.tracking.rows[0]["card"]["stage"] = {"name": "Needs you"}

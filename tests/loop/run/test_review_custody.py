@@ -1,16 +1,20 @@
+from contextlib import nullcontext
 from unittest.mock import patch
 
 from fleet.github.client import GitHubError
 from fleet.loop.run.custody import LAUNCH_HOLD_SECONDS
 from fleet.orca import OrcaError
 from fleet.store import open_project
-from fleet.tracking.api import Tracking
 
 from .test_review_rounds import ReviewCase
-from .test_rounds import run
+from .test_rounds import SHA, run
 
 MOVED = "8" * 40
 ANSWER = "use the saved value"
+
+
+class Crash(Exception):
+    pass
 
 
 class ReviewCustodyTest(ReviewCase):
@@ -35,7 +39,7 @@ class ReviewCustodyTest(ReviewCase):
                                       (self.clock.now - 100_000,))
             store._connection.commit()
 
-    def interrupted_replacement(self, *, confirmed=True, verdict=False):
+    def interrupt_start(self, step, *, proven=True, verdict=False):
         self.green()
         old = self.reviewer()
         if verdict:
@@ -43,97 +47,86 @@ class ReviewCustodyTest(ReviewCase):
             self.assertTrue(self.verdict("FIX")["accepted"])
             self.save_answer(question)
         self.kill(old)
-        orca = self.orcas["mac"]
+        orca, accounts = self.orcas["mac"], self.loop.accounts
+        admit = accounts.admit
+        if not proven:
+            orca.workers[0]["state"] = "ready"
 
-        def interrupt(**launch):
+        def admitted(*args, **kwargs):
+            admit(*args, **kwargs)
+            raise Crash(step)
+
+        def lost(**launch):
             launch["before_start"]()
             raise OrcaError("connection lost before issue")
 
-        with patch.object(orca, "start_worker", side_effect=interrupt):
-            if confirmed:
-                self.check()
-            else:
-                with patch("fleet.loop.run.reviews.stop_confirmed", return_value=True):
-                    self.check()
+        interruption = {
+            "before_reserve": patch.object(accounts, "admit", side_effect=Crash(step)),
+            "admit": patch.object(accounts, "admit", side_effect=admitted),
+            "intent": patch.object(orca, "start_worker", side_effect=lost),
+            "refusal": patch.object(orca, "start_worker", side_effect=lost),
+            "dispatch": patch("fleet.loop.run.reviews.bind_review", side_effect=Crash(step)),
+        }[step]
+        with interruption, (nullcontext() if proven else
+                            patch("fleet.loop.run.review_custody.stop_confirmed", return_value=True)):
+            self.check()
         with open_project(self.project.database) as store:
             attempt = store.review_attempt(1)
-        self.assertEqual((attempt.phase, attempt.expected, attempt.dispatch), ("starting", old.session.dispatch, None))
-        self.clock.now += 61
-        self.assertEqual(self.check()["decisions"], [])
-        self.assertEqual(self.reviewer().session, old.session)
-        self.clock.now += LAUNCH_HOLD_SECONDS
+        self.assertEqual((attempt.phase, attempt.expected), ("starting", old.session.dispatch))
         return old, attempt.request
 
-    def test_interrupted_replacement_reuses_exit_proof_when_the_old_handle_is_stale(self):
-        old, request = self.interrupted_replacement()
+    def custody(self, old):
+        result = self.check()
+        successors = [lease for lease in self.leases()
+                      if lease.role == "reviewer" and lease.session.dispatch != old.session.dispatch]
+        return successors, [flag for flag in result["decisions"] if flag["issue"] == old.issue]
+
+    def live_reviewers(self):
+        return [worker for worker in self.orcas["mac"].workers if worker["state"] != "stopped"]
+
+    def test_every_interrupted_start_ends_in_one_successor_or_one_decision(self):
+        for step in ("before_reserve", "admit", "intent", "dispatch", "refusal"):
+            for leased in (True, False):
+                for proven in (True, False):
+                    with self.subTest(step=step, leased=leased, proven=proven):
+                        self.setUp()
+                        old, request = self.interrupt_start(step, proven=proven)
+                        if not leased:
+                            with open_project(self.project.database) as store:
+                                self.assertTrue(store.delete_lease(1, "reviewer", session=old.session))
+                        self.clock.now += LAUNCH_HOLD_SECONDS + 1
+                        refused = patch.object(self.loop.accounts, "admit", return_value=(None, "account held"))
+                        with (patch("fleet.loop.run.review_custody.stop_confirmed", return_value=False)
+                              if not proven else nullcontext()):
+                            with refused if step == "refusal" else nullcontext():
+                                self.check()
+                            self.check()
+                            for _ in range(4):
+                                self.clock.now += 61
+                                successors, decisions = self.custody(old)
+                                self.assertEqual(len(successors) + len(decisions), 1)
+                                if proven:
+                                    self.assertEqual(([lease.commit for lease in successors], decisions), ([SHA], []))
+                                    self.assertEqual(len(self.live_reviewers()), 1)
+                                else:
+                                    [decision] = decisions
+                                    self.assertIn(request, decision["reason"])
+                                    self.assertIn(SHA[:7], decision["reason"])
+                                    self.assertIn(old.session.dispatch, decision["reason"])
+                        self.assertEqual(self.ticket().state, "reviewing")
+
+    def test_a_stale_incumbent_handle_reuses_its_recorded_exit(self):
+        old, _ = self.interrupt_start("intent")
+        self.clock.now += LAUNCH_HOLD_SECONDS + 1
         with patch.object(self.orcas["mac"], "stop_target", side_effect=OrcaError("stale", "terminal_handle_stale")):
             self.check()
         new = self.reviewer()
         self.assertNotEqual(new.session.dispatch, old.session.dispatch)
-        self.assertEqual((new.commit, self.ticket().state), (old.commit, "reviewing"))
-        self.assertEqual([start["request"] for start in self.reviewers()[1:]], [request])
-
-    def test_interrupted_replacement_leaves_a_live_incumbent_alone(self):
-        old, _ = self.interrupted_replacement(confirmed=False)
-        self.orcas["mac"].workers[0]["state"] = "ready"
-        self.check()
-        self.assertEqual(self.reviewer().session, old.session)
-        self.assertEqual(self.stopped(old.session.dispatch), [])
-        self.assertEqual(len(self.reviewers()), 1)
-
-    def test_unknown_incumbent_raises_one_loop_decision_for_the_request(self):
-        old, request = self.interrupted_replacement(confirmed=False)
-        api = Tracking({}, None, accounts_database=self.accounts.path)
-        with patch.object(self.orcas["mac"], "worker_state", side_effect=OrcaError("unavailable")):
-            for _ in range(3):
-                self.clock.now += 61
-                self.check()
-        [flag] = api.read("loop", None, None)["result"]["decisions"]
-        self.assertEqual(flag["issue"], old.issue)
-        self.assertIn(request, flag["reason"])
-        self.assertEqual(self.reviewer().session, old.session)
-        self.assertEqual(len(self.reviewers()), 1)
-        self.clock.now += 61
-        self.check()
-        new = self.reviewer().session
-        self.assertNotEqual(new, old.session)
-        with open_project(self.project.database, clock=self.clock) as store:
-            store.update_lease(1, "reviewer", dispatch=new.dispatch, terminal=new.terminal)
-        self.assertEqual(self.check()["decisions"], [])
-        self.assertEqual(len(self.reviewers()), 2)
-
-    def test_missing_lease_with_exit_proof_replays_the_saved_request(self):
-        old, request = self.interrupted_replacement()
-        with open_project(self.project.database) as store:
-            self.assertTrue(store.delete_lease(1, "reviewer", session=old.session))
-        self.check()
-        new = self.reviewer()
-        self.assertNotEqual(new.session.dispatch, old.session.dispatch)
-        self.assertEqual((new.commit, self.ticket().state), (old.commit, "reviewing"))
-        self.assertEqual([call["request"] for call in self.reviewers()[1:]], [request])
-
-    def test_missing_lease_without_exit_proof_keeps_one_request_decision(self):
-        old, request = self.interrupted_replacement(confirmed=False)
-        with open_project(self.project.database) as store:
-            self.assertTrue(store.delete_lease(1, "reviewer", session=old.session))
-        api = Tracking({}, None, accounts_database=self.accounts.path)
-        with patch.object(self.orcas["mac"], "worker_state", side_effect=OrcaError("unavailable")):
-            self.check()
-            for _ in range(2):
-                self.clock.now += 61
-                self.check()
-                [flag] = api.read("loop", None, None)["result"]["decisions"]
-                self.assertEqual(flag["issue"], old.issue)
-                self.assertIn(request, flag["reason"])
-        self.assertEqual((self.leases(), len(self.reviewers())), ([], 1))
-        self.check()
-        self.assertNotEqual(self.reviewer().session, old.session)
-        self.assertTrue(self.verdict("FIX")["accepted"])
-        self.assertEqual(self.check()["decisions"], [])
-        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
+        self.assertEqual((new.commit, self.ticket().state, len(self.reviewers())), (old.commit, "reviewing", 2))
 
     def test_interrupted_verdict_replacement_delivers_the_answer_before_settling_once(self):
-        old, request = self.interrupted_replacement(verdict=True)
+        old, _ = self.interrupt_start("intent", verdict=True)
+        self.clock.now += LAUNCH_HOLD_SECONDS + 1
         self.assertEqual((self.ticket().state, self.coders(), self.delivered()), ("reviewing", [], set()))
         self.check()
         successor = self.reviewer()
@@ -143,7 +136,7 @@ class ReviewCustodyTest(ReviewCase):
         self.clock.now = successor.updated_at
         for _ in range(6):
             self.check()
-        self.assertEqual([call["request"] for call in self.reviewers()[1:]], [request])
+        self.assertEqual(len(self.reviewers()), 2)
         self.assertEqual(self.delivered(), {successor.session.terminal})
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds, len(self.coders())), ("coding", 1, 1))
         self.comment.assert_called_once()

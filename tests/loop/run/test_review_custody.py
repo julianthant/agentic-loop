@@ -103,11 +103,6 @@ class ReviewCustodyTest(ReviewCase):
                                 self.assertTrue(store.delete_lease(1, "reviewer", session=old.session))
                         workers = self.orcas["mac"].workers
                         before = [worker["dispatchId"] for worker in workers]
-                        if step == "dispatch" and proven:
-                            _, dispatched = workers
-                            dispatched["state"] = "stopped"
-                            self.loop.accounts.reservations(seats.record_exit, dispatched["dispatchId"], self.clock(),
-                                                            host="mac", terminal=dispatched["terminal"])
                         self.wait_out(LAUNCH_HOLD_SECONDS + 1)
                         refused = patch.object(self.loop.accounts, "admit", return_value=(None, "account held"))
                         unprovable = ExitStack()
@@ -116,11 +111,20 @@ class ReviewCustodyTest(ReviewCase):
                                 unprovable.enter_context(patch(f"fleet.loop.run.{module}.stop_confirmed",
                                                                return_value=False))
                         with unprovable:
-                            with refused if step == "refusal" else nullcontext() as admission:
+                            first = refused if step == "refusal" else nullcontext()
+                            if step == "dispatch" and proven:
+                                first = patch("fleet.loop.run.custody.stop_confirmed", return_value=False)
+                            with first as admission:
                                 self.check()
                                 if step == "refusal" and proven:
                                     admission.assert_called()
                                     self.assertEqual([w["dispatchId"] for w in workers], before)
+                            if step == "dispatch" and proven:
+                                self.assertEqual([w["dispatchId"] for w in workers], before)
+                                _, dispatched = workers
+                                dispatched["state"] = "stopped"
+                                self.loop.accounts.reservations(seats.record_exit, dispatched["dispatchId"], self.clock(),
+                                                                host="mac", terminal=dispatched["terminal"])
                             self.wait_out(121)
                             self.check()
                             settled = None

@@ -39,7 +39,7 @@ def write_field(tracking, repo, number, field, value, *, question=None, owner=No
         resumed = {}
         return tracking.write_card(repo, number, field, value,
                                    before=lambda card: resumed.update(_resumable(store, number, owner, card)),
-                                   after=lambda: _resume(store, number, field, resumed.get("op"), owner))
+                                   after=lambda: _landed(store, number, field, value, resumed.get("op"), owner))
     if release is not None:
         try:
             return tracking.write_card(repo, number, field, value,
@@ -96,6 +96,13 @@ def _resumable(store, number, owner, card):
     if state == "held":
         raise APIError(409, f"The card's {HOLD_STATE} waits on question {hold['question']}, still open or not this session's")
     return {"op": hold["op"]}
+
+
+def _landed(store, number, field, value, op, owner):
+    _resume(store, number, field, op, owner)
+    if field == "step" and value is not None:
+        with store() as current:
+            current.note_step(number, owner["role"], owner["dispatch"], owner["terminal"], value)
 
 
 def _resume(store, number, field, op, owner):

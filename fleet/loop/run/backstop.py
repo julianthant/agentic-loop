@@ -1,5 +1,6 @@
 from functools import partial
 from hashlib import sha256
+from math import floor
 
 from fleet.loop.run.custody import stop_confirmed
 from fleet.github.client import GitHub
@@ -146,18 +147,34 @@ def _wait_state(previous, issue, round_state, lease, now):
     owner = list(lease.session.worker_identity)
     if saved and (saved["reason"], saved["owner"]) == (reason, owner):
         return saved
+    blocked = round_state and round_state.blocked and reason == _reason(round_state.blocked)
+    if PERSON_STEP.match(reason):
+        return {"reason": reason, "owner": owner, "observed_at": now,
+                "since": round_state.updated_at if blocked else _park_start(reason, lease, saved),
+                "ruled": list(saved.get("ruled", [])) if saved else []}
     turn = (lease.harness or {}).get("turn") or {}
-    since = previous.get("unparked_at") or turn.get("at", now)
-    if round_state and round_state.blocked and reason == round_state.blocked.replace("`", " ").strip():
-        since = max(since, round_state.updated_at) if PERSON_STEP.match(reason) else round_state.updated_at
+    since = round_state.updated_at if blocked else turn["at"] if turn.get("phase") == "idle" else now
     return {"reason": reason, "owner": owner, "since": since, "observed_at": now, "notified": False}
 
 
+def _reason(text):
+    return (text or "").replace("`", " ").strip()
+
+
+def _park_start(reason, lease, saved):
+    step = (lease.harness or {}).get("step") or {}
+    if _reason(step.get("text")) == reason:
+        return step["at"]
+    if saved and saved["reason"] == reason:
+        return saved["since"]
+    return lease.tier_started_at or lease.started_at
+
+
 def _pending_rulings(wait, comments):
-    ruled = wait.get("ruled", [])
-    return sorted((at, key) for row in comments if row["body"].startswith("Ruling:")
-                  and (at := timestamp(row.get("created_at"))) > wait["since"]
-                  and (key := row.get("id") or row.get("created_at")) not in ruled)
+    start, ruled = floor(wait["since"]), wait.get("ruled", [])
+    return sorted((timestamp(row.get("created_at")), row["id"]) for row in comments
+                  if row["body"].startswith("Ruling:") and row.get("id") is not None and row["id"] not in ruled
+                  and timestamp(row.get("created_at")) >= start)
 
 
 def _ruling_pending(wait, comments):
@@ -265,8 +282,6 @@ def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, 
                 if wait:
                     state.update(wait=wait, progress_prompt_due=False)
                     state["flags"].pop("no-commit", None)
-                else:
-                    state["unparked_at"] = now
                 if state != previous:
                     store.save_backstop(lease, state)
             if not (orca := orcas.get(lease.session.host)):

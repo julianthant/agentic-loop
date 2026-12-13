@@ -83,7 +83,7 @@ class ParkedQuietTest(ParkedCase):
         self.park({"kind": "stop"})
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
-        self.clock.now = self.leases()[0].prompted_at + PROMPT_AGE - 1
+        self.clock.now = self.leases()[0].wake["sent_at"] + PROMPT_AGE - 1
         self.check()
         self.assertEqual(self.leases()[0].restarts, 0)
         self.clock.now += 2
@@ -126,13 +126,17 @@ class ParkedQuietTest(ParkedCase):
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 3)
 
-    def test_a_new_turn_clears_every_waiting_answer_prompt(self):
+    def test_a_new_turn_defers_every_waiting_answer_prompt_until_idle(self):
         self.park_with_two_answers()
         with open_project(self.project.database, clock=self.clock) as store:
-            for kind in ("prompt", "stop"):
-                store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1", event={"kind": kind})
+            store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1", event={"kind": "prompt"})
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [])
+
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1", event={"kind": "stop"})
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 2)
 
     def park_with_two_answers(self):
         self.park({"kind": "stop"})
@@ -144,11 +148,11 @@ class ParkedQuietTest(ParkedCase):
         self.park({"kind": "stop"})
         self.orcas["mac"].fail_next("send_text")
         self.check()
-        self.assertIsNone(self.leases()[0].prompted_at)
+        self.assertIsNone(self.leases()[0].wake["sent_at"])
         self.clock.now += 61
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 2)
-        self.assertIsNotNone(self.leases()[0].prompted_at)
+        self.assertIsNotNone(self.leases()[0].wake["sent_at"])
 
     def test_answer_during_generation_leaves_the_coder_alone(self):
         self.park({"kind": "prompt"})

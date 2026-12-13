@@ -56,8 +56,10 @@ class QuestionStoreTest(unittest.TestCase):
         for question in ("msg_1", "msg_2"):
             self.assertIsNotNone(self.store.take_late(question))
             self.assertTrue(self.store.settle_late(question, "next"))
-        self.assertIsNotNone(self.store.claim_answer_prompt(self.lease()))
-        self.assertIsNotNone(self.store.claim_answer_prompt(self.lease()))
+        for question in ("msg_1", "msg_2"):
+            token = self.store.claim_answer_prompt(self.lease())
+            self.assertIsNotNone(token)
+            self.store.finish_answer_prompt(token, sent=True)
         self.assertIsNone(self.store.claim_answer_prompt(self.lease()))
         self.assertFalse(self.store.settle_late("msg_1", "next"))
         self.assertIsNone(self.store.claim_answer_prompt(self.lease()))

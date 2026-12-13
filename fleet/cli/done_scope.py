@@ -6,6 +6,20 @@ from fleet.github.checkout import git
 from fleet.github.tickets import owned_pathspecs
 
 
+def net_change_problem(project, worktree, sha):
+    base = load_project(Path(project))["base_branch"]
+    fetch_base(worktree, base)
+    if not changed(worktree, base, sha, []):
+        return f"{sha} has no change against origin/{base}: push the ticket's work before handing it back"
+    return None
+
+
+def fetch_base(worktree, base):
+    code, output = git(worktree, "fetch", "--quiet", "origin", base)
+    if code:
+        raise OSError(f"could not fetch origin/{base}: {output}")
+
+
 def scope_problem(project, ticket, worktree, args, issue):
     owned = owned_pathspecs(issue.get("body"))
     config = load_project(Path(project))
@@ -17,9 +31,7 @@ def scope_problem(project, ticket, worktree, args, issue):
         if not listed:
             return None
     base = config["base_branch"]
-    code, output = git(worktree, "fetch", "--quiet", "origin", base)
-    if code:
-        raise OSError(f"could not fetch origin/{base}: {output}")
+    fetch_base(worktree, base)
     body = ticket / "pr-body.md"
     named = body.read_text(encoding="utf-8") if body.is_file() else ""
     problems = []

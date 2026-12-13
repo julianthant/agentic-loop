@@ -1,8 +1,9 @@
 from unittest.mock import patch
 
 from fleet.cli.release import release_ticket
-from fleet.cli.start import Controls
-from fleet.store import LeaseSession, open_project
+from fleet.cli.start import Controls, Refused
+from fleet.orca import OrcaError
+from fleet.store import LeaseSession, open_project, seats
 
 from .support import REPO, ROUTE
 from .test_review_rounds import FINDING
@@ -40,6 +41,28 @@ class ReleasedVerdictTest(VerdictCase):
             self.assertIsNone(store.ticket_round(REPO, 1))
         self.assertEqual((record["rule"], record["finished"]), ("adopt", True))
         return record
+
+    def test_release_retries_a_stale_reviewer_until_its_dispatch_is_absent(self):
+        self.green()
+        session = self.reviewer().session
+        orca = self.orcas["mac"]
+        identity = (session.dispatch, session.host, session.terminal)
+        listing = {"hostScope": {"hostIds": ["local"]}, "terminals": [
+            {"handle": "moved", "dispatchId": session.dispatch}]}
+        stale = OrcaError("stale", "terminal_handle_stale")
+        with (patch.object(orca, "stop_worker", side_effect=stale),
+              patch.object(orca, "show_terminal", side_effect=stale),
+              patch.object(orca, "call", return_value=listing) as call):
+            with self.assertRaises(Refused):
+                self.release()
+            self.assertEqual(self.reviewer().session, session)
+            self.assertFalse(self.accounts.reservations(seats.verified_exit, *identity))
+            listing["terminals"] = []
+            self.release()
+            self.release()
+        call.assert_called_with("terminal", "list", "--worktree", f"path:{self.worktree}", "--limit", "1000")
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, *identity))
+        self.assertEqual(self.leases(), [])
 
     def handoff(self, sha):
         session = LeaseSession("ctx_released", "term_released", "mac", "acct-mac", ROUTE, "normal")

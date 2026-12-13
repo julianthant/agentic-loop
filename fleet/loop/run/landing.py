@@ -11,11 +11,12 @@ from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
 from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receipt, settle_merged
 from fleet.loop.run.closed import clean_settled
-from fleet.loop.run.custody import stop_confirmed
+from fleet.loop.run.custody import exited, stop_confirmed
 from fleet.loop.run.gates import (GATE_PENDING, gate_held, gate_pending, gate_record, gate_round_notes, handed_back_at,
                                   update_gate)
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.settlement import fresh_head
+from fleet.orca.failure import TERMINAL_GONE, OrcaError
 from fleet.orca.prune import checkout_path
 from fleet.store import open_project
 from fleet.store.tickets import moved
@@ -99,6 +100,14 @@ def advance(loop, project, state):
     landing_tracking.retry_tracking(lambda: advance_landing(loop, project, state), state, NO_BASE)
 
 
+def gone_coder(orca, dispatch, terminal) -> bool | None:
+    try:
+        orca.show_terminal(terminal, timeout=10)
+    except OrcaError as error:
+        return error.code in TERMINAL_GONE and exited(orca, dispatch, terminal, terminal_gone=True)
+    return None
+
+
 def advance_landing(loop, project, state):
     repo, issue = state.key
     with advisor_lock(repo, issue), open_project(project.database) as store:
@@ -112,9 +121,11 @@ def advance_landing(loop, project, state):
             return
         if info.branch != state.branch:
             raise LandingWait("the ticket branch no longer matches the reviewed round")
+        if host_unavailable(loop, project, state, loop._down()):
+            raise LandingWait("the landing worktree host is unavailable")
         orca = loop.orcas[state.host]
         if not parking.owns_round(store, state) and not stop_confirmed(
-                orca, loop.accounts, state.dispatch, state.terminal, host=state.host, handoff=(project.database, state)):
+                orca, loop.accounts, state.dispatch, state.terminal, host=state.host, handoff=(project.database, state), gone_coder=gone_coder):
             raise LandingWait("waiting for the outgoing worker to stop before landing")
         observed = fresh_head(repo, state.branch)
         if observed is None:

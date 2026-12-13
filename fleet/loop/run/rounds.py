@@ -23,6 +23,7 @@ ROUND_LIMIT = 3
 FIX_LIMIT = 3
 IDLE_ROUND_SECONDS = 15 * 60
 METADATA_CHECK = "PR metadata"
+BASE_WAIT = "Waiting on: base"
 RESUME = "resume_blocked"
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry", RESUME})
 
@@ -99,6 +100,9 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
         if state.state == "push" and not reason and ticket.open_blockers:
             reason = "landing waits for " + ", ".join(f"#{number}" for number in ticket.open_blockers)
             condition = "landing-round"
+        if base_wait(state):
+            pending.append(state)
+            continue
         if state.state == "ci_pending" or state.state in landing.LANDING_STATES and (not reason or gate_hold):
             if state.state == "ci_pending" or not ticket.open_blockers:
                 pending.append(state)
@@ -152,7 +156,9 @@ def watch_pending(loop, project, pending):
     down = loop._down()
     for state in pending:
         key = (state.repository, "round " + state.state, state.issue)
-        if state.state in ("ci_failed", "landing_retry"):
+        if base_wait(state):
+            work = resume_base_wait
+        elif state.state in ("ci_failed", "landing_retry"):
             work = parking.pending_round(state)
         elif state.state == "fix":
             work = reset_fix_rounds
@@ -177,6 +183,46 @@ def reset_ci_rounds(loop, project, state):
             notes = failed_jobs(loop.tracking, repo, state.head_sha, run)
     with open_project(project.database) as store:
         store.reset_round_ci_count(state, notes=notes)
+
+
+def base_wait(state):
+    return state.state == "landing_retry" and bool(state.blocked) and state.blocked.startswith(BASE_WAIT)
+
+
+def base_wait_reason(base, checks):
+    return f"{BASE_WAIT} {base} also fails {', '.join(checks)}. The round resumes when the base runs them green."
+
+
+def check_conclusions(tracking, repo, branch, sha):
+    runs = sorted((run for run in tracking.commit_runs(repo, sha).values()
+                   if run.get("head_sha") == sha and run.get("head_branch") == branch
+                   and run.get("event") != "pull_request"),
+                  key=lambda run: (timestamp(run.get("created_at")), run.get("run_number") or 0, run.get("run_attempt") or 0))
+    found = {}
+    for run in runs:
+        for job in tracking.jobs(repo, run["id"]):
+            if job.get("status") == "completed":
+                found[job["name"]] = job.get("conclusion")
+    return found
+
+
+def red_on_base(tracking, repo, branch, base, checks):
+    if not base or not checks:
+        return False
+    found = check_conclusions(tracking, repo, branch, base)
+    return all(found.get(name) in RED for name in checks)
+
+
+def resume_base_wait(loop, project, state):
+    checks = (json.loads(state.failure or "{}").get("base_red") or {}).get("checks")
+    if not checks:
+        return
+    base = landing.base_head(project)
+    found = check_conclusions(loop.tracking, state.repository, project.base_branch, base)
+    if all(found.get(name) == "success" for name in checks):
+        with open_project(project.database) as store:
+            if store.match_unleased_round(state):
+                store.hold_round(state, None, replace=state.blocked)
 
 
 def reset_fix_rounds(loop, project, state):

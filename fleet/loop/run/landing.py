@@ -271,10 +271,10 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         else:
             notes = rounds.failed_jobs(loop.tracking, repo, state.head_sha, sample)
             if sample == latest_landing_run(loop.tracking, state, workflow):
-                failure = rounds.failure_record(state, project.base_branch, [number],
-                                                run=[sample["id"], sample.get("run_attempt")])
-                store.settle_landing(state, "landing_retry", failure=failure,
-                                     notes=f"Landing CI failed on {state.head_sha}.\n{notes}")
+                failed = sorted({job["name"] for job in jobs if job.get("conclusion") in RED})
+                retry_landing(loop, project, store, state, [number], failed,
+                              f"Landing CI failed on {state.head_sha}.\n{notes}",
+                              run=[sample["id"], sample.get("run_attempt")])
             return
     elif conclusion != "success":
         pulls.draft(pull)
@@ -292,7 +292,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
     if any(row["name"] != rounds.METADATA_CHECK for row in red):
         pulls.draft(current)
         admitted = rounds.admitted_failure(state)
-        retry_required_checks(store, state, project.base_branch, number,
+        retry_required_checks(loop, project, store, state, number,
                               [row for row in red if not rounds.stale_check(admitted, row)])
         return
     gate_wait = bool(state.blocked and state.blocked.startswith(GATE_PENDING))
@@ -358,12 +358,21 @@ def metadata_pending(loop, store, state, pulls, pull, runs, checks, sample, meta
     return True
 
 
-def retry_required_checks(store, state, base, number, failed):
+def retry_required_checks(loop, project, store, state, number, failed):
     notes = "\n".join((f"Required checks failed on {state.head_sha}.",
                        *(f"{row['name']} {row.get('link') or ''}".rstrip() for row in failed)))
     evidence = [[row["name"], row["bucket"] == "fail", row.get("completedAt")] for row in failed]
-    failure = rounds.failure_record(state, base, [number], checks=evidence)
-    store.settle_landing(state, "landing_retry", notes=notes, failure=failure)
+    retry_landing(loop, project, store, state, [number], sorted({row["name"] for row in failed}), notes,
+                  checks=evidence)
+
+
+def retry_landing(loop, project, store, state, pulls, failed, notes, **evidence):
+    base, blocked = state.landing_base, None
+    if rounds.red_on_base(loop.tracking, state.repository, project.base_branch, base, failed):
+        blocked = rounds.base_wait_reason(base, failed)
+        evidence["base_red"] = {"base": base, "checks": failed}
+    failure = rounds.failure_record(state, project.base_branch, pulls, **evidence)
+    store.settle_landing(state, "landing_retry", notes=notes, failure=failure, blocked=blocked)
 
 
 def latest_landing_run(tracking, state, workflow):

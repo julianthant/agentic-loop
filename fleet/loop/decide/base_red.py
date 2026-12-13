@@ -1,5 +1,3 @@
-from pathlib import Path
-
 from fleet.loop.escalation import RED, timestamp
 
 BASE_WAIT = "Waiting on: base"
@@ -9,68 +7,67 @@ def waiting(state):
     return state.state in ("ci_failed", "landing_retry") and (state.blocked or "").startswith(BASE_WAIT)
 
 
-def check(name, workflow=None, path=None):
-    return {"name": name, "workflow": workflow or None, "path": path or None}
-
-
-def workflow_of(run):
-    return Path(run.get("path") or "").name, run.get("name")
-
-
-def job_checks(run, jobs):
-    path, workflow = workflow_of(run)
-    return [check(job["name"], workflow, path) for job in jobs if job.get("conclusion") in RED]
-
-
-def row_checks(rows):
-    return [check(row["name"], row.get("workflow")) for row in rows]
-
-
-def latest_runs(runs, branch, sha):
+def latest_runs(runs, branch, sha, *, base):
     latest = {}
     for run in runs:
-        if run.get("head_sha") != sha or run.get("head_branch") != branch or run.get("event") == "pull_request":
+        if run.get("head_sha") != sha or run.get("head_branch") != branch:
             continue
-        order = (timestamp(run.get("created_at")), run.get("run_number") or 0, run.get("run_attempt") or 0)
-        if workflow_of(run) not in latest or order > latest[workflow_of(run)][0]:
-            latest[workflow_of(run)] = (order, run)
-    return [run for _, run in latest.values()]
+        if base and run.get("event") == "pull_request":
+            continue
+        path = run.get("path")
+        order = (run.get("run_number") or 0, run.get("run_attempt") or 0, timestamp(run.get("created_at")), run["id"])
+        if path not in latest or order > latest[path][0]:
+            latest[path] = (order, run)
+    return {path: run for path, (_, run) in latest.items()}
 
 
-def results(sampled):
+def results(samples):
     found = {}
-    for run, jobs in sampled:
-        path, workflow = workflow_of(run)
+    for path, (run, jobs) in samples.items():
         for job in jobs:
-            done = job.get("status") == "completed"
-            found[path, workflow, job["name"]] = job.get("conclusion") if done else None
+            key = path, job.get("name")
+            done = run.get("status") == job.get("status") == "completed"
+            found[key] = job.get("conclusion") if done and key not in found and all(key) else None
     return found
 
 
-def resolve(found, wanted):
-    keys = [key for key in found if key[2] == wanted["name"] and wanted["path"] in (None, key[0])
-            and wanted["workflow"] in (None, key[1])]
-    return keys[0] if len(keys) == 1 else None
+def failures(samples, failed_run):
+    if failed_run:
+        current = samples.get(failed_run.get("path"))
+        if not current or current[0] != failed_run:
+            return set()
+    keys = set()
+    for path, (run, jobs) in samples.items():
+        failed = {(path, job.get("name")) for job in jobs if job.get("conclusion") in RED}
+        if run.get("conclusion") in RED and not failed:
+            return set()
+        keys.update(failed)
+    branch = results(samples)
+    return keys if all(branch[key] in RED for key in keys) else set()
 
 
-def resolved_red(found, checks):
-    keys = [resolve(found, wanted) for wanted in checks]
-    if not checks or any(key is None or found[key] not in RED for key in keys):
-        return None
-    return [{"name": name, "workflow": workflow, "path": path} for path, workflow, name in dict.fromkeys(keys)]
+def also_red(found, keys):
+    return bool(keys) and all(found.get(key) in RED for key in keys)
 
 
-def park(found, base, checks, more=None):
-    resolved = resolved_red(found, checks)
-    if resolved and more is not None:
-        resolved = resolved_red(found, checks + more())
-    if not resolved:
-        return None, {}
-    names = ", ".join(sorted({wanted["name"] for wanted in resolved}))
+def required_proven(samples, keys, rows):
+    seen = set()
+    for row in rows:
+        matches = [(path, job.get("name")) for path, (run, jobs) in samples.items()
+                   if not row.get("workflow") or row["workflow"] == run.get("name")
+                   for job in jobs if job.get("name") == row["name"]]
+        if row["bucket"] != "fail" or len(matches) != 1 or matches[0] not in keys or matches[0] in seen:
+            return False
+        seen.add(matches[0])
+    return True
+
+
+def park(base, keys):
+    names = ", ".join(sorted({name for _, name in keys}))
     reason = f"{BASE_WAIT} {base} also fails {names}. The round resumes when the base runs them green."
-    return reason, {"base_red": {"base": base, "checks": resolved}}
+    checks = [{"path": path, "name": name} for path, name in sorted(keys)]
+    return reason, {"base_red": {"base": base, "checks": checks}}
 
 
 def green(found, saved):
-    return bool(saved) and all(found.get((wanted["path"], wanted["workflow"], wanted["name"])) == "success"
-                               for wanted in saved)
+    return bool(saved) and all(found.get((check["path"], check["name"])) == "success" for check in saved)

@@ -217,7 +217,7 @@ The loop compares the two ranges and the resulting tree outside the project's
 `landing_allow_paths` list. Other changes need task CI and a fresh review.
 
 The loop opens or updates the draft PR with the saved body and closing keyword before pushing the landing head. Red landing CI starts a landing coder with the failed checks. A round whose failing checks all fail on the merged
-base does not count: it parks `Waiting on: base` and starts one coder once the base head runs those checks green.
+base parks as `Waiting on: base` without counting. One coder resumes when a newer base passes each exact workflow file and job name once. Missing, duplicate or unfinished matches cannot prove failure or recovery.
 The loop requests auto-merge for the exact head and GitHub enforces required checks.
 
 ### Same-head PR metadata recheck

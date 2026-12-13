@@ -109,8 +109,9 @@ def _seconds(value):
 def matches_worker(info, dispatch, terminal, *, allow_missing=False):
     if not terminal or not isinstance(info, dict) or info.get("dispatchId", dispatch) != dispatch:
         return False
-    worker, resource = info.get("worker", {}), info.get("terminalResource", {})
-    record, shown = info.get("dispatch", {}), info.get("terminal", {})
+    worker, resource, record, shown = (
+        {} if info.get(key) is None else info[key] for key in ("worker", "terminalResource", "dispatch", "terminal")
+    )
     if not all(isinstance(part, dict) for part in (worker, resource, record, shown)):
         return False
     if record.get("id", dispatch) != dispatch or any(

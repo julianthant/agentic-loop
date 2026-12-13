@@ -1,8 +1,10 @@
+from contextlib import ExitStack
 from datetime import datetime, timezone
+from functools import partial
 from unittest.mock import patch
 
 from fleet.loop.decide import PROMPT_AGE
-from fleet.loop.run import backstop
+from fleet.loop.run import backstop, tells
 from fleet.store import Decision, DecisionsStore, custody, open_project
 from fleet.store.accounts import AccountKey, UsageReading
 
@@ -201,6 +203,7 @@ class ParkedQuietTest(LoopCase):
         self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
 
     def test_a_new_park_drops_a_queued_ruling_wake_from_the_old_park(self):
+        self.enterContext(self.loop_clock())
         self.ruled_wait({"kind": "stop"})
         self.clock.now += 2
         self.ruling("OWNER", self.clock.now, number=1)
@@ -209,12 +212,19 @@ class ParkedQuietTest(LoopCase):
         self.repark_and_expect_only_fresh_wakes(before=0)
 
     def test_a_new_park_drops_a_sent_ruling_wake_from_the_old_park(self):
+        self.enterContext(self.loop_clock())
         self.ruled_wait({"kind": "stop"})
         self.clock.now += 2
         self.ruling("OWNER", self.clock.now, number=1)
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
         self.repark_and_expect_only_fresh_wakes(before=1)
+
+    def loop_clock(self):
+        stores = ExitStack()
+        for module in (backstop, tells):
+            stores.enter_context(patch.object(module, "open_project", partial(open_project, clock=self.clock)))
+        return stores
 
     def repark_and_expect_only_fresh_wakes(self, *, before):
         self.clock.now += 1

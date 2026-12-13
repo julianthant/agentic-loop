@@ -185,6 +185,63 @@ class ParkedQuietTest(LoopCase):
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
 
+    def test_a_wake_displaced_before_its_prompt_is_sent_waits_for_the_next_idle_turn(self):
+        self.ruled_wait({"kind": "stop"})
+        self.clock.now += 2
+        self.ruling("OWNER", self.clock.now, number=1)
+        self.check()
+        self.assertEqual(self.wakes(), [])
+        self.event({"kind": "prompt"})
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [])
+        self.event({"kind": "stop"})
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
+
+    def test_parking_again_with_the_same_step_ignores_a_ruling_from_before_the_new_park(self):
+        self.ruled_wait({"kind": "stop"})
+        self.check()
+        self.event({"kind": "prompt"})
+        self.park_step("Applying the earlier answer")
+        self.clock.now += 2
+        self.ruling("OWNER", self.clock.now, number=1)
+        self.clock.now += 2
+        self.park_step()
+        self.event({"kind": "stop"})
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [])
+        self.clock.now += 2
+        self.ruling("OWNER", self.clock.now, number=1)
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
+
+    def test_a_park_recorded_during_the_first_issue_read_ignores_an_older_ruling(self):
+        self.tracking.rows = [row(status="In Progress")]
+        self.open_lease(age=60)
+        self.event({"kind": "stop"})
+        self.ruling("OWNER", self.clock.now, number=1)
+        self.clock.now += 2
+        self.tracking.rows[0]["card"]["step"] = {"text": "Waiting on: operator"}
+        decision_issue = backstop.decision_issue
+        parks = []
+
+        def park_during_read(*args, **kwargs):
+            if not parks:
+                parks.append(self.park_step())
+            return decision_issue(*args, **kwargs)
+
+        with patch.object(backstop, "decision_issue", side_effect=park_during_read):
+            self.check()
+        self.assertEqual(len(parks), 1)
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [])
+        self.clock.now += 2
+        self.ruling("OWNER", self.clock.now, number=1)
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
+
     def test_a_wait_first_seen_during_generation_counts_a_ruling_already_posted(self):
         self.ruling_before_first_sight(seen_unparked=False)
 

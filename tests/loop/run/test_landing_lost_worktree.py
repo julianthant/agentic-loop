@@ -9,6 +9,7 @@ from .test_rounds import BRANCH
 class LostLandingWorktreeTest(LandingCase):
     def lose_worktree(self):
         self.review_push()
+        self.orcas["mac"].environment = "local"
         self.project.hosts["mac"] = str(self.project.root)
         shutil.rmtree(self.worktree)
 

@@ -363,7 +363,7 @@ class Orca:
     def ensure_worktree(self, *, repo, branch, base, issue, on_create=None, on_receipt=None):
         repo = checkout_path(self, repo)
         try:
-            row = ticket_worktree(self, repo, branch)
+            row = ticket_worktree(self, repo, branch, issue)
         except OrcaError as error:
             if error.code != "selector_not_found":
                 raise
@@ -377,7 +377,7 @@ class Orca:
                 raise
             if path:
                 return path
-            row = ticket_worktree(self, repo, branch)
+            row = ticket_worktree(self, repo, branch, issue)
         if row.get("linkedIssue") != issue:
             self._set_link(row["path"], "issue", issue)
         return row["path"]

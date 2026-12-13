@@ -2,6 +2,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from time import time
 
 from fleet.loop.decide import Action
 from fleet.loop.run import actions, gate_round, reviews, rounds, tells
@@ -13,7 +14,8 @@ from fleet.loop.run.seating import coders, dispatch_seat
 from fleet.loop.run.start_receipts import start_status
 from fleet.loop.run.switch import switch_seats
 from fleet.orca import OrcaError
-from fleet.store import Lease, LeaseSession, open_project
+from fleet.orca.prune import WorktreeDrift
+from fleet.store import Decision, DecisionsStore, Lease, LeaseSession, open_project
 
 
 @dataclass
@@ -36,6 +38,19 @@ class NewWorktree:
     def note_receipt(self, path, branch, head):
         with open_project(self.database) as store:
             store.own_worktree(self.issue, self.host, path, branch, head)
+
+
+def held_worktree(orca, accounts, repository, **target):
+    try:
+        return orca.ensure_worktree(**target)
+    except WorktreeDrift as drift:
+        DecisionsStore(accounts.path).add(Decision(
+            f"{repository}#{drift.issue}:worktree-drift:{drift.branch}", "worktree", repository,
+            f"#{drift.issue} ticket worktree is on another branch",
+            f"#{drift.issue} expects {drift.branch}, but {', '.join(drift.paths)} has "
+            f"{', '.join(drift.checked_out)} checked out. Fleet holds the round and creates no worktree until "
+            f"{drift.branch} is checked out there again.", time()))
+        raise
 
 
 def conflict_dispatches(loop, project, pending, infos, seats, accounts, now, parked):

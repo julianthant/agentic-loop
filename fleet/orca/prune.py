@@ -19,17 +19,33 @@ def checkout_path(orca, repo):
     return repo
 
 
-def ticket_worktree(orca, repo, branch):
+class WorktreeDrift(OrcaError):
+    def __init__(self, issue, branch, checked_out, paths):
+        super().__init__(f"#{issue} expects {branch}, but its ticket worktree {', '.join(paths)} is on "
+                         f"{', '.join(checked_out)}", "branch_drift")
+        self.issue, self.branch, self.checked_out, self.paths = issue, branch, tuple(checked_out), tuple(paths)
+
+
+def ticket_worktree(orca, repo, branch, issue=None):
     listing = orca.call("worktree", "list", "--repo", f"path:{repo}", "--limit", "1000")
     if listing.get("truncated"):
         raise OrcaError("worktree list was truncated")
-    matches = [row for row in listing.get("worktrees") or []
-               if (row.get("branch") or "").removeprefix("refs/heads/") == branch]
+    rows = listing.get("worktrees") or []
+    matches = [row for row in rows if checked_out(row) == branch]
     if len(matches) > 1:
         raise OrcaError(f"branch {branch} has multiple ticket worktrees", "selector_ambiguous")
+    drifted = [row for row in rows if issue is not None and row.get("linkedIssue") == issue
+               and not row.get("isMainWorktree") and row.get("path")]
+    if drifted and not matches:
+        raise WorktreeDrift(issue, branch, [checked_out(row) or "a detached head" for row in drifted],
+                            [row["path"] for row in drifted])
     if not matches or matches[0].get("isMainWorktree") or not matches[0].get("path"):
         raise OrcaError(f"branch {branch} has no ticket worktree", None if matches else "selector_not_found")
     return matches[0]
+
+
+def checked_out(row):
+    return (row.get("branch") or "").removeprefix("refs/heads/")
 
 
 def prepared_checkout(orca, repo):
@@ -60,14 +76,25 @@ def create_worktree(orca, create, branch, on_create, on_receipt):
             if again.code != "retry_not_replayable":
                 raise
             return None
-    if on_create and (worktree := created.get("worktree")) and (path := worktree.get("path")):
-        on_create(path)
-        actual = str(worktree.get("branch") or "").removeprefix("refs/heads/")
-        if on_receipt:
-            on_receipt(path, actual or branch, worktree.get("head"))
-        if actual not in ("", branch):
-            error = OrcaError(f"Orca allocated a different branch for {branch}")
-            error.refused = True
-            raise error
-        return path
-    return None
+    worktree = created.get("worktree") or {}
+    if not (path := worktree.get("path")):
+        return None
+    actual = checked_out(worktree)
+
+    def record():
+        if on_create:
+            on_create(path)
+            if on_receipt:
+                on_receipt(path, actual or branch, worktree.get("head"))
+
+    if actual not in ("", branch):
+        error = OrcaError(f"Orca allocated a different branch for {branch}")
+        error.refused = True
+        try:
+            orca.remove_unlaunched_worktree(path)
+        except OrcaError as removal:
+            record()
+            raise error from removal
+        raise error
+    record()
+    return path if on_create else None

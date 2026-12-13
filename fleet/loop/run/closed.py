@@ -56,7 +56,6 @@ def check_closed(project, rows, leases, actions, jobs, tracking, orcas, down, pe
         owned = {item.issue for item in resources}
         recorded = {item.issue for item in resources if item.kind == "pr"}
     candidates = {action.issue for action in actions if action.issue in closed}
-    # Reconcile persisted rounds and any cleanup left after settlement, even outside the issue sample.
     candidates.update((rounds.keys() | recorded) - (known - closed))
     candidates.update(lease.issue for lease in leases if lease.issue not in known)
     candidates.update(row["number"] for row in rows if row["number"] in closed and needs_finish(row))

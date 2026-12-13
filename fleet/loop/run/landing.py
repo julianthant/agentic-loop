@@ -4,9 +4,9 @@ from pathlib import Path
 
 from fleet.finish import merged
 from fleet.github.landing import LandingGit, LandingPulls
-from fleet.loop.decide import base_red, held_or_nonwork
+from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import RED
-from fleet.loop.run import metadata, parking, rounds
+from fleet.loop.run import base_wait, metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
@@ -274,7 +274,7 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
             if sample == latest_landing_run(loop.tracking, state, workflow):
                 stale = partial(rounds.stale_check, rounds.admitted_failure(state))
                 retry_landing(loop, project, store, state, number, f"Landing CI failed on {state.head_sha}.\n{notes}",
-                              {"run": sample, "more": partial(base_red.failed_rows, pulls, pull, stale)}, run=[sample["id"], sample.get("run_attempt")])
+                              {"run": sample, "more": partial(base_wait.failed_rows, pulls, pull, stale)}, run=[sample["id"], sample.get("run_attempt")])
             return
     elif conclusion != "success":
         pulls.draft(pull)
@@ -366,7 +366,7 @@ def retry_required_checks(loop, project, store, state, number, failed):
 
 
 def retry_landing(loop, project, store, state, number, notes, compared, **evidence):
-    blocked, parked = base_red.park(loop.tracking, state, project.base_branch, **compared)
+    blocked, parked = base_wait.park(loop.tracking, state, project.base_branch, **compared)
     failure = rounds.failure_record(state, project.base_branch, [number], **evidence, **parked)
     store.settle_landing(state, "landing_retry", notes=notes, failure=failure, blocked=blocked)
 

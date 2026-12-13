@@ -1,9 +1,6 @@
-import json
 from pathlib import Path
 
-from fleet.github.client import GitHub
 from fleet.loop.escalation import RED, timestamp
-from fleet.store import open_project
 
 BASE_WAIT = "Waiting on: base"
 
@@ -16,62 +13,64 @@ def check(name, workflow=None, path=None):
     return {"name": name, "workflow": workflow or None, "path": path or None}
 
 
-def job_checks(tracking, repo, run):
-    path = Path(run.get("path") or "").name
-    return [check(job["name"], run.get("name"), path) for job in tracking.jobs(repo, run["id"])
-            if job.get("conclusion") in RED]
+def workflow_of(run):
+    return Path(run.get("path") or "").name, run.get("name")
+
+
+def job_checks(run, jobs):
+    path, workflow = workflow_of(run)
+    return [check(job["name"], workflow, path) for job in jobs if job.get("conclusion") in RED]
 
 
 def row_checks(rows):
     return [check(row["name"], row.get("workflow")) for row in rows]
 
 
-def failed_rows(pulls, pull, stale):
-    _, rows = pulls.required_checks(pull)
-    return [row for row in rows if row["bucket"] in ("fail", "cancel") and not stale(row)]
-
-
-def conclusions(tracking, repo, branch, sha):
-    runs = sorted((run for run in tracking.commit_runs(repo, sha).values()
-                   if run.get("head_sha") == sha and run.get("head_branch") == branch
-                   and run.get("event") != "pull_request"),
-                  key=lambda run: (timestamp(run.get("created_at")), run.get("run_number") or 0, run.get("run_attempt") or 0))
-    found = {}
+def latest_runs(runs, branch, sha):
+    latest = {}
     for run in runs:
-        for job in tracking.jobs(repo, run["id"]):
-            if job.get("status") == "completed":
-                found[Path(run.get("path") or "").name, run.get("name"), job["name"]] = job.get("conclusion")
+        if run.get("head_sha") != sha or run.get("head_branch") != branch or run.get("event") == "pull_request":
+            continue
+        order = (timestamp(run.get("created_at")), run.get("run_number") or 0, run.get("run_attempt") or 0)
+        if workflow_of(run) not in latest or order > latest[workflow_of(run)][0]:
+            latest[workflow_of(run)] = (order, run)
+    return [run for _, run in latest.values()]
+
+
+def results(sampled):
+    found = {}
+    for run, jobs in sampled:
+        path, workflow = workflow_of(run)
+        for job in jobs:
+            done = job.get("status") == "completed"
+            found[path, workflow, job["name"]] = job.get("conclusion") if done else None
     return found
 
 
-def conclusion(found, wanted):
-    matches = [result for (path, workflow, name), result in found.items() if name == wanted["name"]
-               and wanted["path"] in (None, path) and wanted["workflow"] in (None, workflow)]
-    return matches[0] if len(matches) == 1 else None
+def resolve(found, wanted):
+    keys = [key for key in found if key[2] == wanted["name"] and wanted["path"] in (None, key[0])
+            and wanted["workflow"] in (None, key[1])]
+    return keys[0] if len(keys) == 1 else None
 
 
-def all_red(found, checks):
-    return bool(checks) and all(conclusion(found, wanted) in RED for wanted in checks)
+def resolved_red(found, checks):
+    keys = [resolve(found, wanted) for wanted in checks]
+    if not checks or any(key is None or found[key] not in RED for key in keys):
+        return None
+    return [{"name": name, "workflow": workflow, "path": path} for path, workflow, name in dict.fromkeys(keys)]
 
 
-def park(tracking, state, branch, run=None, rows=(), more=None):
-    base = state.landing_base
-    if not base or run is None and not rows:
+def park(found, base, checks, more=None):
+    resolved = resolved_red(found, checks)
+    if resolved and more is not None:
+        resolved = resolved_red(found, checks + more())
+    if not resolved:
         return None, {}
-    checks = (job_checks(tracking, state.repository, run) if run else []) + row_checks(rows)
-    found = conclusions(tracking, state.repository, branch, base)
-    if not all_red(found, checks) or more and not all_red(found, checks := checks + row_checks(more())):
-        return None, {}
-    names = ", ".join(sorted({wanted["name"] for wanted in checks}))
+    names = ", ".join(sorted({wanted["name"] for wanted in resolved}))
     reason = f"{BASE_WAIT} {base} also fails {names}. The round resumes when the base runs them green."
-    return reason, {"base_red": {"base": base, "checks": checks}}
+    return reason, {"base_red": {"base": base, "checks": resolved}}
 
 
-def resume(loop, project, state):
-    checks = (json.loads(state.failure or "{}").get("base_red") or {}).get("checks")
-    head = GitHub().branch_head(project.repository, project.base_branch) if checks else None
-    found = conclusions(loop.tracking, state.repository, project.base_branch, head) if head else {}
-    if checks and head and all(conclusion(found, wanted) == "success" for wanted in checks):
-        with open_project(project.database) as store:
-            if store.match_unleased_round(state):
-                store.hold_round(state, None, replace=state.blocked)
+def green(found, saved):
+    return bool(saved) and all(found.get((wanted["path"], wanted["workflow"], wanted["name"])) == "success"
+                               for wanted in saved)

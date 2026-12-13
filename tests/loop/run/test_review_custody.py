@@ -5,6 +5,7 @@ from fleet.github.client import GitHubError
 from fleet.loop.run.custody import LAUNCH_HOLD_SECONDS
 from fleet.orca import OrcaError
 from fleet.store import open_project
+from fleet.store.accounts import AccountKey, UsageReading
 
 from .test_review_rounds import ReviewCase
 from .test_rounds import SHA, run
@@ -82,6 +83,11 @@ class ReviewCustodyTest(ReviewCase):
         actions = [action["state"] for action in result["actions"] if action["issue"] == old.issue]
         return successors, [flag for flag in result["decisions"] if flag["issue"] == old.issue], actions
 
+    def wait_out(self, seconds):
+        self.clock.now += seconds
+        self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(self.clock(), ())},
+                                  now=self.clock())
+
     def live_reviewers(self):
         return [worker for worker in self.orcas["mac"].workers if worker["state"] != "stopped"]
 
@@ -95,7 +101,7 @@ class ReviewCustodyTest(ReviewCase):
                         if not leased:
                             with open_project(self.project.database) as store:
                                 self.assertTrue(store.delete_lease(1, "reviewer", session=old.session))
-                        self.clock.now += LAUNCH_HOLD_SECONDS + 1
+                        self.wait_out(LAUNCH_HOLD_SECONDS + 1)
                         refused = patch.object(self.loop.accounts, "admit", return_value=(None, "account held"))
                         unprovable = ExitStack()
                         if not proven:
@@ -105,6 +111,7 @@ class ReviewCustodyTest(ReviewCase):
                         with unprovable:
                             with refused if step == "refusal" else nullcontext():
                                 self.check()
+                            self.wait_out(121)
                             self.check()
                             for _ in range(4):
                                 self.clock.now += 61

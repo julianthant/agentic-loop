@@ -217,6 +217,26 @@ class ParkedQuietTest(LoopCase):
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
 
+    def test_distinct_rulings_after_a_real_repark_each_wake_once(self):
+        self.ruled_wait({"kind": "stop"})
+        self.check()
+        self.event({"kind": "prompt"})
+        self.clock.now += 2
+        self.ruling("OWNER", self.clock.now, number=1)
+        self.clock.now += 2
+        self.park_step()
+        self.event({"kind": "stop"})
+        self.clock.now += 2
+        self.ruling("OWNER", self.clock.now, number=1)
+        self.ruling("MEMBER", self.clock.now, number=1)
+        self.ruling("OWNER", self.clock.now + 1, number=1)
+        self.clock.now += 2
+        self.check_repeatedly()
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 3)
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 3)
+
     def test_a_park_recorded_during_the_first_issue_read_ignores_an_older_ruling(self):
         self.tracking.rows = [row(status="In Progress")]
         self.open_lease(age=60)

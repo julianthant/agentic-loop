@@ -99,6 +99,21 @@ class DisplacedSeatsTest(DisplacedCase):
                                   [self.old.dispatch, second.dispatch])
         listing.assert_called_once_with("terminal", "list", "--limit", "1000")
 
+    def test_pruning_retries_offline_and_preserves_legacy_question_senders(self):
+        with open_project(self.project.database) as store:
+            with store._connection as connection:
+                connection.execute("DELETE FROM question_seats WHERE dispatch = ?", (self.dispatch,))
+                connection.execute("""CREATE TRIGGER refuse_prune BEFORE DELETE ON displaced_seats
+                                      BEGIN SELECT RAISE(ABORT, 'blocked'); END""")
+        self.assertEqual(self.reconcile(), [self.dispatch])
+        self.assertEqual(len(self.rows()), 1)
+        with open_project(self.project.database) as store:
+            store._connection.execute("DROP TRIGGER refuse_prune")
+        reconcile({}, self.accounts, MACHINE["accounts"])
+        self.assertEqual(self.rows(), [])
+        with open_project(self.project.database) as store:
+            self.assertEqual(store.retired_questions({"question": self.old.terminal}), {"question"})
+
     def test_an_already_recorded_exit_is_pruned_even_when_offline(self):
         self.accounts.reservations(seats.record_exit, self.old.dispatch, time(),
                                    host=self.old.host, terminal=self.old.terminal)

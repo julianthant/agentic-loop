@@ -269,9 +269,7 @@ class Tracking:
         if route == "job-errors":
             return self.poller.job_errors(repo, number)
         sources = self.poller.snapshot(repo)
-        if route != "issues":
-            return sources[route]
-        return self.issue_list(repo, sources, self.leases(repo))
+        return self.issue_list(repo, sources, self.leases(repo)) if route == "issues" else sources[route]
 
     def issue_list(self, repo, sources, rows):
         sample = sources["issues"]

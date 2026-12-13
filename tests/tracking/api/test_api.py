@@ -44,9 +44,6 @@ class FakePoller:
     def comments(self, repository, number):
         return [{"body": "A comment", "id": 1}]
 
-    def cached_comments(self, repository, number):
-        return []
-
 
 class TrackingHTTPTest(TestCase):
     def setUp(self):

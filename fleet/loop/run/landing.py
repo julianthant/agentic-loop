@@ -155,25 +155,15 @@ def advance_landing(loop, project, state):
             check_landing(loop, project, state, store, git, pulls, observed, row, info)
 
 
-def ticket_checkout(git):
-    code, root = git.run("rev-parse", "--show-toplevel")
-    if code:
-        return False
-    root = root.strip()
-    same_root = Path(root).resolve() == Path(git.path).resolve() if git.local else root == git.path
-    code, ref = git.run("symbolic-ref", "HEAD")
-    return same_root and not code and ref.strip() == f"refs/heads/{git.branch}"
-
-
 def remove_finder_files(git):
-    if ticket_checkout(git):
+    if git.ticket_checkout():
         git.checked("clean", "--force", "--quiet", "--", ":(top,glob)**/.DS_Store")
 
 
 def prepare_push(git, reviewed, base):
     if not git.checked("status", "--porcelain", "--ignore-submodules=none"):
         return git.prepare(reviewed, base)
-    if not ticket_checkout(git):
+    if not git.ticket_checkout():
         raise LandingWait("landing worktree does not match the ticket branch")
     if git.checked("rev-parse", "HEAD") == reviewed:
         git.fetch_base(base)

@@ -46,3 +46,28 @@ def prepared_checkout(orca, repo):
         emit = getattr(orca, "log", None) or (lambda line: print(line, file=sys.stderr))
         emit(f"fleet orca: prune of {repo} skipped: {reason}")
     return repo
+
+
+def branch_refs(orca, repo, branch):
+    found = {}
+    for name, ref in (("local", f"refs/heads/{branch}"), ("remote", f"refs/remotes/origin/{branch}")):
+        argv = ("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+        try:
+            if orca.environment in (None, "local"):
+                code, output = git(repo, *argv)
+            else:
+                code, output = orca.terminal_output(["git", "-C", repo, *argv], orca.timeout)
+        except (OSError, TimeoutError, subprocess.SubprocessError, OrcaError):
+            code, output = None, ""
+        found[name] = "unknown" if code not in (0, 1) else output.strip() if code == 0 else "none"
+    return found
+
+
+def allocation_refusal(allocation):
+    error = OrcaError(f"Orca allocated a different branch for {allocation['requested']}: "
+                      f"requested {allocation['requested']}, allocated {allocation['allocated']}, "
+                      f"local ref {allocation['local']}, remote ref {allocation['remote']}, "
+                      f"request {allocation['request']}")
+    error.refused = True
+    error.allocation = allocation
+    return error

@@ -16,7 +16,7 @@ from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed
 from fleet.loop.run.custody import prune_launch_holds, reconcile, uncertain_replacements, worker_request
-from fleet.loop.run.dispatch import conflict_dispatches, dispatch_action
+from fleet.loop.run.dispatch import conflict_dispatches, dispatch_action, dispatch_flags
 from fleet.loop.run.harness import observations, ping_host
 from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
 from fleet.loop.run.jobs import Jobs
@@ -52,8 +52,7 @@ class Loop:
         self._pause_flag = paused
         self.paused = paused or machine.get("paused", False)
         self.clock = clock
-        self.launch_holds = {}
-        self.allocation_flags = {}
+        self.launch_holds, self.allocation_flags = {}, {}
         self.progress_window = max(1, int(environ.get("FLEET_PROGRESS_WINDOW_SECONDS", STUCK_SECONDS)))
         self.jobs = jobs or Jobs()
         self.log, self.log_actions = log, log_actions
@@ -235,10 +234,8 @@ class Loop:
         pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now, *self._reviewer_answers.get(
             project.repository, ((), ())), evidence=rounds.blocker_states(self, project.repository, states, snapshots))
         prune_launch_holds(self, project.repository, states, tickets, leases)
-        round_flags += landing.flags(self, project, pending) + self.custody_flags.get(project.repository, []) + [
-            flag for flag in self.launch_holds.values() if flag["repository"] == project.repository] + [
-            flag for (repository, issue), flag in self.allocation_flags.items()
-            if repository == project.repository and issue in tickets and tickets[issue].open]
+        round_flags += landing.flags(self, project, pending) + self.custody_flags.get(project.repository, [])
+        round_flags += dispatch_flags(self, project.repository, tickets)
         planned = decide(tickets.values(), leases, now, self._waiting, answered,
                          linked=self._linked.get(project.repository, frozenset()))
         held_starts = set()

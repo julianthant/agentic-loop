@@ -59,6 +59,15 @@ class LandingGit:
             raise GitHubError("the remote task branch no longer matches the recorded landing head")
         self.checked("worktree", "add", "-B", self.branch, self.path, head, where=checkout)
 
+    def ticket_checkout(self):
+        code, root = self.run("rev-parse", "--show-toplevel")
+        if code:
+            return False
+        root = root.strip()
+        same_root = Path(root).resolve() == Path(self.path).resolve() if self.local else root == self.path
+        code, ref = self.run("symbolic-ref", "HEAD")
+        return same_root and not code and ref.strip() == f"refs/heads/{self.branch}"
+
     def worktree_head(self):
         top = self.checked("rev-parse", "--show-toplevel")
         same_root = Path(top).resolve() == Path(self.path).resolve() if self.local else top == self.path

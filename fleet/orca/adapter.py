@@ -7,14 +7,13 @@ from shlex import join
 from time import monotonic, sleep
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from fleet.github.checkout import git
 from fleet.orca.advisor import mail_message, service_environment
 from fleet.orca.codex_wrapper import require_codex_wrapper
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
 from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_settled, worker_start_receipt
 from fleet.orca.launch import launch_agent, launched, worker_terminal
 from fleet.orca.profile import claude_account
-from fleet.orca.prune import checkout_path, prepared_checkout, ticket_worktree
+from fleet.orca.prune import allocation_refusal, branch_refs, checkout_path, prepared_checkout, ticket_worktree
 
 PAGE_LIMIT = 100
 
@@ -32,16 +31,6 @@ for chunk in textwrap.wrap(base64.b64encode(zlib.compress(data)).decode(), 48):
     print(nonce + ' ' + chunk)
 print(nonce + ' END', code, hashlib.sha256(data).hexdigest())
 """
-
-
-def allocation_refusal(allocation):
-    error = OrcaError(f"Orca allocated a different branch for {allocation['requested']}: "
-                      f"requested {allocation['requested']}, allocated {allocation['allocated']}, "
-                      f"local ref {allocation['local']}, remote ref {allocation['remote']}, "
-                      f"request {allocation['request']}")
-    error.refused = True
-    error.allocation = allocation
-    return error
 
 
 def retry_id(key):
@@ -379,7 +368,6 @@ class Orca:
             if error.code != "selector_not_found":
                 raise
         repo = prepared_checkout(self, repo)
-        request = None
         create = ("worktree", "create", "--repo", f"path:{repo}", "--name", branch, "--branch", branch,
                   "--base-branch", base, "--no-parent", "--setup", "skip")
         try:
@@ -401,23 +389,9 @@ class Orca:
                 on_receipt(path, actual or branch, worktree.get("head"))
             if actual not in ("", branch):
                 raise allocation_refusal({"requested": branch, "allocated": actual,
-                                          **self.branch_refs(repo, branch), "request": request or "none"})
+                                          **branch_refs(self, repo, branch), "request": request or "none"})
             return path
         return ticket_worktree(self, repo, branch)
-
-    def branch_refs(self, repo, branch):
-        found = {}
-        for name, ref in (("local", f"refs/heads/{branch}"), ("remote", f"refs/remotes/origin/{branch}")):
-            argv = ("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
-            try:
-                if self.environment in (None, "local"):
-                    code, output = git(repo, *argv)
-                else:
-                    code, output = self.terminal_output(["git", "-C", repo, *argv], self.timeout)
-            except (OSError, TimeoutError, subprocess.SubprocessError, OrcaError):
-                code, output = None, ""
-            found[name] = "unknown" if code not in (0, 1) else output.strip() if code == 0 else "none"
-        return found
 
     def remove_unlaunched_worktree(self, path):
         self.call("worktree", "rm", "--worktree", f"path:{path}", "--delete-branch")

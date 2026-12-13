@@ -59,6 +59,12 @@ def start_conflict(loop, project, action, info, seats, accounts, now, record, pa
     return dispatch_action(loop, project, action, info, None, seats, accounts, now, record, state, parked)
 
 
+def dispatch_flags(loop, repository, tickets):
+    holds = [flag for flag in loop.launch_holds.values() if flag["repository"] == repository]
+    return holds + [flag for (repo, issue), flag in loop.allocation_flags.items()
+                    if repo == repository and issue in tickets and tickets[issue].open]
+
+
 def logged_refusal(loop, project, action, work, started):
     key = (project.repository, action.issue)
     try:

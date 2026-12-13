@@ -10,7 +10,7 @@ from fleet.loop.run import landing_tracking, metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
-from fleet.loop.run.closed import finish_closed
+from fleet.loop.run.closed import finish_closed, matching_merge
 from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.gates import (GATE_PENDING, gate_held, gate_pending, gate_record, gate_round_notes, handed_back_at,
                                   update_gate)
@@ -184,9 +184,7 @@ def finish_merged(loop, project, state, store, row):
     for number, pull in loop.tracking.pulls(repo).items():
         if str(number) not in numbers or not merged(pull):
             continue
-        head, base = pull.get("head") or {}, pull.get("base") or {}
-        if ((head.get("ref"), head.get("sha"), base.get("ref")) != (state.branch, state.head_sha, project.base_branch)
-                or ((head.get("repo") or {}).get("full_name") or "").casefold() != repo.casefold()):
+        if not matching_merge(project, state, pull):
             store.hold_round(state, "A recorded PR merged on a different head or base. Inspect before cleaning up.",
                              replace=state.blocked)
         else:
@@ -196,7 +194,7 @@ def finish_merged(loop, project, state, store, row):
                 if not any(resource.kind == "terminal" and resource.identity == parked.session.terminal
                            for resource in store.owned(issue)):
                     store.forget_parked_coder(parked)
-            store.forget_ticket_round(repo, issue)
+            store.settle_merged(state, number)
         return True
     return False
 

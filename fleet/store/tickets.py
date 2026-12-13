@@ -5,7 +5,7 @@ from .authors import write_head_author
 from .columns import known
 from .errors import StoreError
 from .landing import GATE_DONE, LandingRounds
-from .lease_rows import LeaseNotFound, SessionMismatch
+from .lease_rows import LeaseNotFound, LeaseSession, SessionMismatch
 from .owned import OwnedResources
 from .parked import PARKED_SCHEMA, RESET_WAKING_STAGE, ParkedCoders
 from .review_attempts import ReviewAttempts, migrate_attempts
@@ -16,23 +16,14 @@ TICKETS_SCHEMA = """CREATE TABLE IF NOT EXISTS tickets (
     issue INTEGER NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('coding', 'ci_pending', 'ci_failed', 'ci_green', 'reviewing', 'fix', 'push',
                                             'landing', 'landing_retry', 'landing_check')),
-    head_sha TEXT,
-    branch TEXT NOT NULL,
-    worktree TEXT NOT NULL,
-    ci_rounds INTEGER NOT NULL,
-    tier TEXT NOT NULL,
-    updated_at REAL NOT NULL,
-    host TEXT NOT NULL,
-    dispatch TEXT NOT NULL,
-    terminal TEXT NOT NULL,
-    blocked TEXT,
-    notes TEXT,
+    head_sha TEXT, branch TEXT NOT NULL, worktree TEXT NOT NULL,
+    ci_rounds INTEGER NOT NULL, tier TEXT NOT NULL, updated_at REAL NOT NULL,
+    host TEXT NOT NULL, dispatch TEXT NOT NULL, terminal TEXT NOT NULL,
+    blocked TEXT, notes TEXT,
     fix_rounds INTEGER NOT NULL DEFAULT 0,
     coder_route TEXT,
     source TEXT,
-    reviewed_sha TEXT,
-    landing_base TEXT,
-    failure TEXT,
+    reviewed_sha TEXT, landing_base TEXT, failure TEXT,
     resume_rounds INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (repository, issue)
 )"""
@@ -378,6 +369,15 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             self._connection.execute("UPDATE tickets SET blocked = ?, updated_at = ? WHERE repository = ? AND issue = ? "
                                      "AND head_sha = ? AND (blocked IS NULL OR blocked = ?)",
                                      (reason, self._clock(), *current.key, current.head_sha, replace))
+
+    def settle_merged(self, current, number):
+        with self._transaction(immediate=True):
+            if not self.match_unleased_round(current):
+                return False
+            self.forget_ticket_round(*current.key)
+            session = LeaseSession(current.dispatch, current.terminal, current.host, "", current.coder_route or "", current.tier)
+            self._write_event(current.issue, "coder", session, ("ended", f"PR #{number} merged"))
+            return True
 
     def forget_ticket_round(self, repo, issue):
         with self._transaction(immediate=True):

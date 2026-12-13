@@ -196,15 +196,16 @@ def read_ticket(row, tiers=tuple(DEFAULT_TIERS)):
     card = row.get("card") or {}
     status = (card.get("status") or {}).get("name")
     milestone = (row.get("milestone") or {}).get("title")
-    blockers = tuple(link["number"] for link in row.get("blocked_by") or [] if link.get("state") == "OPEN")
+    links = [link for link in row.get("blocked_by") or [] if link.get("state") == "OPEN"]
     pull = row.get("pull_request") or {}
     tier, kind = _tier_and_kind(row.get("body"), tiers)
     ticket = Ticket(
         issue=number, open=row.get("state") == "open", card=status, milestone=milestone,
-        open_blockers=blockers, tier=tier, head=(pull.get("head") or {}).get("sha"),
+        open_blockers=tuple(link["number"] for link in links), tier=tier, head=(pull.get("head") or {}).get("sha"),
         labels=frozenset(label["name"] for label in row.get("labels") or []),
         agent_state=(card.get("stage") or {}).get("name"),
         type=(row.get("type") or {}).get("name"),
+        blocker_refs=tuple(((link.get("repository") or {}).get("nameWithOwner"), link["number"]) for link in links),
     )
     gate = _line(row.get("body"), "Gate") or "none"
     info = TicketInfo(number, row.get("title") or "", kind, _branch(row.get("body")) or f"task/{number}",

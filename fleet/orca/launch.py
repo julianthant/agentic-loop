@@ -183,6 +183,10 @@ def absent(orca, worktree, handle, pane, host, *, dispatch=None):
     if legacy and not dispatch:
         return False
     listing = orca.call("terminal", "list", "--worktree", f"path:{worktree}", "--limit", "1000")
+    return listing_absent(listing, handle, pane, host, dispatch if legacy else None, require_identity=legacy)
+
+
+def listing_absent(listing, handle, pane, host, dispatch, *, require_identity=False):
     if not isinstance(listing, dict):
         return False
     rows = listing.get("terminals")
@@ -199,7 +203,10 @@ def absent(orca, worktree, handle, pane, host, *, dispatch=None):
     for row in rows:
         if not isinstance(row, dict) or row.get("handle") == handle or (pane and row.get("recordedPaneKey") == pane):
             return False
-        if legacy:
+        if not require_identity and dispatch and (not isinstance(row.get("handle"), str) or not row["handle"]
+                                                 or row.get("dispatchId") == dispatch):
+            return False
+        if require_identity:
             identity = row.get("dispatchId")
             if (not isinstance(identity, str) or identity == dispatch
                     or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", identity)):

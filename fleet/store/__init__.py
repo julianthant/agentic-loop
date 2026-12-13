@@ -155,12 +155,26 @@ def read_seat_occupancy(occupant, now, configured, lifetime, databases, candidat
 
 
 def displaced_workers(databases, configured, gone):
-    moved, held = {}, set()
-    for _, leases, _, rows in served_seats(databases, configured):
+    moved, held, snapshots = {}, set(), {}
+    for database, leases, _, rows in served_seats(databases, configured):
+        snapshots[database] = rows
         held.update(lease.session.dispatch for lease in leases)
         moved.update({dispatch: {"terminal": terminal, "host": host}
                       for dispatch, terminal, host, _, _ in rows if dispatch not in gone})
-    return {dispatch: known for dispatch, known in moved.items() if dispatch not in held}, held
+    return {dispatch: known for dispatch, known in moved.items() if dispatch not in held}, held, snapshots
+
+
+def prune_displaced(snapshots, gone):
+    for database, rows in snapshots.items():
+        retired = [tuple(row[:3]) for row in rows if row[0] in gone]
+        if not retired or not Path(database).is_file():
+            continue
+        try:
+            with closing(connect(database)) as project, project:
+                project.executemany("""DELETE FROM displaced_seats WHERE dispatch = ? AND terminal = ? AND host = ?
+                                       AND dispatch NOT IN (SELECT dispatch FROM leases)""", retired)
+        except sqlite3.Error:
+            continue  # The next scan retries from the durable exit record.
 
 
 def served_seats(databases, configured):

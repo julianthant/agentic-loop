@@ -11,6 +11,7 @@ from fleet.orca.advisor import mail_message, service_environment
 from fleet.orca.codex_wrapper import require_codex_wrapper
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
 from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_settled, worker_start_receipt
+from fleet.orca.interrupt import interrupt_turn
 from fleet.orca.launch import launch_agent, launched, worker_terminal
 from fleet.orca.profile import claude_account
 from fleet.orca.prune import checkout_path, create_worktree, prepared_checkout, ticket_worktree
@@ -285,11 +286,7 @@ class Orca:
             raise OrcaError("the worker host did not bind the Fleet lease environment")
 
     def interrupt(self, dispatch, terminal, body):
-        receipt = self.call("orchestration", "send", "--to", f"dispatch:{dispatch}", "--interrupt", "--type", "handoff",
-                            "--subject", "Tool deadline exceeded", "--body", body, operation=f"interrupt {terminal}", run_host=True)
-        if not isinstance(receipt, dict) or receipt.get("interrupt") not in ("stop requested", "stopped current turn"):
-            raise OrcaError(f"Orca did not accept the interrupt for {terminal}")
-        return mail_message(receipt, terminal)
+        return interrupt_turn(self, dispatch, terminal, body)
 
     def list_workers(self, run):
         workers, cursor = [], None

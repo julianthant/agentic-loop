@@ -117,11 +117,12 @@ class Release:
         if lease is not None:
             holds = self.operation["holds"].get("uncertain", [])
             database = self.c.project.database
-            if self.c.accounts.reservations(seats.captured_close, holds, database, lease):
+            if lease.role != "reviewer" and self.c.accounts.reservations(seats.captured_close, holds, database, lease):
                 with open_project(database) as store:
                     released = store.acknowledge_close(lease, by_hand("released"))
             else:
-                released = release(self.c.orca(lease.session.host), self.c.project, lease, log=by_hand("released"))
+                released = release(self.c.orca(lease.session.host), self.c.project, lease, log=by_hand("released"),
+                                   check_store=self.c.accounts if lease.role == "reviewer" else None)
             if not released and self._current(target) is not None:
                 raise Refused(f"#{self.number}: the {target['role']} session is still open; run fleet release again")
         self._done(target["role"])

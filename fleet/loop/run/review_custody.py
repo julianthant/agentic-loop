@@ -9,6 +9,7 @@ from fleet.loop.run.custody import (LAUNCH_HOLD_SECONDS, gone, note_worker_refus
                                     stop_confirmed, stop_reserved_worker, worker_request, worker_start_key)
 from fleet.loop.run.ownership import guarded_close
 from fleet.orca import OrcaError
+from fleet.orca.failure import TERMINAL_GONE
 from fleet.orca.launch import launched, listing_absent
 from fleet.store import open_project, seats
 from fleet.store.verdicts import legacy_verdicts
@@ -76,18 +77,20 @@ def incumbent_exited(loop, dead, dispatch, occupant):
         return True
     if dead:
         host, terminal = dead.session.host, dead.session.terminal
-        known = loop.accounts.reservations(seats.stop_evidence, dispatch, host, terminal)
     else:
         known = loop.accounts.reservations(seats.unique_stop_evidence, dispatch)
         host, terminal = known.get("host"), known.get("terminal")
-    if not (host and terminal):
+    if not (host and terminal) or host in loop._down() or (orca := loop.orcas.get(host)) is None:
         return False
-    if host in loop._down() or (orca := loop.orcas.get(host)) is None:
-        return False
-    if loop.accounts.reservations(seats.verified_exit, dispatch, host, terminal):
+    if not launched(dispatch) and gone(orca, dispatch, {"terminal": terminal}):
         return True
-    if not launched(dispatch) and gone(orca, dispatch, known or {"terminal": terminal}):
+    return stop_reviewer(orca, loop.accounts, dispatch, terminal, host=host, owner=occupant)
+
+
+def stop_reviewer(orca, accounts, dispatch, terminal, *, host, owner):
+    if accounts.reservations(seats.verified_exit, dispatch, host, terminal):
         return True
+    known = accounts.reservations(seats.stop_evidence, dispatch, host, terminal)
 
     def stale_exit():
         if not known.get("worktree"):
@@ -95,17 +98,17 @@ def incumbent_exited(loop, dead, dispatch, occupant):
         listing = orca.call("terminal", "list", "--worktree", f"path:{known['worktree']}", "--limit", "1000")
         if not listing_absent(listing, terminal, known["pane"], known["execution_host"], dispatch, require_identity=True):
             return False
-        return loop.accounts.reservations(seats.confirm_replacement, known["request"], dispatch, host, terminal, time())
+        return accounts.reservations(seats.confirm_replacement, known["request"], dispatch, host, terminal, time())
 
     try:
         if known.get("uncertain") == "worker close unconfirmed" or launched(dispatch):
-            return check_terminal(loop, orca, known, occupant, stale_exit)
-        return stop_confirmed(orca, loop.accounts, dispatch, terminal, owner=occupant, host=host, on_stale=stale_exit)
+            return check_terminal(accounts, orca, known, owner, stale_exit)
+        return stop_confirmed(orca, accounts, dispatch, terminal, owner=owner, host=host, on_stale=stale_exit)
     except OrcaError:
         return False
 
 
-def check_terminal(loop, orca, worker, occupant, stale_exit):
+def check_terminal(accounts, orca, worker, occupant, stale_exit):
     if not worker or worker["uncertain"] not in (None, "worker close unconfirmed"):
         return False
     dispatch, terminal = worker["dispatch"], worker["terminal"]
@@ -113,13 +116,12 @@ def check_terminal(loop, orca, worker, occupant, stale_exit):
         if worker["uncertain"] or not (worker["pane"] and worker["worktree"]):
             orca.show_terminal(terminal, timeout=10)
             return False
-        guarded_close(orca, terminal, action="exact", accounts=loop.accounts, dispatch=dispatch, owner=occupant)
+        guarded_close(orca, terminal, action="exact", accounts=accounts, dispatch=dispatch, owner=occupant)
     except OrcaError as error:
-        if error.code == "terminal_handle_stale":
+        if error.code in TERMINAL_GONE:
             return stale_exit()
-        if error.code != "terminal_not_found" or not launched(dispatch) or not gone(orca, dispatch, worker):
-            return False
-    loop.accounts.reservations(seats.record_exit, dispatch, time(), host=worker["host"], terminal=terminal)
+        return False
+    accounts.reservations(seats.record_exit, dispatch, time(), host=worker["host"], terminal=terminal)
     return True
 
 

@@ -144,25 +144,31 @@ def _wait_state(previous, issue, round_state, lease, now):
         return None
     saved = previous.get("wait")
     owner = list(lease.session.worker_identity)
-    turn = (lease.harness or {}).get("turn") or {}
     if saved and (saved["reason"], saved["owner"]) == (reason, owner):
-        if not (PERSON_STEP.match(reason) and saved["notified"] and turn.get("phase") == "idle"
-                and turn["at"] > saved["since"]):
-            return saved
+        return saved
+    turn = (lease.harness or {}).get("turn") or {}
     since = turn["at"] if turn.get("phase") == "idle" else now
     if round_state and round_state.blocked and reason == round_state.blocked.replace("`", " ").strip():
         since = max(since, round_state.updated_at) if PERSON_STEP.match(reason) else round_state.updated_at
     return {"reason": reason, "owner": owner, "since": since, "observed_at": now, "notified": False}
 
 
-def _ruling(comments, since):
-    return any(row["body"].startswith("Ruling:") and timestamp(row.get("created_at")) > since for row in comments)
+def _latest_ruling(comments):
+    return max((timestamp(row.get("created_at")) for row in comments if row["body"].startswith("Ruling:")), default=0)
+
+
+def _ruling_pending(wait, comments):
+    return _latest_ruling(comments) > wait.get("ruled", wait["since"])
+
+
+def _wake_open(wait):
+    return PERSON_STEP.match(wait["reason"]) or not wait["notified"]
 
 
 def _wake_candidate(wait, repo, snapshots, comments):
     reason = wait["reason"]
     if PERSON_STEP.match(reason):
-        return _ruling(comments, wait["since"])
+        return _ruling_pending(wait, comments)
     refs = dependency_refs(reason, repo)
     return refs and all(snapshots.get(ref) != "open" for ref in refs)
 
@@ -185,11 +191,10 @@ def _wake(tracking, fresh_blocker, project, orca, wait, lease):
                 or tells.parked_reason(row, store.ticket_round(repo, issue)) != wait["reason"]):
             return
         if PERSON_STEP.match(wait["reason"]):
-            if not _ruling(trusted(row.get("comments") or []), wait["since"]):
-                return
-            turn = (lease.harness or {}).get("turn") or {}
-            if "answer_prompt" in turn or turn.get("phase") == "idle" and store.note_answer(lease.session.dispatch):
-                store.save_backstop(lease, state | {"wait": wait | {"notified": True}})
+            ruled = _latest_ruling(trusted(row.get("comments") or []))
+            if ruled > wait.get("ruled", wait["since"]) and _idle_owner(store, lease) and store.note_answer(
+                    lease.session.dispatch):
+                store.save_backstop(lease, state | {"wait": wait | {"ruled": ruled}})
             return
     if not refs or ticket.open_blockers:
         return
@@ -204,6 +209,12 @@ def _wake(tracking, fresh_blocker, project, orca, wait, lease):
             store.save_backstop(lease, state | {"wait": wait | {"notified": True}})
 
 
+def _idle_owner(store, lease):
+    current = next((row for row in store.list_leases() if row.issue == lease.issue and row.role == lease.role), None)
+    return (current is not None and current.session == lease.session
+            and ((current.harness or {}).get("turn") or {}).get("phase") == "idle")
+
+
 def _reset(previous, lease, head, ruling, now):
     since = lease.tier_started_at or lease.started_at
     changed = bool(previous) and head is not None and head != previous.get("head")
@@ -214,7 +225,7 @@ def _reset(previous, lease, head, ruling, now):
 def _needs_comments(previous, lease, head, runs, branch, workflow, now, comments):
     comments = trusted(comments)
     wait = previous.get("wait")
-    if wait and not wait["notified"] and PERSON_STEP.match(wait["reason"]) and _ruling(comments, wait["since"]):
+    if wait and PERSON_STEP.match(wait["reason"]) and _ruling_pending(wait, comments):
         return True
     tier = lease.session.tier
     (ruling, fix_ruling), fixes, failed = evidence(
@@ -256,7 +267,7 @@ def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, 
                     store.save_backstop(lease, state)
             if not (orca := orcas.get(lease.session.host)):
                 continue
-            if wait and not wait["notified"] and _wake_candidate(wait, repo, snapshots, comments or []):
+            if wait and _wake_open(wait) and _wake_candidate(wait, repo, snapshots, comments or []):
                 wake(project, lease, orca, wait)
             elif state.get("progress_prompt_due"):
                 prompt(project, lease, orca, _generation(state), now, log)

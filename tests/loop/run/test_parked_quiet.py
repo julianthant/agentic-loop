@@ -123,6 +123,16 @@ class ParkedQuietTest(LoopCase):
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
 
+    def test_failed_prompt_retries_without_restarting(self):
+        self.park({"kind": "stop"})
+        self.orcas["mac"].fail_next("send_text")
+        self.check()
+        self.assertIsNone(self.leases()[0].prompted_at)
+        self.clock.now += 61
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 2)
+        self.assertIsNotNone(self.leases()[0].prompted_at)
+
     def test_answer_during_generation_leaves_the_coder_alone(self):
         self.park({"kind": "prompt"})
         self.check_repeatedly()

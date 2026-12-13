@@ -3,7 +3,8 @@ from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.inputs import release_reason_now
 from fleet.loop.run.review_custody import stop_reviewer
 from fleet.orca.advisor import stop_advisor
-from fleet.store import open_project
+from fleet.orca.launch import launched
+from fleet.store import open_project, seats
 from fleet.store.events import confirm_exit
 
 
@@ -30,6 +31,9 @@ def stop_blocked_worker(loop, project, lease):
 def release(orca, project, lease, *, accounts=None, check_store=None, log="released"):
     if lease.role == "reviewer":
         session = lease.session
+        if not launched(session.dispatch) and not check_store.reservations(
+                seats.stop_evidence, session.dispatch, session.host, session.terminal):
+            return stop_lease(orca, project.database, lease, log=log, accounts=check_store)
         if not stop_reviewer(orca, check_store, session.dispatch, session.terminal, host=session.host,
                              owner=(project.database, lease.issue, lease.role)):
             return False

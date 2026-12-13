@@ -296,7 +296,7 @@ def start_worker(orca, accounts, project, info, seat, action, key, *, run, machi
                  answers=(), fenced=lambda: True, round_state=None, frozen_dispatch=None, resumed=False,
                  before_reserve=None, publish_restart=None):
     from fleet.loop.run.dispatch import NewWorktree
-    ensure = partial(orca.ensure_worktree, repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
+    ensure = partial(orca.ensure_worktree, issue=info.issue, repo=project.hosts[seat.host], branch=info.branch, base=project.base_branch)
     workspace = NewWorktree(ensure, project.database, info.issue, seat.host) if action.kind == "start" else None
     path = round_state.worktree if round_state else None if workspace else ensure()
     remote = seat.host != machine["accounts"].get("local_host", "local")

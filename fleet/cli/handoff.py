@@ -92,9 +92,9 @@ def transfer(c, info, number, role, dispatch, handoff):
     fenceable = os.environ.get("FLEET_DISPATCH_ID") != old.dispatch
     seat = saved_seat(c.accounts, request) or successor_seat(c, lease, info.kind, excluded_models, departing=fenceable)
     run = require_run(c.accounts)
-    worktree = c.orca().ensure_worktree(repo=c.project.hosts[seat.host], branch=info.branch,
-                                        base=c.project.base_branch)
     orca = c.orca(seat.host)
+    worktree = orca.ensure_worktree(repo=c.project.hosts[seat.host], branch=info.branch,
+                                    base=c.project.base_branch, issue=number)
     launch = dict(run=run, worktree=worktree, brief=successor_brief(c.project, info, lease, path),
                   title=f"#{number} {role}", request=request, excluded_models=excluded_models,
                   environment=lease_environment(c.project.repository, number, role, c.project.database))

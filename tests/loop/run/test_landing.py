@@ -241,7 +241,6 @@ class LandingTest(LandingCase):
         self.assertEqual(self.pr["body"], "Closes #1\n\nReviewed task evidence.")
         self.assertEqual([call.args[0][1] for call in gh.call_args_list], ["checks", "ready", "merge"])
         self.assertEqual(gh.call_args.args[0][-2:], ["--match-head-commit", merged_head])
-
         self.assert_linked_once()
 
     def test_conflict_starts_one_coder_with_conflicting_paths_and_progress(self):

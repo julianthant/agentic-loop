@@ -1,48 +1,118 @@
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import trusted
-from fleet.loop.run import actions
-from fleet.loop.run.custody import LAUNCH_HOLD_SECONDS, gone, saved_intent
+from fleet.loop.run import rounds
+from fleet.loop.run.custody import (LAUNCH_HOLD_SECONDS, note_worker_refusal, quiet_hosts, recover_start,
+                                    stop_confirmed, stop_reserved_worker, worker_request, worker_start_key)
+from fleet.orca import OrcaError
 from fleet.store import open_project, seats
-from fleet.store.authors import write_head_author
 from fleet.store.verdicts import legacy_verdicts
 
-
-def bind_unleased(store, state, session, request, fallback, legacy):
-    managed = session.route.startswith(actions.MANAGED_LEASE_ROUTES)
-    if state.state != "reviewing":
-        return store.open_review_lease(state, session, request, fallback=fallback, legacy=legacy, managed=managed)
-    with store.question_admission():
-        if (not store.match_unleased_round(state) or store.verdict_blocks_review(state, legacy)
-                or not store.bind_attempt(state.issue, request, state.head_sha, session.dispatch)):
-            return False
-        if state.coder_route:
-            write_head_author(store, state.issue, state.head_sha, state.coder_route)
-        store.open_lease(state.issue, "reviewer", repository=state.repository, stage="Reviewing", session=session,
-                         commit=state.head_sha, managed=managed, same_model_fallback=fallback,
-                         log=("reviewer_started", state.head_sha[:7]))
-        return True
+CLEAR = "clear"
+PENDING = "pending"
+UNKNOWN = "unknown"
 
 
-def update_review_hold(loop, project, issue):
+def settle(loop, project, state, occupant):
+    issue = state.issue
     hold = (project.repository, issue, "reviewer")
     with open_project(project.database) as store:
         attempt = store.review_attempt(issue)
-    if attempt and attempt.phase == "starting" and attempt.expected and not attempt.dispatch:
-        saved = saved_intent(loop.accounts, attempt.request)
-        if saved and loop.clock() - saved["checked_at"] >= LAUNCH_HOLD_SECONDS:
-            loop.launch_holds[hold] = {
-                "repository": project.repository, "issue": issue, "tier": saved["tier"],
-                "condition": "review-start", "at": saved["checked_at"] + LAUNCH_HOLD_SECONDS,
-                "reason": f"reviewer replacement is unresolved for request {attempt.request}"}
-            return
+        leases = [lease for lease in store.list_leases() if lease.issue == issue]
+        answered = (issue, "reviewer") in store.answered_leases()
+        current = store.ticket_round(project.repository, issue)
+    if current != state or state.state != "reviewing":
+        return "waiting: round or lease changed"
+    dead = rounds.dead_reviewer(state, leases, loop.clock(), answered)
+    if leases and not dead:
+        loop.launch_holds.pop(hold, None)
+        return "waiting: reviewer lease is live"
+    starting = attempt if attempt and attempt.phase == "starting" else None
+    requests = list(dict.fromkeys(([starting.request] if starting else [])
+                                  + [rounds.request_key(state, dead and dead.session.dispatch)]))
+    launches = [launch_custody(loop, state, request) for request in requests]
+    if PENDING in launches:
+        return "waiting: reviewer launch unconfirmed"
+    incumbent = dead.session.dispatch if dead else starting and starting.expected
+    if UNKNOWN in launches or not incumbent_exited(loop, dead, incumbent, occupant):
+        loop.launch_holds[hold] = {
+            "repository": project.repository, "issue": issue, "tier": state.tier, "condition": "review-start",
+            "at": loop.launch_holds.get(hold, {}).get("at", loop.clock()),
+            "reason": f"reviewer for {state.head_sha[:7]} waits: exit of {incumbent or 'its last launch'} "
+                      f"is unproven for request {requests[0]}"}
+        return "waiting: reviewer exit unconfirmed"
+    if starting:
+        release(project, issue, starting.request, settled=True)
     loop.launch_holds.pop(hold, None)
+    return CLEAR
 
 
-def incumbent_gone(loop, host, dispatch, terminal):
-    known = loop.accounts.reservations(seats.stop_evidence, dispatch, host, terminal)
-    terminal = terminal or known.get("terminal")
-    return terminal and (loop.accounts.reservations(seats.verified_exit, dispatch, host, terminal)
-                         or gone(loop.orcas[host], dispatch, known | {"terminal": terminal}))
+def incumbent_exited(loop, dead, dispatch, occupant):
+    if not dispatch:
+        return True
+    if dead:
+        host, terminal = dead.session.host, dead.session.terminal
+    else:
+        known = loop.accounts.reservations(seats.stop_evidence, dispatch)
+        host, terminal = known.get("host"), known.get("terminal")
+    if not (host and terminal):
+        return False
+    if loop.accounts.reservations(seats.verified_exit, dispatch, host, terminal):
+        return True
+    if host in loop._down() or (orca := loop.orcas.get(host)) is None:
+        return False
+    try:
+        return stop_confirmed(orca, loop.accounts, dispatch, terminal, owner=occupant)
+    except OrcaError:
+        return False
+
+
+def launch_custody(loop, state, request):
+    issued = worker_request(loop.accounts, request)
+    key = worker_start_key(issued)
+    saved = loop.accounts.check_state(key)["result"]
+    if not saved:
+        return CLEAR
+    host = saved["host"]
+    if host in loop._down() or (orca := loop.orcas.get(host)) is None:
+        return UNKNOWN
+    worker = loop.accounts.reservations(seats.replacement_worker, key)
+    if worker and worker["exited_at"] is not None:
+        note_worker_refusal(loop.accounts, request, issued, dispatch=worker["dispatch"])
+        return CLEAR
+    if worker is None:
+        if loop.clock() - saved["checked_at"] < LAUNCH_HOLD_SECONDS:
+            return PENDING
+        result = recover_start(orca, loop.accounts, request, issued, saved, state.worktree,
+                               f"#{state.issue} reviewer", quiet=host in quiet_hosts(loop, loop.clock()))
+        if result.status == "uncertain":
+            return UNKNOWN
+        if result.status == "gone":
+            note_worker_refusal(loop.accounts, request, issued)
+            return CLEAR
+        worker = result.worker
+        loop.accounts.reservations(seats.note_dispatch, key, worker["dispatch"], terminal=worker["terminal"], host=host,
+                                   worktree=state.worktree, pane=worker.get("pane"),
+                                   execution_host=worker.get("execution_host") or saved.get("execution_host"))
+    try:
+        return CLEAR if stop_reserved_worker(orca, loop.accounts, request, worker["dispatch"], worker["terminal"]) \
+            else UNKNOWN
+    except OrcaError:
+        return UNKNOWN
+
+
+def release(project, issue, request, *, settled=False):
+    with open_project(project.database) as store:
+        store.release_attempt(issue, request, settled=settled)
+        if settled:
+            store.cancel_replacement(request)
+
+
+def stop_start(loop, project, orca, issue, request, dispatch, terminal):
+    with open_project(project.database) as store:
+        if not store.stop_attempt(issue, request, dispatch):
+            return
+    if stop_reserved_worker(orca, loop.accounts, request, dispatch, terminal):
+        release(project, issue, request, settled=True)
 
 
 def has_verdict(store, state, fresh):

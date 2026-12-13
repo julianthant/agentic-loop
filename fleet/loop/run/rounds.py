@@ -54,8 +54,7 @@ def fresh_blocker_state(loop, ref):
     return decision_issue(loop.tracking, registered, number).get("state")
 
 
-def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=frozenset(), *, evidence=None,
-         launch_holds=()):
+def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=frozenset(), *, evidence=None):
     leased = {lease.issue for lease in leases}
     coding = {lease.issue for lease in leases if lease.role == "coder" and not lease.exited}
     evidence = evidence or {}
@@ -118,7 +117,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
             elif reason is None and not ticket.open_blockers:
                 kind = state.state if state.state == "landing_retry" else "ci_retry"
                 planned.append(Action(kind, issue, "coder", state.ci_rounds, state.tier))
-        elif state.state == "ci_green" and not reason:
+        elif state.state in ("ci_green", "reviewing") and not reason:
             if not state.coder_route:
                 reason, condition = f"no recorded coder route for {state.head_sha[:7]}: choose its reviewer", "review"
             elif not ticket.open_blockers:
@@ -131,7 +130,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                 planned.append(Action("fix_round", issue, "coder", state.fix_rounds, state.tier))
         elif not reason and issue not in leased and not ticket.open_blockers:
             age = now - state.updated_at
-            if age > IDLE_ROUND_SECONDS and (*state.key, "reviewer") not in launch_holds:
+            if age > IDLE_ROUND_SECONDS:
                 reason, condition = f"idle round: {state.state} for {int(age // 60)} min", "idle-round"
         if reason:
             flags.append({"repository": state.repository, "issue": issue, "tier": state.tier,

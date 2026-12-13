@@ -71,14 +71,42 @@ def prepared_checkout(orca, repo):
     return repo
 
 
-def create_worktree(orca, create, branch, on_create, on_receipt):
+def branch_refs(orca, repo, branch):
+    found = {}
+    for name, ref in (("local", f"refs/heads/{branch}"), ("remote", f"refs/remotes/origin/{branch}")):
+        argv = ("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+        try:
+            if orca.environment in (None, "local"):
+                code, output = git(repo, *argv)
+            else:
+                code, output = orca.terminal_output(["git", "-C", repo, *argv], orca.timeout)
+        except (OSError, TimeoutError, subprocess.SubprocessError, OrcaError):
+            code, output = None, ""
+        found[name] = "unknown" if code not in (0, 1) else output.strip() if code == 0 else "none"
+    return found
+
+
+def allocation_refusal(allocation):
+    error = OrcaError(f"Orca allocated a different branch for {allocation['requested']}: "
+                      f"requested {allocation['requested']}, allocated {allocation['allocated']}, "
+                      f"local ref {allocation['local']}, remote ref {allocation['remote']}, "
+                      f"request {allocation['request']}")
+    error.refused = True
+    error.allocation = allocation
+    return error
+
+
+def create_worktree(orca, repo, branch, base, issue, on_create, on_receipt):
+    create = ("worktree", "create", "--repo", f"path:{repo}", "--name", branch, "--branch", branch,
+              "--base-branch", base, "--no-parent", "--setup", "skip", "--issue", str(issue))
     try:
-        created = orca.call(*create)
+        created, request = orca.call(*create, envelope=True)
     except OrcaError as error:
         if error.request is None:
             raise
+        request = error.request
         try:
-            created = orca.call(*create, "--retry-request", error.request)
+            created = orca.call(*create, "--retry-request", request)
         except OrcaError as again:
             if again.code != "retry_not_replayable":
                 raise
@@ -91,12 +119,12 @@ def create_worktree(orca, create, branch, on_create, on_receipt):
     def record():
         if on_create:
             on_create(path)
-            if on_receipt:
-                on_receipt(path, actual or branch, worktree.get("head"))
+        if on_receipt:
+            on_receipt(path, actual or branch, worktree.get("head"))
 
     if actual not in ("", branch):
-        error = OrcaError(f"Orca allocated a different branch for {branch}")
-        error.refused = True
+        error = allocation_refusal({"requested": branch, "allocated": actual,
+                                    **branch_refs(orca, repo, branch), "request": request or "none"})
         try:
             orca.remove_unlaunched_worktree(path)
         except OrcaError as removal:

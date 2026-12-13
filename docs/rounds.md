@@ -72,8 +72,8 @@ Orca confirms its session exited. An open operator question holds that restart u
 the answer arrives, and the answer restarts it. A coder that
 ends its turn is prompted once. If it then stays idle for 15 minutes after that
 prompt, its last turn event and its last lease renewal, the loop restarts it. A coder
-whose overdue tool call was interrupted is restarted 15 minutes after the interrupt
-if nothing else happens. A live coder queued for custody or waiting on an open
+with an overdue tool restarts after 15 quiet minutes from the single interrupt attempt,
+even if Orca refuses it or the worker has no Dispatch. A live coder queued for custody or waiting on an open
 question is still left alone. Tickets using the existing workflow keep
 their coder lease until the coder explicitly hands off the round.
 

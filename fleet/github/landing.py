@@ -36,17 +36,44 @@ class LandingGit:
         self.orca, self.path, self.branch, self.base = orca, path, branch, base
         self.local = getattr(orca, "environment", None) in (None, "local")
 
-    def run(self, *args):
+    def run(self, *args, where=None):
+        where = where or self.path
         if self.local:
             credentials = _credentials() if args[0] == "push" else ()
-            return git(self.path, *credentials, *PINNED, *args)
-        return self.orca.terminal_output(["git", "-C", self.path, *PINNED, *args], self.orca.timeout)
+            return git(where, *credentials, *PINNED, *args)
+        return self.orca.terminal_output(["git", "-C", where, *PINNED, *args], self.orca.timeout)
 
-    def checked(self, *args):
-        code, output = self.run(*args)
+    def checked(self, *args, where=None):
+        code, output = self.run(*args, where=where)
         if code:
             raise GitHubError(f"git {args[0]} failed: {output}")
         return output.strip()
+
+    def missing(self):
+        return bool(self.run("rev-parse", "--show-toplevel")[0])
+
+    def restore(self, checkout, head):
+        self.checked("fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", "origin",
+                     f"refs/heads/{self.branch}", where=checkout)
+        if self.checked("rev-parse", "FETCH_HEAD", where=checkout) != head:
+            raise GitHubError("the remote task branch no longer matches the recorded landing head")
+        listing = self.checked("worktree", "list", "--porcelain", "-z", where=checkout)
+        for entry in listing.split("\0\0"):
+            fields = entry.split("\0")
+            if (fields[0] == f"worktree {self.path}" and f"branch refs/heads/{self.branch}" in fields
+                    and any(field.split(" ", 1)[0] == "prunable" for field in fields)):
+                self.checked("worktree", "remove", "--", self.path, where=checkout)
+                break
+        self.checked("worktree", "add", "-B", self.branch, self.path, head, where=checkout)
+
+    def ticket_checkout(self):
+        code, root = self.run("rev-parse", "--show-toplevel")
+        if code:
+            return False
+        root = root.strip()
+        same_root = Path(root).resolve() == Path(self.path).resolve() if self.local else root == self.path
+        code, ref = self.run("symbolic-ref", "HEAD")
+        return same_root and not code and ref.strip() == f"refs/heads/{self.branch}"
 
     def worktree_head(self):
         top = self.checked("rev-parse", "--show-toplevel")

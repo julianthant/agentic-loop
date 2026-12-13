@@ -59,14 +59,38 @@ def start_conflict(loop, project, action, info, seats, accounts, now, record, pa
     return dispatch_action(loop, project, action, info, None, seats, accounts, now, record, state, parked)
 
 
-def logged_refusal(loop, project, action, work, started):
+def dispatch_flags(loop, repository, tickets, leases):
+    flags = [flag for flag in loop.launch_holds.values() if flag["repository"] == repository]
+    coders = {lease.issue: lease.session.dispatch for lease in leases if lease.role == "coder"}
+    for key, (dispatch, flag) in loop.allocation_flags.copy().items():
+        repo, issue = key
+        if repo != repository:
+            continue
+        if issue in tickets and tickets[issue].open and coders.get(issue) == dispatch:
+            flags.append(flag)
+        else:
+            loop.allocation_flags.pop(key, None)
+    return flags
+
+
+def logged_refusal(loop, project, action, work, dispatch=None):
+    key = (project.repository, action.issue)
     try:
-        work()
+        result = work()
     except OrcaError as error:
-        if error.refused:
-            loop.log(f"fleet loop: {project.repository}#{action.issue} start refused: {error}")
+        allocation = getattr(error, "allocation", None)
+        if allocation or (action.kind == "start" and error.refused):
+            loop.log(f"fleet loop: {project.repository}#{action.issue} {action.kind} refused: {error}")
+        if allocation:
+            loop.allocation_flags.setdefault(key, (dispatch, {
+                "repository": project.repository, "issue": action.issue, "tier": action.tier,
+                "condition": "branch-allocation", "at": error.observed_at,
+                "reason": f"Orca allocated {allocation['allocated']} for {allocation['requested']} "
+                          f"(request {allocation['request']})"}))
         raise
-    return started()
+    if action.kind == "start" or isinstance(result, LeaseSession):
+        loop.allocation_flags.pop(key, None)
+    return result
 
 
 def defer_for_custody(work):
@@ -111,9 +135,10 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
         return loop._submit(key, partial(loop._admit, project, lease, lambda current: tells.unless_parked(
             loop.tracking, project, current, partial(tells.prompt, loop.orcas[host], project, action))))
     if action.kind == "interrupt":
-        return loop._submit(key, partial(loop._admit, project, lease, lambda current: tells.unless_parked(
+        work = partial(loop._admit, project, lease, lambda current: tells.unless_parked(
             loop.tracking, project, current,
-            lambda _: interrupt(loop.orcas[host], project, lease, loop.clock, loop.machine["accounts"]))))
+            lambda _: interrupt(loop.orcas[host], project, lease, loop.clock, loop.machine["accounts"])))
+        return "queued" if loop.jobs.submit(key, work, report=record) else loop.jobs.state(key)
     if action.kind == "review" and info.kind.casefold() == "ui":
         return loop._submit(key, partial(reviews.clear_ui, loop, project, round_state))
     dead = lease if action.kind == "review" else None
@@ -161,11 +186,14 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
         return submit(coder_round)
     orca = loop.orcas[seat.host]
     if action.kind == "start":
-        work = partial(logged_refusal, loop, project, action, partial(
-            actions.start, loop.tracking, orca, loop.accounts, project, info, seat, action,
-            run=loop.run_id, machine=loop.machine,
-            before_reserve=partial(actions.admit_coder_start, loop, seat.host)), partial(receipt, "started"))
-        return submit(partial(defer_for_custody, work))
+        def run_start():
+            start = partial(actions.start, loop.tracking, orca, loop.accounts, project, info, seat, action,
+                            run=loop.run_id, machine=loop.machine,
+                            before_reserve=partial(actions.admit_coder_start, loop, seat.host))
+            logged_refusal(loop, project, action, start)
+            return receipt("started")
+
+        return submit(partial(defer_for_custody, run_start))
     work = partial(restart, orca, loop.orcas[host], loop.accounts, project, info, seat, action,
                    tracking=loop.tracking, run=loop.run_id, machine=loop.machine,
                    automatic=True, orcas={h: loop.orcas[h] for h in project.hosts if h in loop.orcas and h not in down},
@@ -174,7 +202,8 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
 
     def run_restart():
         def restart_active(current):
-            return tells.unless_parked(loop.tracking, project, current, work, recovery=True)
+            return logged_refusal(loop, project, action, partial(
+                tells.unless_parked, loop.tracking, project, current, work, recovery=True), current.session.dispatch)
 
         outcome = restart_unless_live(loop.orcas[host], project, lease, loop.accounts, loop.clock, restart_active,
                                       loop.machine["accounts"], partial(loop._admit, recovery=True))

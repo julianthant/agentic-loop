@@ -1,8 +1,10 @@
 import unittest
 from dataclasses import replace
 
+from fleet.loop.decide import liveness_action
 from fleet.loop.run import Loop
-from fleet.loop.run.harness import HUNG_PROMPT
+from fleet.loop.run.harness import HUNG_PROMPT, interrupt
+from fleet.orca import OrcaError
 from fleet.store import LeaseSession, events, open_project
 
 from .support import MACHINE, REPO, ROUTE, LoopCase, quiet_pull
@@ -108,14 +110,71 @@ class HarnessLivenessTest(LoopCase):
         self.orcas["mac"].harness["ctx_old_1"] = shown(self.clock, output_ago=1)
         self.clock.now += 1
         self.check()
-        self.assertEqual(self.sent("interrupt"), [{"terminal": "term_old_1"}])
-        self.assertEqual(self.sent("send_text"), [{"terminal": "term_old_1", "text": HUNG_PROMPT}])
+        self.assertEqual(self.sent("interrupt"), [{"dispatch": "ctx_old_1", "terminal": "term_old_1", "body": HUNG_PROMPT}])
+        self.assertEqual(self.sent("send_text"), [])
         [lease] = self.leases()
         self.assertEqual((lease.session.dispatch, lease.restarts, lease.harness["turn"]["interrupted_at"]),
                          ("ctx_old_1", 0, self.clock.now))
         self.check()
         self.assertEqual(len(self.sent("interrupt")), 1)
         self.assertEqual(self.orcas["mac"].workers, [])
+
+    def test_interrupt_checks_the_session_and_turn_before_sending(self):
+        self.open_lease(age=120)
+        self.start_tool(120, 60)
+        [lease] = self.leases()
+        orca = self.orcas["mac"]
+        replaced = replace(lease, session=replace(lease.session, dispatch="ctx_other"))
+        interrupt(orca, self.project, replaced, self.clock, MACHINE["accounts"])
+        self.report_model("gpt-sol")
+        interrupt(orca, self.project, lease, self.clock, MACHINE["accounts"])
+        self.assertEqual(orca.calls, [])
+
+    def test_refusal_starts_the_restart_window_without_retrying(self):
+        self.open_lease(age=120)
+        self.start_tool(120, 60)
+        [lease] = self.leases()
+        orca = self.orcas["mac"]
+        orca.fail_next("interrupt")
+        with self.assertRaises(OrcaError):
+            interrupt(orca, self.project, lease, self.clock, MACHINE["accounts"])
+        self.assertEqual(orca.calls, [("interrupt", {"dispatch": "ctx_old_1", "terminal": "term_old_1", "body": HUNG_PROMPT})])
+        interrupt(orca, self.project, lease, self.clock, MACHINE["accounts"])
+        self.assert_restart_window(1)
+
+    def assert_restart_window(self, attempts):
+        [lease] = self.leases()
+        self.assertEqual(lease.harness["turn"]["interrupted_at"], self.clock.now)
+        self.clock.now += 899
+        self.check()
+        self.assertEqual(len(self.sent("interrupt")), attempts)
+        self.assertEqual(self.sent("send_text"), [])
+        self.assertEqual(self.orcas["mac"].workers, [])
+        [lease] = self.leases()
+        self.assertIsNone(liveness_action(lease, self.clock.now, 600, 900))
+        self.assertEqual(liveness_action(lease, self.clock.now + 1, 600, 900), "restart")
+
+    def test_an_overlapping_tool_does_not_rearm_the_same_hung_turn(self):
+        self.open_lease(age=120)
+        self.start_tool(120, 60)
+        self.check()
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1",
+                               event={"kind": "tool-start", "id": "parallel", "timeout": 60})
+        self.check()
+        self.assertEqual(len(self.sent("interrupt")), 1)
+
+    def test_goal_first_worker_reports_no_dispatch_and_waits_for_restart(self):
+        session = LeaseSession("launch-example", "term_old_1", "mac", "acct-mac", ROUTE, "normal")
+        with open_project(self.project.database, clock=lambda: self.clock.now - 120) as store:
+            store.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
+            store.update_lease(1, "coder", dispatch=session.dispatch, terminal=session.terminal,
+                               event={"kind": "tool-start", "id": "call", "timeout": 60})
+        self.check()
+        self.assert_restart_window(0)
+        actions = self.accounts.check_state("loop")["result"]["actions"]
+        self.assertIn((1, "coder", "interrupt unavailable: no dispatch"),
+                      [(a["issue"], a["role"], a["state"]) for a in actions if a["kind"] == "interrupt"])
 
     def test_an_unobservable_worker_falls_back_to_lease_age(self):
         self.open_lease(age=16 * 60)

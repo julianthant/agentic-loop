@@ -13,6 +13,7 @@ from fleet.loop.decide.liveness import exited_after_handoff, liveness_action
 from fleet.loop.run.custody import GONE, recover_idle_replacement
 from fleet.orca.adapter import OrcaError
 from fleet.orca.harness import read_harness
+from fleet.orca.launch import launched
 from fleet.store import Decision, DecisionsStore, lease_activity, open_project
 from fleet.store.accounts import BLOCKED_AT_PROMPT, SIGN_IN_REQUIRED, UNREACHABLE, AccountKey
 
@@ -38,7 +39,7 @@ _PROMPTS = {
         r"Enter(?: (?:to )?confirm)?(?: [·•])? Esc(?: (?:to )?cancel)?",
     ),
 }
-HUNG_PROMPT = ("The loop interrupted your last tool call after its declared deadline. Rerun it with a "
+HUNG_PROMPT = ("Your last tool call ran past its declared deadline. Rerun it with a "
                "timeout, or run a long command through fleet watch -- <command> and end your turn.")
 
 
@@ -100,15 +101,18 @@ def restart_unless_live(orca, project, lease, accounts, clock, restart, account_
 
 
 def interrupt(orca, project, lease, clock, account_config):
-    with open_project(project.database, accounts=account_config) as store:
+    with open_project(project.database, clock=clock, accounts=account_config) as store:
         current = next((row for row in store.list_leases()
                         if (row.issue, row.role, row.session) == (lease.issue, lease.role, lease.session)), None)
-    if current is None or (current.harness or {}).get("turn") != lease.harness["turn"]:
-        return
-    orca.interrupt(lease.session.terminal)
-    orca.send_text(lease.session.terminal, HUNG_PROMPT)
-    with open_project(project.database, clock=clock) as store:
-        store.mark_interrupted(lease)
+        if current is None or (current.harness or {}).get("turn") != lease.harness["turn"]:
+            return
+        if "interrupted_at" in lease.harness["turn"] or not store.mark_interrupted(lease):
+            return
+    session = lease.session
+    if not session.dispatch or launched(session.dispatch):
+        return "interrupt unavailable: no dispatch"
+    orca.interrupt(session.dispatch, session.terminal, HUNG_PROMPT)
+    return "interrupt accepted"
 
 
 def ping_host(host, orca, down, lock, log):

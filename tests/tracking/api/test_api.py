@@ -35,6 +35,10 @@ class FakePoller:
         return {name: {"data": data, "last_good_at": 100, "age_seconds": 0, "stale": False, "error": None}
                 for name, data in sources.items()}
 
+    def sources(self, repository):
+        return {name: {key: value for key, value in sample.items() if key != "data"}
+                for name, sample in self.snapshot(repository).items()}
+
     def status(self):
         return {"next_poll_at": {"team/project": 103}, "rest": {"available": 10}}
 

@@ -7,6 +7,7 @@ from fleet.loop.run.custody import LAUNCH_HOLD_SECONDS
 from fleet.orca import OrcaError
 from fleet.store import open_project, seats
 from fleet.store.accounts import AccountKey, UsageReading
+from fleet.tracking.api import Tracking
 
 from .test_review_rounds import ReviewCase
 from .test_rounds import SHA, run
@@ -180,6 +181,70 @@ class ReviewCustodyTest(ReviewCase):
                         self.assertIn(request, decisions[0]["reason"])
                         self.assertEqual(self.reviewers(), starts)
                         self.assertEqual([w["terminal"] for w in self.live_reviewers()], ["current"])
+
+    def test_stale_reviewer_needs_covered_dispatch_absence_before_one_successor(self):
+        self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
+        self.green()
+        old = self.reviewer()
+        self.kill(old)
+        session = old.session
+        orca = self.orcas["mac"]
+        api = Tracking({}, None, accounts_database=self.accounts.path)
+        listing = {"hostScope": {"hostIds": ["local"]}, "terminals": []}
+        original, show = orca.call, orca.show_terminal
+
+        def commands(*args, **kwargs):
+            if args[:2] == ("terminal", "list"):
+                self.assertEqual(args[2:4], ("--worktree", f"path:{self.worktree}"))
+                return listing
+            return original(*args, **kwargs)
+
+        def show_current(handle, **kw):
+            if handle == session.terminal:
+                raise OrcaError("stale handle", "terminal_handle_stale")
+            return show(handle, **kw)
+
+        with (patch.object(orca, "call", side_effect=commands),
+              patch.object(orca, "show_terminal", side_effect=show_current)):
+            decision = None
+            moved = {"dispatchId": session.dispatch, "handle": "other"}
+            for rows, truncated in (([moved], False), ([], True), ([{"handle": "unknown"}], False)):
+                listing.update(terminals=rows, truncated=truncated)
+                self.check()
+                self.wait_out(61)
+                result = self.check()
+                flags = api.read("loop", None, None)["result"]["decisions"]
+                self.assertEqual(len(flags), 1, result["actions"])
+                self.assertEqual(flags[0]["issue"], old.issue)
+                self.assertIn(session.dispatch, flags[0]["reason"])
+                decision = decision or flags[0]
+                self.assertEqual(flags[0], decision)
+                self.assertFalse(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
+                self.assertEqual(self.reviewer().session, session)
+                self.assertEqual(len(self.reviewers()), 1)
+            listing.update(terminals=[], truncated=False)
+            self.check()
+            self.clock.now += 1
+            self.check()
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
+        self.assertNotEqual(self.reviewer().session.dispatch, session.dispatch)
+        self.assertEqual(len(self.reviewers()), 2)
+        self.assertEqual(api.read("loop", None, None)["result"]["decisions"], [])
+
+    def test_stale_reviewer_close_records_exit_on_the_first_covered_listing(self):
+        self.green()
+        old = self.reviewer()
+        self.kill(old)
+        orca = self.orcas["mac"]
+        orca.workers[0]["state"] = "ready"
+        listing = {"hostScope": {"hostIds": ["local"]}, "terminals": []}
+        with (patch.object(orca, "stop_worker", side_effect=OrcaError("stale", "terminal_handle_stale")),
+              patch.object(orca, "call", return_value=listing)):
+            self.check()
+        session = old.session
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
+        self.assertNotEqual(self.reviewer().session.dispatch, session.dispatch)
+        self.assertEqual(len(self.reviewers()), 2)
 
     def test_a_stale_incumbent_handle_reuses_its_recorded_exit(self):
         old, _ = self.interrupt_start("intent")

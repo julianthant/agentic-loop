@@ -1,0 +1,115 @@
+import json
+from uuid import uuid4
+
+from .questions import ASKER
+
+PARK = "COALESCE(json_extract(leases.harness, '$.step.id'), 'initial')"
+IDLE = "json_extract(leases.harness, '$.turn.phase') = 'idle'"
+CURRENT = f"leases.role = 'coder' AND leases.issue = w.issue AND w.park = {PARK}"
+WAKE = f"""(SELECT json_object('id', w.id, 'state', w.state, 'sent_at', w.sent_at)
+    FROM answer_wakes w WHERE {CURRENT} AND w.active
+    ORDER BY w.state = 'claimed' DESC, w.state = 'pending' DESC,
+             CASE WHEN w.state = 'sent' THEN -w.id ELSE w.id END LIMIT 1)"""
+
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS answer_wakes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, issue INTEGER NOT NULL, park TEXT NOT NULL,
+        source TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','claimed','sent')),
+        claim TEXT UNIQUE, sent_at REAL, active INTEGER NOT NULL DEFAULT 1,
+        UNIQUE(issue, park, source)
+    )""",
+    """CREATE TRIGGER IF NOT EXISTS release_answer_wakes AFTER DELETE ON leases WHEN OLD.role = 'coder'
+       BEGIN DELETE FROM answer_wakes WHERE issue = OLD.issue; END""",
+    """CREATE TRIGGER IF NOT EXISTS transfer_answer_wakes AFTER UPDATE OF dispatch, terminal ON leases
+       WHEN OLD.role = 'coder' AND (OLD.dispatch, OLD.terminal) != (NEW.dispatch, NEW.terminal)
+       BEGIN
+           UPDATE leases SET harness = json_set(COALESCE(NEW.harness, '{}'), '$.step', json_extract(OLD.harness, '$.step'))
+               WHERE issue = OLD.issue AND role = 'coder' AND json_extract(OLD.harness, '$.step.id') IS NOT NULL;
+           UPDATE answer_wakes SET active = 0 WHERE issue = OLD.issue AND state = 'sent';
+           UPDATE answer_wakes SET state = 'pending', claim = NULL WHERE issue = OLD.issue AND state = 'claimed';
+       END""",
+)
+
+
+def migrate_wakes(db):
+    for statement in SCHEMA:
+        db.execute(statement)
+    for row in db.execute(f"""SELECT leases.issue, {PARK}, harness, state FROM leases
+                              LEFT JOIN backstop USING(issue, tier) WHERE role = 'coder'""").fetchall():
+        issue, park, harness, state = row
+        turn = json.loads(harness or "{}").get("turn") or {}
+        wait = json.loads(state or "{}").get("wait") or {}
+        for ruling in wait.get("ruled", []):
+            db.execute("""INSERT OR IGNORE INTO answer_wakes(issue, park, source, state, active)
+                          VALUES (?, ?, ?, 'sent', 0)""", (issue, park, f"ruling:{json.dumps(ruling)}"))
+        if "answer_prompt" not in turn:
+            continue
+        sent = turn["answer_prompt"]
+        ruling = turn.get("answer_ruling")
+        for index in range(1 + turn.get("answers_waiting", 0)):
+            source = f"ruling:{json.dumps(ruling)}" if ruling is not None else f"legacy:{index}"
+            db.execute("""INSERT OR REPLACE INTO answer_wakes(issue, park, source, state, sent_at)
+                          VALUES (?, ?, ?, ?, ?)""", (issue, park, source, "sent" if sent is not None else "pending", sent))
+    db.execute("""UPDATE leases SET prompted_at = NULL, harness = json_remove(harness, '$.turn.answer_prompt',
+                  '$.turn.answer_ruling', '$.turn.answer_claim', '$.turn.answers_waiting')
+                  WHERE json_type(harness, '$.turn.answer_prompt') IS NOT NULL""")
+    db.execute("UPDATE backstop SET state = json_remove(state, '$.wait.ruled', '$.wait.claims')")
+
+
+class AnswerPrompts:
+    def note_step(self, issue, role, dispatch, terminal, text):
+        step = {"id": uuid4().hex, "text": text, "at": self._clock()}
+        with self._transaction():
+            written = self._connection.execute(
+                """UPDATE leases SET harness = json_set(COALESCE(harness, '{}'), '$.step', json(?))
+                   WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?""",
+                (json.dumps(step), issue, role, dispatch, terminal))
+            if written.rowcount and role == "coder":
+                self._connection.execute("DELETE FROM answer_wakes WHERE issue = ? AND state != 'sent'", (issue,))
+
+    def note_answer(self, sender, question, *, wake=True):
+        updated = self._connection.execute(f"UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE {ASKER}",
+                                           (self._clock(), sender))
+        if wake:
+            self._connection.execute(f"""INSERT OR IGNORE INTO answer_wakes(issue, park, source)
+                SELECT issue, {PARK}, ? FROM leases WHERE {ASKER} AND role = 'coder' AND {IDLE}""",
+                                     (f"question:{question}", sender))
+        return updated.rowcount
+
+    def ruling_ids(self, lease):
+        return {json.loads(row[0].removeprefix("ruling:")) for row in self._connection.execute(
+            f"""SELECT source FROM answer_wakes w JOIN leases ON {CURRENT}
+                WHERE leases.issue = ? AND source LIKE 'ruling:%'""", (lease.issue,))}
+
+    def queue_ruling(self, lease, ruling):
+        self._connection.execute(f"""INSERT OR IGNORE INTO answer_wakes(issue, park, source)
+            SELECT issue, {PARK}, ? FROM leases WHERE issue = ? AND role = 'coder' AND dispatch = ?
+            AND terminal = ? AND {IDLE} AND {PARK} = ?""",
+            (f"ruling:{json.dumps(ruling)}", lease.issue, lease.session.dispatch, lease.session.terminal, lease.park_id))
+
+    def claim_answer_prompt(self, lease):
+        if lease.role != "coder":
+            return None
+        token = uuid4().hex
+        with self._transaction(immediate=True):
+            claimed = self._connection.execute(f"""UPDATE answer_wakes SET state = 'claimed', claim = ?
+                WHERE id = (SELECT w.id FROM answer_wakes w JOIN leases ON {CURRENT}
+                    WHERE leases.issue = ? AND dispatch = ? AND terminal = ? AND {IDLE} AND w.park = ?
+                    AND w.state = 'pending' ORDER BY w.id LIMIT 1)
+                AND NOT EXISTS (SELECT 1 FROM answer_wakes WHERE issue = ? AND state = 'claimed')""",
+                (token, lease.issue, lease.session.dispatch, lease.session.terminal, lease.park_id, lease.issue))
+            if claimed.rowcount:
+                return token
+
+    def answer_claim_current(self, token):
+        return self._connection.execute(f"""SELECT 1 FROM answer_wakes w JOIN leases ON {CURRENT}
+            WHERE w.claim = ? AND w.state = 'claimed' AND w.active AND {IDLE}""", (token,)).fetchone() is not None
+
+    def finish_answer_prompt(self, token, *, sent):
+        with self._transaction():
+            if sent:
+                self._connection.execute("""UPDATE answer_wakes SET state = 'sent', sent_at = ?
+                    WHERE claim = ? AND state = 'claimed'""", (self._clock(), token))
+            else:
+                self._connection.execute("""UPDATE answer_wakes SET state = 'pending', active = 1, claim = NULL
+                    WHERE claim = ? AND state = 'claimed'""", (token,))

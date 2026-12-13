@@ -97,6 +97,27 @@ class QuestionHoldTest(TestCase):
         self.assertEqual(self.holds(), {})
         self.assertEqual(self.card_writes[-2:], [("card", "stage", "Coding"), ("card", "step", "Back to work")])
 
+    def test_only_the_owners_landed_step_write_records_its_park(self):
+        self.open_lease()
+        owner = {"role": "coder", **OWNER}
+        park = {"field": "step", "value": "Waiting on: operator"}
+        self.reject_next_write()
+        self.assertEqual(self.request(CARDS, park | {"owner": owner})[0], 400)
+        self.assertEqual(self.request(CARDS, park)[0], 200)
+        self.assertNotIn("step", self.harness())
+        self.assertEqual(self.request(CARDS, park | {"owner": owner})[0], 200)
+        step = self.harness()["step"]
+        self.assertEqual(step["text"], "Waiting on: operator")
+        self.request(CARDS, {"field": "step", "value": "Elsewhere", "owner": owner | {"terminal": "someone-else"}})
+        self.assertEqual(self.harness()["step"], step)
+        self.assertEqual(self.request(CARDS, {"field": "step", "value": None, "owner": owner})[0], 200)
+        self.assertNotEqual(self.harness()["step"]["id"], step["id"])
+        self.assertIsNone(self.harness()["step"]["text"])
+
+    def harness(self):
+        with self.store() as store:
+            return store.list_leases()[0].harness or {}
+
     def test_a_successor_that_receives_the_answer_clears_the_hold_and_its_predecessor_cannot(self):
         self.open_lease()
         self.ask()

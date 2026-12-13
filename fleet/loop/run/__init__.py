@@ -229,7 +229,7 @@ class Loop:
             return [], []
         active = [lease for lease in leases if lease.stage != WAKING_STAGE
                   and (lease.issue not in states or states[lease.issue].state == "coding")]
-        parked_issues = {row["number"] for row in rows if tells.parked_reason(row, states.get(row["number"]))}
+        parked_issues = tells.parked_issues(rows, states, leases)
         answered = self._answered.get(project.repository, set())
         pending, planned_rounds, round_flags = rounds.plan(tickets, states, leases, now, *self._reviewer_answers.get(
             project.repository, ((), ())), evidence=dependency_resume.blocker_states(self, project.repository, states, snapshots))

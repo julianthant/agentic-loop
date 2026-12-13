@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from fleet.loop.decide import PROMPT_AGE
 from fleet.store import Decision, DecisionsStore, custody, open_project
+from fleet.store.accounts import AccountKey, UsageReading
 
 from .support import LoopCase, row
 
@@ -86,10 +87,41 @@ class ParkedQuietTest(LoopCase):
         self.check()
         self.assertEqual(self.leases()[0].restarts, 0)
         self.clock.now += 2
+        self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(self.clock.now, ())},
+                                  now=self.clock.now)
         self.check_repeatedly()
         self.assertEqual(self.leases()[0].restarts, 1)
         [start] = [fields for verb, fields in self.orcas["mac"].calls if verb == "start_worker"]
         self.assertIn("then " + str(self.dir / "roadmap/tickets/1/progress.md"), start["brief"])
+
+    def test_replaying_delivery_and_renewing_do_not_repeat_a_wake(self):
+        self.park({"kind": "stop"})
+        self.check_repeatedly()
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.question_delivered("q", "ctx_old_1")
+            store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1")
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.open_question("next", "ctx_old_1")
+            store.question_delivered("next", "ctx_old_1")
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 2)
+
+    def test_operator_wait_wakes_on_a_new_trusted_ruling(self):
+        self.tracking.rows = [row(status="In Progress")]
+        self.tracking.rows[0]["card"]["step"] = {"text": "Waiting on: operator"}
+        self.open_lease(age=60)
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1", event={"kind": "stop"})
+        self.ruling("OWNER", self.clock.now - 1, number=1)
+        self.ruling("NONE", self.clock.now + 1, number=1)
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [])
+        self.clock.now += 2
+        self.ruling("OWNER", self.clock.now, number=1)
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
 
     def test_answer_during_generation_leaves_the_coder_alone(self):
         self.park({"kind": "prompt"})
@@ -105,8 +137,8 @@ class ParkedQuietTest(LoopCase):
         for _ in range(4):
             self.check()
 
-    def ruling(self, author, at):
-        self.tracking.rows[3].setdefault("comments", []).append({
+    def ruling(self, author, at, number=4):
+        self.tracking.rows[number - 1].setdefault("comments", []).append({
             "author_association": author, "body": "Ruling: proceed.",
             "created_at": datetime.fromtimestamp(at, timezone.utc).isoformat(),
         })

@@ -128,6 +128,9 @@ class ReviewCustodyTest(ReviewCase):
         self.assertEqual((self.leases(), len(self.reviewers())), ([], 1))
         self.check()
         self.assertNotEqual(self.reviewer().session, old.session)
+        self.assertTrue(self.verdict("FIX")["accepted"])
+        self.assertEqual(self.check()["decisions"], [])
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds), ("fix", 1))
 
     def test_interrupted_verdict_replacement_delivers_the_answer_before_settling_once(self):
         old, request = self.interrupted_replacement(verdict=True)

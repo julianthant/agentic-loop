@@ -1,27 +1,54 @@
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
+
 from fleet.loop.decide import base_red
+from fleet.store import open_project
 
 from .test_landing import LandingCase
-from .test_rounds import run
+from .test_rounds import BRANCH, run
 
-TASK_RUN, BASE_RUN, GREEN_BASE_RUN = 102, 301, 302
+TASK_RUN, BASE_RUN, GREEN_BASE_RUN, GUARD_RUN, RESUMED_RUN = 102, 301, 302, 303, 103
+GUARD = ".github/workflows/guard.yml"
 
 
-class BaseRedLandingTest(LandingCase):
+class BaseRedCase(LandingCase):
     def setUp(self):
         super().setUp()
         self.job_rows = {TASK_RUN: [job("checks", "failure"), job("lint", "success")],
                          BASE_RUN: [job("checks", "failure"), job("lint", "success")]}
         self.tracking.jobs = lambda repo, run_id: self.job_rows.get(int(run_id), [])
+        self.enterContext(self.required())
 
     def red_landing(self, *base_runs):
         self.approve()
-        self.runs(run(self.remote_sha(), number=TASK_RUN), *base_runs)
+        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI"), *base_runs)
         for _ in range(4):
             self.check()
 
-    def base_run(self, number=BASE_RUN, conclusion="failure", created="2026-12-01T00:00:00Z"):
-        return run(self.base, branch="main", number=number, conclusion=conclusion, event="push", created_at=created)
+    def base_run(self, number=BASE_RUN, conclusion="failure", created="2026-12-01T00:00:00Z", **fields):
+        return run(self.base, branch="main", number=number, conclusion=conclusion, event="push", created_at=created,
+                   **{"name": "CI"} | fields)
 
+    def guard_run(self, conclusion="failure", number=GUARD_RUN, created="2026-12-01T00:00:00Z"):
+        return self.base_run(number=number, conclusion=conclusion, created=created, name="Guard", path=GUARD)
+
+    def required(self, *rows):
+        payload = json.dumps([{"bucket": bucket, "name": name, "workflow": workflow, "link": "https://github.test/c"}
+                              for name, workflow, bucket in rows]).encode()
+        return patch("fleet.github.landing.gh", return_value=SimpleNamespace(returncode=0, stdout=payload, stderr=b""))
+
+    def set_rounds(self, count):
+        with open_project(self.project.database) as store, store._transaction(immediate=True):
+            store._connection.execute("UPDATE tickets SET ci_rounds = ?", (count,))
+
+    def assert_parked(self, state, count=0):
+        ticket = self.ticket()
+        self.assertEqual((ticket.state, ticket.ci_rounds), (state, count))
+        self.assertTrue((ticket.blocked or "").startswith(base_red.BASE_WAIT), ticket.blocked)
+
+
+class BaseRedLandingTest(BaseRedCase):
     def test_failures_already_red_on_the_base_park_the_round_without_counting(self):
         self.red_landing(self.base_run())
         ticket = self.ticket()
@@ -77,3 +104,114 @@ class BaseRedLandingTest(LandingCase):
 
 def job(name, conclusion):
     return {"name": name, "status": "completed", "conclusion": conclusion}
+
+
+class BaseRedIdentityTest(BaseRedCase):
+    def test_a_same_named_job_red_only_in_another_base_workflow_does_not_park(self):
+        self.job_rows[TASK_RUN] = [job("lint", "failure")]
+        self.job_rows[BASE_RUN] = [job("lint", "success")]
+        self.job_rows[GUARD_RUN] = [job("lint", "failure")]
+        self.red_landing(self.base_run(conclusion="success"), self.guard_run())
+        [coder] = self.coders()
+        self.assertEqual((self.ticket().ci_rounds, self.ticket().blocked), (1, None))
+
+    def test_a_same_named_job_green_only_in_another_base_workflow_does_not_resume(self):
+        self.job_rows[TASK_RUN] = [job("lint", "failure")]
+        self.job_rows[BASE_RUN] = [job("lint", "failure")]
+        self.red_landing(self.base_run())
+        self.assert_parked("landing_retry")
+        self.job_rows[GUARD_RUN] = [job("lint", "success")]
+        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI"), self.base_run(),
+                  self.guard_run(conclusion="success", created="2026-12-02T00:00:00Z"))
+        for _ in range(3):
+            self.check()
+        self.assert_parked("landing_retry")
+        self.assertEqual(self.coders(), [])
+
+    def test_a_required_check_matching_several_base_workflows_is_unproven(self):
+        self.job_rows[BASE_RUN] = [job("checks", "success"), job("lint", "failure")]
+        self.job_rows[GUARD_RUN] = [job("lint", "failure")]
+        self.approve()
+        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI", conclusion="success"), self.base_run(), self.guard_run())
+        with self.required(("lint", "", "fail")):
+            for _ in range(4):
+                self.check()
+        [coder] = self.coders()
+        self.assertEqual((self.ticket().ci_rounds, self.ticket().blocked), (1, None))
+
+
+class BaseRedRequiredChecksTest(BaseRedCase):
+    def test_a_required_check_red_only_on_the_pull_request_counts_with_a_base_red_ci_job(self):
+        self.job_rows[GUARD_RUN] = [job("guard", "success")]
+        self.approve()
+        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI"), self.base_run(), self.guard_run(conclusion="success"))
+        with self.required(("checks", "CI", "fail"), ("guard", "Guard", "fail")):
+            for _ in range(4):
+                self.check()
+        [coder] = self.coders()
+        self.assertEqual((self.ticket().ci_rounds, self.ticket().blocked), (1, None))
+
+    def test_a_required_check_red_on_the_base_parks_with_a_base_red_ci_job(self):
+        self.job_rows[GUARD_RUN] = [job("guard", "failure")]
+        self.approve()
+        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI"), self.base_run(), self.guard_run())
+        with self.required(("checks", "CI", "fail"), ("guard", "Guard", "fail")):
+            for _ in range(4):
+                self.check()
+        self.assert_parked("landing_retry")
+        self.assertEqual(self.coders(), [])
+
+    def test_a_required_check_only_failure_red_on_the_base_parks(self):
+        self.job_rows[GUARD_RUN] = [job("guard", "failure")]
+        self.approve()
+        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI", conclusion="success"), self.guard_run())
+        with self.required(("checks", "CI", "pass"), ("guard", "Guard", "fail")):
+            for _ in range(4):
+                self.check()
+        self.assert_parked("landing_retry")
+        self.assertEqual(self.coders(), [])
+
+
+class BaseRedTaskCiTest(BaseRedCase):
+    def resolved_at_two_rounds(self, task_jobs, base_jobs):
+        self.conflict()
+        self.allow_resolution()
+        self.approve()
+        head = self.resolve(change_task=True)
+        self.assertEqual(self.ticket().state, "ci_pending")
+        self.set_rounds(2)
+        self.job_rows[TASK_RUN], self.job_rows[BASE_RUN] = task_jobs, base_jobs
+        self.runs(run(head, number=TASK_RUN, name="CI"), self.base_run())
+        for _ in range(3):
+            self.check()
+        return head
+
+    def test_task_ci_red_on_the_merged_base_parks_at_two_rounds_and_resumes_into_review(self):
+        self.resolved_at_two_rounds([job("checks", "failure")], [job("checks", "failure")])
+        self.assert_parked("ci_failed", 2)
+        coders = len(self.coders())
+        self.job_rows[GREEN_BASE_RUN] = [job("checks", "success")]
+        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI"), self.base_run(),
+                  self.base_run(number=GREEN_BASE_RUN, conclusion="success", created="2026-12-02T00:00:00Z"))
+        for _ in range(3):
+            self.check()
+        self.assertEqual(len(self.coders()), coders + 1)
+        ticket = self.ticket()
+        self.assertEqual((ticket.state, ticket.ci_rounds, ticket.blocked), ("coding", 2, None))
+        for _ in range(2):
+            self.check()
+        self.assertEqual(len(self.coders()), coders + 1)
+        [coder] = self.leases()
+        head = self.commit_file("task.txt", "fixed after base\n")
+        self.command("push", "origin", BRANCH)
+        self.push(head, owner=(coder.session.dispatch, coder.session.terminal))
+        self.runs(run(head, number=RESUMED_RUN, name="CI", conclusion="success"))
+        for _ in range(3):
+            self.check()
+        self.assertEqual(self.reviewer().commit, head)
+
+    def test_a_mixed_task_ci_failure_counts_and_stops_at_the_limit(self):
+        self.resolved_at_two_rounds([job("checks", "failure"), job("lint", "failure")],
+                                    [job("checks", "failure"), job("lint", "success")])
+        ticket = self.ticket()
+        self.assertEqual((ticket.state, ticket.ci_rounds, ticket.blocked), ("ci_failed", 3, None))

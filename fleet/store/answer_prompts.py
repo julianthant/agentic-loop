@@ -1,10 +1,24 @@
 import json
 from uuid import uuid4
 
+from .questions import ASKER
+
 UNSENT = "json_type(harness, '$.turn.answer_prompt') = 'null'"
+WAITING = "COALESCE(json_extract(harness, '$.turn.answers_waiting'), 0)"
+QUEUE_ANSWER = f"""CASE WHEN {UNSENT} THEN json_set(harness, '$.turn.answers_waiting', {WAITING} + 1)
+    ELSE json_set(harness, '$.turn.answer_prompt', NULL) END"""
 
 
 class AnswerPrompts:
+    def note_answer(self, sender, *, wake=True):
+        return self._connection.execute(f"""
+            UPDATE leases SET updated_at = ?, prompted_at = NULL, harness = CASE
+                WHEN NOT ? OR role != 'coder' OR json_extract(harness, '$.turn.phase') IS NOT 'idle' THEN harness
+                WHEN json_extract(harness, '$.turn.answer_ruling') IS NOT NULL
+                THEN json_remove(json_set(harness, '$.turn.answer_prompt', NULL), '$.turn.answer_ruling')
+                ELSE {QUEUE_ANSWER} END
+            WHERE {ASKER}""", (self._clock(), wake, sender)).rowcount
+
     def queue_ruling(self, lease, ruling):
         return self._connection.execute(
             f"""UPDATE leases SET updated_at = ?, prompted_at = NULL,
@@ -17,8 +31,9 @@ class AnswerPrompts:
     def claim_answer_prompt(self, lease):
         now, token = self._clock(), uuid4().hex
         with self._transaction():
-            if self._owned_write(lease, "prompted_at = ?, harness = json_set(harness, '$.turn.answer_prompt', ?, "
-                                 "'$.turn.answer_claim', ?)", (now, now, token),
+            if self._owned_write(lease, "prompted_at = ?, harness = json_set(harness, '$.turn.answer_prompt', "
+                                 f"CASE WHEN {WAITING} > 0 THEN NULL ELSE ? END, '$.turn.answers_waiting', "
+                                 f"MAX({WAITING} - 1, 0), '$.turn.answer_claim', ?)", (now, now, token),
                                  f" AND updated_at = ? AND {UNSENT}", (lease.updated_at,)):
                 ruling = ((lease.harness or {}).get("turn") or {}).get("answer_ruling")
                 if ruling is not None:
@@ -26,9 +41,11 @@ class AnswerPrompts:
                 return token
 
     def retry_answer_prompt(self, lease, token):
+        ruling = ((lease.harness or {}).get("turn") or {}).get("answer_ruling")
+        restored = QUEUE_ANSWER if ruling is None else "json_set(harness, '$.turn.answer_prompt', NULL)"
         with self._transaction():
-            self._owned_write(lease, "prompted_at = NULL, harness = json_set(harness, '$.turn.answer_prompt', NULL)",
-                              (), " AND json_extract(harness, '$.turn.answer_claim') = ?", (token,))
+            self._owned_write(lease, f"prompted_at = NULL, harness = {restored}", (),
+                              " AND json_extract(harness, '$.turn.answer_claim') = ?", (token,))
             self._change_claims(lease, lambda claims: {key: value for key, value in claims.items() if key != token})
 
     def _change_claims(self, lease, change):

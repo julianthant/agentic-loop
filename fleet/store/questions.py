@@ -180,13 +180,6 @@ class QuestionLeases(Releases):
                 return 0
             return self.note_answer(sender, wake=wake)
 
-    def note_answer(self, sender, *, wake=True):
-        return self._connection.execute(f"""
-            UPDATE leases SET updated_at = ?, prompted_at = NULL, harness = CASE
-                WHEN ? AND role = 'coder' AND json_extract(harness, '$.turn.phase') = 'idle'
-                THEN json_remove(json_set(harness, '$.turn.answer_prompt', NULL), '$.turn.answer_ruling') ELSE harness END
-            WHERE {ASKER}""", (self._clock(), wake, sender)).rowcount
-
     def waiting_dispatches(self):
         return frozenset(row["dispatch"] for row in self._connection.execute(
             "SELECT dispatch FROM questions JOIN leases USING (issue, role, dispatch) "

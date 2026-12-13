@@ -48,14 +48,20 @@ class FakeOrca:
                     brief=brief, title=title, request=request, run=run, account=account, goal_first=goal_first,
                     operation=operation, launch_host=launch_host,
                     **({"reselect": True} if reselect else {}))
-        _, call = self.calls[-1]
+        entry = self.calls[-1]
+        _, call = entry
         if not request:
             raise ValueError("a worker start needs a request key")
         if not run:
             raise OrcaError("a worker start needs a bound Fleet Run")
         if not account:
             raise OrcaError("a worker start needs an account on this Orca host")
-        if before_start is not None and (prepared := before_start()):
+        try:
+            prepared = before_start() if before_start is not None else None
+        except BaseException:
+            del self.calls[next(index for index, made in enumerate(self.calls) if made is entry)]
+            raise
+        if prepared:
             worktree, brief = prepared
             call.update(worktree=worktree, brief=brief)
         if request not in self.starts:

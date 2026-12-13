@@ -48,12 +48,15 @@ def settle(loop, project, state, occupant):
     if PENDING in launches.values():
         return "waiting: reviewer launch unconfirmed"
     incumbent = dead.session.dispatch if dead else starting and starting.expected
-    if UNKNOWN in launches.values() or not incumbent_exited(loop, dead, incumbent, occupant):
+    unproven = [f"the launch for {request}" for request, status in launches.items() if status == UNKNOWN]
+    if not incumbent_exited(loop, dead, incumbent, occupant):
+        unproven.insert(0, f"the exit of {incumbent}")
+    if unproven:
         loop.launch_holds[hold] = {
             "repository": project.repository, "issue": issue, "tier": state.tier, "condition": "review-start",
             "at": loop.launch_holds.get(hold, {}).get("at", loop.clock()),
-            "reason": f"reviewer for {state.head_sha[:7]} waits: exit of {incumbent or 'its last launch'} "
-                      f"is unproven for request {next(iter(launches))}"}
+            "reason": f"reviewer for {state.head_sha[:7]} waits for proof of {' and '.join(unproven)} "
+                      f"(request {next(iter(launches))})"}
         return "waiting: reviewer exit unconfirmed"
     loop.launch_holds.pop(hold, None)
     if replay:
@@ -115,7 +118,7 @@ def launch_custody(loop, project, state, request, *, attempt, replayable):
                                    worktree=state.worktree, pane=worker.get("pane"),
                                    execution_host=worker.get("execution_host") or saved.get("execution_host"))
     dispatch = worker["dispatch"]
-    if exit_known(loop, orca, dispatch, {"host": host} | worker):
+    if exit_known(loop, orca, dispatch, worker | {"host": worker.get("host") or host}):
         note_worker_refusal(loop.accounts, request, issued, dispatch=dispatch)
         return CLEAR
     try:

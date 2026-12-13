@@ -317,7 +317,7 @@ def flag_replacement(connection, key, reason):
 
 def blocked_attempt(connection, key, dispatch, host, terminal, previous, reason):
     return connection.execute("""UPDATE seat_reservations SET uncertain = ?, replacement = COALESCE(replacement, request)
-        WHERE request = ? AND dispatch = ? AND host = ? AND terminal = ? AND uncertain IS ?""",
+        WHERE request = ? AND dispatch IS ? AND host = ? AND terminal IS ? AND uncertain IS ?""",
         (reason, key, dispatch, host, terminal, previous)).rowcount == 1
 
 

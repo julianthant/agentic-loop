@@ -126,6 +126,9 @@ def launch_review(loop, project, seat, state, dead, occupant, *, recovering, rep
                 admitted = store.admit_loop_review(state, request, outgoing, legacy)
             if run != loop.run_id or not admitted:
                 raise OrcaError("the loop no longer owns this reviewer start")
+        if replay:
+            key = worker_start_key(worker_request(loop.accounts, request))
+            loop.accounts.reservations(seats.blocked_attempt, key, None, seat.host, None, UNRESOLVED_DISPATCH, None)
 
     try:
         session = actions.launch_worker(
@@ -158,9 +161,6 @@ def bind_review(loop, project, state, session, dead, request, run, *, recovering
                 store.open_review_lease(state, session, request, fallback=fallback, legacy=observed(loop, state),
                                         managed=session.route.startswith(actions.MANAGED_LEASE_ROUTES)))
     if owned:
-        if not dead and state.state == "reviewing":
-            loop.accounts.reservations(seats.blocked_attempt, worker_start_key(worker_request(loop.accounts, request)),
-                                       session.dispatch, session.host, session.terminal, UNRESOLVED_DISPATCH, None)
         publish_loop_reviewer(loop, project, state, session, run)
         return "started"
     stop_start(loop, project, orca, issue, request, session.dispatch, session.terminal)

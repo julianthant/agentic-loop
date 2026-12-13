@@ -142,7 +142,9 @@ class BaseRedIdentityTest(BaseRedCase):
         self.job_rows[BASE_RUN] = [job("checks", "success"), job("lint", "failure")]
         self.job_rows[GUARD_RUN] = [job("lint", "failure")]
         self.approve()
-        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI", conclusion="success"), self.base_run(), self.guard_run())
+        self.job_rows[TASK_RUN] = [job("checks", "success"), job("lint", "success")]
+        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI", conclusion="success"),
+                  self.branch_guard("lint"), self.base_run(), self.guard_run())
         with self.required(("lint", "", "fail")):
             for _ in range(4):
                 self.check()
@@ -318,6 +320,18 @@ class BaseRedSnapshotTest(BaseRedCase):
             self.red_landing(self.base_run(), self.guard_run())
         self.assertEqual(self.ticket().ci_rounds, 1)
 
+    def test_newer_pending_branch_workflow_cannot_prove_a_required_failure(self):
+        self.approve()
+        self.job_rows[GUARD_RUN] = [job("guard", "failure")]
+        self.job_rows[306] = [job("guard", None, "queued")]
+        self.runs(run(self.remote_sha(), number=TASK_RUN, name="CI"), self.branch_guard(),
+                  run(self.remote_sha(), number=306, path=GUARD, name="Guard", status="queued", conclusion=None),
+                  self.base_run(), self.guard_run())
+        with self.required(("guard", "Guard", "fail")):
+            for _ in range(4):
+                self.check()
+        self.assertEqual(self.ticket().ci_rounds, 1)
+
     def test_changed_display_name_does_not_change_workflow_identity(self):
         self.red_landing(self.base_run(name="Previous CI"))
         self.assert_parked("landing_retry")
@@ -329,7 +343,7 @@ class BaseRedSnapshotTest(BaseRedCase):
                                  (base_red.__name__, "fleet.loop.run.base_wait"))
             return result
 
-        self.tracking.jobs = lambda repo, run_id: reader(self.job_rows[int(run_id)])
+        self.tracking.jobs = lambda repo, run_id: reader(self.job_rows.get(int(run_id), []))
         with patch("fleet.github.landing.LandingPulls.required_checks", side_effect=lambda pull: reader((False, []))):
             self.red_landing(self.base_run())
         self.assert_parked("landing_retry")

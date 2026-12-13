@@ -122,15 +122,10 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             reuse = repeated and same_head and same_head[0] == previous and previous.source != "landing"
             gate = bool(previous and previous.source == "gate" and repeated)
             failure = json.loads(previous.failure or "{}") if previous else {}
-            metadata = previous and previous.source == "landing" and failure.get("metadata")
-            fresh = bool(metadata and pushed and not repeated and not failure.get("prepared") and tree_change
-                         and tree_change == failure["head"] == previous.head_sha and previous.branch == branch)
-            if fresh:
-                metadata = False
-            if metadata and pushed and not repeated and (not failure.get("prepared")
+            fresh = bool((metadata := previous and previous.source == "landing" and failure.get("metadata")) and pushed and not repeated and not failure.get("prepared") and tree_change and tree_change == failure["head"] == previous.head_sha and previous.branch == branch)
+            if metadata and not fresh and pushed and not repeated and (not failure.get("prepared")
                     or (previous.branch, previous.worktree, previous.head_sha) != (branch, worktree, failure["head"])):
-                raise RoundConflict("Confirm this round with fleet done --prepare-metadata before pushing, "
-                                    "or push a tree change on top of the failed head.")
+                raise RoundConflict("Confirm this round with fleet done --prepare-metadata before pushing, or push a tree change on top of the failed head.")
             if repeated and not gate:
                 verdict = self.canonical_verdict(repo, issue, pushed)
                 if (previous.source == "review" or (verdict and (verdict.verdict == "FIX" or reuse))
@@ -156,7 +151,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                  previous.ci_rounds if same_tier else 0, owner["tier"], self._clock(), owner["host"], dispatch,
                  terminal, blocked, previous.fix_rounds if same_tier else 0, previous.coder_route if reuse else owner["route"],
                  previous.reviewed_sha if landing else None, previous.landing_base if landing and (gate or not repeated) else None,
-                 previous.failure if metadata else recheck if repeated else None,
+                 previous.failure if metadata and not fresh else recheck if repeated else None,
                  previous.resume_rounds if same_tier and blocked else 0, f"{GATE_DONE} {self._clock()}" if gate else None),
             )
             if blocked and previous and (metadata or previous.source == "gate"):

@@ -11,7 +11,7 @@ from fleet.tracking.poller import Poller
 from fleet.tracking.poller import Sample
 from fleet.tracking.supervise.code import CodeTracking
 from fleet.tracking.supervise.watchdog import BOUND, status_probe
-from tests.tracking.api.test_api import FakePoller
+from tests.tracking.api.fakes import FakePoller
 
 REPO = "team/project"
 TOKEN = "secret"

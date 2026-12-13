@@ -23,13 +23,13 @@ def receipt_candidates(tracking, repo, registered, linked=None):
     return list(pulls.values())
 
 
-def resolve_receipt(state, candidates, *, default_base):
+def resolve_receipt(state, candidates, *, default_base, require_base=False):
     opened = landed = None
     for pull in sorted(candidates, key=lambda item: int(item["number"])):
         head = pull.get("head") or {}
         repo = (head.get("repo") or {}).get("full_name") or ""
         source = (pull.get("repository") or {}).get("nameWithOwner")
-        base = (pull.get("base") or {}).get("ref")
+        base = (pull.get("base") or {}).get("ref", None if require_base else default_base)
         local = not state or not source or source.casefold() == state.repository.casefold()
         if merged(pull):
             if (state and local and state.head_sha and repo.casefold() == state.repository.casefold()

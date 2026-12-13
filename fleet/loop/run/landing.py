@@ -180,7 +180,7 @@ def finish_merged(loop, project, state, store, row):
     repo, issue = state.key
     numbers = {resource.identity for resource in store.owned(issue) if resource.kind == "pr"}
     pulls = receipt_candidates(loop.tracking, repo, numbers, row.get("pull_request"))
-    action, pull = resolve_receipt(state, pulls, default_base=project.base_branch)
+    action, pull = resolve_receipt(state, pulls, default_base=project.base_branch, require_base=True)
     if action in ("none", "open"):
         return False
     if action == "mismatch":

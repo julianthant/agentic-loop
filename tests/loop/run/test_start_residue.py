@@ -7,7 +7,7 @@ from fleet.orca.prune import WorktreeDrift
 from fleet.store import DecisionsStore, open_project
 from fleet.store.accounts import AccountKey, UsageReading
 
-from .support import LoopCase
+from .support import REPO, LoopCase
 
 
 class StartResidueTest(LoopCase):
@@ -49,21 +49,41 @@ class StartResidueTest(LoopCase):
         self.assertEqual(self.leases(), [])
         self.assertIsNone(self.tracking.rows[0]["card"]["agent"])
 
-    def test_a_drifted_ticket_worktree_holds_retries_with_one_decision_naming_both_branches(self):
+    def drift_flags(self):
+        return [flag for flag in self.loop.check()["decisions"] if flag.get("kind") == "worktree_drift"]
+
+    def test_a_drifted_ticket_worktree_holds_retries_with_one_loop_decision_until_it_recovers(self):
         orca = self.orcas["mac"]
-        drift = WorktreeDrift(1, "task/a", ("feasibility/startup",), ("/wt/a",))
-        with patch.object(orca, "ensure_worktree", side_effect=drift) as ensure:
-            for delay in (0, 61, 121):
-                self.clock.now += delay
+        ensure, checkout = orca.ensure_worktree, ["feasibility/startup"]
+
+        def drifted(**target):
+            if checkout:
+                raise WorktreeDrift(1, "task/a", checkout, ("/wt/a",))
+            return ensure(**target)
+
+        with patch.object(orca, "ensure_worktree", side_effect=drifted) as spy:
+            for _ in range(3):
+                self.clock.now += 1000
                 self.check()
-        self.assertEqual(ensure.call_count, 3)
-        self.assertEqual(orca.worktrees, {})
-        self.assertEqual(self.leases(), [])
-        [decision] = DecisionsStore(self.accounts.path).list_decisions()
-        self.assertEqual((decision.kind, decision.sender), ("worktree", "example-org/example-app"))
-        self.assertIn("#1", decision.subject)
-        for branch in ("task/a", "feasibility/startup", "/wt/a"):
-            self.assertIn(branch, decision.body)
+            self.assertEqual(spy.call_count, 3)
+            self.assertEqual((orca.worktrees, self.leases()), ({}, []))
+            [flag] = self.drift_flags()
+            self.assertEqual((flag["repository"], flag["issue"], flag["branch"]), (REPO, 1, "task/a"))
+            for named in ("feasibility/startup", "/wt/a"):
+                self.assertIn(named, flag["reason"])
+            checkout[:] = ["spike/other"]
+            self.clock.now += 1000
+            self.check()
+            [flag] = self.drift_flags()
+            self.assertIn("spike/other", flag["reason"])
+            self.assertNotIn("feasibility/startup", flag["reason"])
+            self.assertEqual(len(DecisionsStore(self.accounts.path).list_decisions()), 1)
+            checkout.clear()
+            self.clock.now += 1000
+            self.check()
+        self.assertEqual(self.drift_flags(), [])
+        self.assertEqual(DecisionsStore(self.accounts.path).list_decisions(), [])
+        self.assertIn("task/a", orca.worktrees)
 
     def test_a_refused_start_keeps_an_existing_worktree(self):
         orca = self.orcas["mac"]

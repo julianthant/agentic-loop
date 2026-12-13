@@ -51,6 +51,8 @@ export function whoParts(l: Lease, now: number, coder = l, queued?: string | nul
   return { top, items, ageIndex: items.indexOf(age), stale: !queued && now - l.updated_at > STALE_LEASE, route: l.session?.route ?? undefined }
 }
 
+const inBatch = (row: Row) => !!row.round && !row.leases.length && !!row.labels?.some((label) => label.name === 'later')
+const heldLabel = (row: Row) => (row.batch ? `Held in batch #${row.batch}` : KIND_LABEL.held)
 const hasWork = (row: Row) => row.leases.length > 0 || row.card?.status?.name === 'In Progress'
 const DEPENDENCY_WAIT = /^waiting on:\s*(?:issue\s*:|ticket\s*:|(?:[\w.-]+\/[\w.-]+)?#\d|https:\/\/github\.com\/)/i
 const SEAT_WAIT = /^(?:base conflict:\s*)?(?:waiting (?:on|for)\s*:?\s*(?:an? |the )?(?:free )?(?:coder|reviewer|advisor|seat)\b|(?:waiting:\s*)?no free (?:(?:coder|reviewer|advisor) )?(?:seats?|sessions?)\b)/i
@@ -78,7 +80,7 @@ export function kindOf(row: Row): Kind {
   if (isMerged(row) && (row.round || hasWork(row) || row.card?.stage?.name === 'Needs you')) return 'run'
   if (awaitsOperator(row)) return 'you'
   if (row.parked) return 'wait'
-  if (!row.round && stageOf(row) === 'Held') return 'held'
+  if ((!row.round && stageOf(row) === 'Held') || inBatch(row)) return 'held'
   if (waitingReason(row)) return 'wait'
   if (row.round) return row.round.blocked ? 'blk' : 'run'
   if (hasWork(row)) return 'run'
@@ -98,7 +100,9 @@ const ROUND_STAGES: Record<string, [number, string]> = {
 export function waitOf(row: Row) {
   const state = row.round?.state
   if (row.leases.length || !isOpen(row) || awaitsOperator(row)) return null
-  if (kindOf(row) === 'wait') return waitingReason(row)
+  const kind = kindOf(row)
+  if (kind === 'wait') return waitingReason(row)
+  if (kind === 'held') return null
   if (state === 'ci_pending' || state === 'ci_retry') return 'Waiting on task CI'
   if (state === 'ci_green' || state === 'reviewing') return 'Waiting on review'
   return null
@@ -113,6 +117,7 @@ export function statusOf(row: Row) {
   if (awaitsOperator(row)) return { label: KIND_LABEL.you, step: round?.blocked && (round.needs_person || personWait(round.blocked)) ? round.blocked : step, counters, blocked: null }
   const kind = kindOf(row)
   if (kind === 'wait') return { label: KIND_LABEL.wait, step: waitingReason(row), counters, blocked: null }
+  if (kind === 'held' && round) return { label: heldLabel(row), step: null, counters, blocked: null }
   if (!round) return { label: card ?? KIND_LABEL[kind], step, counters: null, blocked: null }
   const coding = round.state === 'coding' && row.leases.some((l) => l.role === 'coder')
   const answered = card === 'Needs you' || personWait(step)
@@ -135,7 +140,7 @@ export function trackOf(row: Row): Checkpoint[] | null {
   const at = (round && ROUND_STAGES[round.state]?.[0]) ?? (stage ? stepOf(stage) : pull ? 1 : 0)
   const kind = kindOf(row)
   const failed = kind === 'you' || kind === 'blk' || round?.state === 'ci_failed'
-  return STAGES.map((_, i) => (i < at ? 'done' : i > at || kind === 'wait' ? 'pending' : failed ? 'failed' : 'active'))
+  return STAGES.map((_, i) => (i < at ? 'done' : i > at || kind === 'wait' || kind === 'held' ? 'pending' : failed ? 'failed' : 'active'))
 }
 
 export type Tally = { total: number; done: number; remaining: number } & Record<Kind, number>
@@ -241,7 +246,7 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
   const open = tickets.filter(isOpen)
   const of = (k: Kind) => open.filter((t) => kindOf(t) === k)
   const step = (t: Row) => trackOf(t)?.findIndex((c) => c !== 'done') ?? -1
-  const now = open.filter((t) => kindOf(t) !== 'wait' && (t.round || kindOf(t) === 'run' || (kindOf(t) === 'you' && hasWork(t))))
+  const now = open.filter((t) => kindOf(t) !== 'wait' && kindOf(t) !== 'held' && (t.round || kindOf(t) === 'run' || (kindOf(t) === 'you' && hasWork(t))))
     .sort((a, b) => rank(kindOf(a)) - rank(kindOf(b)) || step(b) - step(a) || a.number - b.number)
   const sections = [...milestones.map((ms) => ({ name: ms.title, number: ms.number as number | null })), { name: 'No milestone', number: null }]
     .map((s) => ({ ...s, rows: now.filter((t) => msOf(t) === s.number) })).filter((s) => s.rows.length)

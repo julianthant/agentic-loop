@@ -5,7 +5,6 @@ from fleet.loop.run.actions import AccountHeld
 from fleet.loop.run.custody import reconcile, worker_start_key
 from fleet.orca import OrcaError
 from fleet.orca.adapter import retry_id
-from fleet.store import seats
 
 from .support import MACHINE, ROUTE
 from .test_custody import CustodyCase

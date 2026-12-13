@@ -65,6 +65,31 @@ class ReleasedVerdictTest(VerdictCase):
         self.assertTrue(self.accounts.reservations(seats.verified_exit, *identity))
         self.assertEqual(self.leases(), [])
 
+    def test_release_of_a_bound_reviewer_without_a_round_starts_one_fresh_review_on_the_same_head(self):
+        self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
+        self.green()
+        old = self.reviewer().session
+        with open_project(self.project.database) as store, store._transaction(immediate=True):
+            store._connection.execute("DELETE FROM tickets WHERE issue = 1")
+            self.assertEqual(store.review_attempt(1).phase, "bound")
+        orca = self.orcas[old.host]
+        listing = {"hostScope": {"hostIds": ["local"]}, "terminals": []}
+        with (patch.object(orca, "show_terminal", side_effect=OrcaError("stale", "terminal_handle_stale")),
+              patch.object(orca, "call", return_value=listing)):
+            self.release()
+            self.release()
+        with open_project(self.project.database) as store:
+            self.assertIsNone(store.review_attempt(1))
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, old.dispatch, old.host, old.terminal))
+        self.handoff(SHA)
+        self.ticks()
+        new = self.reviewer()
+        self.assertNotEqual(new.session.dispatch, old.dispatch)
+        self.assertEqual(new.commit, SHA)
+        self.ticks()
+        self.assertEqual(self.reviewer().session, new.session)
+        self.assertEqual(len(self.reviewers()), 2)
+
     def test_verdict_waits_for_covered_absence_after_terminal_not_found(self):
         self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
         self.green()

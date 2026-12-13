@@ -28,7 +28,7 @@ from .outcomes import create_outcomes
 from .owned import OWNED_SCHEMA, backfill_owned
 from .questions import QUESTIONS_SCHEMA
 from .releases import RELEASES_SCHEMA, migrate_releases
-from .seats import LEASE_SEAT_SCHEMA, displaced, prior_matches
+from .seats import LEASE_SEAT_SCHEMA, UNLEASED_DISPLACED, displaced, prior_matches
 from .submissions import PUBLICATION_SCHEMA, guard_submissions
 from .tickets import migrate_tickets
 
@@ -144,23 +144,53 @@ def read_seat_occupancy(occupant, now, configured, lifetime, databases, candidat
         current = {((database, lease.issue, lease.role), lease.session.dispatch) for lease in leases}
         matched.update(candidates & current)
         matched.update(prior_matches(database, {item for item in candidates - current if item[0][0] == database}))
-        held = {lease.session.dispatch for lease in leases}
         for lease in leases:
             if lease.session.dispatch not in gone and lease_occupied(lease.harness, lease.updated_at, now, lifetime):
                 account, route = origins.get(lease.session.dispatch, (lease.session.account, lease.session.route))
                 occupied.append((route.split("/")[0], account, route))
-        occupied.extend((route.split("/")[0], account, route) for dispatch, _, _, account, route in moved
-                        if dispatch not in gone and dispatch not in held)
+        occupied.extend(_occupied_displaced(moved, gone))
     return occupied, matched
 
 
+def _occupied_displaced(rows, gone):
+    return [(route.split("/")[0], account, route) for dispatch, _, _, account, route in rows if dispatch not in gone]
+
+
+def displaced_routes(databases, gone):
+    for database in databases:
+        try:
+            with closing(connect(database, read_only=True)) as project:
+                occupied = _occupied_displaced(project.execute(UNLEASED_DISPLACED), gone)
+        except sqlite3.Error:
+            continue
+        yield from occupied
+
+
 def displaced_workers(databases, configured, gone):
-    moved, held = {}, set()
-    for _, leases, _, rows in served_seats(databases, configured):
+    moved, held, snapshots = {}, set(), {}
+    for database, leases, _, rows in served_seats(databases, configured):
+        snapshots[database] = rows
         held.update(lease.session.dispatch for lease in leases)
         moved.update({dispatch: {"terminal": terminal, "host": host}
                       for dispatch, terminal, host, _, _ in rows if dispatch not in gone})
-    return {dispatch: known for dispatch, known in moved.items() if dispatch not in held}, held
+    return {dispatch: known for dispatch, known in moved.items() if dispatch not in held}, held, snapshots
+
+
+def prune_displaced(snapshots, gone):
+    for database, rows in snapshots.items():
+        retired = [tuple(row[:3]) for row in rows if row[0] in gone]
+        if not retired or not Path(database).is_file():
+            continue
+        try:
+            with closing(connect(database)) as project, project:
+                project.executemany("""INSERT OR IGNORE INTO question_seats (issue, role, dispatch, terminal)
+                                       SELECT issue, role, dispatch, terminal
+                                       FROM prior_lease_seats JOIN displaced_seats USING (dispatch)
+                                       WHERE dispatch = ? AND terminal = ? AND host = ?""", retired)
+                project.executemany("""DELETE FROM displaced_seats WHERE dispatch = ? AND terminal = ? AND host = ?
+                                       AND dispatch NOT IN (SELECT dispatch FROM leases)""", retired)
+        except sqlite3.Error:
+            continue
 
 
 def served_seats(databases, configured):

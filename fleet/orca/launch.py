@@ -196,19 +196,21 @@ def listing_absent(listing, handle, pane, host, dispatch, *, require_identity=Fa
         return False
     if not isinstance(rows, list) or listing.get("truncated"):
         return False
-    if host and host not in hosts:
+    omitted = scope.get("omittedHostIds", [])
+    if not isinstance(omitted, list) or (host and (host not in hosts or host in omitted)):
         return False
-    if not host and (scope.get("omittedHostIds") or scope.get("omittedHostSelectors")):
+    if not host and (omitted or scope.get("omittedHostSelectors")):
         return False
     for row in rows:
         if not isinstance(row, dict) or row.get("handle") == handle or (pane and row.get("recordedPaneKey") == pane):
             return False
-        if not require_identity and dispatch and (not isinstance(row.get("handle"), str) or not row["handle"]
-                                                 or row.get("dispatchId") == dispatch):
+        identity = row.get("dispatchId")
+        if dispatch and identity == dispatch:
+            return False
+        if dispatch and (not isinstance(row.get("handle"), str) or not row["handle"].strip()):
             return False
         if require_identity:
-            identity = row.get("dispatchId")
-            if (not isinstance(identity, str) or identity == dispatch
+            if (not isinstance(identity, str)
                     or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", identity)):
                 return False
     return True

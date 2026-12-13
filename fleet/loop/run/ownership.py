@@ -55,19 +55,21 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
         dispatch: {**accounts.reservations(seats.custody, dispatch), **known} for dispatch, known in moved.items()}
     listings = {}
     for dispatch, known in pending.items():
-        orca = orcas.get(known.get("host"))
-        if orca is None or known["host"] in down:
+        host = known["host"]
+        orca = orcas.get(host)
+        if orca is None or host in down:
             continue
         if dispatch in moved and launched(dispatch) and not all(known.get(k) for k in ("worktree", "pane", "execution_host")):
-            if orca not in listings:
+            if host not in listings:
                 try:
-                    listings[orca] = orca.call("terminal", "list", "--limit", "1000")
+                    listings[host] = orca.call("terminal", "list", "--limit", "1000")
                 except OrcaError:
-                    listings[orca] = None
-            host = known.get("execution_host")
-            if not host and known["host"] == configured.get("local_host", "local"):
-                host = "local"
-            absent = bool(known["terminal"]) and listing_absent(listings[orca], known["terminal"], known.get("pane"), host, dispatch)
+                    listings[host] = None
+            execution = known.get("execution_host")
+            if not execution and host == configured.get("local_host", "local"):
+                execution = "local"
+            absent = bool(known["terminal"]) and listing_absent(
+                listings[host], known["terminal"], known.get("pane"), execution, dispatch)
         else:
             absent = gone(orca, dispatch, known)
         if absent:

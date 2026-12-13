@@ -1,4 +1,5 @@
 from contextlib import ExitStack
+from copy import deepcopy
 from datetime import datetime, timezone
 from functools import partial
 from unittest.mock import patch
@@ -140,9 +141,32 @@ class RulingWakesTest(ParkedCase):
             stores.enter_context(patch.object(module, "open_project", partial(open_project, clock=self.clock)))
         return stores
 
+    def test_a_different_park_after_the_fresh_read_ignores_the_old_ruling(self):
+        self.enterContext(self.loop_clock())
+        self.ruled_wait({"kind": "stop"})
+        self.clock.now += 2
+        self.ruling("OWNER", self.clock.now, number=1)
+        decision_issue = backstop.decision_issue
+        parks = []
+
+        def park_after_wake_read(*args, **kwargs):
+            issue = deepcopy(decision_issue(*args, **kwargs))
+            if "screen" not in kwargs and not parks:
+                self.clock.now += 2
+                parks.append(self.park_step("Waiting on: approval"))
+            return issue
+
+        with patch.object(backstop, "decision_issue", side_effect=park_after_wake_read):
+            self.check()
+        self.assertEqual(len(parks), 1)
+        self.expect_only_fresh_wakes(before=0)
+
     def repark_and_expect_only_fresh_wakes(self, *, before):
         self.clock.now += 1
         self.park_step()
+        self.expect_only_fresh_wakes(before=before)
+
+    def expect_only_fresh_wakes(self, *, before):
         self.check_repeatedly()
         self.clock.now += PROMPT_AGE + 1
         self.accounts.record_pass({AccountKey("mac", "codex", "acct-mac"): UsageReading(self.clock.now, ())},

@@ -47,6 +47,21 @@ class QuestionStoreTest(unittest.TestCase):
         self.assertTrue(self.store.hold_answer("msg_2", "start", "Second."))
         self.assertEqual(self.store.waiting_dispatches(), set())
 
+    def test_each_late_delivery_on_an_idle_turn_keeps_its_own_prompt(self):
+        self.add_lease()
+        for question in ("msg_1", "msg_2"):
+            self.store.hold_answer(question, "start", "Merge.")
+        self.store.restart_session(self.lease(), replace(self.session, dispatch="next", terminal="pane-two"))
+        self.store.update_lease(42, "coder", dispatch="next", terminal="pane-two", event={"kind": "stop"})
+        for question in ("msg_1", "msg_2"):
+            self.assertIsNotNone(self.store.take_late(question))
+            self.assertTrue(self.store.settle_late(question, "next"))
+        self.assertIsNotNone(self.store.claim_answer_prompt(self.lease()))
+        self.assertIsNotNone(self.store.claim_answer_prompt(self.lease()))
+        self.assertIsNone(self.store.claim_answer_prompt(self.lease()))
+        self.assertFalse(self.store.settle_late("msg_1", "next"))
+        self.assertIsNone(self.store.claim_answer_prompt(self.lease()))
+
     def test_a_live_delivery_retires_only_its_question_and_renews_the_lease(self):
         self.add_lease()
         self.store.open_question("msg_1", "start")

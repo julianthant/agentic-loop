@@ -108,6 +108,38 @@ class ParkedQuietTest(ParkedCase):
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 2)
 
+    def test_each_answer_delivered_before_a_check_gets_its_own_prompt(self):
+        self.park_with_two_answers()
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 2)
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.question_delivered("q", "ctx_old_1")
+            store.question_delivered("next", "ctx_old_1")
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 2)
+
+    def test_a_failed_prompt_keeps_every_undelivered_answer(self):
+        self.park_with_two_answers()
+        self.orcas["mac"].fail_next("send_text")
+        self.check()
+        self.clock.now += 61
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")] * 3)
+
+    def test_a_new_turn_clears_every_waiting_answer_prompt(self):
+        self.park_with_two_answers()
+        with open_project(self.project.database, clock=self.clock) as store:
+            for kind in ("prompt", "stop"):
+                store.update_lease(1, "coder", dispatch="ctx_old_1", terminal="term_old_1", event={"kind": kind})
+        self.check_repeatedly()
+        self.assertEqual(self.wakes(), [])
+
+    def park_with_two_answers(self):
+        self.park({"kind": "stop"})
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.open_question("next", "ctx_old_1")
+            store.question_delivered("next", "ctx_old_1")
+
     def test_failed_prompt_retries_without_restarting(self):
         self.park({"kind": "stop"})
         self.orcas["mac"].fail_next("send_text")

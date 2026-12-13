@@ -4,7 +4,7 @@ from unittest.mock import patch
 from fleet.github.client import GitHubError
 from fleet.loop.run.custody import LAUNCH_HOLD_SECONDS
 from fleet.orca import OrcaError
-from fleet.store import open_project
+from fleet.store import open_project, seats
 from fleet.store.accounts import AccountKey, UsageReading
 
 from .test_review_rounds import ReviewCase
@@ -129,6 +129,35 @@ class ReviewCustodyTest(ReviewCase):
                             if proven and step in ("before_reserve", "admit", "intent"):
                                 self.assertEqual((len(successors), decisions), (1, []))
                         self.assertEqual(self.ticket().state, "reviewing")
+
+    def test_old_terminal_exit_cannot_clear_a_live_incumbent_on_the_same_dispatch(self):
+        for leased in (True, False):
+            with self.subTest(leased=leased):
+                self.setUp()
+                old, request = self.interrupt_start("intent", proven=False)
+                session = old.session
+                self.loop.accounts.reservations(seats.record_exit, session.dispatch, self.clock(),
+                                                host=session.host, terminal=session.terminal)
+                self.orcas["mac"].workers[0]["terminal"] = "current"
+                with open_project(self.project.database) as store:
+                    store._connection.execute("UPDATE leases SET terminal = 'current' WHERE role = 'reviewer'")
+                    store._connection.commit()
+                    if not leased:
+                        current = self.reviewer()
+                        self.loop.accounts.reservations(seats.predecessor, self.project.database, current,
+                                                        request, 0, register_only=True)
+                        self.assertTrue(store.delete_lease(1, "reviewer", session=current.session))
+                self.wait_out(LAUNCH_HOLD_SECONDS + 1)
+                starts = self.reviewers()
+                with patch("fleet.loop.run.review_custody.stop_confirmed", return_value=False):
+                    self.check()
+                    for _ in range(3):
+                        successors, decisions, actions = self.custody(old)
+                        self.assertEqual((successors, len(decisions)), ([], 1), actions)
+                        self.assertIn(session.dispatch, decisions[0]["reason"])
+                        self.assertIn(request, decisions[0]["reason"])
+                        self.assertEqual(self.reviewers(), starts)
+                        self.assertEqual([w["terminal"] for w in self.live_reviewers()], ["current"])
 
     def test_a_stale_incumbent_handle_reuses_its_recorded_exit(self):
         old, _ = self.interrupt_start("intent")

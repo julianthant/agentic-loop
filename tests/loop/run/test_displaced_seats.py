@@ -65,3 +65,20 @@ class DisplacedSeatsTest(CustodyCase):
         self.assertEqual(self.reconcile(terminals=[{"handle": "new", "recordedPaneKey": "pane-old"}]), [])
         self.assertEqual(len(self.rows()), 1)
         self.assertEqual(self.reconcile(), [self.old.dispatch])
+
+    def test_picker_skips_the_account_admission_refuses_until_exit(self):
+        keys = [AccountKey("mac", "codex", name) for name in ("acct-mac", "acct-mac-2")]
+        self.accounts.record_pass({key: UsageReading(time(), ()) for key in keys}, now=time())
+        machine = CAP_ONE | {"limits": {"acct-mac": {"sessions": 1}, "acct-mac-2": {"sessions": 2}}}
+
+        def pick():
+            with open_project(self.project.database) as store:
+                return pick_from_stores("normal", "backend", "coder", machine, self.accounts, [store]).account
+
+        with self.assertRaisesRegex(AccountHeld, "no free sessions"):
+            self.launch(2, machine=machine)
+        self.assertEqual(pick(), keys[1])
+        self.accounts.reservations(seats.record_exit, self.old.dispatch, time(),
+                                   host=self.old.host, terminal=self.old.terminal)
+        self.assertEqual(pick(), keys[0])
+        self.launch(2, machine=machine)

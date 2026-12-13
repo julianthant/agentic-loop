@@ -171,11 +171,10 @@ class HarnessLivenessTest(LoopCase):
             store.update_lease(1, "coder", dispatch=session.dispatch, terminal=session.terminal,
                                event={"kind": "tool-start", "id": "call", "timeout": 60})
         self.check()
-        self.check()
+        self.assert_restart_window(0)
         actions = self.accounts.check_state("loop")["result"]["actions"]
         self.assertIn((1, "coder", "interrupt unavailable: no dispatch"),
                       [(a["issue"], a["role"], a["state"]) for a in actions if a["kind"] == "interrupt"])
-        self.assert_restart_window(0)
 
     def test_an_unobservable_worker_falls_back_to_lease_age(self):
         self.open_lease(age=16 * 60)

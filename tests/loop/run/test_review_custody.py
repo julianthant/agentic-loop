@@ -1,4 +1,5 @@
 from contextlib import ExitStack, nullcontext
+from functools import partial
 from unittest.mock import patch
 
 from fleet.github.client import GitHubError
@@ -97,7 +98,8 @@ class ReviewCustodyTest(ReviewCase):
                 for proven in (True, False):
                     with self.subTest(step=step, leased=leased, proven=proven):
                         self.setUp()
-                        old, request = self.interrupt_start(step, proven=proven)
+                        with patch("fleet.loop.run.actions.time", self.clock):
+                            old, request = self.interrupt_start(step, proven=proven)
                         if not leased:
                             with open_project(self.project.database) as store:
                                 self.assertTrue(store.delete_lease(1, "reviewer", session=old.session))
@@ -110,7 +112,8 @@ class ReviewCustodyTest(ReviewCase):
                             for module in ("review_custody", "custody"):
                                 unprovable.enter_context(patch(f"fleet.loop.run.{module}.stop_confirmed",
                                                                return_value=False))
-                        with unprovable:
+                        timed_store = partial(open_project, clock=self.clock)
+                        with unprovable, patch("fleet.loop.run.reviews.open_project", timed_store):
                             first = refused if step == "refusal" else nullcontext()
                             if step == "dispatch" and proven:
                                 first = patch("fleet.loop.run.custody.stop_confirmed", return_value=False)

@@ -68,7 +68,6 @@ def settle_merged(store, state, pull):
     head = pull["head"]
     if (head.get("ref"), head.get("sha")) == (state.branch, state.head_sha):
         return store.settle_merged(state, number)
-    # Cleanup retries outlive the round and must only remove its proven task head.
     with store._transaction(immediate=True):
         if not store.settle_merged(state, number):
             return False

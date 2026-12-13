@@ -11,6 +11,7 @@ from fleet.orca.advisor import mail_message, service_environment
 from fleet.orca.codex_wrapper import require_codex_wrapper
 from fleet.orca.custody import host_lock, remember_selection, restore_selection
 from fleet.orca.failure import TERMINAL_GONE, OrcaError, failure_text, worker_settled, worker_start_receipt
+from fleet.orca.interrupt import interrupt_turn
 from fleet.orca.launch import launch_agent, launched, worker_terminal
 from fleet.orca.profile import claude_account
 from fleet.orca.prune import checkout_path, create_worktree, prepared_checkout, ticket_worktree
@@ -73,7 +74,8 @@ class Orca:
         self.ssh_alias = ssh_alias
         self.coordinator = coordinator
 
-    def call(self, *args, timeout=None, service=False):
+    def call(self, *args, timeout=None, service=False, operation=None, run_host=False):
+        operation = operation or " ".join(args[:2])
         argv = [self.command, *args]
         remote = self.environment not in (None, "local")
         remote_account = remote and args[0] == "account"
@@ -82,7 +84,7 @@ class Orca:
             if remote and not service and args[:2] == ("orchestration", "worker-start"):
                 argv += ["--on", environment]
                 environment = "local"
-            elif remote and not service and args[0] == "orchestration" and args[1] in {"worker-stop", "worker-show", "request-show"}:
+            elif remote and not service and args[0] == "orchestration" and (run_host or args[1] in {"worker-stop", "worker-show", "request-show"}):
                 environment = "local"
             argv += ["--environment", environment]
         argv.append("--json")
@@ -99,14 +101,13 @@ class Orca:
                 code, stdout, *rest = self.runner(argv, timeout, **options)
                 stderr = rest[0] if rest else ""
         except OSError as error:
-            raise OrcaError(f"{' '.join(args[:2])}: {error}") from error
+            raise OrcaError(f"{operation}: {error}") from error
         if over_ssh and code == 255:
             raise OrcaError("SSH could not reach the Orca account host")
         try:
             data = json.loads(stdout)
         except ValueError as error:
-            raise OrcaError(f"{' '.join(args[:2])} failed (exit {code}): invalid JSON; "
-                            f"{failure_text(None, stderr)}") from error
+            raise OrcaError(f"{operation} failed (exit {code}): invalid JSON; {failure_text(None, stderr)}") from error
         if not isinstance(data, dict) or code != 0 or data.get("ok") is not True:
             envelope = data if isinstance(data, dict) else {}
             payload = envelope.get("result")
@@ -115,8 +116,7 @@ class Orca:
             reason = error.get("code") if isinstance(error, dict) else None
             detail = error.get("data") if isinstance(error, dict) else None
             retry = detail.get("requestId") if isinstance(detail, dict) and detail.get("retrySafe") else None
-            failure = OrcaError(f"{' '.join(args[:2])} failed (exit {code}): {failure_text(receipt, stderr)}",
-                                reason, retry)
+            failure = OrcaError(f"{operation} failed (exit {code}): {failure_text(receipt, stderr)}", reason, retry)
             failure.receipt = receipt
             if args[:2] == ("orchestration", "worker-start") and retry is None and reason != "request_mismatch":
                 status = receipt.get("status") or receipt.get("state")
@@ -285,8 +285,8 @@ class Orca:
         if status != 0:
             raise OrcaError("the worker host did not bind the Fleet lease environment")
 
-    def interrupt(self, terminal):
-        return self.call("terminal", "send", "--terminal", terminal, "--text", "\x1b")
+    def interrupt(self, dispatch, terminal, body):
+        return interrupt_turn(self, dispatch, terminal, body)
 
     def list_workers(self, run):
         workers, cursor = [], None

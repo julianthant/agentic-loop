@@ -111,9 +111,10 @@ def dispatch_action(loop, project, action, info, lease, seats, accounts, now, re
         return loop._submit(key, partial(loop._admit, project, lease, lambda current: tells.unless_parked(
             loop.tracking, project, current, partial(tells.prompt, loop.orcas[host], project, action))))
     if action.kind == "interrupt":
-        return loop._submit(key, partial(loop._admit, project, lease, lambda current: tells.unless_parked(
+        work = partial(loop._admit, project, lease, lambda current: tells.unless_parked(
             loop.tracking, project, current,
-            lambda _: interrupt(loop.orcas[host], project, lease, loop.clock, loop.machine["accounts"]))))
+            lambda _: interrupt(loop.orcas[host], project, lease, loop.clock, loop.machine["accounts"])))
+        return "queued" if loop.jobs.submit(key, work, report=record) else loop.jobs.state(key)
     if action.kind == "review" and info.kind.casefold() == "ui":
         return loop._submit(key, partial(reviews.clear_ui, loop, project, round_state))
     dead = lease if action.kind == "review" else None

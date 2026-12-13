@@ -6,6 +6,7 @@ from fleet.loop.run.custody import stop_confirmed
 from fleet.github.client import GitHub
 from fleet.github.tickets import link_blockers
 from fleet.loop.decide import PROMPT_AGE, held_or_nonwork
+from fleet.loop.decide.liveness import answered_idle
 from fleet.loop.escalation import AFTER_ADVICE, evidence, timestamp, trusted
 from fleet.loop.issue import decision_issue
 from fleet.loop.run import tells
@@ -192,8 +193,10 @@ def _ruling_pending(wait, comments):
     return bool(_pending_rulings(wait, comments))
 
 
-def _wake_open(wait):
-    return PERSON_STEP.match(wait["reason"]) or not wait["notified"]
+def _wake_open(wait, lease):
+    if PERSON_STEP.match(wait["reason"]):
+        return not (answered_idle(lease) and lease.harness["turn"]["answer_prompt"] is None)
+    return not wait["notified"]
 
 
 def _wake_candidate(wait, repo, snapshots, comments):
@@ -298,7 +301,7 @@ def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, 
                     store.save_backstop(lease, state)
             if not (orca := orcas.get(lease.session.host)):
                 continue
-            if wait and _wake_open(wait) and _wake_candidate(wait, repo, snapshots, comments or []):
+            if wait and _wake_open(wait, lease) and _wake_candidate(wait, repo, snapshots, comments or []):
                 wake(project, lease, orca, wait)
             elif state.get("progress_prompt_due"):
                 prompt(project, lease, orca, _generation(state), now, log)

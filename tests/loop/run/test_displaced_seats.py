@@ -1,0 +1,55 @@
+from dataclasses import replace
+from time import time
+from unittest.mock import patch
+
+from fleet.accounts.pick import pick_from_stores
+from fleet.loop.run.actions import AccountHeld
+from fleet.loop.run.custody import reconcile
+from fleet.store import LeaseSession, open_project, seats
+from fleet.store.accounts import AccountKey, UsageReading
+
+from .support import MACHINE, ROUTE
+from .test_custody import CAP_ONE, CustodyCase
+
+
+class DisplacedSeatsTest(CustodyCase):
+    def setUp(self):
+        super().setUp()
+        self.old = LeaseSession("launch-old", "term_old", "mac", "acct-mac", ROUTE, "normal")
+        successor = replace(self.old, dispatch="ctx_new", terminal="term_new", account="acct-mac-2")
+        with open_project(self.project.database) as store:
+            store.open_lease(1, "coder", repository=self.project.repository, stage="Coding", session=self.old)
+            store.replace_session(1, "coder", successor)
+        self.listing = {"terminals": [{"handle": "other"}], "hostScope": {"hostIds": ["local"]}}
+
+    def reconcile(self, **changes):
+        with patch.object(self.orca, "call", return_value=self.listing | changes):
+            return reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+
+    def rows(self):
+        with open_project(self.project.database) as store:
+            return seats.displaced(store._connection)[1]
+
+    def test_covered_absence_without_launch_custody_releases_and_prunes_once(self):
+        with self.assertRaisesRegex(AccountHeld, "no free sessions"):
+            self.launch(2)
+        self.assertEqual(self.reconcile(), [self.old.dispatch])
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.reconcile(), [])
+        self.launch(2)
+
+    def test_listed_or_unconfirmed_terminal_keeps_the_seat(self):
+        for changes in ({"terminals": [{"handle": self.old.terminal}]}, {"truncated": True},
+                        {"hostScope": {}}, {"terminals": [None]},
+                        {"hostScope": {"hostIds": ["other"], "omittedHostIds": ["local"]}}):
+            with self.subTest(changes=changes):
+                self.assertEqual(self.reconcile(**changes), [])
+                self.assertEqual(len(self.rows()), 1)
+                with self.assertRaisesRegex(AccountHeld, "no free sessions"):
+                    self.launch(2)
+
+    def test_an_already_recorded_exit_is_pruned_even_when_offline(self):
+        self.accounts.reservations(seats.record_exit, self.old.dispatch, time(),
+                                   host=self.old.host, terminal=self.old.terminal)
+        reconcile({}, self.accounts, MACHINE["accounts"])
+        self.assertEqual(self.rows(), [])

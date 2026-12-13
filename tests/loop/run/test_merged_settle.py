@@ -178,3 +178,10 @@ class MergedSettleTest(LandingCase):
         with patch("fleet.finish.owned.remove_one"):
             self.check()
         self.assert_owned_cleared()
+
+    def test_open_issue_still_requires_an_explicit_merge_base(self):
+        self.approve()
+        pull = self.merged_pull(16, self.ticket().head_sha)
+        del pull["base"]
+        self.check()
+        self.assertIn("different head or base", self.ticket().blocked)

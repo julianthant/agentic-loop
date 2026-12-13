@@ -9,11 +9,13 @@ from .test_rounds import BRANCH
 ROUND = SimpleNamespace(repository=REPO, branch=BRANCH, head_sha="a" * 40)
 MATCH = {"number": 16, "state": "MERGED", "base": {"ref": "main"},
          "head": {"ref": BRANCH, "sha": ROUND.head_sha, "repo": {"full_name": REPO}}}
+IMPLICIT_BASE = {key: value for key, value in MATCH.items() if key != "base"}
 OLDER = {**MATCH, "number": 15, "head": {**MATCH["head"], "sha": "b" * 40}}
 OPEN = {**MATCH, "state": "open"}
 CLOSED = {"number": 15, "state": "closed"}
 CASES = [
     ([MATCH], "settle", MATCH),
+    ([OLDER, IMPLICIT_BASE], "settle", IMPLICIT_BASE),
     ([OLDER, MATCH], "settle", MATCH),
     ([OLDER, OPEN], "open", OPEN),
     ([CLOSED, OPEN], "open", OPEN),

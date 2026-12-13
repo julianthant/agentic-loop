@@ -5,7 +5,6 @@ from fleet.store import DecisionsStore
 from .support import REPO, row
 from .test_rounds import RoundCase
 
-
 OTHER = "other-org/library"
 
 

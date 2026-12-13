@@ -28,9 +28,12 @@ def blockers(state):
     return dependency_refs(state.blocked or "", state.repository) if state.state == "coding" else frozenset()
 
 
+def ref_names(repository, refs):
+    return ", ".join(f"#{number}" if repo == repository.casefold() else f"{repo}#{number}" for repo, number in sorted(refs))
+
+
 def wait_step(repository, refs):
-    names = (f"#{number}" if repo == repository.casefold() else f"{repo}#{number}" for repo, number in sorted(refs))
-    return "Waiting for " + ", ".join(names)
+    return "Waiting for " + ref_names(repository, refs)
 
 
 def dependency_refs(reason, repository):
@@ -54,9 +57,8 @@ def dependency_refs(reason, repository):
 
 
 def other_blockers(state, ticket, evidence):
-    closed = {number for repo, number in blockers(state)
-              if repo == state.repository.casefold() and evidence.get((repo, number)) == "closed"}
-    return tuple(number for number in ticket.open_blockers if number not in closed)
+    closed = {ref for ref in blockers(state) if evidence.get(ref) == "closed"}
+    return {((repo or state.repository).casefold(), number) for repo, number in ticket.blocker_refs} - closed
 
 
 def stale_wait(state, evidence, ticket, leased):

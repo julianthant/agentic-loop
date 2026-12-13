@@ -10,6 +10,7 @@ from fleet.loop.issue import decision_issue
 from fleet.loop.run import tells
 from fleet.loop.run._dependency_wait import RULING_WAIT, blockers, dependency_refs, wait_step
 from fleet.loop.run.advisor import advisor_lock
+from fleet.loop.run.dependency_resume import RESUME_HOLD
 from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.orca import OrcaError
 from fleet.store import Decision, DecisionsStore, StoreError, open_project
@@ -19,10 +20,15 @@ FIX_LIMIT = 3
 PROGRESS_PROMPT = "Fleet has not seen ticket progress. Record your next step or report the blocker with fleet ask."
 
 
+def decision_id(repository, row):
+    key = f"{repository}#{row['issue']}:{row['tier']}:{row['condition']}:{row['at']}"
+    return f"{key}:{sha256(row['reason'].encode()).hexdigest()[:16]}" if row["condition"] == RESUME_HOLD else key
+
+
 def publish_backstop(accounts, repository, flags):
     DecisionsStore(accounts.path).sync_backstop(repository, (
         Decision(
-            f"{repository}#{row['issue']}:{row['tier']}:{row['condition']}:{row['at']}",
+            decision_id(repository, row),
             "stuck", repository, f"#{row['issue']} {row['reason']}",
             f"https://github.com/{repository}/issues/{row['issue']}", row["at"],
         )

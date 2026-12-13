@@ -7,12 +7,12 @@ from fleet.loop.decide import DEAD_AGE, Action, base_red, held_or_nonwork
 from fleet.loop.escalation import RED, has_ci_reset, has_fix_reset, timestamp
 from fleet.loop.issue import decision_issue
 from fleet.loop.run import actions, gates, landing, landing_tracking, parking, settlement
-from fleet.loop.run._dependency_wait import blockers, other_blockers, stale_wait
+from fleet.loop.run._dependency_wait import blockers, other_blockers, ref_names, stale_wait
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.conflicts import BASE_CONFLICT, conflict_notes, route_conflict
 from fleet.loop.run.custody import (conflict_launch, note_worker_refusal, replacement_lock,
                                     stop_confirmed, stop_reserved_worker, track_launch_hold, worker_request)
-from fleet.loop.run.dependency_resume import (RESUME_HOLD, fresh_blocker_state, hold_resume, numbers, resume_hold,
+from fleet.loop.run.dependency_resume import (RESUME, RESUME_HOLD, fresh_blocker_state, hold_resume, resume_hold,
                                              ticket_refusal)
 from fleet.loop.run.inputs import TrackingError, failed_run_jobs, read_ticket
 from fleet.orca import OrcaError
@@ -25,7 +25,6 @@ ROUND_LIMIT = 3
 FIX_LIMIT = 3
 IDLE_ROUND_SECONDS = 15 * 60
 METADATA_CHECK = "PR metadata"
-RESUME = "resume_blocked"
 ROUND_KINDS = frozenset({"ci_retry", "fix_round", "review", "landing_retry", RESUME})
 
 
@@ -64,7 +63,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                 flags.extend(stale_wait(state, evidence, ticket, issue in leased))
                 continue
             elif others := other_blockers(state, ticket, evidence):
-                reason, condition = resume_hold(f"the ticket is still blocked by {numbers(others)}"), RESUME_HOLD
+                reason, condition = resume_hold(f"the ticket is still blocked by {ref_names(state.repository, others)}"), RESUME_HOLD
             elif state.resume_rounds >= ROUND_LIMIT:
                 reason = f"stuck after {state.resume_rounds} dependency resumes: {reason}"
             else:
@@ -300,6 +299,7 @@ def start(loop, project, seat, action, state, parked=None):
         if (state := parking.prepare_dispatch(loop, store, state, current_info.gate, row)) is None:
             return held("the gate round is not ready to dispatch")
         if resume:
+            loop.resume_holds.pop(state.key, None)
             with replacement_lock(project.database, issue, "coder"):
                 if not stop_confirmed(loop.orcas[state.host], loop.accounts, state.dispatch, state.terminal, host=state.host, owner=None):
                     raise OrcaError("waiting for the coder that parked on a dependency to stop")
@@ -341,7 +341,6 @@ def start(loop, project, seat, action, state, parked=None):
     if not owned:
         stop_reserved_worker(loop.orcas[seat.host], loop.accounts, request, session.dispatch, session.terminal)
         raise OrcaError("the ticket changed before the coder round could be leased")
-    loop.resume_holds.pop(state.key, None)
     reconcile_card(loop.tracking, project, issue, session)
     return f"started cold after {parking.age(parked, loop.clock())} seconds parked" if parked else "started"
 

@@ -2,9 +2,10 @@ from functools import partial
 
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.issue import decision_issue
-from fleet.loop.run._dependency_wait import blockers, other_blockers
+from fleet.loop.run._dependency_wait import blockers, other_blockers, ref_names
 from fleet.loop.run.inputs import TrackingError
 
+RESUME = "resume_blocked"
 RESUME_HOLD = "dependency-resume"
 
 
@@ -36,10 +37,6 @@ def fresh_blocker_state(loop, ref):
     return decision_issue(loop.tracking, registered, number).get("state")
 
 
-def numbers(issues):
-    return ", ".join(f"#{number}" for number in issues)
-
-
 def resume_hold(reason):
     return f"dependency resume held: {reason}"
 
@@ -50,12 +47,12 @@ def hold_resume(loop, state, reason):
     return f"waiting: {reason}"
 
 
-def resume_flags(loop, repository, states, leases):
-    leased = {lease.issue for lease in leases}
+def resume_flags(loop, repository, states, planned):
+    resuming = {action.issue for action in planned if action.kind == RESUME}
     for key, (state, flag) in list(loop.resume_holds.items()):
-        if key[0] == repository and (states.get(key[1]) != state or key[1] in leased):
+        if key[0] == repository and (states.get(key[1]) != state or key[1] not in resuming):
             loop.resume_holds.pop(key, None)
-    return [flag for key, (_, flag) in loop.resume_holds.items() if key[0] == repository]
+    return [flag for key, (_, flag) in list(loop.resume_holds.items()) if key[0] == repository]
 
 
 def ticket_refusal(ticket, info, state, evidence):
@@ -63,8 +60,8 @@ def ticket_refusal(ticket, info, state, evidence):
         return "the ticket is closed"
     if held_or_nonwork(ticket):
         return "the ticket is held or is not a work item"
-    if others := other_blockers(state, ticket, evidence) if evidence is not None else ticket.open_blockers:
-        return f"the ticket is still blocked by {numbers(others)}"
+    if others := other_blockers(state, ticket, evidence or {}):
+        return f"the ticket is still blocked by {ref_names(state.repository, others)}"
     if info.branch != state.branch:
         return f"the ticket names branch {info.branch} but the round is on {state.branch}"
     if evidence is None:

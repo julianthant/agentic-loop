@@ -17,10 +17,10 @@ class RepoScopedWorktreeTest(unittest.TestCase):
             return fail("selector_ambiguous")
         self.assertEqual(argv[1:3], ["worktree", "list"])
         repo = argv[argv.index("--repo") + 1]
-        return ok({"worktrees": self.worktrees[repo]})
+        return ok({"worktrees": [dict(row, linkedIssue=1) for row in self.worktrees[repo]]})
 
     def ensure(self, repo):
-        return Orca(self.run_orca).ensure_worktree(repo=repo, branch="task/shared", base="main")
+        return Orca(self.run_orca).ensure_worktree(repo=repo, branch="task/shared", base="main", issue=1)
 
     def test_same_branch_in_two_repositories_resolves_to_each_repository(self):
         self.assertEqual(self.ensure("/repo-a"), "/workspaces/repo-a/task-shared")
@@ -35,4 +35,4 @@ class RepoScopedWorktreeTest(unittest.TestCase):
             return self.run_orca(argv, timeout)
 
         with self.assertRaisesRegex(OrcaError, "branch task/shared has no ticket worktree"):
-            Orca(run).ensure_worktree(repo="/repo-a", branch="task/shared", base="main")
+            Orca(run).ensure_worktree(repo="/repo-a", branch="task/shared", base="main", issue=1)

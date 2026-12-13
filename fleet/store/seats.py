@@ -163,11 +163,14 @@ def lease_free_aliases(connection):
 
 
 def standalone_routes(connection):
+    from . import displaced_routes
     routes = defaultdict(list)
     if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'seat_reservations'").fetchone():
         for agent, account, route in connection.execute(
             "SELECT agent, account, route FROM seat_reservations WHERE slot = 'null' AND settled_at IS NULL"
         ):
+            routes[agent, account].append(route)
+        for agent, account, route in displaced_routes(served(connection), exits(connection)):
             routes[agent, account].append(route)
     return {key: tuple(held) for key, held in routes.items()}
 
@@ -214,12 +217,15 @@ def served(connection):
     return [row[0] for row in connection.execute("SELECT database FROM served_projects ORDER BY database")]
 
 
+UNLEASED_DISPLACED = """SELECT dispatch, terminal, host, account, route FROM displaced_seats
+                        WHERE dispatch NOT IN (SELECT dispatch FROM leases)"""
+
+
 def displaced(project):
     origins = project.execute(
         "SELECT dispatch, account, route FROM lease_seat_origins WHERE dispatch IN (SELECT dispatch FROM leases)"
     )
-    moved = project.execute("SELECT dispatch, terminal, host, account, route FROM displaced_seats").fetchall()
-    return {dispatch: (account, route) for dispatch, account, route in origins}, moved
+    return {dispatch: (account, route) for dispatch, account, route in origins}, project.execute(UNLEASED_DISPLACED).fetchall()
 
 
 def prior_matches(database, candidates):

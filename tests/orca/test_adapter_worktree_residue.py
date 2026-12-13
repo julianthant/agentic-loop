@@ -12,7 +12,7 @@ class WorktreeResidueTest(unittest.TestCase):
         orca = Orca(runner)
         created = []
         with self.assertRaisesRegex(OrcaError, "different branch"):
-            orca.ensure_worktree(repo="/repo", branch="task/a", base="main", on_create=created.append)
+            orca.ensure_worktree(repo="/repo", branch="task/a", base="main", issue=1, on_create=created.append)
         self.assertEqual(created, ["/wt/a-2"])
         orca.remove_unlaunched_worktree(created[0])
         self.assertEqual(runner.calls[2], ["orca", "worktree", "rm", "--worktree", "path:/wt/a-2", "--delete-branch", "--json"])

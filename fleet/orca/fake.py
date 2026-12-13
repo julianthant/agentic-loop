@@ -12,6 +12,7 @@ class FakeOrca:
         self.starts = {}
         self.failures = []
         self.worktrees = {}
+        self.linked_prs = {}
         self.down = False
         self.terminal_replies = []
         self.inbox = []
@@ -205,8 +206,8 @@ class FakeOrca:
             raise OrcaError("terminal not found", "terminal_not_found")
         return {"terminal": {"connected": self.terminal_alive(terminal)}}
 
-    def ensure_worktree(self, *, repo, branch, base, on_create=None, on_receipt=None):
-        self.record("ensure_worktree", repo=repo, branch=branch, base=base)
+    def ensure_worktree(self, *, repo, branch, base, issue, on_create=None, on_receipt=None):
+        self.record("ensure_worktree", repo=repo, branch=branch, base=base, issue=issue)
         if branch not in self.worktrees:
             self.worktrees[branch] = f"{repo}-worktrees/{branch}"
             if on_create:
@@ -215,6 +216,12 @@ class FakeOrca:
                 on_receipt(self.worktrees[branch], branch, None)
         return self.worktrees[branch]
 
+    def link_pr(self, worktree, number):
+        if self.linked_prs.get(worktree) != number:
+            self.record("set_pr", worktree=worktree, number=number)
+            self.linked_prs[worktree] = number
+
     def remove_unlaunched_worktree(self, path):
         self.record("remove_unlaunched_worktree", path=path)
+        self.linked_prs.pop(path, None)
         self.worktrees = {branch: current for branch, current in self.worktrees.items() if current != path}

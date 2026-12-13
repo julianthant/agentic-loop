@@ -12,10 +12,12 @@ from .support import MACHINE, ROUTE
 from .test_custody import CAP_ONE, CustodyCase
 
 
-class DisplacedSeatsTest(CustodyCase):
+class DisplacedCase(CustodyCase):
+    dispatch = "launch-old"
+
     def setUp(self):
         super().setUp()
-        self.old = LeaseSession("launch-old", "term_old", "mac", "acct-mac", ROUTE, "normal")
+        self.old = LeaseSession(self.dispatch, "term_old", "mac", "acct-mac", ROUTE, "normal")
         successor = replace(self.old, dispatch="ctx_new", terminal="term_new", account="acct-mac-2")
         with open_project(self.project.database) as store:
             store.open_lease(1, "coder", repository=self.project.repository, stage="Coding", session=self.old)
@@ -30,6 +32,43 @@ class DisplacedSeatsTest(CustodyCase):
         with open_project(self.project.database) as store:
             return seats.displaced(store._connection)[1]
 
+
+class DisplacedWorkerTest(DisplacedCase):
+    dispatch = "ctx_old"
+
+    def setUp(self):
+        super().setUp()
+        self.info = {
+            "dispatch": {"id": self.dispatch},
+            "worker": {"agentTerminalHandle": self.old.terminal},
+            "terminalResource": {"terminalHandle": self.old.terminal, "releaseState": "released"},
+            "terminal": None,
+        }
+        self.orca.harness[self.dispatch] = self.info
+
+    def test_released_worker_with_null_terminal_is_pruned_and_frees_its_seat(self):
+        self.assertEqual(self.reconcile(), [self.dispatch])
+        self.assertEqual(self.rows(), [])
+        self.launch(2)
+
+    def test_live_worker_with_null_terminal_keeps_its_seat(self):
+        self.info["terminalResource"]["releaseState"] = "active"
+        self.info["projection"] = {"liveness": {"verdict": "live"}}
+        self.assertEqual(self.reconcile(), [])
+        self.assertEqual(len(self.rows()), 1)
+        with self.assertRaisesRegex(AccountHeld, "no free sessions"):
+            self.launch(2)
+
+    def test_null_terminal_does_not_excuse_conflicting_or_malformed_identity(self):
+        for change in ({"worker": {"agentTerminalHandle": "other"}}, {"dispatch": {"id": "other"}},
+                       {"terminal": []}, {"terminal": False}):
+            with self.subTest(change=change):
+                self.orca.harness[self.dispatch] = self.info | change
+                self.assertEqual(self.reconcile(), [])
+                self.assertEqual(len(self.rows()), 1)
+
+
+class DisplacedSeatsTest(DisplacedCase):
     def test_covered_absence_without_launch_custody_releases_and_prunes_once(self):
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):
             self.launch(2)

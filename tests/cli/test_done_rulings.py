@@ -145,3 +145,34 @@ class DoneRulingsTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Ruling 1 (https://github.test/team/app/issues/7#issuecomment-11: "
                       "keep the old flag for one release)", errors)
+
+    def test_blank_lines_inside_the_acceptance_list_do_not_end_it(self):
+        sha = self.commit({"src/a.py": "b"}, "work")
+        rulings = f"- Ruling 1: {sha}\n- Ruling 2: {sha}\n"
+        layouts = {"blank after the heading": "Acceptance:\n\n- [ ] First\n- [ ] Second\n- [ ] Third\n\nSkills: tdd\n",
+                   "blank between items": "Acceptance:\n- [ ] First\n- [ ] Second\n\n- [ ] Third\nSkills: tdd\n"}
+        for layout, acceptance in layouts.items():
+            with self.subTest(layout=layout):
+                self.api.reset_mock()
+                self.issue = {"body": f"Outcome: x\nOwned paths: `src/`\n{acceptance}", "comments": list(RULINGS)}
+                partial = f"- Acceptance 1: {sha}\n- Acceptance 2: {sha}\n" + rulings
+                code, errors = self.hand_back(sha, partial)
+                self.assertEqual(code, 1)
+                self.assertIn("Acceptance 3 (Third)", errors)
+                self.assertNotIn("Acceptance 2 (", errors)
+                self.api.assert_not_called()
+                self.assertEqual(self.hand_back(sha, partial + f"- Acceptance 3: {sha}\n"), (0, ""))
+                self.api.assert_called_once()
+
+    def test_a_placeholder_or_hostless_link_does_not_map_an_item(self):
+        sha = self.commit({"src/a.py": "b"}, "work")
+        mapped = "".join(f"- Acceptance {n}: {sha}\n" for n in (1, 2, 3)) + f"- Ruling 1: {sha}\n"
+        for target in ("https://...", "https:///", "http://", "https://<link>", "see https://"):
+            with self.subTest(target=target):
+                code, errors = self.hand_back(sha, mapped + f"- Ruling 2: {target}\n")
+                self.assertEqual(code, 1)
+                self.assertIn("Ruling 2 (", errors)
+        self.api.assert_not_called()
+        valid = mapped + "- Ruling 2: https://github.test/team/app/issues/7#issuecomment-99\n"
+        self.assertEqual(self.hand_back(sha, valid), (0, ""))
+        self.api.assert_called_once()

@@ -147,18 +147,21 @@ def _wait_state(previous, issue, round_state, lease, now):
     if saved and (saved["reason"], saved["owner"]) == (reason, owner):
         return saved
     turn = (lease.harness or {}).get("turn") or {}
-    since = turn["at"] if turn.get("phase") == "idle" else now
+    since = previous.get("unparked_at") or turn.get("at", now)
     if round_state and round_state.blocked and reason == round_state.blocked.replace("`", " ").strip():
         since = max(since, round_state.updated_at) if PERSON_STEP.match(reason) else round_state.updated_at
     return {"reason": reason, "owner": owner, "since": since, "observed_at": now, "notified": False}
 
 
-def _latest_ruling(comments):
-    return max((timestamp(row.get("created_at")) for row in comments if row["body"].startswith("Ruling:")), default=0)
+def _pending_rulings(wait, comments):
+    ruled = wait.get("ruled", [])
+    return sorted((at, key) for row in comments if row["body"].startswith("Ruling:")
+                  and (at := timestamp(row.get("created_at"))) > wait["since"]
+                  and (key := row.get("id") or row.get("created_at")) not in ruled)
 
 
 def _ruling_pending(wait, comments):
-    return _latest_ruling(comments) > wait.get("ruled", wait["since"])
+    return bool(_pending_rulings(wait, comments))
 
 
 def _wake_open(wait):
@@ -191,10 +194,9 @@ def _wake(tracking, fresh_blocker, project, orca, wait, lease):
                 or tells.parked_reason(row, store.ticket_round(repo, issue)) != wait["reason"]):
             return
         if PERSON_STEP.match(wait["reason"]):
-            ruled = _latest_ruling(trusted(row.get("comments") or []))
-            if ruled > wait.get("ruled", wait["since"]) and _idle_owner(store, lease) and store.note_answer(
-                    lease.session.dispatch):
-                store.save_backstop(lease, state | {"wait": wait | {"ruled": ruled}})
+            pending = _pending_rulings(wait, trusted(row.get("comments") or []))
+            if pending and _idle_owner(store, lease) and store.note_answer(lease.session.dispatch):
+                store.save_backstop(lease, state | {"wait": wait | {"ruled": [*wait.get("ruled", []), pending[0][1]]}})
             return
     if not refs or ticket.open_blockers:
         return
@@ -263,6 +265,8 @@ def refresh(project, tracking, infos, leases, now, log, orcas, progress_window, 
                 if wait:
                     state.update(wait=wait, progress_prompt_due=False)
                     state["flags"].pop("no-commit", None)
+                else:
+                    state["unparked_at"] = now
                 if state != previous:
                     store.save_backstop(lease, state)
             if not (orca := orcas.get(lease.session.host)):

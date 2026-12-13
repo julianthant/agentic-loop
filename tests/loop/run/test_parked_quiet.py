@@ -202,6 +202,18 @@ class ParkedQuietTest(LoopCase):
         self.check_repeatedly()
         self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
 
+    def test_a_queued_ruling_prompt_is_not_contested_by_another_wake(self):
+        self.ruled_wait({"kind": "stop"})
+        self.clock.now += 2
+        self.ruling("OWNER", self.clock.now, number=1)
+        with patch.object(backstop, "_wake_later", wraps=backstop._wake_later) as wake, patch.object(tells, "prompt"):
+            self.check()
+            self.assertEqual(wake.call_count, 1)
+            self.check()
+            self.assertEqual(wake.call_count, 1)
+        self.check()
+        self.assertEqual(self.wakes(), [("send_text", "term_old_1")])
+
     def test_a_new_park_drops_a_queued_ruling_wake_from_the_old_park(self):
         self.enterContext(self.loop_clock())
         self.ruled_wait({"kind": "stop"})

@@ -5,6 +5,7 @@ from fleet.config.machine import orca_account
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import trusted
 from fleet.loop.run import rounds
+from fleet.loop.run.blocked import resolve_close
 from fleet.loop.run.custody import (LAUNCH_HOLD_SECONDS, gone, note_worker_refusal, quiet_hosts, recover_start,
                                     stop_confirmed, worker_request, worker_start_key)
 from fleet.loop.run.ownership import guarded_close
@@ -103,6 +104,9 @@ def stop_reviewer(orca, accounts, dispatch, terminal, *, host, owner, local_host
         return accounts.reservations(seats.confirm_replacement, known["request"], dispatch, host, terminal, time())
 
     try:
+        if known.get("uncertain") == "worker close unconfirmed" and not launched(dispatch):
+            if resolve_close(orca, accounts, known):
+                return True
         if known.get("uncertain") == "worker close unconfirmed" or launched(dispatch):
             return check_terminal(accounts, orca, known, owner, stale_exit)
         return stop_confirmed(orca, accounts, dispatch, terminal, owner=owner, host=host, on_stale=stale_exit)

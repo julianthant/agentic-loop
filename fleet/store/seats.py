@@ -17,18 +17,9 @@ CUSTODY = ("terminal", "host", "worktree", "pane", "execution_host")
 
 
 def create(connection):
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS seat_reservations (
-            request TEXT PRIMARY KEY,
-            agent TEXT NOT NULL,
-            account TEXT NOT NULL,
-            route TEXT NOT NULL,
-            slot TEXT,
-            dispatch TEXT,
-            reserved_at REAL NOT NULL,
-            settled_at REAL
-        )
-    """)
+    connection.execute("""CREATE TABLE IF NOT EXISTS seat_reservations (
+        request TEXT PRIMARY KEY, agent TEXT NOT NULL, account TEXT NOT NULL, route TEXT NOT NULL,
+        slot TEXT, dispatch TEXT, reserved_at REAL NOT NULL, settled_at REAL)""")
     connection.execute("CREATE TABLE IF NOT EXISTS served_projects (database TEXT PRIMARY KEY)")
     connection.execute("CREATE TABLE IF NOT EXISTS exited_dispatches (dispatch TEXT PRIMARY KEY, exited_at REAL NOT NULL)")
     connection.execute("""CREATE TABLE IF NOT EXISTS worker_exits (
@@ -130,6 +121,12 @@ def stop_evidence(connection, dispatch, host=None, terminal=None):
             ORDER BY uncertain IS NOT NULL DESC, reserved_at DESC, seat_reservations.rowid DESC LIMIT 1""",
         (dispatch, host, host, terminal, terminal)).fetchone()
     return dict(row) if row else {}
+
+
+def unique_stop_evidence(connection, dispatch):
+    identities = connection.execute(
+        "SELECT DISTINCT host, terminal FROM seat_reservations WHERE dispatch = ? LIMIT 2", (dispatch,)).fetchall()
+    return stop_evidence(connection, dispatch, *identities[0]) if len(identities) == 1 else {}
 
 
 def handoff_worker(connection, database, state):

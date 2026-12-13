@@ -315,7 +315,7 @@ def stop_confirmed(orca, accounts, dispatch, terminal, *, owner="recorded", host
              accounts.reservations(seats.stop_evidence, dispatch, host, terminal))
     if host and accounts.reservations(seats.verified_exit, dispatch, host, terminal):
         return True
-    if host:
+    if host and owner in (None, "recorded"):
         return bool(known) and resume_blocked(orca, accounts, known, host, terminal)
     if known.get("uncertain"):
         return resolve_close(orca, accounts, known)

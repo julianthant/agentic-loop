@@ -70,16 +70,20 @@ def settle(loop, project, state, occupant):
 def incumbent_exited(loop, dead, dispatch, occupant):
     if not dispatch:
         return True
-    known = loop.accounts.reservations(seats.stop_evidence, dispatch)
-    host, terminal = (dead.session.host, dead.session.terminal) if dead else (known.get("host"), known.get("terminal"))
+    if dead:
+        host, terminal = dead.session.host, dead.session.terminal
+        known = loop.accounts.reservations(seats.stop_evidence, dispatch, host, terminal)
+    else:
+        known = loop.accounts.reservations(seats.unique_stop_evidence, dispatch)
+        host, terminal = known.get("host"), known.get("terminal")
     if not (host and terminal):
         return False
     if host in loop._down() or (orca := loop.orcas.get(host)) is None:
         return False
-    if exit_known(loop, orca, dispatch, known | {"host": host, "terminal": terminal}):
+    if exit_known(loop, orca, dispatch, known or {"host": host, "terminal": terminal}):
         return True
     try:
-        return stop_confirmed(orca, loop.accounts, dispatch, terminal, owner=occupant)
+        return stop_confirmed(orca, loop.accounts, dispatch, terminal, owner=occupant, host=host)
     except OrcaError:
         return False
 

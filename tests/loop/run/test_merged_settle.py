@@ -49,3 +49,20 @@ class MergedSettleTest(LandingCase):
             flags = [flag for flag in self.check()["decisions"] if flag.get("issue") == 1]
             self.assertEqual([flag["reason"] for flag in flags], ["Issue #1 is closed but PR #16 is open"])
             self.assertEqual(self.ticket().state, "push")
+
+    def test_parked_coder_cleanup_cannot_keep_a_merged_round_in_flight(self):
+        self.approve()
+        self.closed()
+        with patch("fleet.loop.run.closed.parking.close", side_effect=OSError("host unavailable")) as close:
+            self.check()
+            close.assert_called_once()
+        self.assert_settled()
+
+    def test_a_different_merged_head_does_not_retire_the_round(self):
+        self.approve()
+        self.closed()
+        self.tracking.pull_requests["16"]["head"]["sha"] = self.reviewed
+        with patch("fleet.loop.run.closed.clean_owned") as cleanup:
+            self.check()
+            cleanup.assert_not_called()
+        self.assertEqual(self.ticket().state, "landing")

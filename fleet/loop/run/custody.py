@@ -8,7 +8,7 @@ from fleet.loop.issue import decision_issue
 from fleet.loop.run.start_receipts import read_record
 from fleet.orca.adapter import OrcaError, retry_id
 from fleet.orca.custody import host_lock
-from fleet.orca.failure import settled_worker_start
+from fleet.orca.failure import TERMINAL_GONE, settled_worker_start
 from fleet.orca.harness import matches_worker, observed_exit
 from fleet.orca.launch import Replay, absent, launched, replay_worker, stopped
 from fleet.orca.profile import claude_account
@@ -315,7 +315,7 @@ def stop_confirmed(orca, accounts, dispatch, terminal, *, owner="recorded", host
              accounts.reservations(seats.stop_evidence, dispatch, host, terminal))
     if host and accounts.reservations(seats.verified_exit, dispatch, host, terminal):
         return True
-    if host and owner in (None, "recorded"):
+    if host and owner in (None, "recorded") and not on_stale:
         return bool(known) and resume_blocked(orca, accounts, known, host, terminal)
     if known.get("uncertain"):
         return resolve_close(orca, accounts, known)
@@ -332,7 +332,7 @@ def stop_confirmed(orca, accounts, dispatch, terminal, *, owner="recorded", host
                     raise
             proven = exited(orca, dispatch, terminal)
     except OrcaError as error:
-        return on_stale() if on_stale and error.code == "terminal_handle_stale" else False
+        return on_stale() if on_stale and error.code in TERMINAL_GONE else False
     if proven:
         accounts.reservations(seats.record_exit, dispatch, time(), host=host or known.get("host"), terminal=terminal)
     return proven

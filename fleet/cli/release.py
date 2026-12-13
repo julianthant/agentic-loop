@@ -95,6 +95,10 @@ class Release:
         for target in self.operation["targets"]:
             if target["role"] not in self.operation["done"]:
                 self._close(target)
+        with open_project(self.c.project.database) as store:
+            if "review_restored" in store.release_receipt(self.operation["id"])["done"]:
+                store.finish_release(self.operation["id"])
+                return
         values = {"step": self.operation["reason"], "stage": QUEUED_STATE, "agent": None, "status": "Todo"}
         claimed = (self.operation["claim"] or "").startswith(CLAIM)
         for field in CARD_STEPS:
@@ -117,11 +121,13 @@ class Release:
         if lease is not None:
             holds = self.operation["holds"].get("uncertain", [])
             database = self.c.project.database
-            if self.c.accounts.reservations(seats.captured_close, holds, database, lease):
+            if lease.role != "reviewer" and self.c.accounts.reservations(seats.captured_close, holds, database, lease):
                 with open_project(database) as store:
                     released = store.acknowledge_close(lease, by_hand("released"))
             else:
-                released = release(self.c.orca(lease.session.host), self.c.project, lease, log=by_hand("released"))
+                released = release(self.c.orca(lease.session.host), self.c.project, lease, log=by_hand("released"),
+                                   accounts=self.c.machine["accounts"] if lease.role == "reviewer" else None,
+                                   check_store=self.c.accounts if lease.role == "reviewer" else None)
             if not released and self._current(target) is not None:
                 raise Refused(f"#{self.number}: the {target['role']} session is still open; run fleet release again")
         self._done(target["role"])

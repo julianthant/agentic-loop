@@ -8,12 +8,12 @@ from fleet.loop.run import actions, rounds, settlement
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import reviewer_brief
 from fleet.loop.run.custody import (exited, note_brief, note_worker_refusal, quiet_hosts,
-                                    recover_start, recovered_account, replacement_lock, saved_intent, stop_confirmed,
+                                    recover_start, recovered_account, replacement_lock, saved_intent,
                                     worker_request, worker_start_key)
 from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.log import safe_job_message
 from fleet.loop.run.review_custody import (CLEAR, UNRESOLVED_DISPATCH, Replay, has_verdict, release, same_seat, settle,
-                                           skipped_review, stop_start)
+                                           skipped_review, stop_reviewer, stop_start)
 from fleet.loop.run.seating import seatable
 from fleet.orca import OrcaError
 from fleet.orca.launch import launched
@@ -113,6 +113,13 @@ def launch_review(loop, project, seat, state, dead, occupant, *, recovering, rep
         with open_project(project.database) as store:
             if not store.claim_loop_review(state, request, outgoing):
                 return "waiting: reviewer claim unavailable"
+        if not recovering and not outgoing:
+            issued = worker_request(loop.accounts, request)
+            previous = loop.accounts.reservations(seats.replacement_worker, worker_start_key(issued))
+            if previous and previous["exited_at"] is not None:
+                if not note_worker_refusal(loop.accounts, request, issued, dispatch=previous["dispatch"]):
+                    release(project, issue, request)
+                    return "waiting: reviewer request changed"
 
     def admit():
         if dead is None and seat.host in quiet_hosts(loop, loop.clock()):
@@ -163,7 +170,7 @@ def bind_review(loop, project, state, session, dead, request, run, *, recovering
     if owned:
         publish_loop_reviewer(loop, project, state, session, run)
         return "started"
-    stop_start(loop, project, orca, issue, request, session.dispatch, session.terminal)
+    stop_start(loop, project, session.host, issue, request, session.dispatch, session.terminal)
     return "waiting: reviewer binding no longer valid"
 
 
@@ -240,7 +247,7 @@ def reconcile_attempt(loop, project, issue, occupant):
     if attempt.dispatch:
         terminal = loop.accounts.reservations(seats.custody, attempt.dispatch).get("terminal")
         if terminal:
-            stop_start(loop, project, orca, issue, request, attempt.dispatch, terminal)
+            stop_start(loop, project, host, issue, request, attempt.dispatch, terminal)
         return
 
     dead = next((lease for lease in leases if lease.session.dispatch == attempt.expected), None)
@@ -282,7 +289,7 @@ def reconcile_attempt(loop, project, issue, occupant):
     if eligible:
         session = LeaseSession(dispatch, terminal, host, saved["account"], saved["route"], saved["tier"])
         return bind_review(loop, project, state, session, None, request, saved["run"], recovering=True)
-    stop_start(loop, project, orca, issue, request, dispatch, terminal)
+    stop_start(loop, project, host, issue, request, dispatch, terminal)
 
 
 def settle_verdicts(loop, project, leases, states, pending, fresh_reviews, seats, tickets):
@@ -370,8 +377,8 @@ def finish(loop, project, lease):
         orca = loop.orcas.get(session.host)
         if orca is None or session.host in loop._down():
             return "waiting: host down"
-        if not stop_confirmed(orca, loop.accounts, session.dispatch, session.terminal,
-                              owner=(project.database, lease.issue, "reviewer")):
+        if not stop_reviewer(orca, loop.accounts, session.dispatch, session.terminal, host=session.host,
+                             owner=(project.database, lease.issue, "reviewer"), local_host=loop.local_host):
             return "waiting: reviewer exit unconfirmed"
     with replacement_lock(project.database, lease.issue, "reviewer"):
         return settlement.reconcile(loop.tracking, project.database, state, loop.clock(), session=session, sha=lease.commit)

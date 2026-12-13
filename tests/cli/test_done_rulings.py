@@ -146,11 +146,15 @@ class DoneRulingsTest(unittest.TestCase):
         self.assertIn("Ruling 1 (https://github.test/team/app/issues/7#issuecomment-11: "
                       "keep the old flag for one release)", errors)
 
-    def test_blank_lines_inside_the_acceptance_list_do_not_end_it(self):
+    def test_blank_lines_and_marker_changes_do_not_end_the_acceptance_list(self):
         sha = self.commit({"src/a.py": "b"}, "work")
         rulings = f"- Ruling 1: {sha}\n- Ruling 2: {sha}\n"
         layouts = {"blank after the heading": "Acceptance:\n\n- [ ] First\n- [ ] Second\n- [ ] Third\n\nSkills: tdd\n",
-                   "blank between items": "Acceptance:\n- [ ] First\n- [ ] Second\n\n- [ ] Third\nSkills: tdd\n"}
+                   "blank between items": "Acceptance:\n- [ ] First\n- [ ] Second\n\n- [ ] Third\nSkills: tdd\n",
+                   "ordered": "Acceptance:\n1. [ ] First\n2. [ ] Second\n3. [ ] Third\n",
+                   "plus": "Acceptance:\n+ [ ] First\n+ [ ] Second\n+ [ ] Third\n",
+                   "dash to ordered": "Acceptance:\n- [ ] First\n1. [ ] Second\n2) [x] Third\n",
+                   "dash to plus": "Acceptance:\n- [ ] First\n+ [ ] Second\n+ [ ] Third\n"}
         for layout, acceptance in layouts.items():
             with self.subTest(layout=layout):
                 self.api.reset_mock()

@@ -74,7 +74,7 @@ class Orca:
         self.ssh_alias = ssh_alias
         self.coordinator = coordinator
 
-    def call(self, *args, timeout=None, service=False, operation=None, run_host=False):
+    def call(self, *args, timeout=None, service=False, operation=None, run_host=False, envelope=False):
         operation = operation or " ".join(args[:2])
         argv = [self.command, *args]
         remote = self.environment not in (None, "local")
@@ -125,7 +125,8 @@ class Orca:
                     and reason not in TERMINAL_GONE | {"runtime_timeout", "start_outcome_unknown"}
                 )
             raise failure
-        return data.get("result") or {}
+        result = data.get("result") or {}
+        return (result, data.get("id")) if envelope else result
 
     def terminal_output(self, argv, timeout):
         deadline = monotonic() + timeout
@@ -368,10 +369,8 @@ class Orca:
             if error.code != "selector_not_found":
                 raise
             repo = prepared_checkout(self, repo)
-            create = ("worktree", "create", "--repo", f"path:{repo}", "--name", branch, "--branch", branch,
-                      "--base-branch", base, "--no-parent", "--setup", "skip", "--issue", str(issue))
             try:
-                path = create_worktree(self, create, branch, on_create, on_receipt)
+                path = create_worktree(self, repo, branch, base, issue, on_create, on_receipt)
             except OrcaError as failure:
                 failure.args = (f"{branch} issue {issue}: {failure}",)
                 raise

@@ -5,56 +5,21 @@ from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
 from .database import connect
+from .seat_schema import LEASE_SEAT_SCHEMA as LEASE_SEAT_SCHEMA
 
 BLOCKED_CLOSE = "blocked worker close unconfirmed"
 CLOSE_REFUSED = "blocked worker close refused"
 BLOCKED_SCAN = "ownership verification unavailable"
 RETIRED = "worker start request was retired; retry the command"
 
-LEASE_SEAT_SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS prior_lease_seats (
-        issue INTEGER NOT NULL, role TEXT NOT NULL, dispatch TEXT NOT NULL, PRIMARY KEY (issue, role, dispatch)
-    )""",
-    """CREATE TRIGGER IF NOT EXISTS remember_replaced_seat AFTER UPDATE OF dispatch ON leases
-    WHEN OLD.dispatch != NEW.dispatch
-    BEGIN INSERT OR IGNORE INTO prior_lease_seats VALUES (OLD.issue, OLD.role, OLD.dispatch); END""",
-    """CREATE TRIGGER IF NOT EXISTS remember_closed_seat AFTER DELETE ON leases
-    BEGIN INSERT OR IGNORE INTO prior_lease_seats VALUES (OLD.issue, OLD.role, OLD.dispatch); END""",
-    """CREATE TABLE IF NOT EXISTS lease_seat_origins (
-        dispatch TEXT PRIMARY KEY, host TEXT NOT NULL, account TEXT NOT NULL, route TEXT NOT NULL
-    )""",
-    """CREATE TABLE IF NOT EXISTS displaced_seats (
-        dispatch TEXT PRIMARY KEY, terminal TEXT NOT NULL, host TEXT NOT NULL, account TEXT NOT NULL,
-        route TEXT NOT NULL
-    )""",
-    """CREATE TRIGGER IF NOT EXISTS remember_seat_origin AFTER INSERT ON leases
-    BEGIN INSERT OR IGNORE INTO lease_seat_origins VALUES (NEW.dispatch, NEW.host, NEW.account, NEW.route); END""",
-    """CREATE TRIGGER IF NOT EXISTS keep_displaced_seat AFTER UPDATE OF dispatch ON leases
-    WHEN OLD.dispatch != NEW.dispatch
-    BEGIN
-        INSERT OR IGNORE INTO lease_seat_origins VALUES (OLD.dispatch, OLD.host, OLD.account, OLD.route);
-        INSERT OR IGNORE INTO lease_seat_origins VALUES (NEW.dispatch, NEW.host, NEW.account, NEW.route);
-        INSERT OR IGNORE INTO displaced_seats
-            SELECT dispatch, OLD.terminal, host, account, route FROM lease_seat_origins WHERE dispatch = OLD.dispatch;
-    END""",
-    "INSERT OR IGNORE INTO lease_seat_origins SELECT dispatch, host, account, route FROM leases",
-)
+RESERVATION_AGE = 15 * 60
 CUSTODY = ("terminal", "host", "worktree", "pane", "execution_host")
 
 
 def create(connection):
-    connection.execute("""
-        CREATE TABLE IF NOT EXISTS seat_reservations (
-            request TEXT PRIMARY KEY,
-            agent TEXT NOT NULL,
-            account TEXT NOT NULL,
-            route TEXT NOT NULL,
-            slot TEXT,
-            dispatch TEXT,
-            reserved_at REAL NOT NULL,
-            settled_at REAL
-        )
-    """)
+    connection.execute("""CREATE TABLE IF NOT EXISTS seat_reservations (
+        request TEXT PRIMARY KEY, agent TEXT NOT NULL, account TEXT NOT NULL, route TEXT NOT NULL,
+        slot TEXT, dispatch TEXT, reserved_at REAL NOT NULL, settled_at REAL)""")
     connection.execute("CREATE TABLE IF NOT EXISTS served_projects (database TEXT PRIMARY KEY)")
     connection.execute("CREATE TABLE IF NOT EXISTS exited_dispatches (dispatch TEXT PRIMARY KEY, exited_at REAL NOT NULL)")
     connection.execute("""CREATE TABLE IF NOT EXISTS worker_exits (
@@ -66,11 +31,35 @@ def create(connection):
             connection.execute(f"ALTER TABLE seat_reservations ADD COLUMN {column} TEXT")
 
 
+UNISSUED = """settled_at IS NULL AND dispatch IS NULL AND terminal IS NULL AND uncertain IS NULL
+              AND replacement IS NULL AND reserved_at < ?"""
+
+
+def expire_unissued(connection, now):
+    connection.execute(f"""UPDATE seat_reservations SET settled_at = ? WHERE {UNISSUED}
+        AND NOT EXISTS (SELECT 1 FROM fleet_checks WHERE kind = request AND result IS NOT NULL)""",
+        (now, now - RESERVATION_AGE))
+
+
+def stale_starts(connection, now):
+    expire_unissued(connection, now)
+    return [(key, json.loads(result)) for key, result in connection.execute(f"""
+        SELECT request, result FROM seat_reservations JOIN fleet_checks ON kind = request
+        WHERE {UNISSUED} AND request LIKE 'worker_start:%' AND result IS NOT NULL""", (now - RESERVATION_AGE,))]
+
+
+def expire_start(connection, key, now):
+    if connection.execute(f"UPDATE seat_reservations SET settled_at = ? WHERE request = ? AND {UNISSUED}",
+                          (now, key, now - RESERVATION_AGE)).rowcount:
+        connection.execute("DELETE FROM fleet_checks WHERE kind = ?", (key,))
+
+
 def admit(connection, request, key, route, usage, *, occupancy, decide, now, slot=None, replacement=None, incumbent=None):
     create(connection)
     databases = served(connection)
     if not databases:
         return "tracking has not registered any served projects"
+    expire_unissued(connection, now)
     pending = [(request, agent, account, route, tuple(json.loads(slot or "null") or ()), dispatch)
                for request, agent, account, route, slot, dispatch in connection.execute(
                    "SELECT request, agent, account, route, slot, dispatch FROM seat_reservations "
@@ -86,6 +75,8 @@ def admit(connection, request, key, route, usage, *, occupancy, decide, now, slo
             held.append((agent, account, effective))
     reason = "account has no usage reading" if usage is None else decide(usage, live + held)
     if not reason:
+        connection.execute("""DELETE FROM seat_reservations WHERE request = ? AND settled_at IS NOT NULL
+                              AND dispatch IS NULL AND uncertain IS NULL AND replacement IS NULL""", (request,))
         connection.execute(
             "INSERT INTO seat_reservations (request, agent, account, route, slot, reserved_at, replacement, host, incumbent) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -130,6 +121,12 @@ def stop_evidence(connection, dispatch, host=None, terminal=None):
             ORDER BY uncertain IS NOT NULL DESC, reserved_at DESC, seat_reservations.rowid DESC LIMIT 1""",
         (dispatch, host, host, terminal, terminal)).fetchone()
     return dict(row) if row else {}
+
+
+def unique_stop_evidence(connection, dispatch):
+    identities = connection.execute(
+        "SELECT DISTINCT host, terminal FROM seat_reservations WHERE dispatch = ? LIMIT 2", (dispatch,)).fetchall()
+    return stop_evidence(connection, dispatch, *identities[0]) if len(identities) == 1 else {}
 
 
 def handoff_worker(connection, database, state):
@@ -320,7 +317,7 @@ def flag_replacement(connection, key, reason):
 
 def blocked_attempt(connection, key, dispatch, host, terminal, previous, reason):
     return connection.execute("""UPDATE seat_reservations SET uncertain = ?, replacement = COALESCE(replacement, request)
-        WHERE request = ? AND dispatch = ? AND host = ? AND terminal = ? AND uncertain IS ?""",
+        WHERE request = ? AND dispatch IS ? AND host = ? AND terminal IS ? AND uncertain IS ?""",
         (reason, key, dispatch, host, terminal, previous)).rowcount == 1
 
 

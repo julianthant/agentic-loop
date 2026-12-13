@@ -17,7 +17,7 @@ class IdleRoundBackstopTest(RoundCase):
     def idle_review(self):
         self.push()
         with open_project(self.project.database, clock=self.clock) as store:
-            self.assertTrue(store.settle_round_ci(store.ticket_round(REPO, 1), "reviewing"))
+            self.assertTrue(store.settle_round_ci(store.ticket_round(REPO, 1), "coding"))
         self.clock.now += 900
 
     def test_idle_flag_appears_after_fifteen_minutes_and_repeats_as_one_decision(self):
@@ -26,7 +26,7 @@ class IdleRoundBackstopTest(RoundCase):
         self.assertEqual(self.check()["decisions"], [])
         self.clock.now += 1
         self.assertEqual([flag["reason"] for flag in self.check()["decisions"]],
-                         ["idle round: reviewing for 15 min"])
+                         ["idle round: coding for 15 min"])
         [decision] = decisions.list_decisions()
         self.clock.now += 60
         self.check()

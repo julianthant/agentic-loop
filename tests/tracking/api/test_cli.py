@@ -62,7 +62,7 @@ checkout = "checkout"
                     self.assertEqual(prepared, {})
                     return
                 self.assertEqual(code, 0, error.getvalue())
-                self.assertEqual(len({call.args[0] for call in join.call_args_list}), 2)
+                self.assertEqual(len({call.args[0] for call in join.call_args_list}), 3)
             service = server.call_args.args[1]
             self.assertNotEqual(root, code_root)
             self.assertEqual(prepared["root"], code_root)

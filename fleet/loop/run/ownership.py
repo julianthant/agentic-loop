@@ -5,7 +5,7 @@ from pathlib import Path
 from time import time
 
 from fleet.loop.run.custody import GONE, exited, gone, replacement_lock, worker_request, worker_start_key
-from fleet.loop.run.start_receipts import read_record
+from fleet.loop.run.start_receipts import expire_starts, read_record
 from fleet.orca import OrcaError
 from fleet.orca.custody import host_lock
 from fleet.orca.adapter import retry_id
@@ -25,6 +25,7 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
         accounts.reservations(seats.blocked_scan, True)
         return []
     accounts.reservations(seats.blocked_scan, False)
+    expire_starts(orcas, accounts, down, time())
     pending = accounts.reservations(seats.unresolved)
     settled = []
     for worker in accounts.reservations(seats.replacements):
@@ -59,7 +60,7 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
         orca = orcas.get(host)
         if orca is None or host in down:
             continue
-        if dispatch in moved and launched(dispatch) and not all(known.get(k) for k in ("worktree", "pane", "execution_host")):
+        if launched(dispatch) and not all(known.get(k) for k in ("worktree", "pane", "execution_host")):
             if host not in listings:
                 try:
                     listings[host] = orca.call("terminal", "list", "--limit", "1000")

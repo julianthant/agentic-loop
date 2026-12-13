@@ -28,9 +28,9 @@ class MetadataTreeChangeTest(CorrectionCase):
 
     def test_tree_change_that_does_not_descend_from_the_failed_head_is_refused(self):
         failed, owner = self.failed_metadata()
-        self.command("switch", "-c", "detour", f"{failed}~1")
+        self.command("reset", "--hard", f"{failed}~1")
         head = self.commit_file("tests.txt", "test-only fix\n")
-        self.command("push", "--force", "origin", f"detour:{BRANCH}")
+        self.command("push", "--force", "origin", BRANCH)
         self.progress.write_text(f"Pushed `{head}`.\n", encoding="utf-8")
         code, output = self.invoke("--pushed", head, owner=owner)
         self.assertEqual(code, 1, output)

@@ -54,7 +54,7 @@ class MetadataCase(LandingCase):
         stdout = json.dumps(self.required).encode() if args[1] == "checks" else b""
         return SimpleNamespace(returncode=0, stdout=stdout, stderr=b"")
 
-    def github_rest(self, method, path, fields):
+    def github_rest(self, method, path, fields=None):
         prefix = f"repos/{REPO}/compare/"
         if method == "GET" and path.startswith(prefix):
             return self.compare(*path.removeprefix(prefix).split("..."))

@@ -375,6 +375,8 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             if not self.match_unleased_round(current):
                 return False
             self.forget_ticket_round(*current.key)
+            self._connection.execute("DELETE FROM owned WHERE issue = ? AND kind = 'pr' AND identity != ?",
+                                     (current.issue, str(number)))
             session = LeaseSession(current.dispatch, current.terminal, current.host, "", current.coder_route or "", current.tier)
             self._write_event(current.issue, "coder", session, ("ended", f"PR #{number} merged"))
             return True

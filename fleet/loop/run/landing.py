@@ -10,7 +10,7 @@ from fleet.loop.run import landing_tracking, metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
-from fleet.loop.run.closed import finish_closed, matching_merge
+from fleet.loop.run.closed import clean_settled, matching_merge
 from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.gates import (GATE_PENDING, gate_held, gate_pending, gate_record, gate_round_notes, handed_back_at,
                                   update_gate)
@@ -181,22 +181,17 @@ def finish_merged(loop, project, state, store, row):
     numbers = {resource.identity for resource in store.owned(issue) if resource.kind == "pr"}
     if not numbers:
         return False
-    for number, pull in loop.tracking.pulls(repo).items():
-        if str(number) not in numbers or not merged(pull):
-            continue
-        if not matching_merge(project, state, pull):
-            store.hold_round(state, "A recorded PR merged on a different head or base. Inspect before cleaning up.",
-                             replace=state.blocked)
-        else:
-            finish_closed(project, row, pull, loop.tracking, loop.orcas, loop._down(), set(project.hosts), loop.log,
-                          owned=True, owned_worktrees=True)
-            if parked := store.parked_coder(issue):
-                if not any(resource.kind == "terminal" and resource.identity == parked.session.terminal
-                           for resource in store.owned(issue)):
-                    store.forget_parked_coder(parked)
-            store.settle_merged(state, number)
-        return True
-    return False
+    landed = [(number, pull) for number, pull in loop.tracking.pulls(repo).items()
+              if str(number) in numbers and merged(pull)]
+    if not landed:
+        return False
+    number, pull = next(((number, pull) for number, pull in landed if matching_merge(project, state, pull)), (None, None))
+    if pull is None:
+        store.hold_round(state, "A recorded PR merged on a different head or base. Inspect before cleaning up.",
+                         replace=state.blocked)
+    elif store.settle_merged(state, number):
+        clean_settled(project, row, pull, loop.tracking, loop.orcas, loop._down(), loop.log, store)
+    return True
 
 
 def base_head(project):

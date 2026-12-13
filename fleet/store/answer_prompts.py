@@ -1,4 +1,5 @@
 import json
+from uuid import uuid4
 
 UNSENT = "json_type(harness, '$.turn.answer_prompt') = 'null'"
 
@@ -43,4 +44,4 @@ class AnswerPrompts:
             self._connection.execute(
                 "UPDATE leases SET harness = json_set(COALESCE(harness, '{}'), '$.step', json(?)) "
                 "WHERE issue = ? AND role = ? AND dispatch = ? AND terminal = ?",
-                (json.dumps({"text": text, "at": self._clock()}), issue, role, dispatch, terminal))
+                (json.dumps({"id": uuid4().hex, "text": text, "at": self._clock()}), issue, role, dispatch, terminal))

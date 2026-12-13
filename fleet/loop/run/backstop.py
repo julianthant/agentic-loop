@@ -149,8 +149,10 @@ def _wait_state(previous, issue, round_state, lease, now):
         return _reparked(saved, lease)
     blocked = round_state and round_state.blocked and reason == _reason(round_state.blocked)
     if PERSON_STEP.match(reason):
-        return {"reason": reason, "owner": owner, "observed_at": now,
-                "since": round_state.updated_at if blocked else _park_start(reason, lease, saved),
+        park = None if blocked else _park(reason, lease)
+        return {"reason": reason, "owner": owner, "observed_at": now, "park": park and park["id"],
+                "since": round_state.updated_at if blocked else park["at"] if park else _fallback_start(
+                    reason, lease, saved),
                 "ruled": list(saved.get("ruled", [])) if saved else []}
     turn = (lease.harness or {}).get("turn") or {}
     since = round_state.updated_at if blocked else turn["at"] if turn.get("phase") == "idle" else now
@@ -161,20 +163,18 @@ def _reason(text):
     return (text or "").replace("`", " ").strip()
 
 
-def _park_at(reason, lease):
+def _park(reason, lease):
     step = (lease.harness or {}).get("step") or {}
-    return step["at"] if _reason(step.get("text")) == reason else None
+    return step if step.get("id") and _reason(step.get("text")) == reason else None
 
 
 def _reparked(wait, lease):
-    if PERSON_STEP.match(wait["reason"]) and (at := _park_at(wait["reason"], lease)) and at > wait["since"]:
-        return wait | {"since": at}
+    if PERSON_STEP.match(wait["reason"]) and (park := _park(wait["reason"], lease)) and park["id"] != wait.get("park"):
+        return wait | {"since": park["at"], "park": park["id"]}
     return wait
 
 
-def _park_start(reason, lease, saved):
-    if at := _park_at(reason, lease):
-        return at
+def _fallback_start(reason, lease, saved):
     if saved and saved["reason"] == reason:
         return saved["since"]
     return lease.tier_started_at or lease.started_at

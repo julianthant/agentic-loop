@@ -6,7 +6,7 @@ from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import trusted
 from fleet.loop.run import rounds
 from fleet.loop.run.custody import (LAUNCH_HOLD_SECONDS, gone, note_worker_refusal, quiet_hosts, recover_start,
-                                    stop_confirmed, stop_reserved_worker, worker_request, worker_start_key)
+                                    stop_confirmed, worker_request, worker_start_key)
 from fleet.loop.run.ownership import guarded_close
 from fleet.orca import OrcaError
 from fleet.orca.failure import TERMINAL_GONE
@@ -125,10 +125,14 @@ def check_terminal(accounts, orca, worker, occupant, stale_exit):
     return True
 
 
-def exit_known(loop, orca, dispatch, worker):
-    return (worker.get("exited_at") is not None
-            or loop.accounts.reservations(seats.verified_exit, dispatch, worker["host"], worker["terminal"])
-            or gone(orca, dispatch, worker))
+def stop_reserved_reviewer(orca, accounts, request, dispatch, terminal, host):
+    issued = worker_request(accounts, request)
+    worker = accounts.reservations(seats.replacement_worker, worker_start_key(issued))
+    if not worker or (worker["dispatch"], worker["host"], worker["terminal"]) != (dispatch, host, terminal):
+        return False
+    if not stop_reviewer(orca, accounts, dispatch, terminal, host=host, owner=None):
+        return False
+    return note_worker_refusal(accounts, request, issued, dispatch=dispatch)
 
 
 def launch_custody(loop, project, state, request, *, attempt, replayable):
@@ -148,6 +152,8 @@ def launch_custody(loop, project, state, request, *, attempt, replayable):
         note_worker_refusal(loop.accounts, request, issued, dispatch=dispatch)
         return CLEAR
     flagged = {row["uncertain"] for row in loop.accounts.reservations(seats.replacements, key)} - {None}
+    if worker:
+        flagged.discard("worker close unconfirmed")
     if flagged and not (attempt and replayable and worker is None and flagged == {UNRESOLVED_DISPATCH}):
         return UNKNOWN
     if host in loop._down() or (orca := loop.orcas.get(host)) is None:
@@ -169,13 +175,12 @@ def launch_custody(loop, project, state, request, *, attempt, replayable):
                                    worktree=state.worktree, pane=worker.get("pane"),
                                    execution_host=worker.get("execution_host") or saved.get("execution_host"))
     dispatch = worker["dispatch"]
-    if exit_known(loop, orca, dispatch, worker | {"host": worker.get("host") or host}):
+    if worker.get("host") and worker["host"] != host:
+        return UNKNOWN
+    if not launched(dispatch) and gone(orca, dispatch, worker):
         note_worker_refusal(loop.accounts, request, issued, dispatch=dispatch)
         return CLEAR
-    try:
-        return CLEAR if stop_reserved_worker(orca, loop.accounts, request, dispatch, worker["terminal"]) else UNKNOWN
-    except OrcaError:
-        return UNKNOWN
+    return CLEAR if stop_reserved_reviewer(orca, loop.accounts, request, dispatch, worker["terminal"], host) else UNKNOWN
 
 
 def same_seat(loop, project, state, intent):
@@ -194,11 +199,13 @@ def release(project, issue, request, *, settled=False):
             store.cancel_replacement(request)
 
 
-def stop_start(loop, project, orca, issue, request, dispatch, terminal):
+def stop_start(loop, project, host, issue, request, dispatch, terminal):
     with open_project(project.database) as store:
         if not store.stop_attempt(issue, request, dispatch):
             return
-    if stop_reserved_worker(orca, loop.accounts, request, dispatch, terminal):
+    if host in loop._down() or (orca := loop.orcas.get(host)) is None:
+        return
+    if stop_reserved_reviewer(orca, loop.accounts, request, dispatch, terminal, host):
         release(project, issue, request, settled=True)
 
 

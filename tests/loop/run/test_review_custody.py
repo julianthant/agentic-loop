@@ -117,7 +117,7 @@ class ReviewCustodyTest(ReviewCase):
                         with unprovable, patch("fleet.loop.run.reviews.open_project", timed_store):
                             first = refused if step == "refusal" else nullcontext()
                             if step == "dispatch" and proven:
-                                first = patch("fleet.loop.run.custody.stop_confirmed", return_value=False)
+                                first = patch("fleet.loop.run.review_custody.stop_reserved_reviewer", return_value=False)
                             with first as admission:
                                 self.check()
                                 if step == "refusal" and proven:

@@ -163,7 +163,7 @@ def bind_review(loop, project, state, session, dead, request, run, *, recovering
     if owned:
         publish_loop_reviewer(loop, project, state, session, run)
         return "started"
-    stop_start(loop, project, orca, issue, request, session.dispatch, session.terminal)
+    stop_start(loop, project, session.host, issue, request, session.dispatch, session.terminal)
     return "waiting: reviewer binding no longer valid"
 
 
@@ -240,7 +240,7 @@ def reconcile_attempt(loop, project, issue, occupant):
     if attempt.dispatch:
         terminal = loop.accounts.reservations(seats.custody, attempt.dispatch).get("terminal")
         if terminal:
-            stop_start(loop, project, orca, issue, request, attempt.dispatch, terminal)
+            stop_start(loop, project, host, issue, request, attempt.dispatch, terminal)
         return
 
     dead = next((lease for lease in leases if lease.session.dispatch == attempt.expected), None)
@@ -282,7 +282,7 @@ def reconcile_attempt(loop, project, issue, occupant):
     if eligible:
         session = LeaseSession(dispatch, terminal, host, saved["account"], saved["route"], saved["tier"])
         return bind_review(loop, project, state, session, None, request, saved["run"], recovering=True)
-    stop_start(loop, project, orca, issue, request, dispatch, terminal)
+    stop_start(loop, project, host, issue, request, dispatch, terminal)
 
 
 def settle_verdicts(loop, project, leases, states, pending, fresh_reviews, seats, tickets):

@@ -2,6 +2,7 @@ from unittest.mock import patch
 
 from fleet.cli.release import release_ticket
 from fleet.cli.start import Controls, Refused
+from fleet.loop.run import reviews
 from fleet.orca import OrcaError
 from fleet.store import LeaseSession, open_project, seats
 
@@ -82,6 +83,45 @@ class ReleasedVerdictTest(VerdictCase):
         self.assertTrue(self.accounts.reservations(seats.verified_exit, *identity))
         self.ticks()
         self.assertEqual((self.ticket().fix_rounds, len(self.coders())), (1, 1))
+
+    def test_verdict_keeps_the_lease_on_host_or_listing_failure(self):
+        self.green()
+        self.verdict("FIX")
+        lease = self.reviewer()
+        session = lease.session
+        orca = self.orcas[session.host]
+        with patch.object(orca, "stop_worker", side_effect=OrcaError("stale", "terminal_handle_stale")) as stop:
+            with patch.object(self.loop, "_down", return_value={session.host}):
+                self.assertEqual(reviews.finish(self.loop, self.project, lease), "waiting: host down")
+                stop.assert_not_called()
+            with patch.object(orca, "call", side_effect=OrcaError("offline", "runtime_timeout")):
+                self.assertEqual(reviews.finish(self.loop, self.project, lease), "waiting: reviewer exit unconfirmed")
+        self.assertEqual(self.reviewer().session, session)
+        self.assertFalse(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
+
+    def test_a_stale_unbound_reviewer_retires_when_the_branch_moves(self):
+        orca = self.orcas["mac"]
+        start = orca.start_worker
+
+        def slow(**launch):
+            started = start(**launch)
+            self.remote_head.return_value = NEXT
+            return started
+
+        listing = {"hostScope": {"hostIds": ["local"]}, "terminals": []}
+        self.push()
+        self.runs(run(conclusion="success"))
+        self.check()
+        with (patch.object(orca, "start_worker", side_effect=slow),
+              patch.object(orca, "stop_worker", side_effect=OrcaError("stale", "terminal_handle_stale")),
+              patch.object(orca, "call", return_value=listing)):
+            self.check()
+            self.check()
+        [worker] = orca.workers
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, worker["dispatchId"], "mac", worker["terminal"]))
+        with open_project(self.project.database) as store:
+            self.assertIsNone(store.review_attempt(1))
+        self.assertEqual(self.leases(), [])
 
     def handoff(self, sha):
         session = LeaseSession("ctx_released", "term_released", "mac", "acct-mac", ROUTE, "normal")

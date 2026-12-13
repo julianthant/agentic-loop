@@ -40,13 +40,25 @@ class DisplacedSeatsTest(CustodyCase):
 
     def test_listed_or_unconfirmed_terminal_keeps_the_seat(self):
         for changes in ({"terminals": [{"handle": self.old.terminal}]}, {"truncated": True},
-                        {"hostScope": {}}, {"terminals": [None]},
+                        {"hostScope": {}}, {"terminals": [None]}, {"terminals": [{}]},
+                        {"terminals": [{"handle": "new", "dispatchId": self.old.dispatch}]},
+                        {"hostScope": {"hostIds": ["local"], "omittedHostIds": ["local"]}},
                         {"hostScope": {"hostIds": ["other"], "omittedHostIds": ["local"]}}):
             with self.subTest(changes=changes):
                 self.assertEqual(self.reconcile(**changes), [])
                 self.assertEqual(len(self.rows()), 1)
                 with self.assertRaisesRegex(AccountHeld, "no free sessions"):
                     self.launch(2)
+
+    def test_listing_is_shared_by_displaced_workers_on_the_same_host(self):
+        second = replace(self.old, dispatch="launch-second", terminal="term_second")
+        with open_project(self.project.database) as store:
+            store.open_lease(3, "coder", repository=self.project.repository, stage="Coding", session=second)
+            store.replace_session(3, "coder", replace(second, dispatch="ctx_other", terminal="term_other"))
+        with patch.object(self.orca, "call", return_value=self.listing) as listing:
+            self.assertCountEqual(reconcile(self.orcas, self.accounts, MACHINE["accounts"]),
+                                  [self.old.dispatch, second.dispatch])
+        listing.assert_called_once_with("terminal", "list", "--limit", "1000")
 
     def test_an_already_recorded_exit_is_pruned_even_when_offline(self):
         self.accounts.reservations(seats.record_exit, self.old.dispatch, time(),

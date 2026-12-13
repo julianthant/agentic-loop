@@ -1,6 +1,11 @@
 from fleet.store import lease_activity
 
 
+def answered_idle(lease):
+    turn = (lease.harness or {}).get("turn") or {}
+    return turn.get("phase") == "idle" and lease.wake is not None
+
+
 def liveness_action(lease, now, prompt_age, dead_age, generating_cap=None):
     if lease.exited:
         return "restart"
@@ -9,6 +14,11 @@ def liveness_action(lease, now, prompt_age, dead_age, generating_cap=None):
         return "restart"
     if state in ("generating", "tool"):
         return None
+    if answered_idle(lease):
+        if lease.wake["state"] == "pending":
+            return "prompt"
+        sent = lease.wake["sent_at"]
+        return "restart" if sent is not None and now - sent >= prompt_age else None
     if state == "hung":
         interrupted = lease.harness["turn"].get("interrupted_at")
         if interrupted is None:

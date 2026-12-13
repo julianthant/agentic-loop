@@ -1,3 +1,4 @@
+from time import time
 from typing import NamedTuple
 
 from fleet.config.machine import orca_account
@@ -6,9 +7,9 @@ from fleet.loop.escalation import trusted
 from fleet.loop.run import rounds
 from fleet.loop.run.custody import (LAUNCH_HOLD_SECONDS, gone, note_worker_refusal, quiet_hosts, recover_start,
                                     stop_confirmed, stop_reserved_worker, worker_request, worker_start_key)
+from fleet.loop.run.ownership import guarded_close
 from fleet.orca import OrcaError
-from fleet.orca.failure import TERMINAL_GONE
-from fleet.orca.launch import launched
+from fleet.orca.launch import launched, listing_absent
 from fleet.store import open_project, seats
 from fleet.store.verdicts import legacy_verdicts
 
@@ -83,30 +84,49 @@ def incumbent_exited(loop, dead, dispatch, occupant):
         return False
     if host in loop._down() or (orca := loop.orcas.get(host)) is None:
         return False
+    if loop.accounts.reservations(seats.verified_exit, dispatch, host, terminal):
+        return True
+    if not launched(dispatch) and gone(orca, dispatch, known or {"terminal": terminal}):
+        return True
+
+    def stale_exit():
+        if not known.get("worktree"):
+            return False
+        listing = orca.call("terminal", "list", "--worktree", f"path:{known['worktree']}", "--limit", "1000")
+        if not listing_absent(listing, terminal, known["pane"], known["execution_host"], dispatch, require_identity=True):
+            return False
+        return loop.accounts.reservations(seats.confirm_replacement, known["request"], dispatch, host, terminal, time())
+
     try:
-        if exit_known(loop, orca, dispatch, known or {"host": host, "terminal": terminal}):
-            return True
-        return stop_confirmed(orca, loop.accounts, dispatch, terminal, owner=occupant, host=host)
+        if known.get("uncertain") == "worker close unconfirmed" or launched(dispatch):
+            return check_terminal(loop, orca, known, occupant, stale_exit)
+        return stop_confirmed(orca, loop.accounts, dispatch, terminal, owner=occupant, host=host, on_stale=stale_exit)
     except OrcaError:
         return False
 
 
+def check_terminal(loop, orca, worker, occupant, stale_exit):
+    if not worker or worker["uncertain"] not in (None, "worker close unconfirmed"):
+        return False
+    dispatch, terminal = worker["dispatch"], worker["terminal"]
+    try:
+        if worker["uncertain"] or not (worker["pane"] and worker["worktree"]):
+            orca.show_terminal(terminal, timeout=10)
+            return False
+        guarded_close(orca, terminal, action="exact", accounts=loop.accounts, dispatch=dispatch, owner=occupant)
+    except OrcaError as error:
+        if error.code == "terminal_handle_stale":
+            return stale_exit()
+        if error.code != "terminal_not_found" or not launched(dispatch) or not gone(orca, dispatch, worker):
+            return False
+    loop.accounts.reservations(seats.record_exit, dispatch, time(), host=worker["host"], terminal=terminal)
+    return True
+
+
 def exit_known(loop, orca, dispatch, worker):
-    host, terminal = worker["host"], worker["terminal"]
-    if worker.get("exited_at") is not None or loop.accounts.reservations(seats.verified_exit, dispatch, host, terminal):
-        return True
-    if launched(dispatch) and terminal:
-        try:
-            orca.show_terminal(terminal, timeout=5)
-        except OrcaError as error:
-            if error.code not in TERMINAL_GONE:
-                raise
-            for row in orca.list_workers(loop.run_id):
-                if row.get("dispatchId") == dispatch and row.get("state") not in ("stopped", "lost"):
-                    raise OrcaError("reviewer dispatch is still active")
-            loop.accounts.reservations(seats.record_exit, dispatch, loop.clock(), host=host, terminal=terminal)
-            return True
-    return gone(orca, dispatch, worker)
+    return (worker.get("exited_at") is not None
+            or loop.accounts.reservations(seats.verified_exit, dispatch, worker["host"], worker["terminal"])
+            or gone(orca, dispatch, worker))
 
 
 def launch_custody(loop, project, state, request, *, attempt, replayable):
@@ -119,8 +139,6 @@ def launch_custody(loop, project, state, request, *, attempt, replayable):
         return CLEAR
     host = saved["host"]
     worker = loop.accounts.reservations(seats.replacement_worker, key)
-    if worker and worker.get("host") and worker["host"] != host:
-        return UNKNOWN
     if worker and worker["exited_at"] is not None:
         dispatch = worker["dispatch"]
         loop.accounts.reservations(seats.confirm_replacement, key, dispatch, worker["host"], worker["terminal"],
@@ -149,10 +167,10 @@ def launch_custody(loop, project, state, request, *, attempt, replayable):
                                    worktree=state.worktree, pane=worker.get("pane"),
                                    execution_host=worker.get("execution_host") or saved.get("execution_host"))
     dispatch = worker["dispatch"]
+    if exit_known(loop, orca, dispatch, worker | {"host": worker.get("host") or host}):
+        note_worker_refusal(loop.accounts, request, issued, dispatch=dispatch)
+        return CLEAR
     try:
-        if exit_known(loop, orca, dispatch, worker | {"host": worker.get("host") or host}):
-            note_worker_refusal(loop.accounts, request, issued, dispatch=dispatch)
-            return CLEAR
         return CLEAR if stop_reserved_worker(orca, loop.accounts, request, dispatch, worker["terminal"]) else UNKNOWN
     except OrcaError:
         return UNKNOWN

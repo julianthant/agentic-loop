@@ -73,7 +73,8 @@ class Orca:
         self.ssh_alias = ssh_alias
         self.coordinator = coordinator
 
-    def call(self, *args, timeout=None, service=False):
+    def call(self, *args, timeout=None, service=False, operation=None):
+        operation = operation or " ".join(args[:2])
         argv = [self.command, *args]
         remote = self.environment not in (None, "local")
         remote_account = remote and args[0] == "account"
@@ -99,14 +100,13 @@ class Orca:
                 code, stdout, *rest = self.runner(argv, timeout, **options)
                 stderr = rest[0] if rest else ""
         except OSError as error:
-            raise OrcaError(f"{' '.join(args[:2])}: {error}") from error
+            raise OrcaError(f"{operation}: {error}") from error
         if over_ssh and code == 255:
             raise OrcaError("SSH could not reach the Orca account host")
         try:
             data = json.loads(stdout)
         except ValueError as error:
-            raise OrcaError(f"{' '.join(args[:2])} failed (exit {code}): invalid JSON; "
-                            f"{failure_text(None, stderr)}") from error
+            raise OrcaError(f"{operation} failed (exit {code}): invalid JSON; {failure_text(None, stderr)}") from error
         if not isinstance(data, dict) or code != 0 or data.get("ok") is not True:
             envelope = data if isinstance(data, dict) else {}
             payload = envelope.get("result")
@@ -115,8 +115,7 @@ class Orca:
             reason = error.get("code") if isinstance(error, dict) else None
             detail = error.get("data") if isinstance(error, dict) else None
             retry = detail.get("requestId") if isinstance(detail, dict) and detail.get("retrySafe") else None
-            failure = OrcaError(f"{' '.join(args[:2])} failed (exit {code}): {failure_text(receipt, stderr)}",
-                                reason, retry)
+            failure = OrcaError(f"{operation} failed (exit {code}): {failure_text(receipt, stderr)}", reason, retry)
             failure.receipt = receipt
             if args[:2] == ("orchestration", "worker-start") and retry is None and reason != "request_mismatch":
                 status = receipt.get("status") or receipt.get("state")
@@ -285,8 +284,12 @@ class Orca:
         if status != 0:
             raise OrcaError("the worker host did not bind the Fleet lease environment")
 
-    def interrupt(self, terminal):
-        return self.call("terminal", "send", "--terminal", terminal, "--text", "\x1b")
+    def interrupt(self, terminal, body):
+        receipt = self.call("orchestration", "send", "--to", terminal, "--interrupt", "--type", "handoff",
+                            "--subject", "Tool deadline exceeded", "--body", body, operation=f"interrupt {terminal}")
+        if not isinstance(receipt, dict) or receipt.get("interrupt") not in ("stop requested", "stopped current turn"):
+            raise OrcaError(f"Orca did not accept the interrupt for {terminal}")
+        return mail_message(receipt, terminal)
 
     def list_workers(self, run):
         workers, cursor = [], None

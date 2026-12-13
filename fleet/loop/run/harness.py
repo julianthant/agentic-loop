@@ -105,8 +105,7 @@ def interrupt(orca, project, lease, clock, account_config):
                         if (row.issue, row.role, row.session) == (lease.issue, lease.role, lease.session)), None)
     if current is None or (current.harness or {}).get("turn") != lease.harness["turn"]:
         return
-    orca.interrupt(lease.session.terminal)
-    orca.send_text(lease.session.terminal, HUNG_PROMPT)
+    orca.interrupt(lease.session.terminal, HUNG_PROMPT)
     with open_project(project.database, clock=clock) as store:
         store.mark_interrupted(lease)
 

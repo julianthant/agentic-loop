@@ -190,9 +190,7 @@ class ReviewCustodyTest(ReviewCase):
         session = old.session
         orca = self.orcas["mac"]
         api = Tracking({}, None, accounts_database=self.accounts.path)
-        stale = OrcaError("stale handle", "terminal_handle_stale")
         listing = {"hostScope": {"hostIds": ["local"]}, "terminals": []}
-        moved = {"dispatchId": session.dispatch, "handle": "other"}
         original, show = orca.call, orca.show_terminal
 
         def commands(*args, **kwargs):
@@ -203,28 +201,30 @@ class ReviewCustodyTest(ReviewCase):
 
         def show_current(handle, **kw):
             if handle == session.terminal:
-                raise stale
+                raise OrcaError("stale handle", "terminal_handle_stale")
             return show(handle, **kw)
 
         with (patch.object(orca, "call", side_effect=commands),
               patch.object(orca, "show_terminal", side_effect=show_current)):
-            orca.worker_state.side_effect = stale
             decision = None
+            moved = {"dispatchId": session.dispatch, "handle": "other"}
             for rows, truncated in (([moved], False), ([], True), ([{"handle": "unknown"}], False)):
                 listing.update(terminals=rows, truncated=truncated)
+                self.check()
                 self.wait_out(61)
-                self.check()
-                self.check()
-                [flag] = api.read("loop", None, None)["result"]["decisions"]
-                self.assertEqual(flag["issue"], old.issue)
-                self.assertIn(session.dispatch, flag["reason"])
-                decision = decision or flag
-                self.assertEqual(flag, decision)
+                result = self.check()
+                flags = api.read("loop", None, None)["result"]["decisions"]
+                self.assertEqual(len(flags), 1, result["actions"])
+                self.assertEqual(flags[0]["issue"], old.issue)
+                self.assertIn(session.dispatch, flags[0]["reason"])
+                decision = decision or flags[0]
+                self.assertEqual(flags[0], decision)
                 self.assertFalse(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
                 self.assertEqual(self.reviewer().session, session)
                 self.assertEqual(len(self.reviewers()), 1)
             listing.update(terminals=[], truncated=False)
             self.check()
+            self.clock.now += 1
             self.check()
         self.assertTrue(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
         self.assertNotEqual(self.reviewer().session.dispatch, session.dispatch)

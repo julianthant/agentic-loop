@@ -95,6 +95,10 @@ class Release:
         for target in self.operation["targets"]:
             if target["role"] not in self.operation["done"]:
                 self._close(target)
+        with open_project(self.c.project.database) as store:
+            if "review_restored" in store.release_receipt(self.operation["id"])["done"]:
+                store.finish_release(self.operation["id"])
+                return
         values = {"step": self.operation["reason"], "stage": QUEUED_STATE, "agent": None, "status": "Todo"}
         claimed = (self.operation["claim"] or "").startswith(CLAIM)
         for field in CARD_STEPS:

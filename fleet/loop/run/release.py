@@ -38,7 +38,9 @@ def release(orca, project, lease, *, accounts=None, check_store=None, log="relea
                              owner=(project.database, lease.issue, lease.role),
                              local_host=(accounts or {}).get("local_host", "local")):
             return False
-        return delete_lease(project.database, lease, log=log)
+        known = check_store.reservations(seats.stop_evidence, session.dispatch, session.host, session.terminal)
+        with open_project(project.database, accounts=accounts) as store:
+            return store.release_reviewer(lease, known.get("worktree"), log)
     number = lease.issue
     with open_project(project.database, accounts=accounts) as store:
         current = {row.role: row for row in store.list_leases() if row.issue == number}

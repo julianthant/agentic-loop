@@ -53,9 +53,15 @@ def dependency_refs(reason, repository):
     return frozenset()
 
 
+def other_blockers(state, ticket, evidence):
+    closed = {number for repo, number in blockers(state)
+              if repo == state.repository.casefold() and evidence.get((repo, number)) == "closed"}
+    return tuple(number for number in ticket.open_blockers if number not in closed)
+
+
 def stale_wait(state, evidence, ticket, leased):
     refs = blockers(state)
-    if not (leased and refs) or ticket.open_blockers or any(evidence.get(ref) != "closed" for ref in refs):
+    if not (leased and refs) or other_blockers(state, ticket, evidence) or any(evidence.get(ref) != "closed" for ref in refs):
         return []
     closed = ", ".join(f"{repository}#{number}" for repository, number in sorted(refs))
     return [{"repository": state.repository, "issue": state.issue, "tier": state.tier, "at": state.updated_at,

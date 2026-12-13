@@ -197,6 +197,12 @@ class Poller:
         project = self._projects[repository]
         return project.demand.comments(number)
 
+    def cached_comments(self, repository, number):
+        project = self._projects[repository]
+        with project.state_lock:
+            discussions = project.discussions
+        return [] if discussions.data is None or discussions.error else discussions.data.get(number, [])
+
     def jobs(self, repository, run_id):
         project = self._projects[repository]
         return self._sample(project, project.job_samples, run_id, project.ci.jobs)

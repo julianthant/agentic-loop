@@ -9,7 +9,7 @@ from fleet.loop.run import landing_tracking, metadata, parking, rounds
 from fleet.loop.run.metadata import configuration
 from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.briefs import progress_path
-from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receipt
+from fleet.loop.run._receipt import MISMATCH, receipt_candidates, resolve_receipt, settle_merged
 from fleet.loop.run.closed import clean_settled
 from fleet.loop.run.custody import stop_confirmed
 from fleet.loop.run.gates import (GATE_PENDING, gate_held, gate_pending, gate_record, gate_round_notes, handed_back_at,
@@ -180,12 +180,12 @@ def finish_merged(loop, project, state, store, row):
     repo, issue = state.key
     numbers = {resource.identity for resource in store.owned(issue) if resource.kind == "pr"}
     pulls = receipt_candidates(loop.tracking, repo, numbers, row.get("pull_request"))
-    action, pull = resolve_receipt(state, pulls, default_base=project.base_branch, require_base=True)
+    action, pull = resolve_receipt(state, pulls, default_base=project.base_branch, require_base=True, root=project.root)
     if action in ("none", "open"):
         return False
     if action == "mismatch":
         store.hold_round(state, MISMATCH, replace=state.blocked)
-    elif store.settle_merged(state, pull["number"]):
+    elif settle_merged(store, state, pull):
         clean_settled(project, row, pull, loop.tracking, loop.orcas, loop._down(), loop.log, store)
     return True
 

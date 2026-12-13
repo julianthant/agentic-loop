@@ -101,6 +101,13 @@ class ReviewCustodyTest(ReviewCase):
                         if not leased:
                             with open_project(self.project.database) as store:
                                 self.assertTrue(store.delete_lease(1, "reviewer", session=old.session))
+                        workers = self.orcas["mac"].workers
+                        before = [worker["dispatchId"] for worker in workers]
+                        if step == "dispatch" and proven:
+                            _, dispatched = workers
+                            dispatched["state"] = "stopped"
+                            self.loop.accounts.reservations(seats.record_exit, dispatched["dispatchId"], self.clock(),
+                                                            host="mac", terminal=dispatched["terminal"])
                         self.wait_out(LAUNCH_HOLD_SECONDS + 1)
                         refused = patch.object(self.loop.accounts, "admit", return_value=(None, "account held"))
                         unprovable = ExitStack()
@@ -109,25 +116,33 @@ class ReviewCustodyTest(ReviewCase):
                                 unprovable.enter_context(patch(f"fleet.loop.run.{module}.stop_confirmed",
                                                                return_value=False))
                         with unprovable:
-                            with refused if step == "refusal" else nullcontext():
+                            with refused if step == "refusal" else nullcontext() as admission:
                                 self.check()
+                                if step == "refusal" and proven:
+                                    admission.assert_called()
+                                    self.assertEqual([w["dispatchId"] for w in workers], before)
                             self.wait_out(121)
                             self.check()
+                            settled = None
                             for _ in range(4):
                                 self.clock.now += 61
                                 successors, decisions, actions = self.custody(old)
-                                self.assertTrue(successors or decisions, actions)
-                                self.assertLessEqual(max(len(successors), len(decisions)), 1, actions)
-                                self.assertEqual({lease.commit for lease in successors}, {SHA} if successors else set())
-                                self.assertLessEqual(len(self.live_reviewers()), 1 + (not proven))
-                                if decisions:
+                                self.assertEqual(len(successors) + len(decisions), 1, actions)
+                                if proven:
+                                    self.assertEqual((len(successors), decisions), (1, []), actions)
+                                    successor = successors[0]
+                                    self.assertEqual(successor.commit, SHA)
+                                    if settled is None:
+                                        settled = successor.session.dispatch
+                                    self.assertEqual(successor.session.dispatch, settled)
+                                    self.assertEqual([w["dispatchId"] for w in self.live_reviewers()], [settled])
+                                    self.assertEqual([w["dispatchId"] for w in workers], before + [settled])
+                                else:
+                                    self.assertEqual(successors, [])
+                                    self.assertEqual([w["dispatchId"] for w in workers], before)
                                     self.assertIn(request, decisions[0]["reason"])
                                     self.assertIn(SHA[:7], decisions[0]["reason"])
-                                if not proven:
-                                    self.assertEqual(successors, [])
                                     self.assertIn(old.session.dispatch, decisions[0]["reason"])
-                            if proven and step in ("before_reserve", "admit", "intent"):
-                                self.assertEqual((len(successors), decisions), (1, []))
                         self.assertEqual(self.ticket().state, "reviewing")
 
     def test_old_terminal_exit_cannot_clear_a_live_incumbent_on_the_same_dispatch(self):

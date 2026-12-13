@@ -172,13 +172,13 @@ class QuestionLeases(Releases):
                                          "VALUES (?, ?, ?, ?, ?, ?)", (question, *tuple(owner)[:3], answer, self._clock()))
             return owner is not None
 
-    def question_delivered(self, question, sender):
+    def question_delivered(self, question, sender, *, wake=True):
         with self._connection:
             self._connection.execute("DELETE FROM questions WHERE id = ?", (question,))
-            self._connection.execute("INSERT OR IGNORE INTO closed_questions VALUES (?)", (question,))
-            return self._connection.execute(
-                f"UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE {ASKER}", (self._clock(), sender),
-            ).rowcount
+            fresh = self._connection.execute("INSERT OR IGNORE INTO closed_questions VALUES (?)", (question,))
+            if not fresh.rowcount:
+                return 0
+            return self.note_answer(sender, question, wake=wake)
 
     def waiting_dispatches(self):
         return frozenset(row["dispatch"] for row in self._connection.execute(
@@ -234,8 +234,7 @@ class QuestionLeases(Releases):
                 return False
             self._connection.execute("DELETE FROM questions WHERE id = ?", (question,))
             self._connection.execute("INSERT OR IGNORE INTO closed_questions VALUES (?)", (question,))
-            self._connection.execute("UPDATE leases SET updated_at = ?, prompted_at = NULL WHERE dispatch = ?",
-                                     (self._clock(), dispatch))
+            self.note_answer(dispatch, question)
             return True
 
     def reject_late(self, question, dispatch):

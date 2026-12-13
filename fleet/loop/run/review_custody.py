@@ -1,7 +1,7 @@
 from fleet.loop.decide import held_or_nonwork
 from fleet.loop.escalation import trusted
 from fleet.loop.run import rounds
-from fleet.loop.run.custody import (LAUNCH_HOLD_SECONDS, note_worker_refusal, quiet_hosts, recover_start,
+from fleet.loop.run.custody import (LAUNCH_HOLD_SECONDS, gone, note_worker_refusal, quiet_hosts, recover_start,
                                     stop_confirmed, stop_reserved_worker, worker_request, worker_start_key)
 from fleet.orca import OrcaError
 from fleet.store import open_project, seats
@@ -49,17 +49,16 @@ def settle(loop, project, state, occupant):
 def incumbent_exited(loop, dead, dispatch, occupant):
     if not dispatch:
         return True
-    if dead:
-        host, terminal = dead.session.host, dead.session.terminal
-    else:
-        known = loop.accounts.reservations(seats.stop_evidence, dispatch)
-        host, terminal = known.get("host"), known.get("terminal")
+    known = loop.accounts.reservations(seats.stop_evidence, dispatch)
+    host, terminal = (dead.session.host, dead.session.terminal) if dead else (known.get("host"), known.get("terminal"))
     if not (host and terminal):
         return False
     if loop.accounts.reservations(seats.verified_exit, dispatch, host, terminal):
         return True
     if host in loop._down() or (orca := loop.orcas.get(host)) is None:
         return False
+    if gone(orca, dispatch, known | {"terminal": terminal}):
+        return True
     try:
         return stop_confirmed(orca, loop.accounts, dispatch, terminal, owner=occupant)
     except OrcaError:

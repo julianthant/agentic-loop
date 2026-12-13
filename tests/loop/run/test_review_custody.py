@@ -35,9 +35,13 @@ class ReviewCustodyTest(ReviewCase):
                                       (self.clock.now - 100_000,))
             store._connection.commit()
 
-    def interrupted_replacement(self, *, confirmed=True):
+    def interrupted_replacement(self, *, confirmed=True, verdict=False):
         self.green()
         old = self.reviewer()
+        if verdict:
+            question = self.answer(old.session.dispatch)
+            self.assertTrue(self.verdict("FIX")["accepted"])
+            self.save_answer(question)
         self.kill(old)
         orca = self.orcas["mac"]
 
@@ -97,6 +101,49 @@ class ReviewCustodyTest(ReviewCase):
             store.update_lease(1, "reviewer", dispatch=new.dispatch, terminal=new.terminal)
         self.assertEqual(self.check()["decisions"], [])
         self.assertEqual(len(self.reviewers()), 2)
+
+    def test_missing_lease_with_exit_proof_replays_the_saved_request(self):
+        old, request = self.interrupted_replacement()
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.delete_lease(1, "reviewer", session=old.session))
+        self.check()
+        new = self.reviewer()
+        self.assertNotEqual(new.session.dispatch, old.session.dispatch)
+        self.assertEqual((new.commit, self.ticket().state), (old.commit, "reviewing"))
+        self.assertEqual([call["request"] for call in self.reviewers()[1:]], [request])
+
+    def test_missing_lease_without_exit_proof_keeps_one_request_decision(self):
+        old, request = self.interrupted_replacement(confirmed=False)
+        with open_project(self.project.database) as store:
+            self.assertTrue(store.delete_lease(1, "reviewer", session=old.session))
+        api = Tracking({}, None, accounts_database=self.accounts.path)
+        with patch.object(self.orcas["mac"], "worker_state", side_effect=OrcaError("unavailable")):
+            self.check()
+            for _ in range(2):
+                self.clock.now += 61
+                self.check()
+                [flag] = api.read("loop", None, None)["result"]["decisions"]
+                self.assertEqual(flag["issue"], old.issue)
+                self.assertIn(request, flag["reason"])
+        self.assertEqual((self.leases(), len(self.reviewers())), ([], 1))
+        self.check()
+        self.assertNotEqual(self.reviewer().session, old.session)
+
+    def test_interrupted_verdict_replacement_delivers_the_answer_before_settling_once(self):
+        old, request = self.interrupted_replacement(verdict=True)
+        self.assertEqual((self.ticket().state, self.coders(), self.delivered()), ("reviewing", [], set()))
+        self.check()
+        successor = self.reviewer()
+        self.assertNotEqual(successor.session, old.session)
+        self.assertEqual((successor.stage, successor.commit), ("Verdict", old.commit))
+        self.assertEqual((self.ticket().state, self.coders()), ("reviewing", []))
+        self.clock.now = successor.updated_at
+        for _ in range(6):
+            self.check()
+        self.assertEqual([call["request"] for call in self.reviewers()[1:]], [request])
+        self.assertEqual(self.delivered(), {successor.session.terminal})
+        self.assertEqual((self.ticket().state, self.ticket().fix_rounds, len(self.coders())), ("coding", 1, 1))
+        self.comment.assert_called_once()
 
     def hold(self, question=None):
         self.tracking.rows[0]["card"]["stage"] = {"name": "Needs you"}

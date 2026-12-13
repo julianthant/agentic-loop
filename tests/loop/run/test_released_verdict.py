@@ -65,6 +65,28 @@ class ReleasedVerdictTest(VerdictCase):
         self.assertTrue(self.accounts.reservations(seats.verified_exit, *identity))
         self.assertEqual(self.leases(), [])
 
+    def test_local_listing_distinguishes_a_moved_reviewer_pane_from_an_unrelated_shell(self):
+        orca = self.orcas["mac"]
+        start = orca.start_worker
+        with patch.object(orca, "start_worker", side_effect=lambda **kw: start(**kw) | {"pane": "tab:leaf"}):
+            self.green()
+        session = self.reviewer().session
+        row = {"handle": "different", "tabId": "tab", "leafId": "leaf", "executionHostId": "local"}
+        scope = {"hostIds": ["local"], "omittedHostIds": ["remote"], "omittedHostSelectors": ["paired"]}
+        listing = {"hostScope": scope, "terminals": [row], "truncated": False}
+        stale = OrcaError("stale", "terminal_handle_stale")
+        with (patch.object(orca, "stop_worker", side_effect=stale),
+              patch.object(orca, "show_terminal", side_effect=stale),
+              patch.object(orca, "call", return_value=listing)):
+            with self.assertRaises(Refused):
+                self.release()
+            self.assertEqual(self.reviewer().session, session)
+            row["leafId"] = "shell"
+            with patch.dict(self.loop.machine["accounts"], local_host="other"), self.assertRaises(Refused):
+                self.release()
+            self.release()
+        self.assertTrue(self.accounts.reservations(seats.verified_exit, session.dispatch, session.host, session.terminal))
+
     def test_release_of_a_bound_reviewer_without_a_round_starts_one_fresh_review_on_the_same_head(self):
         self.loop.machine = self.loop.machine | {"goal_first": ("codex",)}
         self.green()
@@ -97,7 +119,8 @@ class ReleasedVerdictTest(VerdictCase):
         self.assertTrue(self.verdict("FIX")["accepted"])
         orca = self.orcas["mac"]
         identity = (session.dispatch, session.host, session.terminal)
-        listing = {"hostScope": {"hostIds": ["local"]}, "terminals": [], "truncated": True}
+        listing = {"hostScope": {"hostIds": ["local"], "omittedHostIds": ["remote"],
+                                 "omittedHostSelectors": ["paired"]}, "terminals": [], "truncated": True}
         with (patch.object(orca, "show_terminal", side_effect=OrcaError("missing", "terminal_not_found")),
               patch.object(orca, "call", return_value=listing)):
             self.ticks()

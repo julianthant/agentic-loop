@@ -13,7 +13,6 @@ DEPENDENCY_WAIT = re.compile(rf"^Waiting on:\s*(?={EXPLICIT_START})", re.IGNOREC
 PROSE_REF = re.compile(rf"(?<![\w/.-])(?={EXPLICIT_START})(?:{ISSUE_REF.pattern}|{EXPLICIT_START})", re.IGNORECASE)
 BARE_CLAUSE = re.compile(rf"(?:{CLAUSE_END.pattern})\s*(?:(?:and|also|then|plus)\s+)*\d", re.IGNORECASE)
 PERSON_WAIT = re.compile(r"\b(?:operator|orchestrator)\b", re.IGNORECASE)
-RULING_WAIT = re.compile(r"^Waiting on:\s*ruling\b", re.IGNORECASE)
 PERSON_STEP = re.compile(
     r"^Waiting on:\s*(?:operator|orchestrator|approval|approved?|approves|ruling|permission|"
     r"please\s+decide|decide\s+(?:whether|if|which|how|what|when|who|where|between|on))\b", re.IGNORECASE,

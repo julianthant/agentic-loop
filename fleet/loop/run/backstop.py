@@ -146,7 +146,8 @@ def _wait_state(previous, issue, round_state, lease, now):
     owner = list(lease.session.worker_identity)
     turn = (lease.harness or {}).get("turn") or {}
     if saved and (saved["reason"], saved["owner"]) == (reason, owner):
-        if not (PERSON_STEP.match(reason) and turn.get("phase") == "idle" and turn["at"] > saved["since"]):
+        if not (PERSON_STEP.match(reason) and saved["notified"] and turn.get("phase") == "idle"
+                and turn["at"] > saved["since"]):
             return saved
     since = turn["at"] if turn.get("phase") == "idle" else now
     if round_state and round_state.blocked and reason == round_state.blocked.replace("`", " ").strip():
@@ -187,9 +188,8 @@ def _wake(tracking, fresh_blocker, project, orca, wait, lease):
             if not _ruling(trusted(row.get("comments") or []), wait["since"]):
                 return
             turn = (lease.harness or {}).get("turn") or {}
-            if turn.get("phase") == "idle" and "answer_prompt" not in turn:
-                store.note_answer(lease.session.dispatch)
-            store.save_backstop(lease, state | {"wait": wait | {"notified": True}})
+            if "answer_prompt" in turn or turn.get("phase") == "idle" and store.note_answer(lease.session.dispatch):
+                store.save_backstop(lease, state | {"wait": wait | {"notified": True}})
             return
     if not refs or ticket.open_blockers:
         return

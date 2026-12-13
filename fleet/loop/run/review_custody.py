@@ -14,6 +14,7 @@ CLEAR = "clear"
 PENDING = "pending"
 REPLAY = "replay"
 UNKNOWN = "unknown"
+UNRESOLVED_DISPATCH = "unresolved launch dispatch"
 
 
 class Replay(NamedTuple):
@@ -38,7 +39,7 @@ def settle(loop, project, state, occupant):
     starting = attempt if attempt and attempt.phase == "starting" else None
     launches = {}
     if starting:
-        replayable = not dead or dead.session.dispatch == starting.expected
+        replayable = "unleased" if not leases else bool(dead and dead.session.dispatch == starting.expected)
         launches[starting.request] = launch_custody(loop, project, state, starting.request, attempt=True,
                                                     replayable=replayable)
     replay = starting is not None and launches[starting.request] == REPLAY
@@ -98,8 +99,9 @@ def launch_custody(loop, project, state, request, *, attempt, replayable):
             note_worker_refusal(loop.accounts, request, issued, unissued=True)
         return CLEAR
     host = saved["host"]
+    flagged = {row["uncertain"] for row in loop.accounts.reservations(seats.replacements, key)} - {None}
     if (host in loop._down() or (orca := loop.orcas.get(host)) is None
-            or loop.accounts.reservations(seats.uncertain, key)):
+            or flagged - ({UNRESOLVED_DISPATCH} if attempt and replayable == "unleased" else set())):
         return UNKNOWN
     worker = loop.accounts.reservations(seats.replacement_worker, key)
     if worker is None:

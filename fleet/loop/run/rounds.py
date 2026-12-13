@@ -54,7 +54,8 @@ def fresh_blocker_state(loop, ref):
     return decision_issue(loop.tracking, registered, number).get("state")
 
 
-def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=frozenset(), *, evidence=None):
+def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=frozenset(), *, evidence=None,
+         launch_holds=()):
     leased = {lease.issue for lease in leases}
     coding = {lease.issue for lease in leases if lease.role == "coder" and not lease.exited}
     evidence = evidence or {}
@@ -127,7 +128,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                 planned.append(Action("fix_round", issue, "coder", state.fix_rounds, state.tier))
         elif not reason and issue not in leased and not ticket.open_blockers:
             age = now - state.updated_at
-            if age > IDLE_ROUND_SECONDS:
+            if age > IDLE_ROUND_SECONDS and (*state.key, "reviewer") not in launch_holds:
                 reason, condition = f"idle round: {state.state} for {int(age // 60)} min", "idle-round"
         if reason:
             flags.append({"repository": state.repository, "issue": issue, "tier": state.tier,

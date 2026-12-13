@@ -81,7 +81,7 @@ def prune_launch_holds(loop, repository, states, tickets, leases):
                 and hold[1] not in leased and ticket is not None and ticket.open
                 and not held_or_nonwork(ticket) and not ticket.open_blockers)
         if hold[2:] == ("reviewer",):
-            live = state and state.state == "reviewing" and ticket and ticket.open and hold[1] in leased
+            live = state and state.state == "reviewing" and ticket and ticket.open
         if not live:
             loop.launch_holds.pop(hold, None)
 

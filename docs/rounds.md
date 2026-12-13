@@ -21,13 +21,7 @@ An acceptance item that needs posted proof ends with `(evidence: <name>)`, and a
 comment can add a name the same way. `fleet done --pushed` reads the issue fresh and refuses until each
 name has a trusted issue comment whose first line is `Evidence: <name>` and that names the pushed commit,
 or a commit with the same tree, by at least ten hex characters. The refusal lists the missing names.
-Landing-gate proof is not an evidence item; the landing round clears it.
-
-`fleet done --pushed` refuses a head with no net change against `origin/<base_branch>` and names the
-base and head. It also refuses until a `## Ruling map` section of `progress.md` maps each acceptance item
-and each trusted `Ruling:` comment, counted from 1 in issue order, with one `- Acceptance <n>: <target>` or
-`- Ruling <n>: <target>` line. A target is a commit on the pushed branch, by at least ten hex characters,
-or an evidence link. The refusal names each unmapped item with its text or comment link.
+Landing-gate proof is not an evidence item; the landing round clears it. `fleet done --pushed` also refuses a head with no net change against `origin/<base_branch>`, naming base and head, and refuses until a `## Ruling map` section of `progress.md` maps each acceptance item and each trusted `Ruling:` comment, counted from 1 in issue order, with one `- Acceptance <n>: <target>` or `- Ruling <n>: <target>` line, where a target is a commit on the pushed branch (ten or more hex characters) or an evidence link; the refusal names each unmapped item with its text or comment link.
 A parked coder uses no Fleet seat and receives no renewal or progress prompts. Repeating
 the same completion leaves the round as it is.
 

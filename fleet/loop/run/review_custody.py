@@ -84,10 +84,10 @@ def incumbent_exited(loop, dead, dispatch, occupant):
         return False
     if not launched(dispatch) and gone(orca, dispatch, {"terminal": terminal}):
         return True
-    return stop_reviewer(orca, loop.accounts, dispatch, terminal, host=host, owner=occupant)
+    return stop_reviewer(orca, loop.accounts, dispatch, terminal, host=host, owner=occupant, local_host=loop.local_host)
 
 
-def stop_reviewer(orca, accounts, dispatch, terminal, *, host, owner):
+def stop_reviewer(orca, accounts, dispatch, terminal, *, host, owner, local_host):
     if accounts.reservations(seats.verified_exit, dispatch, host, terminal):
         return True
     known = accounts.reservations(seats.stop_evidence, dispatch, host, terminal)
@@ -96,7 +96,9 @@ def stop_reviewer(orca, accounts, dispatch, terminal, *, host, owner):
         if not known.get("worktree"):
             return False
         listing = orca.call("terminal", "list", "--worktree", f"path:{known['worktree']}", "--limit", "1000")
-        if not listing_absent(listing, terminal, known["pane"], known["execution_host"], dispatch, require_identity=True):
+        execution = known["execution_host"] or ("local" if host == local_host else None)
+        if not listing_absent(listing, terminal, known["pane"], execution, dispatch,
+                              require_identity=True, pane_identity=True):
             return False
         return accounts.reservations(seats.confirm_replacement, known["request"], dispatch, host, terminal, time())
 
@@ -125,12 +127,13 @@ def check_terminal(accounts, orca, worker, occupant, stale_exit):
     return True
 
 
-def stop_reserved_reviewer(orca, accounts, request, dispatch, terminal, host):
+def stop_reserved_reviewer(orca, loop, request, dispatch, terminal, host):
+    accounts = loop.accounts
     issued = worker_request(accounts, request)
     worker = accounts.reservations(seats.replacement_worker, worker_start_key(issued))
     if not worker or (worker["dispatch"], worker["host"], worker["terminal"]) != (dispatch, host, terminal):
         return False
-    if not stop_reviewer(orca, accounts, dispatch, terminal, host=host, owner=None):
+    if not stop_reviewer(orca, accounts, dispatch, terminal, host=host, owner=None, local_host=loop.local_host):
         return False
     return note_worker_refusal(accounts, request, issued, dispatch=dispatch)
 
@@ -180,7 +183,7 @@ def launch_custody(loop, project, state, request, *, attempt, replayable):
     if not launched(dispatch) and gone(orca, dispatch, worker):
         note_worker_refusal(loop.accounts, request, issued, dispatch=dispatch)
         return CLEAR
-    return CLEAR if stop_reserved_reviewer(orca, loop.accounts, request, dispatch, worker["terminal"], host) else UNKNOWN
+    return CLEAR if stop_reserved_reviewer(orca, loop, request, dispatch, worker["terminal"], host) else UNKNOWN
 
 
 def same_seat(loop, project, state, intent):
@@ -205,7 +208,7 @@ def stop_start(loop, project, host, issue, request, dispatch, terminal):
             return
     if host in loop._down() or (orca := loop.orcas.get(host)) is None:
         return
-    if stop_reserved_reviewer(orca, loop.accounts, request, dispatch, terminal, host):
+    if stop_reserved_reviewer(orca, loop, request, dispatch, terminal, host):
         release(project, issue, request, settled=True)
 
 

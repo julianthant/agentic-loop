@@ -378,7 +378,7 @@ def finish(loop, project, lease):
         if orca is None or session.host in loop._down():
             return "waiting: host down"
         if not stop_reviewer(orca, loop.accounts, session.dispatch, session.terminal, host=session.host,
-                             owner=(project.database, lease.issue, "reviewer")):
+                             owner=(project.database, lease.issue, "reviewer"), local_host=loop.local_host):
             return "waiting: reviewer exit unconfirmed"
     with replacement_lock(project.database, lease.issue, "reviewer"):
         return settlement.reconcile(loop.tracking, project.database, state, loop.clock(), session=session, sha=lease.commit)

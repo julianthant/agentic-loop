@@ -186,7 +186,7 @@ def absent(orca, worktree, handle, pane, host, *, dispatch=None):
     return listing_absent(listing, handle, pane, host, dispatch if legacy else None, require_identity=legacy)
 
 
-def listing_absent(listing, handle, pane, host, dispatch, *, require_identity=False):
+def listing_absent(listing, handle, pane, host, dispatch, *, require_identity=False, pane_identity=False):
     if not isinstance(listing, dict):
         return False
     rows = listing.get("terminals")
@@ -209,6 +209,13 @@ def listing_absent(listing, handle, pane, host, dispatch, *, require_identity=Fa
             return False
         if dispatch and (not isinstance(row.get("handle"), str) or not row["handle"].strip()):
             return False
+        if pane_identity and pane:
+            tab, leaf = row.get("tabId"), row.get("leafId")
+            if all(isinstance(part, str) and part.strip() and ":" not in part for part in (tab, leaf)):
+                if f"{tab}:{leaf}" == pane:
+                    return False
+                if identity is None:
+                    continue
         if require_identity:
             if (not isinstance(identity, str)
                     or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", identity)):

@@ -35,7 +35,8 @@ def release(orca, project, lease, *, accounts=None, check_store=None, log="relea
                 seats.stop_evidence, session.dispatch, session.host, session.terminal):
             return stop_lease(orca, project.database, lease, log=log, accounts=check_store)
         if not stop_reviewer(orca, check_store, session.dispatch, session.terminal, host=session.host,
-                             owner=(project.database, lease.issue, lease.role)):
+                             owner=(project.database, lease.issue, lease.role),
+                             local_host=(accounts or {}).get("local_host", "local")):
             return False
         return delete_lease(project.database, lease, log=log)
     number = lease.issue

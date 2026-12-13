@@ -79,7 +79,8 @@ class ReviewCustodyTest(ReviewCase):
         result = self.check()
         successors = [lease for lease in self.leases()
                       if lease.role == "reviewer" and lease.session.dispatch != old.session.dispatch]
-        return successors, [flag for flag in result["decisions"] if flag["issue"] == old.issue]
+        actions = [action["state"] for action in result["actions"] if action["issue"] == old.issue]
+        return successors, [flag for flag in result["decisions"] if flag["issue"] == old.issue], actions
 
     def live_reviewers(self):
         return [worker for worker in self.orcas["mac"].workers if worker["state"] != "stopped"]
@@ -107,8 +108,8 @@ class ReviewCustodyTest(ReviewCase):
                             self.check()
                             for _ in range(4):
                                 self.clock.now += 61
-                                successors, decisions = self.custody(old)
-                                self.assertEqual(len(successors) + len(decisions), 1)
+                                successors, decisions, actions = self.custody(old)
+                                self.assertEqual(len(successors) + len(decisions), 1, actions)
                                 if proven:
                                     self.assertEqual(([lease.commit for lease in successors], decisions), ([SHA], []))
                                     self.assertEqual(len(self.live_reviewers()), 1)

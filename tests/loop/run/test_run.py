@@ -50,6 +50,7 @@ class StartTest(LoopCase):
         orca = self.orcas["mac"]
         self.assertEqual([action["state"] for action in result["actions"]], ["starting"])
         self.assertEqual([action["state"] for action in self.started()], ["started; coders codex 0"])
+        self.assertEqual([fields["issue"] for name, fields in orca.calls if name == "ensure_worktree"], [1])
         self.assertEqual(len(orca.workers), 1)
         self.assertEqual(orca.workers[0]["worktree"], "/checkouts/mac-worktrees/task/a")
         self.assertEqual(orca.titles[orca.workers[0]["terminal"]], "#1 coder · gpt-sol")

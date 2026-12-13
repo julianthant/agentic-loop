@@ -39,6 +39,7 @@ class HandoffTest(unittest.TestCase):
         before = self.coder()
         code, out, err = self.handoff()
         self.assertEqual((code, err), (0, ""))
+        self.assertEqual([fields["issue"] for name, fields in self.orca.calls if name == "ensure_worktree"], [7, 7])
         [lease] = self.leases()
         [worker] = self.live_workers()
         self.assertEqual(lease.session.dispatch, worker["dispatchId"])

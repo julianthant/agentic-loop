@@ -165,7 +165,6 @@ function note(m: Model, row: Row) {
   if (row.round) return statusOf(row).label
   if (kind === 'ready') return m.holds(row.number) ? `unblocks ${m.holds(row.number)}` : 'unblocks none'
   if (kind === 'blk') return waitNote(m, row)
-  if (kind === 'held') return 'labelled later'
   return statusOf(row).label
 }
 

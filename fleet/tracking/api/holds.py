@@ -100,7 +100,7 @@ def _resumable(store, number, owner, card):
 
 def _landed(store, number, field, value, op, owner):
     _resume(store, number, field, op, owner)
-    if field == "step" and value is not None:
+    if field == "step":
         with store() as current:
             current.note_step(number, owner["role"], owner["dispatch"], owner["terminal"], value)
 

@@ -6,7 +6,7 @@ from functools import cached_property
 from fleet.config.machine import load_machine
 
 from . import events
-from .answer_prompts import AnswerPrompts
+from .answer_prompts import WAKE, AnswerPrompts
 from .askers import asker_seat
 from .columns import known
 from .conflicts import ConflictRounds
@@ -147,6 +147,8 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
             tools.pop(event["id"])
         else:
             tools = {}
+        if role == "coder":
+            self._connection.execute("UPDATE answer_wakes SET active = 0 WHERE issue = ? AND state != 'pending'", (issue,))
         turn = {"phase": "idle" if kind == "stop" else "generating", "at": now, "tools": tools}
         if tools and "interrupted_at" in previous:
             turn["interrupted_at"] = previous["interrupted_at"]
@@ -351,7 +353,7 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
 
     def list_leases(self):
         rows = self._connection.execute(
-            """SELECT issue, role, repository, stage, "commit", dispatch, terminal, host, account, route, tier,
+            f"""SELECT issue, role, repository, stage, "commit", dispatch, terminal, host, account, route, tier, {WAKE} AS wake,
                restarts, started_at, updated_at, prompted_at, escalations, escalation_reason, escalated_at,
                tier_started_at, harness, same_model_fallback, CASE WHEN role = 'coder' THEN (
                    SELECT json_group_array(route) FROM (
@@ -377,6 +379,7 @@ class ProjectStore(QuestionLeases, TicketRounds, ConflictRounds, AnswerPrompts):
 
     def _lease(self, row, now, spawned):
         fields = known(Lease, row)
+        fields["wake"] = json.loads(row["wake"] or "null")
         session = known(LeaseSession, row)
         fields["coder_routes"] = json.loads(fields["coder_routes"])
         harness = json.loads(fields["harness"] or "null")

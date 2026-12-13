@@ -178,7 +178,7 @@ class QuestionLeases(Releases):
             fresh = self._connection.execute("INSERT OR IGNORE INTO closed_questions VALUES (?)", (question,))
             if not fresh.rowcount:
                 return 0
-            return self.note_answer(sender, wake=wake)
+            return self.note_answer(sender, question, wake=wake)
 
     def waiting_dispatches(self):
         return frozenset(row["dispatch"] for row in self._connection.execute(
@@ -234,7 +234,7 @@ class QuestionLeases(Releases):
                 return False
             self._connection.execute("DELETE FROM questions WHERE id = ?", (question,))
             self._connection.execute("INSERT OR IGNORE INTO closed_questions VALUES (?)", (question,))
-            self.note_answer(dispatch)
+            self.note_answer(dispatch, question)
             return True
 
     def reject_late(self, question, dispatch):

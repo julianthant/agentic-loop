@@ -5,6 +5,7 @@ from math import isfinite
 from pathlib import Path
 from time import time
 
+from .answer_prompts import migrate_wakes
 from .authors import (
     AuthorMismatch as AuthorMismatch,
     coder_sessions as coder_sessions,
@@ -44,7 +45,7 @@ from .lease_rows import (
     SessionMismatch as SessionMismatch,
 )
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SPAWNED_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS spawned (
@@ -265,7 +266,7 @@ def open_project(path, *, clock=time, accounts=None):
                     connection.execute(CREATE_LEASES)
                     connection.execute("INSERT INTO leases SELECT * FROM leases_v1")
                     connection.execute("DROP TABLE leases_v1")
-                elif version not in (2, 3, 4, 5, SCHEMA_VERSION):
+                elif version not in (2, 3, 4, 5, 6, SCHEMA_VERSION):
                     raise StoreError(f"Unsupported project database schema version {version}.")
                 if version < 3:
                     for column in ("escalations INTEGER NOT NULL DEFAULT 0", "escalation_reason TEXT",
@@ -300,6 +301,7 @@ def open_project(path, *, clock=time, accounts=None):
                         row["name"] for row in connection.execute("PRAGMA table_info(leases)")}:
                     connection.execute("ALTER TABLE leases ADD COLUMN same_model_fallback INTEGER NOT NULL DEFAULT 0")
                 if version < SCHEMA_VERSION:
+                    migrate_wakes(connection)
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 schema = connection.execute("PRAGMA schema_version").fetchone()[0]
             if identity is not None:

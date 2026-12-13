@@ -3,7 +3,6 @@ from fleet.loop.issue import decision_issue
 from fleet.loop.mail.stops import purposeful
 from fleet.loop.run._dependency_wait import DEPENDENCY_WAIT, PERSON_STEP
 from fleet.loop.run.briefs import handoff_path
-from fleet.orca import OrcaError
 from fleet.store import open_project
 
 
@@ -40,16 +39,17 @@ def unless_parked(tracking, project, lease, work, *, recovery=False):
 def prompt(orca, project, action, lease):
     if answered_idle(lease):
         with open_project(project.database) as store:
-            sent = store.claim_answer_prompt(lease)
-        if sent is None:
-            return
-        try:
-            orca.send_text(lease.session.terminal,
-                           "Read the answer in your mail or the issue ruling, update the card Step, and continue the round.")
-        except OrcaError:
-            with open_project(project.database) as store:
-                store.retry_answer_prompt(lease, sent)
-            raise
+            token = store.claim_answer_prompt(lease)
+            if token is None:
+                return
+            sent = False
+            try:
+                if store.answer_claim_current(token):
+                    orca.send_text(lease.session.terminal,
+                                   "Read the answer in your mail or the issue ruling, update the card Step, and continue the round.")
+                    sent = True
+            finally:
+                store.finish_answer_prompt(token, sent=sent)
         return
     message = ("Fleet is waiting for your next turn. Continue your ticket or report the blocker with fleet ask."
                if (lease.harness or {}).get("turn") else "Your lease is ten minutes old: run fleet lease update now.")

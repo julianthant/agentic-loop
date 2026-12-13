@@ -7,8 +7,8 @@ from argparse import ArgumentTypeError
 from pathlib import Path
 
 from fleet.cli import track
-from fleet.cli.done_evidence import evidence_problem
-from fleet.cli.done_scope import scope_problem
+from fleet.cli.done_evidence import evidence_problem, mapping_problem
+from fleet.cli.done_scope import net_change_problem, scope_problem
 from fleet.cli.track import TrackingError, _text, api, session_arguments
 from fleet.config.project import ConfigError
 from fleet.github.checkout import git
@@ -50,11 +50,15 @@ def run(args):
                 return fail("the coder session has no project path")
             ticket = Path(project) / "roadmap" / "tickets" / str(args.issue)
         if args.pushed:
-            if not re.search(rf"\b{args.pushed}\b", (ticket / "progress.md").read_text(encoding="utf-8")):
+            progress = (ticket / "progress.md").read_text(encoding="utf-8")
+            if not re.search(rf"\b{args.pushed}\b", progress):
                 return fail(f"progress.md must name pushed commit {args.pushed}")
+            if problem := net_change_problem(project, worktree, args.pushed):
+                return fail(problem)
             issue = decision_issue(track, args.repo, args.issue)
             problems = [scope_problem(project, ticket, worktree, args, issue),
-                        evidence_problem(worktree, issue, args.pushed)]
+                        evidence_problem(worktree, issue, args.pushed),
+                        mapping_problem(worktree, issue, args.pushed, progress)]
             if any(problems):
                 return fail("; ".join(problem for problem in problems if problem))
         outcome = {"pushed": args.pushed} if args.pushed else {"blocked": args.blocked}

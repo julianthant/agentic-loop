@@ -61,3 +61,26 @@ class StaleReservationsTest(CustodyCase):
         self.launch(2)
         with self.assertRaisesRegex(AccountHeld, "no free sessions"):
             self.launch(1)
+
+    def test_recovered_dispatch_needs_exit_proof_before_releasing_the_seat(self):
+        start = self.orca.start_worker
+
+        def lost(**fields):
+            start(**fields)
+            raise OrcaError("lost reply")
+
+        with patch.object(self.orca, "start_worker", lost), self.assertRaisesRegex(OrcaError, "lost reply"):
+            self.launch(1)
+        self.accounts.reservations(lambda db: db.execute("UPDATE seat_reservations SET reserved_at = 1"))
+        [worker] = self.orca.workers
+        dispatch, terminal = worker["dispatchId"], worker["terminal"]
+        self.orca.request_receipts[None, retry_id("fleet:1")] = {
+            "state": "completed", "method": "orchestration.workerStart",
+            "receipt": {"dispatchId": dispatch, "effects": [{"kind": "terminal", "role": "agent", "id": terminal}]}}
+        self.orca.harness[dispatch] = {"worker": {"agentTerminalHandle": terminal, "state": "ready"}}
+        self.assertEqual(reconcile(self.orcas, self.accounts, MACHINE["accounts"]), [])
+        with self.assertRaisesRegex(AccountHeld, "no free sessions"):
+            self.launch(2)
+        self.orca.harness[dispatch]["worker"]["state"] = "stopped"
+        self.assertEqual(reconcile(self.orcas, self.accounts, MACHINE["accounts"]), [dispatch])
+        self.launch(2)

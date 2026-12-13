@@ -1,0 +1,38 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from fleet.github.checkout import git
+from fleet.orca import Orca, OrcaError
+from tests.orca.support import Runner
+from tests.orca.test_adapter import NO_WORKTREES
+
+
+def created(result, request):
+    return 0, json.dumps({"id": request, "ok": True, "result": result})
+
+
+class BranchAllocationTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.repo = Path(directory.name)
+        for args in (("init", "-b", "main"), ("-c", "user.name=T", "-c", "user.email=t@localhost",
+                                               "commit", "--allow-empty", "-m", "base")):
+            self.assertEqual(git(self.repo, *args)[0], 0)
+        self.head = git(self.repo, "rev-parse", "HEAD")[1]
+        self.assertEqual(git(self.repo, "update-ref", "refs/remotes/origin/task/a", self.head)[0], 0)
+
+    def test_a_suffixed_branch_names_requested_and_allocated_branch_refs_and_request(self):
+        runner = Runner(NO_WORKTREES, created({"worktree": {"path": "/wt/a-2", "branch": "refs/heads/task/a-2"}},
+                                              "orca-request-7"))
+        with self.assertRaises(OrcaError) as caught:
+            Orca(runner).ensure_worktree(repo=str(self.repo), branch="task/a", base="main",
+                                         on_create=lambda path: None)
+        error = caught.exception
+        self.assertTrue(error.refused)
+        self.assertEqual(error.allocation, {"requested": "task/a", "allocated": "task/a-2", "local": "none",
+                                            "remote": self.head, "request": "orca-request-7"})
+        for part in ("task/a-2", "orca-request-7", self.head, "local ref none"):
+            self.assertIn(part, str(error))

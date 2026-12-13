@@ -88,13 +88,15 @@ def create_worktree(orca, repo, branch, base, issue, on_create, on_receipt):
             if again.code != "retry_not_replayable":
                 raise
             return None
-    if on_create and (worktree := created.get("worktree")) and (path := worktree.get("path")):
-        on_create(path)
+    if (worktree := created.get("worktree")) and (path := worktree.get("path")):
+        if on_create:
+            on_create(path)
         actual = str(worktree.get("branch") or "").removeprefix("refs/heads/")
         if on_receipt:
             on_receipt(path, actual or branch, worktree.get("head"))
         if actual not in ("", branch):
             raise allocation_refusal({"requested": branch, "allocated": actual,
                                       **branch_refs(orca, repo, branch), "request": request or "none"})
-        return path
+        if on_create:
+            return path
     return None

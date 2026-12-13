@@ -235,7 +235,7 @@ class Loop:
             project.repository, ((), ())), evidence=rounds.blocker_states(self, project.repository, states, snapshots))
         prune_launch_holds(self, project.repository, states, tickets, leases)
         round_flags += landing.flags(self, project, pending) + self.custody_flags.get(project.repository, [])
-        round_flags += dispatch_flags(self, project.repository, tickets)
+        round_flags += dispatch_flags(self, project.repository, tickets, leases)
         planned = decide(tickets.values(), leases, now, self._waiting, answered,
                          linked=self._linked.get(project.repository, frozenset()))
         held_starts = set()

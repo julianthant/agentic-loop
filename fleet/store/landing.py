@@ -105,3 +105,24 @@ class LandingRounds:
                                      "resume_rounds = resume_rounds + ? WHERE repository = ? AND issue = ?",
                                      (source, self._clock(), int(current.state == "coding"), *current.key))
             return True
+
+    def take_force_slot(self, current):
+        with self._transaction(immediate=True):
+            if not self.match_unleased_round(current):
+                raise RuntimeError("ticket has a lease or its round changed")
+            rows = self.landing_slot()
+            if any(held and (repo, issue) != current.key for repo, issue, held in rows):
+                raise RuntimeError("another ticket holds the landing slot")
+            previous = next((held for repo, issue, held in rows if (repo, issue) == current.key), None)
+            self._connection.execute(
+                "INSERT INTO landing_slot (repository, issue, ready_at, held) VALUES (?, ?, ?, 1) "
+                "ON CONFLICT(repository, issue) DO UPDATE SET held = 1", (*current.key, current.updated_at))
+            return previous
+
+    def restore_force_slot(self, current, previous):
+        with self._transaction(immediate=True):
+            if previous is None:
+                self.release_landing_slot(*current.key)
+            elif not previous:
+                self._connection.execute("UPDATE landing_slot SET held = 0 WHERE repository = ? AND issue = ?",
+                                         current.key)

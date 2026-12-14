@@ -289,10 +289,10 @@ assert.deepEqual(Object.fromEntries(shared.waiting.map((w) => [w.row.number, w.r
 assert.deepEqual(build(fixture.rows as Row[], [M(1, 'A'), M(2, 'B')], REPO).next.map((t) => t.number), fixture.next)
 
 const ceiling = (row: Row, files: string[]) => ({ ...row, ceiling_files: files })
-const busy = nextUp([ceiling(T(1, { card: { status: { name: 'In Progress' } }, leases: [lease('Coding')] }), ['a.py']),
+const crowded = nextUp([ceiling(T(1, { card: { status: { name: 'In Progress' } }, leases: [lease('Coding')] }), ['a.py']),
   ceiling(T(2), ['a.py']), ceiling(T(3), ['b.py']), ceiling(T(4), ['b.py']), T(5, { leases: [lease('Coding')] })])
-assert.deepEqual(busy.next.map((t) => t.number), [3])
-assert.deepEqual(busy.waiting.map((w) => [w.row.number, w.reason]), [[2, 'Shares a.py with #1'], [4, 'Shares b.py with #3']])
+assert.deepEqual(crowded.next.map((t) => t.number), [3])
+assert.deepEqual(crowded.waiting.map((w) => [w.row.number, w.reason]), [[2, 'Shares a.py with #1'], [4, 'Shares b.py with #3']])
 assert.deepEqual(nextUp([T(1, { sub_issues: [ref(2)], type: { name: 'Feature' } })]).waiting, [])
 assert.equal(nextUp([T(1, { blocked_by: [ref(2, 'OPEN', 'other/repo')] })], REPO).waiting[0].reason, 'Blocked by other/repo#2')
 assert.equal(nextUp([T(1, { blocked_by: [ref(2)] })], REPO).waiting[0].reason, 'Blocked by #2')

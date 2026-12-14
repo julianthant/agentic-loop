@@ -220,7 +220,7 @@ class TicketCommandTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["number"], 41)
         self.assertEqual(gh.names(), ["Resolve", "GET repos/team/project/issues/41",
-                                      "GET repos/team/project/labels/tier%3Anormal", "GET repos/team/project/labels/kind%3Abackend",
+                                      "GET repos/team/project/labels/kind%3Abackend", "GET repos/team/project/labels/tier%3Anormal",
                                       "POST repos/team/project/issues/41/labels", "CardField", "AddBlockedBy"])
         self.assertEqual(gh.calls[-1][1], {"issue": "I41", "blocker": "I4"})
 

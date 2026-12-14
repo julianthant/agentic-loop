@@ -277,13 +277,16 @@ def ensure_label(github, repo, name):
 
 def _land_labels(github, repo, number, landed, labels):
     path = f"repos/{repo}/issues/{number}"
-    if landed is None:
+    resumed = landed is None
+    if resumed:
         landed = github.rest("GET", path).get("labels") or []
-    names = {label["name"] for label in landed}
-    if names >= set(labels):
+    missing = sorted(set(labels) - {label["name"] for label in landed})
+    if not missing:
         return
-    reply = github.rest("PATCH", path, {"labels": sorted(names | set(labels))})
-    if not {label["name"] for label in reply.get("labels") or []} >= set(labels):
+    for name in missing if resumed else ():
+        ensure_label(github, repo, name)
+    reply = github.rest("POST", path + "/labels", {"labels": missing}, response_type=list)
+    if not set(missing) <= {label["name"] for label in reply}:
         raise GitHubError(f"GitHub did not keep the label on #{number}")
 
 

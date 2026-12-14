@@ -12,8 +12,21 @@ function Status({ m, row }: { m: Model; row: Row }) {
     <div className="grid gap-0.5">
       <span className="inline-flex items-center gap-1.5 text-[13px]"><Mark kind={isOpen(row) ? kindOf(row) : 'done'} className="size-3.5" />{isOpen(row) || isMerged(row) ? s.label : 'Closed'}</span>
       <RoundNotes status={s} />
+      <Chain m={m} row={row} />
       <Halt m={m} row={row} />
     </div>
+  )
+}
+
+function Chain({ m, row }: { m: Model; row: Row }) {
+  const kind = kindOf(row)
+  const waits = kind === 'wait' || kind === 'blk' ? m.waitsText(row) : null
+  const blocks = m.blocksText(row)
+  return (
+    <>
+      {waits && <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{waits}</p>}
+      {blocks && <p className="text-xs font-medium text-foreground [overflow-wrap:anywhere]">{blocks}</p>}
+    </>
   )
 }
 
@@ -177,17 +190,12 @@ export function RoadmapGrid({ m }: { m: Model }) {
   )
 }
 
-const waitNote = (m: Model, row: Row) => {
-  const known = m.blockers(row).map((b) => `#${b.number}`)
-  return known.length ? `waits on ${known.join(', ')}` : 'waits on another repository'
-}
-
 function note(m: Model, row: Row) {
   const kind = kindOf(row)
-  if (row.round) return statusOf(row).label
-  if (kind === 'ready') return m.holds(row.number) ? `unblocks ${m.holds(row.number)}` : 'unblocks none'
-  if (kind === 'blk') return waitNote(m, row)
-  return statusOf(row).label
+  const blocks = m.blocksText(row)
+  if (kind === 'ready' && !row.round) return blocks ?? 'blocks none'
+  const base = !row.round && (kind === 'blk' || kind === 'wait') ? m.waitsText(row) ?? statusOf(row).label : statusOf(row).label
+  return blocks ? `${base} · ${blocks}` : base
 }
 
 type View = Model['milestones'][number]

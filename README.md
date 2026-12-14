@@ -178,14 +178,12 @@ environment, so set those in the shell profile.
   hosts or only on the named one. A remote seat starts through the same paired-host custody as
   the loop's. It needs the loop's bound Run and works while the loop is paused. It refuses a
   ticket that has a coder, and an issue whose type is not Task or Bug. Like the loop's start, it refuses a round in `ci_pending`, `ci_green`, `reviewing`, `push`, `landing` or `landing_check`: wait for the loop, or pass `--force`, which the `started` event records. A start on any other round continues from its handoff and progress.
-- `Tier:` and `Kind:` are read strictly: a line counts only when it starts at column 0 with exactly `Tier: `
-  or `Kind: `, and its value, stripped of ASCII spaces only, must equal a configured tier key (`normal`, `hard`,
-  `top` unless the machine configuration changes them) or `backend` or `ui`. A missing `Tier:` line is `normal`.
-  With no `Kind:` line, a Tier line that opens with `UI` makes the ticket Kind ui (Claude routes, no reviewer)
-  and `docs` makes it Kind docs. Any other value, such as `research` or pre-tier lines like `backend, hard`,
-  starts nowhere: the loop and `fleet start` report `waiting: unknown tier '<value>'; the tiers are ...`. A
-  variant, indented or duplicate Tier or Kind line, or a Kind value other than `backend` or `ui`, is held the
-  same way and names that line.
+- `Tier:` and `Kind:` count only at column 0 with exactly `Tier: ` or `Kind: `; the value, stripped of ASCII spaces,
+  must equal a configured tier key (`normal`, `hard`, `top` unless the machine configuration changes them) or `backend`
+  or `ui`. A missing `Tier:` line is `normal`. With no `Kind:` line, a Tier line that opens with `UI` makes the ticket
+  Kind ui (Claude routes, no reviewer) and `docs` makes it Kind docs. Any other value (`research`, `backend, hard`), a
+  Kind other than `backend` or `ui`, or a variant, indented or duplicate line starts nowhere: the loop and `fleet start`
+  report `waiting: unknown tier '<value or line>'; the tiers are ...`.
 - `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, transfers
   the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the change on the lease and any new route on the card, then restarts the coder. Changing agents clears the roadmap account until seated. The store rejects a configured account paired with a route for another agent.

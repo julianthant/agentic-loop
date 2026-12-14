@@ -261,11 +261,11 @@ class GoalFirstLaunchTest(unittest.TestCase):
             request="k", run="run_1", account=account, goal_first=True, operation=OPERATION, **launch_options)
 
     def test_system_account_without_a_listing_launches_without_selection(self):
-        runner = Runner(active(), launch(), ok({}))
+        runner = Runner(active(), launch(), ok({"terminals": []}), ok({}))
         self.assertEqual(self.start(runner, account="system", reselect=True),
                          {"dispatch": launch_dispatch("k"), "terminal": "t1", "account": "system", "pane": "p1", "execution_host": None})
         self.assertEqual([argv[1:3] for argv in runner.calls],
-                         [["account", "list"], ["agent", "launch"], ["terminal", "rename"]])
+                         [["account", "list"], ["agent", "launch"], ["terminal", "list"], ["terminal", "rename"]])
 
     def test_managed_agent_with_no_selection_refuses_a_system_account_start(self):
         runner = Runner(ok({"grok": {"activeAccountId": None}}))
@@ -279,7 +279,7 @@ class GoalFirstLaunchTest(unittest.TestCase):
         self.assertNotEqual(OPERATION[14:], launch_operation("k2", 1765000000000)[14:])
 
     def test_the_brief_is_the_launch_prompt_and_the_dispatch_comes_from_the_request(self):
-        runner = Runner(grok(), launch(), grok(), ok({}))
+        runner = Runner(grok(), launch(), ok({"terminals": []}), grok(), ok({}))
         started = self.start(runner)
         argv = runner.calls[1]
         self.assertEqual(argv[1:3], ["agent", "launch"])
@@ -301,7 +301,7 @@ class GoalFirstLaunchTest(unittest.TestCase):
             self.assertFalse(caught.exception.refused)
 
     def test_goal_first_reports_the_account_observed_after_launch(self):
-        runner = Runner(grok(), launch(), grok("other"), ok({}))
+        runner = Runner(grok(), launch(), ok({"terminals": []}), grok("other"), ok({}))
         self.assertEqual(self.start(runner)["account"], "other")
 
     def test_a_prompt_not_handed_to_the_terminal_frees_a_new_launch_only_once_its_process_is_stopped(self):

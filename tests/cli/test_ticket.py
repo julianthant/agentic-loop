@@ -8,7 +8,9 @@ from unittest.mock import patch
 
 from fleet.cli import main
 from fleet.github.client import GitHub
+from fleet.loop.run.inputs import read_ticket, unknown_tier
 from tests.github.fake import FakeGh
+from tests.loop.run.support import row
 
 BODY = """# area / slice: one complete ticket
 
@@ -30,16 +32,68 @@ TRACKING = {
                                             "3": {"number": 3, "title": "Done cut", "state": "closed"}}},
 }
 
-TIERS = {"normal": ["codex/a/medium"], "hard": ["codex/b/xhigh"], "top": ["claude/c/medium"], "ui": ["claude/d/low"]}
+TIERS = {"normal": ["codex/a/medium"], "hard": ["codex/b/xhigh"], "top": ["claude/c/medium"], "ui": ["claude/d/low"],
+         "Fast": ["codex/e/low"]}
+TIER = (("Tier: normal", "Tier: normal"),)
+KIND = (("Kind: backend\n", ""),)
+
+
+def tier(value):
+    return (("Tier: normal", f"Tier: {value}"),)
+
+
+def kind(value):
+    return (("Kind: backend", f"Kind: {value}"),)
+
+
+def unread(line):
+    return f"{line!r} is not an exact 'Tier: ' or 'Kind: ' line"
+
+
+TIER_KIND_CASES = (
+    (TIER, None, ("normal", "backend")),
+    (tier("hard"), None, ("hard", "backend")),
+    (tier("Fast"), None, ("Fast", "backend")),
+    (tier("ui"), None, ("ui", "backend")),
+    (kind("ui"), None, ("normal", "ui")),
+    (tier("ui") + KIND, "missing 'Kind:' line", ("ui", "ui")),
+    (tier("docs") + KIND, "'Tier:' 'docs' is not a configured tier", ("docs", "docs")),
+    (tier("UI, simple") + KIND, "'Tier:' 'UI, simple' is not a configured tier", ("UI, simple", "ui")),
+    (tier("UI, simple"), "'Tier:' 'UI, simple' is not a configured tier", ("UI, simple", "backend")),
+    (tier("fast"), "'Tier:' 'fast' is not a configured tier", ("fast", "backend")),
+    (tier("Normal"), "'Tier:' 'Normal' is not a configured tier", ("Normal", "backend")),
+    (tier("`normal`"), "'Tier:' '`normal`' is not a configured tier", ("`normal`", "backend")),
+    (tier("backend"), "'Tier:' 'backend' is not a configured tier", ("backend", "backend")),
+    (tier("easy"), "'Tier:' 'easy' is not a configured tier", ("easy", "backend")),
+    (tier("backend, not multi-step"), "'Tier:' 'backend, not multi-step' is not a configured tier",
+     ("backend, not multi-step", "backend")),
+    (tier("normal\t"), "'Tier:' 'normal\\t' is not a configured tier", ("normal\t", "backend")),
+    ((("Tier: normal", "tier: normal"),), unread("tier: normal"), ("tier: normal", "backend")),
+    ((("Tier: normal", "TIER: normal"),), unread("TIER: normal"), ("TIER: normal", "backend")),
+    ((("Tier: normal", "T\u0131er: normal"),), unread("T\u0131er: normal"), ("T\u0131er: normal", "backend")),
+    ((("Tier: normal", "Tier:normal"),), unread("Tier:normal"), ("Tier:normal", "backend")),
+    ((("Tier: normal", " Tier: normal"),), unread(" Tier: normal"), (" Tier: normal", "backend")),
+    ((("Tier: normal", "\tTier: normal"),), unread("\tTier: normal"), ("\tTier: normal", "backend")),
+    ((("Tier: normal", "\u00a0Tier: normal"),), unread("\u00a0Tier: normal"), ("\u00a0Tier: normal", "backend")),
+    ((("Tier: normal", "Tier: normal\ntier: easy"),), unread("tier: easy"), ("tier: easy", "backend")),
+    ((("Tier: normal", "Tier: normal\nTier: hard"),), "'Tier:' occurs 2 times", ("Tier: hard", "backend")),
+    (kind("docs"), "'Kind:' 'docs' is not backend or ui", ("Kind: docs", "docs")),
+    (kind("UI"), "'Kind:' 'UI' is not backend or ui", ("Kind: UI", "UI")),
+    (kind("`ui`"), "'Kind:' '`ui`' is not backend or ui", ("Kind: `ui`", "`ui`")),
+    (kind("backend, ui"), "'Kind:' 'backend, ui' is not backend or ui", ("Kind: backend, ui", "backend, ui")),
+    ((("Kind: backend", "kind: ui"),), unread("kind: ui"), ("kind: ui", "backend")),
+    ((("Kind: backend", "\u00a0Kind: ui"),), unread("\u00a0Kind: ui"), ("\u00a0Kind: ui", "backend")),
+    ((("Kind: backend", "Kind: backend\nKind: ui"),), "'Kind:' occurs 2 times", ("Kind: ui", "backend")),
+)
 
 
 class TicketCommandTest(unittest.TestCase):
-    def invoke(self, body, gh, *args, tiers=TIERS):
+    def invoke(self, body, gh, *args):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "ticket.md"
         path.write_text(body, encoding="utf-8")
         out, err = io.StringIO(), io.StringIO()
         with (patch("fleet.cli.ticket.tracking", lambda route, **_: TRACKING[route]),
-              patch("fleet.cli.ticket.load_machine", lambda: {"tiers": tiers}),
+              patch("fleet.cli.ticket.load_machine", lambda: {"tiers": TIERS}),
               patch("fleet.cli.ticket.GitHub", lambda: GitHub(gh)),
               redirect_stdout(out), redirect_stderr(err)):
             code = main(["ticket", "--project", "project", "--body-file", str(path), *args])
@@ -78,33 +132,23 @@ class TicketCommandTest(unittest.TestCase):
         self.assertEqual((code, gh.calls), (1, []))
         self.assertIn("'Tier:' occurs 2 times", err)
 
-    def test_a_tier_outside_the_configured_tiers_is_refused_with_no_write(self):
-        for tier in ("backend", "easy", "backend, not multi-step", "operator live run"):
-            gh = FakeGh()
-            code, out, err = self.invoke(BODY.replace("Tier: normal", f"Tier: {tier}"), gh)
-            self.assertEqual((code, out, gh.calls), (1, "", []), tier)
-            self.assertIn(f"'Tier:' {tier!r} is not a configured tier (hard, normal, top, ui)", err)
-
-    def test_a_kind_other_than_backend_or_ui_is_refused_with_no_write(self):
-        for kind in ("docs", "backend, ui"):
-            gh = FakeGh()
-            code, out, err = self.invoke(BODY.replace("Kind: backend", f"Kind: {kind}"), gh)
-            self.assertEqual((code, out, gh.calls), (1, "", []), kind)
-            self.assertIn(f"'Kind:' {kind!r} is not backend or ui", err)
-
-    def test_a_tier_or_kind_line_in_another_case_or_indented_counts_as_a_duplicate(self):
-        for extra, label in (("tier: easy\n", "Tier"), ("  Tier: easy\n", "Tier"), ("\u00a0Tier: easy\n", "Tier"),
-                             ("kind: docs\n", "Kind"), ("\tKIND: docs\n", "Kind"), ("\u00a0\u2003Kind: docs\n", "Kind")):
-            gh = FakeGh()
-            code, out, err = self.invoke(BODY.replace("Outcome:", f"{extra}Outcome:"), gh)
-            self.assertEqual((code, out, gh.calls), (1, "", []), extra)
-            self.assertIn(f"'{label}:' occurs 2 times", err)
-
-    def test_an_unrecognized_tier_label_is_refused_as_missing(self):
-        gh = FakeGh()
-        code, out, err = self.invoke(BODY.replace("Tier: normal", "T\u0131er: normal"), gh)
-        self.assertEqual((code, out, gh.calls), (1, "", []))
-        self.assertIn("missing 'Tier:' line", err)
+    def test_tier_and_kind_lines_are_read_strictly_by_fleet_ticket_and_the_loop(self):
+        for edits, refusal, held in TIER_KIND_CASES:
+            body = BODY
+            for old, new in edits:
+                body = body.replace(old, new)
+            with self.subTest(edits=edits):
+                gh = FakeGh()
+                code, _, err = self.invoke(body, gh)
+                if refusal is None:
+                    self.assertEqual(code, 0, err)
+                else:
+                    self.assertEqual((code, gh.calls), (1, []))
+                    self.assertIn(refusal, err)
+                ticket, info = read_ticket(row(body=body), TIERS)
+                self.assertEqual((ticket.tier, info.kind), held)
+                if ticket.tier not in TIERS:
+                    self.assertIn(f"unknown tier {ticket.tier!r}", unknown_tier(ticket.tier, TIERS))
 
     def test_other_labels_stay_case_sensitive(self):
         for owned in ("../outside", "src/**"):
@@ -112,26 +156,6 @@ class TicketCommandTest(unittest.TestCase):
             code, out, err = self.invoke(BODY.replace("Owned paths: src/**", f"owned paths: {owned}"), gh)
             self.assertEqual((code, out, gh.calls), (1, "", []), owned)
             self.assertIn("missing 'Owned paths:' line", err)
-
-    def test_a_mixed_case_tier_key_is_matched_exactly_before_the_casefold_fallback(self):
-        for tiers, accepted, refused in (({"Fast": ["codex/a/low"]}, ("Fast",), ("fast", "FAST")),
-                                         ({"Fast": ["codex/a/low"], "fast": ["codex/b/low"]}, ("Fast", "fast", "FAST"), ()),
-                                         ({"normal": ["codex/a/low"]}, ("normal", "Normal", "NORMAL"), ("Fast",))):
-            for tier in accepted:
-                code, _, err = self.invoke(BODY.replace("Tier: normal", f"Tier: {tier}"), FakeGh(), tiers=tiers)
-                self.assertEqual(code, 0, (tiers, tier, err))
-            for tier in refused:
-                gh = FakeGh()
-                code, _, err = self.invoke(BODY.replace("Tier: normal", f"Tier: {tier}"), gh, tiers=tiers)
-                self.assertEqual((code, gh.calls), (1, []), (tiers, tier))
-                self.assertIn(f"'Tier:' {tier!r} is not a configured tier", err)
-
-    def test_every_configured_tier_and_both_kinds_are_accepted(self):
-        for tier in TIERS:
-            for kind in ("backend", "ui", "`UI`"):
-                body = BODY.replace("Tier: normal", f"Tier: {tier}").replace("Kind: backend", f"Kind: {kind}")
-                code, _, err = self.invoke(body, FakeGh())
-                self.assertEqual(code, 0, (tier, kind, err))
 
     def test_prose_owned_paths_are_refused_with_no_write(self):
         for owned in ("the cleanup command and its tests", "`docs/a.md` (only the table)", "../outside"):

@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from fleet.loop.run.actions import Seat, claim_text
-from fleet.loop.run.inputs import read_ticket, unknown_tier
+from fleet.loop.run.inputs import read_ticket
 from fleet.orca.adapter import run_command
 from fleet.orca.worker_environment import write_environment
 from fleet.store import open_project
@@ -83,57 +83,6 @@ class SeatTest(LoopCase):
         self.tracking.rows.append(row(2, body="Branch: task/b"))
         states = {action["issue"]: action["state"] for action in self.loop.check()["actions"]}
         self.assertTrue(states[2].startswith("waiting: "), states)
-
-
-class TierTest(unittest.TestCase):
-    def test_a_tier_line_that_is_not_a_configured_tier_stays_unknown(self):
-        tiers = {"normal": [], "hard": [], "top": []}
-        forms = {"hard": "hard", "normal": "normal", "`Normal`": "normal", "top": "top",
-                 "backend, hard": "backend, hard", "backend, not multi-step": "backend, not multi-step",
-                 "backend": "backend", "easy": "easy", "UI, simple": "ui, simple", "docs": "docs",
-                 "operator live run": "operator live run"}
-        for line, expected in forms.items():
-            with self.subTest(line):
-                ticket, _ = read_ticket(row(body=f"Tier: {line}"), tiers)
-                self.assertEqual(ticket.tier, expected)
-                if expected not in tiers:
-                    self.assertIn(f"unknown tier {expected!r}", unknown_tier(ticket.tier, tiers))
-        self.assertEqual(read_ticket(row(body="Branch: task/a"), tiers)[0].tier, "normal")
-
-    def test_an_indented_or_lowercase_tier_line_is_read_and_held_when_unknown(self):
-        tiers = {"normal": [], "hard": []}
-        for body in ("Branch: task/a\n  Tier: easy", "Branch: task/a\ntier: easy", "Branch: task/a\n\tTIER: Easy",
-                     "Branch: task/a\n\u00a0Tier: easy", "Branch: task/a\n\u2003\u00a0tier: easy"):
-            with self.subTest(body):
-                ticket, _ = read_ticket(row(body=body), tiers)
-                self.assertEqual(ticket.tier, "easy")
-                self.assertIn("unknown tier 'easy'", unknown_tier(ticket.tier, tiers))
-        self.assertEqual(read_ticket(row(body="  kind: UI\nTier: normal"), tiers)[1].kind, "ui")
-        self.assertEqual(read_ticket(row(body="\u00a0Kind: UI\nTier: normal"), tiers)[1].kind, "ui")
-        self.assertEqual(read_ticket(row(body="T\u0131er: easy\nK\u0131nd: ui"), tiers)[0].tier, "normal")
-
-    def test_a_mixed_case_tier_key_is_matched_exactly_before_the_casefold_fallback(self):
-        for tiers, forms in (({"Fast": []}, {"Fast": "Fast", "fast": "fast", "FAST": "fast"}),
-                             ({"Fast": [], "fast": []}, {"Fast": "Fast", "fast": "fast", "FAST": "fast"}),
-                             ({"normal": []}, {"Normal": "normal", "normal": "normal"})):
-            for line, expected in forms.items():
-                with self.subTest(tiers=tiers, line=line):
-                    ticket, _ = read_ticket(row(body=f"Tier: {line}"), tiers)
-                    self.assertEqual(ticket.tier, expected)
-        self.assertIsNone(unknown_tier(read_ticket(row(body="Tier: Fast"), {"Fast": []})[0].tier, {"Fast": []}))
-        self.assertIn("unknown tier 'fast'", unknown_tier(read_ticket(row(body="Tier: fast"), {"Fast": []})[0].tier,
-                                                            {"Fast": []}))
-
-    def test_the_kind_line_names_the_kind_and_a_ui_or_docs_tier_line_infers_it(self):
-        tiers = {"normal": [], "ui": []}
-        kinds = {"Tier: normal\nKind: UI": "ui", "Tier: normal": "backend", "Tier: UI, simple": "ui",
-                 "Tier: docs": "docs", "Tier: UI": "ui", "Tier: backend": "backend",
-                 "Tier: UI, simple\nKind: backend": "backend", "Tier: ui\nKind: backend": "backend"}
-        for body, kind in kinds.items():
-            with self.subTest(body):
-                self.assertEqual(read_ticket(row(body=body), tiers)[1].kind, kind)
-        ticket, info = read_ticket(row(body="Tier: ui"), tiers)
-        self.assertEqual((ticket.tier, info.kind, unknown_tier(ticket.tier, tiers)), ("ui", "ui", None))
 
 
 class RemoteTest(LoopCase):

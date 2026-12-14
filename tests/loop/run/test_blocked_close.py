@@ -238,6 +238,7 @@ EVIDENCE = (
     ("stale show with a moved handle lacking pane key and dispatch", {"side_effect": GONE},
      [PEER, {"handle": "term_moved"} | PANE], ["local"]),
     ("stale show with the handle still listed", {"side_effect": GONE}, [PEER, "old"], ["local"]),
+    ("unreachable paired host", {"side_effect": OrcaError("SSH could not reach the Orca account host")}, [], ["local"]),
     ("unreachable host", {"side_effect": OrcaError("host did not answer")}, [PEER], ["local"]),
     ("stale show with a list scoped away from the recorded host", {"side_effect": GONE}, [], ["runtime:other"]),
     ("show timeout with a list scoped away from the recorded host", TIMEOUT, [PEER], ["runtime:other"]),

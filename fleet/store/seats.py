@@ -31,6 +31,11 @@ def create(connection):
             connection.execute(f"ALTER TABLE seat_reservations ADD COLUMN {column} TEXT")
 
 
+def backfill_execution_host(connection, host, execution_host):
+    connection.execute("""UPDATE seat_reservations SET execution_host = ?
+        WHERE host = ? AND COALESCE(execution_host, '') = ''""", (execution_host, host))
+
+
 UNISSUED = """settled_at IS NULL AND dispatch IS NULL AND terminal IS NULL AND uncertain IS NULL
               AND replacement IS NULL AND reserved_at < ?"""
 

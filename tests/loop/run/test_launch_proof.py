@@ -191,10 +191,21 @@ class PredecessorProofTest(LoopCase):
             store.open_lease(1, "coder", repository=REPO, stage="Coding", session=session)
         return session
 
+    def closing(self, session):
+        listing = {"terminals": [{"handle": session.terminal, "recordedPaneKey": "pane-old", "executionHostId": "host-a"}],
+                   "hostScope": {"hostIds": ["host-a"]}}
+
+        def answer(*args, **_):
+            if args[:2] == ("terminal", "close"):
+                listing["terminals"] = []
+                return {}
+            return listing
+
+        return answer
+
     def test_a_dead_launched_coder_restarts_launched_and_its_terminal_is_closed(self):
         session = self.previous()
-        listing = {"terminals": [{"handle": session.terminal, "recordedPaneKey": "pane-old", "executionHostId": "host-a"}]}
-        with patch.object(self.orcas["mac"], "call", return_value=listing) as call:
+        with patch.object(self.orcas["mac"], "call", side_effect=self.closing(session)) as call:
             self.check()
         closes = [item.args for item in call.call_args_list if item.args[:2] == ("terminal", "close")]
         self.assertEqual(closes, [("terminal", "close", "--terminal", session.terminal)])
@@ -210,13 +221,13 @@ class PredecessorProofTest(LoopCase):
         _, info = read_ticket(self.tracking.rows[0], MACHINE["tiers"])
         machine = self.loop.machine | {"limits": {"acct-mac": {"sessions": 1}}}
         orca = self.orcas["mac"]
-        listing = {"terminals": [{"handle": session.terminal, "recordedPaneKey": "pane-old", "executionHostId": "host-a"}]}
-        with patch.object(orca, "call", side_effect=[listing, {}]) as call:
+        with patch.object(orca, "call", side_effect=self.closing(session)) as call:
             restart(orca, orca, self.accounts, self.project, info, Seat("mac", "acct-mac", ROUTE, "normal"),
                     Action("restart", 1, "coder", 1, "normal"), self.leases()[0], tracking=self.tracking,
                     run="run_fleet", machine=machine)
-        self.assertEqual(call.call_count, 2)
-        self.assertEqual(call.call_args.args, ("terminal", "close", "--terminal", session.terminal))
+        calls = [item.args[:2] for item in call.call_args_list]
+        self.assertEqual(calls, [("terminal", "list"), ("terminal", "close"), ("terminal", "list")])
+        self.assertEqual(call.call_args_list[1].args, ("terminal", "close", "--terminal", session.terminal))
         self.assertEqual(self.leases()[0].restarts, 1)
 
     def test_a_stale_predecessor_handle_is_reported_without_following_the_pane(self):

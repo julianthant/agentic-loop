@@ -4,6 +4,7 @@ from time import time
 from fleet.orca import OrcaError
 from fleet.orca.adapter import retry_id
 from fleet.store.run_breaker import mark_woken, pending_wakes
+from fleet.tracking.release import matching_pulls, release_heads
 
 INTERVAL = 10
 LOOP_DOWN_AFTER = 120
@@ -51,19 +52,17 @@ def red_runs(runs, branches):
             yield branch, newest
 
 
-def red_pull_runs(runs, branches, workflows):
+def red_pull_runs(runs, heads, workflows):
     newest = {}
     for run in runs:
         workflow = str(run.get("path") or "").split("@")[0].rsplit("/", 1)[-1]
         if (run.get("event") != "pull_request" or workflow not in workflows or run.get("status") != "completed"
                 or run.get("conclusion") in ("cancelled", "skipped")):
             continue
-        for pull in run.get("pull_requests") or ():
-            base = (pull.get("base") or {}).get("ref") if isinstance(pull, dict) else None
-            if base in branches and type(pull.get("number")) is int:
-                key = pull["number"], base, workflow
-                if key not in newest or (run.get("created_at") or "") > (newest[key].get("created_at") or ""):
-                    newest[key] = run
+        for number, base in matching_pulls(run, heads):
+            key = number, base, workflow
+            if key not in newest or (run.get("created_at") or "") > (newest[key].get("created_at") or ""):
+                newest[key] = run
     alerts = {}
     for (number, base, _), run in sorted(newest.items(), key=lambda item: item[1].get("created_at") or ""):
         if run.get("conclusion") in RED:
@@ -251,8 +250,10 @@ class Supervisor:
     def watch_release(self):
         now = self.clock()
         red, pulls = [], []
+        unavailable = set()
         for project in self.projects:
-            sample = self.poller.snapshot(project["repository"])["runs"]
+            snapshot = self.poller.snapshot(project["repository"])
+            sample = snapshot["runs"]
             if sample.get("stale") or sample.get("data") is None:
                 return
             branches = dict.fromkeys(project[key] for key in ("staging_branch", "production_branch"))
@@ -260,14 +261,20 @@ class Supervisor:
                     for branch, run in red_runs(sample["data"].values(), branches)]
             workflows = project.get("release_workflow")
             if isinstance(workflows, list) and len(workflows) > 1:
+                current = snapshot["pulls"]
+                if current.get("stale") or current.get("error") or current.get("data") is None:
+                    unavailable.add(project["repository"])
+                    continue
+                heads = release_heads(current["data"], branches)
                 pulls += [(project["repository"], *row)
-                          for row in red_pull_runs(sample["data"].values(), branches, workflows)]
+                          for row in red_pull_runs(sample["data"].values(), heads, workflows)]
         record = self.checks.check_state("release_ci")["result"] or {}
         woken = set(record.get("woken", [])[-KEEP_WOKEN:])
         pull_woken = list(record.get("pull_woken", []))
         listed = release_list(red, woken)
         pull_listed = pull_list(pulls, set(pull_woken))
         pending = [row for row in listed + pull_listed if not row["woken"]]
+        pull_listed.extend(row for row in record.get("pulls", []) if row["repository"] in unavailable)
         terminal = orchestrator(self.orca) if pending else None
         try:
             for row in pending if terminal else ():
@@ -281,7 +288,7 @@ class Supervisor:
                     woken.add(row["run"])
         finally:
             kept = sorted(woken)[-KEEP_WOKEN:]
-            active = {f"{repo}#{key}" for repo, _, _, key, _ in pulls}
+            active = {f"{row['repository']}#{row['key']}" for row in pull_listed}
             history = [key for key in pull_woken if key not in active][-KEEP_WOKEN:]
             pull_kept = history + [key for key in pull_woken if key in active]
             if (listed != record.get("red") or kept != record.get("woken", [])

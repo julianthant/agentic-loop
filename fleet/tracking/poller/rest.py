@@ -3,6 +3,8 @@ from collections import OrderedDict
 from threading import Lock
 from urllib.parse import quote, urlencode
 
+from fleet.tracking.release import matching_pulls, release_heads
+
 from .deadline import UNBOUNDED, DeadlineReached
 from .delta import Feed, discussions
 from .quota import PollUnavailable
@@ -140,22 +142,19 @@ class RepositoryReads:
     def heads(self):
         return {row["name"]: row["commit"]["sha"] for row in self._rows("branches", source="heads")}
 
-    def runs(self):
+    def runs(self, pulls):
         rows = self._rows("actions/runs", source="runs", key="workflow_runs", latest=True)
+        heads = release_heads(pulls, self._release_branches) if len(self._release_workflows) > 1 else {}
+        shas = sorted({sha for _, sha in heads.values()})
         for workflow in self._release_workflows:
             endpoint = f"actions/workflows/{quote(workflow, safe='')}/runs"
             for branch in self._release_branches:
                 rows.extend(self._rows(endpoint, source="runs", key="workflow_runs", latest=True, branch=branch))
-            if len(self._release_workflows) > 1:
-                pulls = self._rows(endpoint, source="runs", key="workflow_runs", event="pull_request")
-                rows.extend(row for row in pulls if self._into_release(row))
+            for sha in shas:
+                runs = self._rows(endpoint, source="runs", key="workflow_runs", latest=True, demand=True,
+                                  event="pull_request", head_sha=sha)
+                rows.extend(run for run in runs if any(matching_pulls(run, heads)))
         return {row["id"]: row for row in rows}
-
-    def _into_release(self, run):
-        pulls = run.get("pull_requests")
-        return isinstance(pulls, list) and any(
-            isinstance(pull, dict) and isinstance(pull.get("base"), dict)
-            and pull["base"].get("ref") in self._release_branches for pull in pulls)
 
     def jobs(self, run_id, deadline=UNBOUNDED):
         return self.attempt_jobs(run_id, deadline)["jobs"]

@@ -353,7 +353,11 @@ class Poller:
             except READ_ERRORS as error:
                 discussions = Sample(error=read_error(error))
             for source in SOURCES[1:]:
-                project.publish(**{source: self._read(project, source)})
+                if source == "runs":
+                    pulls = project.samples["pulls"]
+                    project.publish(runs=self._read(project, "runs", {} if pulls.error else pulls.data))
+                else:
+                    project.publish(**{source: self._read(project, source)})
             detail_sample = project.samples["issue_details"]
             if issues.error:
                 requested = {}

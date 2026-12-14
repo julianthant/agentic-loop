@@ -7,9 +7,9 @@ from fleet.github.client import CARD_FIELD, GitHubError
 TASK_BRANCHES = ("task/", "feasibility/")
 REQUIRED = ("Outcome", "Stop when", "Owned paths", "Branch", "Checks", "Skills", "Kind", "Tier", "Milestone")
 OPTIONAL = ("Parent", "Blocked by")
-LABEL = re.compile(rf"^({'|'.join(REQUIRED + OPTIONAL)}):(.*)$")
+LABELS = {label.casefold(): label for label in REQUIRED + OPTIONAL}
+LABEL = re.compile(rf"^({'|'.join(REQUIRED + OPTIONAL)}):(.*)$", re.IGNORECASE)
 REF = re.compile(r"(?:([\w.-]+/[\w.-]+))?#(\d+)")
-
 
 ISSUE_STATE = """id number url state milestone { number } parent { id }
 projectItems(first: 50) { nodes { id project { id } } }
@@ -96,7 +96,7 @@ def ticket_lines(body):
     found = {}
     for line in body.splitlines():
         if match := LABEL.match(line.strip()):
-            found.setdefault(match[1], []).append(match[2].strip())
+            found.setdefault(LABELS[match[1].casefold()], []).append(match[2].strip())
     for label in REQUIRED:
         if label not in found:
             raise TicketRefused(f"missing '{label}:' line")

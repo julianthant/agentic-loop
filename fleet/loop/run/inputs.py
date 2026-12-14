@@ -160,7 +160,7 @@ class TicketInfo:
 
 
 def _line(body, name):
-    match = re.search(rf"^{name}:[ \t]*(.+)$", body or "", re.MULTILINE | re.IGNORECASE)
+    match = re.search(rf"^[ \t]*{name}:[ \t]*(.+)$", body or "", re.MULTILINE | re.IGNORECASE)
     return match.group(1).strip().strip("`").strip() if match else None
 
 

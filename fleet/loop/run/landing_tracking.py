@@ -49,7 +49,7 @@ def snapshot(tracking, repo, branch, sha, *, base, run=None, jobs=None):
             for path, item in latest.items()}
 
 
-def park(tracking, state, project, run=None, jobs=None, rows=(), required=None):
+def park(tracking, state, project, run=None, jobs=None, rows=(), required=None, errors=None):
     branch = project.base_branch
     base = state.landing_base
     if run is None and not rows:
@@ -57,9 +57,6 @@ def park(tracking, state, project, run=None, jobs=None, rows=(), required=None):
     repo = state.repository
     tip = base or tracking.heads(repo).get(branch)
     if not tip:
-        return None, {}
-    if not base and any(item.get("head_branch") == branch and item.get("event") != "pull_request"
-                        for item in tracking.runs(repo).values()):
         return None, {}
     samples = snapshot(tracking, repo, state.branch, state.head_sha, base=False, run=run, jobs=jobs)
     keys = base_red.failures(samples, run)
@@ -76,10 +73,11 @@ def park(tracking, state, project, run=None, jobs=None, rows=(), required=None):
         return None, {}
     if workflows:
         return base_red.park(base, keys)
-    if base and any(item.get("head_branch") == branch and item.get("event") != "pull_request"
-                    for item in tracking.runs(repo).values()):
+    if any(item.get("head_branch") == branch and item.get("event") != "pull_request"
+           for item in tracking.runs(repo).values()):
         return None, {}
-    return file_evidence.park(tracking, project, state, tip, samples, keys)
+    reports = {run["id"]: errors} if run and errors is not None else {}
+    return file_evidence.park(tracking, project, state, tip, samples, keys, reports)
 
 
 def resume(loop, project, state):

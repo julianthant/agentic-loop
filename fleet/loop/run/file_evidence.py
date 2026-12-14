@@ -3,9 +3,9 @@ import json
 from fleet.github.checkout import PINNED, git
 from fleet.github.client import GitHub
 from fleet.loop.decide import base_red
+from fleet.loop.issue import decision_issue
 from fleet.loop.run.inputs import failed_run_jobs
 from fleet.loop.run.settlement import posted
-from fleet.loop.issue import decision_issue
 from fleet.store import open_project
 from fleet.store.authors import COMMIT
 from fleet.store.runs import list_runs
@@ -41,7 +41,7 @@ def verdict(project, base):
             return row
 
 
-def failure_files(tracking, repo, samples, keys):
+def failure_files(tracking, repo, samples, keys, reports):
     files = set()
     for path, (run, jobs) in samples.items():
         names = {name for workflow, name in keys if workflow == path}
@@ -49,7 +49,9 @@ def failure_files(tracking, repo, samples, keys):
             continue
         if run.get("conclusion") != "failure":
             return set()
-        errors = list(failed_run_jobs(tracking, repo, run["head_sha"], run["id"]))
+        errors = reports.get(run["id"])
+        if errors is None:
+            errors = list(failed_run_jobs(tracking, repo, run["head_sha"], run["id"]))
         for name in names:
             matches = [job for job in errors if job["name"] == name]
             [job] = [job for job in jobs if job["name"] == name]
@@ -61,8 +63,8 @@ def failure_files(tracking, repo, samples, keys):
     return files
 
 
-def park(tracking, project, state, tip, samples, keys):
-    files = failure_files(tracking, state.repository, samples, keys)
+def park(tracking, project, state, tip, samples, keys, reports):
+    files = failure_files(tracking, state.repository, samples, keys, reports)
     if not files:
         return None, {}
     base = merge_base(project.root, state.head_sha, tip)
@@ -78,7 +80,7 @@ def park(tracking, project, state, tip, samples, keys):
 
 
 def announce(tracking, project, state, saved):
-    body = (f"{state.blocked}\n\nTask {state.head_sha} failed in "
+    body = (f"{base_red.BASE_WAIT} {saved['base']}\n\nTask {state.head_sha} failed in "
             + ", ".join(f"`{path}`" for path in saved["files"]) + f". Evidence: {saved['evidence']}.")
     with open_project(project.database) as store:
         if not store.match_unleased_round(state):

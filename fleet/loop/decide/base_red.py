@@ -7,6 +7,7 @@ FAILURE_PATH = re.compile(
     r"([\w./-]+\.\w+)(?=[:\s]|$)"
 )
 TEST_PATH = re.compile(r"(?:^|/)(?:__tests__|tests?|specs?)/|(?:^|/)test_|[._-](?:test|spec)\.")
+NON_TEST = re.compile(r"\b(?:lint|static|type[ -]?check|pr metadata)\b", re.I)
 BASE_WAIT = "Waiting on: base"
 
 
@@ -82,7 +83,7 @@ def green(found, saved):
 
 def failed_files(job):
     lines = job["errors"]
-    if job.get("error") or len(lines) >= 20 or any(len(line) >= 300 for line in lines):
+    if NON_TEST.search(job["name"]) or job.get("error") or len(lines) >= 20 or any(len(line) >= 300 for line in lines):
         return set()
     files = set()
     for line in lines:
@@ -90,7 +91,7 @@ def failed_files(job):
         match = FAILURE_PATH.match(text)
         if match:
             path = match[1]
-            if ".." in path.split("/") or not TEST_PATH.search(path):
+            if path.startswith("/") or ".." in path.split("/") or not TEST_PATH.search(path):
                 return set()
             files.add(path)
         elif re.match(r"^(?:FAIL(?:ED)?|ERROR)\b", text):

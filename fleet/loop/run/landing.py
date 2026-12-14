@@ -267,11 +267,11 @@ def check_landing(loop, project, state, store, git, pulls, observed, row, info):
         elif rounds.stale_run(state, sample):
             return
         else:
-            notes = rounds.failed_jobs(loop.tracking, repo, state.head_sha, sample)
+            notes, errors = rounds.failed_jobs(loop.tracking, repo, state.head_sha, sample)
             if sample == latest_landing_run(loop.tracking, state, workflow):
                 stale = partial(rounds.stale_check, rounds.admitted_failure(state))
                 retry_landing(loop, project, store, state, number, f"Landing CI failed on {state.head_sha}.\n{notes}",
-                              {"run": sample, "jobs": jobs, "required": (pulls, pull, stale)},
+                              {"run": sample, "jobs": jobs, "errors": errors, "required": (pulls, pull, stale)},
                               run=[sample["id"], sample.get("run_attempt")])
             return
     elif conclusion != "success":

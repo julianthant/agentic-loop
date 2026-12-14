@@ -155,7 +155,7 @@ def reset_ci_rounds(loop, project, state):
         workflow = loop.tracking.task_workflow(repo)
         run = latest_run(loop.tracking.commit_runs(repo, state.head_sha).values(), state, workflow)
         if run and run.get("status") == "completed" and run.get("conclusion") in RED:
-            notes = failed_jobs(loop.tracking, repo, state.head_sha, run)
+            notes, _ = failed_jobs(loop.tracking, repo, state.head_sha, run)
     with open_project(project.database) as store:
         store.reset_round_ci_count(state, notes=notes)
 
@@ -223,19 +223,19 @@ def check_ci(loop, project, state):
     if not run or run.get("status") != "completed" or stale_run(state, run):
         return state
     conclusion = run.get("conclusion")
-    notes = blocked = failure = None
+    notes = blocked = failure = errors = None
     if conclusion != "success" and conclusion not in RED:
         reference = run.get("html_url") or f"Actions run {run['id']}"
         blocked = f"Task CI ended with {conclusion or 'no conclusion'} ({reference}). Resolve CI and requeue the ticket."
     elif conclusion in RED and state.ci_rounds + 1 < ROUND_LIMIT:
-        notes = failed_jobs(loop.tracking, repo, sha, run)
+        notes, errors = failed_jobs(loop.tracking, repo, sha, run)
         current = latest_run(loop.tracking.commit_runs(repo, sha).values(), state, workflow)
         if current != run:
             return state
     if conclusion in RED:
         pulls = [pull["number"] for pull in run.get("pull_requests") or []
                  if (pull.get("base") or {}).get("ref") == project.base_branch]
-        blocked, parked = landing_tracking.park(loop.tracking, state, project, run=run)
+        blocked, parked = landing_tracking.park(loop.tracking, state, project, run=run, errors=errors)
         notes, failure = notes or blocked, failure_record(state, project.base_branch, pulls, run=[run["id"], run.get("run_attempt")], **parked)
     with open_project(project.database) as store:
         if store.settle_round_ci(state, "ci_green" if conclusion == "success" else "ci_failed",
@@ -262,11 +262,12 @@ def reconcile_round(loop, project, state, watch_ci):
 
 def failed_jobs(tracking, repo, sha, run):
     lines = [run.get("html_url") or f"Actions run {run['id']}"]
-    for job in failed_run_jobs(tracking, repo, sha, run["id"]):
+    errors = list(failed_run_jobs(tracking, repo, sha, run["id"]))
+    for job in errors:
         if job.get("error") and not job["errors"]:
             raise TrackingError(f"CI errors unavailable for {job['name']}")
         lines.extend((f"{job['name']}:", *job["errors"]))
-    return "\n".join(lines)
+    return "\n".join(lines), errors
 
 
 def request_key(state, replacing=None):

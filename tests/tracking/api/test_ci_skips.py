@@ -2,7 +2,7 @@ import json
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from unittest import TestCase
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -85,7 +85,8 @@ class CISkipHTTPTest(TestCase):
 
     def test_an_authenticated_skip_posts_the_reason_once_then_records_the_head(self):
         status, result = self.post()
-        self.assertEqual((status, result), (200, {"issue": 7, "sha": SHA, "posted": True, "comment": URL}))
+        self.assertEqual((status, result), (200, {"issue": 7, "sha": SHA, "posted": True, "comment": URL,
+                                                 "reason": "runner outage"}))
         [call] = self.comment.call_args_list
         self.assertEqual(call.args[:2], (REPO, 7))
         self.assertTrue(call.args[2].startswith(f"Task CI skipped for review on {SHA}"))
@@ -109,6 +110,65 @@ class CISkipHTTPTest(TestCase):
         self.assertEqual((status, result["posted"], result["comment"]), (200, False, "https://github.test/c/first"))
         self.comment.assert_not_called()
         self.assertEqual(self.skip()["comment"], "https://github.test/c/first")
+
+    def test_overlapping_requests_post_the_reason_once(self):
+        posting, overlapped, release = Event(), Event(), Event()
+        self.addCleanup(release.set)
+
+        def post(*_):
+            (overlapped if posting.is_set() else posting).set()
+            release.wait(5)
+            return URL
+
+        self.comment.side_effect = post
+        replies = []
+        requests = [Thread(target=lambda: replies.append(self.post())) for _ in range(2)]
+        requests[0].start()
+        self.assertTrue(posting.wait(5))
+        requests[1].start()
+        self.assertFalse(overlapped.wait(1))
+        release.set()
+        for request in requests:
+            request.join(10)
+        self.assertEqual([status for status, _ in replies], [200, 200])
+        self.assertEqual(sorted(reply["posted"] for _, reply in replies), [False, True])
+        self.comment.assert_called_once()
+
+    def test_a_trusted_comment_without_the_exact_heading_and_a_reason_is_not_a_receipt(self):
+        marker = f"Task CI skipped for review on {SHA}"
+        scope = "This clears only this commit for review. Landing CI still runs."
+        for body in (marker, f"{marker}\n\nReason:  ", f"{marker}\n\nReason: \n\n{scope}",
+                     f"{marker}0\n\nReason: other head", f"{marker} was a mistake\n\nReason: withdrawn"):
+            with self.subTest(body=body):
+                self.comment.reset_mock()
+                with open_project(self.database) as store, store._connection:
+                    store._connection.execute("DELETE FROM ci_skips")
+                self.poller.discussion = [{"body": body, "author_association": "OWNER",
+                                           "html_url": "https://github.test/c/malformed"}]
+                status, result = self.post()
+                self.assertEqual((status, result["posted"], result["comment"]), (200, True, URL))
+                self.comment.assert_called_once()
+                self.assertEqual(self.skip()["reason"], "runner outage")
+
+    def test_a_retry_with_another_reason_keeps_the_published_reason(self):
+        self.comment.side_effect = GitHubError("the reply was lost")
+        self.assertEqual(self.post(body={"reason": "first\n\nreason"})[0], 503)
+        published = self.comment.call_args.args[2]
+        self.poller.discussion = [{"body": published.replace("\n", "\r\n"), "author_association": "OWNER",
+                                   "html_url": "https://github.test/c/first"}]
+        self.comment.reset_mock(side_effect=True)
+        for _ in range(2):
+            status, result = self.post(body={"reason": "second reason"})
+            self.assertEqual((status, result["posted"], result["reason"], result["comment"]),
+                             (200, False, "first\n\nreason", "https://github.test/c/first"))
+        self.comment.assert_not_called()
+        self.assertEqual(self.skip()["reason"], "first\n\nreason")
+
+    def test_unreadable_comments_post_and_record_nothing(self):
+        self.poller.discussion = None
+        self.assertEqual(self.post()[0], 503)
+        self.assertIsNone(self.skip())
+        self.comment.assert_not_called()
 
     def test_a_ui_ticket_or_a_round_not_waiting_on_task_ci_is_refused(self):
         self.poller.body = "Tier: normal\nKind: ui\nBranch: `task/a`"

@@ -10,7 +10,7 @@ from .cards import CardScan
 from .deadline import UNBOUNDED, DeadlineReached
 from .details import CARD_FIELD, IssueDetails
 from .lookup import IssueLookup, issue_summary
-from .quota import PollUnavailable, Quota
+from .quota import BudgetReached, PollUnavailable, Quota
 from .rest import RepositoryReads, reusable_runs
 from .transport import GitHubTransport, Response
 
@@ -25,6 +25,8 @@ READ_ERRORS = (PollUnavailable, OSError, HTTPException, ValueError, KeyError, Ty
 
 
 def read_error(error):
+    if isinstance(error, BudgetReached):
+        return error
     if isinstance(error, (PollUnavailable, TimeoutError)):
         return str(error) or type(error).__name__
     return type(error).__name__
@@ -34,7 +36,7 @@ def read_error(error):
 class Sample:
     data: object = None
     last_good_at: float | None = None
-    error: str | None = None
+    error: str | BudgetReached | None = None
 
     def status(self, now):
         age = None if self.last_good_at is None else max(0, now - self.last_good_at)
@@ -42,7 +44,7 @@ class Sample:
             "last_good_at": self.last_good_at,
             "age_seconds": age,
             "stale": age is None or age >= STALE_AFTER,
-            "error": self.error,
+            **(self.error.fields() if isinstance(self.error, BudgetReached) else {"error": self.error}),
         }
 
     def snapshot(self, now):
@@ -393,6 +395,6 @@ class Poller:
             data = getattr(project.reads, source)(*args)
         except READ_ERRORS as error:
             before = project.samples[source]
-            message = str(error) if isinstance(error, PollUnavailable) else type(error).__name__
+            message = read_error(error) if isinstance(error, PollUnavailable) else type(error).__name__
             return replace(before, error=message)
         return Sample(data, self._clock())

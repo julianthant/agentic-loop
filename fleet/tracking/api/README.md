@@ -6,6 +6,19 @@ leases and the machine's `accounts.sqlite3` for account readings (the last one a
 results. Set `GH_TOKEN` or `GITHUB_TOKEN` with read access to the configured repositories
 and Projects boards and write access to their card fields.
 
+After a poll cycle in which issues, issue details and comments all succeeded, at most every 30 seconds, the
+service writes those three answers with their fetch times to `roadmap/tracking-snapshot.json`, which the
+required `roadmap/` ignore keeps out of git. The file holds no credentials, cursors or card revisions and is
+replaced atomically with a schema version; a failed or partial cycle leaves the last file in place. On start,
+serve checks the whole file against one schema and installs it only as an answer cache: the poller starts cold,
+and until it has good data for a source, reads of that source answer from the cache with the original fetch
+time and `restored: true`, so `age_seconds` and `stale` stay true. Ordinary issue and lease reads then need no
+GitHub calls; `&fresh=1` and the loop's freshness rules are unchanged. An issue read that includes cached
+comments reports the older fetch time and is stale when either part is; issue and list reads that use restored
+details or comments report their fetch time and `restored: true`. Once the poll confirms a source, its cached
+answer is dropped for good. A missing, unreadable, other-version or
+schema-violating file, or one whose details do not match its issue list, logs one `tracking snapshot … unusable` line and starts cold with nothing restored.
+
 The default address is `127.0.0.1:8790`. Use `--bind` and `--port` to change it.
 A non-loopback bind requires `FLEET_API_TOKEN`. When that variable is set, send
 `Authorization: Bearer <token>` on every route, including the stream. Use an encrypted
@@ -43,7 +56,7 @@ Use the configured `owner/repository` string as the `repo` query parameter.
 | `/api/events` | Server-sent change events |
 | `/api/events?repo=…&since=…&limit=…` | The project's session events after the `since` ID, oldest first, at most `limit` (default 100, at most 1,000). With `limit` alone, the newest events, still oldest first |
 
-Poll samples contain `data`, `last_good_at`, `age_seconds`, `stale` and `error`.
+Poll samples contain `data`, `last_good_at`, `age_seconds`, `stale` and `error`, plus `restored: true` while a source still holds the restart snapshot.
 Budget refusals return HTTP 503 with `error`, `budget` and `retry_at` (Unix seconds).
 The HTTP reason also names the budget and retry time for CLI callers. A fresh scheduled
 sample remains available until stale. The retry time accounts for paid calls leaving

@@ -125,6 +125,18 @@ class BusyHandlersTest(TestCase):
         self.assertGreater(tracking.done, before)
         self.assertGreaterEqual(sum(reading), len(reading) / 2)
 
+    def test_numbered_read_deadline_includes_waiting_for_a_handler(self):
+        tracking = HeldTracking(Path(self.enterContext(TemporaryDirectory())))
+        with mock.patch("fleet.tracking.api.http.HANDLERS", 1):
+            port = self.serve(tracking)
+        self.crowd(port, 1)
+        self.wait_for(lambda: tracking.entered == 1)
+        with mock.patch("fleet.tracking.poller.ISSUE_READ_SECONDS", 0.2):
+            for suffix in ("", "&fresh=1"):
+                status, body = self.get(port, f"/api/issues?repo={REPO}&number=7{suffix}", timeout=2)
+                self.assertEqual(status, 504)
+                self.assertIn("waiting for a handler", json.loads(body)["error"])
+
     def test_a_request_queued_past_the_handler_timeout_is_refused_while_status_and_events_answer(self):
         with (mock.patch("fleet.tracking.api.http.HANDLERS", 2),
               mock.patch("fleet.tracking.api.http.QUEUE_SECONDS", 0.2)):
@@ -153,6 +165,16 @@ class BusyHandlersTest(TestCase):
 
 
 class StatusCopiesTest(TestCase):
+    def test_numbered_snapshot_skips_unrelated_issues_and_run_history(self):
+        poller = Poller([{"repository": REPO, "board": 1}], None, clock=lambda: 100)
+        poller._projects[REPO].publish(issues=Sample({7: {"number": 7}, 8: {"number": 8}}, 90),
+                                       issue_details=Sample({7: {}, 8: {}}, 90),
+                                       runs=Sample({1: {}}, 90))
+        sources, _, _ = poller.issue_snapshot(REPO, 7)
+        self.assertEqual(sources["issues"]["data"], {7: {"number": 7}})
+        self.assertEqual(sources["issue_details"]["data"], {7: {}})
+        self.assertNotIn("runs", sources)
+
     def test_status_reports_every_source_without_copying_its_data(self):
         poller = Poller([{"repository": REPO, "board": 1}], None, clock=lambda: 100)
         rows = {number: {"number": number, "body": "x" * 100} for number in range(1, 200)}

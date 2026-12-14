@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 from fleet.github.cards import CARD_FIELDS, CardWriteError
 from fleet.store import StoreError
 from fleet.store.accounts import AccountsStoreError
+from fleet.tracking.poller import IssueReadTimeout, issue_deadline
 from fleet.tracking.poller.deadline import Deadline, DeadlineReached
 from fleet.tracking.poller.quota import BudgetReached, PollUnavailable
 
@@ -248,18 +249,24 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                 self.authorize()
                 route, repo, params = parse_target(self.path)
                 if self.command == "GET" and route in {"status", "events"} and repo is None and not params:
-                    handler(route, repo, params)
-                elif not slots.acquire(timeout=queue_seconds):
+                    return handler(route, repo, params)
+                numbered = self.command == "GET" and route == "issues" and "number" in params
+                self.issue_deadline = issue_deadline() if numbered else None
+                wait = min(queue_seconds, max(0, self.issue_deadline.left())) if numbered else queue_seconds
+                if not slots.acquire(timeout=wait):
+                    if numbered:
+                        raise IssueReadTimeout("issue read timed out waiting for a handler")
                     raise APIError(503, "Tracking is busy")
-                else:
-                    try:
-                        handler(route, repo, params)
-                    finally:
-                        slots.release()
+                try:
+                    handler(route, repo, params)
+                finally:
+                    slots.release()
             except APIError as error:
                 self.send_json({"error": str(error)}, error.status)
             except (StoreError, AccountsStoreError):
                 self.send_json({"error": "Tracking store unavailable"}, 503)
+            except IssueReadTimeout as error:
+                self.send_json({"error": str(error)}, 504, str(error))
             except BudgetReached as error:
                 self.send_json(error.fields(), 503, str(error))
             except (OSError, HTTPException, PollUnavailable, CardWriteError):
@@ -324,11 +331,15 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
             if (route in GLOBAL_READS and repo is not None
                     or raw_number is not None and route not in {"issues", "leases", *JOB_READS}):
                 raise APIError(400, "Unexpected repo or number parameter")
-            if "fresh" in params:
-                if route != "issues" or params["fresh"] != "1" or raw_number is None:
-                    raise APIError(400, "Expected fresh=1 with an issue number")
-                caller = "loop" if self.headers.get("X-Fleet-Caller") == "loop" else "fresh"
-                return self.send_json(tracking.issue(repo, issue_number(raw_number), fresh=True, caller=caller))
+            fresh = "fresh" in params
+            if fresh and (route != "issues" or params["fresh"] != "1" or raw_number is None):
+                raise APIError(400, "Expected fresh=1 with an issue number")
+            if route == "issues" and raw_number is not None:
+                caller = "issues"
+                if fresh:
+                    caller = "loop" if self.headers.get("X-Fleet-Caller") == "loop" else "fresh"
+                return self.send_json(tracking.issue(repo, issue_number(raw_number), fresh=fresh, caller=caller,
+                                                     deadline=self.issue_deadline))
             if route == "custody":
                 return self.send_json(read_custody(tracking, repo))
             if route == "outcomes":

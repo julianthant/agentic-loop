@@ -1,5 +1,6 @@
 import { ago, parkedReason, refState, span, type CustodyResource, type IssueRef, type LoopState } from './panels.ts'
 import { awaitsOperator, isMerged, isOpen, personWait, stageOf, type Harness, type Lease, type Milestone, type Ref, type Row } from './model.ts'
+import { nextUp } from './next-up.ts'
 
 export type Kind = 'you' | 'run' | 'blk' | 'wait' | 'held' | 'ready'
 export const KINDS: Kind[] = ['you', 'run', 'blk', 'wait', 'held', 'ready']
@@ -338,6 +339,7 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
     const down = [...new Set(row.leases.map((l) => l.session?.host).filter((h): h is string => !!h && !!result?.hosts_down.includes(h)))]
     return [result?.paused && 'Loop paused', down.length > 0 && `Host ${down.join(', ')} ${down.length === 1 ? 'is' : 'are'} down`].filter(Boolean).join(' · ') || null
   }
+  const queue = nextUp(rows, repo)
   const sections = [...milestones.map((ms) => ({ name: ms.title, number: ms.number as number | null })), { name: 'No milestone', number: null }]
     .map((s) => ({ ...s, rows: now.filter((t) => msOf(t) === s.number) })).filter((s) => s.rows.length)
 
@@ -349,6 +351,7 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
     blocked: of('blk').sort((a, b) => blockers(a).length - blockers(b).length || holds(b.number) - holds(a.number) || byNumber(a, b)),
     held: of('held').sort(byNumber),
     you: of('you').length,
+    next: queue.next, nextWaiting: queue.waiting.filter((w) => !now.includes(w.row)),
   }
 }
 export type Model = ReturnType<typeof build>

@@ -4,7 +4,8 @@ from time import time
 
 from fleet.config.machine import load_machine, orca_target
 from fleet.config.project import ConfigError
-from fleet.loop.run.ownership import cleanup_admission, guarded_close, observe, terminal_gone
+from fleet.loop.run.ownership import cleanup_admission, guarded_close, observe
+from fleet.loop.run.terminal_proof import terminal_gone
 from fleet.orca import Orca, OrcaError
 from fleet.orca.launch import absent, launched
 from fleet.store import StoreError, seats

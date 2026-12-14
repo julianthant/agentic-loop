@@ -5,7 +5,24 @@ from urllib.parse import quote, urlencode
 
 from .deadline import UNBOUNDED, DeadlineReached
 from .delta import Feed, discussions
-from .quota import PollUnavailable
+from .quota import BudgetReached, PollUnavailable
+
+
+def reusable_runs(sample, sha, recent, now, interval):
+    if 0 <= now - sample.last_good_at < interval:
+        return True
+    if not sample.data or not all(row.get("status") == "completed" and row.get("conclusion")
+                                  for row in sample.data.values()):
+        return False
+    if recent.last_good_at is None or recent.last_good_at <= sample.last_good_at:
+        return True
+    fields = ("run_attempt", "status", "conclusion")
+    for key, row in recent.data.items():
+        if row.get("head_sha") == sha:
+            cached = sample.data.get(key)
+            if not cached or any(row.get(field) != cached.get(field) for field in fields):
+                return False
+    return True
 
 
 class RestError(PollUnavailable):
@@ -26,6 +43,7 @@ class RepositoryReads:
         self._tickets = {}
         self._comments = Feed()
         self._issues = Feed()
+        self._recover_issues = False
         self._release_workflow = project.get("release_workflow")
         self._release_branches = tuple(dict.fromkeys(
             project[key] for key in ("staging_branch", "production_branch") if project.get(key)
@@ -72,11 +90,18 @@ class RepositoryReads:
             page += 1
 
     def issues(self, start):
-        return self._issues.refresh(
-            start, self._full_issues,
-            lambda since: self._rows("issues", state="all", since=since, demand=True),
-            lambda before, rows: before | {row["number"]: row for row in rows if "pull_request" not in row},
-        )
+        try:
+            data = self._issues.refresh(
+                start, self._full_issues,
+                lambda since: self._rows("issues", state="all", since=since, demand=True),
+                lambda before, rows: before | {row["number"]: row for row in rows if "pull_request" not in row},
+                recovering=self._recover_issues,
+            )
+        except BudgetReached:
+            self._recover_issues = True
+            raise
+        self._recover_issues = False
+        return data
 
     def _full_issues(self):
         recent = self._rows("issues", latest=True, state="all", sort="updated", direction="desc")
@@ -169,7 +194,7 @@ class RepositoryReads:
         try:
             rows = self._rows(endpoint, source="jobs", key="jobs", per_page=30, demand=True, deadline=deadline)
         except PollUnavailable as error:
-            if isinstance(error, DeadlineReached):
+            if isinstance(error, (DeadlineReached, BudgetReached)):
                 raise
             rows = self._check_jobs(run_id, run.get("head_sha"), deadline)
         return {"attempt": attempt, "jobs": rows}

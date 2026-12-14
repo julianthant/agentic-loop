@@ -55,7 +55,7 @@ class Project:
     board: int | None = None
     base_branch: str | None = None
     task_ci_workflow: str | None = None
-    release_workflow: str | None = None
+    release_workflow: str | list[str] | None = None
     staging_branch: str | None = None
     production_branch: str | None = None
     pr_ci_workflow: str | None = None

@@ -59,6 +59,7 @@ class ParkedWaitBackstopTest(RoundCase):
     def test_a_settled_wait_that_outlives_the_stated_age_reappears(self):
         self.park(OPERATOR_WAIT)
         settled = self.settle()
+        self.check()
         self.clock.now += SETTLED_WAIT_SECONDS - 1
         self.check()
         self.assertEqual(self.subjects(), [])

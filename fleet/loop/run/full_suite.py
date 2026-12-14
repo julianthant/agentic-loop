@@ -12,7 +12,7 @@ from fleet.loop.run.inputs import TrackingError
 from fleet.loop.run.runner_host import HOST_SCRIPT
 from fleet.orca import Orca, OrcaError
 from fleet.store import Decision, DecisionsStore
-from fleet.store.run_breaker import awaiting_admission, escalate_not_runs
+from fleet.store.run_breaker import awaiting_admission, record_not_runs
 from fleet.tracking.supervise import wake_runner_trips
 
 GRACE = 600
@@ -23,6 +23,7 @@ MERGE_PAGE = 128
 
 NOT_RUN_LIMIT = 2
 NOT_RUN_KIND = "full suite not run"
+HELD = "held"
 TAIL_LINES = 5
 TAIL_BYTES = 64 * 1024
 TAIL_WIDTH = 200
@@ -42,7 +43,7 @@ def publish_not_run(decisions, project, alert, now):
     body = "\n".join([headline, f"Runs: {alert['first']} at {alert['first_sha']}; {alert['latest']} at {alert['sha']}",
                       f"Logs: {', '.join(logs) or 'none saved'}", "Last lines of the latest log:",
                       *(tail or ["(no log lines)"])])
-    decisions.add(Decision(ident, NOT_RUN_KIND, repository, headline, body, now))
+    decisions.add(Decision(ident, NOT_RUN_KIND, repository, headline, body, now, forward_id=ident, answer=HELD))
 
 
 def log_tail(path):
@@ -103,17 +104,19 @@ class FullSuite:
                                   report=report)
             self.loop.jobs.submit((project.repository, "file bugs"), partial(file_bugs, self.loop, project, config),
                                   report=report | {"kind": "bug filing"}, retry=True)
-            self.loop.jobs.submit((project.repository, "runner wake"),
-                                  partial(self._alert, project, config["full_suite"],
-                                          self.loop.orcas.get(self.loop.local_host)),
-                                  report=report | {"kind": "runner wake"}, retry=True)
+            self.loop.jobs.submit((project.repository, "not-run alert"),
+                                  partial(self._alert, project, config["full_suite"]),
+                                  report=report | {"kind": "not-run alert"}, retry=True)
+            if orca := self.loop.orcas.get(self.loop.local_host):
+                self.loop.jobs.submit((project.repository, "runner wake"),
+                                      partial(wake_runner_trips, orca, project.repository, project.database,
+                                              self.loop.accounts),
+                                      report=report | {"kind": "runner wake"}, retry=True)
         return []
 
-    def _alert(self, project, suite, orca):
-        alert = escalate_not_runs(project.database, suite.get("not_run_escalation", NOT_RUN_LIMIT))
+    def _alert(self, project, suite):
+        alert = record_not_runs(project.database, suite.get("not_run_escalation", NOT_RUN_LIMIT))
         publish_not_run(DecisionsStore(self.loop.accounts.path), project, alert, self.loop.clock())
-        if orca is not None:
-            wake_runner_trips(orca, project.repository, project.database, self.loop.accounts)
 
     def _work(self, project, config):
         repo, suite = project.repository, config["full_suite"]

@@ -66,30 +66,46 @@ ESCALATIONS = """CREATE TABLE IF NOT EXISTS full_suite_escalations (
 FIELDS = "id, first, first_sha, first_log, latest, sha, log, reason, count"
 
 
-def escalate_not_runs(path, limit):
+STREAK = """CREATE TABLE IF NOT EXISTS full_suite_streak (
+    slot INTEGER PRIMARY KEY CHECK (slot = 1), cursor INTEGER NOT NULL, count INTEGER NOT NULL, reason TEXT,
+    segment TEXT, first TEXT, first_sha TEXT, first_log TEXT)"""
+STREAK_FIELDS = ("cursor", "count", "reason", "segment", "first", "first_sha", "first_log")
+
+
+def record_not_runs(path, limit):
     with _database(path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         connection.execute(ESCALATIONS)
-        streak = []
-        for row in connection.execute("SELECT id, sha, outcome, reason, log FROM full_suite_runs ORDER BY rowid DESC"):
-            if row["outcome"] != "not run":
-                break
-            streak.append(dict(row) | {"reason": row["reason"] or "no reason recorded"})
-        if len(streak) < limit:
-            connection.execute("DELETE FROM full_suite_escalations")
+        connection.execute(STREAK)
+        row = connection.execute(f"SELECT {', '.join(STREAK_FIELDS)} FROM full_suite_streak").fetchone()
+        streak = dict(row) if row else dict.fromkeys(STREAK_FIELDS) | {"cursor": 0, "count": 0}
+        for run in connection.execute("SELECT rowid, id, sha, outcome, reason, log FROM full_suite_runs "
+                                      "WHERE rowid > ? ORDER BY rowid", (streak["cursor"],)).fetchall():
+            streak["cursor"] = run["rowid"]
+            if run["outcome"] != "not run":
+                streak.update(dict.fromkeys(STREAK_FIELDS[2:]), count=0)
+                connection.execute("DELETE FROM full_suite_escalations WHERE woken = 1")
+                continue
+            reason = run["reason"] or "no reason recorded"
+            if not streak["count"]:
+                streak.update(first=run["id"], first_sha=run["sha"], first_log=run["log"])
+            streak["count"] += 1
+            if reason != streak["reason"]:
+                streak.update(reason=reason, segment=run["id"])
+                connection.execute("DELETE FROM full_suite_escalations WHERE woken = 1")
+            if streak["count"] >= limit:
+                connection.execute(
+                    f"INSERT OR IGNORE INTO full_suite_escalations ({FIELDS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (streak["segment"], streak["first"], streak["first_sha"], streak["first_log"], run["id"],
+                     run["sha"], run["log"], reason, streak["count"]))
+        connection.execute(f"INSERT OR REPLACE INTO full_suite_streak (slot, {', '.join(STREAK_FIELDS)}) "
+                           f"VALUES (1, {', '.join('?' * len(STREAK_FIELDS))})",
+                           [streak[field] for field in STREAK_FIELDS])
+        if streak["count"] < limit:
             return None
-        latest, first = streak[0], streak[-1]
-        segment = latest
-        for row in streak[1:]:
-            if row["reason"] != latest["reason"]:
-                break
-            segment = row
-        connection.execute("DELETE FROM full_suite_escalations WHERE woken = 1 AND id != ?", (segment["id"],))
-        connection.execute(f"INSERT OR IGNORE INTO full_suite_escalations ({FIELDS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                           (segment["id"], first["id"], first["sha"], first["log"], latest["id"], latest["sha"],
-                            latest["log"], latest["reason"], len(streak)))
-        return dict(connection.execute(f"SELECT {FIELDS} FROM full_suite_escalations WHERE id = ?",
-                                       (segment["id"],)).fetchone())
+        alert = connection.execute(f"SELECT {FIELDS} FROM full_suite_escalations WHERE id = ?",
+                                   (streak["segment"],)).fetchone()
+        return dict(alert) if alert else None
 
 
 def pending_escalations(path):

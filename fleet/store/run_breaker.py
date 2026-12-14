@@ -61,8 +61,9 @@ def mark_woken(path, ident):
 
 
 ESCALATIONS = """CREATE TABLE IF NOT EXISTS full_suite_escalations (
-    id TEXT PRIMARY KEY, latest TEXT NOT NULL, sha TEXT NOT NULL, reason TEXT NOT NULL, count INTEGER NOT NULL,
-    woken INTEGER NOT NULL DEFAULT 0)"""
+    id TEXT PRIMARY KEY, first TEXT NOT NULL, first_sha TEXT NOT NULL, first_log TEXT, latest TEXT NOT NULL,
+    sha TEXT NOT NULL, log TEXT, reason TEXT NOT NULL, count INTEGER NOT NULL, woken INTEGER NOT NULL DEFAULT 0)"""
+FIELDS = "id, first, first_sha, first_log, latest, sha, log, reason, count"
 
 
 def escalate_not_runs(path, limit):
@@ -70,25 +71,32 @@ def escalate_not_runs(path, limit):
         connection.execute("BEGIN IMMEDIATE")
         connection.execute(ESCALATIONS)
         streak = []
-        for row in connection.execute("SELECT id, sha, outcome, reason FROM full_suite_runs ORDER BY rowid DESC"):
+        for row in connection.execute("SELECT id, sha, outcome, reason, log FROM full_suite_runs ORDER BY rowid DESC"):
             if row["outcome"] != "not run":
                 break
-            streak.append(row)
+            streak.append(dict(row) | {"reason": row["reason"] or "no reason recorded"})
         if len(streak) < limit:
-            return
+            connection.execute("DELETE FROM full_suite_escalations")
+            return None
         latest, first = streak[0], streak[-1]
-        connection.execute("DELETE FROM full_suite_escalations WHERE woken = 1 AND id != ?", (first["id"],))
-        connection.execute("INSERT OR IGNORE INTO full_suite_escalations (id, latest, sha, reason, count) "
-                           "VALUES (?, ?, ?, ?, ?)",
-                           (first["id"], latest["id"], latest["sha"], latest["reason"] or "no reason recorded",
-                            len(streak)))
+        segment = latest
+        for row in streak[1:]:
+            if row["reason"] != latest["reason"]:
+                break
+            segment = row
+        connection.execute("DELETE FROM full_suite_escalations WHERE woken = 1 AND id != ?", (segment["id"],))
+        connection.execute(f"INSERT OR IGNORE INTO full_suite_escalations ({FIELDS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (segment["id"], first["id"], first["sha"], first["log"], latest["id"], latest["sha"],
+                            latest["log"], latest["reason"], len(streak)))
+        return dict(connection.execute(f"SELECT {FIELDS} FROM full_suite_escalations WHERE id = ?",
+                                       (segment["id"],)).fetchone())
 
 
 def pending_escalations(path):
     with _database(path) as connection:
         connection.execute(ESCALATIONS)
         return [dict(row) for row in connection.execute(
-            "SELECT id, latest, sha, reason, count FROM full_suite_escalations WHERE woken = 0 ORDER BY rowid")]
+            f"SELECT {FIELDS} FROM full_suite_escalations WHERE woken = 0 ORDER BY rowid")]
 
 
 def mark_escalated(path, ident):

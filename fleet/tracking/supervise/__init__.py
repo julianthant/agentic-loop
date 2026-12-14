@@ -5,8 +5,7 @@ from time import time
 from fleet.loop.mail.registration import NO_ORCHESTRATOR, registration
 from fleet.orca import OrcaError
 from fleet.orca.adapter import retry_id
-from fleet.store.run_breaker import (
-    escalate_not_runs, mark_escalated, mark_woken, pending_escalations, pending_wakes)
+from fleet.store.run_breaker import mark_escalated, mark_woken, pending_escalations, pending_wakes
 
 INTERVAL = 10
 LOOP_DOWN_AFTER = 120
@@ -86,17 +85,18 @@ class RunnerWakeError(Exception):
     pass
 
 
-NOT_RUN_LIMIT = 3
+def not_run_alert(repository, row):
+    return (f"Red full-suite run in {repository}: it has not run {row['count']} times in a row: {row['reason']}. "
+            f"Runs {row['first']} at {row['first_sha']} and {row['latest']} at {row['sha']}. "
+            "See Needs a decision.")
 
 
-def wake_runner_trips(orca, repository, database, accounts, *, not_run_limit=NOT_RUN_LIMIT):
-    escalate_not_runs(database, not_run_limit)
+def wake_runner_trips(orca, repository, database, accounts):
     wakes = [(f"fleet-runner-wake:{repository}:{row['id']}",
               f"Full-suite circuit breaker in {repository}: {row['reason']}. Run {row['id']} at {row['sha']}.",
               partial(mark_woken, database, row["id"])) for row in pending_wakes(database)]
     wakes += [(f"fleet-runner-escalation:{repository}:{row['id']}",
-               f"The full suite has not run {row['count']} times in a row in {repository}: {row['reason']}. "
-               f"Latest run {row['latest']} at {row['sha']}.",
+               not_run_alert(repository, row),
                partial(mark_escalated, database, row["id"])) for row in pending_escalations(database)]
     terminal = registration(accounts).get("terminal") if wakes else None
     failure, undelivered = None, 0

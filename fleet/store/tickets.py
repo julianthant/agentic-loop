@@ -369,14 +369,14 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                                      "AND head_sha = ? AND (blocked IS NULL OR blocked = ?)",
                                      (reason, self._clock(), *current.key, current.head_sha, replace))
 
-    def settle_merged(self, current, number):
+    def settle_merged(self, current, number, log=None):
         with self._transaction(immediate=True):
             if not self.match_unleased_round(current):
                 return False
             self.forget_ticket_round(*current.key)
             self.retain_merged_pull(current.issue, number)
             self._write_event(current.issue, "coder", LeaseSession(current.dispatch, current.terminal, current.host, "",
-                              current.coder_route or "", current.tier), ("ended", f"PR #{number} merged"))
+                              current.coder_route or "", current.tier), log or ("ended", f"PR #{number} merged"))
             return True
 
     def forget_ticket_round(self, repo, issue):

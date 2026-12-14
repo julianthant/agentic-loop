@@ -63,16 +63,19 @@ def resolve_receipt(state, candidates, *, default_base, require_base=False, root
     return "none", None
 
 
-def settle_merged(store, state, pull):
+def settle_merged(store, state, pull, log=None):
     number = pull["number"]
-    head = pull["head"]
-    if (head.get("ref"), head.get("sha")) == (state.branch, state.head_sha):
-        return store.settle_merged(state, number)
+    head = pull.get("head") or {}
+    source = (pull.get("repository") or {}).get("nameWithOwner") or state.repository
+    local = source.casefold() == state.repository.casefold()
+    if local and (head.get("ref"), head.get("sha")) == (state.branch, state.head_sha):
+        return store.settle_merged(state, number, log)
     with store._transaction(immediate=True):
-        if not store.settle_merged(state, number):
+        if not store.settle_merged(state, number, log):
             return False
         for item in store.owned(state.issue):
             if item.kind == "pr" and item.identity == str(number):
                 store.forget_owned(item)
-                store.record_owned(state.issue, "pr", "", item.identity, state.branch, state.head_sha)
+                if local:
+                    store.record_owned(state.issue, "pr", "", item.identity, state.branch, state.head_sha)
         return True

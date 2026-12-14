@@ -231,16 +231,21 @@ UNCERTAIN = (seats.BLOCKED_CLOSE, "agent launch receipt lacks an execution host"
              "worker identity has a competing claim")
 PANE = {"tabId": "tab_old", "leafId": "leaf_old"}
 PEER = {"handle": "term_peer", "dispatchId": "ctx_peer", "tabId": "tab_peer", "leafId": "leaf_peer"}
+TIMEOUT = {"side_effect": OrcaError("timed out", "runtime_timeout")}
 EVIDENCE = (
-    ("connected show", LIVE, [PEER]),
-    ("show timeout with the pane under another handle", {"side_effect": OrcaError("timed out", "runtime_timeout")},
-     [PEER, {"handle": "term_moved"} | PANE]),
-    ("stale show with an empty scoped list", {"side_effect": GONE}, []),
+    ("connected show", LIVE, [PEER], ["local"]),
+    ("show timeout with the pane under another handle", TIMEOUT, [PEER, {"handle": "term_moved"} | PANE], ["local"]),
     ("stale show with a moved handle lacking pane key and dispatch", {"side_effect": GONE},
-     [PEER, {"handle": "term_moved"} | PANE]),
-    ("stale show with a row lacking identity", {"side_effect": GONE}, [PEER, {"handle": "term_unknown"}]),
-    ("stale show with the handle still listed", {"side_effect": GONE}, [PEER, "old"]),
-    ("unreachable host", {"side_effect": OrcaError("host did not answer")}, [PEER]),
+     [PEER, {"handle": "term_moved"} | PANE], ["local"]),
+    ("stale show with the handle still listed", {"side_effect": GONE}, [PEER, "old"], ["local"]),
+    ("unreachable host", {"side_effect": OrcaError("host did not answer")}, [PEER], ["local"]),
+    ("stale show with a list scoped away from the recorded host", {"side_effect": GONE}, [], ["runtime:other"]),
+    ("show timeout with a list scoped away from the recorded host", TIMEOUT, [PEER], ["runtime:other"]),
+    ("stale show with a list lacking a host scope", {"side_effect": GONE}, [], None),
+)
+UNSCOPED = (
+    ("stale show with an empty scoped list", {"side_effect": GONE}, [], ["local"]),
+    ("stale show with a row lacking identity", {"side_effect": GONE}, [PEER, {"handle": "term_unknown"}], ["local"]),
 )
 
 
@@ -252,7 +257,7 @@ class GoneTerminalCase(RoundCase):
         self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
         self.orca = self.orcas["mac"]
         self.old = self.leases()[0].session
-        self.rows = [PEER]
+        self.rows, self.scope = [PEER], ["local"]
         lost = OrcaError("reply lost", "runtime_timeout")
         with patch.object(self.orca, "close_terminal", side_effect=lost):
             self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2", owner=self.owner)[0], 0)
@@ -262,8 +267,9 @@ class GoneTerminalCase(RoundCase):
 
         def listing(*args, **kwargs):
             if args[:2] == ("terminal", "list"):
-                return {"hostScope": {"hostIds": ["local"]}, "truncated": False,
-                        "terminals": [old if entry == "old" else entry for entry in self.rows]}
+                scope = {"hostScope": {"hostIds": self.scope}} if self.scope else {}
+                return scope | {"truncated": False,
+                                "terminals": [old if entry == "old" else entry for entry in self.rows]}
             return call(*args, **kwargs)
 
         self.enterContext(patch.object(self.orca, "call", side_effect=listing))
@@ -281,9 +287,9 @@ class GoneTerminalCase(RoundCase):
     def exited(self):
         return self.accounts.reservations(seats.verified_exit, self.old.dispatch, self.old.host, self.old.terminal)
 
-    def settles(self, reason):
+    def settles(self, reason, show=None):
         self.reason(reason)
-        with patch.object(self.orca, "show_terminal", side_effect=GONE):
+        with patch.object(self.orca, "show_terminal", **(show or {"side_effect": GONE})):
             self.check()
             self.assertEqual(self.accounts.uncertain_launches(self.project.database), [])
             self.assertEqual(len(self.leases()), 1)
@@ -306,10 +312,10 @@ class GoneTerminalCase(RoundCase):
 
 class EvidenceTests:
     def test_evidence_short_of_a_gone_verdict_never_settles_a_stale_replacement(self):
-        for name, show, rows in EVIDENCE:
+        for name, show, rows, scope in self.evidence:
             for reason in UNCERTAIN:
                 with self.subTest(evidence=name, reason=reason):
-                    self.rows = rows
+                    self.rows, self.scope = rows, scope
                     self.stays(reason, show)
 
     def test_a_refused_close_retries_its_guarded_stop_until_it_succeeds(self):
@@ -326,6 +332,8 @@ class EvidenceTests:
 
 
 class GoneTerminalTest(EvidenceTests, GoneTerminalCase):
+    evidence = EVIDENCE + UNSCOPED
+
     def test_stale_terminal_settles_an_unconfirmed_blocked_close_and_resumes_the_round(self):
         self.settles(seats.BLOCKED_CLOSE)
 
@@ -364,6 +372,7 @@ class GoneTerminalTest(EvidenceTests, GoneTerminalCase):
 
 class LaunchedGoneTerminalTest(EvidenceTests, GoneTerminalCase):
     owner = ("launch-old_1", "term_old_1")
+    evidence = EVIDENCE
 
     def setUp(self):
         super().setUp()
@@ -378,3 +387,7 @@ class LaunchedGoneTerminalTest(EvidenceTests, GoneTerminalCase):
 
     def test_the_lease_is_a_launched_worker(self):
         self.assertTrue(self.old.dispatch.startswith("launch-"))
+
+    def test_a_list_scoped_to_the_recorded_host_without_the_worker_settles_it(self):
+        self.rows = [PEER, {"handle": "term_unknown"}]
+        self.settles(seats.BLOCKED_CLOSE, TIMEOUT)

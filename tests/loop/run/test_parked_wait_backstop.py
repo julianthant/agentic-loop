@@ -1,6 +1,12 @@
+import os
+from datetime import datetime, timezone
+from unittest.mock import patch
+
+from fleet.cli import main
 from fleet.loop.mail.settle import settle_by_hand
 from fleet.loop.run.backstop import SETTLED_WAIT_SECONDS
-from fleet.store import DecisionsStore
+from fleet.store import DecisionsStore, LeaseSession, open_project
+from tests.loop.run.support import LoopCase, REPO, ROUTE, row
 
 from .test_rounds import RoundCase
 
@@ -23,7 +29,8 @@ class ParkedWaitBackstopTest(RoundCase):
 
     def settle(self):
         [decision] = self.decisions.list_decisions()
-        self.assertTrue(settle_by_hand(self.decisions, decision.message_id, "parked on purpose", [].append))
+        self.assertTrue(settle_by_hand(self.decisions, decision.message_id, "parked on purpose", [].append,
+                                       now=self.clock.now))
         return decision
 
     def test_a_settled_parked_wait_stays_off_for_the_next_two_checks(self):
@@ -34,16 +41,6 @@ class ParkedWaitBackstopTest(RoundCase):
             self.clock.now += 60
             self.check()
             self.assertEqual(self.subjects(), [])
-
-    def test_a_changed_wait_text_republishes_the_item(self):
-        self.park(OPERATOR_WAIT)
-        self.settle()
-        self.check()
-        self.assertEqual(self.subjects(), [])
-        changed = "Waiting on: operator to approve the new schema"
-        self.open_lease(age=0)
-        self.park(changed)
-        self.assertEqual(self.subjects(), [f"#1 {changed}"])
 
     def test_a_round_that_moves_republishes_the_item(self):
         self.park(OPERATOR_WAIT)
@@ -67,9 +64,66 @@ class ParkedWaitBackstopTest(RoundCase):
         self.check()
         self.assertEqual([decision.message_id for decision in self.decisions.list_decisions()], [settled.message_id])
 
+    def test_the_first_check_after_the_stated_age_shows_the_item_again(self):
+        self.park(OPERATOR_WAIT)
+        settled = self.settle()
+        self.clock.now += SETTLED_WAIT_SECONDS + 24 * 3600
+        self.check()
+        self.assertEqual([decision.message_id for decision in self.decisions.list_decisions()], [settled.message_id])
+
     def test_a_settled_stuck_round_with_no_recorded_wait_keeps_surfacing(self):
         reason = "Waiting for the dependency owner"
         self.park(reason)
         self.settle()
         self.check()
         self.assertEqual(self.subjects(), [f"#1 {reason}"])
+
+
+class LeasedStepWaitBackstopTest(LoopCase):
+    def setUp(self):
+        super().setUp()
+        self.decisions = DecisionsStore(self.accounts.path)
+        self.tracking.rows = [row(status="In Progress") | {"comments": []}]
+        self.tracking.branch_heads["task/a"] = "a" * 40
+        self.session = LeaseSession("ctx_coder", "pane-coder", "mac", "acct-mac", ROUTE, "normal")
+        with open_project(self.project.database, clock=self.clock) as store:
+            store.open_lease(1, "coder", repository=REPO, stage="Coding", session=self.session)
+
+    def track(self, step):
+        def api(route, body=None, **query):
+            if route == "cards":
+                self.tracking.write_card(query["repo"], query["number"], body["field"], body["value"])
+            return {}
+
+        env = {"FLEET_REPO": REPO, "FLEET_ISSUE": "1", "FLEET_ROLE": "coder", "FLEET_API_URL": "http://tracking.test",
+               "FLEET_DISPATCH_ID": self.session.dispatch, "ORCA_TERMINAL_HANDLE": self.session.terminal}
+        with patch.dict(os.environ, env), patch("fleet.cli.track.api", side_effect=api):
+            self.assertEqual(main(["track", "--state", "Waiting", "--step", step]), 0)
+
+    def fix(self, sha):
+        at = datetime.fromtimestamp(self.clock(), timezone.utc).isoformat()
+        self.tracking.rows[0]["comments"].append(
+            {"body": f"REVIEW VERDICT: FIX {sha * 40}\nTier: normal\nFindings.", "author_association": "OWNER",
+             "created_at": at})
+        self.clock.now += 1
+
+    def checks(self, count=2):
+        for _ in range(count):
+            with open_project(self.project.database, clock=self.clock) as store:
+                store.update_lease(1, "coder", dispatch=self.session.dispatch, terminal=self.session.terminal)
+            self.check()
+
+    def test_a_settled_fix_flag_returns_when_only_the_card_step_changes(self):
+        self.track(OPERATOR_WAIT)
+        for sha in "abc":
+            self.fix(sha)
+        self.checks()
+        [stuck] = self.decisions.list_decisions()
+        self.assertEqual(stuck.subject, "#1 stuck: 3 FIX rounds")
+        self.assertTrue(settle_by_hand(self.decisions, stuck.message_id, "parked on purpose", [].append,
+                                       now=self.clock.now))
+        self.checks()
+        self.assertEqual(self.decisions.list_decisions(), [])
+        self.track("Waiting on: operator to approve the new schema")
+        self.checks()
+        self.assertEqual([decision.message_id for decision in self.decisions.list_decisions()], [stuck.message_id])

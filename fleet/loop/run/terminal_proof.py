@@ -18,7 +18,9 @@ def terminal_listing(orca, worktree=None):
     scope = ("--worktree", f"path:{worktree}") if worktree else ()
     try:
         return orca.call("terminal", "list", *scope, "--limit", "1000")
-    except OrcaError:
+    except OrcaError as error:
+        if worktree and error.code == "selector_not_found":
+            return terminal_listing(orca)
         return None
 
 

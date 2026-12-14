@@ -129,10 +129,10 @@ class BlockedRoundsTest(RoundCase):
         refusal.refused = True
         with patch.object(orca, "close_terminal", side_effect=refusal):
             self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
+        self.enterContext(patch.object(orca, "show_terminal", return_value={"terminal": {"connected": True}}))
         with patch.object(orca, "stop_worker", side_effect=refusal) as stop:
             self.check()
-            stop.assert_called_once()
-            self.assertEqual((self.starts(), self.leases()), ([], []))
+            self.assertEqual((stop.call_count, self.starts(), self.leases()), (1, [], []))
         self.clock.now += 61
         self.check()
         self.assertEqual((len(self.starts()), len(self.leases())), (1, 1))

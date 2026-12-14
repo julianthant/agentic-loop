@@ -10,12 +10,13 @@ from time import time
 from .deadline import UNBOUNDED, Deadline, DeadlineReached
 from .details import CARD_FIELD
 from .lookup import issue_summary
-from .project import CARD_SCAN_INTERVAL, SOURCES, STALE_AFTER, ProjectPoll, Sample
+from .project import CARD_SCAN_INTERVAL, SOURCES, STALE_AFTER, ProjectPoll, Sample, with_oldest
 from .quota import BudgetReached, PollUnavailable, Quota
 from .rest import reusable_runs
+from .snapshot import NAME as SNAPSHOT_NAME, load, log_line, save
 from .transport import ISSUE_DEADLINE, GitHubTransport, Response
 
-__all__ = ["GitHubTransport", "Poller", "Response"]
+__all__ = ["SNAPSHOT_NAME", "GitHubTransport", "Poller", "Response", "with_oldest"]
 
 INTERVAL = 3
 SLOW_INTERVAL = 12
@@ -137,8 +138,17 @@ class Poller:
             project["repository"]: ProjectPoll(project, transport, self._quota, clock)
             for project in projects
         }
+        self._log = log_line
+
+    def keep_snapshots(self, paths, *, log=log_line):
+        self._log = log
+        for repository, path in paths.items():
+            load(self._projects[repository], repository, path, log)
 
     def snapshot(self, repository):
+        return self.list_snapshot(repository)[0]
+
+    def list_snapshot(self, repository):
         return self._projects[repository].snapshot(self._clock())
 
     def sources(self, repository):
@@ -168,9 +178,7 @@ class Poller:
         return project.demand.comments(number)
 
     def cached_comments(self, repository, number):
-        project = self._projects[repository]
-        with project.state_lock:
-            discussions = project.discussions
+        discussions = self._projects[repository].discussion()
         return [] if discussions.data is None or discussions.error else discussions.data.get(number, [])
 
     def jobs(self, repository, run_id):
@@ -287,9 +295,9 @@ class Poller:
         }
 
     def poll(self, repository=None):
-        projects = self._projects.values() if repository is None else (self._projects[repository],)
-        for project in projects:
-            self._poll_project(project)
+        names = self._projects if repository is None else (repository,)
+        for name in names:
+            self._poll_project(self._projects[name], name)
 
     def run(self, stop):
         threads = [Thread(target=self._run_project, args=(name, project, stop))
@@ -303,7 +311,7 @@ class Poller:
         while not stop.wait(max(0, project.scheduled_at() - self._clock())):
             self.poll(name)
 
-    def _poll_project(self, project):
+    def _poll_project(self, project, repository):
         if not project.poll_lock.acquire(blocking=False):
             return
         try:
@@ -324,6 +332,7 @@ class Poller:
                 discussions = Sample(error=read_error(error))
             with project.state_lock:
                 project.discussions = discussions
+                project.retire(comments=discussions)
             for source in SOURCES[1:]:
                 project.publish(**{source: self._read(project, source)})
             issues, detail_sample = self._details(project, issues, requested, start)
@@ -333,6 +342,7 @@ class Poller:
                 if not issues.error:
                     project.issue_observation = object()
                 project.samples.update(issues=issues, issue_details=detail_sample)
+                project.retire(issues=issues, issue_details=detail_sample)
                 for number, revision in requested.items():
                     if (project.card_requests.get(number) == revision
                             and (number not in issues.data
@@ -342,6 +352,7 @@ class Poller:
             slow = any(budget["available"] < budget["floor"] or budget["retry_at"] is not None
                        for budget in budgets.values())
             project.schedule(start + (SLOW_INTERVAL if slow else INTERVAL))
+            save(project, repository, (issues, detail_sample, discussions), self._clock(), self._log)
         except Exception as error:
             project.publish(**{name: replace(sample, error=type(error).__name__)
                                for name, sample in project.samples.items()})

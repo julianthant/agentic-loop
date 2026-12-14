@@ -1,17 +1,18 @@
-import { isOpen, type Row } from '../lib/model.ts'
+import { isMerged, isOpen, type Row } from '../lib/model.ts'
 import { useState } from 'react'
 import { KIND_LABEL, kindOf, shortTitle, statusOf, type FeatureState, type Model } from '../lib/roadmap.ts'
-import { Details, IssueLink, RoundNotes, Square, StageTrack, TicketButton, Who } from './details.tsx'
+import { Details, Halt, IssueLink, RoundNotes, Square, StageTrack, TicketButton, Who } from './details.tsx'
 import { Check, ChevronDown } from 'lucide-react'
 import { DropdownMenu as M } from 'radix-ui'
 import { Closed, Empty, Legend, Mark, Pop, StatusBar, Views, cn, rowButton } from './ui.tsx'
 
-function Status({ row }: { row: Row }) {
+function Status({ m, row }: { m: Model; row: Row }) {
   const s = statusOf(row)
   return (
     <div className="grid gap-0.5">
-      <span className="inline-flex items-center gap-1.5 text-[13px]"><Mark kind={kindOf(row)} className="size-3.5" />{s.label}</span>
+      <span className="inline-flex items-center gap-1.5 text-[13px]"><Mark kind={isOpen(row) ? kindOf(row) : 'done'} className="size-3.5" />{isOpen(row) || isMerged(row) ? s.label : 'Closed'}</span>
       <RoundNotes status={s} />
+      <Halt m={m} row={row} />
     </div>
   )
 }
@@ -40,7 +41,7 @@ function Active({ m }: { m: Model }) {
             <h3 className="rounded-md bg-muted px-2 py-1.5 text-[13px]">{head(s)}</h3>
             <ul>{s.rows.map((row) => (
               <li key={row.number} className="grid gap-2 border-b py-3 last:border-b-0">
-                <Title m={m} row={row} /><Status row={row} /><StageTrack row={row} compact /><Who row={row} />
+                <Title m={m} row={row} /><Status m={m} row={row} /><StageTrack row={row} compact /><Who row={row} />
               </li>
             ))}</ul>
           </section>
@@ -58,7 +59,7 @@ function Active({ m }: { m: Model }) {
               <tr key={row.number} className="border-b align-top last:border-b-0">
                 <td className="max-w-[340px] py-2.5 pr-3"><Title m={m} row={row} /></td>
                 <td className="py-2.5 pr-3"><StageTrack row={row} /></td>
-                <td className="max-w-[320px] py-2.5 pr-3"><Status row={row} /></td>
+                <td className="max-w-[320px] py-2.5 pr-3"><Status m={m} row={row} /></td>
                 <td className="py-2.5"><Who row={row} /></td>
               </tr>
             ))}

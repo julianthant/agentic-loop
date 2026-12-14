@@ -6,6 +6,7 @@ from fleet.accounts.pick import pick_seat
 from fleet.loop.decide import Action
 from fleet.loop.run.inputs import TrackingError
 from fleet.loop.run.log import LoopLog
+from fleet.loop.run.runner_host import DIRTY_CHECKOUT, GIT_FAILED, GIT_STEPS, TIME_LIMIT
 from fleet.loop.run.actions import Seat
 from fleet.loop.run.seating import coders
 from fleet.store.accounts import AccountKey, AccountUsage, UsageReading, UsageWindow
@@ -73,6 +74,13 @@ class DecisionLogTest(LoopCase):
             (("full suite", "waiting: the previous full-suite report is awaiting filing admission", None),
              "waiting: the previous full-suite report is awaiting filing admission"),
             (("verdict stop", "not run abc1234: the command could not run (exit 2)", None), "state details omitted"),
+            (("full suite", "not run abc1234: the runner host is unreachable: first private\nsecond private", None),
+             "not run abc1234: the runner host is unreachable"),
+            (("full suite", "not run abc1234: first private\nsecond private", None), "not run abc1234"),
+            (("full suite", "running abc1234\nfirst private", None), "running abc1234"),
+            (("full suite", "not run abc1234: could not start git: first private", None), "not run abc1234"),
+            *((("full suite", f"not run abc1234: {reason}", None), f"not run abc1234: {reason}")
+              for reason in (DIRTY_CHECKOUT, TIME_LIMIT.format(60), *(GIT_FAILED.format(step) for step in GIT_STEPS))),
         )
         record = {"repository": self.project.repository, "issue": 0, "role": "loop"}
         LoopLog(self.dir).actions([record | {"kind": kind, "state": state, "error_class": error_class}
@@ -80,7 +88,8 @@ class DecisionLogTest(LoopCase):
         [path] = (self.dir / "loop-logs").glob("*.log")
         lines = path.read_text().splitlines()[1:]
         self.assertEqual([line.split(": ", 1)[1] for line in lines], [expected for _, expected in cases])
-        for text in ("demo42", "two words", "abc.def", "example.com", "/private", "term_example", "private diagnostic"):
+        for text in ("demo42", "two words", "abc.def", "example.com", "/private", "term_example", "private diagnostic",
+                     "first private", "second private"):
             self.assertNotIn(text, "\n".join(lines))
 
     def test_log_keeps_safe_producer_reasons_and_removes_private_values(self):

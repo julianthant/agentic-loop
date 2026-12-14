@@ -22,3 +22,15 @@ def record_ci_skip(store, current, reason, comment):
             "INSERT OR IGNORE INTO ci_skips VALUES (?, ?, ?, ?, ?, ?)",
             (*current.key, current.head_sha, reason, comment, store._clock()))
         return True
+
+
+def withdraw_ci_skip(store, current):
+    with store._transaction(immediate=True):
+        if (current.state != "ci_green" or not store.match_unleased_round(current)
+                or not ci_skip(store, *current.key, current.head_sha)):
+            return False
+        store._connection.execute("DELETE FROM ci_skips WHERE repository = ? AND issue = ? AND head_sha = ?",
+                                  (*current.key, current.head_sha))
+        store._connection.execute("UPDATE tickets SET state = 'ci_pending', updated_at = ? "
+                                  "WHERE repository = ? AND issue = ?", (store._clock(), *current.key))
+        return True

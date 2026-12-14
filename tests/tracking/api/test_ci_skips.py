@@ -174,6 +174,7 @@ class CISkipHTTPTest(TestCase):
         self.poller.body = "Tier: normal\nKind: ui\nBranch: `task/a`"
         self.assertEqual(self.post()[0], 409)
         self.poller.body = "Tier: normal\nKind: backend\nBranch: `task/a`"
+        self.poller.issue_flights.invalidate(REPO, 7)
         for state in ("coding", "ci_green", "landing"):
             self.round(state)
             self.assertEqual(self.post()[0], 409)

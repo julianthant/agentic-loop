@@ -41,6 +41,7 @@ class TrackingClient:
         self.url = url.rstrip("/")
         self.token = token
         self.opener = opener
+        self._label_writes = {}
 
     def issues(self, repo):
         return self._sample(repo, "issues", list)
@@ -96,7 +97,22 @@ class TrackingClient:
             sample = self._send("GET", name, {"repo": repo, **query})
         if not _fresh(sample, kind):
             raise TrackingError(_refusal(name, repo, sample))
+        if name == "issues" and kind is list:
+            self._apply_label_writes(repo, sample)
         return sample["data"]
+
+    def _apply_label_writes(self, repo, sample):
+        revision = sample.get("last_good_at")
+        previous, writes = self._label_writes.get(repo, (None, {}))
+        if revision is None or previous != revision:
+            self._label_writes[repo] = revision, {}
+            return
+        for row in sample["data"]:
+            if change := writes.get(row["number"]):
+                added, removed = change
+                labels = [label for label in row.get("labels") or [] if label["name"] not in removed]
+                missing = added - {label["name"] for label in labels}
+                row["labels"] = labels + [{"name": name} for name in sorted(missing)]
 
     def issues_by_prefix(self, repo, prefix):
         rows = self._send("GET", "issue-lookup", {"repo": repo, "prefix": prefix}, timeout=LOOKUP_TIMEOUT)
@@ -107,7 +123,10 @@ class TrackingClient:
         return rows
 
     def write_labels(self, repo, number, add, remove):
+        _, writes = self._label_writes.get(repo, (None, {}))
         update_labels(GitHub(), repo, number, add, remove)
+        added, removed = writes.get(number, (set(), set()))
+        writes[number] = (added - remove) | add, (removed - add) | remove
 
     def write_card(self, repo, number, field, value):
         hold = field == "stage" and isinstance(value, str) and value.casefold() == HOLD_STATE.casefold()

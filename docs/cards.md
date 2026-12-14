@@ -9,8 +9,9 @@ The first matching row determines the displayed status.
 | Done | The issue is closed. |
 | Held | The operator applied `held`, or the legacy `later` label is present. |
 | Blocked | An open blocked-by link exists. |
+| Active | CI, review or landing is in flight, even if the previous coder left a wait in Step. |
 | Waiting | The round or card step records a `Waiting on:` reason. |
-| Active | A coder or reviewer lease is live, or CI, review or landing is in flight. |
+| Active | A coder or reviewer lease is live. |
 | Todo | No earlier condition applies. |
 
 A wait carries one label. Fleet uses `wait:operator` for decisions, `wait:host` for hosts and machine names, `wait:ci` for CI, `wait:ticket` for issue references and `wait:evidence` for other evidence such as a recurrence or a traced failure. Leaving Waiting clears the wait label. Fleet mirrors valid `Tier:` and `Kind:` lines into `tier:*` and `kind:*` labels.

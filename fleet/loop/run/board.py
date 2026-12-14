@@ -30,12 +30,14 @@ def status_for(ticket, row, state=None, live=False, hosts=()):
         return "Held", None
     if ticket.open_blockers:
         return "Blocked", None
+    if state and state.state in IN_FLIGHT:
+        return "Active", None
     step = ((row.get("card") or {}).get("step") or {}).get("text")
     for text in (state and state.blocked, step):
         line = (text or "").replace("`", " ").strip()
         if re.match(r"Waiting on:\s*\S", line, re.I):
             return "Waiting", wait_label(line, hosts)
-    if live or state and state.state in IN_FLIGHT:
+    if live:
         return "Active", None
     return "Todo", None
 

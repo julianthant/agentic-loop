@@ -3,6 +3,7 @@ from .authors import record_session_base
 GATE_ROUND = "Gate round: "
 GATE_DONE = "Gate round handed back."
 SLOT_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS operator_auth (digest TEXT NOT NULL)",
     """CREATE TABLE IF NOT EXISTS landing_slot (
         repository TEXT NOT NULL, issue INTEGER NOT NULL, ready_at REAL NOT NULL, held INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (repository, issue))""",
@@ -105,6 +106,16 @@ class LandingRounds:
                                      "resume_rounds = resume_rounds + ? WHERE repository = ? AND issue = ?",
                                      (source, self._clock(), int(current.state == "coding"), *current.key))
             return True
+
+    def set_operator_digest(self, digest):
+        with self._transaction(immediate=True):
+            self._connection.execute("DELETE FROM operator_auth")
+            if digest:
+                self._connection.execute("INSERT INTO operator_auth VALUES (?)", (digest,))
+
+    def operator_digest(self):
+        row = self._connection.execute("SELECT digest FROM operator_auth").fetchone()
+        return row[0] if row else ""
 
     def take_force_slot(self, current):
         with self._transaction(immediate=True):

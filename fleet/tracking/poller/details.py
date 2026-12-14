@@ -1,4 +1,4 @@
-"""Read card fields and issue links only for new or changed REST issues."""
+"""Cache ticket details and refresh linked blockers independently of ticket edits."""
 
 from http.client import HTTPException
 
@@ -66,8 +66,7 @@ def _version(row):
 class IssueDetails:
     def __init__(self, project, transport, quota):
         self._board = project["board"]
-        self._repository = project["repository"].casefold()
-        self._owner = self._repository.split("/")[0]
+        self._owner = project["repository"].split("/")[0].casefold()
         self._transport = transport
         self._quota = quota
         self._ready = {}
@@ -110,22 +109,25 @@ class IssueDetails:
                    details.get("card_revision"))
             cached = self._links.get(number)
             try:
-                relations = (cached[1] if cached is not None and cached[0] == key
-                             and not self._stale(cached[1], rows) else reads.issue_links(row))
+                if cached is None or cached[0] != key:
+                    relations = reads.issue_links(row)
+                else:
+                    relations = cached[1]
+                    summary = row.get("issue_dependencies_summary")
+                    pending = isinstance(summary, dict) and type(summary.get("total_blocked_by")) is int \
+                        and summary["total_blocked_by"] > 0
+                    if (relations["blocked_by"] or pending) and row.get("state") == "open":
+                        relations = relations | {"blocked_by": reads.blockers(row)}
             except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError):
                 error = error or "GitHub issue links incomplete"
+                if cached is not None and cached[1]["blocked_by"]:
+                    links[number] = cached
+                    merged[number] = details | cached[1] | {"blocked_by_stale": True}
                 continue
             links[number] = key, relations
             merged[number] = details | relations
         self._links = links
         return merged, error
-
-    def _stale(self, relations, rows):
-        return any(link["repository"]["nameWithOwner"].casefold() == self._repository
-                   and link["number"] in rows
-                   and rows[link["number"]].get("state") in ("open", "closed")
-                   and rows[link["number"]]["state"].upper() != link["state"]
-                   for link in relations["blocked_by"])
 
     def read(self, row, reads):
         id_ = row["node_id"]

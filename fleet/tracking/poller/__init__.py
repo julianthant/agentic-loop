@@ -320,6 +320,8 @@ class Poller:
                 discussions = Sample(project.reads.repository_comments(start), self._clock())
             except READ_ERRORS as error:
                 discussions = Sample(error=read_error(error))
+            with project.state_lock:
+                project.discussions = discussions
             for source in SOURCES[1:]:
                 project.publish(**{source: self._read(project, source)})
             issues, detail_sample = self._details(project, issues, requested, start)
@@ -328,7 +330,6 @@ class Poller:
             with project.state_lock:
                 if not issues.error:
                     project.issue_observation = object()
-                project.discussions = discussions
                 project.samples.update(issues=issues, issue_details=detail_sample)
                 for number, revision in requested.items():
                     if (project.card_requests.get(number) == revision

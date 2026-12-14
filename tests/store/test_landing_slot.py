@@ -78,17 +78,21 @@ class LandingSlotTest(unittest.TestCase):
         self.assertEqual(self.slot(), [(REPO, 1, True)])
 
     def test_blocks_retries_and_closes_release_the_slot(self):
-        for release in ({"state": "landing_retry"}, {"blocked": "Landing CI ended with cancelled."}, None):
+        releases = ({"state": "landing_retry"}, {"blocked": "Landing CI ended with cancelled."}, None)
+        for index, release in enumerate(releases):
             with self.subTest(release=release):
+                self.path = self.path.with_name(f"release-{index}.db")
                 self.add(1)
                 self.add(2, ready=2.0)
                 self.assertTrue(self.take(1))
                 self.assertFalse(self.take(2))
+                self.update(1, state="landing")
+                self.assertEqual(self.slot(), [(REPO, 1, True), (REPO, 2, False)])
                 if release is None:
                     with open_project(self.path) as store:
                         store.forget_ticket_round(REPO, 1)
                 else:
-                    self.update(1, state="landing", **release)
+                    self.update(1, **release)
                 self.assertTrue(self.take(2))
                 self.assertEqual(self.slot(), [(REPO, 2, True)])
                 with open_project(self.path) as store, store._connection as db:

@@ -112,10 +112,13 @@ class ParkedWaitBackstopTest(RoundCase):
         self.assertEqual([decision.message_id for decision in self.decisions.list_decisions()], [settled.message_id])
 
     def test_a_settled_stale_wait_stays_off_through_two_paused_checks(self):
-        self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
+        reason = "Waiting on: issue:2"
+        self.assertEqual(self.invoke("--blocked", reason)[0], 0)
         self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
         self.loop.paused = True
         self.open_lease(age=0)
+        with open_project(self.project.database) as store, store._connection as connection:
+            connection.execute("UPDATE tickets SET blocked = ? WHERE issue = 1", (reason,))
         self.check()
         self.check()
         [subject] = self.subjects()

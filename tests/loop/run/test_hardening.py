@@ -102,12 +102,15 @@ class TierTest(unittest.TestCase):
 
     def test_an_indented_or_lowercase_tier_line_is_read_and_held_when_unknown(self):
         tiers = {"normal": [], "hard": []}
-        for body in ("Branch: task/a\n  Tier: easy", "Branch: task/a\ntier: easy", "Branch: task/a\n\tTIER: Easy"):
+        for body in ("Branch: task/a\n  Tier: easy", "Branch: task/a\ntier: easy", "Branch: task/a\n\tTIER: Easy",
+                     "Branch: task/a\n\u00a0Tier: easy", "Branch: task/a\n\u2003\u00a0tier: easy"):
             with self.subTest(body):
                 ticket, _ = read_ticket(row(body=body), tiers)
                 self.assertEqual(ticket.tier, "easy")
                 self.assertIn("unknown tier 'easy'", unknown_tier(ticket.tier, tiers))
         self.assertEqual(read_ticket(row(body="  kind: UI\nTier: normal"), tiers)[1].kind, "ui")
+        self.assertEqual(read_ticket(row(body="\u00a0Kind: UI\nTier: normal"), tiers)[1].kind, "ui")
+        self.assertEqual(read_ticket(row(body="T\u0131er: easy\nK\u0131nd: ui"), tiers)[0].tier, "normal")
 
     def test_the_kind_line_names_the_kind_and_a_ui_or_docs_tier_line_infers_it(self):
         tiers = {"normal": [], "ui": []}

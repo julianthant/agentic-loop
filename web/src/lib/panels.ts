@@ -53,20 +53,24 @@ export function redRuns(runs: Run[], info: ProjectInfo | undefined) {
   })
 }
 
+export type IssueRef = { repository: string | null; number: number }
+
+export function refState({ repository, number }: IssueRef, row: Row, rows: Row[], repo: string, otherProjects: Record<string, Row[]>) {
+  const project = (repository ?? repo).toLowerCase()
+  const issue = (project === repo.toLowerCase() ? rows
+    : Object.entries(otherProjects).find(([key]) => key.toLowerCase() === project)?.[1])?.find((r) => r.number === number)
+  const linked = row.blocked_by?.find((r) =>
+    r.number === number && (r.repository?.nameWithOwner ?? repo).toLowerCase() === project)
+  return issue?.state ?? linked?.state.toLowerCase()
+}
+
 export function parkedReason(row: Row, rows: Row[], resources: CustodyResource[], repo: string, otherProjects: Record<string, Row[]>) {
   const round = row.round
   if (!round || !isOpen(row) || isMerged(row) || awaitsOperator(row)) return null
   const resource = resources.find((r) => r.queue.some((entry) => entry.issue === row.number))
   const queued = resource ? `Queued for ${resource.resource}, #${resource.queue.findIndex((entry) => entry.issue === row.number) + 1}` : null
   if (row.leases.length) return queued
-  const waitsOnOpen = round.waits_on?.some(({ repository, number }) => {
-    const project = repository.toLowerCase()
-    const issue = (project === repo.toLowerCase() ? rows
-      : Object.entries(otherProjects).find(([key]) => key.toLowerCase() === project)?.[1])?.find((r) => r.number === number)
-    const linked = row.blocked_by?.find((r) =>
-      r.number === number && (r.repository?.nameWithOwner ?? repo).toLowerCase() === project)
-    return (issue?.state ?? linked?.state.toLowerCase()) === 'open'
-  })
+  const waitsOnOpen = round.waits_on?.some((ref) => refState(ref, row, rows, repo, otherProjects) === 'open')
   const blocked = round.blocked?.trim()
   if (blocked && (round.needs_person || waitsOnOpen)) return blocked
   return queued

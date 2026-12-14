@@ -16,7 +16,7 @@ export type Row = {
   number: number; title: string; state: 'open' | 'closed'; html_url?: string
   milestone: { number: number; title: string } | null
   parent: Ref | null; sub_issues: Ref[]; card: Card; leases: Lease[]; labels?: { name: string }[]
-  type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string; round?: Round | null; parked?: string; batch?: number | null
+  type?: { name: string } | null; blocked_by?: Ref[]; pull_request?: Pull | null; updated_at?: string; round?: Round | null; parked?: string; batch?: number | null; states?: Record<string, string>
 }
 export type Milestone = { number: number; title: string; open_issues: number; closed_issues: number; tickets?: { open: number; closed: number } }
 export type Store = {
@@ -66,7 +66,7 @@ export const awaitsOperator = (row: Row) => {
   const round = row.round
   if (!round) return card || step
   return !!round.asking || (card && round.hold !== 'question') || !!round.needs_person || personWait(round.blocked) ||
-    (round.state === 'coding' && !round.blocked && round.asking == null && step && row.leases.some((lease) => lease.role === 'coder'))
+    (round.state === 'coding' && !round.blocked && step && row.leases.some((lease) => lease.role === 'coder'))
 }
 export const remaining = (rows: Row[]) => rows.filter(isOpen).length
 

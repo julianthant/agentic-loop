@@ -8,7 +8,7 @@ import { remaining } from './lib/model.ts'
 import { chipOf, healthOf } from './lib/health.ts'
 import { build, type Model } from './lib/roadmap.ts'
 import { useFeed } from './lib/use-data.ts'
-import { custodyLines } from './lib/panels.ts'
+import { custodyLines, liveLabel, staleNotes, withSignals } from './lib/panels.ts'
 import { CiPanel, LoopButton, nextRead } from './panels.tsx'
 import { UsageButton } from './usage.tsx'
 
@@ -46,7 +46,7 @@ function useWide() {
 }
 
 export default function App() {
-  const { projects, info, store, leases, live, error, errors, check } = useFeed()
+  const { projects, info, store, leases, live, error, errors, samples, check } = useFeed()
   const [picked, setPicked] = useState<string | null>(null)
   const [now, setNow] = useState(Date.now() / 1000)
   useEffect(() => {
@@ -55,7 +55,10 @@ export default function App() {
   }, [])
   const wide = useWide()
   const repo = picked && projects.includes(picked) ? picked : projects[0]
-  const rows = (repo && store.issues[repo]) || null
+  const loopResult = store.loop?.result
+  const rows = useMemo(() => (repo && store.issues[repo] ? withSignals(store.issues[repo], loopResult, repo) : null), [repo, store.issues, loopResult])
+  const stale = repo ? staleNotes(samples[repo], store.status, repo, now) : []
+  const feedState = liveLabel(live, stale)
   const milestones = (repo && store.milestones[repo]) || null
   const custody = repo ? store.custody[repo] : undefined
   const leased = repo ? leases[repo] : undefined
@@ -86,9 +89,10 @@ export default function App() {
           </nav>
           <div className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <span>{nextRead(repo ? store.status?.next_poll_at?.[repo] : null, now)}</span>
-            <span role="status" className={cn('inline-flex items-center gap-1.5', !live && 'text-you')}>
-              <span aria-hidden className={cn('size-2 rounded-full', live ? 'bg-done' : 'border border-you')} />{live ? 'Live' : 'Reconnecting…'}
+            <span role="status" title={stale.join('\n') || undefined} className={cn('inline-flex items-center gap-1.5', !feedState.healthy && 'text-you')}>
+              <span aria-hidden className={cn('size-2 rounded-full', feedState.healthy ? 'bg-done' : 'border border-you')} />{feedState.label}
             </span>
+            {stale.map((note) => <span key={note} className="font-medium text-you">{note}</span>)}
             {repo && <HealthChip repo={repo} chip={chipOf(healthOf(store.runner[repo], now), errors.runner)} />}
             <LoopButton loop={store.loop} error={errors.loop} now={now} onCheck={() => void check('loop')} />
             <UsageButton accounts={store.accounts} loop={store.loop} now={now} />

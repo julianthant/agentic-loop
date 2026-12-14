@@ -6,7 +6,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from fleet.loop.run.actions import Seat, claim_text
-from fleet.loop.run.inputs import read_ticket
 from fleet.orca.adapter import run_command
 from fleet.orca.worker_environment import write_environment
 from fleet.store import open_project

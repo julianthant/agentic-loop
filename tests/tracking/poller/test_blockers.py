@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from fleet.github.client import GitHub
-from fleet.github.tickets import TicketFailed, create_ticket
+from fleet.github.tickets import TicketFailed, create_ticket, link_blockers
 from fleet.loop.run.inputs import read_ticket
 from fleet.tracking.poller import Poller, Response
 from tests.cli.test_ticket import BODY, TRACKING
@@ -109,6 +109,32 @@ class BlockerSyncTest(unittest.TestCase):
         details = sample["issue_details"]
         self.assertIsNone(details["error"])
         return read_ticket(sample["issues"]["data"][41] | details["data"][41])[0].open_blockers
+
+    def test_body_reference_linked_on_an_existing_ticket_is_reconciled(self):
+        self.gh = BlockerGh()
+        self.gh.resumed = {"id": "I41", "number": 41, "state": "OPEN", "body": BODY,
+                           "blockedBy": {"nodes": []}}
+        self.assertTrue(link_blockers(GitHub(), "sample/first", 41, [("sample/first", 3)]))
+        self.assertEqual(len(self.gh.comments), 1)
+        self.assertEqual(self.blockers(), ())
+        self.assertEqual(self.gh.links, [])
+
+    def test_unrelated_wait_link_is_not_claimed(self):
+        self.gh = BlockerGh()
+        self.gh.resumed = {"id": "I41", "number": 41, "state": "OPEN", "body": self.gh.body,
+                           "blockedBy": {"nodes": []}}
+        self.assertTrue(link_blockers(GitHub(), "sample/first", 41, [("sample/first", 3)]))
+        self.assertEqual(self.gh.comments, [])
+        self.assertEqual(len(self.gh.links), 1)
+
+    def test_unchanged_rest_row_retries_after_the_live_body_catches_up(self):
+        edited = self.gh.body
+        self.gh.body = BODY
+        self.assertEqual(self.blockers(), (3,))
+        self.gh.body = edited
+        self.clock.now += 3
+        self.assertEqual(self.blockers(), ())
+        self.assertEqual(self.gh.names().count("RemoveBlockedBy"), 1)
 
     def test_body_removal_clears_the_gate_on_the_next_poll(self):
         self.assertEqual(self.blockers(), ())

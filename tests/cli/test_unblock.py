@@ -66,3 +66,13 @@ class UnblockTest(unittest.TestCase):
         self.assertEqual(self.gh.names().count("RemoveBlockedBy"), 1)
         self.assertEqual(len(self.gh.comments), 2)
         self.assertIn("removed", self.gh.comments[-1]["body"])
+
+    def test_a_foreign_copy_cannot_complete_the_pending_removal(self):
+        self.gh.comment_failure = "before"
+        self.assertEqual(self.invoke(3)[0], 1)
+        body = self.gh.calls[-1][1]["body"]
+        self.gh.comments.append({"body": body, "author": {"id": "foreign"}})
+        self.assertEqual(self.invoke(3)[0], 0)
+        self.assertEqual([c["author"]["id"] for c in self.gh.comments if c["body"] == body],
+                         ["foreign", "writer"])
+        self.assertEqual(self.gh.names().count("RemoveBlockedBy"), 1)

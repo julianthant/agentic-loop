@@ -12,6 +12,7 @@ from fleet.config.project import load_project
 from fleet.github.blockers import unblock
 from fleet.github.client import GitHub, GitHubError
 from fleet.github.tickets import TicketFailed, TicketRefused, create_ticket, owned_pathspecs, parse
+from fleet.loop.run.inputs import configured_tier
 
 
 def add_parser(verbs):
@@ -62,7 +63,7 @@ def run(args):
 
 def check_tier_and_kind(lines, tiers):
     tier, kind = (lines[label].strip("`").strip() for label in ("Tier", "Kind"))
-    if tier.casefold() not in tiers:
+    if configured_tier(tier, tiers) not in tiers:
         raise TicketRefused(f"'Tier:' {tier!r} is not a configured tier ({', '.join(sorted(tiers))})")
     if kind.casefold() not in ("backend", "ui"):
         raise TicketRefused(f"'Kind:' {kind!r} is not backend or ui")

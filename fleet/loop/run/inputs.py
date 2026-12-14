@@ -173,8 +173,12 @@ def _label(body, name):
     return values[0].strip("`").strip() if values else None
 
 
+def configured_tier(line, tiers):
+    return line if line in tiers else line.casefold()
+
+
 def _tier_and_kind(body, tiers):
-    return (_label(body, "Tier") or "normal").casefold(), ticket_kind(body)
+    return configured_tier(_label(body, "Tier") or "normal", tiers), ticket_kind(body)
 
 
 def ticket_kind(body):

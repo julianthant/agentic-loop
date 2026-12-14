@@ -22,6 +22,16 @@ def terminal_listing(orca, worktree=None):
         return None
 
 
+def scoped_absent(listing, worker, execution):
+    if not (worker.get("worktree") and worker.get("pane") and execution):
+        return False
+    return listing_absent(listing, worker["terminal"], worker["pane"], execution, None, pane_identity=True)
+
+
+def launch_gone(orca, worker):
+    return scoped_absent(terminal_listing(orca, worker.get("worktree")), worker, worker.get("execution_host"))
+
+
 def worker_verdict(orca, worker, *, local_host=None):
     dispatch, host, terminal, pane = (worker.get(key) for key in ("dispatch", "host", "terminal", "pane"))
     if not (dispatch and host and terminal):
@@ -29,16 +39,20 @@ def worker_verdict(orca, worker, *, local_host=None):
     try:
         shown = orca.show_terminal(terminal, timeout=10)
     except OrcaError as error:
-        if error.code not in TERMINAL_GONE:
-            return Verdict.UNKNOWN
+        stale = error.code in TERMINAL_GONE
     else:
         shown = shown.get("terminal") if isinstance(shown, dict) else None
-        return Verdict.LIVE if isinstance(shown, dict) and shown.get("connected") is True else Verdict.UNKNOWN
+        if isinstance(shown, dict) and shown.get("connected") is True:
+            return Verdict.LIVE
+        stale = False
     listing = terminal_listing(orca, worker.get("worktree"))
-    if not isinstance(listing, dict) or not isinstance(listing.get("terminals"), list) or not listing["terminals"]:
-        return Verdict.UNKNOWN
     execution = worker.get("execution_host") or (local_host and local_execution_host(host, local_host))
-    if listing_absent(listing, terminal, pane, execution, dispatch, require_identity=True, pane_identity=True):
+    if scoped_absent(listing, worker, execution):
+        return Verdict.GONE
+    if not stale or not isinstance(listing, dict) or not isinstance(listing.get("terminals"), list):
+        return Verdict.UNKNOWN
+    if listing["terminals"] and listing_absent(listing, terminal, pane, execution, dispatch,
+                                               require_identity=True, pane_identity=True):
         return Verdict.GONE
     return Verdict.UNKNOWN
 

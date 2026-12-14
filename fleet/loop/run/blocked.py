@@ -5,7 +5,7 @@ from time import time
 from fleet.config.machine import load_machine, orca_target
 from fleet.config.project import ConfigError
 from fleet.loop.run.ownership import cleanup_admission, guarded_close, observe
-from fleet.loop.run.terminal_proof import Verdict, worker_verdict
+from fleet.loop.run.terminal_proof import Verdict, launch_gone, worker_verdict
 from fleet.orca import Orca, OrcaError
 from fleet.orca.launch import launched
 from fleet.store import StoreError, seats
@@ -74,7 +74,7 @@ def resolve_close(orca, accounts, worker):
         return False
     try:
         if launched(dispatch):
-            if worker_verdict(orca, worker) is not Verdict.GONE:
+            if not launch_gone(orca, worker):
                 return False
         elif observe(orca, worker) != "exited":
             return False

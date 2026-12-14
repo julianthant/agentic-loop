@@ -12,6 +12,8 @@ from fleet.cli.track import _text, call
 from fleet.github.client import GitHub
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock
+from fleet.loop.run.board import status_for
+from fleet.loop.run.inputs import read_ticket
 from fleet.loop.run.release import release
 from fleet.store import LeaseSession, open_project, seats
 from fleet.store.events import by_hand
@@ -98,10 +100,14 @@ class Release:
             if "review_restored" in store.release_receipt(self.operation["id"])["done"]:
                 store.finish_release(self.operation["id"])
                 return
-        values = {"step": self.operation["reason"], "stage": QUEUED_STATE, "agent": None, "status": "Todo"}
+        values = {"step": self.operation["reason"], "stage": QUEUED_STATE, "agent": None}
         for field in CARD_STEPS:
             if field in self.operation["done"]:
                 continue
+            if field == "status":
+                row = decision_issue(self.c.tracking, self.repo, self.number)
+                ticket, _ = read_ticket(row)
+                values[field], _ = status_for(ticket, values["step"])
             if write_card(self.c.tracking, self.repo, self.number, field, values[field], self.operation["id"]):
                 break
             self._done(field)

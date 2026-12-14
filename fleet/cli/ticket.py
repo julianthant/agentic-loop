@@ -77,11 +77,16 @@ def check_tier_and_kind(text, tiers):
 
 
 def project(name):
+    entry = tracked_project(name)
+    return entry["repository"], entry["board"]
+
+
+def tracked_project(name):
     projects = [entry for entry in tracking("projects")
                 if name.casefold() in (entry["repository"].casefold(), entry["repository"].split("/")[1].casefold())]
     if len(projects) != 1:
         raise TicketRefused(f"project {name!r} is not tracked")
-    return projects[0]["repository"], projects[0]["board"]
+    return projects[0]
 
 
 def milestones(repo):

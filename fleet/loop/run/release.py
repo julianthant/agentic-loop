@@ -21,7 +21,7 @@ def requeue_card(tracking, repo, number, row, state=None, *, releasing=False):
     if card is None:
         return []
     written = []
-    status, _ = status_for(read_ticket(row)[0], row, state)
+    status, _ = status_for(read_ticket(row)[0], (card.get("step") or {}).get("text"), state)
     fields = [("stage", None), ("agent", None)]
     if not releasing or status != "Held":
         fields.append(("status", status))

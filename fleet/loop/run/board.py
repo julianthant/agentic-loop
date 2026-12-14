@@ -9,6 +9,10 @@ from fleet.store.tickets import PUBLISHING
 IN_FLIGHT = frozenset({*PUBLISHING, "push", "landing", "landing_check"})
 
 
+def host_names(machine, project_hosts):
+    return {*project_hosts, *machine.get("hosts", {}), machine["accounts"].get("local_host", "local")}
+
+
 def wait_label(line, hosts):
     if PERSON_STEP.match(line):
         return "wait:operator"
@@ -23,7 +27,7 @@ def wait_label(line, hosts):
     return "wait:evidence"
 
 
-def status_for(ticket, row, state=None, live=False, hosts=()):
+def status_for(ticket, step, state=None, live=False, hosts=()):
     if not ticket.open:
         return "Done", None
     if not HOLD_LABELS.isdisjoint(ticket.labels):
@@ -32,7 +36,6 @@ def status_for(ticket, row, state=None, live=False, hosts=()):
         return "Blocked", None
     if state and state.state in IN_FLIGHT:
         return "Active", None
-    step = ((row.get("card") or {}).get("step") or {}).get("text")
     for text in (state and state.blocked, step):
         line = (text or "").replace("`", " ").strip()
         if re.match(r"Waiting on:\s*\S", line, re.I):
@@ -43,7 +46,8 @@ def status_for(ticket, row, state=None, live=False, hosts=()):
 
 
 def changes(ticket, row, state, live, hosts, tiers, *, migrate=False):
-    status, wait = status_for(ticket, row, state, live, hosts)
+    step = ((row.get("card") or {}).get("step") or {}).get("text")
+    status, wait = status_for(ticket, step, state, live, hosts)
     labels = ticket.labels
     wanted = {wait} if wait else set()
     managed = {name for name in labels if name.startswith("wait:")}
@@ -71,7 +75,7 @@ def apply_changes(tracking, repo, issue, status, add, remove):
 def reconcile(loop, project, rows, tickets, states, leases, delegated):
     live = {lease.issue for lease in leases if lease.role in ("coder", "reviewer") and not lease.exited}
     repo = project.repository
-    hosts = set(project.hosts) | set(loop.machine.get("hosts", {}))
+    hosts = host_names(loop.machine, project.hosts)
     for row in rows:
         issue = row["number"]
         if row.get("card") is None:

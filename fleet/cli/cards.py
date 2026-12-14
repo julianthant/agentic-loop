@@ -2,9 +2,9 @@ import os
 import sys
 from types import SimpleNamespace
 
-from fleet.cli.ticket import project
+from fleet.cli.ticket import tracked_project
 from fleet.config.machine import load_machine
-from fleet.loop.run.board import apply_changes, changes
+from fleet.loop.run.board import apply_changes, changes, host_names
 from fleet.loop.run.inputs import TrackingClient, TrackingError, read_ticket
 
 
@@ -17,9 +17,10 @@ def add_parser(verbs):
 
 def run(args):
     try:
-        repo, _ = project(args.project)
+        entry = tracked_project(args.project)
+        repo = entry["repository"]
         machine = load_machine()
-        hosts = {*machine.get("hosts", {}), machine["accounts"].get("local_host", "local")}
+        hosts = host_names(machine, entry.get("hosts", ()))
         tracking = TrackingClient(os.environ.get("FLEET_API_URL", "http://127.0.0.1:8790"),
                                   os.environ.get("FLEET_API_TOKEN"))
         rows = tracking.issues(repo)

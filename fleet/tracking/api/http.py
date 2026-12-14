@@ -20,6 +20,7 @@ from fleet.tracking.poller.quota import BudgetReached, PollUnavailable
 from .checks import check_result
 from .ci_errors import (ARTIFACT_BUDGET_SECONDS, ARTIFACTS_BUDGET_SECONDS, artifact_name, ci_errors, commit_sha,
                         cursor)
+from .ci_skips import write_ci_skip
 from .custody import read_custody, write_custody
 from .events import Observer
 from .holds import card_arguments, write_field
@@ -204,11 +205,14 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                 if not repo or params:
                     raise APIError(400, "Expected repo")
                 return self.send_json(write_runner(tracking, repo, self.body(BODY_LIMIT)))
-            if route not in {"cards", "leases", "test-slots", "custody"}:
+            if route not in {"cards", "leases", "test-slots", "custody", "ci-skips"}:
                 raise APIError(404, "Unknown route")
             if not repo:
                 raise APIError(400, "Expected repo")
             tracking.project(repo)
+            if route == "ci-skips":
+                self.authorize_operator()
+                return self.send_json(write_ci_skip(tracking, repo, issue_number(raw_number), self.body()))
             if route == "custody" and raw_number is None:
                 self.authorize_operator()
                 number = None

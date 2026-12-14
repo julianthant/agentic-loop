@@ -3,21 +3,23 @@ from concurrent.futures import Future
 from copy import deepcopy
 from dataclasses import replace
 from http.client import HTTPException
+from queue import Empty, SimpleQueue
 from threading import TIMEOUT_MAX, Lock, Thread
 from time import time
 
-from .deadline import UNBOUNDED, DeadlineReached
+from .deadline import UNBOUNDED, Deadline, DeadlineReached
 from .details import CARD_FIELD
 from .lookup import issue_summary
 from .project import CARD_SCAN_INTERVAL, SOURCES, STALE_AFTER, ProjectPoll, Sample
 from .quota import BudgetReached, PollUnavailable, Quota
 from .rest import reusable_runs
-from .transport import GitHubTransport, Response
+from .transport import ISSUE_DEADLINE, GitHubTransport, Response
 
 __all__ = ["GitHubTransport", "Poller", "Response"]
 
 INTERVAL = 3
 SLOW_INTERVAL = 12
+ISSUE_READ_SECONDS = 4
 READ_ERRORS = (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError)
 
 
@@ -27,6 +29,45 @@ def read_error(error):
     if isinstance(error, (PollUnavailable, TimeoutError)):
         return str(error) or type(error).__name__
     return type(error).__name__
+
+
+class IssueReadTimeout(PollUnavailable):
+    pass
+
+
+def issue_deadline():
+    return Deadline(ISSUE_READ_SECONDS)
+
+
+def _timeout(key):
+    source = "comments" if key[2:3] == ("comments",) else "issue details and links"
+    if key[2:3] == (True,):
+        source += " or comments"
+    return IssueReadTimeout(f"issue read timed out waiting for {source} (#{key[1]})")
+
+
+def _fetch_before(fetch, deadline, key):
+    if deadline.expired:
+        raise _timeout(key)
+    results = SimpleQueue()
+
+    def run():
+        ISSUE_DEADLINE.set(deadline)
+        try:
+            results.put((fetch(), None))
+        except BaseException as error:
+            results.put((None, error))
+
+    Thread(target=run, daemon=True).start()
+    try:
+        data, error = results.get(timeout=max(0, deadline.left()))
+    except Empty:
+        raise _timeout(key) from None
+    if deadline.expired:
+        raise _timeout(key)
+    if error is not None:
+        raise error
+    return data
 
 
 class IssueFlights:
@@ -43,9 +84,10 @@ class IssueFlights:
                     if key[:2] == (repo, number):
                         del reads[key]
 
-    def read(self, key, fetch, *, fresh, bounded=False):
+    def read(self, key, fetch, *, fresh, bounded=False, deadline=None):
+        deadline = deadline or issue_deadline()
         if fresh:
-            return Sample(fetch(), self.clock()).snapshot(self.clock())
+            return Sample(_fetch_before(fetch, deadline, key), self.clock()).snapshot(self.clock())
         with self.lock:
             started = self.clock()
             if bounded and key in self.recent:
@@ -59,9 +101,14 @@ class IssueFlights:
                 flight = Future()
                 self.pending[key] = started, flight
         if not owner:
-            return flight.result().snapshot(self.clock())
+            try:
+                return flight.result(timeout=max(0, deadline.left())).snapshot(self.clock())
+            except TimeoutError:
+                if flight.done():
+                    return flight.result().snapshot(self.clock())
+                raise _timeout(key) from None
         try:
-            sample = Sample(fetch(), started if bounded else self.clock())
+            sample = Sample(_fetch_before(fetch, deadline, key), started if bounded else self.clock())
         except BaseException as error:
             flight.set_exception(error)
             raise
@@ -275,6 +322,8 @@ class Poller:
                 discussions = Sample(project.reads.repository_comments(start), self._clock())
             except READ_ERRORS as error:
                 discussions = Sample(error=read_error(error))
+            with project.state_lock:
+                project.discussions = discussions
             for source in SOURCES[1:]:
                 project.publish(**{source: self._read(project, source)})
             issues, detail_sample = self._details(project, issues, requested, start)
@@ -283,7 +332,6 @@ class Poller:
             with project.state_lock:
                 if not issues.error:
                     project.issue_observation = object()
-                project.discussions = discussions
                 project.samples.update(issues=issues, issue_details=detail_sample)
                 for number, revision in requested.items():
                     if (project.card_requests.get(number) == revision

@@ -212,7 +212,7 @@ decision, also while a reviewer lease exists, and keeps the reviewer's custody.
 After PUSH, the loop verifies the reviewed remote head. It takes the project's only landing slot in one transaction before merging the current base in the ticket worktree.
 The holder keeps the slot until GitHub confirms the PR merge. Other tickets wait in `push` without an idle flag and take the slot in the order they became ready.
 Red CI, conflicts, gates, a moved head, holds, other blocks and round closure release the slot. Existing `landing` rounds without a slot finish as before.
-If the base moves, the holder returns to `push` with the slot. A clean merge carries the verdict.
+If the base moves, the holder returns to `push` with the slot. A clean merge carries the verdict. In this repository, Git’s union driver keeps parallel additions to `CHANGELOG.md`, though entries can interleave.
 
 A conflict starts one coder with the pinned base, conflicting paths and saved progress. The coder fixes the conflict, pushes and runs `fleet done`. The loop compares both ranges and the resulting tree. Changes outside `landing_allow_paths` require task CI and fresh review.
 
@@ -386,9 +386,9 @@ Each issue POST charges the UTC day at the time of the write. A create with an
 uncertain reply keeps its charge for that day and is checked for an existing Bug
 before retrying.
 
-A run rejected at admission writes no Bug or comment. Fleet wakes the
-orchestrator through the same terminal lookup used for red staging CI and
-includes the reason, run ID and SHA. Wake retries replay the same Orca request.
+A run rejected at admission writes no Bug or comment. Fleet wakes the registered orchestrator terminal (the one `/api/loop` reports as `orchestrator_status: registered`) with the reason, run ID and SHA. Wake retries replay the same Orca request. With no orchestrator registered the runner wake job fails with `RunnerWakeError`, the trip stays pending, and the failure shows in `/api/loop` and the loop log.
+
+When the newest `[full_suite].not_run_escalation` runs (default 2) are all `not run`, Fleet sends the registered orchestrator one red-run alert and publishes one `full suite not run` item on the Needs a decision list (`/api/decisions`) with the first and latest SHAs, the reason, both log paths and the latest log's last lines. Another `not run` with the same reason adds nothing; a different reason sends a new alert and replaces the item. A pass or fail removes the item and restarts the count. Fleet reads each recorded verdict once, in order, and keeps the count and reason across run pruning, so a wake retry never skips a verdict. The item stays on the list without being forwarded as mail.
 `/api/runner?repo=…&state=1` exposes the latest trip as `breaker: {reason}`. A
 healthy run clears the breaker. A daily-cap trip also clears at UTC midnight.
 

@@ -3,22 +3,24 @@ from concurrent.futures import Future
 from copy import deepcopy
 from dataclasses import replace
 from http.client import HTTPException
+from queue import Empty, SimpleQueue
 from threading import TIMEOUT_MAX, Lock, Thread
 from time import time
 
-from .deadline import UNBOUNDED, DeadlineReached
+from .deadline import UNBOUNDED, Deadline, DeadlineReached
 from .details import CARD_FIELD
 from .lookup import issue_summary
 from .project import CARD_SCAN_INTERVAL, SOURCES, STALE_AFTER, ProjectPoll, Sample, with_oldest
 from .quota import BudgetReached, PollUnavailable, Quota
 from .rest import reusable_runs
-from .snapshot import NAME as SNAPSHOT_NAME, SAVE_EVERY, SnapshotError, dump, log_line, read, write
-from .transport import GitHubTransport, Response
+from .snapshot import NAME as SNAPSHOT_NAME, load, log_line, save
+from .transport import ISSUE_DEADLINE, GitHubTransport, Response
 
 __all__ = ["SNAPSHOT_NAME", "GitHubTransport", "Poller", "Response", "with_oldest"]
 
 INTERVAL = 3
 SLOW_INTERVAL = 12
+ISSUE_READ_SECONDS = 4
 READ_ERRORS = (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError)
 
 
@@ -28,6 +30,45 @@ def read_error(error):
     if isinstance(error, (PollUnavailable, TimeoutError)):
         return str(error) or type(error).__name__
     return type(error).__name__
+
+
+class IssueReadTimeout(PollUnavailable):
+    pass
+
+
+def issue_deadline():
+    return Deadline(ISSUE_READ_SECONDS)
+
+
+def _timeout(key):
+    source = "comments" if key[2:3] == ("comments",) else "issue details and links"
+    if key[2:3] == (True,):
+        source += " or comments"
+    return IssueReadTimeout(f"issue read timed out waiting for {source} (#{key[1]})")
+
+
+def _fetch_before(fetch, deadline, key):
+    if deadline.expired:
+        raise _timeout(key)
+    results = SimpleQueue()
+
+    def run():
+        ISSUE_DEADLINE.set(deadline)
+        try:
+            results.put((fetch(), None))
+        except BaseException as error:
+            results.put((None, error))
+
+    Thread(target=run, daemon=True).start()
+    try:
+        data, error = results.get(timeout=max(0, deadline.left()))
+    except Empty:
+        raise _timeout(key) from None
+    if deadline.expired:
+        raise _timeout(key)
+    if error is not None:
+        raise error
+    return data
 
 
 class IssueFlights:
@@ -44,9 +85,10 @@ class IssueFlights:
                     if key[:2] == (repo, number):
                         del reads[key]
 
-    def read(self, key, fetch, *, fresh, bounded=False):
+    def read(self, key, fetch, *, fresh, bounded=False, deadline=None):
+        deadline = deadline or issue_deadline()
         if fresh:
-            return Sample(fetch(), self.clock()).snapshot(self.clock())
+            return Sample(_fetch_before(fetch, deadline, key), self.clock()).snapshot(self.clock())
         with self.lock:
             started = self.clock()
             if bounded and key in self.recent:
@@ -60,9 +102,14 @@ class IssueFlights:
                 flight = Future()
                 self.pending[key] = started, flight
         if not owner:
-            return flight.result().snapshot(self.clock())
+            try:
+                return flight.result(timeout=max(0, deadline.left())).snapshot(self.clock())
+            except TimeoutError:
+                if flight.done():
+                    return flight.result().snapshot(self.clock())
+                raise _timeout(key) from None
         try:
-            sample = Sample(fetch(), started if bounded else self.clock())
+            sample = Sample(_fetch_before(fetch, deadline, key), started if bounded else self.clock())
         except BaseException as error:
             flight.set_exception(error)
             raise
@@ -96,29 +143,7 @@ class Poller:
     def keep_snapshots(self, paths, *, log=log_line):
         self._log = log
         for repository, path in paths.items():
-            project = self._projects[repository]
-            project.snapshot_path = path
-            try:
-                answers = read(path, repository)
-            except SnapshotError as error:
-                log(f"fleet serve: tracking snapshot {path} unusable ({error}); cold start for {repository}")
-                continue
-            project.answers = {name: Sample(data, at) for name, (data, at) in answers.items()}
-
-    def _save(self, project, repository, *answers):
-        now = self._clock()
-        if (project.snapshot_path is None or any(sample.error or sample.last_good_at is None for sample in answers)
-                or project.saved_at is not None and now - project.saved_at < SAVE_EVERY):
-            return
-        try:
-            write(project.snapshot_path, dump(repository, *answers))
-        except (OSError, ValueError, TypeError) as error:
-            message = f"fleet serve: could not save tracking snapshot {project.snapshot_path}: {error}"
-            if message != project.save_error:
-                self._log(message)
-            project.save_error = message
-            return
-        project.saved_at, project.save_error = now, None
+            load(self._projects[repository], repository, path, log)
 
     def snapshot(self, repository):
         return self._projects[repository].snapshot(self._clock())
@@ -302,6 +327,9 @@ class Poller:
                 discussions = Sample(project.reads.repository_comments(start), self._clock())
             except READ_ERRORS as error:
                 discussions = Sample(error=read_error(error))
+            with project.state_lock:
+                project.discussions = discussions
+                project.retire(comments=discussions)
             for source in SOURCES[1:]:
                 project.publish(**{source: self._read(project, source)})
             issues, detail_sample = self._details(project, issues, requested, start)
@@ -310,9 +338,8 @@ class Poller:
             with project.state_lock:
                 if not issues.error:
                     project.issue_observation = object()
-                project.discussions = discussions
                 project.samples.update(issues=issues, issue_details=detail_sample)
-                project.retire(issues=issues, issue_details=detail_sample, comments=discussions)
+                project.retire(issues=issues, issue_details=detail_sample)
                 for number, revision in requested.items():
                     if (project.card_requests.get(number) == revision
                             and (number not in issues.data
@@ -322,7 +349,7 @@ class Poller:
             slow = any(budget["available"] < budget["floor"] or budget["retry_at"] is not None
                        for budget in budgets.values())
             project.schedule(start + (SLOW_INTERVAL if slow else INTERVAL))
-            self._save(project, repository, issues, detail_sample, discussions)
+            save(project, repository, (issues, detail_sample, discussions), self._clock(), self._log)
         except Exception as error:
             project.publish(**{name: replace(sample, error=type(error).__name__)
                                for name, sample in project.samples.items()})

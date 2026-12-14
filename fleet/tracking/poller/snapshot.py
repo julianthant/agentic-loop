@@ -5,6 +5,8 @@ from math import isfinite
 from numbers import Real
 from tempfile import NamedTemporaryFile
 
+from .project import Sample
+
 NAME = "tracking-snapshot.json"
 VERSION = 2
 SAVE_EVERY = 30
@@ -178,6 +180,31 @@ def write(path, snapshot):
     except BaseException:
         os.unlink(temporary)
         raise
+
+
+def load(project, repository, path, log):
+    project.snapshot_path = path
+    try:
+        answers = read(path, repository)
+    except SnapshotError as error:
+        log(f"fleet serve: tracking snapshot {path} unusable ({error}); cold start for {repository}")
+        return
+    project.answers = {name: Sample(data, at) for name, (data, at) in answers.items()}
+
+
+def save(project, repository, answers, now, log):
+    if (project.snapshot_path is None or any(sample.error or sample.last_good_at is None for sample in answers)
+            or project.saved_at is not None and now - project.saved_at < SAVE_EVERY):
+        return
+    try:
+        write(project.snapshot_path, dump(repository, *answers))
+    except (OSError, ValueError, TypeError) as error:
+        message = f"fleet serve: could not save tracking snapshot {project.snapshot_path}: {error}"
+        if message != project.save_error:
+            log(message)
+        project.save_error = message
+        return
+    project.saved_at, project.save_error = now, None
 
 
 def log_line(line):

@@ -76,9 +76,12 @@ class ProjectPoll:
         cached = self.answers.get(name) if sample.last_good_at is None else None
         return (sample, {}) if cached is None else (cached, {"restored": True})
 
-    def _answered(self, name, sample, now, view=Sample.snapshot):
+    def _answered(self, name, sample, now, view=Sample.snapshot, number=None):
         used, mark = self.answer(name, sample)
-        return view(replace(used, error=sample.error), now) | mark
+        rows = used.data
+        if number is not None and rows is not None:
+            rows = {number: rows[number]} if number in rows else {}
+        return view(replace(used, data=rows, error=sample.error), now) | mark
 
     def retire(self, **samples):
         for name, sample in samples.items():
@@ -95,7 +98,12 @@ class ProjectPoll:
             observation = self.issue_observation
             pending = self.card_requests.get(number, 0)
             discussions = self.discussions
-        sources = {name: self._answered(name, sample, now) for name, sample in samples.items()}
+        if number is None:
+            sources = {name: self._answered(name, sample, now) for name, sample in samples.items()}
+        else:
+            sources = {"pulls": self._answered("pulls", samples["pulls"], now)}
+            for name in ("issues", "issue_details"):
+                sources[name] = self._answered(name, samples[name], now, number=number)
         discussions, mark = self.answer("comments", discussions)
         if sources["issues"]["data"] is not None:
             for other in (sources["issue_details"], discussions.status(now) | mark):

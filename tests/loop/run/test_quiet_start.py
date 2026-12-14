@@ -8,6 +8,7 @@ from fleet.store import LeaseSession, custody, open_project
 from fleet.store.accounts import AccountKey, UsageReading
 from tests.orca.support import Runner, ok, target
 from tests.orca.test_worker_start import DISCOVERY_SCREEN, READY, STOPPED, unobserved_start
+from tests.config import write_workflows
 
 from .support import REPO, ROUTE, LoopCase, row
 from .test_coder_split import BALANCED, CLAUDE
@@ -17,6 +18,7 @@ from .test_review_rounds import ReviewCase
 
 def grant(case, project, issue=2, *, quiet=True):
     example = Path(__file__).resolve().parents[3] / "docs" / "config" / "fleet.toml"
+    write_workflows(project.root, "release.yml")
     (project.root / "fleet.toml").write_text(
         example.read_text() + '\n[hosts.mac]\ncheckout = "/checkouts/mac"\n'
         f'\n[custody.window]\nhost = "mac"\nquiet_start = {str(quiet).lower()}\n')

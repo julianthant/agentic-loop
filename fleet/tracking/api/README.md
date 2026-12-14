@@ -73,6 +73,12 @@ read can retrieve an issue outside the list. A linked open pull request takes pr
 when several are linked. Each issue carries GitHub's `type` object (`{"name": "Task"}`), or `null`
 for an untyped issue; the loop starts only Task and Bug issues. Timestamps use Unix seconds.
 
+Numbered issue requests have four seconds for handler admission and live reads together.
+HTTP 504 names the wait in the response reason and JSON error. A stalled shared fetch releases
+all callers and the next request can start a replacement. A late result cannot populate the
+shared cache. The repository comments feed becomes visible as soon as it completes, even
+while other sources are still polling. Fresh reads still revalidate comments independently.
+
 Issue lookup includes issues beyond the recent list. A numbered miss reads the issue
 directly. Title and prefix lookups share a cache populated from the repository's
 issue pages. Lookup entries are reused for up to 30 seconds. Missing numbers and

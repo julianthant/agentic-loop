@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from fleet.config.machine import DEFAULT_TIERS
-from fleet.github.tickets import branch_name
+from fleet.github.tickets import branch_name, tier_kind_lines
 from fleet.loop.decide import HOLD_STATE, Ticket, release_reason
 from fleet.loop.issue import decision_issue
 
@@ -168,21 +168,17 @@ def _branch(body):
     return branch_name(_line(body, "Branch"))
 
 
-LEGACY_TIERS = {"hard": "hard", "not multi-step": "normal", "easy": "normal", "simple": "normal",
-                "backend": "normal", "ui": "normal", "docs": "normal"}
-
-
 def _tier_and_kind(body, tiers):
-    line = (_line(body, "Tier") or "normal").casefold()
-    parts = [part.strip() for part in line.split(",")]
-    names = [name for part in reversed(parts) for name in (part, LEGACY_TIERS.get(part))]
-    tier = next((name for name in names if name in tiers), line)
-    return tier, ticket_kind(body)
+    found, unread = tier_kind_lines(body)
+    unread += [f"{label}: {values[1]}" for label, values in found.items() if len(values) > 1]
+    unread += [f"Kind: {kind}" for kind in found["Kind"] if kind not in ("backend", "ui")]
+    return (unread or found["Tier"] or ["normal"])[0], ticket_kind(body)
 
 
 def ticket_kind(body):
-    area = re.match(r"ui|docs", (_line(body, "Tier") or "").casefold())
-    return (_line(body, "Kind") or (area.group() if area else "backend")).casefold()
+    found, _ = tier_kind_lines(body)
+    area = re.match(r"ui|docs", (found["Tier"] or [""])[0].casefold())
+    return (found["Kind"] or [area.group() if area else "backend"])[0]
 
 
 def unknown_tier(tier, tiers):

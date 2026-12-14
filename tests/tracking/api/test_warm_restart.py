@@ -43,6 +43,35 @@ class UpdatedGitHub(FakeGitHub):
         return super().rest(path, etag, deadline)
 
 
+class ChangingGitHub(FakeGitHub):
+    def __init__(self, test):
+        super().__init__()
+        self.test = test
+        self.body = "Open issue"
+        self.deltas = []
+        self.advance = 0
+        self.comments_fail = False
+
+    def row(self):
+        return {"number": 7, "node_id": "issue", "body": self.body, "updated_at": self.body}
+
+    def rest(self, path, etag, deadline=None):
+        if "/issues?" in path:
+            self.rest_calls.append((path, etag))
+            if "since=" not in path:
+                return Response(200, {}, [self.row()])
+            rows = self.deltas.pop(0) if self.deltas else []
+            return Response(500, {}, {}) if rows is None else Response(200, {}, rows)
+        if "/issues/comments?" in path and self.comments_fail:
+            self.rest_calls.append((path, etag))
+            return Response(500, {}, {})
+        return super().rest(path, None, deadline)
+
+    def graphql(self, query, variables):
+        self.test.now += self.advance
+        return super().graphql(query, variables)
+
+
 class WarmRestartTest(TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(TemporaryDirectory()))
@@ -133,6 +162,9 @@ class WarmRestartTest(TestCase):
             "version": json.dumps(saved | {"version": saved["version"] + 1}),
             "repository": json.dumps(saved | {"repository": "team/other"}),
             "partial": json.dumps(saved | {"samples": {"issues": {"data": 7}}}),
+            "dictionary key": json.dumps(saved | {"samples": saved["samples"] | {"issues": saved["samples"]["issues"]
+                                                                                 | {"data": {"__pairs__": [[{"a": 1}, {}]]}}}}),
+            "cursor without since": json.dumps(saved | {"feeds": saved["feeds"] | {"comments": {"full_at": 1}}}),
         }
         for name, text in cases.items():
             with self.subTest(name=name):
@@ -205,3 +237,59 @@ class WarmRestartTest(TestCase):
         self.assertEqual(results[0][0], None)
         self.assertIn("no fresh issues", results[1][0])
         github.released.set()
+
+    def test_restored_comments_older_than_the_issue_keep_the_issue_read_stale(self):
+        github = ChangingGitHub(self)
+        poller, _ = self.start(github)
+        poller.poll(REPO)
+        self.now, github.comments_fail = 200, True
+        poller.poll(REPO)
+        self.now = 205
+        github = FakeGitHub()
+        _, url = self.start(github)
+        issue, _ = self.get(url, f"/api/issues?repo={REPO}&number=7")
+        self.assertEqual(issue["data"]["comments"][0]["body"], "A comment")
+        self.assertEqual((issue["last_good_at"], issue["age_seconds"], issue["stale"]), (100, 105, True))
+        with self.assertRaisesRegex(TrackingError, "no fresh issues"):
+            TrackingClient(url).issue(REPO, 7)
+        self.assertEqual((github.rest_calls, github.graph_calls), ([], []))
+
+    def test_live_issue_with_restored_comments_reports_the_comment_age(self):
+        self.warm()
+        poller, url = self.start(UpdatedGitHub())
+        poller.invalidate_card(REPO, 7)
+        issue, _ = self.get(url, f"/api/issues?repo={REPO}&number=7")
+        self.assertEqual(issue["data"]["body"], "Updated")
+        self.assertEqual(issue["data"]["comments"][0]["body"], "A comment")
+        self.assertEqual((issue["age_seconds"], issue["stale"]), (300, True))
+
+    def test_failed_second_issue_read_does_not_save_a_cursor_past_its_data(self):
+        github = ChangingGitHub(self)
+        poller, _ = self.start(github)
+        poller.poll(REPO)
+        self.now = 200
+        github.body, github.advance = "Changed", 10
+        github.deltas = [[github.row()], None]
+        poller.poll(REPO)
+        self.assertEqual(poller.snapshot(REPO)["issues"]["data"][7]["body"], "Open issue")
+        self.now += 10
+        github = ChangingGitHub(self)
+        github.body = "Changed"
+        poller, _ = self.start(github)
+        poller.poll(REPO)
+        self.assertEqual(poller.snapshot(REPO)["issues"]["data"][7]["body"], "Changed")
+
+    def test_overdue_reconciliation_waits_for_the_cycle_after_a_warm_one(self):
+        self.warm()
+        self.now = 100 + 3600 + 5
+        github = FakeGitHub()
+        poller, _ = self.start(github)
+        poller.poll(REPO)
+        first = [path for path, _ in github.rest_calls if "/issues/comments?" in path]
+        self.assertTrue(first)
+        self.assertTrue(all("since=" in path for path in first), first)
+        github.rest_calls.clear()
+        self.now += 12
+        poller.poll(REPO)
+        second = [path for path, _ in github.rest_calls if "/issues/comments?" in path]
+        self.assertTrue(any("since=" not in path for path in second), second)

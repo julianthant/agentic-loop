@@ -3,6 +3,8 @@ import sys
 from datetime import UTC, date, datetime, timedelta
 from threading import Lock
 
+from fleet.loop.run.runner_host import DIRTY_CHECKOUT, GIT_FAILED, GIT_STEPS, TIME_LIMIT
+
 
 SAFE_STATES = frozenset({
     "skipped: another wake is in progress",
@@ -88,7 +90,7 @@ def segment_reasons(segment, kind):
     return [reason] if (reason := safe_reason(segment)) else []
 
 
-FULL_SUITE_STATE = re.compile(r"((?:pass|fail|not run|running|confirming) [0-9a-f]{7})(?:: (.*))?")
+FULL_SUITE_STATE = re.compile(r"(?:pass|fail|not run|running|confirming) [0-9a-f]{7}(?=$|[:\n])")
 SUITE_KINDS = frozenset({"full suite", "runner wake", "not-run alert", "bug filing"})
 FULL_SUITE_WAITS = ("waiting: runner is still occupied", "waiting: runner host unreachable",
                     "waiting: the previous full-suite report is awaiting filing admission")
@@ -105,11 +107,14 @@ SAFE_SUITE_REASONS = tuple(re.compile(pattern) for pattern in (
     r"no orchestrator registered; [0-9]+ wakes? pending",
     r"tracking did not record the full-suite run",
 ))
+RUNNER_REASONS = frozenset({DIRTY_CHECKOUT, *(GIT_FAILED.format(step) for step in GIT_STEPS)})
+RUNNER_TIME_LIMIT = re.compile(re.escape(TIME_LIMIT).replace(r"\{\}", "[0-9]+"))
 UNREACHABLE = "the runner host is unreachable"
 
 
 def safe_suite_reason(reason):
-    if any(pattern.fullmatch(reason) for pattern in SAFE_SUITE_REASONS):
+    if (reason in RUNNER_REASONS or RUNNER_TIME_LIMIT.fullmatch(reason)
+            or any(pattern.fullmatch(reason) for pattern in SAFE_SUITE_REASONS)):
         return reason
     if reason.startswith(UNREACHABLE + ":"):
         return UNREACHABLE
@@ -136,9 +141,9 @@ def action_state(state, *, error_class=None, kind=None):
     ):
         return "needs a decision: the claim is off the loop host, where a goal-first agent cannot start"
     suite = kind in SUITE_KINDS
-    if suite and (verdict := FULL_SUITE_STATE.fullmatch(state)):
-        reason = verdict[2] and safe_suite_reason(verdict[2])
-        return f"{verdict[1]}: {reason}" if reason else verdict[1]
+    if suite and (verdict := FULL_SUITE_STATE.match(state)):
+        reason = safe_suite_reason(state[verdict.end():].removeprefix(": "))
+        return f"{verdict[0]}: {reason}" if reason else verdict[0]
     if suite and (wait := next((prefix for prefix in FULL_SUITE_WAITS if state.startswith(prefix)), None)):
         return wait
     kind, _, details = state.partition(": ")

@@ -1,4 +1,5 @@
 from functools import partial
+from pathlib import Path
 from time import time
 
 from fleet.loop.run import actions
@@ -8,7 +9,7 @@ from fleet.loop.run.harness import account_key, screen_stop
 from fleet.loop.run.inputs import fresh_coder_info
 from fleet.loop.run.ownership import fence, retire_orphan, retire_predecessor
 from fleet.loop.run.questions import cancel_replacement
-from fleet.orca.launch import launched
+from fleet.orca import OrcaError
 from fleet.store import lease_activity, open_project, record_session_base, seats
 from fleet.store.accounts import SIGN_IN_REQUIRED, UNREACHABLE
 from fleet.store.submissions import pending_publication, pending_workers, published
@@ -113,8 +114,14 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
                      tracking_url=tracking_url, round_state=round_state, frozen_dispatch=old.dispatch,
                      publish_restart=transfer)
     stop_old = partial(fence, old_orca, accounts, machine["accounts"], project.database, lease, request)
+
+    def stopped_first():
+        if not stop_old():
+            raise held_predecessor(accounts, project.database, lease, request)
+        return old.host == seat.host
+
     try:
-        session, _ = launch(answers=answers, fenced=lambda: old.host == seat.host and not launched(old.dispatch) and stop_old())
+        session, _ = launch(answers=answers, fenced=stopped_first)
     except AccountHeld as error:
         if account_key(seat) != account_key(old) or not seat_full(error):
             raise
@@ -125,3 +132,17 @@ def _restart(orca, old_orca, accounts, project, info, seat, action, lease, *, ru
             raise
         session, _ = launch(answers=answers, fenced=lambda: old.host == seat.host)
     return session
+
+
+STOP_UNCONFIRMED = "predecessor stop unconfirmed"
+
+
+def held_predecessor(accounts, database, lease, request):
+    key = accounts.reservations(seats.predecessor, str(Path(database).resolve()), lease, request, time())
+    accounts.reservations(seats.flag_replacement, key, STOP_UNCONFIRMED)
+    worker = next(iter(accounts.reservations(seats.replacements, key)), None)
+    reason = (worker or {}).get("uncertain") or STOP_UNCONFIRMED
+    error = OrcaError(f"the old coder {lease.session.dispatch} is not confirmed stopped ({reason}); "
+                      "no replacement started until fleet release clears the hold")
+    error.refused = True
+    return error

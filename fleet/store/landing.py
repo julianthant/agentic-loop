@@ -38,13 +38,15 @@ class LandingRounds:
         return [(row["repository"], row["issue"], bool(row["held"])) for row in self._connection.execute(
             "SELECT repository, issue, held FROM landing_slot ORDER BY held DESC, ready_at, issue")]
 
-    def record_metadata_preparation(self, current, failure):
+    def record_round_failure(self, current, failure):
         with self._transaction(immediate=True):
             if self.ticket_round(*current.key) != current:
                 return False
             self._connection.execute("UPDATE tickets SET failure = ? WHERE repository = ? AND issue = ?",
                                      (failure, *current.key))
             return True
+
+    record_metadata_preparation = record_round_failure
 
     def record_landing_push(self, current):
         with self._transaction(immediate=True):

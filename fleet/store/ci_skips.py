@@ -18,9 +18,12 @@ def record_ci_skip(store, current, reason, comment):
         state = store.ticket_round(*current.key)
         if state is None or (state.state, state.head_sha) != ("ci_pending", current.head_sha):
             return False
-        store._connection.execute(
+        recorded = store._connection.execute(
             "INSERT OR IGNORE INTO ci_skips VALUES (?, ?, ?, ?, ?, ?)",
             (*current.key, current.head_sha, reason, comment, store._clock()))
+        if recorded.rowcount:
+            store._connection.execute("UPDATE tickets SET updated_at = MAX(?, updated_at + 0.001) "
+                                      "WHERE repository = ? AND issue = ?", (store._clock(), *current.key))
         return True
 
 

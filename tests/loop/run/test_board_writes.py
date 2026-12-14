@@ -50,3 +50,21 @@ class BoardWritesTest(unittest.TestCase):
         with patch("fleet.loop.run.inputs.GitHub", return_value=GitHub(run)):
             with self.assertRaisesRegex(GitHubError, "hold changed"):
                 TrackingClient("http://tracking.example").write_labels("org/app", 1, {"held"}, {"later"})
+
+    def test_confirmed_labels_bridge_only_the_current_tracking_poll(self):
+        from .test_sample_retry import Script, envelope
+
+        row = {"number": 1, "labels": [{"name": "keep", "id": 8}, {"name": "wait:operator"}]}
+        first = envelope([row]) | {"last_good_at": 1}
+        script = Script([first, first, first, first | {"last_good_at": 2}])
+        client = TrackingClient("http://tracking.example", opener=script)
+        self.assertEqual(client.issues("org/app"), [row])
+        with patch("fleet.loop.run.inputs.update_labels") as update:
+            update.side_effect = [GitHubError("failed"), None, None]
+            with self.assertRaises(GitHubError):
+                client.write_labels("org/app", 1, {"wait:ci"}, {"wait:operator"})
+            self.assertEqual(client.issues("org/app"), [row])
+            client.write_labels("org/app", 1, {"wait:ci"}, {"wait:operator"})
+            client.write_labels("org/app", 1, {"wait:host"}, {"wait:ci"})
+        self.assertEqual(client.issues("org/app")[0]["labels"], [{"name": "keep", "id": 8}, {"name": "wait:host"}])
+        self.assertEqual(client.issues("org/app"), [row])

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `fleet skip-ci <n> --reason <text>` lets the operator start one head's review without green task CI; the reason is posted on the issue once, and landing CI still runs.
 - `fleet settle-round <n> --reason <text>` lets the orchestrator end a closed ticket's round after inspecting a PR that merged on a different head or base, and runs its post-merge cleanup.
 - A metadata landing round accepts `fleet done --pushed` for a tree-change head that descends from the failed head, so a test-only fix gets fresh task CI and review without a release.
 - Only Grok's launch prompt opens with `/goal`; every other agent's brief starts with its plain goal line.

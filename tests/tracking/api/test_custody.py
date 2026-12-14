@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 from fleet.store import LeaseSession, custody, open_project
 from fleet.tracking.api import Project, Tracking, make_server
 from tests.tracking.api.test_api import FakePoller
+from tests.config import write_workflows
 
 EXAMPLE = (Path(__file__).resolve().parents[3] / "docs" / "config" / "fleet.toml").read_text()
 
@@ -23,6 +24,7 @@ class CustodyPoller(FakePoller):
 class CustodyHTTPTest(TestCase):
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
+        write_workflows(root, "release.yml")
         (root / "fleet.toml").write_text(EXAMPLE + '\n[custody.window]\nhost = "laptop"\n')
         (root / "roadmap").mkdir()
         self.database = root / "roadmap" / "project.sqlite3"

@@ -14,6 +14,7 @@ from fleet.store import LeaseSession, custody, open_project
 from fleet.tracking.api import Project, Tracking, make_server
 from tests.cli.controls_support import REPO, ControlsCase
 from tests.tracking.api.test_custody import EXAMPLE, CustodyPoller
+from tests.config import write_workflows
 
 ENV = {"FLEET_REPO": "team/project", "FLEET_ISSUE": "7", "FLEET_ROLE": "coder",
        "FLEET_DISPATCH_ID": "current", "ORCA_TERMINAL_HANDLE": "pane"}
@@ -56,6 +57,7 @@ class CustodyCommandTest(TestCase):
 class CustodyBudgetCommandTest(TestCase):
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory()))
+        write_workflows(root, "release.yml")
         (root / "fleet.toml").write_text(EXAMPLE + '\n[custody.window]\nhost = "laptop"\n')
         (root / "roadmap").mkdir()
         self.root = root
@@ -279,6 +281,7 @@ class OperatorCustodyTest(ControlsCase):
             custody.take(store, "window", 7, dispatch="ctx_7", terminal="pane")
         other = self.root.parent / "other"
         other.mkdir()
+        write_workflows(other, "release.yml")
         for name in ("fleet.toml", ".gitignore"):
             (other / name).write_text((self.root / name).read_text())
         with patch.object(self, "root", other):

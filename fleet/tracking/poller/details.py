@@ -1,5 +1,4 @@
-"""Cache ticket details and refresh linked blockers independently of ticket edits."""
-
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
 
 from .quota import PollUnavailable
@@ -73,7 +72,7 @@ class IssueDetails:
         self._links = {}
         self._card_revisions = {}
 
-    def refresh(self, rows, reads, requested=None, *, poll_start):
+    def refresh(self, rows, reads, requested=None, *, poll_start, recheck=True):
         requested = requested or {}
         versions = {number: _version(row) for number, row in rows.items()}
         self._card_revisions = {number: revision for number, revision in self._card_revisions.items()
@@ -103,7 +102,9 @@ class IssueDetails:
                 except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError):
                     error = "GitHub issue details incomplete"
         merged, links = {}, {}
-        for number, (version, details) in self._ready.items():
+
+        def resolve(number):
+            version, details = self._ready[number]
             row = rows[number]
             key = (version, row.get("sub_issues_summary"), row.get("issue_dependencies_summary"),
                    details.get("card_revision"))
@@ -116,16 +117,24 @@ class IssueDetails:
                     summary = row.get("issue_dependencies_summary")
                     pending = isinstance(summary, dict) and type(summary.get("total_blocked_by")) is int \
                         and summary["total_blocked_by"] > 0
-                    if (relations["blocked_by"] or pending) and row.get("state") == "open":
+                    if recheck and (relations["blocked_by"] or pending) and row.get("state") == "open":
                         relations = relations | {"blocked_by": reads.blockers(row)}
+                return key, relations
             except (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError):
-                error = error or "GitHub issue links incomplete"
-                if cached is not None and cached[1]["blocked_by"]:
-                    links[number] = cached
-                    merged[number] = details | cached[1] | {"blocked_by_stale": True}
-                continue
-            links[number] = key, relations
-            merged[number] = details | relations
+                return None
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for number, result in zip(self._ready, pool.map(resolve, self._ready), strict=True):
+                details = self._ready[number][1]
+                if result is None:
+                    error = error or "GitHub issue links incomplete"
+                    cached = self._links.get(number)
+                    if cached is not None and cached[1]["blocked_by"]:
+                        links[number] = cached
+                        merged[number] = details | cached[1] | {"blocked_by_stale": True}
+                    continue
+                links[number] = result
+                merged[number] = details | result[1]
         self._links = links
         return merged, error
 

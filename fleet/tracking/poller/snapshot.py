@@ -87,13 +87,21 @@ def numbered(check):
     return items(pair_check)
 
 
+def link(*states):
+    def state(value, path):
+        if value not in states:
+            fail(path, " or ".join(states))
+    return record({"number": integer, "state": state, "repository": record({"nameWithOwner": text})}, {"url": text})
+
+
 def answer(data):
     return record({"last_good_at": number, "data": data}, closed=True)
 
 
 NAMED = nullable(record({"name": text}))
 TEXT_FIELD = nullable(record({"text": text}))
-LINK = record({"number": integer, "state": text, "repository": record({"nameWithOwner": text})}, {"url": text})
+ISSUE_LINK = link("OPEN", "CLOSED")
+PULL_LINK = link("OPEN", "CLOSED", "MERGED")
 CARD = record({"id": text}, {"isArchived": flag, "project": nullable(record()), "status": NAMED, "stage": NAMED,
                              "area": NAMED, "step": TEXT_FIELD, "agent": TEXT_FIELD})
 ISSUE = record({"number": integer, "node_id": text}, {
@@ -101,9 +109,10 @@ ISSUE = record({"number": integer, "node_id": text}, {
     "milestone": nullable(record()), "user": nullable(record()), "type": nullable(record()),
     "updated_at": nullable(text), "created_at": nullable(text),
 })
-DETAILS = record({"cards": items(CARD), "pull_requests": items(LINK)}, {
-    "parent": nullable(LINK), "sub_issues": items(LINK), "blocked_by": items(LINK), "blocked_by_stale": flag,
-}, closed=True)
+DETAILS = record({
+    "cards": items(CARD), "pull_requests": items(PULL_LINK), "parent": nullable(ISSUE_LINK),
+    "sub_issues": items(ISSUE_LINK), "blocked_by": items(ISSUE_LINK),
+}, {"blocked_by_stale": flag}, closed=True)
 COMMENT = record({"id": integer, "body": text}, {
     "author_association": text, "created_at": nullable(text), "updated_at": nullable(text),
     "user": nullable(record()),

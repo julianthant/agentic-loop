@@ -209,12 +209,12 @@ decision, also while a reviewer lease exists, and keeps the reviewer's custody.
 
 ## Landing and cleanup
 
-After PUSH, the loop verifies the reviewed remote head and merges the current
-base in the ticket worktree. A clean merge carries the verdict. A conflict starts
-one landing coder with the pinned base, conflicting paths and saved progress.
-The coder fixes and pushes the branch, then hands it back with `fleet done`.
-The loop compares the two ranges and the resulting tree outside the project's
-`landing_allow_paths` list. Other changes need task CI and a fresh review.
+After PUSH, the loop verifies the reviewed remote head. It takes the project's only landing slot in one transaction before merging the current base in the ticket worktree.
+The holder keeps the slot until GitHub confirms the PR merge. Other tickets wait in `push` without an idle flag and take the slot in the order they became ready.
+Red CI, conflicts, gates, a moved head, holds, other blocks and round closure release the slot. Existing `landing` rounds without a slot finish as before.
+If the base moves, the holder returns to `push` with the slot. A clean merge carries the verdict.
+
+A conflict starts one coder with the pinned base, conflicting paths and saved progress. The coder fixes the conflict, pushes and runs `fleet done`. The loop compares both ranges and the resulting tree. Changes outside `landing_allow_paths` require task CI and fresh review.
 
 The loop opens or updates the draft PR with the saved body and closing keyword before pushing the landing head. Red landing CI starts a landing coder with the failed checks. A round whose failing checks all fail on the merged
 base parks as `Waiting on: base` without counting. One coder resumes when a newer base passes each exact workflow file and job name once. Missing, duplicate or unfinished matches cannot prove failure or recovery.

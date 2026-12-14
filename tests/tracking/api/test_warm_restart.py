@@ -156,6 +156,13 @@ class WarmRestartTest(TestCase):
     def test_unusable_snapshot_cold_starts_with_one_named_line(self):
         self.warm()
         saved = json.loads(self.snapshot.read_text())
+
+        def details_case(change):
+            details = saved["samples"]["issue_details"]
+            [[number, row]] = details["data"]["__pairs__"]
+            changed = details | {"data": {"__pairs__": [[number, row | change]]}}
+            return json.dumps(saved | {"samples": saved["samples"] | {"issue_details": changed}})
+
         cases = {
             "missing": None,
             "corrupt": '{"version": 1, "samples": {',
@@ -165,6 +172,9 @@ class WarmRestartTest(TestCase):
             "dictionary key": json.dumps(saved | {"samples": saved["samples"] | {"issues": saved["samples"]["issues"]
                                                                                  | {"data": {"__pairs__": [[{"a": 1}, {}]]}}}}),
             "cursor without since": json.dumps(saved | {"feeds": saved["feeds"] | {"comments": {"full_at": 1}}}),
+            "null cards": details_case({"cards": None}),
+            "pull without repository": details_case({"pull_requests": [{"number": 19, "state": "OPEN"}]}),
+            "card without id": details_case({"cards": [{"isArchived": False}]}),
         }
         for name, text in cases.items():
             with self.subTest(name=name):
@@ -293,3 +303,24 @@ class WarmRestartTest(TestCase):
         poller.poll(REPO)
         second = [path for path, _ in github.rest_calls if "/issues/comments?" in path]
         self.assertTrue(any("since=" not in path for path in second), second)
+
+    def test_restart_drops_saved_card_revisions_so_new_writes_stay_visible(self):
+        def tracking_with_writer():
+            poller = Poller([{"repository": REPO, "board": 1}], FakeGitHub(), clock=lambda: self.now)
+            with redirect_stderr(StringIO()):
+                tracking = Tracking({REPO: Project(self.directory / "project.sqlite3")}, poller,
+                                    card_writer=lambda card_id, field, value: value)
+            return poller, tracking
+
+        poller, tracking = tracking_with_writer()
+        poller.poll(REPO)
+        tracking.write_card(REPO, 7, "stage", "Coding")
+        self.now = 200
+        poller.poll(REPO)
+        self.assertGreaterEqual(poller.snapshot(REPO)["issue_details"]["data"][7]["card_revision"], 1)
+        self.assertIn("card_revision", self.snapshot.read_text())
+        self.now = 210
+        poller, tracking = tracking_with_writer()
+        tracking.write_card(REPO, 7, "stage", "Reviewing")
+        [listed] = tracking.read("issues", REPO, None)["data"]
+        self.assertEqual(listed["card"]["stage"], {"name": "Reviewing"})

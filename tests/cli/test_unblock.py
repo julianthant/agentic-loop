@@ -37,9 +37,16 @@ class UnblockTest(unittest.TestCase):
         self.assertFalse(json.loads(self.invoke(3)[1])["removed"])
         self.assertEqual(self.gh.names().count("RemoveBlockedBy"), 1)
 
-    def test_a_manual_link_is_never_removed(self):
+    def test_explicit_unblock_needs_only_the_named_live_link(self):
+        self.gh.events.clear()
+        self.gh.comments.clear()
+        code, out, err = self.invoke(4)
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(json.loads(out)["removed"])
+        self.assertEqual([link["number"] for link in self.gh.links], [3])
+        self.assertIn("sample/first#4", self.gh.comments[-1]["body"])
         self.assertFalse(json.loads(self.invoke(4)[1])["removed"])
-        self.assertNotIn("RemoveBlockedBy", self.gh.names())
+        self.assertEqual(self.gh.names().count("RemoveBlockedBy"), 1)
 
     def test_failed_mutation_has_no_success_receipt(self):
         self.gh.fail.add("RemoveBlockedBy")

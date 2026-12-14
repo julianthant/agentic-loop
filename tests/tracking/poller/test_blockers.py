@@ -1,11 +1,14 @@
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from fleet.github.client import GitHub
 from fleet.github.tickets import TicketFailed, create_ticket, link_blockers
 from fleet.loop.run.inputs import read_ticket
+from fleet.store import open_project, seats
+from fleet.store.accounts import AccountsStore
 from fleet.tracking.poller import Poller, Response
 from tests.cli.test_ticket import BODY, TRACKING
 from tests.github.fake import FakeGh
@@ -75,6 +78,13 @@ class BlockerGh(FakeGh):
 def isolated_store(case):
     directory = case.enterContext(tempfile.TemporaryDirectory())
     case.enterContext(patch.dict(os.environ, {"FLEET_CONFIG_DIR": directory}))
+    root = Path(directory)
+    (root / "fleet.toml").write_text('repository = "sample/first"\n')
+    (root / "roadmap").mkdir()
+    case.database = root / "roadmap" / "project.sqlite3"
+    with open_project(case.database):
+        pass
+    AccountsStore(root / "accounts.sqlite3").reservations(seats.serve, [case.database])
 
 
 class PollCase(unittest.TestCase):
@@ -147,6 +157,12 @@ class BlockerSyncTest(PollCase):
         self.assertEqual(self.blockers(), ())
         self.assertEqual(self.gh.names().count("RemoveBlockedBy"), 1)
 
+    def test_different_account_store_can_use_the_same_project_receipt(self):
+        with tempfile.TemporaryDirectory() as other, patch.dict(os.environ, {"FLEET_CONFIG_DIR": other}):
+            AccountsStore(Path(other) / "accounts.sqlite3").reservations(seats.serve, [self.database])
+            self.assertEqual(self.blockers(), ())
+        self.assertEqual(self.gh.links, [])
+
     def test_body_removal_clears_the_gate_on_the_next_poll(self):
         self.assertEqual(self.blockers(), ())
         self.assertEqual(self.gh.links, [])
@@ -160,7 +176,9 @@ class BlockerSyncTest(PollCase):
 
     def test_a_foreign_receipt_cannot_authorize_removal(self):
         self.gh.comments[0]["author"]["id"] = "foreign"
-        self.assertEqual(self.blockers(), (3,))
+        with self.assertLogs("fleet.tracking.poller.blockers", level="WARNING") as logs:
+            self.assertEqual(self.blockers(), (3,))
+        self.assertIn("receipt", logs.output[0])
         self.assertNotIn("RemoveBlockedBy", self.gh.names())
 
     def test_fresh_body_overrides_an_older_poll_snapshot(self):
@@ -171,6 +189,14 @@ class BlockerSyncTest(PollCase):
     def test_a_malformed_declaration_cannot_clear_an_edge(self):
         self.gh.body = BODY.replace("#3, other/plans#4", "check with owner")
         self.assertEqual(self.blockers(), (3,))
+        self.assertNotIn("RemoveBlockedBy", self.gh.names())
+
+    def test_missing_receipt_preserves_a_manual_link_and_records_why(self):
+        self.api.serve("/repos/sample/first/issues/comments?per_page=100&page=1", [], "no-comments")
+        self.gh.comments.clear()
+        with self.assertLogs("fleet.tracking.poller.blockers", level="WARNING") as logs:
+            self.assertEqual(self.blockers(), (3,))
+        self.assertIn("receipt", logs.output[0])
         self.assertNotIn("RemoveBlockedBy", self.gh.names())
 
     def test_unconfirmed_removal_keeps_the_gate_closed(self):

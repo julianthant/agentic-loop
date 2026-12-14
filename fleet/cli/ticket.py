@@ -43,8 +43,8 @@ def run(args):
         if args.issue is None and re.search(r"^\s*Owned paths:", text, re.M) and owned_pathspecs(text) is None:
             raise TicketRefused("'Owned paths:' must be comma-separated repository-relative pathspecs, each optionally "
                                 "in backticks, or none; move notes to the Outcome or the acceptance items")
-        check_tier_and_kind(text, load_machine()["tiers"])
-        result = create_ticket(GitHub(), text, lambda: project(args.project), milestones, resume=args.issue)
+        labels = check_tier_and_kind(text, load_machine()["tiers"])
+        result = create_ticket(GitHub(), text, lambda: project(args.project), milestones, resume=args.issue, labels=labels)
     except TicketFailed as failure:
         report = {"error": str(failure), "done": failure.done}
         if failure.issue:
@@ -73,6 +73,7 @@ def check_tier_and_kind(text, tiers):
     for kind in found["Kind"]:
         if kind not in ("backend", "ui"):
             raise TicketRefused(f"'Kind:' {kind!r} is not backend or ui")
+    return tuple(f"{key.lower()}:{value}" for key, values in found.items() for value in values)
 
 
 def project(name):

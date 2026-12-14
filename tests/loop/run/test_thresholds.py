@@ -34,6 +34,8 @@ class ThresholdMoveTests(LoopCase):
 
     def lease(self, issue, *, age, account="acct-plus"):
         session = LeaseSession(f"ctx_{issue}", f"term_{issue}", "mac", account, ROUTE, "normal")
+        orca = self.orcas["mac"]
+        orca.lease_terminals = getattr(orca, "lease_terminals", {}) | {session.dispatch: session.terminal}
         with open_project(self.project.database, clock=lambda: self.clock.now - age) as store:
             store.open_lease(issue, "coder", repository=REPO, stage="Coding", session=session)
 

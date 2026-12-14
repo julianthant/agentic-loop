@@ -1,8 +1,9 @@
 import re
+from contextlib import nullcontext
 from urllib.parse import quote
 
 from fleet.config.project import is_pathspec
-from fleet.github.blockers import add_blocker
+from fleet.github.blockers import add_blocker, receipts
 from fleet.github.client import CARD_FIELD, GitHubError
 
 TASK_BRANCHES = ("task/", "feasibility/")
@@ -328,11 +329,12 @@ def link_blockers(github, repo, number, blockers):
 
 def _add_blockers(github, issue, blockers, ids, record=None, *, repo=None):
     present = {node["id"] for node in issue["blockedBy"]["nodes"]}
-    for ref in dict.fromkeys(blockers):
-        if ids[ref] not in present:
-            add_blocker(github, issue, ids[ref], ref, repo)
-            if record is not None:
-                record(f"blocked by {ref[0]}#{ref[1]}")
+    with (receipts(github, repo, issue["number"]) if repo and blockers else nullcontext()) as journal:
+        for ref in dict.fromkeys(blockers):
+            if ids[ref] not in present:
+                add_blocker(github, issue, ids[ref], ref, journal)
+                if record is not None:
+                    record(f"blocked by {ref[0]}#{ref[1]}")
 
 
 def _resolve(github, repo, board, refs, resume):

@@ -31,7 +31,8 @@ class BlockerGh(FakeGh):
 
     def graphql(self, name, variables):
         if name == "BeforeBlocker":
-            return {"viewer": {"id": "writer"}, "node": {"timelineItems": {"nodes": self.events[-1:]}}}
+            return {"viewer": {"id": "writer"}, "node": {"blockedBy": {"nodes": list(self.links)},
+                                                          "timelineItems": {"nodes": self.events[-1:]}}}
         if name == "AddBlockedBy":
             self.add(int(variables["blocker"][1:]), "E3")
             if self.concurrent_add:

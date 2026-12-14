@@ -141,3 +141,31 @@ class LoopReleaseCardTest(LoopCase):
         self.assertEqual(self.card(), ("Todo", None, None))
         self.assertEqual(self.round().blocked, MISMATCH)
         self.assertNotIn((1, "status", "Done"), self.tracking.cards)
+
+    def test_a_mismatched_merge_whose_todo_write_keeps_failing_retries_only_from_the_idle_scan_backoff(self):
+        ticket = working(1)
+        self.tracking.rows = [ticket]
+        self.coding_round()
+        pull = {"number": 2, "state": "MERGED", "merged_at": "2026-01-01T00:00:00Z", "base": {"ref": "main"},
+                "head": {"ref": "task/a", "sha": "b" * 40, "repo": {"full_name": REPO}}}
+        self.tracking.pull_requests["2"] = pull
+        ticket.update(state="closed", pull_request=pull)
+        write, attempts = self.tracking.write_card, []
+
+        def failing(repo, number, field, value):
+            if (field, value) == ("status", "Todo"):
+                attempts.append(number)
+                raise TrackingError("tracking API unavailable")
+            write(repo, number, field, value)
+
+        self.tracking.write_card = failing
+        counts = []
+        for advance in (0, 0, 0, 61):
+            self.clock.now += advance
+            self.check()
+            counts.append(len(attempts))
+
+        self.assertEqual(counts, [1, 2, 2, 3])
+        self.assertEqual(self.leases(), [])
+        self.assertEqual(self.round().blocked, MISMATCH)
+        self.assertNotIn((1, "status", "Done"), self.tracking.cards)

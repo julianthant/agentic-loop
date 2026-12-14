@@ -52,6 +52,8 @@ SAFE_REASONS = frozenset({
 SAFE_PREFIXES = ("failed: fetch", "failed: merge --ff-only", "skipped: git status failed",
                  "skipped: not a git checkout", "waiting: the claimed seat")
 SAFE_JOB_MESSAGES = SAFE_REASONS | {"database is locked", "tracking GET issues: timed out"}
+NAMED_READ_TIMEOUT = re.compile(r"tracking GET issues: HTTP Error 504: issue read timed out waiting for "
+                                r"(?:a handler|(?:issue details and links(?: or comments)?|comments) \(#[0-9]+\))")
 STATE_LABELS = frozenset({"failed", "handoff due", "idle", "moving", "needs a decision", "queued",
                           "released", "resting", "running", "skipped", "started", "starting", "waiting"})
 SWITCH_LABELS = frozenset({"idle", "queued", "running", "started", "waiting"})
@@ -122,7 +124,7 @@ def safe_suite_reason(reason):
 
 
 def safe_job_message(message):
-    if message in SAFE_JOB_MESSAGES:
+    if message in SAFE_JOB_MESSAGES or NAMED_READ_TIMEOUT.fullmatch(message):
         return message
     if message == "tracking has no fresh runs" or message.startswith("tracking has no fresh runs for "):
         return "tracking has no fresh runs"

@@ -15,6 +15,9 @@ from tests.store.test_events import logged
 from .support import MACHINE, ROUTE, LoopCase, row
 
 
+TIMEOUT = "tracking GET issues: HTTP Error 504: issue read timed out waiting for "
+
+
 class DecisionLogTest(LoopCase):
     def test_failed_job_logs_the_exception_class_and_message(self):
         self.loop.log_actions = LoopLog(self.dir).actions
@@ -23,6 +26,14 @@ class DecisionLogTest(LoopCase):
             (7, TrackingError("tracking GET issues: timed out"), True,
              "TrackingError: tracking GET issues: timed out"),
             (8, TrackingError("tracking GET issues: timed out\n/private/worktree"), False,
+             "TrackingError: message omitted"),
+            *((issue, TrackingError(f"{TIMEOUT}{wait}"), True, f"TrackingError: {TIMEOUT}{wait}")
+              for issue, wait in ((9, "a handler"), (10, "issue details and links (#10)"),
+                                  (11, "issue details and links or comments (#11)"), (12, "comments (#12)"))),
+            *((issue, TrackingError(f"{TIMEOUT}{wait}"), True, "TrackingError: message omitted")
+              for issue, wait in ((13, "comments (#13) /private/worktree"), (14, "/private/worktree"),
+                                  (15, "a handler\n/private/worktree"))),
+            (16, TrackingError("tracking GET issues: HTTP Error 504: /private/worktree"), True,
              "TrackingError: message omitted"),
         )
 

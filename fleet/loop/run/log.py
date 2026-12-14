@@ -88,30 +88,32 @@ def segment_reasons(segment, kind):
     return [reason] if (reason := safe_reason(segment)) else []
 
 
-CREDENTIAL = (r"[\w.-]*(?:password|passwd|pwd|passphrase|token|secret|api[_-]?key|access[_-]?key|private[_-]?key"
-              r"|credential|authorization|cookie)[\w.-]*")
-CREDENTIAL_VALUE = r"(?:\"(?:[^\"\\]|\\.)*\"?|'(?:[^'\\]|\\.)*'?|\S+)"
-REDACTIONS = (
-    (re.compile(r"(?i)\b(bearer|basic)\s+\S+"), r"\1 <secret>"),
-    (re.compile(rf"(?i)([\"']?{CREDENTIAL}[\"']?\s*[:=]\s*|--?{CREDENTIAL}\s+){CREDENTIAL_VALUE}"), r"\1<secret>"),
-    (re.compile(r"[A-Za-z][\w+.-]*://\S+"), "<url>"),
-    (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "<email>"),
-    (re.compile(r"(?<![\w<])(?:~|[A-Za-z]:)?[/\\][^\s:'\"]*"), "<path>"),
-    (re.compile(r"\bterm_[\w-]+"), "<terminal>"),
-    (re.compile(r"[A-Za-z0-9_-]{32,}"), "<secret>"),
-)
-REDACTED_LENGTH = 200
-FULL_SUITE_STATE = re.compile(r"(?:pass|fail|not run|running|confirming) [0-9a-f]{7}(?=$|: )")
+FULL_SUITE_STATE = re.compile(r"((?:pass|fail|not run|running|confirming) [0-9a-f]{7})(?:: (.*))?")
 SUITE_KINDS = frozenset({"full suite", "runner wake", "not-run alert", "bug filing"})
-FULL_SUITE_WAITS = ("waiting: runner is still occupied by ", "waiting: runner host unreachable: ",
+FULL_SUITE_WAITS = ("waiting: runner is still occupied", "waiting: runner host unreachable",
                     "waiting: the previous full-suite report is awaiting filing admission")
+SAFE_SUITE_REASONS = tuple(re.compile(pattern) for pattern in (
+    r"the runner process stopped without a result",
+    r"the command could not run \(exit -?[0-9]+\)",
+    r"the command exited -?[0-9]+ without a valid result file",
+    r"the command exited -?[0-9]+ but its result lists [0-9]+ red files",
+    r"the runner checkout is missing",
+    r"the runner checkout was still occupied at the deadline",
+    r"the runner did not stop after its time limit",
+    r"the reservation expired before the runner started",
+    r"hosts\.wsl\.environment must name a paired Orca environment",
+    r"no orchestrator registered; [0-9]+ wakes? pending",
+    r"tracking did not record the full-suite run",
+))
+UNREACHABLE = "the runner host is unreachable"
 
 
-def redact(message):
-    text = " ".join(message.split())
-    for pattern, placeholder in REDACTIONS:
-        text = pattern.sub(placeholder, text)
-    return text[:REDACTED_LENGTH] + "..." if len(text) > REDACTED_LENGTH else text
+def safe_suite_reason(reason):
+    if any(pattern.fullmatch(reason) for pattern in SAFE_SUITE_REASONS):
+        return reason
+    if reason.startswith(UNREACHABLE + ":"):
+        return UNREACHABLE
+    return None
 
 
 def safe_job_message(message):
@@ -134,13 +136,16 @@ def action_state(state, *, error_class=None, kind=None):
     ):
         return "needs a decision: the claim is off the loop host, where a goal-first agent cannot start"
     suite = kind in SUITE_KINDS
-    if suite and (FULL_SUITE_STATE.match(state) or state.startswith(FULL_SUITE_WAITS)):
-        return redact(state)
+    if suite and (verdict := FULL_SUITE_STATE.fullmatch(state)):
+        reason = verdict[2] and safe_suite_reason(verdict[2])
+        return f"{verdict[1]}: {reason}" if reason else verdict[1]
+    if suite and (wait := next((prefix for prefix in FULL_SUITE_WAITS if state.startswith(prefix)), None)):
+        return wait
     kind, _, details = state.partition(": ")
     if kind == "failed" and error_class:
         message = details.removeprefix(f"{error_class}: ")
-        safe = safe_job_message(message)
-        return f"failed: {error_class}: {redact(message) if suite and safe == 'message omitted' else safe}"
+        safe = suite and safe_suite_reason(message)
+        return f"failed: {error_class}: {safe or safe_job_message(message)}"
     if kind == "failed" and f"skipped: {details}" in SAFE_STATES:
         return state
     if kind in SWITCH_LABELS or kind in {"handoff due", "moving", "resting"}:

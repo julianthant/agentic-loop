@@ -87,3 +87,35 @@ class BoardTest(LoopCase):
                 self.check()
                 self.assertEqual(ticket["card"]["status"]["name"], "Active")
                 self.assertFalse(any(label["name"].startswith("wait:") for label in ticket["labels"]))
+
+    def test_start_and_recheck_on_a_legacy_board_write_the_existing_option_once(self):
+        from fleet.github.cards import CardWriter
+        from fleet.tracking.poller import Response
+
+        names = ("Todo", "Blocked", "In Progress", "Waiting", "Held", "Done")
+        options = [{"id": str(i), "name": name} for i, name in enumerate(names)]
+        field = {"id": "status", "dataType": "SINGLE_SELECT", "options": options}
+        card = self.tracking.rows[0]["card"]
+        mutations = []
+
+        def read(item, name):
+            node = {"id": item, "isArchived": False, "current": card["status"],
+                    "project": {"id": "board", "field": field}}
+            return Response(200, {}, {"data": {"node": node}})
+
+        def mutate(query, variables):
+            mutations.append(variables["input"]["value"])
+            return Response(200, {}, {"data": {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": "item"}}}})
+
+        writer, write = CardWriter(read, mutate), self.tracking.write_card
+
+        def checked(repo, number, field, value):
+            write(repo, number, field, writer("item", field, value) if field == "status" else value)
+
+        self.tracking.write_card = checked
+        self.assertTrue(self.started(issue=1))
+        self.check()
+        self.assertEqual(len(self.leases()), 1)
+        self.assertEqual(card["status"], {"name": "In Progress"})
+        self.assertEqual(mutations, [{"singleSelectOptionId": "2"}])
+        self.assertIsNone(self.jobs.error((REPO, "board", 1)))

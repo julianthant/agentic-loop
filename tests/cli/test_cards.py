@@ -11,7 +11,7 @@ from tests.loop.run.support import FakeTracking, MACHINE, REPO, row
 class CardsTest(unittest.TestCase):
     def migrate(self, tracking):
         out, err = StringIO(), StringIO()
-        with (patch("fleet.cli.ticket.tracking", return_value=[{"repository": REPO, "board": 5}]),
+        with (patch("fleet.cli.ticket.tracking", return_value=[{"repository": REPO, "board": 5, "hosts": ["build-box"]}]),
               patch("fleet.cli.cards.TrackingClient", return_value=tracking),
               patch("fleet.cli.cards.load_machine", return_value=MACHINE),
               redirect_stdout(out), redirect_stderr(err)):
@@ -21,7 +21,7 @@ class CardsTest(unittest.TestCase):
     def test_migrate_reports_only_changes_and_repeats_without_writes(self):
         rows = [row(i, "In Progress") for i in range(1, 7)]
         rows[0]["labels"] = [{"name": "later"}, {"name": "keep"}, {"name": "kind:ui"}]
-        rows[1]["round"] = {"state": "coding", "blocked": "Waiting on: mac offline"}
+        rows[1]["round"] = {"state": "coding", "blocked": "Waiting on: build-box offline"}
         rows[2]["leases"] = [{"role": "reviewer"}]
         rows[3]["round"] = {"state": "landing", "blocked": None}
         rows[3]["card"]["step"] = {"text": "Waiting on: operator"}

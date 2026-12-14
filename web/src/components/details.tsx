@@ -1,7 +1,7 @@
 import { ArrowUpRight, Check, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { isMerged, isOpen, type Row } from '../lib/model.ts'
-import { KIND_LABEL, STAGES, isFeature, kindOf, newestLease, statusOf, trackOf, waitOf, whoParts, type FeatureState, type Model } from '../lib/roadmap.ts'
+import { KIND_LABEL, STAGES, isFeature, kindOf, statusOf, trackOf, waitOf, whoOf, type FeatureState, type Model } from '../lib/roadmap.ts'
 import { Mark, Pop, Section, StatusBadge, cn, rowButton } from './ui.tsx'
 
 const ext = { target: '_blank', rel: 'noopener noreferrer' }
@@ -57,19 +57,26 @@ export function RoundNotes({ status }: { status: ReturnType<typeof statusOf> }) 
 }
 
 export function Who({ row }: { row: Row }) {
-  const lease = newestLease(row)
-  if (!lease) return <span className="text-xs text-muted-foreground">{waitOf(row) ?? 'No lease'}</span>
-  const w = whoParts(lease, nowSeconds(), row.leases.find((l) => l.role === 'coder'), row.parked)
+  if (!row.leases.length) return <span className="text-xs text-muted-foreground">{waitOf(row) ?? 'No lease'}</span>
   return (
-    <span className="block min-w-44 text-xs leading-snug" title={w.route}>
-      <span className="block whitespace-nowrap text-foreground">{w.top}</span>
-      <span className="flex flex-wrap gap-x-1.5 text-muted-foreground">
-        {w.items.map((item, i) => (
-          <span key={i} className={`whitespace-nowrap ${w.stale && i === w.ageIndex ? 'text-you' : ''}`}>{item}</span>
-        ))}
-      </span>
-    </span>
+    <ul className="grid min-w-44 gap-1.5 text-xs leading-snug">
+      {whoOf(row, nowSeconds()).map((w, k) => (
+        <li key={k} title={w.route}>
+          <span className="block whitespace-nowrap text-foreground">{w.top}</span>
+          <span className="flex flex-wrap gap-x-1.5 text-muted-foreground">
+            {w.items.map((item, i) => (
+              <span key={i} className={`whitespace-nowrap ${w.stale && i === w.ageIndex ? 'text-you' : ''}`}>{item}</span>
+            ))}
+          </span>
+        </li>
+      ))}
+    </ul>
   )
+}
+
+export function Halt({ m, row }: { m: Model; row: Row }) {
+  const halt = m.haltOf(row)
+  return halt ? <p className="text-xs font-medium text-you">{halt}</p> : null
 }
 
 function MiniRow({ row }: { row: Row }) {
@@ -106,6 +113,7 @@ export function Details({ m, row, slice }: { m: Model; row: Row; slice?: Feature
         {!fs && (row.round || row.card?.stage?.name || isMerged(row) || (kind === 'held' && row.batch)) && <span className="text-xs text-muted-foreground">{status.label}</span>}
       </div>
       {!fs && <RoundNotes status={status} />}
+      {!fs && <Halt m={m} row={row} />}
       {!fs && trackOf(row) && <StageTrack row={row} />}
       {!fs && row.leases.length > 0 && <Who row={row} />}
       <Section title={waits.length ? `Waits on ${waits.length}` : 'Waits on nothing'}><List rows={waits} /></Section>

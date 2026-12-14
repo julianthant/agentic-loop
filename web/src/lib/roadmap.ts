@@ -1,4 +1,4 @@
-import { ago, parkedReason, refState, type CustodyResource, type IssueRef } from './panels.ts'
+import { ago, parkedReason, refState, span, type CustodyResource, type IssueRef, type LoopState } from './panels.ts'
 import { awaitsOperator, isMerged, isOpen, personWait, stageOf, type Harness, type Lease, type Milestone, type Ref, type Row } from './model.ts'
 
 export type Kind = 'you' | 'run' | 'blk' | 'wait' | 'held' | 'ready'
@@ -10,7 +10,10 @@ export type Checkpoint = 'pending' | 'active' | 'done' | 'failed'
 
 const refOpen = (ref: Ref) => ref.state.toLowerCase() === 'open'
 export const isFeature = (row: Row) => row.type?.name === 'Feature' || row.sub_issues.length > 0
-export const newestLease = (row: Row): Lease | undefined => [...row.leases].sort((a, b) => b.updated_at - a.updated_at)[0]
+export type LiveLease = Lease & { issue?: number; repository?: string; started_at?: number }
+export type Live = { leases?: LiveLease[]; loop?: LoopState | null }
+const byUpdate = (row: Row): LiveLease[] => [...row.leases].sort((a, b) => b.updated_at - a.updated_at)
+export const newestLease = (row: Row): Lease | undefined => byUpdate(row)[0]
 const byNumber = (a: Row, b: Row) => a.number - b.number
 const busy = (v: { tickets: { kind: Kind }[] }) => v.tickets.some((g) => g.kind === 'run' || g.kind === 'you')
 
@@ -38,19 +41,23 @@ export function harnessText(h: Harness | null | undefined, now: number) {
   return last ? `${state}, active ${ago(last, now)}` : state
 }
 
-export function whoParts(l: Lease, now: number, coder = l, queued?: string | null) {
+export function whoParts(l: LiveLease, now: number, coder = l, queued?: string | null) {
   const [agent = '', model, effort] = (l.session?.route ?? '').split('/')
   const role = l.role[0].toUpperCase() + l.role.slice(1)
   const top = [role, [model && shortModel(model, agent), effort].filter(Boolean).join(' ')].filter(Boolean).join(' · ')
   const age = queued ? queued.charAt(0).toLowerCase() + queued.slice(1) : ago(l.updated_at, now)
   const items = [
-    l.session?.account?.replace(new RegExp(`^${agent}-`), ''), l.session?.host, age, harnessText(l.harness, now),
+    l.session?.account?.replace(new RegExp(`^${agent}-`), ''), l.session?.host,
+    l.started_at != null && `${span(now - l.started_at)} on ticket`, age, harnessText(l.harness, now),
     l.same_model_fallback && 'Same-model fallback',
     coder.restarts > 0 && `${coder.restarts} restart${coder.restarts === 1 ? '' : 's'}`,
     !!coder.escalations && `${coder.escalations} escalation${coder.escalations === 1 ? '' : 's'}`,
   ].filter((x): x is string => !!x)
   return { top, items, ageIndex: items.indexOf(age), stale: !queued && now - l.updated_at > STALE_LEASE, route: l.session?.route ?? undefined }
 }
+
+export const whoOf = (row: Row, now: number) =>
+  byUpdate(row).map((l) => whoParts(l, now, row.leases.find((c) => c.role === 'coder'), row.parked))
 
 const inBatch = (row: Row) => !row.leases.length && !!row.labels?.some((label) => label.name === 'later')
 const heldLabel = (row: Row) => (row.batch ? `Held in batch #${row.batch}` : KIND_LABEL.held)
@@ -205,17 +212,28 @@ export type Cell = { done: number; open: Row[] }
 export type GridRow = { feature: Row | null; number: number; cells: Map<number, Cell>; left: number; you: boolean; run: boolean; held: boolean }
 export type FeatureState = { kind: Kind | 'done'; tickets: Row[]; done: number; running: number; waits: Row[]; frees: Row[] }
 
-export function build(feed: Row[], milestones: Milestone[], repo: string, custody: CustodyResource[] = [], otherProjects: Record<string, Row[]> = {}) {
+const unlistedRow = (repo: string, number: number, leases: Lease[]): Row => ({
+  number, title: `Issue #${number} is not in the issue list`, state: 'open', html_url: `https://github.com/${repo}/issues/${number}`,
+  milestone: null, parent: null, sub_issues: [], card: null, leases,
+})
+
+export function build(feed: Row[], milestones: Milestone[], repo: string, custody: CustodyResource[] = [], otherProjects: Record<string, Row[]> = {}, live: Live = {}) {
+  const leased = new Map<number, LiveLease[]>()
+  for (const l of live.leases ?? [])
+    if (l.issue != null && (!l.repository || l.repository.toLowerCase() === repo.toLowerCase())) leased.set(l.issue, [...(leased.get(l.issue) ?? []), l])
   const rows = feed.map((row) => {
-    const parked = parkedReason(row, feed, custody, repo, otherProjects)
-    const refs = waitRefs(row)
+    const own = live.leases ? { ...row, leases: leased.get(row.number) ?? [] } : row
+    const parked = parkedReason(own, feed, custody, repo, otherProjects)
+    const refs = waitRefs(own)
     const states = Object.fromEntries(refs.flatMap((ref) => {
-      const state = refState(ref, row, feed, repo, otherProjects)
+      const state = refState(ref, own, feed, repo, otherProjects)
       return state ? [[refKey(ref), state] as const] : []
     }))
-    const marked = refs.length ? { ...row, states } : row
+    const marked = refs.length ? { ...own, states } : own
     return parked ? { ...marked, parked } : marked
   })
+  const listed = new Set(feed.map((row) => row.number))
+  const unlisted = [...leased].filter(([n]) => !listed.has(n)).map(([n, leases]) => unlistedRow(repo, n, leases))
   const local = (ref: Ref) => !ref.repository || ref.repository.nameWithOwner.toLowerCase() === repo.toLowerCase()
   const by = new Map(rows.map((row) => [row.number, row]))
   const find = (ref: Ref | null) => (ref && local(ref) ? by.get(ref.number) : undefined)
@@ -299,14 +317,22 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
   const open = tickets.filter(isOpen)
   const of = (k: Kind) => open.filter((t) => kindOf(t) === k)
   const step = (t: Row) => trackOf(t)?.findIndex((c) => c !== 'done') ?? -1
-  const now = open.filter((t) => kindOf(t) !== 'wait' && kindOf(t) !== 'held' && (t.round || kindOf(t) === 'run' || (kindOf(t) === 'you' && hasWork(t))))
-    .sort((a, b) => rank(kindOf(a)) - rank(kindOf(b)) || step(b) - step(a) || a.number - b.number)
+  const hasLease = (t: Row) => t.leases.length > 0
+  const working = (t: Row) => kindOf(t) !== 'wait' && kindOf(t) !== 'held' && (!!t.round || kindOf(t) === 'run' || (kindOf(t) === 'you' && hasWork(t)))
+  const now = [...rows.filter((t) => (!isFeature(t) || hasLease(t)) && (hasLease(t) || (isOpen(t) && working(t)))), ...unlisted]
+    .sort((a, b) => +!hasLease(a) - +!hasLease(b) || rank(kindOf(a)) - rank(kindOf(b)) || step(b) - step(a) || a.number - b.number)
+  const result = live.loop?.result
+  const haltOf = (row: Row) => {
+    const down = [...new Set(row.leases.map((l) => l.session?.host).filter((h): h is string => !!h && !!result?.hosts_down.includes(h)))]
+    return [result?.paused && 'Loop paused', down.length > 0 && `Host ${down.join(', ')} ${down.length === 1 ? 'is' : 'are'} down`].filter(Boolean).join(' · ') || null
+  }
   const sections = [...milestones.map((ms) => ({ name: ms.title, number: ms.number as number | null })), { name: 'No milestone', number: null }]
     .map((s) => ({ ...s, rows: now.filter((t) => msOf(t) === s.number) })).filter((s) => s.rows.length)
 
   return {
     by, kids, find, msOf, holds, unblocks, blockers, featureState, waveOf,
     overall: tally(tickets), project: projectTotals(views, tickets.filter((t) => !milestones.some((ms) => ms.number === msOf(t)))), milestones: views, grid, maxWave, graph, now, sections,
+    inFlight: now.filter(hasLease).length, haltOf, waiting: of('wait'),
     ready: of('ready').sort((a, b) => holds(b.number) - holds(a.number) || byNumber(a, b)),
     blocked: of('blk').sort((a, b) => blockers(a).length - blockers(b).length || holds(b.number) - holds(a.number) || byNumber(a, b)),
     held: of('held').sort(byNumber),

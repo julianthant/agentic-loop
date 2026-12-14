@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from fleet.loop.run.inputs import TIMEOUT
-from fleet.tracking.poller import Response
+from fleet.tracking.poller import GitHubTransport, Poller, Response
 
 from . import test_issue_cache
 
@@ -48,6 +48,16 @@ class IssueTimeoutTest(TestCase):
                     finally:
                         release.set()
                         self.assertTrue(finished.wait(1))
+
+    def test_transport_connect_timeout_fits_the_remaining_issue_budget(self):
+        with patch("fleet.tracking.poller.transport.build_opener") as build:
+            opener = build.return_value
+            opener.open.side_effect = OSError("unavailable")
+            self.tracking.poller = Poller([{"repository": "team/project", "board": 1}],
+                                          GitHubTransport("fixture-token"))
+            with patch("fleet.tracking.poller.ISSUE_READ_SECONDS", 1):
+                self.assertEqual(self.request(test_issue_cache.IssueCacheTest.url_path + "7")[0], 503)
+            self.assertLessEqual(opener.open.call_args.kwargs["timeout"], 1)
 
     def test_server_deadline_precedes_loop_timeout(self):
         from fleet.tracking.poller import ISSUE_READ_SECONDS

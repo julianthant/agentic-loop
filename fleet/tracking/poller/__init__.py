@@ -3,10 +3,11 @@ from concurrent.futures import Future
 from copy import deepcopy
 from dataclasses import replace
 from http.client import HTTPException
+from queue import Empty, SimpleQueue
 from threading import TIMEOUT_MAX, Lock, Thread
 from time import time
 
-from .deadline import UNBOUNDED, DeadlineReached
+from .deadline import UNBOUNDED, Deadline, DeadlineReached
 from .details import CARD_FIELD
 from .lookup import issue_summary
 from .project import CARD_SCAN_INTERVAL, SOURCES, STALE_AFTER, ProjectPoll, Sample
@@ -18,6 +19,7 @@ __all__ = ["GitHubTransport", "Poller", "Response"]
 
 INTERVAL = 3
 SLOW_INTERVAL = 12
+ISSUE_READ_SECONDS = 4
 READ_ERRORS = (PollUnavailable, OSError, HTTPException, ValueError, KeyError, TypeError)
 
 
@@ -27,6 +29,43 @@ def read_error(error):
     if isinstance(error, (PollUnavailable, TimeoutError)):
         return str(error) or type(error).__name__
     return type(error).__name__
+
+
+class IssueReadTimeout(PollUnavailable):
+    pass
+
+
+def issue_deadline():
+    return Deadline(ISSUE_READ_SECONDS)
+
+
+def _timeout(key):
+    source = "comments" if key[2:3] == ("comments",) else "issue details and links"
+    if key[2:3] == (True,):
+        source += " or comments"
+    return IssueReadTimeout(f"issue read timed out waiting for {source} (#{key[1]})")
+
+
+def _fetch_before(fetch, deadline, key):
+    # Only the waiting handler may publish a result, even if the transport returns late.
+    if deadline.expired:
+        raise _timeout(key)
+    results = SimpleQueue()
+
+    def run():
+        try:
+            results.put((fetch(), None))
+        except BaseException as error:
+            results.put((None, error))
+
+    Thread(target=run, daemon=True).start()
+    try:
+        data, error = results.get(timeout=max(0, deadline.left()))
+    except Empty:
+        raise _timeout(key) from None
+    if error is not None:
+        raise error
+    return data
 
 
 class IssueFlights:
@@ -43,9 +82,10 @@ class IssueFlights:
                     if key[:2] == (repo, number):
                         del reads[key]
 
-    def read(self, key, fetch, *, fresh, bounded=False):
+    def read(self, key, fetch, *, fresh, bounded=False, deadline=None):
+        deadline = deadline or issue_deadline()
         if fresh:
-            return Sample(fetch(), self.clock()).snapshot(self.clock())
+            return Sample(_fetch_before(fetch, deadline, key), self.clock()).snapshot(self.clock())
         with self.lock:
             started = self.clock()
             if bounded and key in self.recent:
@@ -59,9 +99,14 @@ class IssueFlights:
                 flight = Future()
                 self.pending[key] = started, flight
         if not owner:
-            return flight.result().snapshot(self.clock())
+            try:
+                return flight.result(timeout=max(0, deadline.left())).snapshot(self.clock())
+            except TimeoutError:
+                if flight.done():
+                    return flight.result().snapshot(self.clock())
+                raise _timeout(key) from None
         try:
-            sample = Sample(fetch(), started if bounded else self.clock())
+            sample = Sample(_fetch_before(fetch, deadline, key), started if bounded else self.clock())
         except BaseException as error:
             flight.set_exception(error)
             raise

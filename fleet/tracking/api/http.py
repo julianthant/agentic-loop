@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 from fleet.github.cards import CARD_FIELDS, CardWriteError
 from fleet.store import StoreError
 from fleet.store.accounts import AccountsStoreError
+from fleet.tracking.poller import IssueReadTimeout
 from fleet.tracking.poller.deadline import Deadline, DeadlineReached
 from fleet.tracking.poller.quota import BudgetReached, PollUnavailable
 
@@ -256,6 +257,8 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                 self.send_json({"error": str(error)}, error.status)
             except (StoreError, AccountsStoreError):
                 self.send_json({"error": "Tracking store unavailable"}, 503)
+            except IssueReadTimeout as error:
+                self.send_json({"error": str(error)}, 504, str(error))
             except BudgetReached as error:
                 self.send_json(error.fields(), 503, str(error))
             except (OSError, HTTPException, PollUnavailable, CardWriteError):

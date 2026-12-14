@@ -13,7 +13,7 @@ from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.events import PAGE_LIMIT, ProjectEvents
 from fleet.store.seats import serve as serve_projects
-from fleet.tracking.poller import INTERVAL
+from fleet.tracking.poller import INTERVAL, issue_deadline
 
 from .batch import batch_of, labelled_later
 from .cards import Cards
@@ -132,6 +132,7 @@ class Tracking:
 
     def issue(self, repo, number, *, comments=True, fresh=False, caller="issues"):
         self.project(repo)
+        deadline = issue_deadline()
         sources, observation, pending = self.poller.issue_snapshot(repo, number)
         sample = sources["issues"]
         row = (sample["data"] or {}).get(number)
@@ -149,12 +150,11 @@ class Tracking:
         if not use_poll:
             def fetch():
                 issue = self.poller.issue(repo, number, caller=caller)
-                if issue is None:
-                    return None
-                return (*issue, self.poller.comments(repo, number) if fetch_comments else None)
+                if issue is not None:
+                    return (*issue, self.poller.comments(repo, number) if fetch_comments else None)
 
             key = (repo, number, "fresh" if fresh else fetch_comments, observation, pending)
-            sample = flights.read(key, fetch, fresh=caller == "custody", bounded=fresh)
+            sample = flights.read(key, fetch, fresh=caller == "custody", bounded=fresh, deadline=deadline)
             if sample["data"] is None:
                 raise APIError(404, "Unknown issue")
             row, details, discussion = sample["data"]
@@ -162,8 +162,8 @@ class Tracking:
             discussion = discussion_sample["data"]
         elif comments and (use_poll or fresh):
             discussion = flights.read(
-                (repo, number, "comments", observation), lambda: self.poller.comments(repo, number), fresh=fresh
-            )["data"]
+                (repo, number, "comments", observation), lambda: self.poller.comments(repo, number),
+                fresh=fresh, deadline=deadline)["data"]
         leases = [lease for lease in self.leases(repo) if lease["issue"] == number]
         data = self.issue_row(repo, number, row, details, leases, sources["pulls"]["data"] or {},
                               round_state=self.rounds(repo).get(number), waiting=self.waiting(repo).get(number),

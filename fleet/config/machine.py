@@ -109,9 +109,16 @@ def load_machine(environ=os.environ):
         config = read_toml(path)
     except FileNotFoundError:
         config = {}
-    for key in ("tiers", "roles", "accounts", "limits", "loop", "hosts", "seats", "split"):
+    for key in ("tiers", "roles", "accounts", "limits", "loop", "hosts", "seats", "split", "tracking"):
         if not isinstance(config.get(key, {}), dict):
             raise ConfigError(f"{path}: '{key}' must be a table")
+    hourly_limits = {}
+    tracking = config.get("tracking", {})
+    if "rest_hourly_limit" in tracking:
+        limit = tracking["rest_hourly_limit"]
+        if type(limit) is not int or limit < 1:
+            raise ConfigError(f"{path}: 'tracking.rest_hourly_limit' must be a positive integer")
+        hourly_limits["rest"] = limit
     tiers = {**DEFAULT_TIERS, **config.get("tiers", {})}
     roles = {**DEFAULT_ROLES, **config.get("roles", {})}
     for name, routes in tiers.items():
@@ -219,6 +226,7 @@ def load_machine(environ=os.environ):
             else:
                 del accounts[name]
     return {
+        "hourly_limits": hourly_limits,
         "tiers": tiers,
         "roles": roles,
         "accounts": accounts,

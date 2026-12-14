@@ -11,6 +11,16 @@ class PollUnavailable(RuntimeError):
     pass
 
 
+class BudgetReached(PollUnavailable):
+    def __init__(self, name, retry_at):
+        self.name = name
+        self.retry_at = retry_at
+        super().__init__(f"GitHub {name} polling budget reached, retry_at={retry_at}")
+
+    def fields(self):
+        return {"error": str(self), "budget": self.name, "retry_at": self.retry_at}
+
+
 def _header_int(headers, name):
     try:
         return int(headers[name])
@@ -53,8 +63,21 @@ class Quota:
         if reset_at is not None and reset_at <= now:
             remaining = reset_at = None
         available = self._limits[name] - points
+        reserve = RESERVES[name]
+        retry_at = self._retry_at if self._retry_at > now else 0
+        if available < reserve:
+            needed = reserve - available
+            for at, cost, _, _ in calls:
+                needed -= cost
+                if needed <= 0:
+                    retry_at = max(retry_at, at + 3600)
+                    break
         if remaining is not None:
             available = min(remaining, available)
+            if remaining < reserve:
+                retry_at = max(retry_at, reset_at)
+        if available - self._in_flight[name] < reserve and not retry_at:
+            retry_at = now + 1
         return {
             "counted_last_hour": len(calls) - not_modified,
             "not_modified_last_hour": not_modified,
@@ -63,7 +86,7 @@ class Quota:
             "floor": self._floor,
             "remaining": remaining,
             "reset_at": reset_at,
-            "retry_at": self._retry_at if self._retry_at > now else None,
+            "retry_at": retry_at or None,
             "available": max(0, available - self._in_flight[name]),
         }
 
@@ -85,7 +108,7 @@ class Quota:
             now = self._clock()
             budget = self._budget(name, now)
             if budget["retry_at"] is not None or budget["available"] < reserve:
-                raise PollUnavailable(f"GitHub {name} polling budget reached")
+                raise BudgetReached(name, budget["retry_at"])
             self._in_flight[name] += reserve
         result = None
         try:

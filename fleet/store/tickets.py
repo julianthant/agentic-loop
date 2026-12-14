@@ -108,7 +108,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
         return owner
 
     def complete_round(self, repo, issue, *, dispatch, terminal, branch, worktree, pushed=None, blocked=None,
-                       recheck=None, same_head=None):
+                       recheck=None, same_head=None, tree_change=None):
         with self._transaction(immediate=True):
             previous = self.ticket_round(repo, issue)
             owner = self.handoff_owner(repo, issue, dispatch=dispatch, terminal=terminal)
@@ -122,10 +122,10 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
             reuse = repeated and same_head and same_head[0] == previous and previous.source != "landing"
             gate = bool(previous and previous.source == "gate" and repeated)
             failure = json.loads(previous.failure or "{}") if previous else {}
-            metadata = previous and previous.source == "landing" and failure.get("metadata")
-            if metadata and pushed and not repeated and (not failure.get("prepared")
+            fresh = bool((metadata := previous and previous.source == "landing" and failure.get("metadata")) and pushed and not repeated and tree_change and tree_change[0] == failure["head"] == previous.head_sha and previous.branch == branch and tree_change[1])
+            if metadata and not fresh and pushed and not repeated and (not failure.get("prepared") or not tree_change or tree_change[1] is None
                     or (previous.branch, previous.worktree, previous.head_sha) != (branch, worktree, failure["head"])):
-                raise RoundConflict("Confirm this round with fleet done --prepare-metadata before pushing.")
+                raise RoundConflict("Confirm this round with fleet done --prepare-metadata before pushing, or push a tree change on top of the failed head.")
             if repeated and not gate:
                 verdict = self.canonical_verdict(repo, issue, pushed)
                 if (previous.source == "review" or (verdict and (verdict.verdict == "FIX" or reuse))
@@ -135,7 +135,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                                         "SELECT 1 FROM review_attempts WHERE issue = ?", (issue, issue)).fetchone():
                 raise RoundConflict("Finish any reviewer or advisor lease before ending the coder round.")
             same_tier = previous and previous.tier == owner["tier"]
-            landing = previous and previous.source in ("landing", "gate")
+            landing = previous and previous.source in ("landing", "gate") and not fresh
             next_state = ("landing_check" if landing else "ci_pending") if pushed else "coding"
             if reuse:
                 next_state = same_head[1]
@@ -151,7 +151,7 @@ class TicketRounds(ReviewAttempts, Verdicts, LandingRounds, OwnedResources, Park
                  previous.ci_rounds if same_tier else 0, owner["tier"], self._clock(), owner["host"], dispatch,
                  terminal, blocked, previous.fix_rounds if same_tier else 0, previous.coder_route if reuse else owner["route"],
                  previous.reviewed_sha if landing else None, previous.landing_base if landing and (gate or not repeated) else None,
-                 previous.failure if metadata else recheck if repeated else None,
+                 previous.failure if metadata and not fresh else recheck if repeated else None,
                  previous.resume_rounds if same_tier and blocked else 0, f"{GATE_DONE} {self._clock()}" if gate else None),
             )
             if blocked and previous and (metadata or previous.source == "gate"):

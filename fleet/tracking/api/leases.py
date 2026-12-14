@@ -20,7 +20,7 @@ from fleet.store.events import checked
 from fleet.store.tickets import RoundConflict
 from fleet.tracking.poller.deadline import Deadline
 
-from .metadata import RECHECK_SECONDS, metadata_recheck, prepare_metadata
+from .metadata import RECHECK_SECONDS, metadata_recheck, prepare_metadata, tree_change_base
 from .state import APIError, stable_lease
 
 SESSION_FIELDS = {field.name for field in fields(LeaseSession)}
@@ -181,7 +181,7 @@ def write_lease(tracking, repo, number, body):
         return {"published": True}
     if action == "open":
         tracking.issue(repo, number, comments=False, caller="leases")
-    recheck = same_head = None
+    recheck = same_head = tree_change = None
     if action == "done":
         validate_round_head(tracking, repo, number, body)
         if "prepare_metadata" in body:
@@ -201,6 +201,7 @@ def write_lease(tracking, repo, number, body):
                 raise APIError(409, str(error)) from error
             return {"prepared": True}
         recheck, same_head = completion_evidence(tracking, repo, number, body)
+        tree_change = tree_change_base(tracking, repo, number, body)
     blocked = action == "done" and body.get("blocked") and tracking.accounts is not None
     with replacement_lock(project.database, number, role) if blocked else nullcontext():
         with tracking.lease_locks[repo]:
@@ -218,12 +219,12 @@ def write_lease(tracking, repo, number, body):
                     if blocked:
                         with store._transaction(immediate=True):
                             departing = next((row for row in store.list_leases() if row.issue == number and row.role == role), None)
-                            result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
+                            result = apply_lease(store, repo, number, role, action, body, recheck, same_head, tree_change)
                             if departing:
                                 key = tracking.accounts.reservations(seats.predecessor, project.database, departing,
                                                                      "blocked:" + departing.session.dispatch, time())
                     else:
-                        result = apply_lease(store, repo, number, role, action, body, recheck, same_head)
+                        result = apply_lease(store, repo, number, role, action, body, recheck, same_head, tree_change)
                 except LeaseNotFound as error:
                     if action == "ask":
                         raise APIError(409, str(error)) from error
@@ -311,7 +312,7 @@ def completion_evidence(tracking, repo, number, body):
     return None, None
 
 
-def apply_lease(store, repo, number, role, action, body, recheck=None, same_head=None):
+def apply_lease(store, repo, number, role, action, body, recheck=None, same_head=None, tree_change=None):
     author = body.get("author_route", body.get("legacy_base"))
     fallback = body.get("same_model_fallback", False)
     if action == "open":
@@ -334,7 +335,7 @@ def apply_lease(store, repo, number, role, action, body, recheck=None, same_head
         try:
             return store.complete_round(repo, number, branch=body["branch"], worktree=body["worktree"],
                                         pushed=body.get("pushed"), blocked=body.get("blocked"),
-                                        recheck=recheck, same_head=same_head,
+                                        recheck=recheck, same_head=same_head, tree_change=tree_change,
                                         **owner)
         except RoundConflict as error:
             raise APIError(409, str(error)) from error

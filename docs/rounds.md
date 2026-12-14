@@ -232,13 +232,13 @@ A failed required `PR metadata` check on the landing head opens a counted landin
 the run link and available errors. Fleet waits while a metadata run on that SHA is queued or in progress.
 GitHub decides whether the check passes, including after partial reruns.
 
-Correct `roadmap/tickets/<n>/pr-body.md`, verify it with `names:check --closing-line`, then run
-`fleet done --prepare-metadata`. Fleet refuses an unchanged title and body. Preparation publishes the file
-over any hand edits and confirms it on GitHub. Retry after a readback failure to confirm an existing write.
-After confirmation, push one empty commit, record its SHA in `progress.md` and run `fleet done --pushed <new sha>`.
-Handback requires successful preparation for this round. The workflow must run on PR synchronization.
-Fleet carries green task CI and approval across the empty commit only when tree SHAs match.
-A changed tree needs fresh task CI and review.
+Correct `roadmap/tickets/<n>/pr-body.md`, verify it with `names:check --closing-line`, then run `fleet done --prepare-metadata`.
+Fleet refuses an unchanged title and body. Preparation publishes the file over any hand edits and confirms it on GitHub.
+Retry after a readback failure to confirm an existing write. After confirmation, push one empty commit, record its SHA in
+`progress.md` and run `fleet done --pushed <new sha>`. Handback requires successful preparation for this round. The workflow
+must run on PR synchronization. Fleet carries green task CI and approval across the empty commit only when tree SHAs match.
+A changed tree needs fresh task CI and review. A tree fix such as a test-only commit needs no preparation: push it on top of
+the failed head and run `fleet done --pushed <new sha>`; Fleet accepts a remote head that descends from it with a changed tree, drops the metadata round and queues fresh task CI and review.
 
 After a merge, the loop completes the card and removes the ticket's recorded
 terminals, advisor checkout, Orca worktrees and branches. Failed removals stay

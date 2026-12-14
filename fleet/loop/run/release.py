@@ -1,3 +1,5 @@
+from functools import partial
+
 from fleet.loop.decide import HOLD_STATE
 from fleet.loop.issue import decision_issue
 from fleet.loop.run.advisor import advisor_lock, release_advisor
@@ -8,6 +10,7 @@ from fleet.orca.advisor import stop_advisor
 from fleet.orca.launch import launched
 from fleet.store import open_project, seats
 from fleet.store.events import confirm_exit
+from fleet.store.releases import release_fence
 
 
 REQUEUED_CARD = (("stage", None), ("agent", None), ("status", "Todo"))
@@ -45,6 +48,35 @@ def requeue_idle(tracking, project, issue):
             if store.ticket_round(repo, issue) or any(lease.issue == issue for lease in store.list_leases()):
                 return []
         return requeue_card(tracking, repo, issue, card)
+
+
+def release_held(loop, project, lease, accounts):
+    reason = partial(release_reason_now, loop.tracking, project.repository, lease.issue, loop.machine["tiers"])
+    with advisor_lock(project.repository, lease.issue):
+        with release_fence(project.database, lease, reason()) as admitted:
+            released = admitted and release(loop.orcas[lease.session.host], project, lease, accounts=accounts,
+                                            check_store=loop.accounts)
+        written = requeue_released(loop.tracking, project, lease.issue) if released else []
+    if not released:
+        return
+    record = {"repository": project.repository, "issue": lease.issue, "role": lease.role,
+              "attempt": lease.restarts, "tier": lease.session.tier}
+    with loop._results_lock:
+        loop._released.append(record | {"kind": "release", "state": "released: held"})
+        if written:
+            loop._released.append(record | {"kind": "card", "state": f"requeued: {', '.join(written)}"})
+
+
+def idle_card_jobs(loop, project, tickets, infos, busy):
+    repo, records = project.repository, []
+    for issue, info in sorted(infos.items()):
+        if (info.status != "In Progress" or not tickets[issue].open or issue in busy
+                or loop.jobs.state((repo, "start", issue, "coder", 0)) == "running"):
+            continue
+        records.append({"repository": repo, "issue": issue, "role": "coder", "kind": "card", "attempt": 0,
+                        "tier": tickets[issue].tier, "state": loop._submit(
+                            (repo, "card", issue, "coder", "requeue"), partial(requeue_idle, loop.tracking, project, issue))})
+    return records
 
 
 def stop_blocked_worker(loop, project, lease):

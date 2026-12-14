@@ -12,17 +12,16 @@ from fleet.loop.decide import DEAD_AGE, decide, held_or_nonwork, waiting_on
 from fleet.loop.decide.model_drift import model_drift
 from fleet.loop.run import actions, custody_wake, dependency_resume, full_suite, landing, log as decision_log, parking, restart, reviews, rounds, tells
 from fleet.loop.run.actions import Project
-from fleet.loop.run.advisor import advisor_lock
 from fleet.loop.run.backstop import STUCK_SECONDS, check_backstop, publish_backstop
 from fleet.loop.run.closed import check_closed, closed_flags
 from fleet.loop.run.custody import prune_launch_holds, reconcile, uncertain_replacements, worker_request
 from fleet.loop.run.dispatch import conflict_dispatches, dispatch_action, dispatch_flags
 from fleet.loop.run.harness import observations, ping_host
-from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
+from fleet.loop.run.inputs import TrackingError, read_ticket
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.pulls import MainPulls
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers, restart_mail_flags, waiting_sessions
-from fleet.loop.run.release import release, requeue_idle, requeue_released
+from fleet.loop.run.release import idle_card_jobs, release_held
 from fleet.loop.run.seating import seatable
 from fleet.loop.run.stray_admission import check_admission
 from fleet.loop.run.sweeps import check_sweep
@@ -31,7 +30,6 @@ from fleet.store import StoreError, lease_activity, open_project
 from fleet.store.accounts import AccountsStoreError
 from fleet.store.authors import reviewer_exclusions
 from fleet.store.parked import WAKING_STAGE
-from fleet.store.releases import release_fence
 
 INTERVAL = 60
 POLL = 1
@@ -261,7 +259,7 @@ class Loop:
             return [], flags
         parking.maintain(self, project, parked, states, now)
         leases_by_key = {(lease.issue, lease.role): lease for lease in leases}
-        idle = self._requeue_idle(project, tickets, infos, leases, states.keys() | parked.keys() | switching)
+        idle = idle_card_jobs(self, project, tickets, infos, states.keys() | parked.keys() | switching | {lease.issue for lease in leases})
         records, fresh_reviews = [], conflict_dispatches(self, project, pending, infos, seats, accounts, now, parked)
         for lease in leases:
             info = infos.get(lease.issue)
@@ -318,33 +316,7 @@ class Loop:
         return records + idle, flags
 
     def _release(self, project, lease, accounts):
-        reason = partial(release_reason_now, self.tracking, project.repository, lease.issue, self.machine["tiers"])
-        with advisor_lock(project.repository, lease.issue):
-            with release_fence(project.database, lease, reason()) as admitted:
-                released = admitted and release(self.orcas[lease.session.host], project, lease, accounts=accounts,
-                                                check_store=self.accounts)
-            written = requeue_released(self.tracking, project, lease.issue) if released else []
-        if not released:
-            return
-        record = {"repository": project.repository, "issue": lease.issue, "role": lease.role,
-                  "attempt": lease.restarts, "tier": lease.session.tier}
-        with self._results_lock:
-            self._released.append(record | {"kind": "release", "state": "released: held"})
-            if written:
-                self._released.append(record | {"kind": "card", "state": f"requeued: {', '.join(written)}"})
-
-    def _requeue_idle(self, project, tickets, infos, leases, busy):
-        repo, busy = project.repository, busy | {lease.issue for lease in leases}
-        records = []
-        for issue, info in sorted(infos.items()):
-            if (info.status != "In Progress" or not tickets[issue].open or issue in busy
-                    or self.jobs.state((repo, "start", issue, "coder", 0)) == "running"):
-                continue
-            key = (repo, "card", issue, "coder", "requeue")
-            records.append({"repository": repo, "issue": issue, "role": "coder", "kind": "card", "attempt": 0,
-                            "tier": tickets[issue].tier,
-                            "state": self._submit(key, partial(requeue_idle, self.tracking, project, issue))})
-        return records
+        release_held(self, project, lease, accounts)
 
     def _admit(self, project, lease, work, *, recovery=False, carry_answers=True):
         return admit(self.orcas.get(self.local_host), self.accounts.path, self.log, self.projects, project, lease, work,

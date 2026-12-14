@@ -267,10 +267,8 @@ On reload failure, the loop keeps the last good config and reports `result.confi
   same worktree from its progress file, stop the old worker and raise `restarts`. Restart keys carry
   the lease's start time and attempt. The replacement waits for a seat on the existing lease's host.
 - Prompt asks the worker to run `fleet lease update`. Interrupt sends the rerun prompt with `orca orchestration send --to dispatch:<id> --interrupt`.
-- Release: close a held or non-work ticket's coder session and delete its lease. The next check reports
-  `released: held`, and a `card` action when it set Status `Todo` and cleared Agent state (a `Needs you` hold stays)
-  and Agent. A ticket closed without a merge gets the same card and also keeps its task worktree and branch.
-  A card at In Progress with no lease, round or start in flight is put back the same way on the next check.
+- Release: close a held or non-work ticket's coder session, delete its lease and requeue its card: Status `Todo`, no Agent, no Agent state (a `Needs you` hold stays). The next check reports `released: held` and a `card` action, and
+  requeues any In Progress card with no lease, round or start in flight. A ticket closed without a merge gets the same card and keeps its task worktree and branch.
 
 On the coordinating machine, Fleet holds a separate lock for each target host while it selects
 the chosen Orca account, verifies the active account, starts the worker, and restores the previous

@@ -110,3 +110,18 @@ class ReleasePullWakeTest(support.ReleaseWakeTest):
         self.tick()
         self.assertEqual(len(self.wakes()), 1)
         self.assertIn("https://ci/101", self.wakes()[0])
+
+    def test_unavailable_pull_data_does_not_block_branch_alerts_or_repeat_wakes(self):
+        self.poller.runs = {1: pull_run(1, "codeql.yml", "failure")}
+        self.tick()
+        self.poller.runs[2] = support.run(2, "main", "failure", "2026-02-02T00:00:00Z")
+        self.poller.runs[3] = pull_run(3, "codeql.yml", "failure", pull=8, base="main")
+        self.poller.pulls_stale = True
+        self.tick()
+        self.assertEqual(len(self.wakes()), 2)
+        self.assertIn("Red main CI", self.wakes()[1])
+        self.assertEqual(len(self.accounts.check_state("release_ci")["result"]["pulls"]), 1)
+        self.poller.pulls_stale = False
+        self.tick()
+        self.assertEqual(len(self.wakes()), 3)
+        self.assertIn("pull request #8", self.wakes()[2])

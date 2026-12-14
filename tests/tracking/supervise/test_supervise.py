@@ -51,11 +51,12 @@ class Poller:
     def __init__(self):
         self.runs = {}
         self.pulls = {}
+        self.pulls_stale = False
         self.stale = False
 
     def snapshot(self, repository):
         return {"runs": {"data": dict(self.runs), "stale": self.stale},
-                "pulls": {"data": self.pulls, "stale": False}}
+                "pulls": {"data": self.pulls, "stale": self.pulls_stale}}
 
 
 def run(number, branch, conclusion, created, **fields):

@@ -12,6 +12,7 @@ from fleet.store import open_project
 from fleet.store.accounts import AccountKey, AccountsStore, UsageReading
 from fleet.tracking.api import Project, Tracking
 from tests.loop.run.support import FakeTracking, row
+from tests.config import write_workflows
 
 REPO = "example-org/example-app"
 SOL = "codex/gpt-sol/medium"
@@ -78,6 +79,7 @@ class ControlsCase(unittest.TestCase):
         self.root = directory / "app"
         self.root.mkdir()
         (self.root / ".gitignore").write_text("roadmap/\n", encoding="utf-8")
+        write_workflows(self.root, "release.yml")
         (self.root / "fleet.toml").write_text(
             f'repository = "{REPO}"\nboard = 1\nbase_branch = "main"\ntask_ci_workflow = "ci.yml"\n'
             'release_workflow = "release.yml"\nstaging_branch = "staging"\nproduction_branch = "main"\n'

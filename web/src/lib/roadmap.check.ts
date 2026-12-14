@@ -199,14 +199,12 @@ const chain = [
   T(20, { blocked_by: [ref(21)] }), T(21, { blocked_by: [ref(20)] }),
 ]
 const m = build(chain, [M(1, 'A', 6, 1)], REPO)
-assert.deepEqual([11, 12, 13, 14].map((n) => m.waveOf(m.by.get(n)!)), [1, 2, 3, 2], 'a blocker outside the feed counts one wave')
+assert.deepEqual([11, 12, 13, 14].map((n) => m.waveOf(m.by.get(n)!)), [1, 1, 2, 2], 'closed blockers do not count and an open blocker outside the feed counts one wave')
 assert.ok([2, 3].includes(m.waveOf(m.by.get(20)!)), 'a cycle still ends')
 const row10 = m.grid.find((r) => r.feature?.number === 10)!
-assert.deepEqual([...row10.cells.entries()].map(([w, c]) => [w, c.done, c.open.map((t) => t.number)]), [[1, 1, []], [2, 0, [12, 14]], [3, 0, [13]]])
+assert.deepEqual([...row10.cells.entries()].map(([w, c]) => [w, c.done, c.open.map((t) => t.number)]), [[1, 1, [12]], [2, 0, [13, 14]]])
 assert.equal(m.grid.at(-1)!.feature, null, 'tickets with no Feature sit in the last row')
-assert.equal(m.maxWave, 3)
-const order = build([F(1, [2]), T(2, { parent: ref(1), labels: [{ name: 'later' }] }), F(3, [4, 5]), T(4, { parent: ref(3) }), T(5, { parent: ref(3) })], [], REPO)
-assert.deepEqual(order.grid.map((r) => r.number), [3, 1], 'a Feature whose open tickets are all held sorts after live work')
+assert.equal(m.maxWave, 3, 'the 20 and 21 cycle sets the widest wave')
 assert.equal(m.holds(12), 1)
 
 const roll = (kids: Partial<Row>[]) => {
@@ -281,6 +279,7 @@ for (const [state, text] of [['ci_pending', 'Waiting on task CI'], ['ci_retry', 
 assert.equal(waitOf(T(1, { round: round('ci_pending'), leases: [lease('Coding')] })), null, 'a lease shows its own route')
 assert.equal(waitOf(T(1, { round: round('ci_pending'), state: 'closed' })), null)
 assert.equal(waitOf(T(1)), null)
+
 console.log('roadmap ok')
 
 const session = { route: 'claude/claude-sonnet-5-5/medium', account: 'claude-acct-a', host: 'mac' }

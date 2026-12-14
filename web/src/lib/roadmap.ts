@@ -131,6 +131,7 @@ export function kindOf(row: Row): Kind {
 export const stepOf = (stage: string) => (/merg/i.test(stage) ? 3 : /review/i.test(stage) ? 2 : /\bci\b/i.test(stage) ? 1 : 0)
 
 const ROUND_LIMIT = 3
+const BLOCKS_SHOWN = 3
 const ROUND_STAGES: Record<string, [number, string]> = {
   coding: [0, 'Coding'], fix: [0, 'Waiting for fixes'],
   ci_pending: [1, 'Task CI running'], ci_failed: [1, 'Task CI failed'], ci_retry: [1, 'Task CI retry'],
@@ -209,7 +210,7 @@ export const projectTotals = (views: { closed: number; total: number }[], stray:
 }
 
 export type Cell = { done: number; open: Row[] }
-export type GridRow = { feature: Row | null; number: number; cells: Map<number, Cell>; left: number; you: boolean; run: boolean; held: boolean }
+export type GridRow = { feature: Row | null; number: number; cells: Map<number, Cell>; left: number; held: boolean }
 export type FeatureState = { kind: Kind | 'done'; tickets: Row[]; done: number; running: number; waits: Row[]; frees: Row[] }
 
 const unlistedRow = (repo: string, number: number, leases: Lease[]): Row => ({
@@ -254,6 +255,16 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
   const unblocks = new Map<number, Row[]>()
   for (const row of rows) if (isOpen(row)) for (const b of blockers(row)) if (by.get(b.number) === b) unblocks.set(b.number, [...(unblocks.get(b.number) ?? []), row])
   const holds = (n: number) => unblocks.get(n)?.length ?? 0
+  const blocksText = (row: Row) => {
+    const deps = (unblocks.get(row.number) ?? []).map((d) => d.number).sort((a, b) => a - b)
+    if (!deps.length) return null
+    const shown = deps.slice(0, BLOCKS_SHOWN).map((n) => `#${n}`).join(', ')
+    return `blocks ${deps.length}: ${shown}${deps.length > BLOCKS_SHOWN ? ` and ${deps.length - BLOCKS_SHOWN} more` : ''}`
+  }
+  const waitsText = (row: Row) => {
+    const open = blockers(row).filter(isOpen)
+    return open.length ? `waits on ${open.map((b) => `#${b.number} (${statusOf(b).label})`).join(', ')}` : null
+  }
 
   const memo = new Map<number, number>()
   const waveOf = (row: Row, path = new Set<number>()): number => {
@@ -262,10 +273,10 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
     if (path.has(row.number)) return 1
     path.add(row.number)
     let w = 1
-    for (const ref of row.blocked_by ?? []) {
+    for (const ref of (row.blocked_by ?? []).filter(refOpen)) {
       const b = find(ref)
       if (!b) w = Math.max(w, 2)
-      else if (!isFeature(b)) w = Math.max(w, 1 + waveOf(b, path))
+      else if (isOpen(b) && !isFeature(b)) w = Math.max(w, 1 + waveOf(b, path))
     }
     path.delete(row.number)
     memo.set(row.number, w)
@@ -308,8 +319,9 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
     const grid: GridRow[] = features.filter((f) => isOpen(f) && kids.has(f.number)).map((f) => gridRow(f, kids.get(f.number)!.filter(keep), waveOf))
     const loose = tickets.filter((t) => isOpen(t) && !find(t.parent) && keep(t))
     if (loose.length) grid.push(gridRow(null, loose, waveOf))
+    const msRank = (r: GridRow) => (r.feature ? msOf(r.feature) ?? Math.min(...(kids.get(r.feature.number) ?? []).map((t) => msOf(t) ?? Infinity)) : Infinity)
     const rows = grid.filter((r) => r.cells.size > 0 && (r.left > 0 || picked.length > 0))
-      .sort((a, b) => +!a.feature - +!b.feature || +a.held - +b.held || +b.you - +a.you || +b.run - +a.run || a.left - b.left || a.number - b.number)
+      .sort((a, b) => +!a.feature - +!b.feature || msRank(a) - msRank(b) || a.number - b.number)
     return { rows, maxWave: Math.max(1, ...rows.flatMap((r) => [...r.cells.keys()])) }
   }
   const { rows: grid, maxWave } = graph([])
@@ -330,7 +342,7 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
     .map((s) => ({ ...s, rows: now.filter((t) => msOf(t) === s.number) })).filter((s) => s.rows.length)
 
   return {
-    by, kids, find, msOf, holds, unblocks, blockers, featureState, waveOf,
+    by, kids, find, msOf, holds, unblocks, blockers, blocksText, waitsText, featureState, waveOf,
     overall: tally(tickets), project: projectTotals(views, tickets.filter((t) => !milestones.some((ms) => ms.number === msOf(t)))), milestones: views, grid, maxWave, graph, now, sections,
     inFlight: now.filter(hasLease).length, haltOf, waiting: of('wait'),
     ready: of('ready').sort((a, b) => holds(b.number) - holds(a.number) || byNumber(a, b)),
@@ -355,7 +367,6 @@ function gridRow(feature: Row | null, list: Row[], waveOf: (row: Row) => number)
   const open = list.filter(isOpen)
   return {
     feature, cells, left: open.length, number: feature?.number ?? Infinity,
-    you: open.some((t) => kindOf(t) === 'you'), run: open.some((t) => kindOf(t) === 'run'),
     held: open.length > 0 && open.every((t) => kindOf(t) === 'held'),
   }
 }

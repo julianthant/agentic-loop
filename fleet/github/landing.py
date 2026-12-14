@@ -170,9 +170,9 @@ class LandingPulls:
         self.repo, self.branch, self.base = repo, branch, base
         self.github = GitHub()
 
-    def listed(self):
+    def listed(self, query_text=FIND_PULL):
         owner, name = self.repo.split("/")
-        response = self.github.graphql(FIND_PULL, {"owner": owner, "name": name, "branch": self.branch})
+        response = self.github.graphql(query_text, {"owner": owner, "name": name, "branch": self.branch})
         query = response["repository"]["pullRequests"]
         if query.get("pageInfo", {}).get("hasNextPage"):
             raise GitHubError("incomplete pull request search for the ticket branch")
@@ -184,6 +184,42 @@ class LandingPulls:
         if len(pulls) > 1 or pulls and pulls[0]["baseRefName"] != self.base:
             raise GitHubError("ticket branch has a pull request targeting a different base or more than one pull request")
         return pulls[0] if pulls else None
+
+    def force_merge(self, head, before_merge):
+        def current():
+            pulls = self.listed(FIND_PULL.replace("[OPEN]", "[OPEN, MERGED]"))
+            opened = [p for p in pulls if p["state"] == "OPEN"]
+            candidates = opened or [p for p in pulls if p["state"] == "MERGED" and p["headRefOid"] == head
+                                    and p["baseRefName"] == self.base]
+            if len(candidates) != 1:
+                raise GitHubError("expected one ticket pull request")
+            pull = candidates[0]
+            if (pull["headRefName"], pull["baseRefName"], pull["headRefOid"]) != (self.branch, self.base, head):
+                raise GitHubError("pull request branch, base or head differs from the recorded round")
+            if pull["state"] == "OPEN":
+                if conflicting(pull):
+                    raise GitHubError(f"PR #{pull['number']} has a merge conflict with {self.base}")
+                if pull.get("mergeable") != "MERGEABLE":
+                    raise GitHubError(f"PR #{pull['number']} mergeability is unknown, retry later")
+            return pull
+
+        pull = current()
+        if pull["state"] == "MERGED":
+            return pull
+        number = pull["number"]
+        before_merge(pull)
+        if pull["isDraft"]:
+            self.cli("ready", number)
+        ready = current()
+        if ready["number"] != number:
+            raise GitHubError("ticket pull request changed before the admin merge")
+        if ready["state"] == "MERGED":
+            return ready
+        self.cli("merge", number, "--admin", "--merge", "--match-head-commit", head)
+        receipt = current()
+        if receipt["number"] != number or receipt["state"] != "MERGED":
+            raise GitHubError(f"GitHub has not confirmed the merge of PR #{number}")
+        return receipt
 
     def disarm_conflict(self, pull):
         current = self.find()

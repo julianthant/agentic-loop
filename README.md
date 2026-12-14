@@ -155,7 +155,7 @@ The command requires a `Branch:` under `task/**` or `feasibility/**` and reads t
 by title from the tracking API (`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set), then
 uses `gh` to create the Task issue in that milestone, attach it to its parent, add its board
 card in Todo and add its blockers. It prints `{"number", "url"}`. A malformed body, an `Owned paths:`
-line that is not [pathspecs](docs/rounds.md#loop-owned-task-ci), an unknown milestone, parent or blocker is refused before anything is written. A failure after the issue
+line that is not [pathspecs](docs/rounds.md#loop-owned-task-ci), a `Tier:` value that is not exactly a key of the machine's `[tiers]`, a `Kind:` value other than exactly `backend` or `ui`, a variant or indented Tier or Kind label (`tier:`, `TIER:`, ` Tier:`, `Tier:normal`) or a duplicate one, an unknown milestone, parent or blocker is refused before anything is written. A failure after the issue
 exists prints the steps done and a rerun command with `--issue <n>`, which skips what GitHub
 already shows.
 
@@ -178,12 +178,12 @@ environment, so set those in the shell profile.
   hosts or only on the named one. A remote seat starts through the same paired-host custody as
   the loop's. It needs the loop's bound Run and works while the loop is paused. It refuses a
   ticket that has a coder, and an issue whose type is not Task or Bug. Like the loop's start, it refuses a round in `ci_pending`, `ci_green`, `reviewing`, `push`, `landing` or `landing_check`: wait for the loop, or pass `--force`, which the `started` event records. A start on any other round continues from its handoff and progress.
-- A `Tier:` line names a configured tier (`normal`, `hard`, `top` unless the machine configuration
-  changes them). Lines written before those names read by their last part: `backend, hard` is
-  `hard`; `backend, not multi-step`, `backend, easy`, `UI, simple`, `backend`, `UI` and `docs` are
-  `normal`; a missing line is `normal`. With no `Kind:` line, a line that opens with `UI` makes
-  the ticket Kind ui (Claude routes, no reviewer) and `docs` makes it Kind docs. Any other line, such as `research`, starts nowhere: the
-  loop and `fleet start` report `waiting: unknown tier '<line>'; the tiers are ...`.
+- `Tier:` and `Kind:` count only at column 0 with exactly `Tier: ` or `Kind: `; the value, stripped of ASCII spaces,
+  must equal a configured tier key (`normal`, `hard`, `top` unless the machine configuration changes them) or `backend`
+  or `ui`. A missing `Tier:` line is `normal`. With no `Kind:` line, a Tier line that opens with `UI` makes the ticket
+  Kind ui (Claude routes, no reviewer) and `docs` makes it Kind docs. Any other value (`research`, `backend, hard`), a
+  Kind other than `backend` or `ui`, or a variant, indented or duplicate line starts nowhere: the loop and `fleet start`
+  report `waiting: unknown tier '<value or line>'; the tiers are ...`.
 - `fleet restart <n>` starts a fresh coder on the lease's tier from its progress file, transfers the lease and closes the replaced terminal. It raises `restarts` and refuses a ticket with no coder.
 - `fleet reroute <n> --tier <t>` or `--route <r>` records the change on the lease and any new route on the card, then restarts the coder. Changing agents clears the roadmap account until seated. The store rejects a configured account paired with a route for another agent.
 - `fleet decisions settle <message-id> --reason <text>` settles one item on Needs a decision by hand and logs the reason. Each loop check also settles, with a logged reason, a question or notice that was already forwarded or answered whose ticket is closed or whose asker has no lease left (an answer for a gone asker settles as answered-undeliverable), and a held stop notice for a worker whose round says `Waiting on:`. A `Worker stopped without reporting` notice for a round already handed back is settled and not forwarded, and the same notice is still forwarded while the round is coding. A leased round waiting on an issue that has closed is flagged `stale-wait`.

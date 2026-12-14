@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `fleet ticket` reads `Tier:` and `Kind:` strictly and refuses, before any write, a value that is not exactly a configured tier or `backend`/`ui`, a variant or indented label, or a duplicate, naming the line. The loop holds such tickets, and pre-tier lines such as `backend, hard`, as `unknown tier` instead of mapping them to a tier.
 - `release_workflow` in `fleet.toml` can list several workflow files; red runs of those workflows on pull requests into the staging or production branch wake the orchestrator once per pull request and attempt.
 - Each project lands one ticket at a time through a landing slot, so a green landing run is no longer discarded because another ticket merged first.
 - A lease the loop releases, or an In Progress card with no lease or round, puts its card back to Todo with no agent route, and `fleet release` clears a launched route too.

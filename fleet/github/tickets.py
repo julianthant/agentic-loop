@@ -92,6 +92,16 @@ def task_branch_problem(branch):
         return f"branch prefix {prefix + slash!r} is outside task CI coverage ({covered})"
 
 
+def tier_kind_lines(body):
+    found, unread = {"Tier": [], "Kind": []}, []
+    for line in (body or "").splitlines():
+        label, colon, value = line.partition(":")
+        if colon and re.fullmatch(r"tier|kind", label.strip(), re.IGNORECASE):
+            exact = label in found and value.startswith(" ")
+            found[label].append(value.strip(" ")) if exact else unread.append(line)
+    return found, unread
+
+
 def ticket_lines(body):
     found = {}
     for line in body.splitlines():

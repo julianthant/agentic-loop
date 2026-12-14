@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 from fleet.store import DecisionsStore
 
-from .support import REPO, row
+from .support import REPO, held_blocker, row
 from .test_rounds import RoundCase
 
 OTHER = "other-org/library"
@@ -53,7 +53,7 @@ class DependencyResumeTest(RoundCase):
 
     def test_a_closed_dependency_behind_another_open_blocker_names_that_blocker(self):
         self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
-        self.tracking.rows.extend([row(2, status="Done") | {"state": "closed"}, row(3, status="Backlog")])
+        self.tracking.rows.extend([row(2, status="Done") | {"state": "closed"}, held_blocker(3)])
         self.tracking.rows[0]["blocked_by"].append({"number": 3, "state": "OPEN", "repository": {"nameWithOwner": REPO}})
         result = self.check()
         self.assertEqual((self.starts(), self.leases()), ([], []))
@@ -111,7 +111,7 @@ class DependencyResumeTest(RoundCase):
     def test_a_local_open_blocker_with_the_closed_external_dependencys_number_still_blocks(self):
         self.assertEqual(self.invoke("--blocked", f"Waiting on: {OTHER}#2")[0], 0)
         self.serve_other_repository("closed")
-        self.tracking.rows.append(row(2, status="Backlog"))
+        self.tracking.rows.append(held_blocker(2))
         self.tracking.rows[0]["blocked_by"] = [link(2, OTHER), link(2)]
         for _ in range(4):
             result = self.check()
@@ -122,7 +122,7 @@ class DependencyResumeTest(RoundCase):
     def test_a_new_blocker_replaces_the_refusal_whose_cause_was_corrected(self):
         self.refuse_branch()
         self.name_branch("task/a")
-        self.tracking.rows.append(row(3, status="Backlog"))
+        self.tracking.rows.append(held_blocker(3))
         self.tracking.rows[0]["blocked_by"] = [link(3)]
         for _ in range(2):
             result = self.check()

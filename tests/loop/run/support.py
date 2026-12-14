@@ -96,6 +96,10 @@ def row(number=1, status="Todo", body="Tier: normal\nKind: backend\nBranch: `tas
             "pull_request": None}
 
 
+def held_blocker(number):
+    return row(number, status="Held") | {"labels": [{"name": "held"}]}
+
+
 class LoopOrca(FakeOrca):
     def worker_state(self, dispatch, timeout=20, *, terminal=None):
         if dispatch in self.harness:

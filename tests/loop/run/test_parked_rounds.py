@@ -10,7 +10,7 @@ from fleet.store import open_project
 from fleet.store.accounts import AccountKey, UsageReading, UsageWindow
 from fleet.store.tickets import TicketRounds
 
-from .support import REPO, row
+from .support import REPO, held_blocker, row
 from .test_rounds import FAILURE, SHA, RoundCase, run
 
 
@@ -19,9 +19,9 @@ class BlockedRoundsTest(RoundCase):
         reason = "Waiting on: issue:2, ticket:other/project#3"
         self.progress.write_text("Continue the unfinished change.\n", encoding="utf-8")
         self.assertEqual(self.invoke("--blocked", reason)[0], 0)
-        local = row(2, status="Backlog")
+        local = held_blocker(2)
         self.tracking.rows.append(local)
-        other = row(3, status="Backlog")
+        other = held_blocker(3)
         fresh_issue = self.tracking.fresh_issue
 
         def lookup(repo, number):
@@ -77,7 +77,7 @@ class BlockedRoundsTest(RoundCase):
 
     def test_every_reference_in_a_supported_list_keeps_the_round_parked(self):
         self.tracking.rows.extend([row(2, status="Done") | {"state": "closed"},
-                                   row(3, status="Backlog")])
+                                   held_blocker(3)])
         for detail in ("#2/#3", "2/3", "2, 3", "2 and 3", f"2, https://github.com/{REPO}/issues/3"):
             with self.subTest(detail=detail):
                 reason = f"Waiting on: issue:{detail}"
@@ -161,7 +161,7 @@ class BlockedRoundsTest(RoundCase):
     def test_a_reopened_blocker_in_fresh_tracking_prevents_a_stale_snapshot_start(self):
         reason = "Waiting on: issue:2"
         self.assertEqual(self.invoke("--blocked", reason)[0], 0)
-        blocker = row(2, status="Backlog")
+        blocker = held_blocker(2)
         self.tracking.rows.append(blocker | {"state": "closed"})
         fresh_issue = self.tracking.fresh_issue
 

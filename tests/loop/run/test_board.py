@@ -58,3 +58,17 @@ class BoardTest(LoopCase):
             if reason:
                 expected.add("wait:" + reason)
             self.assertEqual({label["name"] for label in ticket["labels"]}, expected)
+
+    def test_pause_still_projects_status_without_releasing_workers(self):
+        self.open_lease(age=60)
+        self.tracking.rows[0]["labels"] = [{"name": "held"}]
+        self.loop.paused = True
+        self.check()
+        self.assertEqual(self.tracking.cards, [(1, "status", "Held")])
+        self.assertEqual(len(self.leases()), 1)
+
+    def test_held_status_does_not_wait_for_an_unreachable_worker_to_stop(self):
+        self.open_lease(age=60, host="offline", account="acct-pc")
+        self.tracking.rows[0]["labels"] = [{"name": "held"}]
+        self.check()
+        self.assertEqual(self.tracking.cards, [(1, "status", "Held")])

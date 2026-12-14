@@ -121,8 +121,8 @@ class IssueDetails:
                     relations = cached[1]
                 else:
                     relations = reads.issue_links(row)
-                    if has_receipt:
-                        relations = sync(self._repository, row, relations, self._blocker_state)
+                    if discussions is not None and (has_receipt or relations["blocked_by"]):
+                        relations = sync(self._repository, row, relations, self._blocker_state, has_receipt)
             except DeferredSync:
                 merged[number] = details | relations
                 continue

@@ -1,9 +1,13 @@
+import logging
+
 from fleet.github.blockers import WRITER, receipt, receipts, remove_blocker
 from fleet.github.client import GitHub
 from fleet.github.tickets import TicketRefused, ticket_lines, ticket_refs
 
+LOG = logging.getLogger(__name__)
+
 STATE = """
-query BlockerState($owner: String!, $name: String!, $number: Int!, $before: String, $events: String) {
+query BlockerState($owner: String!, $name: String!, $number: Int!, $before: String, $events: String, $automatic: Boolean!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
       id state body
@@ -12,7 +16,7 @@ query BlockerState($owner: String!, $name: String!, $number: Int!, $before: Stri
         nodes { ... on BlockedByAddedEvent { id blockingIssue { id } } }
         pageInfo { hasPreviousPage startCursor }
       }
-      comments(last: 100, before: $before) {
+      comments(last: 100, before: $before) @include(if: $automatic) {
         nodes { body author { ... on Node { id } } } pageInfo { hasPreviousPage startCursor }
       }
     }
@@ -46,15 +50,19 @@ def _history(read, variables):
         issue = read(STATE, page_vars)["repository"]["issue"]
         if not issue:
             raise TicketRefused("Blocker target not found")
-        timeline, page = issue["timelineItems"], issue["comments"]
+        timeline = issue["timelineItems"]
+        page = issue["comments"] if variables["automatic"] else None
         if tip is None:
             tip = (issue["id"], timeline["nodes"])
         for event in reversed(timeline["nodes"]):
             if event["blockingIssue"]:
                 events.setdefault(event["blockingIssue"]["id"], event["id"])
-        comments.update((node["body"], node["author"]["id"]) for node in page["nodes"] if node["author"])
+        if page:
+            comments.update((node["body"], node["author"]["id"]) for node in page["nodes"] if node["author"])
         older = False
         for key, connection in (("events", timeline), ("before", page)):
+            if connection is None:
+                continue
             info = connection["pageInfo"]
             if info["hasPreviousPage"]:
                 cursor = info["startCursor"]
@@ -68,43 +76,57 @@ def _history(read, variables):
 
 def unblock(github, read, repo, number, candidates, *, automatic=False):
     owner, name = repo.split("/")
-    variables = {"owner": owner, "name": name, "number": number, "before": None, "events": None}
+    variables = {"owner": owner, "name": name, "number": number, "before": None, "events": None,
+                 "automatic": automatic}
     removed = set()
     with receipts(github, repo, number) as journal:
         if not candidates:
             return removed
         tip, events, comments, links = _history(read, variables)
+        if automatic and candidates - {_ref(link) for link in links}:
+            LOG.warning("%s#%s: blocker missing from live links, retrying", repo, number)
+            raise DeferredSync
         for link in links:
             ref = _ref(link)
+            if ref not in candidates:
+                continue
             event = events.get(link["id"])
             writer = journal.state["writers"].get(event)
-            if ref not in candidates or not writer or (receipt(event), writer) not in comments:
+            if automatic and (not writer or (receipt(event), writer) not in comments):
+                LOG.warning("%s#%s: kept %s#%s, no matching Fleet receipt for the latest add", repo, number, *ref)
                 continue
             author = github.graphql(WRITER, {})["viewer"]["id"]
             fresh = read(STATE, variables)["repository"]["issue"]
-            if (not fresh or fresh["state"] != "OPEN"
+            if (not fresh or (automatic and fresh["state"] != "OPEN")
                     or (fresh["id"], fresh["timelineItems"]["nodes"]) != tip):
+                LOG.warning("%s#%s: kept %s#%s, issue or blocker history changed", repo, number, *ref)
                 if automatic:
                     raise DeferredSync
                 break
             if automatic:
                 declared = _declared(fresh["body"], repo)
                 if declared is None or ref in declared:
+                    LOG.warning("%s#%s: kept %s#%s, live body does not confirm removal", repo, number, *ref)
                     raise DeferredSync
-            if any(node["id"] == link["id"] and _ref(node) == ref and node["state"] == "OPEN"
+            if any(node["id"] == link["id"] and _ref(node) == ref and (not automatic or node["state"] == "OPEN")
                    for node in fresh["blockedBy"]["nodes"]):
                 remove_blocker(journal, fresh["id"], link, event, author)
                 removed.add(ref)
             elif automatic:
+                LOG.warning("%s#%s: kept %s#%s, open link changed", repo, number, *ref)
                 raise DeferredSync
     return removed
 
 
-def sync(repo, row, relations, read):
+def sync(repo, row, relations, read, has_receipt):
     links = relations["blocked_by"]
     declared = _declared(row.get("body"), repo)
     missing = set()
     if row.get("state") == "open" and declared is not None:
         missing = {_ref(link) for link in links if link["state"] == "OPEN"} - declared
+    if not has_receipt:
+        for ref in missing:
+            LOG.warning("%s#%s: kept %s#%s, no Fleet receipt in the issue feed", repo, row["number"], *ref)
+        return relations
     removed = unblock(GitHub(), read, repo, row["number"], missing, automatic=True)
     return relations | {"blocked_by": [link for link in links if _ref(link) not in removed]}

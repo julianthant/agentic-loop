@@ -147,17 +147,16 @@ off the loop host and receive the plain goal line, including Grok. Write a Grok 
 
 ## Tickets
 
-Run `fleet ticket --project <owner/name or name> --body-file <file>` to publish one ticket.
-The file starts with a `# <title>` line. Each of `Outcome:`, `Stop when:`, `Owned paths:`,
-`Branch:`, `Checks:`, `Skills:`, `Kind:`, `Tier:` and `Milestone:` occurs exactly once;
-`Parent:` and `Blocked by:` (comma-separated `owner/name#n` or `#n`, or `none`) are optional.
-The command requires a `Branch:` under `task/**` or `feasibility/**` and reads the project and open milestone
-by title from the tracking API (`FLEET_API_URL`, default `http://127.0.0.1:8790`, with `FLEET_API_TOKEN` when set), then
-uses `gh` to create the Task issue in that milestone, attach it to its parent, add its board
-card in Todo and add its blockers. It prints `{"number", "url"}`. A malformed body, an `Owned paths:`
-line that is not [pathspecs](docs/rounds.md#loop-owned-task-ci), an unknown milestone, parent or blocker is refused before anything is written. A failure after the issue
-exists prints the steps done and a rerun command with `--issue <n>`, which skips what GitHub
-already shows.
+Run `fleet ticket --project <owner/name or name> --body-file <file>` to publish a Task. Start with `# <title>` and include each field once.
+Required fields are `Outcome:`, `Stop when:`, `Owned paths:`, `Branch:` (`task/**` or `feasibility/**`), `Checks:`, `Skills:`, `Kind:`, `Tier:` and `Milestone:`.
+Optional fields are `Parent:` and `Blocked by:` (comma-separated `owner/name#n` or `#n`, or `none`).
+Fleet reads the project and open milestone from tracking (`FLEET_API_URL` and `FLEET_API_TOKEN`). It rejects malformed bodies, invalid [pathspecs](docs/rounds.md#loop-owned-task-ci)
+and unknown milestones, parents or blockers before writing. It uses `gh` to create the issue, attach its parent, set its board card to Todo and link blockers.
+It prints `{"number", "url"}`. After partial failure, rerun with the reported `--issue <n>` to resume.
+Removing a body reference lets the next poll remove an open link with a matching Fleet receipt in the project database. Fleet logs why it keeps ambiguous links.
+Run `fleet ticket --unblock <n> --blocker <m>` in the project checkout (or supply `--project`) to remove a live link explicitly, even without a receipt.
+GitHub cannot condition removal on the add event. A person who re-adds the same link between the final read and removal can lose it.
+The issue timeline shows the removal. Re-add the link to restore it.
 
 ## Orchestrator controls
 

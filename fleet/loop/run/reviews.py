@@ -329,9 +329,9 @@ def settle_verdicts(loop, project, leases, states, pending, fresh_reviews, seats
                              partial(retry_publication, loop, project, lease))
         if lease.role == "reviewer" and lease.stage == VERDICT_STAGE:
             report = {"repository": project.repository, "issue": lease.issue, "role": lease.role,
-                      "kind": "verdict stop", "tier": lease.session.tier}
+                      "kind": "verdict stop", "tier": lease.session.tier, "attempt": 1}
             loop.jobs.submit((project.repository, "verdict stop", lease.issue, "reviewer", lease.session.dispatch),
-                             partial(finish, loop, project, lease), report=report, retry=True)
+                             partial(finish, loop, project, lease, report), report=report, retry=True)
     return waits
 
 
@@ -366,7 +366,7 @@ def advance_unleased(loop, project, state, watch_ci, dispatch, seats, recovering
         return result
 
 
-def finish(loop, project, lease):
+def finish(loop, project, lease, report=None):
     session = lease.session
     with open_project(project.database) as store:
         if store.answer_pending(lease.issue, "reviewer"):
@@ -382,4 +382,4 @@ def finish(loop, project, lease):
                              owner=(project.database, lease.issue, "reviewer"), local_host=loop.local_host):
             return "waiting: reviewer exit unconfirmed"
     with replacement_lock(project.database, lease.issue, "reviewer"):
-        return settlement.reconcile(loop.tracking, project.database, state, loop.clock(), session=session, sha=lease.commit)
+        return settlement.finish_review(loop, project.database, state, lease, report)

@@ -122,6 +122,14 @@ class Verdicts:
                                        (repo, issue, sha)).fetchone()
         return Verdict(**known(Verdict, row)) if row else None
 
+    def posted_review(self, repo, issue, sha, session):
+        verdict = self.canonical_verdict(repo, issue, sha)
+        if not verdict or (verdict.reviewer, verdict.terminal) != (session.dispatch, session.terminal):
+            return False
+        return self._connection.execute(
+            "SELECT 1 FROM events WHERE issue = ? AND role = 'reviewer' AND dispatch = ? AND kind = 'verdict_posted'",
+            (issue, session.dispatch)).fetchone() is not None
+
     def reviewed_verdict(self, repo, issue, dispatch, terminal):
         row = self._connection.execute(
             "SELECT * FROM verdicts WHERE repository = ? AND issue = ? AND reviewer = ? AND terminal = ? "

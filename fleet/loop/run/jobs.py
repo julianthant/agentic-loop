@@ -103,6 +103,8 @@ class Jobs:
                             logged.add(diagnostic)
                             failure = {**row, "state": f"failed: {reason}"}
                     elif report is not None:
+                        if report.get("kind") == "verdict stop" and "attempt" in report:
+                            report["attempt"] += job["failures"] - 1
                         self._results.append({**report, "state": f"failed: {reason}"})
                 if failure is not None:
                     log(action_line(failure))

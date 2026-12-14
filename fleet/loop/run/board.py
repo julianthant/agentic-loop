@@ -4,6 +4,7 @@ from functools import partial
 from fleet.github.tickets import tier_kind_lines
 from fleet.loop.decide import HOLD_LABELS
 from fleet.loop.run._dependency_wait import DEPENDENCY_WAIT, PERSON_STEP
+from fleet.store import lease_activity
 from fleet.store.tickets import PUBLISHING
 
 IN_FLIGHT = frozenset({*PUBLISHING, "push", "landing", "landing_check"})
@@ -11,6 +12,12 @@ IN_FLIGHT = frozenset({*PUBLISHING, "push", "landing", "landing_check"})
 
 def host_names(machine, project_hosts):
     return {*project_hosts, *machine.get("hosts", {}), machine["accounts"].get("local_host", "local")}
+
+
+def worker_live(role, harness, now):
+    harness = harness or {}
+    return (role in ("coder", "reviewer") and not harness.get("confirmed_exit")
+            and lease_activity(harness, now) != "dead")
 
 
 def wait_label(line, hosts):
@@ -69,11 +76,13 @@ def apply_changes(tracking, repo, issue, status, add, remove):
     if status:
         tracking.write_card(repo, issue, "status", status)
     if add or remove:
-        tracking.write_labels(repo, issue, add, remove)
+        return tracking.write_labels(repo, issue, add, remove)
+    return set(), set()
 
 
 def reconcile(loop, project, rows, tickets, states, leases, delegated):
-    live = {lease.issue for lease in leases if lease.role in ("coder", "reviewer") and not lease.exited}
+    now = loop.clock()
+    live = {lease.issue for lease in leases if worker_live(lease.role, lease.harness, now)}
     repo = project.repository
     hosts = host_names(loop.machine, project.hosts)
     for row in rows:

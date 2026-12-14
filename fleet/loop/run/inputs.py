@@ -130,9 +130,10 @@ class TrackingClient:
 
     def write_labels(self, repo, number, add, remove):
         _, writes = self._label_writes.setdefault(repo, (None, {}))
-        update_labels(GitHub(), repo, number, add, remove)
+        confirmed = update_labels(GitHub(), repo, number, add, remove)
         added, removed = writes.get(number, (set(), set()))
         writes[number] = (added - remove) | add, (removed - add) | remove
+        return confirmed
 
     def write_card(self, repo, number, field, value):
         hold = field == "stage" and isinstance(value, str) and value.casefold() == HOLD_STATE.casefold()

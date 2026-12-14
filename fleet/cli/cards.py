@@ -1,12 +1,13 @@
 import os
 import sys
+import time
 from types import SimpleNamespace
 
 from fleet.cli.ticket import tracked_project
 from fleet.config.machine import load_machine
 from fleet.github.cards import migrate_status
 from fleet.github.client import GitHub
-from fleet.loop.run.board import apply_changes, changes, host_names
+from fleet.loop.run.board import apply_changes, changes, host_names, worker_live
 from fleet.loop.run.inputs import TrackingClient, TrackingError, read_ticket
 
 
@@ -40,17 +41,18 @@ def run(args):
             if row.get("card") is None:
                 raise TrackingError("no active project card")
             ticket, _ = read_ticket(row, machine["tiers"])
-            live = any(lease["role"] in ("coder", "reviewer") and not (lease.get("harness") or {}).get("confirmed_exit")
-                       for lease in row.get("leases") or [])
+            now = time.time()
+            live = any(worker_live(lease["role"], lease.get("harness"), now) for lease in row.get("leases") or [])
             state = row.get("round") or {}
             status, add, remove = changes(ticket, row, SimpleNamespace(state=state.get("state"), blocked=state.get("blocked")),
                                           live, hosts, machine["tiers"], migrate=True)
             if status or add or remove:
-                apply_changes(tracking, repo, number, status, add, remove)
+                added, removed = apply_changes(tracking, repo, number, status, add, remove)
                 edits = [status] if status else []
-                edits.extend("+" + name for name in sorted(add))
-                edits.extend("-" + name for name in sorted(remove))
-                print(f"#{number} {' '.join(edits)}")
+                edits.extend("+" + name for name in sorted(added))
+                edits.extend("-" + name for name in sorted(removed))
+                if edits:
+                    print(f"#{number} {' '.join(edits)}")
         except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
             failed = True
             print(f"fleet cards migrate: #{number}: {error}", file=sys.stderr)

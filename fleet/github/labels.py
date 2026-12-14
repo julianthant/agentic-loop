@@ -16,7 +16,9 @@ def update_labels(github, repo, number, add, remove):
         reply = github.rest("POST", path + "/labels", {"labels": missing}, response_type=list)
         if not set(missing) <= {label["name"] for label in reply}:
             raise GitHubError(f"GitHub did not confirm labels on #{number}")
-    for name in sorted(remove & current):
+    removed = sorted(remove & current)
+    for name in removed:
         reply = github.rest("DELETE", f"{path}/labels/{quote(name, safe='')}", response_type=list)
         if any(label["name"] == name for label in reply):
             raise GitHubError(f"GitHub did not remove {name} from #{number}")
+    return set(missing), set(removed)

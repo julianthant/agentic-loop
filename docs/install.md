@@ -17,3 +17,9 @@
   the orchestrator's Orca tab (titled `orchestrator`) one message per red run. A rerun of the
   same run sends nothing. A green run on the branch takes it off the list. The list and the wakes
   are kept in the machine's `accounts.sqlite3` with the other checks.
+- When `release_workflow` lists two or more workflows, the service also checks open pull requests into
+  staging or production. It checks the newest finished run of each listed workflow on the current
+  head commit. Closing the pull request removes it from the alert list. The service
+  sends the orchestrator one message per pull request, head commit and run attempt
+  when any of them failed. A second red workflow on the same attempt sends nothing; a rerun or a new
+  push that fails again sends one more. One name, even in a list, adds no pull request reads or alerts.

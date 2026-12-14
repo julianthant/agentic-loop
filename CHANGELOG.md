@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `release_workflow` in `fleet.toml` can list several workflow files; red runs of those workflows on pull requests into the staging or production branch wake the orchestrator once per pull request and attempt.
 - Each project lands one ticket at a time through a landing slot, so a green landing run is no longer discarded because another ticket merged first.
 - `fleet settle-round <n> --reason <text>` lets the orchestrator end a closed ticket's round after inspecting a PR that merged on a different head or base, and runs its post-merge cleanup.
 - A metadata landing round accepts `fleet done --pushed` for a tree-change head that descends from the failed head, so a test-only fix gets fresh task CI and review without a release.

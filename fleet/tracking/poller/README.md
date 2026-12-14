@@ -9,8 +9,10 @@ to drive polling without a network connection.
 `snapshot(repository)` returns one sample per source. Issues, pull requests, workflow runs and
 milestones use numeric keys. Each milestone also carries `tickets` (`open` and `closed` counts of Task and Bug issues, from search totals), recounted only when the milestone or its GitHub counters change; it is absent when the search is unavailable. Branch heads map branch names to commit SHAs. The issue and pull
 request samples include all open records and up to 100 recently updated records. Workflow runs
-include the newest 100 repository runs and up to 100 runs of the configured release workflow
-on each configured release branch. Issue details are keyed by issue number and contain card
+include the newest 100 repository runs and up to 100 runs per configured release workflow
+on each release branch. With multiple workflows, each also gets one page of up to 100 pull request
+runs per distinct head commit of open pull requests into those branches. The poller reuses the
+pull request sample and matches each run by pull request number, base and head commit. Issue details are keyed by issue number and contain card
 fields from the configured board, the parent, sub-issues and blockers. When a detail read fails, the
 detail sample keeps results that match the latest REST rows and reports the incomplete read.
 Scheduled samples stay stale until their first good read and become stale again at 30 seconds.

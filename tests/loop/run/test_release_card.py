@@ -3,9 +3,9 @@ from fleet.store import open_project
 from .support import ROUTE, LoopCase, row
 
 
-def working(number=1, **card):
+def working(number=1, stage="Coding"):
     ticket = row(number, status="In Progress")
-    ticket["card"].update(stage={"name": "Coding"}, agent={"text": ROUTE}, **card)
+    ticket["card"].update(stage={"name": stage}, agent={"text": ROUTE})
     return ticket
 
 
@@ -33,7 +33,7 @@ class LoopReleaseCardTest(LoopCase):
         self.assertEqual(self.card_records(*results), {1, 2})
 
     def test_a_needs_you_release_keeps_the_hold_stage_and_clears_the_rest(self):
-        self.tracking.rows = [working(1, stage={"name": "Needs you"})]
+        self.tracking.rows = [working(1, stage="Needs you")]
         self.open_lease(age=60)
 
         self.check()

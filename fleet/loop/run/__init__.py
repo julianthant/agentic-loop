@@ -261,8 +261,8 @@ class Loop:
             return [], flags
         parking.maintain(self, project, parked, states, now)
         leases_by_key = {(lease.issue, lease.role): lease for lease in leases}
-        records = self._requeue_idle(project, tickets, infos, leases, states.keys() | parked.keys() | switching)
-        fresh_reviews = conflict_dispatches(self, project, pending, infos, seats, accounts, now, parked)
+        idle = self._requeue_idle(project, tickets, infos, leases, states.keys() | parked.keys() | switching)
+        records, fresh_reviews = [], conflict_dispatches(self, project, pending, infos, seats, accounts, now, parked)
         for lease in leases:
             info = infos.get(lease.issue)
             if lease.stage == WAKING_STAGE or lease.issue in switching or info and (
@@ -315,7 +315,7 @@ class Loop:
         records += reviews.settle_verdicts(self, project, leases, states, pending, fresh_reviews, seats, tickets)
         if project.work_dir:
             records.append(check_sweep(project, self.tracking, self._submit, self._sweeps, self._results_lock, now))
-        return records, flags
+        return records + idle, flags
 
     def _release(self, project, lease, accounts):
         reason = partial(release_reason_now, self.tracking, project.repository, lease.issue, self.machine["tiers"])

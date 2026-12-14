@@ -2,12 +2,13 @@ import { awaitsOperator, isMerged, isOpen, type Row } from './model.ts'
 
 export type LoopAction = { repository: string; issue: number; role: string; kind: string; state: string; tier?: string; account?: string }
 export type OverThreshold = { agent: string; account: string; reason: string }
+export type LoopFlag = { repository: string; issue: number; reason: string; role?: string }
 export type LoopResult = {
   checked_at: number; next_check_at: number; actions: LoopAction[]; hosts_down: string[]; paused?: boolean
-  over_threshold?: OverThreshold[]
+  over_threshold?: OverThreshold[]; decisions?: LoopFlag[]; uncertain_replacements?: LoopFlag[]
 }
 export type Check = { request_id: number; pending: boolean; result: { checked_at: number } | null }
-export type LoopState = Omit<Check, 'result'> & { result: LoopResult | null }
+export type LoopState = Omit<Check, 'result'> & { result: LoopResult | null; orchestrator_status?: string }
 export type Window = { name: string; used_percent: number; resets_at: number | null }
 export type Usage = {
   key: { host: string; agent: string; account: string }; available: boolean; reason: string | null
@@ -18,7 +19,8 @@ export type Run = { id: number; name: string; head_branch: string; status: strin
 export type ProjectInfo = { repository: string; staging_branch?: string | null; production_branch?: string | null }
 export type CustodyEntry = { issue: number; since: number } | { issue: null; owner: 'operator'; reason: string; since: number }
 export type CustodyResource = { resource: string; host: string | null; retired: boolean; holder: CustodyEntry | null; queue: CustodyEntry[] }
-export type Status = { next_poll_at?: Record<string, number | null> }
+export type SampleMeta = { last_good_at?: number | null; age_seconds?: number | null; stale?: boolean; error?: string | null }
+export type Status = { next_poll_at?: Record<string, number | null>; sources?: Record<string, Record<string, SampleMeta>> }
 
 export const LOOP_DOWN_AFTER = 120
 const RED = new Set(['failure', 'timed_out', 'startup_failure'])
@@ -76,8 +78,54 @@ export function parkedReason(row: Row, rows: Row[], resources: CustodyResource[]
   return queued
 }
 
-export const loopNotes = (result: LoopResult) =>
-  result.hosts_down.length ? [`Hosts down: ${result.hosts_down.join(', ')}`] : []
+export const loopNotes = (result: LoopResult) => [
+  ...(result.paused ? ['Loop paused'] : []),
+  ...(result.hosts_down.length ? [`Hosts down: ${result.hosts_down.join(', ')}`] : []),
+]
+
+export function loopTrouble(loop: LoopState | null, error: string | undefined, now: number) {
+  const notes = error ? [`Loop check failed: ${error}`] : []
+  if (!loop) return notes
+  const health = loopHealth(loop, now)
+  if (!health.up) notes.push(`Loop down · ${health.why}`)
+  if (loop.result) notes.push(...loopNotes(loop.result))
+  if (loop.orchestrator_status && loop.orchestrator_status !== 'registered') notes.push('No orchestrator registered')
+  return notes
+}
+
+export const sampleMeta = (body: unknown): SampleMeta => {
+  const { last_good_at, age_seconds, stale, error } = (body ?? {}) as SampleMeta
+  return { last_good_at, age_seconds, stale, error }
+}
+
+const SAMPLED = { issues: 'Issues', milestones: 'Milestones' } as const
+
+export function staleNotes(samples: Record<string, SampleMeta> | undefined, status: Status | null, repo: string, now: number) {
+  return Object.entries(SAMPLED).flatMap(([name, label]) => {
+    const meta = status?.sources?.[repo]?.[name] ?? samples?.[name]
+    if (!meta || (!meta.stale && !meta.error)) return []
+    const age = meta.last_good_at != null ? `last read ${ago(meta.last_good_at, now)}`
+      : meta.age_seconds != null ? `${span(meta.age_seconds)} old` : 'never read'
+    return [[`${label} ${meta.stale ? 'stale' : 'error'}`, age, meta.error].filter(Boolean).join(' · ')]
+  })
+}
+
+export const liveLabel = (live: boolean, stale: string[]) =>
+  !live ? { healthy: false, label: 'Reconnecting…' } : stale.length ? { healthy: false, label: 'Stale data' } : { healthy: true, label: 'Live' }
+
+export function withSignals(rows: Row[], result: LoopResult | null | undefined, repo: string): Row[] {
+  const signals = new Map<number, string[]>()
+  const mark = (flags: LoopFlag[] | undefined, text: (flag: LoopFlag) => string) => {
+    for (const flag of flags ?? []) {
+      if (flag.repository.toLowerCase() !== repo.toLowerCase()) continue
+      const list = signals.get(flag.issue) ?? []
+      if (!list.includes(text(flag))) signals.set(flag.issue, [...list, text(flag)])
+    }
+  }
+  mark(result?.decisions, (flag) => `Loop decision: ${flag.reason}`)
+  mark(result?.uncertain_replacements, (flag) => `Uncertain replacement (${flag.role}): ${flag.reason}`)
+  return signals.size ? rows.map((row) => (signals.has(row.number) ? { ...row, signals: signals.get(row.number) } : row)) : rows
+}
 
 export const thresholds = (result: LoopResult | null | undefined) =>
   (result?.over_threshold ?? []).map((over) => ({

@@ -141,13 +141,21 @@ export function waitOf(row: Row) {
   return null
 }
 
-export function statusOf(row: Row) {
+export type Status = { label: string; step: string | null; counters: string | null; blocked: string | null; signal?: string }
+const questionOf = (row: Row) => row.waiting?.questions.find((q) => q.text?.trim())?.text ?? null
+
+export function statusOf(row: Row): Status {
+  const status = baseStatus(row)
+  return row.signals?.length ? { ...status, signal: row.signals.join(' · ') } : status
+}
+
+function baseStatus(row: Row): Status {
   const round = row.round
   const card = row.card?.stage?.name
   const step = row.card?.step?.text ?? null
   const counters = round ? `CI ${round.ci_rounds}/${ROUND_LIMIT} · FIX ${round.fix_rounds}/${ROUND_LIMIT}` : null
   if (isMerged(row)) return { label: 'Merged', step: null, counters, blocked: null }
-  if (awaitsOperator(row)) return { label: KIND_LABEL.you, step: round?.blocked && (round.needs_person || personWait(round.blocked)) ? round.blocked : step, counters, blocked: null }
+  if (awaitsOperator(row)) return { label: KIND_LABEL.you, step: questionOf(row) ?? (round?.blocked && (round.needs_person || personWait(round.blocked)) ? round.blocked : step), counters, blocked: null }
   const kind = kindOf(row)
   if (kind === 'wait') return { label: KIND_LABEL.wait, step: waitingReason(row), counters, blocked: null }
   if (kind === 'held') return { label: heldLabel(row), step: null, counters, blocked: null }

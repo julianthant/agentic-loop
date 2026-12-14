@@ -111,6 +111,20 @@ class ParkedWaitBackstopTest(RoundCase):
             self.check()
         self.assertEqual([decision.message_id for decision in self.decisions.list_decisions()], [settled.message_id])
 
+    def test_a_settled_stale_wait_stays_off_through_two_paused_checks(self):
+        self.assertEqual(self.invoke("--blocked", "Waiting on: issue:2")[0], 0)
+        self.tracking.rows.append(row(2, status="In Progress") | {"state": "closed"})
+        self.loop.paused = True
+        self.open_lease(age=0)
+        self.check()
+        self.check()
+        [subject] = self.subjects()
+        self.assertIn("which has closed", subject)
+        self.settle()
+        for _ in range(2):
+            self.check()
+            self.assertEqual(self.subjects(), [])
+
 
 class LeasedStepWaitBackstopTest(LoopCase):
     def setUp(self):

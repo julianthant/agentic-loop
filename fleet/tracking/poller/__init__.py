@@ -301,28 +301,34 @@ class Poller:
             project.poll_lock.release()
 
     def _read(self, project, source, *args):
+        start = self._clock()
         try:
             data = getattr(project.reads, source)(*args)
         except READ_ERRORS as error:
             before = project.samples[source]
             message = read_error(error) if isinstance(error, PollUnavailable) else type(error).__name__
-            return replace(before, error=message)
-        return Sample(data, self._clock())
+            return replace(before, error=message, duration_seconds=max(0, self._clock() - start))
+        end = self._clock()
+        return Sample(data, end, duration_seconds=max(0, end - start))
 
     def _details(self, project, issues, requested, start):
         before = project.samples["issue_details"]
         if issues.last_good_at is None:
             return issues, before
+        began = self._clock()
         data, error = project.details.refresh(issues.data, project.reads, {} if issues.error else requested,
                                               poll_start=start)
         now = self._clock()
+        duration = max(0, now - began)
         if not issues.error and now - issues.last_good_at >= STALE_AFTER / 3:
             latest = self._read(project, "issues", now)
             if latest.error:
-                return latest, before
+                return latest, replace(before, duration_seconds=duration)
             if latest.data != issues.data:
+                began = self._clock()
                 data, error = project.details.refresh(latest.data, project.reads, requested,
                                                       poll_start=now, recheck=bool(error))
+                duration += max(0, self._clock() - began)
             issues = latest
         at = before.last_good_at if error else issues.last_good_at
-        return issues, Sample(data, at, error or issues.error)
+        return issues, Sample(data, at, error or issues.error, duration)

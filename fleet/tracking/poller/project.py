@@ -18,12 +18,14 @@ class Sample:
     data: object = None
     last_good_at: float | None = None
     error: str | dict | None = None
+    duration_seconds: float | None = None
 
     def status(self, now):
         age = None if self.last_good_at is None else max(0, now - self.last_good_at)
         return {
             "last_good_at": self.last_good_at,
             "age_seconds": age,
+            **({"duration_seconds": self.duration_seconds} if self.duration_seconds is not None else {}),
             "stale": age is None or age >= STALE_AFTER,
             **(self.error if isinstance(self.error, dict) else {"error": self.error}),
         }

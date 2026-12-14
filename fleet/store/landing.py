@@ -5,13 +5,15 @@ GATE_DONE = "Gate round handed back."
 
 
 class LandingRounds:
-    def record_metadata_preparation(self, current, failure):
+    def record_round_failure(self, current, failure):
         with self._transaction(immediate=True):
             if self.ticket_round(*current.key) != current:
                 return False
             self._connection.execute("UPDATE tickets SET failure = ? WHERE repository = ? AND issue = ?",
                                      (failure, *current.key))
             return True
+
+    record_metadata_preparation = record_round_failure
 
     def record_landing_push(self, current):
         with self._transaction(immediate=True):

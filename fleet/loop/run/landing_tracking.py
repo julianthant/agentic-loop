@@ -4,6 +4,7 @@ from threading import Lock
 
 from fleet.loop.decide import base_red
 from fleet.loop.issue import decision_issue
+from fleet.loop.run import file_evidence
 from fleet.loop.run.inputs import TrackingError
 from fleet.store import open_project
 
@@ -48,17 +49,24 @@ def snapshot(tracking, repo, branch, sha, *, base, run=None, jobs=None):
             for path, item in latest.items()}
 
 
-def park(tracking, state, branch, run=None, jobs=None, rows=(), required=None):
+def park(tracking, state, project, run=None, jobs=None, rows=(), required=None):
+    branch = project.base_branch
     base = state.landing_base
-    if not base or run is None and not rows:
+    if run is None and not rows:
         return None, {}
     repo = state.repository
+    tip = base or tracking.heads(repo).get(branch)
+    if not tip:
+        return None, {}
+    if not base and any(item.get("head_branch") == branch and item.get("event") != "pull_request"
+                        for item in tracking.runs(repo).values()):
+        return None, {}
     samples = snapshot(tracking, repo, state.branch, state.head_sha, base=False, run=run, jobs=jobs)
     keys = base_red.failures(samples, run)
     if not keys:
         return None, {}
-    found = base_red.results(snapshot(tracking, repo, branch, base, base=True))
-    if not base_red.also_red(found, keys):
+    workflows = snapshot(tracking, repo, branch, tip, base=True)
+    if workflows and (not base or not base_red.also_red(base_red.results(workflows), keys)):
         return None, {}
     if required:
         pulls, pull, stale = required
@@ -66,16 +74,25 @@ def park(tracking, state, branch, run=None, jobs=None, rows=(), required=None):
         rows = [row for row in checks if row["bucket"] in ("fail", "cancel") and not stale(row)]
     if not base_red.required_proven(samples, keys, rows):
         return None, {}
-    return base_red.park(base, keys)
+    if workflows:
+        return base_red.park(base, keys)
+    if base and any(item.get("head_branch") == branch and item.get("event") != "pull_request"
+                    for item in tracking.runs(repo).values()):
+        return None, {}
+    return file_evidence.park(tracking, project, state, tip, samples, keys)
 
 
 def resume(loop, project, state):
     saved = json.loads(state.failure or "{}").get("base_red") or {}
     head = loop.tracking.heads(project.repository).get(project.base_branch)
-    if not head or head == saved.get("base") or not saved.get("checks"):
-        return
-    samples = snapshot(loop.tracking, state.repository, project.base_branch, head, base=True)
-    if base_red.green(base_red.results(samples), saved["checks"]):
+    if saved.get("files"):
+        green = file_evidence.recovered(loop, project, state, saved, head)
+    else:
+        if not head or head == saved.get("base") or not saved.get("checks"):
+            return
+        samples = snapshot(loop.tracking, state.repository, project.base_branch, head, base=True)
+        green = base_red.green(base_red.results(samples), saved["checks"])
+    if green:
         with open_project(project.database) as store:
             if store.match_unleased_round(state):
                 store.hold_round(state, None, replace=state.blocked)

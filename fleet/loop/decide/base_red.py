@@ -1,5 +1,12 @@
+import re
+
 from fleet.loop.escalation import RED, timestamp
 
+FAILURE_PATH = re.compile(
+    r"^(?:(?:FAIL(?:ED)?|ERROR)\s+(?:\[[^]]+\]\s+)?|(?=\S+:\d+:))(?:\./)?"
+    r"([\w./-]+\.\w+)(?=[:\s]|$)"
+)
+TEST_PATH = re.compile(r"(?:^|/)(?:__tests__|tests?|specs?)/|(?:^|/)test_|[._-](?:test|spec)\.")
 BASE_WAIT = "Waiting on: base"
 
 
@@ -71,3 +78,27 @@ def park(base, keys):
 
 def green(found, saved):
     return bool(saved) and all(found.get((check["path"], check["name"])) == "success" for check in saved)
+
+
+def failed_files(job):
+    lines = job["errors"]
+    if job.get("error") or len(lines) >= 20 or any(len(line) >= 300 for line in lines):
+        return set()
+    files = set()
+    for line in lines:
+        text = line.removeprefix("##[error]").strip()
+        match = FAILURE_PATH.match(text)
+        if match:
+            path = match[1]
+            if ".." in path.split("/") or not TEST_PATH.search(path):
+                return set()
+            files.add(path)
+        elif re.match(r"^(?:FAIL(?:ED)?|ERROR)\b", text):
+            return set()
+    return files
+
+
+def file_park(base, keys, files, evidence, **details):
+    reason, data = park(base, keys)
+    data["base_red"].update(files=sorted(files), evidence=evidence, **details)
+    return reason, data

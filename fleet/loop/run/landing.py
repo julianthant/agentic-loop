@@ -364,7 +364,7 @@ def retry_required_checks(loop, project, store, state, number, failed):
 
 
 def retry_landing(loop, project, store, state, number, notes, compared, **evidence):
-    blocked, parked = landing_tracking.park(loop.tracking, state, project.base_branch, **compared)
+    blocked, parked = landing_tracking.park(loop.tracking, state, project, **compared)
     failure = rounds.failure_record(state, project.base_branch, [number], **evidence, **parked)
     store.settle_landing(state, "landing_retry", notes=notes, failure=failure, blocked=blocked)
 

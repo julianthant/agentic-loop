@@ -18,6 +18,6 @@ class BoardTest(LoopCase):
         self.tracking.rows.append(row(7) | {"state": "closed"})
         for _ in range(2):
             actions = self.check()["actions"]
-            self.assertFalse([a for a in actions if a["kind"] in ("start", "restart", "resume")])
+            self.assertFalse([a for a in actions if a["kind"] in ("start", "restart", "resume_blocked")])
         self.assertEqual(self.leases(), [])
         self.assertEqual(self.orcas["mac"].workers, [])

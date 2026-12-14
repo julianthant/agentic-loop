@@ -17,7 +17,7 @@ from fleet.loop.run.closed import check_closed, closed_flags
 from fleet.loop.run.custody import prune_launch_holds, reconcile, uncertain_replacements, worker_request
 from fleet.loop.run.dispatch import conflict_dispatches, dispatch_action, dispatch_flags
 from fleet.loop.run.harness import observations, ping_host
-from fleet.loop.run.inputs import TrackingError, read_ticket
+from fleet.loop.run.inputs import TrackingError, read_ticket, release_reason_now
 from fleet.loop.run.jobs import Jobs
 from fleet.loop.run.pulls import MainPulls
 from fleet.loop.run.questions import admit, mail_job, relay_late_answers, restart_mail_flags, waiting_sessions
@@ -366,6 +366,8 @@ class Loop:
         return {**record, "state": state}
     def _resume(self, orca, project, lease):
         def tell(current):
+            if release_reason_now(self.tracking, project.repository, lease.issue, self.machine["tiers"]):
+                return
             tells.tell_to_resume(orca, current, database=project.database)
             self._moves.pop(current.session.dispatch, None)
         self._admit(project, lease, tell)

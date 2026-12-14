@@ -8,7 +8,7 @@ from urllib.request import Request, urlopen
 
 from fleet.config.machine import DEFAULT_TIERS
 from fleet.github.tickets import branch_name, tier_kind_lines
-from fleet.loop.decide import HOLD_STATE, Ticket, release_reason
+from fleet.loop.decide import HOLD_LABELS, HOLD_STATE, Ticket, release_reason
 from fleet.loop.issue import decision_issue
 
 TIMEOUT = 5
@@ -218,6 +218,8 @@ def issue_comments(row):
 
 def fresh_coder_info(tracking, project, info):
     row = decision_issue(tracking, project.repository, info.issue)
+    if any(label["name"] in HOLD_LABELS for label in row.get("labels") or ()):
+        raise TrackingError("ticket is held")
     return replace(info, comments=issue_comments(row))
 
 

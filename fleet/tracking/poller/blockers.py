@@ -1,4 +1,4 @@
-from fleet.github.blockers import receipt, receipts, remove_blocker
+from fleet.github.blockers import WRITER, receipt, receipts, remove_blocker
 from fleet.github.client import GitHub
 from fleet.github.tickets import TicketRefused, ticket_lines, ticket_refs
 
@@ -20,6 +20,10 @@ query BlockerState($owner: String!, $name: String!, $number: Int!, $before: Stri
   rateLimit { cost }
 }
 """
+
+
+class DeferredSync(Exception):
+    pass
 
 
 def _ref(link):
@@ -76,20 +80,23 @@ def unblock(github, read, repo, number, candidates, *, automatic=False):
             writer = journal.state["writers"].get(event)
             if ref not in candidates or not writer or (receipt(event), writer) not in comments:
                 continue
-            # Recheck event and blocker IDs together after reading older pages.
+            author = github.graphql(WRITER, {})["viewer"]["id"]
             fresh = read(STATE, variables)["repository"]["issue"]
-            if not fresh or fresh["state"] != "OPEN":
-                break
-            if (fresh["id"], fresh["timelineItems"]["nodes"]) != tip:
+            if (not fresh or fresh["state"] != "OPEN"
+                    or (fresh["id"], fresh["timelineItems"]["nodes"]) != tip):
+                if automatic:
+                    raise DeferredSync
                 break
             if automatic:
                 declared = _declared(fresh["body"], repo)
                 if declared is None or ref in declared:
-                    continue
+                    raise DeferredSync
             if any(node["id"] == link["id"] and _ref(node) == ref and node["state"] == "OPEN"
                    for node in fresh["blockedBy"]["nodes"]):
-                remove_blocker(journal, fresh["id"], link, event)
+                remove_blocker(journal, fresh["id"], link, event, author)
                 removed.add(ref)
+            elif automatic:
+                raise DeferredSync
     return removed
 
 

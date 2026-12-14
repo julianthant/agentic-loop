@@ -13,7 +13,7 @@ LABEL = re.compile(rf"^({'|'.join(REQUIRED + OPTIONAL)}):(.*)$")
 REF = re.compile(r"(?:([\w.-]+/[\w.-]+))?#(\d+)")
 
 
-ISSUE_STATE = """id number url state milestone { number } parent { id }
+ISSUE_STATE = """id number url state body milestone { number } parent { id }
 projectItems(first: 50) { nodes { id project { id } } }
 blockedBy(first: 100) { nodes { id } }"""
 ADD_SUB_ISSUE = """
@@ -323,16 +323,22 @@ def link_blockers(github, repo, number, blockers):
     _, ids, issue = _resolve(github, repo, None, blockers, number)
     if issue["state"] != "OPEN":
         return False
-    _add_blockers(github, issue, blockers, ids)
+    try:
+        refs = ticket_refs(ticket_lines(issue.get("body") or ""), repo).get("Blocked by", ())
+    except TicketRefused:
+        refs = ()
+    declared = {(name.casefold(), n) for name, n in refs}
+    _add_blockers(github, issue, blockers, ids, repo=repo if declared else None, declared=declared)
     return True
 
 
-def _add_blockers(github, issue, blockers, ids, record=None, *, repo=None):
+def _add_blockers(github, issue, blockers, ids, record=None, *, repo=None, declared=None):
     present = {node["id"] for node in issue["blockedBy"]["nodes"]}
     with (receipts(github, repo, issue["number"]) if repo and blockers else nullcontext()) as journal:
         for ref in dict.fromkeys(blockers):
             if ids[ref] not in present:
-                add_blocker(github, issue, ids[ref], ref, journal)
+                body_link = declared is None or (ref[0].casefold(), ref[1]) in declared
+                add_blocker(github, issue, ids[ref], ref, journal if body_link else None)
                 if record is not None:
                     record(f"blocked by {ref[0]}#{ref[1]}")
 

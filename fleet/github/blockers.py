@@ -8,6 +8,7 @@ from fleet.github.client import GitHubError
 from fleet.orca.custody import host_lock
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 
+WRITER = "query BlockerWriter { viewer { id } }"
 BEFORE = """
 query BeforeBlocker($issue: ID!) {
   viewer { id }
@@ -84,15 +85,15 @@ class Receipts:
         while True:
             result = self.github.graphql(COMMENTS, variables)
             page = result["node"]["comments"]
-            if any(node["body"] == pending["body"] and
-                   (not pending["writer"] or (node["author"] or {}).get("id") == pending["writer"])
+            if any(node["body"] == pending["body"] and pending["writer"]
+                   and (node["author"] or {}).get("id") == pending["writer"]
                    for node in page["nodes"]):
                 break
             if not page["pageInfo"]["hasPreviousPage"]:
+                pending["writer"] = result["viewer"]["id"]
                 if pending["event"]:
-                    pending["writer"] = result["viewer"]["id"]
                     self.state["writers"][pending["event"]] = pending["writer"]
-                    self.save(pending)
+                self.save(pending)
                 self.github.comment(self.repo, self.number, pending["body"])
                 break
             cursor = page["pageInfo"]["startCursor"]
@@ -135,11 +136,11 @@ def add_blocker(github, issue, blocker, ref, journal):
         journal.record(issue["id"], receipt(event), event, writer)
 
 
-def remove_blocker(journal, issue, blocker, event):
+def remove_blocker(journal, issue, blocker, event, writer):
     reply = journal.github.graphql(REMOVE_BLOCKED_BY, {"issue": issue, "blocker": blocker["id"]})
     result = reply.get("removeBlockedBy") or {}
     if ((result.get("issue") or {}).get("id") != issue
             or (result.get("blockingIssue") or {}).get("id") != blocker["id"]):
         raise GitHubError("GitHub did not confirm the blocked-by removal")
     ref = f"{blocker['repository']['nameWithOwner']}#{blocker['number']}"
-    journal.record(issue, f"Fleet removed the blocked-by link to {ref}. <!-- fleet-unblocked:{event} -->")
+    journal.record(issue, f"Fleet removed the blocked-by link to {ref}. <!-- fleet-unblocked:{event} -->", writer=writer)

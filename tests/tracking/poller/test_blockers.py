@@ -30,6 +30,8 @@ class BlockerGh(FakeGh):
         self.events.append({"id": event, "blockingIssue": node, "actor": {"id": "writer"}})
 
     def graphql(self, name, variables):
+        if name == "BlockerWriter":
+            return {"viewer": {"id": "writer"}}
         if name == "BeforeBlocker":
             return {"viewer": {"id": "writer"}, "node": {"blockedBy": {"nodes": list(self.links)},
                                                           "timelineItems": {"nodes": self.events[-1:]}}}
@@ -75,13 +77,13 @@ def isolated_store(case):
     case.enterContext(patch.dict(os.environ, {"FLEET_CONFIG_DIR": directory}))
 
 
-class BlockerSyncTest(unittest.TestCase):
+class PollCase(unittest.TestCase):
     def setUp(self):
         isolated_store(self)
         self.gh = BlockerGh()
         self.enterContext(patch.object(GitHub, "__init__", lambda client: setattr(client, "_run", self.gh)))
-        create_ticket(GitHub(), BODY.replace(", other/plans#4", ""), lambda: ("sample/first", 2),
-                      lambda repo: TRACKING["milestones"]["data"].values())
+
+    def prepare_poll(self):
         self.api = FakeGitHub()
         graphql = self.api.graphql
 
@@ -110,22 +112,31 @@ class BlockerSyncTest(unittest.TestCase):
         self.assertIsNone(details["error"])
         return read_ticket(sample["issues"]["data"][41] | details["data"][41])[0].open_blockers
 
+
+class ExistingLinkTest(PollCase):
     def test_body_reference_linked_on_an_existing_ticket_is_reconciled(self):
-        self.gh = BlockerGh()
         self.gh.resumed = {"id": "I41", "number": 41, "state": "OPEN", "body": BODY,
                            "blockedBy": {"nodes": []}}
         self.assertTrue(link_blockers(GitHub(), "sample/first", 41, [("sample/first", 3)]))
         self.assertEqual(len(self.gh.comments), 1)
+        self.prepare_poll()
         self.assertEqual(self.blockers(), ())
         self.assertEqual(self.gh.links, [])
 
     def test_unrelated_wait_link_is_not_claimed(self):
-        self.gh = BlockerGh()
         self.gh.resumed = {"id": "I41", "number": 41, "state": "OPEN", "body": self.gh.body,
                            "blockedBy": {"nodes": []}}
         self.assertTrue(link_blockers(GitHub(), "sample/first", 41, [("sample/first", 3)]))
         self.assertEqual(self.gh.comments, [])
         self.assertEqual(len(self.gh.links), 1)
+
+
+class BlockerSyncTest(PollCase):
+    def setUp(self):
+        super().setUp()
+        create_ticket(GitHub(), BODY.replace(", other/plans#4", ""), lambda: ("sample/first", 2),
+                      lambda repo: TRACKING["milestones"]["data"].values())
+        self.prepare_poll()
 
     def test_unchanged_rest_row_retries_after_the_live_body_catches_up(self):
         edited = self.gh.body

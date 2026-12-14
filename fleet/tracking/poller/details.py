@@ -5,7 +5,7 @@ from http.client import HTTPException
 from fleet.github.blockers import RECEIPT_PREFIX
 from fleet.github.client import GitHubError
 
-from .blockers import sync
+from .blockers import DeferredSync, sync
 from .quota import PollUnavailable
 
 CARD_FIELD = """
@@ -123,6 +123,9 @@ class IssueDetails:
                     relations = reads.issue_links(row)
                     if has_receipt:
                         relations = sync(self._repository, row, relations, self._blocker_state)
+            except DeferredSync:
+                merged[number] = details | relations
+                continue
             except GitHubError:
                 error = error or "GitHub blocker sync failed"
                 merged[number] = details | relations

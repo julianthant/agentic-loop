@@ -199,14 +199,20 @@ const chain = [
   T(20, { blocked_by: [ref(21)] }), T(21, { blocked_by: [ref(20)] }),
 ]
 const m = build(chain, [M(1, 'A', 6, 1)], REPO)
-assert.deepEqual([11, 12, 13, 14].map((n) => m.waveOf(m.by.get(n)!)), [1, 2, 3, 2], 'a blocker outside the feed counts one wave')
+assert.deepEqual([11, 12, 13, 14].map((n) => m.waveOf(m.by.get(n)!)), [1, 1, 2, 2], 'closed blockers do not count and an open blocker outside the feed counts one wave')
 assert.ok([2, 3].includes(m.waveOf(m.by.get(20)!)), 'a cycle still ends')
 const row10 = m.grid.find((r) => r.feature?.number === 10)!
-assert.deepEqual([...row10.cells.entries()].map(([w, c]) => [w, c.done, c.open.map((t) => t.number)]), [[1, 1, []], [2, 0, [12, 14]], [3, 0, [13]]])
+assert.deepEqual([...row10.cells.entries()].map(([w, c]) => [w, c.done, c.open.map((t) => t.number)]), [[1, 1, [12]], [2, 0, [13, 14]]])
 assert.equal(m.grid.at(-1)!.feature, null, 'tickets with no Feature sit in the last row')
-assert.equal(m.maxWave, 3)
-const order = build([F(1, [2]), T(2, { parent: ref(1), labels: [{ name: 'later' }] }), F(3, [4, 5]), T(4, { parent: ref(3) }), T(5, { parent: ref(3) })], [], REPO)
-assert.deepEqual(order.grid.map((r) => r.number), [3, 1], 'a Feature whose open tickets are all held sorts after live work')
+assert.equal(m.maxWave, 2)
+const B = { number: 2, title: 'B' }
+const ordered = (late: Partial<Row>, early: Partial<Row>) => build([
+  F(1, [2], { milestone: B }), T(2, { parent: ref(1), milestone: B, ...late }),
+  F(3, [4]), T(4, { parent: ref(3), ...early }),
+  F(5, [6]), T(6, { parent: ref(5) }),
+], [M(1, 'A'), M(2, 'B')], REPO).grid.map((r) => r.number)
+assert.deepEqual(ordered({}, {}), [3, 5, 1], 'Features sort by milestone, then number')
+assert.deepEqual(ordered({ leases: [lease('Coding')] }, { labels: [{ name: 'later' }] }), [3, 5, 1], 'a kind change does not move a Feature row')
 assert.equal(m.holds(12), 1)
 
 const roll = (kids: Partial<Row>[]) => {
@@ -281,6 +287,30 @@ for (const [state, text] of [['ci_pending', 'Waiting on task CI'], ['ci_retry', 
 assert.equal(waitOf(T(1, { round: round('ci_pending'), leases: [lease('Coding')] })), null, 'a lease shows its own route')
 assert.equal(waitOf(T(1, { round: round('ci_pending'), state: 'closed' })), null)
 assert.equal(waitOf(T(1)), null)
+
+const operatorGate = blockedBy(2744, 'gate pending: operator preview (head 0123456789)')
+assert.equal(awaitsOperator(operatorGate), true, 'an operator gate waits on a person')
+assert.equal(kindOf(operatorGate), 'you')
+assert.equal(statusOf(operatorGate).label, 'Needs you')
+assert.equal(awaitsOperator(blockedBy(1, 'gate pending: copy proof (head 0123456789)')), false, 'a gate that is not the operator\'s is not Needs you')
+const chained = build([
+  operatorGate,
+  blockedBy(2875, 'Waiting on: ticket:2744'),
+  blockedBy(3160, 'Waiting on: `ticket:2744`'),
+  T(3200, { blocked_by: [ref(2875)] }),
+  T(3300, { blocked_by: [ref(2744, 'CLOSED')] }),
+], [M(1, 'A')], REPO)
+assert.equal(chained.you, 1, 'the gated blocker is counted in need you')
+assert.equal(chained.blocksText(chained.by.get(2744)!), 'blocks 2: #2875, #3160')
+assert.equal(chained.blocksText(chained.by.get(2875)!), 'blocks 1: #3200')
+assert.equal(chained.blocksText(chained.by.get(3300)!), null)
+assert.equal(chained.waitsText(chained.by.get(2875)!), 'waits on #2744 (Needs you)')
+assert.equal(chained.waitsText(chained.by.get(3200)!), 'waits on #2875 (Waiting)')
+assert.equal(chained.waitsText(chained.by.get(3300)!), null, 'a closed blocker is not waited on')
+assert.deepEqual([2744, 2875, 3200, 3300].map((n) => chained.waveOf(chained.by.get(n)!)), [1, 1, 2, 1], 'a chain of two adds a wave and a closed blocker adds none')
+assert.equal(build([T(1, { blocked_by: [ref(2)] }), T(2), T(3), T(4), T(5, { blocked_by: [ref(1), ref(2), ref(3), ref(4)] })], [], REPO).blocksText(T(2)), 'blocks 2: #1, #5')
+const many = build([T(1), ...[2, 3, 4, 5, 6].map((n) => T(n, { blocked_by: [ref(1)] }))], [], REPO)
+assert.equal(many.blocksText(many.by.get(1)!), 'blocks 5: #2, #3, #4 and 2 more')
 console.log('roadmap ok')
 
 const session = { route: 'claude/claude-sonnet-5-5/medium', account: 'claude-acct-a', host: 'mac' }

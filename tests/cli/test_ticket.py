@@ -30,6 +30,8 @@ TRACKING = {
                                             "3": {"number": 3, "title": "Done cut", "state": "closed"}}},
 }
 
+TIERS = {"normal": ["codex/a/medium"], "hard": ["codex/b/xhigh"], "top": ["claude/c/medium"], "ui": ["claude/d/low"]}
+
 
 class TicketCommandTest(unittest.TestCase):
     def invoke(self, body, gh, *args):
@@ -37,6 +39,7 @@ class TicketCommandTest(unittest.TestCase):
         path.write_text(body, encoding="utf-8")
         out, err = io.StringIO(), io.StringIO()
         with (patch("fleet.cli.ticket.tracking", lambda route, **_: TRACKING[route]),
+              patch("fleet.cli.ticket.load_machine", lambda: {"tiers": TIERS}),
               patch("fleet.cli.ticket.GitHub", lambda: GitHub(gh)),
               redirect_stdout(out), redirect_stderr(err)):
             code = main(["ticket", "--project", "project", "--body-file", str(path), *args])
@@ -74,6 +77,27 @@ class TicketCommandTest(unittest.TestCase):
         code, _, err = self.invoke(BODY + "Tier: hard\n", gh)
         self.assertEqual((code, gh.calls), (1, []))
         self.assertIn("'Tier:' occurs 2 times", err)
+
+    def test_a_tier_outside_the_configured_tiers_is_refused_with_no_write(self):
+        for tier in ("backend", "easy", "backend, not multi-step", "operator live run"):
+            gh = FakeGh()
+            code, out, err = self.invoke(BODY.replace("Tier: normal", f"Tier: {tier}"), gh)
+            self.assertEqual((code, out, gh.calls), (1, "", []), tier)
+            self.assertIn(f"'Tier:' {tier!r} is not a configured tier (hard, normal, top, ui)", err)
+
+    def test_a_kind_other_than_backend_or_ui_is_refused_with_no_write(self):
+        for kind in ("docs", "backend, ui"):
+            gh = FakeGh()
+            code, out, err = self.invoke(BODY.replace("Kind: backend", f"Kind: {kind}"), gh)
+            self.assertEqual((code, out, gh.calls), (1, "", []), kind)
+            self.assertIn(f"'Kind:' {kind!r} is not backend or ui", err)
+
+    def test_every_configured_tier_and_both_kinds_are_accepted(self):
+        for tier in TIERS:
+            for kind in ("backend", "ui", "`UI`"):
+                body = BODY.replace("Tier: normal", f"Tier: {tier}").replace("Kind: backend", f"Kind: {kind}")
+                code, _, err = self.invoke(body, FakeGh())
+                self.assertEqual(code, 0, (tier, kind, err))
 
     def test_prose_owned_paths_are_refused_with_no_write(self):
         for owned in ("the cleanup command and its tests", "`docs/a.md` (only the table)", "../outside"):

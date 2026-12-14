@@ -25,14 +25,18 @@ class ControlsTest(ControlsCase):
         self.assertEqual((self.starts()[0]["run"], self.starts()[0]["account"]), ("run_fleet", "provider-id"))
         self.assertEqual(lease.session.account, "acct-codex")
 
-    def test_legacy_tier_lines_start_on_fleet_tiers_and_an_unknown_tier_waits(self):
-        self.tracking.rows += [row(9, body="Tier: backend, hard\nBranch: task/c"),
-                               row(10, body="Tier: operator live run\nBranch: task/d")]
+    def test_a_configured_tier_starts_and_a_legacy_or_unknown_tier_waits(self):
+        self.tracking.rows += [row(9, body="Tier: hard\nBranch: task/c"),
+                               row(10, body="Tier: operator live run\nBranch: task/d"),
+                               row(11, body="Tier: backend, hard\nBranch: task/e")]
         self.assertEqual(self.fleet("start", "9")[0], 0)
         self.assertEqual(self.leases()[0].session.tier, "hard")
         code, _, error = self.fleet("start", "10", "--route", SOL)
         self.assertEqual(code, 75)
         self.assertIn("waiting: unknown tier 'operator live run'; the tiers are normal, hard, top", error)
+        code, _, error = self.fleet("start", "11", "--route", SOL)
+        self.assertEqual(code, 75)
+        self.assertIn("waiting: unknown tier 'backend, hard'; the tiers are normal, hard, top", error)
 
     def test_manual_start_refuses_without_a_bound_run_before_claiming(self):
         self.accounts.record_check("loop_run", {"checked_at": time() + 1, "run": None})

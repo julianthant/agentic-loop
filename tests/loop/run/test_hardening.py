@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from fleet.loop.run.actions import Seat, claim_text
-from fleet.loop.run.inputs import read_ticket
+from fleet.loop.run.inputs import read_ticket, unknown_tier
 from fleet.orca.adapter import run_command
 from fleet.orca.worker_environment import write_environment
 from fleet.store import open_project
@@ -86,25 +86,23 @@ class SeatTest(LoopCase):
 
 
 class TierTest(unittest.TestCase):
-    def test_a_configured_tier_name_anywhere_on_the_line_is_the_tier(self):
-        ticket, info = read_ticket(row(body="Tier: backend, hard"), MACHINE["tiers"])
-        self.assertEqual((ticket.tier, info.kind), ("hard", "backend"))
-        ticket, info = read_ticket(row(body="Tier: UI, normal"), MACHINE["tiers"])
-        self.assertEqual((ticket.tier, info.kind), ("normal", "ui"))
-
-    def test_every_tier_line_in_open_tickets_reads_as_a_fleet_tier_or_stays_unknown(self):
+    def test_a_tier_line_that_is_not_a_configured_tier_stays_unknown(self):
         tiers = {"normal": [], "hard": [], "top": []}
-        forms = {"backend, hard": ("hard", "backend"), "backend, not multi-step": ("normal", "backend"),
-                 "backend, easy": ("normal", "backend"), "backend": ("normal", "backend"),
-                 "UI, simple": ("normal", "ui"), "docs": ("normal", "docs"), "UI": ("normal", "ui"),
-                 "hard": ("hard", "backend"), "top": ("top", "backend"),
-                 "operator live run": ("operator live run", "backend"), "research": ("research", "backend")}
+        forms = {"hard": "hard", "normal": "normal", "`Normal`": "normal", "top": "top",
+                 "backend, hard": "backend, hard", "backend, not multi-step": "backend, not multi-step",
+                 "backend": "backend", "easy": "easy", "UI, simple": "ui, simple", "docs": "docs",
+                 "operator live run": "operator live run"}
         for line, expected in forms.items():
             with self.subTest(line):
-                ticket, info = read_ticket(row(body=f"Tier: {line}"), tiers)
-                self.assertEqual((ticket.tier, info.kind), expected)
+                ticket, _ = read_ticket(row(body=f"Tier: {line}"), tiers)
+                self.assertEqual(ticket.tier, expected)
+                self.assertEqual(unknown_tier(ticket.tier, tiers) is None, expected in tiers)
         self.assertEqual(read_ticket(row(body="Branch: task/a"), tiers)[0].tier, "normal")
-        self.assertEqual(read_ticket(row(body="Tier: UI, simple\nKind: backend"), tiers)[1].kind, "backend")
+
+    def test_the_kind_line_names_the_kind(self):
+        tiers = {"normal": []}
+        self.assertEqual(read_ticket(row(body="Tier: normal\nKind: UI"), tiers)[1].kind, "ui")
+        self.assertEqual(read_ticket(row(body="Tier: normal"), tiers)[1].kind, "backend")
 
 
 class RemoteTest(LoopCase):

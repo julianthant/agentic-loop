@@ -94,3 +94,21 @@ class BlockerSyncTest(unittest.TestCase):
         self.gh.comments[0]["viewerDidAuthor"] = False
         self.assertEqual(self.blockers(), (3,))
         self.assertNotIn("RemoveBlockedBy", self.gh.names())
+
+    def test_fresh_body_overrides_an_older_poll_snapshot(self):
+        self.gh.body = BODY
+        self.assertEqual(self.blockers(), (3,))
+        self.assertNotIn("RemoveBlockedBy", self.gh.names())
+
+    def test_a_malformed_declaration_cannot_clear_an_edge(self):
+        self.gh.body = BODY.replace("#3, other/plans#4", "check with owner")
+        self.assertEqual(self.blockers(), (3,))
+        self.assertNotIn("RemoveBlockedBy", self.gh.names())
+
+    def test_unconfirmed_removal_keeps_the_gate_closed(self):
+        self.gh.fail.add("RemoveBlockedBy")
+        self.poller.poll()
+        sample = self.poller.snapshot("sample/first")["issue_details"]
+        self.assertIn("blocker sync failed", sample["error"])
+        self.assertEqual(sample["data"][41]["blocked_by"][0]["number"], 3)
+        self.assertEqual(len(self.gh.comments), 1)

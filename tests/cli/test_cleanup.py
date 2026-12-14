@@ -7,6 +7,7 @@ from unittest.mock import patch
 from fleet.github.checkout import git
 from fleet.store import LeaseSession, open_project
 from tests.cli.test_finish import HEAD, REPO, FakeOrcaCli, FakeTracking, checkout, invoke, pull, worktree
+from tests.config import write_workflows
 
 
 class CleanupCommandTest(unittest.TestCase):
@@ -88,6 +89,7 @@ class OwnedCleanupCommandTest(unittest.TestCase):
         remote = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.database = self.root / "roadmap" / "project.sqlite3"
         self.database.parent.mkdir()
+        write_workflows(self.root, "ci.yml")
         (self.root / "fleet.toml").write_text(
             f'repository = "{REPO}"\nboard = 1\nbase_branch = "main"\n'
             'task_ci_workflow = "ci.yml"\nrelease_workflow = "ci.yml"\nstaging_branch = "main"\n'

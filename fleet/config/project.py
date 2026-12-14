@@ -10,7 +10,7 @@ REQUIRED = {
     "board": int,
     "base_branch": str,
     "task_ci_workflow": str,
-    "release_workflow": str,
+    "release_workflow": (str, list),
     "staging_branch": str,
     "production_branch": str,
     "hosts": dict,
@@ -18,6 +18,7 @@ REQUIRED = {
 
 
 PATHSPEC = re.compile(r"[\w+.*?/\[\]-]+")
+WORKFLOW_FILE = re.compile(r"[\w.-]+\.ya?ml")
 
 
 class ConfigError(ValueError):
@@ -44,8 +45,9 @@ def load_project(root, *, known_hosts=None):
     for key, kind in REQUIRED.items():
         if key not in config:
             raise ConfigError(f"{path}: missing required key '{key}'")
-        if type(config[key]) is not kind:
-            raise ConfigError(f"{path}: '{key}' must be a {kind.__name__}")
+        kinds = kind if isinstance(kind, tuple) else (kind,)
+        if type(config[key]) not in kinds:
+            raise ConfigError(f"{path}: '{key}' must be a {' or '.join(each.__name__ for each in kinds)}")
     if not config["hosts"]:
         raise ConfigError(f"{path}: 'hosts' needs at least one host")
     for name, host in config["hosts"].items():
@@ -78,8 +80,20 @@ def load_project(root, *, known_hosts=None):
     if work_dir is not None and (not isinstance(work_dir, str) or not work_dir or Path(work_dir).is_absolute()
                                  or ".." in Path(work_dir).parts):
         raise ConfigError(f"{path}: 'work_dir' must be a folder inside the project")
+    _check_release_workflows(path, root, config["release_workflow"])
     _check_full_suite(path, config)
     return config
+
+
+def _check_release_workflows(path, root, workflows):
+    if isinstance(workflows, str):
+        workflows = [workflows]
+    if not workflows or len(set(map(str, workflows))) != len(workflows):
+        raise ConfigError(f"{path}: 'release_workflow' must list distinct workflow files")
+    folder = root / ".github" / "workflows"
+    for name in workflows:
+        if not isinstance(name, str) or not WORKFLOW_FILE.fullmatch(name) or not (folder / name).is_file():
+            raise ConfigError(f"{path}: 'release_workflow' names {name!r}, which is not a file in .github/workflows")
 
 
 def _check_full_suite(path, config):

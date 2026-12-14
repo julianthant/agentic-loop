@@ -26,3 +26,12 @@ LEASE_SEAT_SCHEMA = (
     END""",
     "INSERT OR IGNORE INTO lease_seat_origins SELECT dispatch, host, account, route FROM leases",
 )
+
+
+HOSTLESS_LAUNCH = "agent launch receipt lacks an execution host"
+
+
+def backfill_execution_host(connection, host, execution_host):
+    connection.execute("""UPDATE seat_reservations SET execution_host = ?,
+        uncertain = CASE WHEN uncertain = ? THEN NULL ELSE uncertain END
+        WHERE host = ? AND COALESCE(execution_host, '') = ''""", (execution_host, HOSTLESS_LAUNCH, host))

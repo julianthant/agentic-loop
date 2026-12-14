@@ -51,12 +51,8 @@ class FakeGh:
         if name == "SetCardField":
             self.status = "Todo"
             return {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": "CARD"}}}
-        if name == "BeforeBlocker":
-            return {"viewer": {"id": "writer"}, "node": {"blockedBy": {"nodes": []},
-                                                          "timelineItems": {"nodes": []}}}
         if name == "AddBlockedBy":
-            event = {"id": "E" + variables["blocker"], "actor": {"id": "writer"}, "blockingIssue": {"id": variables["blocker"]}}
-            return {"addBlockedBy": {"issue": {"id": variables["issue"], "timelineItems": {"nodes": [event]}}}}
+            return {"addBlockedBy": {"issue": {"id": variables["issue"]}}}
         raise AssertionError(name)
 
     @staticmethod

@@ -50,10 +50,12 @@ class Orca(FakeOrca):
 class Poller:
     def __init__(self):
         self.runs = {}
+        self.pulls = {}
         self.stale = False
 
     def snapshot(self, repository):
-        return {"runs": {"data": dict(self.runs), "stale": self.stale}}
+        return {"runs": {"data": dict(self.runs), "stale": self.stale},
+                "pulls": {"data": self.pulls, "stale": False}}
 
 
 def run(number, branch, conclusion, created, **fields):

@@ -1,4 +1,10 @@
+from fleet.tracking.poller import Poller
+from tests.tracking.poller.test_poller import FakeGitHub
 from tests.tracking.supervise import test_supervise as support
+
+
+def open_pull(base="staging", sha="a" * 40):
+    return {"state": "open", "base": {"ref": base}, "head": {"sha": sha}}
 
 
 def pull_run(number, workflow, conclusion, pull=7, base="staging", sha="a" * 40, **fields):
@@ -12,6 +18,7 @@ def pull_run(number, workflow, conclusion, pull=7, base="staging", sha="a" * 40,
 class ReleasePullWakeTest(support.ReleaseWakeTest):
     def setUp(self):
         super().setUp()
+        self.poller.pulls = {7: open_pull(), 8: open_pull("main")}
         self.supervisor.projects = [support.PROJECTS[0] | {"release_workflow": ["staging.yml", "codeql.yml"]}]
 
     def test_one_wake_per_pull_request_and_attempt(self):
@@ -26,6 +33,7 @@ class ReleasePullWakeTest(support.ReleaseWakeTest):
         self.tick()
         self.tick()
         self.assertEqual(len(self.wakes()), 2)
+        self.poller.pulls[7] = open_pull(sha="b" * 40)
         self.poller.runs[3] = pull_run(3, "codeql.yml", "timed_out", sha="b" * 40)
         self.tick()
         self.poller.runs[4] = pull_run(4, "staging.yml", "failure", pull=8, base="main")
@@ -60,12 +68,45 @@ class ReleasePullWakeTest(support.ReleaseWakeTest):
     def test_only_historical_pull_wakes_are_capped(self):
         workflows = ["staging.yml", "codeql.yml", "production.yml"]
         self.supervisor.projects = [support.PROJECTS[0] | {"release_workflow": workflows}]
+        self.poller.pulls = {n: open_pull() for n in range(1, 202)}
         self.poller.runs = {n: pull_run(n, workflows[n % 3], "failure", pull=n) for n in range(1, 202)}
         self.tick()
         self.assertEqual(len(self.wakes()), 201)
         self.tick()
         self.tick()
         self.assertEqual(len(self.wakes()), 201)
-        self.poller.runs.clear()
+        self.poller.pulls.clear()
         self.tick()
         self.assertEqual(len(self.accounts.check_state("release_ci")["result"]["pull_woken"]), 200)
+
+    def test_closed_retargeted_and_superseded_pulls_in_recent_runs_do_not_wake(self):
+        self.poller.runs = {1: pull_run(1, "codeql.yml", "failure")}
+        for pull in (open_pull() | {"state": "closed"}, open_pull("development"), open_pull(sha="b" * 40)):
+            self.poller.pulls[7] = pull
+            self.tick()
+            self.assertEqual(self.wakes(), [])
+        self.poller.pulls[7] = open_pull()
+        self.tick()
+        self.assertEqual(len(self.wakes()), 1)
+        self.poller.pulls[7]["state"] = "closed"
+        self.tick()
+        self.assertEqual(self.accounts.check_state("release_ci")["result"]["pulls"], [])
+        self.assertEqual(len(self.wakes()), 1)
+
+    def test_open_release_failure_outside_the_recent_page_wakes_once(self):
+        project = self.supervisor.projects[0] | {"board": 2}
+        github = FakeGitHub()
+        root = f"/repos/{project['repository']}"
+        github.serve(root + "/pulls?per_page=100&page=1&state=open&sort=created&direction=asc",
+                     [open_pull() | {"number": 7}], '"open"')
+        recent = [pull_run(n, "codeql.yml", "failure", pull=n, base="development", sha="c" * 40)
+                  for n in range(1, 101)]
+        github.serve(root + "/actions/runs?per_page=100&page=1", {"workflow_runs": recent}, '"recent"')
+        endpoint = root + "/actions/workflows/codeql.yml/runs?per_page=100&page=1&event=pull_request&head_sha="
+        github.serve(endpoint + "a" * 40, {"workflow_runs": [pull_run(101, "codeql.yml", "failure")]}, '"head"')
+        self.supervisor.poller = Poller([project], github, clock=self.clock)
+        self.supervisor.poller.poll()
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.wakes()), 1)
+        self.assertIn("https://ci/101", self.wakes()[0])

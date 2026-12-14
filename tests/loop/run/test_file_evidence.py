@@ -66,3 +66,53 @@ class FileEvidenceTest(BaseRedCase):
         self.errors[TASK_RUN].append("FAIL tests/other.test.ts")
         self.red_task()
         self.assertEqual(self.ticket().ci_rounds, 1)
+
+    def peer(self, number, *, touch=False, green=False):
+        branch = f"task/peer-{number}"
+        self.command("switch", "-c", branch, self.base if green else self.common)
+        path = FILE if touch else f"peer-{number}.txt"
+        (self.worktree / path).parent.mkdir(exist_ok=True)
+        head = self.commit_file(path, "changed\n")
+        self.command("push", "origin", branch)
+        self.command("switch", BRANCH)
+        self.tracking.branch_heads[branch] = head
+        result = "success" if green else "failure"
+        self.job_rows[number] = [job("checks", result)]
+        self.errors[number] = [f"{FILE}:23: example failed"]
+        return run(head, branch, result, number)
+
+    def test_two_distinct_untouched_peers_park_until_same_job_passes_on_newer_base(self):
+        first, second = self.peer(103), self.peer(104)
+        self.red_task(first, second)
+        self.assert_parked("ci_failed")
+        self.comment.assert_called_once()
+        for branch in ("task/peer-103", "task/peer-104"):
+            self.assertIn(branch, self.comment.call_args.args[-1])
+        green = self.peer(105, green=True)
+        self.job_rows[105] = [job("different", "success")]
+        self.runs(first, second, green)
+        self.check()
+        self.assert_parked("ci_failed")
+        self.job_rows[105] = [job("checks", "success")]
+        for _ in range(4):
+            self.check()
+        self.assertEqual((len(self.coders()), self.ticket().ci_rounds), (1, 0))
+        self.comment.assert_called_once()
+
+    def test_one_peer_and_a_rerun_are_not_two_branches(self):
+        first = self.peer(103)
+        self.red_task(first, first | {"id": 104, "run_number": 104})
+        self.assertEqual(self.ticket().ci_rounds, 1)
+
+    def test_peer_that_touches_the_file_does_not_count(self):
+        self.red_task(self.peer(103), self.peer(104, touch=True))
+        self.assertEqual(self.ticket().ci_rounds, 1)
+
+    def test_task_that_touches_the_file_cannot_park_even_with_suite_evidence(self):
+        (self.worktree / "tests").mkdir()
+        self.reviewed = self.commit_file(FILE, "edited\n")
+        self.command("push", "origin", BRANCH)
+        self.tracking.branch_heads[BRANCH] = self.reviewed
+        self.suite(self.common, FILE)
+        self.red_task()
+        self.assertEqual(self.ticket().ci_rounds, 1)

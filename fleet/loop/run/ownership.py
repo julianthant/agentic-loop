@@ -35,10 +35,9 @@ def settle_displaced(orcas, accounts, configured, databases, proven, down):
         incomplete = launched(dispatch) and not all(worker[k] for k in ("worktree", "pane", "execution_host"))
         if not incomplete and (not worker["uncertain"] or launched(dispatch)):
             moved.pop(dispatch, None)
-        proof = dispatch not in held and bool(worker["uncertain"]) and settle_gone(orcas, down, accounts, worker, local)
-        if proof or proof is None:
+        if worker["uncertain"] and dispatch not in held:
             moved.pop(dispatch, None)
-            settled.extend([dispatch] if proof else [])
+            settled.extend([dispatch] if settle_gone(orcas, down, accounts, worker, local) else [])
         if dispatch in held or worker["uncertain"]:
             continue
         try:

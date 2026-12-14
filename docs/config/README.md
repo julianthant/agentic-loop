@@ -24,7 +24,7 @@ handoff commands.
 | `task_ci_workflow` | yes | workflow that checks task branches |
 | `landing_allow_paths` | no | repository-relative files that may change in a conflict resolution while keeping a PUSH verdict (default empty) |
 | `pr_ci_workflow` | no | workflow that checks `fix/*`, `chore/*` and `hotfix/*` branches; `fleet review` accepts it as well as `task_ci_workflow` |
-| `release_workflow` | yes | workflow that releases |
+| `release_workflow` | yes | workflow file that releases, such as `"release.yml"`. A list, such as `["staging.yml", "production.yml", "codeql.yml"]`, names several; each entry must be a `.yml` or `.yaml` file in the project's `.github/workflows`, listed once, or the project is refused at load. With a list the service also alerts on red runs of those workflows on pull requests into the staging or production branch ([install](../install.md)) |
 | `staging_branch` | yes | staging branch |
 | `production_branch` | yes | production branch |
 | `hosts.<name>.checkout` | yes, one host at least | checkout path on that host; relative paths start at the host's home |

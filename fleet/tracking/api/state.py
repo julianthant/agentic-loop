@@ -130,9 +130,9 @@ class Tracking:
                 waiting[number] = {"questions": questions, "question_hold": number in held}
         return waiting
 
-    def issue(self, repo, number, *, comments=True, fresh=False, caller="issues"):
+    def issue(self, repo, number, *, comments=True, fresh=False, caller="issues", deadline=None):
         self.project(repo)
-        deadline = issue_deadline()
+        deadline = deadline or issue_deadline()
         sources, observation, pending = self.poller.issue_snapshot(repo, number)
         sample = sources["issues"]
         row = (sample["data"] or {}).get(number)

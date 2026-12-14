@@ -89,3 +89,19 @@ class IssueDeltaTest(unittest.TestCase):
         sample = poller.snapshot(REPOSITORY)["issues"]
         self.assertIsNone(sample["error"])
         self.assertEqual(sample["data"], {8: new})
+
+    def test_recovery_repairs_an_issue_missing_from_the_incremental_feed(self):
+        clock, github = Clock(), FakeGitHub()
+        poller = Poller([PROJECT], github, clock=clock, hourly_limits={"rest": 11})
+        for number in range(3):
+            poller.comments(REPOSITORY, number + 1)
+        clock.now += 60
+        poller.poll()
+        clock.now += 12
+        poller.poll()
+        self.assertEqual(poller.snapshot(REPOSITORY)["issues"]["budget"], "rest")
+        missed = {"number": 8, "state": "open", "node_id": "missed"}
+        github.serve(ISSUES, [missed], '"recovered"')
+        clock.now += 3528
+        poller.poll()
+        self.assertEqual(poller.snapshot(REPOSITORY)["issues"]["data"], {8: missed})

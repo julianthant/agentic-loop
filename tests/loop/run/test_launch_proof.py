@@ -75,12 +75,23 @@ class LaunchProofTest(LaunchCase):
             self.assertEqual([entry.args[:2] for entry in call.call_args_list], [("agent", "launch")])
         self.assertIn("prompt", self.reported()["reason"])
 
-    def test_hostless_receipt_is_shown_without_closing(self):
+    def test_hostless_receipt_the_terminal_list_cannot_place_is_shown_without_closing(self):
         self.receipt(self.lost())
-        with patch.object(self.orca, "call") as call:
-            self.assertIn("host", self.reported()["reason"])
-            call.assert_not_called()
+        with patch.object(self.orca, "call", return_value={"terminals": []}) as call:
+            self.assertEqual(self.reported()["reason"], "agent launch receipt lacks an execution host")
+            self.assertEqual({entry.args[:2] for entry in call.call_args_list}, {("terminal", "list")})
         self.assertEqual(self.orca.workers[0]["state"], "ready")
+
+    def test_hostless_receipt_records_the_listed_host_and_its_close_is_proven(self):
+        self.receipt(self.lost())
+        listing = {"terminals": [{"handle": "term_1", "recordedPaneKey": "pane_goal", "executionHostId": "local"}]}
+        with patch.object(self.orca, "call", side_effect=[listing, listing, {}]) as call:
+            reconcile(self.orcas, self.accounts, MACHINE["accounts"])
+        self.assertEqual(call.call_args.args, ("terminal", "close", "--terminal", "term_1"))
+        dispatch = self.orca.workers[0]["dispatchId"]
+        self.assertEqual(self.accounts.reservations(seats.custody, dispatch)["execution_host"], "local")
+        self.assertIn(dispatch, self.accounts.reservations(seats.exits))
+        self.assertNotIn(dispatch, self.accounts.reservations(seats.unresolved))
 
     def test_stale_handle_never_follows_a_pane_to_an_owned_terminal(self):
         self.receipt(self.lost(), executionHostId="host-a")

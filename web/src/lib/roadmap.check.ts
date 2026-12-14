@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { isOpen, type Milestone, type Ref, type Round, type Row } from './model.ts'
+import { isOpen, openingProject, type Milestone, type Ref, type Round, type Row } from './model.ts'
 import { build, harnessText, projectTotals, kindOf, statusOf, tally, trackOf, waitOf, whoOf, whoParts, type LiveLease } from './roadmap.ts'
 
 const REPO = 'o/p'
@@ -277,6 +277,21 @@ assert.deepEqual(batchModel.now.map((t) => t.number), [3062])
 assert.deepEqual(batchModel.held.map((t) => t.number), [3060, 3061])
 assert.equal(batchModel.overall.held, 2)
 assert.deepEqual(trackOf(inBatch(3078)), ['done', 'pending', 'pending', 'pending'])
+
+const leased = (number: number) => T(number, { leases: [lease('Coding')] })
+const feeds = { 'o/a': [T(1)], 'o/b': [leased(1), leased(2)], 'o/c': [leased(1)] }
+assert.equal(openingProject(['o/a', 'o/b', 'o/c'], null, feeds), 'o/b', 'with no pick the page opens on the project with the most leases')
+assert.equal(openingProject(['o/a', 'o/b'], 'o/a', feeds), 'o/a', 'the saved pick survives a reload')
+assert.equal(openingProject(['o/a', 'o/b'], 'o/gone', feeds), 'o/b', 'a pick that is no longer configured falls back to the busiest project')
+assert.equal(openingProject(['o/a', 'o/c'], null, {}), 'o/a', 'with no leases anywhere the first project opens')
+assert.equal(openingProject([], null, {}), undefined)
+
+const ms = (number: number, title: string) => ({ milestone: { number, title } })
+const ordered = build([
+  T(1, ms(1, 'A')), T(2, ms(2, 'B')), T(3, { ...ms(3, 'C'), leases: [lease('Coding')] }),
+  T(4, { ...ms(4, 'D'), card: { status: { name: 'Todo' }, stage: { name: 'Needs you' } } }),
+], [M(1, 'A'), M(2, 'B'), M(3, 'C'), M(4, 'D')], REPO)
+assert.deepEqual(ordered.milestones.map((v) => v.milestone.title), ['C', 'D', 'A', 'B'], 'milestones with in-flight or needs-you tickets come first, then the rest by number')
 
 const liveLease = (issue: number, o: Partial<ReturnType<typeof lease>> & { started_at?: number; session?: { host?: string; route?: string } } = {}) =>
   ({ ...lease('Coding', 90), issue, repository: REPO, ...o })

@@ -15,6 +15,7 @@ export type Live = { leases?: LiveLease[]; loop?: LoopState | null }
 const byUpdate = (row: Row): LiveLease[] => [...row.leases].sort((a, b) => b.updated_at - a.updated_at)
 export const newestLease = (row: Row): Lease | undefined => byUpdate(row)[0]
 const byNumber = (a: Row, b: Row) => a.number - b.number
+const busy = (v: { tickets: { kind: Kind }[] }) => v.tickets.some((g) => g.kind === 'run' || g.kind === 'you')
 
 const shortModel = (model: string, agent: string) =>
   model.replace(new RegExp(`^${agent}-`, 'i'), '').split('-').reduce<string[]>((out, w) => {
@@ -256,7 +257,7 @@ export function build(feed: Row[], milestones: Milestone[], repo: string, custod
       loose: open.filter((t) => !find(t.parent)).sort(byNumber),
       gates: [...gate.values()].sort((a, b) => holds(b.number) - holds(a.number) || a.number - b.number),
     }
-  })
+  }).sort((a, b) => +!busy(a) - +!busy(b))
 
   const graph = (picked: number[]) => {
     const keep = (t: Row) => !isFeature(t) && (!picked.length || picked.includes(msOf(t) ?? -1))
@@ -315,4 +316,3 @@ function gridRow(feature: Row | null, list: Row[], waveOf: (row: Row) => number)
   }
 }
 
-export const shortTitle = (row: Row) => row.title.split(' / ').pop()!

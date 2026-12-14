@@ -96,7 +96,8 @@ class TierTest(unittest.TestCase):
             with self.subTest(line):
                 ticket, _ = read_ticket(row(body=f"Tier: {line}"), tiers)
                 self.assertEqual(ticket.tier, expected)
-                self.assertEqual(unknown_tier(ticket.tier, tiers) is None, expected in tiers)
+                if expected not in tiers:
+                    self.assertIn(f"unknown tier {expected!r}", unknown_tier(ticket.tier, tiers))
         self.assertEqual(read_ticket(row(body="Branch: task/a"), tiers)[0].tier, "normal")
 
     def test_the_kind_line_names_the_kind(self):

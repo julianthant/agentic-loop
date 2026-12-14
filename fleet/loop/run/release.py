@@ -16,13 +16,16 @@ from fleet.store.events import confirm_exit
 from fleet.store.releases import release_fence
 
 
-def requeue_card(tracking, repo, number, row, state=None):
+def requeue_card(tracking, repo, number, row, state=None, *, releasing=False):
     card = row.get("card")
     if card is None:
         return []
     written = []
     status, _ = status_for(read_ticket(row)[0], row, state)
-    for field, value in (("stage", None), ("agent", None), ("status", status)):
+    fields = [("stage", None), ("agent", None)]
+    if not releasing or status != "Held":
+        fields.append(("status", status))
+    for field, value in fields:
         current = (card.get(field) or {}).get("text" if field == "agent" else "name")
         if current == value or field == "stage" and current == HOLD_STATE:
             continue
@@ -37,7 +40,7 @@ def requeue_released(tracking, project, issue):
             return []
         state = store.ticket_round(project.repository, issue)
     row = decision_issue(tracking, project.repository, issue)
-    return requeue_card(tracking, project.repository, issue, row, state)
+    return requeue_card(tracking, project.repository, issue, row, state, releasing=True)
 
 
 def requeue_idle(tracking, project, issue):

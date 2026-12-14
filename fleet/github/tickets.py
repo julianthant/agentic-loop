@@ -5,7 +5,6 @@ from fleet.config.project import is_pathspec
 from fleet.github.client import CARD_FIELD, GitHubError
 
 TASK_BRANCHES = ("task/", "feasibility/")
-KINDS = ("backend", "ui")
 REQUIRED = ("Outcome", "Stop when", "Owned paths", "Branch", "Checks", "Skills", "Kind", "Tier", "Milestone")
 OPTIONAL = ("Parent", "Blocked by")
 LABEL = re.compile(rf"^({'|'.join(REQUIRED + OPTIONAL)}):(.*)$")
@@ -113,8 +112,8 @@ def check_tier_and_kind(lines, tiers):
     tier, kind = (lines[label].strip("`").strip() for label in ("Tier", "Kind"))
     if tier.casefold() not in tiers:
         raise TicketRefused(f"'Tier:' {tier!r} is not a configured tier ({', '.join(sorted(tiers))})")
-    if kind.casefold() not in KINDS:
-        raise TicketRefused(f"'Kind:' {kind!r} is not {' or '.join(KINDS)}")
+    if kind.casefold() not in ("backend", "ui"):
+        raise TicketRefused(f"'Kind:' {kind!r} is not backend or ui")
 
 
 def owned_pathspecs(body):

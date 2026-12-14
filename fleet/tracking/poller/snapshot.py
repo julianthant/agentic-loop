@@ -44,8 +44,10 @@ def decode(value):
 
 
 def _key(key):
-    if isinstance(key, list):
-        raise SnapshotError("invalid key")
+    try:
+        hash(key)
+    except TypeError as error:
+        raise SnapshotError("invalid key") from error
     return key
 
 
@@ -65,9 +67,21 @@ def _entry(entry, name):
 
 
 def _feed(feed, name):
-    if not isinstance(feed, dict) or not isinstance(feed.get("since"), (str, type(None))):
+    if not isinstance(feed, dict) or not isinstance(feed.get("since"), str):
         raise SnapshotError(f"invalid {name} cursor")
-    return feed["since"], _time(feed.get("full_at"), f"{name} reconcile time") or 0, feed.get("recovering") is True
+    full_at = _time(feed.get("full_at"), f"{name} reconcile time")
+    if full_at is None:
+        raise SnapshotError(f"invalid {name} reconcile time")
+    return feed["since"], full_at, feed.get("recovering") is True
+
+
+def _numbered(data, name, rows):
+    if any(type(key) is not int or not rows(value) for key, value in data.items()):
+        raise SnapshotError(f"invalid {name} rows")
+
+
+def _comment_rows(value):
+    return isinstance(value, list) and all(isinstance(row, dict) and type(row.get("id")) is int for row in value)
 
 
 def dump(repository, samples, comments, feeds):
@@ -95,6 +109,13 @@ def parse(text, repository, sources):
         loaded = decode(raw)
     except RecursionError as error:
         raise SnapshotError("nested too deeply") from error
+    try:
+        return _validated(loaded, sources)
+    except (TypeError, KeyError, AttributeError) as error:
+        raise SnapshotError(f"invalid structure: {type(error).__name__}") from error
+
+
+def _validated(loaded, sources):
     samples = loaded.get("samples")
     feeds = loaded.get("feeds")
     if not isinstance(samples, dict) or not samples.keys() <= set(sources) or not isinstance(feeds, dict):
@@ -102,12 +123,16 @@ def parse(text, repository, sources):
     samples = {name: _entry(entry, name) for name, entry in samples.items()}
     comments = loaded.get("comments")
     comments = None if comments is None else _entry(comments, "comments")[:2]
-    feeds = {name: _feed(feeds.get(name), name) for name in ("comments", "issues") if name in feeds}
-    if ("comments" in feeds) != (comments is not None) or ("issues" in feeds) != ("issues" in samples):
+    if not feeds.keys() <= {"comments", "issues"}:
+        raise SnapshotError("invalid cursors")
+    feeds = {name: _feed(feed, name) for name, feed in feeds.items()}
+    if "comments" in feeds and comments is None or "issues" in feeds and "issues" not in samples:
         raise SnapshotError("cursor without its data")
-    for name, sample in samples.items():
-        if name in ("issues", "issue_details") and any(type(key) is not int for key in sample[0]):
-            raise SnapshotError(f"invalid {name} numbers")
+    for name in ("issues", "issue_details"):
+        if name in samples:
+            _numbered(samples[name][0], name, lambda value: isinstance(value, dict))
+    if comments is not None:
+        _numbered(comments[0], "comments", _comment_rows)
     return samples, comments, feeds
 
 

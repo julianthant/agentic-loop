@@ -12,8 +12,10 @@ class Feed:
         self.full_at = 0
         self.since = None
         self.data = {}
+        self.resumed = False
 
     def refresh(self, start, full, changes, merge, *, recovering=False):
+        resumed, self.resumed = self.resumed, False
         if recovering and self.since is not None:
             rows = changes(self.since)
             try:
@@ -24,7 +26,7 @@ class Feed:
             else:
                 self.full_at = start + RECONCILE
             data = merge(baseline, rows)
-        elif self.since is None or start >= self.full_at:
+        elif self.since is None or (start >= self.full_at and not resumed):
             data = full()
             self.full_at = start + RECONCILE
         else:

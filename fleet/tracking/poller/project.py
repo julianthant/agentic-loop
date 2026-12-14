@@ -34,6 +34,14 @@ class Sample:
         return {"data": deepcopy(self.data)} | self.status(now)
 
 
+def with_oldest(sample, other):
+    merged = sample | {"stale": sample["stale"] or other["stale"]}
+    if other["last_good_at"] is not None and (sample["last_good_at"] is None
+                                              or other["last_good_at"] < sample["last_good_at"]):
+        merged |= {"last_good_at": other["last_good_at"], "age_seconds": other["age_seconds"]}
+    return merged | ({"restored": True} if other.get("restored") else {})
+
+
 class ProjectPoll:
     def __init__(self, project, transport, quota, clock):
         self.reads = RepositoryReads(project, transport, quota)

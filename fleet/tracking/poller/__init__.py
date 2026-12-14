@@ -9,13 +9,13 @@ from time import time
 from .deadline import UNBOUNDED, DeadlineReached
 from .details import CARD_FIELD
 from .lookup import issue_summary
-from .project import CARD_SCAN_INTERVAL, SOURCES, STALE_AFTER, ProjectPoll, Sample
+from .project import CARD_SCAN_INTERVAL, SOURCES, STALE_AFTER, ProjectPoll, Sample, with_oldest
 from .quota import BudgetReached, PollUnavailable, Quota
 from .rest import reusable_runs
 from .snapshot import NAME as SNAPSHOT_NAME, SAVE_EVERY, SnapshotError, dump, log_line, read, write
 from .transport import GitHubTransport, Response
 
-__all__ = ["SNAPSHOT_NAME", "GitHubTransport", "Poller", "Response"]
+__all__ = ["SNAPSHOT_NAME", "GitHubTransport", "Poller", "Response", "with_oldest"]
 
 INTERVAL = 3
 SLOW_INTERVAL = 12
@@ -100,8 +100,6 @@ class Poller:
             project.snapshot_path = path
             try:
                 samples, comments, feeds = read(path, repository, (*SOURCES, "issue_details"))
-                if comments is not None and any(type(key) is not int for key in comments[0]):
-                    raise SnapshotError("invalid comment issue numbers")
             except SnapshotError as error:
                 log(f"fleet serve: tracking snapshot {path} unusable ({error}); cold start for {repository}")
                 continue
@@ -117,8 +115,9 @@ class Poller:
                        for name, sample in project.samples.items() if sample.last_good_at is not None}
             good = project.good_discussions
         comments = None if good.last_good_at is None else (good.data, good.last_good_at)
-        feeds = {name: cursor for name, cursor in project.reads.cursors().items()
-                 if cursor[0] is not None and (comments if name == "comments" else "issues" in samples)}
+        saved = {"comments": comments and comments[0], "issues": samples.get("issues", (None,))[0]}
+        feeds = {name: (since, full_at, recovering) for name, (since, full_at, recovering, data)
+                 in project.reads.cursors().items() if since is not None and saved[name] is data}
         try:
             write(project.snapshot_path, dump(repository, samples, comments, feeds))
         except (OSError, ValueError, TypeError) as error:

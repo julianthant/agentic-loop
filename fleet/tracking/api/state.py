@@ -13,7 +13,7 @@ from fleet.store import DecisionsStore, StoreError, coder_sessions, open_project
 from fleet.store.accounts import AccountsStore, AccountsStoreError
 from fleet.store.events import PAGE_LIMIT, ProjectEvents
 from fleet.store.seats import serve as serve_projects
-from fleet.tracking.poller import INTERVAL, SNAPSHOT_NAME, Poller
+from fleet.tracking.poller import INTERVAL, SNAPSHOT_NAME, Poller, with_oldest
 
 from .batch import batch_of, labelled_later
 from .cards import Cards
@@ -159,7 +159,7 @@ class Tracking:
                 raise APIError(404, "Unknown issue")
             row, details, discussion = sample["data"]
         if cached:
-            discussion = discussion_sample["data"]
+            discussion, sample = discussion_sample["data"], with_oldest(sample, discussion_sample)
         elif comments and (use_poll or fresh):
             discussion = flights.read(
                 (repo, number, "comments", observation), lambda: self.poller.comments(repo, number), fresh=fresh

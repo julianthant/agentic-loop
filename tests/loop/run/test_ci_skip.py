@@ -139,6 +139,25 @@ class SkipCommandTest(ReviewCase):
         self.assertEqual(self.reviewer().commit, SHA)
         self.assertEqual(len(self.reviewers()), 1)
 
+    def test_a_failed_run_read_before_the_skip_was_recorded_does_not_start_a_ci_round(self):
+        self.push()
+        self.runs(run())
+        replies = []
+
+        def commit_runs(repo, sha):
+            if not replies:
+                replies.append(self.skip_ci())
+            return self.tracking.workflow_runs
+
+        self.tracking.commit_runs = commit_runs
+        self.check()
+        self.assertEqual([reply["posted"] for reply in replies], [True])
+        self.assertEqual((self.ticket().state, self.ticket().ci_rounds), ("ci_pending", 0))
+        for _ in range(3):
+            self.check()
+        self.assertEqual((self.reviewer().commit, len(self.reviewers())), (SHA, 1))
+        self.assertEqual((self.ticket().ci_rounds, self.coders()), (0, []))
+
 
 class SkippedTaskCILandingTest(LandingCase):
     def test_landing_still_waits_for_landing_ci_on_a_skipped_head(self):

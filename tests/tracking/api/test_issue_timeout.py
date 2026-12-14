@@ -71,7 +71,7 @@ class IssueTimeoutTest(TestCase):
                 self.assertEqual(client.issue(repo, 7)["body"], "Open issue")
                 with self.assertRaisesRegex(TrackingError, "504.*issue details and links"):
                     client.fresh_issue(repo, 7)
-                self.assertIsInstance(client.fresh_comments(repo, 7), list)
+                self.assertEqual(client.fresh_comments(repo, 7), [{"id": 12, "body": "A comment"}])
             finally:
                 release.set()
 

@@ -38,7 +38,7 @@ class VerdictTimeoutTest(ReviewCase):
         self.assertEqual((self.ticket().state, self.ticket().fix_rounds, self.leases()), ("fix", 1, []))
         self.comment.assert_called_once()
 
-    def test_timeout_cannot_substitute_for_a_missing_event_or_verdict(self):
+    def test_timeout_cannot_substitute_for_a_missing_event(self):
         self.stall("PUSH")
         with open_project(self.project.database) as store:
             store._connection.execute("DELETE FROM events WHERE kind = 'verdict_posted'")
@@ -47,9 +47,22 @@ class VerdictTimeoutTest(ReviewCase):
             self.check()
         self.assertEqual(self.reviewer().stage, "Verdict")
         self.comment.assert_not_called()
+
+    def test_timeout_cannot_substitute_for_a_missing_verdict(self):
+        self.stall("PUSH")
         with open_project(self.project.database) as store:
             store._connection.execute("DELETE FROM verdicts")
             store._connection.commit()
         self.check()
+        self.check()
         self.assertEqual(self.ticket().state, "reviewing")
+        self.comment.assert_not_called()
+
+    def test_detail_fallback_still_holds_a_conflicting_comment(self):
+        self.stall("PUSH")
+        self.tracking.rows[0]["comments"] = [{"body": f"REVIEW VERDICT: FIX {self.reviewer().commit}",
+                                             "author_association": "OWNER", "html_url": "https://github.test/c/2"}]
+        self.check()
+        self.check()
+        self.assertIn("disagree", self.ticket().blocked)
         self.comment.assert_not_called()

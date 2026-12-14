@@ -157,11 +157,18 @@ class WarmRestartTest(TestCase):
         self.warm()
         saved = json.loads(self.snapshot.read_text())
 
+        def row_case(source, change):
+            sample = saved["samples"][source]
+            [[number, row]] = sample["data"]["__pairs__"]
+            changed = sample | {"data": {"__pairs__": [[number, row | change]]}}
+            return json.dumps(saved | {"samples": saved["samples"] | {source: changed}})
+
         def details_case(change):
-            details = saved["samples"]["issue_details"]
-            [[number, row]] = details["data"]["__pairs__"]
-            changed = details | {"data": {"__pairs__": [[number, row | change]]}}
-            return json.dumps(saved | {"samples": saved["samples"] | {"issue_details": changed}})
+            return row_case("issue_details", change)
+
+        def source_case(source, data):
+            changed = saved["samples"][source] | {"data": data}
+            return json.dumps(saved | {"samples": saved["samples"] | {source: changed}})
 
         cases = {
             "missing": None,
@@ -175,6 +182,12 @@ class WarmRestartTest(TestCase):
             "null cards": details_case({"cards": None}),
             "pull without repository": details_case({"pull_requests": [{"number": 19, "state": "OPEN"}]}),
             "card without id": details_case({"cards": [{"isArchived": False}]}),
+            "null label": row_case("issues", {"labels": [None]}),
+            "null pull": source_case("pulls", {"__pairs__": [[19, None]]}),
+            "text head": source_case("heads", {"main": 7}),
+            "text poll start": details_case({"detail_poll_start": "soon"}),
+            "comment without body": json.dumps(saved | {"comments": saved["comments"] | {
+                "data": {"__pairs__": [[7, [{"id": 12, "body": None}]]]}}}),
         }
         for name, text in cases.items():
             with self.subTest(name=name):
@@ -324,3 +337,25 @@ class WarmRestartTest(TestCase):
         tracking.write_card(REPO, 7, "stage", "Reviewing")
         [listed] = tracking.read("issues", REPO, None)["data"]
         self.assertEqual(listed["card"]["stage"], {"name": "Reviewing"})
+
+    def test_failed_detail_batch_after_a_restart_keeps_the_saved_checkpoint(self):
+        class FailingDetails(FakeGitHub):
+            def graphql(self, query, variables):
+                if "query IssueDetails" in query:
+                    self.graph_calls.append(variables)
+                    return Response(503, {}, {})
+                return super().graphql(query, variables)
+
+        self.warm()
+        poller, _ = self.start(FailingDetails())
+        poller.poll(REPO)
+        self.assertTrue(poller.snapshot(REPO)["issue_details"]["error"])
+        self.now = 500
+        github = FakeGitHub()
+        _, url = self.start(github)
+        issue, _ = self.get(url, f"/api/issues?repo={REPO}&number=7")
+        self.assertEqual((issue["last_good_at"], issue["age_seconds"]), (100, 400))
+        self.assertEqual(issue["data"]["card"]["id"], "card")
+        leases, _ = self.get(url, f"/api/leases?repo={REPO}&number=7")
+        self.assertEqual(leases, [])
+        self.assertEqual((github.rest_calls, github.graph_calls), ([], []))

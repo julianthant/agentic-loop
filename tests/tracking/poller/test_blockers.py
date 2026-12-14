@@ -50,7 +50,7 @@ class BlockerGh(FakeGh):
                     "pageInfo": {"hasPreviousPage": older, "startCursor": "older"}},
                     "comments": {"nodes": list(self.comments), "pageInfo": {"hasPreviousPage": False}}}}}
         if name == "BlockerComments":
-            return {"node": {"comments": {"nodes": self.comments, "pageInfo": {"hasPreviousPage": False}}}}
+            return {"viewer": {"id": "writer"}, "node": {"comments": {"nodes": self.comments, "pageInfo": {"hasPreviousPage": False}}}}
         if name == "RemoveBlockedBy":
             node = next(link for link in self.links if link["id"] == variables["blocker"])
             self.links.remove(node)
@@ -90,7 +90,8 @@ class BlockerSyncTest(unittest.TestCase):
             return graphql(query, variables)
 
         self.api.graphql = read
-        self.poller = Poller([PROJECT], self.api, clock=Clock())
+        self.clock = Clock()
+        self.poller = Poller([PROJECT], self.api, clock=self.clock)
         root = "/repos/sample/first/issues"
         row = {"number": 41, "node_id": "I41", "state": "open", "body": self.gh.body}
         self.api.serve(root + "?per_page=100&page=1&state=all&sort=updated&direction=desc", [row], "1")
@@ -142,6 +143,17 @@ class BlockerSyncTest(unittest.TestCase):
         self.assertEqual(sample["data"][41]["blocked_by"][0]["number"], 3)
         self.assertEqual(len(self.gh.comments), 1)
 
+    def test_next_poll_finishes_a_removal_receipt_even_without_a_live_link(self):
+        self.gh.comment_failure = "before"
+        self.poller.poll()
+        self.assertEqual(self.gh.links, [])
+        self.assertEqual(len(self.gh.comments), 1)
+        self.api.serve("/repos/sample/first/issues/41/dependencies/blocked_by?per_page=100&page=1", [], "4")
+        self.clock.now += 3
+        self.assertEqual(self.blockers(), ())
+        self.assertEqual(self.gh.names().count("RemoveBlockedBy"), 1)
+        self.assertIn("removed", self.gh.comments[-1]["body"])
+
     def test_manual_replacement_while_reading_older_events_stays_blocking(self):
         self.gh.replace_during_read = True
         self.assertEqual(self.blockers(), (3,))
@@ -164,7 +176,13 @@ class AddReceiptTest(unittest.TestCase):
         self.assertEqual(self.gh.comments, [])
 
     def test_resume_repairs_only_the_confirmed_add(self):
-        self.gh.comment_failure = "before"
+        self.check_resume("before")
+
+    def test_resume_finds_an_add_receipt_after_a_lost_response(self):
+        self.check_resume("after")
+
+    def check_resume(self, failure):
+        self.gh.comment_failure = failure
         with self.assertRaises(TicketFailed):
             self.publish()
         self.gh.resumed = {"id": "I41", "number": 41, "url": "url", "parent": {"id": "I9"},

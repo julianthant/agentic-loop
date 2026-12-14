@@ -20,6 +20,10 @@ Blocked by: #3
 
 
 class StrayAdmissionTest(LoopCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch("fleet.github.blockers.config_dir", return_value=self.dir))
+
     def test_an_auto_filed_issue_stays_with_filing_until_its_record_is_complete(self):
         origin = "a" * 32
         filed = row(body=f"{BODY}<!-- fleet-runner:{origin}:create:{"b" * 12} -->\n")

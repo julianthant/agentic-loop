@@ -33,7 +33,7 @@ class UnblockTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertTrue(json.loads(out)["removed"])
         self.assertEqual([link["number"] for link in self.gh.links], [4])
-        self.assertEqual(self.gh.comments[-1]["body"], "Fleet removed the blocked-by link to sample/first#3.")
+        self.assertEqual(self.gh.comments[-1]["body"], "Fleet removed the blocked-by link to sample/first#3. <!-- fleet-unblocked:E3 -->")
         self.assertFalse(json.loads(self.invoke(3)[1])["removed"])
         self.assertEqual(self.gh.names().count("RemoveBlockedBy"), 1)
 

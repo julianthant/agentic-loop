@@ -4,9 +4,10 @@ from time import time
 
 from fleet.config.machine import load_machine, orca_target
 from fleet.config.project import ConfigError
-from fleet.loop.run.ownership import cleanup_admission, guarded_close
+from fleet.loop.run.ownership import cleanup_admission, guarded_close, observe
 from fleet.loop.run.terminal_proof import Verdict, worker_verdict
 from fleet.orca import Orca, OrcaError
+from fleet.orca.launch import launched
 from fleet.store import StoreError, seats
 from fleet.store.accounts import AccountsStoreError
 
@@ -59,7 +60,7 @@ def resume_blocked(orca, accounts, worker, host, terminal):
             reason = worker["uncertain"]
             if reason in (None, seats.CLOSE_REFUSED):
                 return attempt(orca, accounts, key, dispatch, host, terminal, reason, "dispatch")
-            return False
+            return not launched(dispatch) and resolve_close(orca, accounts, worker)
     except (OrcaError, OSError, StoreError, AccountsStoreError):
         accounts.reservations(seats.hold_action, key, seats.BLOCKED_SCAN)
         return False
@@ -72,7 +73,10 @@ def resolve_close(orca, accounts, worker):
     if not host or not terminal:
         return False
     try:
-        if worker_verdict(orca, worker) is not Verdict.GONE:
+        if launched(dispatch):
+            if worker_verdict(orca, worker) is not Verdict.GONE:
+                return False
+        elif observe(orca, worker) != "exited":
             return False
         return accounts.reservations(seats.confirm_replacement, worker["request"], dispatch, host, terminal, time())
     except (OrcaError, OSError, StoreError, AccountsStoreError, AttributeError, TypeError):

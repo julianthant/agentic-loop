@@ -14,9 +14,17 @@ class Verdict(Enum):
     UNKNOWN = "unknown"
 
 
+def terminal_listing(orca, worktree=None):
+    scope = ("--worktree", f"path:{worktree}") if worktree else ()
+    try:
+        return orca.call("terminal", "list", *scope, "--limit", "1000")
+    except OrcaError:
+        return None
+
+
 def worker_verdict(orca, worker, *, local_host=None):
     dispatch, host, terminal, pane = (worker.get(key) for key in ("dispatch", "host", "terminal", "pane"))
-    if not (dispatch and host and terminal and pane):
+    if not (dispatch and host and terminal):
         return Verdict.UNKNOWN
     try:
         shown = orca.show_terminal(terminal, timeout=10)
@@ -26,11 +34,7 @@ def worker_verdict(orca, worker, *, local_host=None):
     else:
         shown = shown.get("terminal") if isinstance(shown, dict) else None
         return Verdict.LIVE if isinstance(shown, dict) and shown.get("connected") is True else Verdict.UNKNOWN
-    scope = ("--worktree", f"path:{worker['worktree']}") if worker.get("worktree") else ()
-    try:
-        listing = orca.call("terminal", "list", *scope, "--limit", "1000")
-    except OrcaError:
-        return Verdict.UNKNOWN
+    listing = terminal_listing(orca, worker.get("worktree"))
     if not isinstance(listing, dict) or not isinstance(listing.get("terminals"), list) or not listing["terminals"]:
         return Verdict.UNKNOWN
     execution = worker.get("execution_host") or ("local" if local_host and host == local_host else None)

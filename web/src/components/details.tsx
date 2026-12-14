@@ -45,9 +45,10 @@ export function StageTrack({ row, compact }: { row: Row; compact?: boolean }) {
 }
 
 export function RoundNotes({ status }: { status: ReturnType<typeof statusOf> }) {
-  const { counters, blocked, step } = status
+  const { counters, blocked, step, signal } = status
   return (
     <>
+      {signal && <p className="text-xs font-medium text-you [overflow-wrap:anywhere]">{signal}</p>}
       {counters && <p className="text-xs whitespace-nowrap text-muted-foreground">{counters}</p>}
       {blocked && <p className="text-xs text-blk [overflow-wrap:anywhere]">{blocked}</p>}
       {step && <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{step}</p>}

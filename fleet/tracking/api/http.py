@@ -14,7 +14,7 @@ from fleet.github.cards import CARD_FIELDS, CardWriteError
 from fleet.store import StoreError
 from fleet.store.accounts import AccountsStoreError
 from fleet.tracking.poller.deadline import Deadline, DeadlineReached
-from fleet.tracking.poller.quota import PollUnavailable
+from fleet.tracking.poller.quota import BudgetReached, PollUnavailable
 
 from .checks import check_result
 from .ci_errors import (ARTIFACT_BUDGET_SECONDS, ARTIFACTS_BUDGET_SECONDS, artifact_name, ci_errors, commit_sha,
@@ -127,9 +127,9 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                     or not compare_digest(sha256(supplied).hexdigest().encode(), operator_digest.encode())):
                 raise APIError(403, "A separate operator token is required")
 
-        def send_json(self, body, status=200):
+        def send_json(self, body, status=200, reason=None):
             payload = json.dumps(body, allow_nan=False).encode()
-            self.send_response(status)
+            self.send_response(status, reason)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Cache-Control", "no-store")
@@ -138,6 +138,11 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                 self.wfile.write(payload)
             except (ConnectionError, TimeoutError):
                 pass
+
+        def send_sample(self, sample, *, scheduled=False):
+            if isinstance(sample, dict) and "budget" in sample and (not scheduled or sample["stale"]):
+                return self.send_json(sample, 503, sample["error"])
+            self.send_json(sample)
 
         def send_file(self, file):
             with file:
@@ -255,6 +260,8 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                 self.send_json({"error": str(error)}, error.status)
             except (StoreError, AccountsStoreError):
                 self.send_json({"error": "Tracking store unavailable"}, 503)
+            except BudgetReached as error:
+                self.send_json(error.fields(), 503, str(error))
             except (OSError, HTTPException, PollUnavailable, CardWriteError):
                 self.send_json({"error": "Tracking source unavailable"}, 503)
 
@@ -295,10 +302,10 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                 sha = commit_sha(params["sha"])
                 if len(sha) != 40:
                     raise APIError(400, "Expected a full commit SHA")
-                return self.send_json(tracking.poller.commit_runs(repo, sha, Deadline(10)))
+                return self.send_sample(tracking.poller.commit_runs(repo, sha, Deadline(10)))
             if route == "artifacts" and repo:
                 tracking.project(repo)
-                return self.send_json(tracking.poller.artifacts(repo, issue_number(raw_number, "Run ID"),
+                return self.send_sample(tracking.poller.artifacts(repo, issue_number(raw_number, "Run ID"),
                                                                 artifact_name(params.get("name")),
                                                                 Deadline(ARTIFACTS_BUDGET_SECONDS)))
             if route not in PROJECT_READS | GLOBAL_READS:
@@ -328,7 +335,10 @@ def make_server(address, tracking, *, token=None, operator_digest=None, host_nam
                 return self.send_json(read_outcomes(tracking, repo, params.get("since")))
             label = JOB_READS.get(route)
             number = issue_number(raw_number, label or "Issue number") if raw_number is not None or label else None
-            self.send_json(tracking.read(route, repo, number))
+            result = tracking.read(route, repo, number)
+            if route in JOB_READS or route in {"issues", "runs", "milestones", "pulls", "heads"}:
+                return self.send_sample(result, scheduled=route not in JOB_READS)
+            self.send_json(result)
 
     return Server(address, Handler)
 

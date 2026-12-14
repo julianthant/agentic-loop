@@ -50,9 +50,9 @@ def main(argv=None):
 
     for verb in (track, watch, ask, test_slot, done, custody, runner):
         verb.add_parser(verbs)
-    from fleet.cli import audit, findings, plan, release, reroute, restart, start, ticket_check
+    from fleet.cli import audit, findings, plan, release, reroute, restart, settle_round, start, ticket_check
 
-    for verb in (start, restart, reroute, release, plan, audit, ticket_check, findings):
+    for verb in (start, restart, reroute, release, settle_round, plan, audit, ticket_check, findings):
         verb.add_parser(verbs)
     from fleet.cli import decisions, handoff
 
@@ -85,8 +85,8 @@ def main(argv=None):
             return 1
     if hasattr(args, "run_install"):
         return args.run_install(args)
-    if args.verb == "reroute" and os.environ.get("FLEET_ROLE") in {"coder", "reviewer"}:
-        print("fleet reroute: this control is for the orchestrator.", file=sys.stderr)
+    if args.verb in ("reroute", "settle-round") and os.environ.get("FLEET_ROLE") in {"coder", "reviewer"}:
+        print(f"fleet {args.verb}: this control is for the orchestrator.", file=sys.stderr)
         return 1
     if hasattr(args, "run_control"):
         return args.run_control(args)

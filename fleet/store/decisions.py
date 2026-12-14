@@ -99,10 +99,10 @@ class DecisionsStore:
                 key = row["message_id"]
                 if not key.startswith(prefix):
                     continue
-                if waits.get(key) == row["wait"] and now - row["settled_at"] < hold:
-                    held.add(key)
-                else:
+                if now - row["settled_at"] >= hold or key in rows and waits.get(key) != row["wait"]:
                     connection.execute("DELETE FROM settled_waits WHERE message_id = ?", (key,))
+                elif key in rows:
+                    held.add(key)
             pending = {key: tuple(asdict(row).values()) for key, row in rows.items() if key not in held}
             connection.executemany("DELETE FROM decisions WHERE message_id = ?", ((key,) for key in existing - pending.keys()))
             connection.executemany("INSERT OR IGNORE INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)", pending.values())

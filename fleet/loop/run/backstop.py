@@ -41,9 +41,8 @@ def publish_backstop(accounts, repository, flags, now=None):
 
 
 def _recorded_wait(row):
-    if row.get("wait"):
-        return row["wait"]
-    return _reason(row["reason"]) if tells.recorded_wait(row["reason"]) else None
+    text = row.get("wait") or row["reason"]
+    return _reason(text) if tells.recorded_wait(text) else None
 
 
 def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, orcas, progress_window, admit,

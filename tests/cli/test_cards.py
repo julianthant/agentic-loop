@@ -101,3 +101,20 @@ class CardsTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Status", error)
         self.assertEqual((self.renames, tracking.cards), ([], []))
+
+    def test_a_rename_that_drops_option_ids_stops_before_card_writes(self):
+        self.field["options"][2]["name"] = "In Progress"
+        tracking = FakeTracking([row(1, "Waiting")])
+        graphql = self.graphql
+
+        def wrong_receipt(query, variables):
+            result = graphql(query, variables)
+            if "updateProjectV2Field" in result:
+                return {"updateProjectV2Field": {"projectV2Field": {"id": "STATUS", "options": []}}}
+            return result
+
+        self.graphql = wrong_receipt
+        code, _, error = self.migrate(tracking)
+        self.assertEqual(code, 1)
+        self.assertIn("option IDs", error)
+        self.assertEqual(tracking.cards, [])

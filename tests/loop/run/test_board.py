@@ -119,3 +119,23 @@ class BoardTest(LoopCase):
         self.assertEqual(card["status"], {"name": "In Progress"})
         self.assertEqual(mutations, [{"singleSelectOptionId": "2"}])
         self.assertIsNone(self.jobs.error((REPO, "board", 1)))
+
+    def test_a_status_refusal_after_launch_leaves_a_successful_start_and_retries(self):
+        from fleet.loop.run.inputs import TrackingError
+
+        write = self.tracking.write_card
+
+        def refuse(repo, number, field, value):
+            if field == "status":
+                raise TrackingError("Unknown card field option Active")
+            write(repo, number, field, value)
+
+        self.tracking.write_card = refuse
+        with self.assertLogs("fleet.loop.run.actions", level="WARNING") as messages:
+            self.assertTrue(self.started(issue=1))
+        self.assertIn("Active", messages.output[0])
+        self.tracking.write_card = write
+        self.clock.now += 61
+        self.check()
+        self.assertEqual(self.tracking.rows[0]["card"]["status"], {"name": "Active"})
+        self.assertEqual(len(self.orcas["mac"].workers), 1)

@@ -73,9 +73,8 @@ class ProjectPoll:
         self.save_error = None
 
     def answer(self, name, sample):
-        if sample.last_good_at is None and name in self.answers:
-            return self.answers[name], {"restored": True}
-        return sample, {}
+        cached = self.answers.get(name) if sample.last_good_at is None else None
+        return (sample, {}) if cached is None else (cached, {"restored": True})
 
     def _answered(self, name, sample, now, view=Sample.snapshot):
         used, mark = self.answer(name, sample)

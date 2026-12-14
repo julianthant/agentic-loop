@@ -126,9 +126,9 @@ def serve(args, *, clock=time):
             cause = os.environ.get("FLEET_TOKEN_ERROR") or "GH_TOKEN and GITHUB_TOKEN are empty"
             raise ValueError(f"{error}: {cause}") from None
         projects, configs = projects_at(args.roots)
-        load_machine()
+        machine = load_machine()
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        poller = Poller(configs, transport)
+        poller = Poller(configs, transport, hourly_limits=machine.get("hourly_limits"))
         tracking = CodeTracking(projects, poller, root=CODE_ROOT, started=started,
                                 card_writer=CardWriter(poller.card_field, transport.graphql),
                                 accounts_database=accounts.path, restart=restart)

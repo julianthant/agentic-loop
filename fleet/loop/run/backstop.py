@@ -1,3 +1,4 @@
+import json
 from functools import partial
 from hashlib import sha256
 from math import floor
@@ -28,7 +29,22 @@ def decision_id(repository, row):
     return f"{key}:{sha256(row['reason'].encode()).hexdigest()[:16]}" if row["condition"] == RESUME_HOLD else key
 
 
-def publish_backstop(accounts, repository, flags, now=None):
+def round_waits(rows, states, leases):
+    coders = {lease.issue: lease for lease in leases if lease.role == "coder"}
+    waits = {}
+    for row in rows:
+        issue = row["number"]
+        state, lease = states.get(issue), coders.get(issue)
+        blocked = _reason(state.blocked if state else None)
+        step = _reason(((row.get("card") or {}).get("step") or {}).get("text"))
+        recorded = tells.recorded_wait(blocked) or tells.recorded_wait(step)
+        waits[issue] = json.dumps([state.updated_at if state else None, lease.session.dispatch if lease else None,
+                                   blocked, step]) if recorded else None
+    return waits
+
+
+def publish_backstop(accounts, repository, flags, now=None, waits=None):
+    waits = waits or {}
     DecisionsStore(accounts.path).sync_backstop(repository, [
         Decision(
             decision_id(repository, row),
@@ -36,13 +52,8 @@ def publish_backstop(accounts, repository, flags, now=None):
             f"https://github.com/{repository}/issues/{row['issue']}", row["at"],
         )
         for row in flags
-    ], waits={decision_id(repository, row): wait for row in flags if (wait := _recorded_wait(row))},
+    ], waits={decision_id(repository, row): waits[row["issue"]] for row in flags if row["issue"] in waits},
         now=time() if now is None else now, hold=SETTLED_WAIT_SECONDS)
-
-
-def _recorded_wait(row):
-    text = row.get("wait") or row["reason"]
-    return _reason(text) if tells.recorded_wait(text) else None
 
 
 def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, orcas, progress_window, admit,
@@ -60,7 +71,7 @@ def check_backstop(project, tracking, jobs, tickets, infos, leases, now, log, or
                            snapshots, fresh_blocker, accounts)
         return [
             {"repository": project.repository, "issue": row.issue, "tier": row.session.tier,
-             "condition": condition, **flag, **({"wait": state["wait"]["reason"]} if state.get("wait") else {})}
+             "condition": condition, **flag}
             for row in active
             for state in [store.backstop(row.issue, row.session.tier)]
             if state

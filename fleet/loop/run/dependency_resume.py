@@ -43,8 +43,7 @@ def resume_hold(reason):
 
 def hold_resume(loop, state, reason):
     loop.resume_holds[state.key] = state, {"repository": state.repository, "issue": state.issue, "tier": state.tier,
-                                           "condition": RESUME_HOLD, "at": state.updated_at, "reason": resume_hold(reason),
-                                           "wait": state.blocked}
+                                           "condition": RESUME_HOLD, "at": state.updated_at, "reason": resume_hold(reason)}
     return f"waiting: {reason}"
 
 

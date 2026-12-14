@@ -110,8 +110,7 @@ def plan(tickets, states, leases, now=0, answered=frozenset(), recoverable=froze
                 reason, condition = f"idle round: {state.state} for {int(age // 60)} min", "idle-round"
         if reason:
             flags.append({"repository": state.repository, "issue": issue, "tier": state.tier,
-                          "condition": condition, "at": state.updated_at, "reason": reason,
-                          **({"wait": state.blocked} if condition in ("ci-round", RESUME_HOLD) and state.blocked else {})})
+                          "condition": condition, "at": state.updated_at, "reason": reason})
     return pending, planned, flags
 
 

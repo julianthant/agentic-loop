@@ -85,6 +85,7 @@ class DecisionsStore:
     def sync_backstop(self, repository, decisions, *, waits=None, now=0, hold=0):
         rows = {row.message_id: row for row in decisions if ":custody:" not in row.message_id}
         waits = {key: wait for key, wait in (waits or {}).items() if key in rows}
+        recorded = {key: wait for key, wait in waits.items() if wait is not None}
         prefix = f"{repository}#"
         with self._connect() as connection:
             existing = {row["message_id"] for row in connection.execute(
@@ -93,13 +94,13 @@ class DecisionsStore:
             connection.executemany("DELETE FROM stuck_waits WHERE message_id = ?", (
                 (row["message_id"],) for row in connection.execute("SELECT message_id FROM stuck_waits").fetchall()
                 if row["message_id"].startswith(prefix)))
-            connection.executemany("INSERT INTO stuck_waits VALUES (?, ?)", waits.items())
+            connection.executemany("INSERT INTO stuck_waits VALUES (?, ?)", recorded.items())
             held = set()
             for row in connection.execute("SELECT * FROM settled_waits").fetchall():
                 key = row["message_id"]
                 if not key.startswith(prefix):
                     continue
-                if now - row["settled_at"] >= hold or key in rows and waits.get(key) != row["wait"]:
+                if now - row["settled_at"] >= hold or key in waits and waits[key] != row["wait"]:
                     connection.execute("DELETE FROM settled_waits WHERE message_id = ?", (key,))
                 elif key in rows:
                     held.add(key)
